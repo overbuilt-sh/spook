@@ -1988,6 +1988,7 @@ fn font_family(cursor: Cursor) -> Option<Value> {
         let name = words.join(" ");
         families.push(match name.to_ascii_lowercase().as_str() {
             _ if quoted => FontFamily::Named(name),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" => return None,
             "serif" | "ui-serif" => FontFamily::Serif,
             "sans-serif" | "ui-sans-serif" => FontFamily::SansSerif,
             "monospace" | "ui-monospace" => FontFamily::Monospace,
