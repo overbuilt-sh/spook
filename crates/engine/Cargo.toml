@@ -25,5 +25,6 @@ spook-svg.workspace = true
 spook-text.workspace = true
 
 [dev-dependencies]
+png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

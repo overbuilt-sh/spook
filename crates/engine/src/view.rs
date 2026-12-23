@@ -10,6 +10,7 @@ use crate::page::Tabs;
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
+use crate::timing::{Stage, measure};
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
@@ -503,7 +504,7 @@ impl View {
             fonts: basis.fonts,
         };
         let mut styles = self.styles.borrow_mut();
-        let changes = styles.update(&input);
+        let changes = measure(Stage::Style, || styles.update(&input));
         if is_checking()
             && let Err(difference) = styles.check(&input)
         {
@@ -621,8 +622,11 @@ impl View {
         let (tree, painting) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
-            let tree = layout(document, self.root, styles.map(), &counters, viewport, &*self.fonts, &sizes);
-            let painting = paint::paint(document, &tree, viewport, find, &self.fonts, scene);
+            let tree = measure(Stage::Layout, || {
+                layout(document, self.root, styles.map(), &counters, viewport, &*self.fonts, &sizes)
+            });
+            let painting =
+                measure(Stage::Paint, || paint::paint(document, &tree, viewport, find, &self.fonts, scene));
             (tree, painting)
         });
         self.web_fonts.borrow_mut().start();

@@ -8,6 +8,7 @@ use crate::loader::{self, Content, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
 use crate::site_data::SiteData;
+use crate::timing::{Stage, measure};
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
@@ -418,9 +419,9 @@ impl Page {
         let Some(Scripts { vm, world }) = scripts else { return };
         while let Some((id, result)) = view.answer() {
             view.clear_as_asked();
-            world.respond(vm, id, result);
+            measure(Stage::Script, || world.respond(vm, id, result));
         }
-        match world.run(vm, TURN) {
+        match measure(Stage::Script, || world.run(vm, TURN)) {
             Some(Duration::ZERO) => {
                 // That there is more to do has to show.
                 view.wake_at(Instant::now());
@@ -439,7 +440,7 @@ impl Page {
                 return;
             }
             view.wants_frame.set(false);
-            world.run_frame(vm);
+            measure(Stage::Script, || world.run_frame(vm));
             *last_frame = Some((now, (*id, view.stamp())));
             if world.wants_frame() {
                 view.wake_at(now + FRAME);
@@ -828,12 +829,12 @@ impl Page {
         if self.shown.scripts.is_some() {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
-            input::mouse_moved(vm, world, mouse);
+            measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
             let focused =
                 self.shown.view.document.borrow().interaction().focused.filter(|_| self.is_selecting);
             if let Some(offset) = focused.and_then(|node| self.shown.view.text_offset(node, x, y)) {
                 let Scripts { vm, world } = self.shown.scripts();
-                input::text_dragged(vm, world, offset);
+                measure(Stage::Script, || input::text_dragged(vm, world, offset));
             }
             return self.after_scripts();
         }
@@ -843,7 +844,7 @@ impl Page {
 
     pub fn mouse_left(&mut self) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            input::mouse_left(vm, world);
+            measure(Stage::Script, || input::mouse_left(vm, world));
             return self.after_scripts();
         }
         self.hover(None);
@@ -861,7 +862,7 @@ impl Page {
         let offset = self.text_at(x, y);
         self.is_selecting = button == 0 && offset.is_some();
         let Scripts { vm, world } = self.shown.scripts();
-        input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), offset);
+        measure(Stage::Script, || input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), offset));
         self.after_scripts();
     }
 
@@ -870,7 +871,8 @@ impl Page {
     pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) -> bool {
         self.is_selecting = false;
         let Scripts { vm, world } = self.shown.scripts();
-        let shows_menu = input::mouse_released(vm, world, mouse(x, y, button, modifiers));
+        let shows_menu =
+            measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
         self.after_scripts();
         shows_menu
     }
@@ -880,7 +882,8 @@ impl Page {
     pub fn wheel_turned(&mut self, x: f32, y: f32, by: [f32; 2], modifiers: Modifiers) -> bool {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             let mouse = mouse(x, y, 0, modifiers);
-            let goes_on = input::wheel_turned(vm, world, mouse, by[0].into(), by[1].into());
+            let goes_on =
+                measure(Stage::Script, || input::wheel_turned(vm, world, mouse, by[0].into(), by[1].into()));
             self.after_scripts();
             if !goes_on {
                 return false;
@@ -916,14 +919,14 @@ impl Page {
             return true;
         }
         let Scripts { vm, world } = self.shown.scripts();
-        let is_free = input::key_pressed(vm, world, key);
+        let is_free = measure(Stage::Script, || input::key_pressed(vm, world, key));
         self.after_scripts();
         is_free
     }
 
     pub fn key_released(&mut self, key: &Key) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            input::key_released(vm, world, key);
+            measure(Stage::Script, || input::key_released(vm, world, key));
             self.after_scripts();
         }
     }
@@ -931,7 +934,7 @@ impl Page {
     /// Puts text where the caret is, as pasting does.
     pub fn insert_text(&mut self, text: &str) {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            input::insert_text(vm, world, text);
+            measure(Stage::Script, || input::insert_text(vm, world, text));
             self.after_scripts();
         }
     }
@@ -967,7 +970,10 @@ impl Page {
         let whole =
             (self.previous.is_none() && self.shown.view.has_embedded()).then(|| self.shown.view.drawing());
         let (list, background) = (whole.as_ref().unwrap_or(&painting.list), painting.background);
-        self.rasterizer.draw(list, &self.fonts, background, pixels, width, height, scale, offset)
+        let (rasterizer, fonts) = (&mut self.rasterizer, &self.fonts);
+        measure(Stage::Draw, || {
+            rasterizer.draw(list, fonts, background, pixels, width, height, scale, offset)
+        })
     }
 }
 

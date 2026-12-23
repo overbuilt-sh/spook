@@ -34,6 +34,7 @@ mod shapes;
 mod sheets;
 mod site_data;
 mod svg_queries;
+pub mod timing;
 mod vector;
 mod view;
 mod web_fonts;
