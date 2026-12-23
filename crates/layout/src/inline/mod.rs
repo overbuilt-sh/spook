@@ -3,17 +3,28 @@
 //! Inline content becomes one string. Its line break opportunities cut it into
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
+mod text;
+mod transform;
+
 use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
+use spook_css::text::TabSize;
 use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
-use unicode_linebreak::{BreakOpportunity, linebreaks};
+use unicode_segmentation::UnicodeSegmentation;
+
+const SOFT_HYPHEN: char = '\u{ad}';
+const HYPHEN: &str = "\u{2010}";
+/// Words that may be cut are kept in parts of at most this many bytes.
+const MAX_CUT: usize = 256;
+/// The most lines worth balancing.
+const MAX_BALANCED: usize = 10;
 
 /// Stands in for an inline-block in the text given to the line breaker.
 const OBJECT_REPLACEMENT: char = '\u{fffc}';
@@ -54,10 +65,18 @@ struct Chunk {
     width: f32,
     /// Width of the spaces at the end, which may hang past the line's edge.
     trailing: f32,
+    /// Whether they count for the width of a box that is as wide as its lines.
+    preserved: bool,
     /// The line must end after this chunk.
     forced: bool,
     /// Whether this is enough to make a line exist.
     solid: bool,
+    /// Whether it has tabs, whose width depends on where they are.
+    tabs: bool,
+    /// Whether it may be cut if it does not fit on a line of its own.
+    cuts: bool,
+    /// The width of the hyphen that shows if the line ends here.
+    hyphen: Option<f32>,
     /// Floats to place before this goes on a line.
     floats: Vec<Rc<BoxNode>>,
 }
@@ -100,72 +119,33 @@ fn right_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
     }
 }
 
-/// Collapses white space and joins the text of `items` into one string.
-fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
-    let mut text = String::new();
-    let mut events = Vec::new();
-    // Spaces at the start of a line are dropped, so begin as if after one.
-    let mut after_space = true;
-    for item in items {
-        let start = text.len();
-        match item {
-            InlineItem::Text { text: source, node, style } => {
-                let space = style.white_space;
-                for c in source.chars() {
-                    match c {
-                        '\n' if space.preserves_newlines() => {
-                            text.push('\n');
-                            after_space = true;
-                        }
-                        ' ' | '\t' | '\n' | '\r' | '\u{c}' if space.collapses_spaces() => {
-                            if !after_space {
-                                text.push(' ');
-                            }
-                            after_space = true;
-                        }
-                        '\t' => text.push_str("        "),
-                        // Reserved for the breaks and boxes added below.
-                        OBJECT_REPLACEMENT => text.push('\u{fffd}'),
-                        _ => {
-                            text.push(c);
-                            after_space = false;
-                        }
-                    }
-                }
-                if text.len() > start {
-                    events.push(Event::Text { range: start..text.len(), node: *node, style: style.clone() });
-                }
-            }
-            InlineItem::LineBreak { style } => {
-                text.push('\n');
-                after_space = true;
-                events.push(Event::Text { range: start..text.len(), node: None, style: style.clone() });
-            }
-            InlineItem::Open { node, style, start } => {
-                events.push(Event::Open { node: *node, style: style.clone(), start: *start });
-            }
-            InlineItem::Close { end } => events.push(Event::Close { end: *end }),
-            InlineItem::OutOfFlow(node) => events.push(Event::OutOfFlow(node)),
-            InlineItem::Float(node) => events.push(Event::Float(node)),
-            InlineItem::Atomic(node) => {
-                text.push(OBJECT_REPLACEMENT);
-                after_space = false;
-                events.push(Event::Atomic { node, end: text.len() });
-            }
-        }
-    }
-    (text, events)
+/// The room a piece takes on a line.
+fn advance(piece: &Piece, basis: f32) -> f32 {
+    let edge = match piece {
+        Piece::Text { shaped, .. } => return shaped.width,
+        Piece::Atomic(atomic) => return atomic.width,
+        Piece::OutOfFlow(_) => return 0.0,
+        Piece::Open { style, start, .. } => left_edge(style, basis, *start),
+        Piece::Close { style, end } => right_edge(style, basis, *end),
+    };
+    edge.margin + edge.inset
 }
 
 impl Layout<'_> {
     /// Cuts inline content into unbreakable chunks. `basis` resolves percentage
     /// padding and margins.
-    fn chunks(&self, items: &[InlineItem], basis: f32, atomic: &dyn Fn(&BoxNode) -> Atomic) -> Vec<Chunk> {
-        let (text, events) = collect(items);
+    fn chunks(
+        &self,
+        items: &[InlineItem],
+        basis: f32,
+        smallest: bool,
+        atomic: &dyn Fn(&BoxNode) -> Atomic,
+    ) -> Vec<Chunk> {
+        let (text, events) = text::collect(items);
         if events.is_empty() {
             return Vec::new();
         }
-        let mut breaks = linebreaks(&text).peekable();
+        let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
         // Words are about this long.
         let mut chunks = Vec::with_capacity(text.len() / 5 + 1);
         let mut chunk = Chunk::default();
@@ -185,7 +165,6 @@ impl Layout<'_> {
             }
             match event {
                 Event::Text { range, node, style } => {
-                    let request = style.font();
                     let mut start = range.start;
                     while start < range.end {
                         if broken {
@@ -194,33 +173,11 @@ impl Layout<'_> {
                         while breaks.next_if(|(at, _)| *at <= start).is_some() {}
                         let next = breaks.peek().copied().filter(|(at, _)| *at <= range.end);
                         let end = next.map_or(range.end, |(at, _)| at);
-                        let forced = next.is_some_and(|(_, kind)| {
-                            // The end of the text also counts as mandatory.
-                            kind == BreakOpportunity::Mandatory && text[..end].ends_with('\n')
-                        });
-                        let content = text[start..end].trim_end_matches('\n');
-                        let shaped = self.shaper.shape(&request, content);
-                        chunk.width += shaped.width;
-                        let trimmed = content.trim_end_matches(' ');
-                        let hangs = style.white_space.collapses_spaces() || style.white_space.wraps();
-                        chunk.trailing = if hangs && trimmed.len() < content.len() {
-                            shaped.width - self.shaper.shape(&request, trimmed).width
-                        } else {
-                            0.0
-                        };
-                        // Nearly all chunks are one word.
-                        if chunk.pieces.is_empty() {
-                            chunk.pieces.reserve_exact(1);
-                        }
-                        chunk.pieces.push(Piece::Text {
-                            text: content.to_owned(),
-                            shaped,
-                            node,
-                            style: style.clone(),
-                        });
+                        let forced = next.is_some_and(|(_, forced)| forced);
+                        self.words(&mut chunk, &text[start..end], node, &style);
                         chunk.solid = true;
                         chunk.forced |= forced;
-                        broken = forced || (next.is_some() && style.white_space.wraps());
+                        broken = forced || (next.is_some() && style.white_space.wraps);
                         start = end;
                     }
                 }
@@ -259,6 +216,231 @@ impl Layout<'_> {
         chunks
     }
 
+    /// Adds text that has no break before its end.
+    fn words(&self, chunk: &mut Chunk, text: &str, node: Option<NodeId>, style: &Style) {
+        let request = style.font();
+        let hangs = style.white_space.hangs();
+        chunk.hyphen = None;
+        let mut text = text.trim_end_matches('\n');
+        if let Some(rest) = text.strip_suffix(SOFT_HYPHEN) {
+            text = rest;
+            chunk.hyphen = Some(self.shaper.shape(&request, hyphen(style)).width);
+        }
+        // Nearly all chunks are one word.
+        if chunk.pieces.is_empty() {
+            chunk.pieces.reserve_exact(1);
+        }
+        chunk.preserved = !text.is_empty() && !style.white_space.collapses_spaces();
+        let cuts = text::cuts_words(style);
+        chunk.cuts |= cuts;
+        let mut add = |content: &str| {
+            let shaped = if content == "\t" {
+                chunk.tabs = true;
+                Rc::default()
+            } else {
+                self.shaper.shape(&request, content)
+            };
+            chunk.width += shaped.width;
+            let trimmed = content.trim_end_matches(text::hangs);
+            chunk.trailing = match () {
+                // A forced break.
+                () if content.is_empty() => chunk.trailing,
+                () if !hangs || trimmed.len() == content.len() => 0.0,
+                () if trimmed.is_empty() => chunk.trailing + shaped.width,
+                () => shaped.width - self.shaper.shape(&request, trimmed).width,
+            };
+            chunk.pieces.push(Piece::Text { text: content.to_owned(), shaped, node, style: style.clone() });
+        };
+        if cuts && text.len() > MAX_CUT {
+            // Cutting a line off takes as long as what it is cut from.
+            let mut start = 0;
+            for (at, cluster) in text.grapheme_indices(true) {
+                let end = at + cluster.len();
+                if cluster == "\t" || end - start > MAX_CUT {
+                    if start < at {
+                        add(&text[start..at]);
+                    }
+                    start = at;
+                }
+                if cluster == "\t" {
+                    add(cluster);
+                    start = end;
+                }
+            }
+            add(&text[start..]);
+        } else if text.contains('\t') {
+            text.split_inclusive('\t').for_each(|part| match part.strip_suffix('\t') {
+                Some("") => add("\t"),
+                Some(before) => {
+                    add(before);
+                    add("\t");
+                }
+                None => add(part),
+            });
+        } else {
+            add(text);
+        }
+    }
+
+    /// Stretches the tabs of a chunk that starts at `x` to the next tab stop:
+    /// <https://drafts.csswg.org/css-text/#tab-size-property>
+    fn tabs(&self, chunk: &mut Chunk, start: f32, basis: f32, block: Option<&Style>) {
+        if !chunk.tabs {
+            return;
+        }
+        let mut x = start;
+        for piece in &mut chunk.pieces {
+            if let Piece::Text { text, shaped, style, .. } = piece
+                && text == "\t"
+            {
+                let request = block.unwrap_or(style).font();
+                let stop = match style.text.tab_size {
+                    TabSize::Px(px) => px,
+                    TabSize::Spaces(count) => count * self.shaper.shape(&request, " ").width,
+                };
+                let least = (self.shaper.shape(&request, "0").width - request.letter_spacing) / 2.0;
+                let mut width = 0.0;
+                if stop > 0.0 {
+                    width = ((x / stop + 0.001).floor() + 1.0) * stop - x;
+                    if width < least {
+                        width += stop;
+                    }
+                }
+                *shaped = Rc::new(ShapedText { width, runs: Vec::new() });
+            }
+            x += advance(piece, basis);
+        }
+        chunk.width = x - start;
+        chunk.trailing = 0.0;
+        for piece in chunk.pieces.iter().rev() {
+            match piece {
+                Piece::Text { text, shaped, style, .. }
+                    if style.white_space.hangs() && text.bytes().all(|b| matches!(b, b' ' | b'\t')) =>
+                {
+                    chunk.trailing += shaped.width;
+                }
+                Piece::OutOfFlow(_) => {}
+                _ => break,
+            }
+        }
+    }
+
+    /// Cuts a word that is wider than `room`, and returns the part that is left
+    /// for the next lines: <https://drafts.csswg.org/css-text/#overflow-wrap-property>
+    fn cut(&self, chunk: &mut Chunk, room: f32, basis: f32) -> Option<Chunk> {
+        let mut x = 0.0;
+        // Whether there is something to leave on this line, and the last place
+        // to cut, as a piece and a part of its text.
+        let mut some = false;
+        let mut found = None;
+        for (index, piece) in chunk.pieces.iter().enumerate() {
+            let end = x + advance(piece, basis);
+            match piece {
+                Piece::Text { text, style, .. } if text::cuts_words(style) => {
+                    if some {
+                        found = Some((index, 0));
+                    }
+                    if end > room + 0.01 {
+                        let at = self.fitting(text, style, room - x);
+                        let first = text.graphemes(true).next().map_or(0, str::len);
+                        let at = if some { at } else { at.max(first) };
+                        if at > 0 {
+                            found = Some((index, at));
+                        }
+                    }
+                    some |= !text.is_empty();
+                }
+                Piece::Text { text, .. } => some |= !text.is_empty(),
+                Piece::Atomic(_) => some = true,
+                _ => {}
+            }
+            if end > room + 0.01 && found.is_some() {
+                break;
+            }
+            x = end;
+        }
+        let (index, at) = found?;
+        let mut rest = chunk.pieces.split_off(index);
+        if let Some(Piece::Text { text, shaped, node, style }) = rest.first_mut()
+            && at > 0
+        {
+            let request = style.font();
+            let kept = text[..at].to_owned();
+            text.drain(..at);
+            *shaped = self.shaper.shape(&request, text);
+            let whole = text.is_empty();
+            let shaped = self.shaper.shape(&request, &kept);
+            let kept = Piece::Text { text: kept, shaped, node: *node, style: style.clone() };
+            chunk.pieces.push(kept);
+            if whole {
+                rest.remove(0);
+            }
+        }
+        // The ends of boxes stay with what they enclose.
+        let ends = rest.iter().take_while(|piece| matches!(piece, Piece::Close { .. })).count();
+        chunk.pieces.extend(rest.drain(..ends));
+        if !rest.iter().any(|piece| matches!(piece, Piece::Text { .. } | Piece::Atomic(_))) {
+            chunk.pieces.append(&mut rest);
+            return None;
+        }
+        let kept: f32 = chunk.pieces.iter().map(|piece| advance(piece, basis)).sum();
+        let rest = Chunk {
+            // Without adding it all up again.
+            width: (chunk.width - kept).max(0.0),
+            pieces: rest,
+            floats: Vec::new(),
+            ..*chunk
+        };
+        (chunk.width, chunk.trailing, chunk.hyphen, chunk.forced) = (kept, 0.0, None, false);
+        Some(rest)
+    }
+
+    /// How much of `text` fits, in whole letters.
+    fn fitting(&self, text: &str, style: &Style, room: f32) -> usize {
+        let request = style.font();
+        let ends: Vec<usize> = text.grapheme_indices(true).map(|(at, c)| at + c.len()).collect();
+        let count = ends.partition_point(|end| {
+            let hangs = style.white_space.hangs();
+            let text = &text[..*end];
+            let text = if hangs { text.trim_end_matches(text::hangs) } else { text };
+            self.shaper.shape(&request, text).width <= room + 0.01
+        });
+        count.checked_sub(1).map_or(0, |last| ends[last])
+    }
+
+    /// The width that makes lines about equally long without adding any:
+    /// <https://drafts.csswg.org/css-text-4/#text-wrap-style>
+    fn balanced(&self, chunks: &[Chunk], width: f32, indent: f32) -> f32 {
+        let count = |limit: f32| {
+            let (mut lines, mut used, mut solid) = (1, indent, false);
+            for chunk in chunks {
+                if solid && used + chunk.width - chunk.trailing > limit + 0.01 {
+                    (lines, used, solid) = (lines + 1, 0.0, false);
+                }
+                used += chunk.width;
+                solid |= chunk.solid;
+                if chunk.forced {
+                    (lines, used, solid) = (lines + 1, 0.0, false);
+                }
+            }
+            lines
+        };
+        let lines = count(width);
+        if !(2..=MAX_BALANCED).contains(&lines) || chunks.iter().any(|c| c.tabs || !c.floats.is_empty()) {
+            return width;
+        }
+        let widest = chunks.iter().map(|chunk| chunk.width - chunk.trailing).fold(0.0, f32::max);
+        let (mut low, mut high) = (widest.min(width), width);
+        if count(low) == lines {
+            return low;
+        }
+        while high - low > 0.5 {
+            let middle = (low + high) / 2.0;
+            if count(middle) > lines { low = middle } else { high = middle }
+        }
+        high
+    }
+
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
     pub fn intrinsic_inline(&self, items: &[InlineItem], indent: f32, intrinsic: Intrinsic) -> f32 {
@@ -269,8 +451,9 @@ impl Layout<'_> {
             align: VerticalAlign::Baseline,
             fragment: None,
         };
-        let (mut widest, mut line, mut trailing) = (0.0f32, indent, 0.0);
-        for chunk in self.chunks(items, 0.0, &measure) {
+        let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, indent, 0.0, false);
+        for mut chunk in self.chunks(items, 0.0, intrinsic == Intrinsic::Min, &measure) {
+            self.tabs(&mut chunk, line, 0.0, None);
             for float in &chunk.floats {
                 let width = self.outer_intrinsic(float, intrinsic);
                 match intrinsic {
@@ -279,12 +462,20 @@ impl Layout<'_> {
                 }
             }
             line += chunk.width;
-            trailing = chunk.trailing;
+            trailing = if chunk.preserved && chunk.forced && intrinsic == Intrinsic::Max {
+                0.0
+            } else {
+                chunk.trailing
+            };
+            preserved = chunk.preserved;
             if chunk.forced || intrinsic == Intrinsic::Min {
                 widest = widest.max(line - trailing);
                 line = 0.0;
                 trailing = 0.0;
             }
+        }
+        if preserved && intrinsic == Intrinsic::Max {
+            trailing = 0.0;
         }
         widest.max(line - trailing).max(0.0)
     }
@@ -318,6 +509,20 @@ impl Layout<'_> {
                 fragment: Some(laid.fragment),
             }
         };
+        let chunks = self.chunks(items, width, false, &atomic);
+        self.fill(chunks, width, height, block, flow)
+    }
+
+    /// Fills lines with chunks. Apart from the above, as few locals as possible
+    /// should be on the stack while boxes in boxes are laid out.
+    fn fill(
+        &self,
+        chunks: Vec<Chunk>,
+        width: f32,
+        height: Option<f32>,
+        block: &Style,
+        flow: &mut Flow,
+    ) -> Contents {
         let strut = self.extent(block);
         let indent = block.text_indent.resolve(width);
         let contents = Contents::default();
@@ -340,7 +545,14 @@ impl Layout<'_> {
         let mut trailing = 0.0;
         let mut tall = line_height;
         let mut solid = false;
-        for mut chunk in self.chunks(items, width, &atomic) {
+        let limit = match block.text.balance && flow.is_empty() {
+            true => self.balanced(&chunks, width, indent),
+            false => f32::INFINITY,
+        };
+        let mut chunks = chunks.into_iter().peekable();
+        // What is left of a word that was cut.
+        let mut rest = None;
+        while let Some(mut chunk) = rest.take().or_else(|| chunks.next()) {
             for float in std::mem::take(&mut chunk.floats) {
                 let room = lines.edges.1 - lines.edges.0 - (used - trailing);
                 if !waiting.is_empty() || (solid && self.float_width(&float, width, height) > room + 0.01) {
@@ -351,7 +563,16 @@ impl Layout<'_> {
                 lines.contents.fragments.push(self.float(&float, top, width, height, flow));
                 lines.edges = flow.free(top, tall, width);
             }
-            let needed = chunk.width - chunk.trailing;
+            self.tabs(&mut chunk, used, width, Some(block));
+            let mut needed = chunk.width - chunk.trailing;
+            if let Some(hyphen) = chunk.hyphen {
+                // The hyphen needs room too, unless the word goes on.
+                let room = lines.edges.1 - lines.edges.0 - used;
+                let whole = needed + chunks.peek().map_or(0.0, |next| next.width - next.trailing);
+                if whole > room + 0.01 {
+                    needed += hyphen;
+                }
+            }
             if !flow.is_empty() {
                 let height = self.chunk_height(&chunk);
                 if solid && height > tall {
@@ -359,12 +580,13 @@ impl Layout<'_> {
                 }
                 tall = tall.max(height);
             }
-            if solid && used + needed > lines.edges.1 - lines.edges.0 + 0.01 {
+            if solid && used + needed > (lines.edges.1 - lines.edges.0).min(limit) + 0.01 {
                 lines.finish(std::mem::take(&mut line), false);
                 lines.next(&mut waiting, line_height, flow);
                 used = 0.0;
                 tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
                 solid = false;
+                self.tabs(&mut chunk, used, width, Some(block));
             }
             if !solid && chunk.solid && !flow.is_empty() {
                 // Without room for even one word, go below the next float.
@@ -372,13 +594,19 @@ impl Layout<'_> {
                 lines.contents.height = top;
                 lines.edges = (left, right);
             }
+            if !solid && chunk.cuts {
+                let room = lines.edges.1 - lines.edges.0 - used;
+                if chunk.width - chunk.trailing > room + 0.01 {
+                    rest = self.cut(&mut chunk, room, width);
+                }
+            }
             used += chunk.width;
             trailing = chunk.trailing;
             solid |= chunk.solid;
             let forced = chunk.forced;
             line.push(chunk);
-            if forced {
-                lines.finish(std::mem::take(&mut line), true);
+            if forced || rest.is_some() {
+                lines.finish(std::mem::take(&mut line), forced);
                 lines.next(&mut waiting, line_height, flow);
                 (used, trailing, tall) = (0.0, 0.0, line_height);
                 solid = false;
@@ -480,17 +708,6 @@ struct Lines<'a> {
 }
 
 impl Lines<'_> {
-    fn advance(&self, piece: &Piece) -> f32 {
-        let edge = match piece {
-            Piece::Text { shaped, .. } => return shaped.width,
-            Piece::Atomic(atomic) => return atomic.width,
-            Piece::OutOfFlow(_) => return 0.0,
-            Piece::Open { style, start, .. } => left_edge(style, self.width, *start),
-            Piece::Close { style, end } => right_edge(style, self.width, *end),
-        };
-        edge.margin + edge.inset
-    }
-
     /// Puts a box in a group, and works out its place in there.
     fn align(
         &self,
@@ -583,9 +800,16 @@ impl Lines<'_> {
     /// Places a line. `last` lines are not justified.
     fn finish(&mut self, chunks: Vec<Chunk>, last: bool) {
         let solid = chunks.iter().any(|chunk| chunk.solid);
+        let hyphen = !last && chunks.last().is_some_and(|chunk| chunk.hyphen.is_some());
         let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
         pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
         self.trim_end(&mut pieces);
+        // Other spaces hang past the edge.
+        let (hung, spaces) = self.trailing(&pieces);
+        let hung = if last { 0.0 } else { hung };
+        if hyphen {
+            self.hyphenate(&mut pieces);
+        }
         if self.block.ellipsis {
             self.truncate(&mut pieces);
         }
@@ -597,18 +821,28 @@ impl Lines<'_> {
 
         let (left, right) = self.edges;
         let indent = std::mem::take(&mut self.indent);
-        let used: f32 = indent + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>();
+        let used: f32 = indent + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() - hung;
         let spare = (right - left - used).max(0.0);
         let start = left + indent;
         let mut x = start;
         let mut gap = 0.0;
-        match self.block.text_align {
+        let align = match (self.block.text_align, self.block.text.align_last) {
+            (_, Some(align)) if last => align,
+            (TextAlign::Justify, _) if last => TextAlign::Start,
+            (align, _) => align,
+        };
+        // What comes before a tab stays where it is.
+        let is_tab = |piece: &Piece| matches!(piece, Piece::Text { text, .. } if text == "\t");
+        let end = pieces.len() - spaces;
+        let stretched = pieces.iter().rposition(is_tab).map_or(0, |tab| tab + 1).min(end)..end;
+        let stretches = self.block.text.justifies;
+        match align {
             TextAlign::Start => {}
             TextAlign::Center => x += spare / 2.0,
             TextAlign::End => x += spare,
-            TextAlign::Justify if last => {}
-            TextAlign::Justify => {
-                let gaps = pieces.iter().filter(|piece| ends_in_space(piece)).count();
+            TextAlign::Justify | TextAlign::JustifyAll if !stretches => {}
+            TextAlign::Justify | TextAlign::JustifyAll => {
+                let gaps: usize = pieces[stretched.clone()].iter().map(final_spaces).sum();
                 gap = if gaps > 0 { spare / gaps as f32 } else { 0.0 };
             }
         }
@@ -622,9 +856,9 @@ impl Lines<'_> {
             (open.first, open.start, open.baseline) = (false, x, baseline);
         }
         let own_baseline = top + groups[0].baseline;
-        for piece in pieces {
+        for (index, piece) in pieces.into_iter().enumerate() {
             let baseline = open.last().map_or(own_baseline, |open| open.baseline);
-            let gap = if ends_in_space(&piece) { gap } else { 0.0 };
+            let gap = if stretched.contains(&index) { gap * final_spaces(&piece) as f32 } else { 0.0 };
             // Text nearly always has the style of the box around it.
             let (own, metrics) = match open.last() {
                 Some(open) => (open.style.clone(), open.metrics),
@@ -725,7 +959,7 @@ impl Lines<'_> {
         let shaper = self.layout.shaper;
         let width = self.edges.1 - self.edges.0;
         let mut used = self.indent;
-        if used + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>() <= width + 0.01 {
+        if used + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() <= width + 0.01 {
             return;
         }
         let ellipsis = shaper.shape(&self.block.font(), "…");
@@ -734,7 +968,7 @@ impl Lines<'_> {
         let mut first = true;
         let mut cut = pieces.len();
         for (index, piece) in pieces.iter_mut().enumerate() {
-            let end = used + self.advance(piece);
+            let end = used + advance(piece, self.width);
             match piece {
                 Piece::Text { text, shaped, style, .. } if end > limit => {
                     let request = style.font();
@@ -781,14 +1015,27 @@ impl Lines<'_> {
         pieces.extend(ends);
     }
 
+    /// Shows the hyphen of a word that goes on in the next line.
+    fn hyphenate(&self, pieces: &mut [Piece]) {
+        let last = pieces.iter_mut().rev().find_map(|piece| match piece {
+            Piece::Text { text, shaped, style, .. } => Some((text, shaped, style)),
+            _ => None,
+        });
+        if let Some((text, shaped, style)) = last {
+            text.push_str(hyphen(style));
+            *shaped = self.layout.shaper.shape(&style.font(), text);
+        }
+    }
+
     /// Removes the spaces at the end of a line, so that alignment and
     /// underlines ignore them.
     fn trim_end(&self, pieces: &mut [Piece]) {
         for piece in pieces.iter_mut().rev() {
             match piece {
+                Piece::Text { text, .. } if text.is_empty() => {}
                 Piece::Text { text, shaped, style, .. } => {
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
-                        text.truncate(text.trim_end_matches(' ').len());
+                        text.truncate(text.trim_end_matches(text::hangs).len());
                         *shaped = self.layout.shaper.shape(&style.font(), text);
                     }
                     return;
@@ -797,6 +1044,31 @@ impl Lines<'_> {
                 Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
             }
         }
+    }
+
+    /// The width of the spaces that hang at the end of a line, and how many
+    /// pieces are nothing else.
+    fn trailing(&self, pieces: &[Piece]) -> (f32, usize) {
+        let mut width = 0.0;
+        for (index, piece) in pieces.iter().enumerate().rev() {
+            match piece {
+                Piece::Text { text, shaped, style, .. } if style.white_space.hangs() => {
+                    let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c));
+                    width += shaped.width;
+                    if !kept.is_empty() {
+                        if kept.len() == text.len() {
+                            width -= shaped.width;
+                        } else {
+                            width -= self.layout.shaper.shape(&style.font(), kept).width;
+                        }
+                        return (width, pieces.len() - index);
+                    }
+                }
+                Piece::Text { .. } | Piece::Atomic(_) => return (width, pieces.len() - index - 1),
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
+            }
+        }
+        (width, pieces.len())
     }
 
     /// Makes the fragment of an inline box, or of its part on one line, now
@@ -832,7 +1104,15 @@ impl Lines<'_> {
     }
 }
 
-/// Whether a word is followed by a space that can grow to justify the line.
-fn ends_in_space(piece: &Piece) -> bool {
-    matches!(piece, Piece::Text { text, style, .. } if style.white_space.collapses_spaces() && text.ends_with(' '))
+/// What shows where a line ends within a word.
+fn hyphen(style: &ComputedStyle) -> &str {
+    style.text.hyphen.as_deref().unwrap_or(HYPHEN)
+}
+
+/// The number of spaces after a word, which can grow to justify the line.
+fn final_spaces(piece: &Piece) -> usize {
+    match piece {
+        Piece::Text { text, .. } => text.len() - text.trim_end_matches(' ').len(),
+        _ => 0,
+    }
 }

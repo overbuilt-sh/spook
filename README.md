@@ -22,7 +22,7 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 | `html` | Decoding, tokenizing and tree building, for HTML and XML | `dom` |
 | `css` | Syntax, selectors, cascade, computed values | `dom` |
 | `text` | Font matching, shaping, glyph outlines | `css` |
-| `layout` | Box generation; block, inline and flex layout | `dom`, `css`, `text` |
+| `layout` | Box generation; block, inline, flex, grid and table layout | `dom`, `css`, `text` |
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
 | `net` | HTTP, HTTPS and file loading | |
@@ -35,8 +35,8 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 
 HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,
 block and inline layout, flexbox, grid, tables, floats, positioning and stacking, clipping, opacity, transforms,
-shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, system fonts
-with fallback, links, history and tabs.
+shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
+word breaking and letter case, system fonts with fallback, links, history and tabs.
 
 ## Not yet
 

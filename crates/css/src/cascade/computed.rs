@@ -5,10 +5,11 @@ use crate::values::background::{BackgroundSize, BackgroundStyle, LayerValues, Sh
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
+use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
     BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
-    LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, Value,
+    LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, TextStyle, Value,
     VerticalAlign, WhiteSpace,
 };
 use std::cell::OnceCell;
@@ -65,6 +66,7 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub text: TextStyle,
     pub list_style: ListStyle,
     pub list_inside: bool,
     pub list_image: Option<Rc<str>>,
@@ -224,7 +226,8 @@ impl Default for ComputedStyle {
             font_family,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
-            white_space: WhiteSpace::Normal,
+            white_space: WhiteSpace::NORMAL,
+            text: TextStyle::default(),
             list_style: ListStyle::Named(disc),
             list_inside: false,
             list_image: None,
@@ -295,6 +298,9 @@ pub struct FontRequest {
     pub style: FontStyle,
     /// Pixels per em.
     pub size: f32,
+    /// Added after every letter and every space.
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
 }
 
 /// Measures `1ex` and `1ch` in a font, in pixels.
@@ -312,7 +318,9 @@ struct Context<'a> {
 
 impl Context<'_> {
     fn font_units(&self) -> [f32; 2] {
-        *self.measured.get_or_init(|| (self.units)(&self.font))
+        *self.measured.get_or_init(|| {
+            (self.units)(&FontRequest { letter_spacing: 0.0, word_spacing: 0.0, ..self.font.clone() })
+        })
     }
 
     /// Resolves everything but percentages.
@@ -356,6 +364,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text: parent.text.clone(),
             list_style: parent.list_style.clone(),
             list_inside: parent.list_inside,
             list_image: parent.list_image.clone(),
@@ -481,6 +490,8 @@ impl ComputedStyle {
             weight: self.font_weight,
             style: self.font_style,
             size: self.font_size,
+            letter_spacing: self.text.letter_spacing.resolve(self.font_size),
+            word_spacing: self.text.word_spacing.resolve(self.font_size),
         }
     }
 
@@ -541,6 +552,20 @@ impl ComputedStyle {
                 | Longhand::LineHeight
                 | Longhand::TextAlign
                 | Longhand::WhiteSpace
+                | Longhand::WhiteSpaceCollapse
+                | Longhand::TextWrapMode
+                | Longhand::TextWrapStyle
+                | Longhand::LetterSpacing
+                | Longhand::WordSpacing
+                | Longhand::TextTransform
+                | Longhand::TabSize
+                | Longhand::OverflowWrap
+                | Longhand::WordBreak
+                | Longhand::LineBreak
+                | Longhand::Hyphens
+                | Longhand::HyphenateCharacter
+                | Longhand::TextJustify
+                | Longhand::TextAlignLast
                 | Longhand::ListStyle
                 | Longhand::ListInside
                 | Longhand::BorderCollapse
@@ -636,6 +661,29 @@ impl ComputedStyle {
             }
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
+            (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
+                self.white_space.spaces = space.spaces;
+            }
+            (Longhand::TextWrapMode, Value::Flag(wraps)) => self.white_space.wraps = *wraps,
+            (Longhand::TextWrapStyle, Value::Flag(balance)) => self.text.balance = *balance,
+            (Longhand::LetterSpacing, _) => self.text.letter_spacing = length(),
+            (Longhand::WordSpacing, _) => self.text.word_spacing = length(),
+            (Longhand::TextTransform, Value::TextTransform(transform)) => self.text.transform = *transform,
+            (Longhand::TabSize, Value::Number(count)) => self.text.tab_size = TabSize::Spaces(*count),
+            (Longhand::TabSize, _) => {
+                self.text.tab_size = TabSize::Px(length().resolve(font_size).max(0.0));
+            }
+            (Longhand::OverflowWrap, Value::OverflowWrap(wrap)) => self.text.overflow_wrap = *wrap,
+            (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
+            (Longhand::LineBreak, Value::Flag(anywhere)) => self.text.breaks_anywhere = *anywhere,
+            (Longhand::Hyphens, Value::Flag(on)) => self.text.hyphens = *on,
+            (Longhand::HyphenateCharacter, Value::ListStyle(ListStyle::Text(text))) => {
+                self.text.hyphen = Some(text.clone());
+            }
+            (Longhand::HyphenateCharacter, _) => self.text.hyphen = None,
+            (Longhand::TextJustify, Value::Flag(on)) => self.text.justifies = *on,
+            (Longhand::TextAlignLast, Value::TextAlign(align)) => self.text.align_last = Some(*align),
+            (Longhand::TextAlignLast, _) => self.text.align_last = None,
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
             (Longhand::ListInside, Value::Flag(inside)) => self.list_inside = *inside,
             (Longhand::BorderCollapse, Value::Flag(collapse)) => self.table.collapse = *collapse,
@@ -887,6 +935,20 @@ impl ComputedStyle {
             }
             Longhand::VerticalAlign => self.vertical_align = from.vertical_align.clone(),
             Longhand::WhiteSpace => self.white_space = from.white_space,
+            Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
+            Longhand::TextWrapMode => self.white_space.wraps = from.white_space.wraps,
+            Longhand::TextWrapStyle => self.text.balance = from.text.balance,
+            Longhand::LetterSpacing => self.text.letter_spacing = from.text.letter_spacing.clone(),
+            Longhand::WordSpacing => self.text.word_spacing = from.text.word_spacing.clone(),
+            Longhand::TextTransform => self.text.transform = from.text.transform,
+            Longhand::TabSize => self.text.tab_size = from.text.tab_size,
+            Longhand::OverflowWrap => self.text.overflow_wrap = from.text.overflow_wrap,
+            Longhand::WordBreak => self.text.word_break = from.text.word_break,
+            Longhand::LineBreak => self.text.breaks_anywhere = from.text.breaks_anywhere,
+            Longhand::Hyphens => self.text.hyphens = from.text.hyphens,
+            Longhand::HyphenateCharacter => self.text.hyphen = from.text.hyphen.clone(),
+            Longhand::TextJustify => self.text.justifies = from.text.justifies,
+            Longhand::TextAlignLast => self.text.align_last = from.text.align_last,
             Longhand::ListStyle => self.list_style = from.list_style.clone(),
             Longhand::ListInside => self.list_inside = from.list_inside,
             Longhand::BorderCollapse => self.table.collapse = from.table.collapse,

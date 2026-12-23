@@ -439,7 +439,7 @@ impl Layout<'_> {
                     let part = match parent.text_align {
                         TextAlign::Center => 0.5,
                         TextAlign::End => 1.0,
-                        TextAlign::Start | TextAlign::Justify => 0.0,
+                        TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => 0.0,
                     };
                     place.x = left + (right - left).max(0.0) * part;
                     place.width = 0.0;

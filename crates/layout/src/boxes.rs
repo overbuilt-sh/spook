@@ -6,6 +6,7 @@ use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
 use crate::{Picture, Pictures};
 use spook_css::content::ContentItem;
+use spook_css::text::TextTransform;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
     StyleMap, TextAlign, WhiteSpace,
@@ -426,9 +427,11 @@ impl Builder<'_> {
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         let mut style = own.cloned().unwrap_or_else(|| ComputedStyle::inheriting(item));
         style.display = Display::Inline;
-        style.white_space = WhiteSpace::Pre;
+        style.white_space = WhiteSpace::PRE;
+        style.text.transform = TextTransform::default();
         style.text_indent = LengthPercentage::ZERO;
         style.text_align = TextAlign::Start;
+        style.text.align_last = None;
         let style = Rc::new(style);
         let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
         let mut content = Vec::new();
@@ -596,7 +599,8 @@ fn has_edges(style: &ComputedStyle) -> bool {
 /// Whether text is more than spaces that collapse.
 fn is_solid(text: &str, style: &ComputedStyle) -> bool {
     !text.is_empty()
-        && (!style.white_space.collapses_spaces() || !text.bytes().all(|b| b.is_ascii_whitespace()))
+        && (!style.white_space.collapses_spaces()
+            || !text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
 }
 
 /// Whether inline content has any line with a height:

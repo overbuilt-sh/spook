@@ -1,6 +1,6 @@
 use crate::database::FontDatabase;
 use crate::{FaceId, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper};
-use harfrust::{Buffer, ShapeOptions, ShaperFont, shape};
+use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::{FontFamily, FontStyle};
 use std::cell::RefCell;
@@ -11,6 +11,7 @@ use std::rc::Rc;
 const MAX_CACHED_WORDS: usize = 50_000;
 
 type FaceKey = (usize, u16);
+type WordKey = (usize, [u32; 3]);
 type Recent = (Rc<[FontFamily]>, u16, FontStyle, usize);
 
 /// The system's fonts, with caches for one thread.
@@ -28,8 +29,8 @@ struct Cache {
     recent: [Option<Recent>; 4],
     next_recent: usize,
     selections: Vec<Selection>,
-    /// Shaped words by selection and size.
-    words: HashMap<(usize, u32), HashMap<Box<str>, Rc<ShapedText>>>,
+    /// Shaped words by selection, size and spacing.
+    words: HashMap<WordKey, HashMap<Box<str>, Rc<ShapedText>>>,
     word_count: usize,
 }
 
@@ -136,7 +137,13 @@ impl Cache {
         found
     }
 
-    fn shape(&mut self, database: &FontDatabase, selection: usize, size: f32, text: &str) -> ShapedText {
+    fn shape(
+        &mut self,
+        database: &FontDatabase,
+        selection: usize,
+        request: &FontRequest,
+        text: &str,
+    ) -> ShapedText {
         let Some(primary) = self.selections[selection].faces.first().copied() else {
             return ShapedText::default();
         };
@@ -152,6 +159,11 @@ impl Cache {
                 runs.push((face, at));
             }
         }
+        // Letters that are spaced out do not join.
+        let ligatures = [b"liga", b"clig", b"dlig", b"hlig", b"calt"];
+        let off = ligatures.map(|tag| Feature::new(Tag::new(tag), 0, ..));
+        let features = if request.letter_spacing == 0.0 { &[][..] } else { &off[..] };
+        let is_spaced = request.letter_spacing != 0.0 || request.word_spacing != 0.0;
         let mut shaped = ShapedText::default();
         for (index, (face, start)) in runs.iter().enumerate() {
             let end = runs.get(index + 1).map_or(text.len(), |r| r.1);
@@ -159,23 +171,42 @@ impl Cache {
             let mut buffer = Buffer::new();
             buffer.push_str(&text[*start..end]);
             buffer.guess_segment_properties();
-            if shape(&ShaperFont::new(font), &mut buffer, ShapeOptions::new()).is_err() {
+            if shape(&ShaperFont::new(font), &mut buffer, ShapeOptions::new().features(features)).is_err() {
                 continue;
             }
-            let scale = size / f32::from(font.units_per_em());
+            let scale = request.size / f32::from(font.units_per_em());
             let mut glyphs = Vec::with_capacity(buffer.len());
-            for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            let infos = buffer.glyph_infos();
+            for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
                 glyphs.push(Glyph {
                     id: info.glyph_id,
                     x: shaped.width + position.x_offset as f32 * scale,
                     y: -position.y_offset as f32 * scale,
                 });
                 shaped.width += position.x_advance as f32 * scale;
+                let ends = infos.get(index + 1).is_none_or(|next| next.cluster != info.cluster);
+                if is_spaced && ends {
+                    let c =
+                        text[*start..end].get(info.cluster as usize..).and_then(|rest| rest.chars().next());
+                    shaped.width += c.map_or(0.0, |c| spacing(request, c));
+                }
             }
             shaped.runs.push(GlyphRun { face: *face, glyphs });
         }
         shaped
     }
+}
+
+/// The space that goes after a character on top of its own width.
+fn spacing(request: &FontRequest, c: char) -> f32 {
+    let unseen = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    // Scripts whose letters join stay joined.
+    let joined = matches!(c, '\u{600}'..='\u{77f}' | '\u{7c0}'..='\u{7ff}' | '\u{840}'..='\u{8ff}'
+        | '\u{1800}'..='\u{18af}' | '\u{a840}'..='\u{a87f}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}');
+    let letter = if unseen || joined { 0.0 } else { request.letter_spacing };
+    let separates = matches!(c, ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}');
+    letter + if separates { request.word_spacing } else { 0.0 }
 }
 
 fn is_mark(c: char) -> bool {
@@ -212,11 +243,11 @@ impl TextShaper for Fonts {
     fn shape(&self, request: &FontRequest, text: &str) -> Rc<ShapedText> {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
-        let key = (selection, request.size.to_bits());
+        let key = (selection, [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits));
         if let Some(shaped) = cache.words.get(&key).and_then(|words| words.get(text)) {
             return shaped.clone();
         }
-        let shaped = Rc::new(cache.shape(self.database, selection, request.size, text));
+        let shaped = Rc::new(cache.shape(self.database, selection, request, text));
         if cache.word_count >= MAX_CACHED_WORDS {
             cache.words.clear();
             cache.word_count = 0;

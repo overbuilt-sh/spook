@@ -15,6 +15,7 @@ spook-dom.workspace = true
 spook-text.workspace = true
 unicode-linebreak.workspace = true
 unicode-properties.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 spook-html.workspace = true

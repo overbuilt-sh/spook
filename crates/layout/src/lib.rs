@@ -4,7 +4,8 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: scrolling inside boxes, and right-to-left text.
+//! Known gaps: scrolling inside boxes, right-to-left text, hyphenation without
+//! soft hyphens, and `line-break` other than `anywhere`.
 
 mod block;
 mod boxes;

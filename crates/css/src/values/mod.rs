@@ -9,10 +9,12 @@ pub mod counter_style;
 pub mod grid;
 pub mod image;
 mod property;
+pub mod text;
 pub mod transform;
 
 pub use color::Color;
 pub use property::{Declaration, Longhand, Unparsed, Value, parse_property, wide_keyword};
+pub use text::{TextStyle, WhiteSpace};
 
 use crate::syntax::Cursor;
 use calc::Calc;
@@ -260,6 +262,8 @@ pub enum TextAlign {
     Center,
     End,
     Justify,
+    /// The last line as well.
+    JustifyAll,
 }
 
 /// <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
@@ -275,29 +279,6 @@ pub enum VerticalAlign {
     Bottom,
     /// Above the baseline. Percentages are of the line height.
     Raise(LengthPercentage),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WhiteSpace {
-    Normal,
-    NoWrap,
-    Pre,
-    PreWrap,
-    PreLine,
-}
-
-impl WhiteSpace {
-    pub fn collapses_spaces(self) -> bool {
-        matches!(self, Self::Normal | Self::NoWrap | Self::PreLine)
-    }
-
-    pub fn preserves_newlines(self) -> bool {
-        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
-    }
-
-    pub fn wraps(self) -> bool {
-        !matches!(self, Self::NoWrap | Self::Pre)
-    }
 }
 
 /// Properties of flex containers and their items. Grids share most of them.

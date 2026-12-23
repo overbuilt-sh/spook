@@ -7,6 +7,7 @@ use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
+use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
@@ -42,6 +43,20 @@ pub enum Longhand {
     TextDecoration,
     VerticalAlign,
     WhiteSpace,
+    WhiteSpaceCollapse,
+    TextWrapMode,
+    TextWrapStyle,
+    LetterSpacing,
+    WordSpacing,
+    TextTransform,
+    TabSize,
+    OverflowWrap,
+    WordBreak,
+    LineBreak,
+    Hyphens,
+    HyphenateCharacter,
+    TextJustify,
+    TextAlignLast,
     ListStyle,
     /// Whether markers are part of the text.
     ListInside,
@@ -172,6 +187,9 @@ pub enum Value {
     /// Raises an inline box by a length.
     Raise(Length),
     WhiteSpace(WhiteSpace),
+    TextTransform(TextTransform),
+    OverflowWrap(OverflowWrap),
+    WordBreak(WordBreak),
     ListStyle(ListStyle),
     /// The address of a picture.
     Url(Option<Rc<str>>),
@@ -286,6 +304,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
         "flex-flow" => flex_flow(cursor),
+        "text-wrap" => text_wrap(cursor),
         "gap" | "grid-gap" => gap(cursor),
         "place-content" => place(cursor, &targets, distribute),
         "place-items" | "place-self" => place(cursor, &targets, align),
@@ -423,6 +442,21 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-decoration" | "text-decoration-line" => vec![Longhand::TextDecoration],
         "vertical-align" => vec![Longhand::VerticalAlign],
         "white-space" => vec![Longhand::WhiteSpace],
+        "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
+        "text-wrap" => vec![Longhand::TextWrapMode, Longhand::TextWrapStyle],
+        "text-wrap-mode" => vec![Longhand::TextWrapMode],
+        "text-wrap-style" => vec![Longhand::TextWrapStyle],
+        "letter-spacing" => vec![Longhand::LetterSpacing],
+        "word-spacing" => vec![Longhand::WordSpacing],
+        "text-transform" => vec![Longhand::TextTransform],
+        "tab-size" | "-moz-tab-size" => vec![Longhand::TabSize],
+        "overflow-wrap" | "word-wrap" => vec![Longhand::OverflowWrap],
+        "word-break" => vec![Longhand::WordBreak],
+        "line-break" => vec![Longhand::LineBreak],
+        "hyphens" | "-webkit-hyphens" => vec![Longhand::Hyphens],
+        "hyphenate-character" | "-webkit-hyphenate-character" => vec![Longhand::HyphenateCharacter],
+        "text-justify" => vec![Longhand::TextJustify],
+        "text-align-last" => vec![Longhand::TextAlignLast],
         "list-style" => vec![Longhand::ListStyle, Longhand::ListInside, Longhand::ListImage],
         "list-style-type" => vec![Longhand::ListStyle],
         "list-style-position" => vec![Longhand::ListInside],
@@ -680,12 +714,110 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 size_keyword(&mut cursor, "none")?
             }
         }
+        Longhand::WhiteSpaceCollapse => keyword(
+            &mut cursor,
+            &[
+                ("collapse", white_space(Spaces::Collapse, true)),
+                ("preserve-breaks", white_space(Spaces::PreserveBreaks, true)),
+                ("preserve", white_space(Spaces::Preserve, true)),
+                ("break-spaces", white_space(Spaces::BreakSpaces, true)),
+            ],
+        )?,
+        Longhand::TextWrapMode => flag(&mut cursor, "wrap", "nowrap")?,
+        Longhand::TextWrapStyle => keyword(
+            &mut cursor,
+            &[
+                ("balance", Value::Flag(true)),
+                ("auto", Value::Flag(false)),
+                ("stable", Value::Flag(false)),
+                ("pretty", Value::Flag(false)),
+                ("avoid-orphans", Value::Flag(false)),
+            ],
+        )?,
+        Longhand::LetterSpacing | Longhand::WordSpacing => match length(&mut cursor) {
+            Some(length) => Value::Length(length),
+            None => keyword(&mut cursor, &[("normal", Value::Length(Length::Px(0.0)))])?,
+        },
+        Longhand::TextTransform => return text_transform(cursor),
+        Longhand::TabSize => match number(&mut cursor) {
+            Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
+            None => non_negative(&mut cursor)?,
+        },
+        Longhand::OverflowWrap => {
+            let wrap = Value::OverflowWrap;
+            keyword(
+                &mut cursor,
+                &[
+                    ("normal", wrap(OverflowWrap::Normal)),
+                    ("break-word", wrap(OverflowWrap::BreakWord)),
+                    ("anywhere", wrap(OverflowWrap::Anywhere)),
+                ],
+            )?
+        }
+        Longhand::WordBreak => {
+            let word = Value::WordBreak;
+            keyword(
+                &mut cursor,
+                &[
+                    ("normal", word(WordBreak::Normal)),
+                    ("break-all", word(WordBreak::BreakAll)),
+                    ("keep-all", word(WordBreak::KeepAll)),
+                    ("break-word", word(WordBreak::BreakWord)),
+                ],
+            )?
+        }
+        Longhand::LineBreak => keyword(
+            &mut cursor,
+            &[
+                ("anywhere", Value::Flag(true)),
+                ("auto", Value::Flag(false)),
+                ("loose", Value::Flag(false)),
+                ("normal", Value::Flag(false)),
+                ("strict", Value::Flag(false)),
+            ],
+        )?,
+        Longhand::HyphenateCharacter => match cursor.next()? {
+            Token::String(text) => Value::ListStyle(ListStyle::Text(text.as_str().into())),
+            Token::Ident(word) if word.eq_ignore_ascii_case("auto") => Value::Auto,
+            _ => return None,
+        },
+        Longhand::TextJustify => keyword(
+            &mut cursor,
+            &[
+                ("auto", Value::Flag(true)),
+                ("inter-word", Value::Flag(true)),
+                ("inter-character", Value::Flag(true)),
+                ("distribute", Value::Flag(true)),
+                ("none", Value::Flag(false)),
+            ],
+        )?,
+        // Words are only broken where the page has soft hyphens, which is what
+        // `auto` comes to without a dictionary.
+        Longhand::Hyphens => keyword(
+            &mut cursor,
+            &[("manual", Value::Flag(true)), ("auto", Value::Flag(true)), ("none", Value::Flag(false))],
+        )?,
+        Longhand::TextAlignLast => keyword(
+            &mut cursor,
+            &[
+                ("auto", Value::Auto),
+                ("left", Value::TextAlign(TextAlign::Start)),
+                ("start", Value::TextAlign(TextAlign::Start)),
+                ("center", Value::TextAlign(TextAlign::Center)),
+                ("right", Value::TextAlign(TextAlign::End)),
+                ("end", Value::TextAlign(TextAlign::End)),
+                ("justify", Value::TextAlign(TextAlign::Justify)),
+                ("match-parent", Value::Inherit),
+            ],
+        )?,
         Longhand::TextAlign => keyword(
             &mut cursor,
             &[
                 ("left", Value::TextAlign(TextAlign::Start)),
                 ("start", Value::TextAlign(TextAlign::Start)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
+                ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
+                ("match-parent", Value::Inherit),
                 ("center", Value::TextAlign(TextAlign::Center)),
                 ("-webkit-center", Value::TextAlign(TextAlign::Center)),
                 ("right", Value::TextAlign(TextAlign::End)),
@@ -696,12 +828,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::WhiteSpace => keyword(
             &mut cursor,
             &[
-                ("normal", Value::WhiteSpace(WhiteSpace::Normal)),
-                ("nowrap", Value::WhiteSpace(WhiteSpace::NoWrap)),
-                ("pre", Value::WhiteSpace(WhiteSpace::Pre)),
-                ("pre-wrap", Value::WhiteSpace(WhiteSpace::PreWrap)),
-                ("break-spaces", Value::WhiteSpace(WhiteSpace::PreWrap)),
-                ("pre-line", Value::WhiteSpace(WhiteSpace::PreLine)),
+                ("normal", white_space(Spaces::Collapse, true)),
+                ("nowrap", white_space(Spaces::Collapse, false)),
+                ("pre", white_space(Spaces::Preserve, false)),
+                ("pre-wrap", white_space(Spaces::Preserve, true)),
+                ("break-spaces", white_space(Spaces::BreakSpaces, true)),
+                ("pre-line", white_space(Spaces::PreserveBreaks, true)),
             ],
         )?,
         Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
@@ -1111,6 +1243,21 @@ fn gap_length(cursor: &mut Cursor) -> Option<Value> {
     non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::Length(Length::Px(0.0)))]))
 }
 
+fn text_wrap(cursor: Cursor) -> Parsed {
+    let (mut mode, mut style) = (Value::Flag(true), Value::Flag(false));
+    let mut words = 0;
+    for word in cursor.tokens().split(|token| *token == Token::Whitespace).filter(|word| !word.is_empty()) {
+        words += 1;
+        let read = |property| single(Cursor::new(word), property);
+        match read(Longhand::TextWrapMode) {
+            Some(value) => mode = value,
+            None => style = read(Longhand::TextWrapStyle)?,
+        }
+    }
+    let both = vec![(Longhand::TextWrapMode, mode), (Longhand::TextWrapStyle, style)];
+    (1..=2).contains(&words).then_some(both)
+}
+
 fn gap(mut cursor: Cursor) -> Parsed {
     let row = gap_length(&mut cursor)?;
     cursor.skip_whitespace();
@@ -1223,6 +1370,36 @@ fn distribute(cursor: &mut Cursor) -> Option<Value> {
 }
 
 /// Tables are laid out as plain blocks for now.
+fn white_space(spaces: Spaces, wraps: bool) -> Value {
+    Value::WhiteSpace(WhiteSpace { spaces, wraps })
+}
+
+/// <https://drafts.csswg.org/css-text/#text-transform-property>
+fn text_transform(mut cursor: Cursor) -> Option<Value> {
+    let mut transform = TextTransform::default();
+    let mut words = 0;
+    cursor.skip_whitespace();
+    while let Some(token) = cursor.next() {
+        let Token::Ident(word) = token else { return None };
+        let case = &mut transform.case;
+        let is_new = match word.to_ascii_lowercase().as_str() {
+            "none" if words == 0 && cursor.is_empty() => true,
+            "uppercase" => case.replace(Case::Upper).is_none(),
+            "lowercase" => case.replace(Case::Lower).is_none(),
+            "capitalize" => case.replace(Case::Capitalize).is_none(),
+            "full-width" => !std::mem::replace(&mut transform.full_width, true),
+            "full-size-kana" => !std::mem::replace(&mut transform.full_size_kana, true),
+            _ => false,
+        };
+        if !is_new {
+            return None;
+        }
+        words += 1;
+        cursor.skip_whitespace();
+    }
+    (words > 0).then_some(Value::TextTransform(transform))
+}
+
 /// One of two keywords, the first of which counts as true.
 fn flag(cursor: &mut Cursor, yes: &str, no: &str) -> Option<Value> {
     keyword(cursor, &[(yes, Value::Flag(true)), (no, Value::Flag(false))])

@@ -13,7 +13,10 @@ impl TextShaper for FixedFont {
         FontMetrics { ascent: size * 0.75, descent: size * 0.25, line_gap: 0.0, x_height: size / 2.0 }
     }
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
-        Rc::new(ShapedText { width: text.chars().count() as f32 * font.size / 2.0, runs: vec![] })
+        Rc::new(ShapedText {
+            width: text.chars().count() as f32 * (font.size / 2.0 + font.letter_spacing),
+            runs: vec![],
+        })
     }
 }
 
@@ -589,4 +592,70 @@ fn missing_table_parts_are_added() {
     assert_eq!(boxes("p{margin:0}", cells, "b"), [[10.0, 0.0, 10.0, 20.0]]);
     let row = "<div style='display:table'>x<p id=a style='display:table-row'>a</p></div>";
     assert_eq!(texts("", row).iter().map(|t| t[1]).collect::<Vec<_>>(), [0.0, 20.0]);
+}
+
+/// Where the pieces of text are, as [x, y, width].
+fn words(css: &str, body: &str) -> Vec<[f32; 3]> {
+    texts(css, body).iter().map(|[x, y, width, _]| [*x, *y, *width]).collect()
+}
+
+#[test]
+fn long_words_are_cut_if_asked() {
+    let html = "<p>a bbbbbbb";
+    assert_eq!(words("p{width:50px}", html), [[0.0, 0.0, 10.0], [0.0, 20.0, 70.0]]);
+    let cut = [[0.0, 0.0, 10.0], [0.0, 20.0, 50.0], [0.0, 40.0, 20.0]];
+    assert_eq!(words("p{width:50px;overflow-wrap:anywhere}", html), cut);
+    let all = words("p{width:50px;word-break:break-all}", html);
+    assert_eq!((all.len(), all.last()), (8, Some(&[30.0, 20.0, 10.0])));
+    // Only `anywhere` makes the smallest width smaller.
+    let width = |wrap: &str| {
+        boxes(&format!("#t{{float:left;overflow-wrap:{wrap}}}"), "<p style=width:0><b id=t>abc", "t")[0][2]
+    };
+    assert_eq!((width("break-word"), width("anywhere")), (30.0, 10.0));
+}
+
+#[test]
+fn cutting_long_words_takes_linear_time() {
+    let html = format!("<p>{}", "a".repeat(200_000));
+    assert_eq!(words("p{overflow-wrap:break-word}", &html).last().unwrap()[1], 9_999.0 * 20.0);
+}
+
+#[test]
+fn preserved_spaces_hang_or_wrap() {
+    let html = "<p>aa    b";
+    assert_eq!(words("p{width:30px;white-space:pre-wrap}", html).last(), Some(&[0.0, 20.0, 10.0]));
+    assert_eq!(words("p{width:30px;white-space:break-spaces}", html).last(), Some(&[0.0, 40.0, 10.0]));
+}
+
+#[test]
+fn tabs_go_to_the_next_stop() {
+    assert_eq!(words("p{white-space:pre;tab-size:4}", "<p>ab\tc").last(), Some(&[40.0, 0.0, 10.0]));
+    assert_eq!(words("p{white-space:pre;tab-size:25px}", "<p>ab\tc").last(), Some(&[25.0, 0.0, 10.0]));
+}
+
+#[test]
+fn soft_hyphens_show_where_lines_end() {
+    let html = "<p>aaa&shy;bbb";
+    assert_eq!(words("p{width:50px}", html), [[0.0, 0.0, 40.0], [0.0, 20.0, 30.0]]);
+    assert_eq!(words("p{width:60px}", html), [[0.0, 0.0, 30.0], [30.0, 0.0, 30.0]]);
+    assert_eq!(words("p{width:50px;hyphens:none}", html), [[0.0, 0.0, 60.0]]);
+}
+
+#[test]
+fn letters_change_case_and_spacing() {
+    assert_eq!(words("p{text-transform:uppercase}", "<p>stra\u{df}e"), [[0.0, 0.0, 70.0]]);
+    assert_eq!(words("p{letter-spacing:.1em}", "<p>abc"), [[0.0, 0.0, 36.0]]);
+}
+
+#[test]
+fn last_lines_align_on_their_own() {
+    assert_eq!(words("p{text-align-last:right}", "<p>ab"), [[180.0, 0.0, 20.0]]);
+    assert_eq!(words("p{text-align:justify-all}", "<p>a b"), [[0.0, 0.0, 190.0], [190.0, 0.0, 10.0]]);
+}
+
+#[test]
+fn balanced_lines_are_about_equally_long() {
+    let html = "<p>aaaa bbbb cccc dddd eeee ffff";
+    let first = |css: &str| words(css, html).iter().filter(|word| word[1] == 0.0).count();
+    assert_eq!((first("p{}"), first("p{text-wrap:balance}")), (4, 3));
 }
