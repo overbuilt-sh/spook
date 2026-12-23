@@ -1,6 +1,6 @@
 | Area | Passing | pass | fail | blank | script | crash | timeout | error |
 |---|---|---|---|---|---|---|---|---|
-| **All** | 22.8% | 15017 | 9235 | 227 | 41441 | 0 | 0 | 0 |
+| **All** | 22.8% | 15035 | 9217 | 227 | 41441 | 0 | 0 | 0 |
 | FileAPI | 0.0% | 0 | 0 | 0 | 78 | 0 | 0 | 0 |
 | IndexedDB | 0.0% | 0 | 0 | 0 | 233 | 0 | 0 | 0 |
 | WebCryptoAPI | 0.0% | 0 | 0 | 0 | 138 | 0 | 0 | 0 |
@@ -47,11 +47,11 @@
 | css/CSS2 | 86.4% | 5548 | 455 | 1 | 419 | 0 | 0 | 0 |
 | css/WOFF2 | 98.3% | 293 | 5 | 0 | 0 | 0 | 0 | 0 |
 | css/compositing | 54.8% | 46 | 9 | 0 | 29 | 0 | 0 | 0 |
-| css/css-align | 8.3% | 30 | 56 | 0 | 277 | 0 | 0 | 0 |
+| css/css-align | 8.8% | 32 | 54 | 0 | 277 | 0 | 0 | 0 |
 | css/css-anchor-position | 5.1% | 29 | 115 | 0 | 424 | 0 | 0 | 0 |
 | css/css-animations | 7.6% | 17 | 13 | 0 | 194 | 0 | 0 | 0 |
-| css/css-backgrounds | 63.9% | 422 | 70 | 6 | 162 | 0 | 0 | 0 |
-| css/css-borders | 17.5% | 80 | 178 | 0 | 198 | 0 | 0 | 0 |
+| css/css-backgrounds | 64.1% | 423 | 69 | 6 | 162 | 0 | 0 | 0 |
+| css/css-borders | 18.0% | 82 | 176 | 0 | 198 | 0 | 0 | 0 |
 | css/css-box | 3.1% | 3 | 37 | 0 | 56 | 0 | 0 | 0 |
 | css/css-break | 17.0% | 240 | 1059 | 4 | 110 | 0 | 0 | 0 |
 | css/css-cascade | 14.4% | 23 | 21 | 1 | 115 | 0 | 0 | 0 |
@@ -60,7 +60,7 @@
 | css/css-color-hdr | 0.0% | 0 | 18 | 0 | 7 | 0 | 0 | 0 |
 | css/css-conditional | 27.0% | 131 | 35 | 0 | 320 | 0 | 0 | 0 |
 | css/css-contain | 46.8% | 299 | 25 | 3 | 312 | 0 | 0 | 0 |
-| css/css-content | 23.3% | 21 | 36 | 3 | 30 | 0 | 0 | 0 |
+| css/css-content | 24.4% | 22 | 36 | 2 | 30 | 0 | 0 | 0 |
 | css/css-counter-styles | 82.4% | 365 | 25 | 11 | 42 | 0 | 0 | 0 |
 | css/css-device-adapt | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
 | css/css-display | 25.5% | 71 | 51 | 3 | 153 | 0 | 0 | 0 |
@@ -88,7 +88,7 @@
 | css/css-multicol | 23.2% | 171 | 332 | 1 | 234 | 0 | 0 | 0 |
 | css/css-navigation | 7.4% | 2 | 2 | 0 | 23 | 0 | 0 | 0 |
 | css/css-nesting | 16.3% | 8 | 8 | 0 | 33 | 0 | 0 | 0 |
-| css/css-overflow | 37.0% | 404 | 215 | 11 | 463 | 0 | 0 | 0 |
+| css/css-overflow | 37.1% | 406 | 213 | 11 | 463 | 0 | 0 | 0 |
 | css/css-overscroll-behavior | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | css/css-page | 40.8% | 108 | 117 | 3 | 37 | 0 | 0 | 0 |
 | css/css-paint-api | 0.0% | 0 | 0 | 0 | 120 | 0 | 0 | 0 |
@@ -96,7 +96,7 @@
 | css/css-parser-api | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | css/css-position | 14.6% | 62 | 77 | 1 | 285 | 0 | 0 | 0 |
 | css/css-properties-values-api | 1.6% | 2 | 5 | 1 | 119 | 0 | 0 | 0 |
-| css/css-pseudo | 17.6% | 66 | 59 | 0 | 250 | 0 | 0 | 0 |
+| css/css-pseudo | 17.9% | 67 | 58 | 0 | 250 | 0 | 0 | 0 |
 | css/css-rhythm | 8.6% | 3 | 15 | 0 | 17 | 0 | 0 | 0 |
 | css/css-ruby | 22.5% | 42 | 82 | 7 | 56 | 0 | 0 | 0 |
 | css/css-scroll-anchoring | 0.0% | 0 | 0 | 0 | 86 | 0 | 0 | 0 |
@@ -105,7 +105,7 @@
 | css/css-shadow | 0.9% | 2 | 36 | 0 | 183 | 0 | 0 | 0 |
 | css/css-shapes | 4.2% | 17 | 223 | 0 | 160 | 0 | 0 | 0 |
 | css/css-size-adjust | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| css/css-sizing | 47.7% | 407 | 174 | 1 | 272 | 0 | 0 | 0 |
+| css/css-sizing | 47.8% | 408 | 173 | 1 | 272 | 0 | 0 | 0 |
 | css/css-style-attr | 100.0% | 16 | 0 | 0 | 0 | 0 | 0 | 0 |
 | css/css-syntax | 4.0% | 2 | 0 | 0 | 48 | 0 | 0 | 0 |
 | css/css-tables | 38.8% | 151 | 28 | 0 | 210 | 0 | 0 | 0 |
@@ -114,7 +114,7 @@
 | css/css-transforms | 40.5% | 381 | 352 | 3 | 204 | 0 | 0 | 0 |
 | css/css-transitions | 1.9% | 3 | 0 | 0 | 153 | 0 | 0 | 0 |
 | css/css-typed-om | 0.0% | 0 | 0 | 0 | 382 | 0 | 0 | 0 |
-| css/css-ui | 7.2% | 79 | 40 | 1 | 973 | 0 | 0 | 0 |
+| css/css-ui | 7.1% | 78 | 41 | 1 | 973 | 0 | 0 | 0 |
 | css/css-values | 20.7% | 115 | 77 | 0 | 364 | 0 | 0 | 0 |
 | css/css-variables | 71.8% | 181 | 2 | 0 | 69 | 0 | 0 | 0 |
 | css/css-view-transitions | 0.2% | 1 | 2 | 0 | 560 | 0 | 0 | 0 |
@@ -177,7 +177,7 @@
 | gyroscope | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
 | hr-time | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
 | hsts | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| html | 3.2% | 331 | 278 | 41 | 9784 | 0 | 0 | 0 |
+| html | 3.2% | 339 | 268 | 43 | 9784 | 0 | 0 | 0 |
 | html-aam | 0.0% | 0 | 0 | 0 | 37 | 0 | 0 | 0 |
 | html-media-capture | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | html-ruby-extensions | 54.8% | 46 | 38 | 0 | 0 | 0 | 0 | 0 |
@@ -288,7 +288,7 @@
 | streams | 0.0% | 0 | 0 | 0 | 104 | 0 | 0 | 0 |
 | subapps | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
 | subresource-integrity | 0.0% | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
-| svg | 7.5% | 101 | 201 | 24 | 1016 | 0 | 0 | 0 |
+| svg | 7.6% | 102 | 201 | 23 | 1016 | 0 | 0 | 0 |
 | svg-aam | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
 | timing-entrytypes-registry | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | touch-events | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
