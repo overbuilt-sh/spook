@@ -196,6 +196,9 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                 "last-of-type" => nth(0, 1, true, true),
                 "only-child" => PseudoClass::OnlyChild,
                 "visited" => PseudoClass::Never,
+                // Only means something in the style sheets of a shadow tree,
+                // which do not take part in the cascade yet.
+                "host" => PseudoClass::Never,
                 "hover" => PseudoClass::State(State::Hover),
                 "active" => PseudoClass::State(State::Active),
                 "focus" => PseudoClass::State(State::Focus),
@@ -219,6 +222,11 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
         Token::Function(name) => {
             let body = cursor.block(&Token::CloseParen);
             Some(match name.as_str() {
+                "host" | "host-context" => {
+                    let list = parse_nested(body, depth + 1)?;
+                    let compound = list.0.len() == 1 && list.0[0].ancestry.is_empty();
+                    compound.then_some(PseudoClass::Never)?
+                }
                 "lang" => PseudoClass::Lang(
                     body.split_commas()
                         .into_iter()

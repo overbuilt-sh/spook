@@ -458,3 +458,13 @@ fn font_faces_read_their_descriptors() {
     let sources = [FontSource::Local("Some Font".into()), FontSource::Url("b.woff2".into())];
     assert_eq!(face.sources, sources);
 }
+
+#[test]
+fn host_selectors_do_not_invalidate_a_list() {
+    let color = |css: &str| style_of(css, "<p id=t>").color.r;
+    assert_eq!(color(":root, :host { --c: #070000 } p { color: var(--c) }"), 7);
+    assert_eq!(color(":host(.a), :host-context(.b), p { color: #070000 }"), 7);
+    assert_eq!(color(":host, :host(*) { color: #070000 }"), 0);
+    assert_eq!(color(":host(.a, .b), p { color: #070000 }"), 0);
+    assert_eq!(color(":host(.a .b), p { color: #070000 }"), 0);
+}
