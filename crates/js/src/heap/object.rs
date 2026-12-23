@@ -343,6 +343,12 @@ pub enum Reaction {
     },
     /// Resume an async function or generator.
     Await(ObjectId),
+    /// Call a function of the host with the result and whether it is a
+    /// rejection. What comes of that settles `derived`.
+    Host {
+        function: ObjectId,
+        derived: ObjectId,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]

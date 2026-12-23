@@ -380,6 +380,20 @@ impl Vm {
         let prototype = self.intrinsics().uint8_array_prototype;
         self.heap.new_object(Some(prototype), Kind::TypedArray(Box::new(view)))
     }
+
+    /// A typed array over a part of a buffer, or a `DataView` for any other
+    /// `kind`. The offset is in bytes, the length in elements.
+    pub fn new_view(&mut self, kind: &str, buffer: ObjectId, offset: usize, length: usize) -> ObjectId {
+        let element = ELEMENTS.iter().find(|(name, _)| *name == kind).map(|(_, element)| *element);
+        let view = View { buffer, offset, length: Some(length), element: element.unwrap_or(ElementType::U8) };
+        let (prototype, kind) = match element {
+            Some(element) => {
+                (default_prototype(element)(self.intrinsics()), Kind::TypedArray(Box::new(view)))
+            }
+            None => (self.intrinsics().data_view_prototype, Kind::DataView(Box::new(view))),
+        };
+        self.heap.new_object(Some(prototype), kind)
+    }
 }
 
 fn from_elements(vm: &mut Vm, element: ElementType, elements: &[Element]) -> JsResult {

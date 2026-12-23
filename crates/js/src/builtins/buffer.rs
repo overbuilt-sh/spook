@@ -135,7 +135,8 @@ impl Vm {
         }
     }
 
-    pub(super) fn zeroed(&mut self, length: usize) -> JsResult<Vec<u8>> {
+    /// Memory for a buffer, if the limits allow it.
+    pub fn zeroed(&mut self, length: usize) -> JsResult<Vec<u8>> {
         let mut bytes = Vec::new();
         if length > MAX_BYTES.min(self.limits.heap_bytes) || bytes.try_reserve_exact(length).is_err() {
             return self.throw_range("Array buffer allocation failed");
@@ -145,7 +146,8 @@ impl Vm {
         Ok(bytes)
     }
 
-    pub(super) fn new_array_buffer(&mut self, bytes: Vec<u8>) -> ObjectId {
+    /// An `ArrayBuffer` with these bytes.
+    pub fn new_array_buffer(&mut self, bytes: Vec<u8>) -> ObjectId {
         let prototype = self.intrinsics().array_buffer_prototype;
         self.heap.new_object(Some(prototype), new_buffer(bytes))
     }

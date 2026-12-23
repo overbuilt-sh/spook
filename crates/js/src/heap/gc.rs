@@ -415,6 +415,10 @@ impl Trace for Reaction {
                 m.values(&[*on_fulfilled, *on_rejected]);
             }
             Self::Await(coroutine) => m.object(*coroutine),
+            Self::Host { function, derived } => {
+                m.object(*function);
+                m.object(*derived);
+            }
         }
     }
 }

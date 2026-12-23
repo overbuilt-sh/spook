@@ -198,12 +198,14 @@ impl Vm {
     /// catches are returned.
     pub fn run_jobs(&mut self) -> Vec<Value> {
         let mut uncaught = Vec::new();
-        while let Some(job) = self.jobs.pop_front() {
-            if self.entries == 0 {
-                self.heap.recent.clear();
-            }
+        if self.entries == 0 {
+            self.heap.recent.clear();
+        }
+        let recent = self.heap.recent.len();
+        while !self.jobs.is_empty() {
+            self.heap.recent.truncate(recent);
             self.heap.recent.extend(&uncaught);
-            match self.enter(|vm| vm.run_job(job)) {
+            match self.enter(Self::run_job) {
                 Ok(()) => {}
                 Err(Error::Exception(value)) => uncaught.push(value),
                 Err(Error::Terminated) => {
@@ -215,7 +217,13 @@ impl Vm {
         uncaught
     }
 
-    fn run_job(&mut self, job: Job) -> JsResult<()> {
+    fn run_job(&mut self) -> JsResult<()> {
+        // Jobs can go on for ever without any script running.
+        self.tick()?;
+        if self.should_collect() {
+            self.safe_point()?;
+        }
+        let Some(job) = self.jobs.pop_front() else { return Ok(()) };
         // The job is no longer in the queue, so keep what it needs.
         match job {
             Job::Reaction { reaction: Reaction::Await(coroutine), state, argument } => {
@@ -256,6 +264,16 @@ impl Vm {
                     }
                     Err(error) => return Err(error),
                 };
+            }
+            Job::Reaction { reaction: Reaction::Host { function, derived }, state, argument } => {
+                self.keep(derived.into());
+                self.keep(function.into());
+                let is_rejected = state == PromiseState::Rejected;
+                match self.call(function.into(), Value::Undefined, &[argument, is_rejected.into()]) {
+                    Ok(value) => self.resolve_promise(derived, value),
+                    Err(Error::Exception(value)) => self.reject_promise(derived, value),
+                    Err(error) => return Err(error),
+                }
             }
             Job::ResolveThenable { promise, thenable, then } => {
                 self.keep(thenable);

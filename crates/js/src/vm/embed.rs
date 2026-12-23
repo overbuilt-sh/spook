@@ -182,6 +182,21 @@ impl Vm {
         self.names.sym_iterator.into()
     }
 
+    pub fn symbol_async_iterator(&self) -> PropertyKey {
+        self.names.sym_async_iterator.into()
+    }
+
+    /// What asynchronous iterators inherit from.
+    pub fn async_iterator_prototype(&self) -> ObjectId {
+        self.intrinsics().async_iterator_prototype
+    }
+
+    /// The iterator that `for await (const value of object)` uses, and its `next` method.
+    pub fn async_iterator(&mut self, value: Value) -> JsResult<(Value, Value)> {
+        let record = self.get_async_iterator(value)?;
+        Ok((record.iterator, record.next))
+    }
+
     pub fn symbol_to_string_tag(&self) -> PropertyKey {
         self.names.sym_to_string_tag.into()
     }
@@ -387,6 +402,26 @@ impl Vm {
         self.detach(buffer);
     }
 
+    /// Moves the memory of an `ArrayBuffer` to a new one of fixed length, if it
+    /// may be taken away.
+    pub fn transfer_array_buffer(&mut self, buffer: ObjectId) -> JsResult<ObjectId> {
+        let bytes = match &mut self.heap[buffer].kind {
+            Kind::ArrayBuffer(b) if !(b.is_shared || b.is_immutable || b.is_pinned) => b.bytes.take(),
+            _ => None,
+        };
+        let Some(bytes) = bytes else { return self.throw_type("The ArrayBuffer cannot be detached") };
+        let new = self.new_array_buffer(Vec::new());
+        if let Kind::ArrayBuffer(buffer) = &mut self.heap[new].kind {
+            buffer.bytes = Some(bytes);
+        }
+        Ok(new)
+    }
+
+    /// Whether this is an `ArrayBuffer` that is neither shared nor resizable.
+    pub fn is_plain_buffer(&self, buffer: ObjectId) -> bool {
+        matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if !b.is_shared && b.max_length.is_none())
+    }
+
     // Realms.
 
     /// Runs `f` with another realm as the current one.
@@ -447,6 +482,37 @@ impl Vm {
         match result {
             Ok(value) => self.resolve_promise(promise, value),
             Err(reason) => self.reject_promise(promise, reason),
+        }
+    }
+
+    /// Runs `f` as a job once a promise is settled, with values that are kept
+    /// until then. Returns a promise for what comes of it.
+    pub fn react(
+        &mut self,
+        promise: ObjectId,
+        values: Vec<Value>,
+        f: impl Fn(&mut Vm, &[Value], Result<Value, Value>) -> JsResult + 'static,
+    ) -> ObjectId {
+        let derived = self.new_promise();
+        let run = move |vm: &mut Vm, call: &Call| {
+            let values = match &vm.heap[call.callee].kind {
+                Kind::Native(native) => native.captures.clone(),
+                _ => Vec::new(),
+            };
+            let (value, is_rejected) = (call.arg(vm, 0), call.arg(vm, 1) == Value::TRUE);
+            f(vm, &values, if is_rejected { Err(value) } else { Ok(value) })
+        };
+        let name = self.new_string("");
+        let function = self.new_native(NativeFunction::Shared(Rc::new(run)), name, 0, false, values);
+        self.add_reaction(promise, crate::heap::Reaction::Host { function, derived });
+        derived
+    }
+
+    /// Says that nobody has to hear of it if a promise is rejected.
+    pub fn set_handled(&mut self, promise: ObjectId) {
+        if let Some(state) = self.promise(promise) {
+            state.is_handled = true;
+            self.rejections.retain(|rejected| *rejected != promise);
         }
     }
 
