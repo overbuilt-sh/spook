@@ -33,7 +33,7 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     // Documents inside of others are up to those.
     let judge = if is_navigation { &request.around } else { &request.policies };
     if let Some(policies) = judge.clone() {
-        policies.upgrade(&mut request.url, destination, request.mode == Mode::Cors);
+        policies.upgrade(&mut request.url, destination, request.is_from_set);
         if !policies.allows_load(&load(request, first_url, was_redirected)) {
             return Err(Error::Blocked("the page does not allow itself to load this"));
         }

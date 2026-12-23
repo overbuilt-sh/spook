@@ -37,13 +37,15 @@ impl Loads {
 
 /// The picture that an `<img>` shows.
 pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
-    let source = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty());
-    let source = source.or_else(|| {
+    let own = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty());
+    let is_from_set = own.is_none();
+    let source = own.or_else(|| {
         let set = mutation::attr(cx, node, "srcset")?;
         set.split_ascii_whitespace().next().map(|s| s.trim_end_matches(',').to_owned())
     })?;
     let url = cx.world.resolve(node, &source)?;
-    Some(PictureSource::of(cx.world.document.borrow().element(node)?, url))
+    let source = PictureSource::of(cx.world.document.borrow().element(node)?, url);
+    Some(PictureSource { is_from_set, ..source })
 }
 
 /// The window that waits for what an element loads.
@@ -57,7 +59,7 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     }
     if let Some(source) = image_source(cx, node) {
         // Asking starts to load it.
-        cx.view_of(node).picture(&source);
+        cx.view_of(node).picture_for(&source, super::policy::cause(cx, Some(node)));
         loads_of(cx, node).loads.wait(node, What::Picture(source));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if mutation::attr(cx, node, "src").is_some()

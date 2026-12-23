@@ -51,7 +51,7 @@ pub struct Hash {
 impl Hash {
     /// Reads one such as `sha256-YWI=`.
     pub fn parse(text: &str) -> Option<Self> {
-        let (name, value) = text.split_once('-')?;
+        let (name, value) = text.split_once('-').filter(|(_, value)| !value.is_empty())?;
         Some(Self { algorithm: Algorithm::from_name(name)?, value: base64::decode(value)? })
     }
 

@@ -6,6 +6,7 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, IterableList, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use spook_net::policies::Sandbox;
 use std::rc::Rc;
 
 struct TokenList {
@@ -88,7 +89,7 @@ pub const DOM_TOKEN_LIST: Interface = interface("DOMTokenList").class(|| Rc::new
         let supported: &[&str] = match (attribute, name.as_str()) {
             ("rel", "link") => &["stylesheet", "icon", "preload", "modulepreload", "alternate"],
             ("rel", _) => &["noopener", "noreferrer", "opener"],
-            ("sandbox", _) => &["allow-scripts", "allow-same-origin", "allow-forms"],
+            ("sandbox", _) => Sandbox::WORDS,
             _ => return cx.type_error("This list has no supported tokens"),
         };
         Ok(supported.contains(&token.as_str()).into())

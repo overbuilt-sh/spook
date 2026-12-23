@@ -5,7 +5,7 @@ use crate::cssom::observers::Watchers;
 use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
-use crate::embedder::{Embedder, Policies, Request, Response};
+use crate::embedder::{BlobLoader, Embedder, Policies, Request, Response};
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
@@ -769,13 +769,14 @@ impl World {
     /// The answer to a request for something that a script made.
     /// Only its own origin may read it, unless `origin` is nothing, as when a
     /// document is made of it.
-    fn open_blob(&self, origin: Option<&url::Origin>, mut request: Request) -> Result<Response, String> {
-        let owner = self.commons.blobs.origin(&request.url);
-        if origin.is_some_and(|origin| owner.is_some_and(|owner| owner != *origin)) {
-            return Err("this belongs to another origin".to_owned());
-        }
-        spook_net::prepare(&mut request).map_err(|error| error.to_string())?;
-        self.commons.blobs.respond(&request)
+    fn open_blob(&self, origin: Option<&url::Origin>, request: Request) -> Result<Response, String> {
+        open_blob(&self.commons, origin, request)
+    }
+
+    /// The same for what is not a script.
+    pub fn blob_loader(&self, origin: url::Origin) -> BlobLoader {
+        let commons = self.commons.clone();
+        Arc::new(move |request| open_blob(&commons, Some(&origin), request.clone()))
     }
 
     /// Sends a request and waits for the answer. The time does not count as the
@@ -908,9 +909,22 @@ impl World {
             || !self.pending.borrow().is_empty()
             || !self.post.is_empty()
             || self.databases.is_busy()
-            || self.open_windows().iter().any(|w| !w.scripts.is_done(self, w));
+            || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
         if is_busy || post::sent() != sent { Rest::Never } else { rest }
     }
+}
+
+fn open_blob(
+    commons: &Commons,
+    origin: Option<&url::Origin>,
+    mut request: Request,
+) -> Result<Response, String> {
+    let owner = commons.blobs.origin(&request.url);
+    if origin.is_some_and(|origin| owner.is_some_and(|owner| owner != *origin)) {
+        return Err("this belongs to another origin".to_owned());
+    }
+    spook_net::prepare(&mut request).map_err(|error| error.to_string())?;
+    commons.blobs.respond(&request)
 }
 
 impl Cx<'_> {

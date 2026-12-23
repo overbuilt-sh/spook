@@ -344,6 +344,7 @@ pub fn create(
     };
     let is_secure =
         spook_net::policies::is_trustworthy(&address) && around.is_none_or(|around| around.is_secure);
+    view.use_blobs(world.blob_loader(who.clone()));
     let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, address };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);

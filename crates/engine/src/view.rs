@@ -12,8 +12,8 @@ use crate::svg_queries;
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect, Region, Request,
-    Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
+    BlobLoader, Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect, Region,
+    Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
@@ -24,7 +24,7 @@ use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
-use spook_net::policies::Policies;
+use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Place, Url};
 use spook_svg::Scene;
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -820,6 +820,10 @@ impl Embedder for View {
         self.opens_windows.get()
     }
 
+    fn use_blobs(&self, blobs: BlobLoader) {
+        self.network.use_blobs(blobs);
+    }
+
     fn navigate(&self, navigation: Navigation) {
         if let Navigation::SameDocument { url, replace, .. } = &navigation {
             self.set_url(url.clone());
@@ -1025,7 +1029,11 @@ impl Embedder for View {
     }
 
     fn picture(&self, source: &PictureSource) -> PictureState {
-        match self.images.borrow_mut().get(source) {
+        self.picture_for(source, Cause::default())
+    }
+
+    fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
+        match self.images.borrow_mut().get_for(source, cause) {
             Status::Loading => PictureState::Loading,
             Status::Failed => PictureState::Failed,
             Status::Loaded(image, _) => {

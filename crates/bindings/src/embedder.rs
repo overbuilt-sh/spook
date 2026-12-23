@@ -5,6 +5,7 @@ use crate::post::Post;
 pub use crate::svg::Side;
 use spook_databases::Databases;
 use spook_dom::{Element, NodeId};
+use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Place};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
@@ -46,6 +47,9 @@ pub enum Navigation {
     },
 }
 
+/// Answers requests for `blob:` addresses.
+pub type BlobLoader = Arc<dyn Fn(&Request) -> Result<Response, String> + Send + Sync>;
+
 /// A picture, and how elements want it to be asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PictureSource {
@@ -55,6 +59,8 @@ pub struct PictureSource {
     pub referrer_policy: ReferrerPolicy,
     /// What it is for, which decides which policy allows it.
     pub destination: Destination,
+    /// Whether it is one of those in a `srcset`.
+    pub is_from_set: bool,
     /// Whether it is not an element that asks, but its style.
     pub is_from_style: bool,
 }
@@ -66,6 +72,7 @@ impl From<Url> for PictureSource {
             cors: None,
             referrer_policy: ReferrerPolicy::Unset,
             destination: Destination::Image,
+            is_from_set: false,
             is_from_style: true,
         }
     }
@@ -76,6 +83,7 @@ impl PictureSource {
     pub fn of(element: &Element, url: Url) -> Self {
         Self {
             url,
+            is_from_set: false,
             is_from_style: false,
             destination: match element.name.as_str() {
                 "embed" => Destination::Embed,
@@ -161,6 +169,9 @@ pub trait Embedder {
         place: Place,
         policies: Arc<Policies>,
     ) -> Rc<dyn Embedder>;
+
+    /// Gives the view of a document a way to load what its scripts made.
+    fn use_blobs(&self, _: BlobLoader) {}
 
     /// Whether scripts and links can open windows. Without, they use the one
     /// that is there.
@@ -294,6 +305,11 @@ pub trait Embedder {
     fn matches_media(&self, query: &str) -> bool;
 
     fn picture(&self, source: &PictureSource) -> Picture;
+
+    /// The same, if it is known what wants it.
+    fn picture_for(&self, source: &PictureSource, _: Cause) -> Picture {
+        self.picture(source)
+    }
 
     // Canvases.
 

@@ -2,7 +2,7 @@
 
 use crate::page::Waker;
 use crate::profile::Profile;
-use spook_bindings::{Post, Region, SessionAreas, StorageArea};
+use spook_bindings::{BlobLoader, Post, Region, SessionAreas, StorageArea};
 use spook_databases::Databases;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
@@ -47,6 +47,8 @@ pub struct Network {
     accept_language: Arc<str>,
     /// The address of the document, which scripts may change.
     client: Arc<Mutex<Option<Url>>>,
+    /// Answers for what scripts made.
+    blobs: Arc<Mutex<Option<BlobLoader>>>,
     /// Which external style sheet gave an address, and what it says about
     /// referrers.
     sheets: Arc<Mutex<HashMap<String, (Url, ReferrerPolicy)>>>,
@@ -76,6 +78,10 @@ impl Network {
     /// Whether an address has the origin of the page.
     pub fn is_own(&self, url: &Url) -> bool {
         lock(&self.client).as_ref().is_some_and(|client| client.origin() == url.origin())
+    }
+
+    pub fn use_blobs(&self, blobs: BlobLoader) {
+        *lock(&self.blobs) = Some(blobs);
     }
 
     pub fn set_client(&self, client: Option<Url>) {
@@ -118,6 +124,11 @@ impl Network {
         if request.mode != Mode::Navigate {
             request.policies.get_or_insert_with(|| self.policies.clone());
             request.place.get_or_insert_with(|| self.place.clone());
+        }
+        if request.url.scheme() == "blob" {
+            let blobs = lock(&self.blobs).clone();
+            let answer = blobs.ok_or_else(|| "there is no such blob".to_owned()).and_then(|b| b(&request));
+            return answer.map_err(Error::Network);
         }
         fetch(&request, &self.cookies)
     }

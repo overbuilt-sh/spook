@@ -203,6 +203,10 @@
       return wasActive;
     },
 
+    async generate_test_report(message) {
+      await shared.add(() => ["report", 0, message]);
+    },
+
     async send_keys(element, keys) {
       if (element.type === "file") throw new Error("files cannot be chosen");
       if (element.ownerDocument.activeElement !== element) {

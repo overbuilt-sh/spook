@@ -22,6 +22,9 @@ const WORDS: [&str; 13] = [
 ];
 
 impl Sandbox {
+    /// The words that mean something.
+    pub const WORDS: &[&str] = &WORDS;
+
     pub const SCRIPTS: Self = Self(1);
     pub const SAME_ORIGIN: Self = Self(1 << 1);
     pub const FORMS: Self = Self(1 << 2);

@@ -185,3 +185,18 @@ fn documents_go_elsewhere_after_a_while() {
     let page = Page::new(refresh, &[]);
     assert_eq!(page.host.navigations.borrow().len(), 1);
 }
+
+#[test]
+fn reports_are_plain_objects() {
+    let policy = "script-src 'nonce-n'";
+    let markup = "<script nonce=n>
+        new ReportingObserver(([report], o) => { o.disconnect();
+            console.log(report.type, Object.getPrototypeOf(report.body) === Object.prototype,
+                Object.keys(report.body).slice(0, 3), 'toJSON' in report) }).observe();
+        const s = document.createElement('script'); s.text = '1'; document.head.append(s)</script>";
+    let found = with_policy(policy, markup);
+    assert!(
+        found.contains("csp-violation true [\"blockedURL\", \"columnNumber\", \"disposition\"] false"),
+        "{found}"
+    );
+}

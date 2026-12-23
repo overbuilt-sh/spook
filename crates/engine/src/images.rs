@@ -7,7 +7,8 @@ use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
-use spook_net::{Mode, Request, ResponseKind};
+use spook_net::policies::Cause;
+use spook_net::{Mode, Request, Response, ResponseKind, Url};
 use spook_text::Fonts;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,19 +35,12 @@ enum Loaded {
 }
 
 impl Loaded {
-    fn load(source: &PictureSource, request: Request, network: &Network) -> Option<(Self, bool)> {
-        let request = Request {
-            mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
-            credentials: source.cors.unwrap_or_default(),
-            destination: source.destination,
-            ..request
-        };
-        let response = network.fetch(&request).ok()?;
+    fn load(url: &Url, response: Response) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
             return None;
         }
-        if response.mime_type() != "image/svg+xml" && !request.url.path().ends_with(".svg") {
+        if response.mime_type() != "image/svg+xml" && !url.path().ends_with(".svg") {
             return Some((Self::Bitmap(Bitmap::decode(&response.body)?), is_shared));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
@@ -202,6 +196,10 @@ impl Images {
 
     /// Looks up a picture, and starts loading it if it is new.
     pub fn get(&mut self, source: &PictureSource) -> Status {
+        self.get_for(source, Cause::default())
+    }
+
+    pub fn get_for(&mut self, source: &PictureSource, cause: Cause) -> Status {
         if let Some(status) = self.known.get(source) {
             return status.clone();
         }
@@ -211,16 +209,29 @@ impl Images {
         self.known.insert(source.clone(), Status::Loading);
         self.pending += 1;
         let url = source.url.clone();
-        let request = if source.is_from_style {
+        let from = if source.is_from_style {
             self.network.request_of_style(url)
         } else {
-            Request { referrer_policy: source.referrer_policy, ..self.network.request(url) }
+            let (referrer_policy, is_from_set) = (source.referrer_policy, source.is_from_set);
+            Request { referrer_policy, is_from_set, ..self.network.request(url) }
         };
+        let request = Request {
+            mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
+            credentials: source.cors.unwrap_or_default(),
+            destination: source.destination,
+            cause,
+            ..from
+        };
+        // Scripts may take back what they made right after this.
+        let known = (request.url.scheme() == "blob").then(|| self.network.fetch(&request));
         let source = source.clone();
         let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
         self.workers.run(move || {
             // A broken picture must not take the worker down with it.
-            let load = || Loaded::load(&source, request.clone(), &network);
+            let load = || {
+                let response = known.unwrap_or_else(|| network.fetch(&request)).ok()?;
+                Loaded::load(&source.url, response)
+            };
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
             if sender.send((source, image)).is_ok() {
                 signal.wake();

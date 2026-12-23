@@ -56,6 +56,7 @@ fn drive(page: &mut Page) -> bool {
             let cookies: Vec<String> = page.cookies().iter().map(describe).collect();
             let _ = page.evaluate(&format!("__driver.answer = [{}]; ''", cookies.join(", ")));
         }
+        "report" => page.report_test(&fields.join("\t")),
         "deleteCookies" => page.remove_cookies(),
         "keyDown" | "keyUp" => {
             let (key, code) = (text(0).to_owned(), text(1).to_owned());

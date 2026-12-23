@@ -23,12 +23,13 @@ mod world;
 
 pub use cssom::sheets::ScriptSheet;
 pub use embedder::{
-    Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect, Redirect,
-    Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
+    BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect,
+    Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
 pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};
 pub use html::policy::read_meta;
+pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::{input, user_activation};
@@ -74,9 +75,6 @@ const MAIN: &[&Interface] = &[
     &html::trusted_types::POLICY,
     &html::trusted_types::FACTORY,
     &html::reporting::REPORTING_OBSERVER,
-    &html::reporting::REPORT,
-    &html::reporting::REPORT_BODY,
-    &html::reporting::CSP_BODY,
     &dom::ui_events::BEFORE_UNLOAD_EVENT,
     &dom::ui_events::SUBMIT_EVENT,
     &dom::ui_events::FORM_DATA_EVENT,

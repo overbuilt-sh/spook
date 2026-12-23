@@ -107,7 +107,8 @@ pub struct Scripts {
 #[derive(Clone, Default)]
 pub struct Options {
     nonce: String,
-    integrity: String,
+    /// Nothing if the element does not say.
+    integrity: Option<String>,
     credentials: Option<Credentials>,
     referrer_policy: ReferrerPolicy,
     is_from_parser: bool,
@@ -119,7 +120,7 @@ impl Options {
         policy::describe(cx, node, &mut request);
         Self {
             nonce: request.nonce,
-            integrity: request.integrity,
+            integrity: mutation::attr(cx, node, "integrity"),
             credentials: mutation::attr(cx, node, "crossorigin").as_deref().map(credentials),
             referrer_policy: request.referrer_policy,
             is_from_parser,
@@ -232,7 +233,7 @@ impl Scripts {
         if let Ok(importer) = Url::parse(&importer) {
             request.referrer = Some(importer);
         }
-        let options = Options { integrity: String::new(), ..options };
+        let options = Options { integrity: None, ..options };
         drop(all);
         self.options.borrow_mut().insert(address.to_owned(), options.clone());
         options
@@ -246,7 +247,7 @@ impl Scripts {
         if policy != ReferrerPolicy::Unset {
             options.referrer_policy = policy;
         }
-        options.integrity.clear();
+        options.integrity = None;
         all.insert(response.url.to_string(), options);
     }
 
@@ -606,10 +607,8 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.credentials = options.credentials.unwrap_or(Credentials::SameOrigin);
     request.referrer_policy = options.referrer_policy;
     request.nonce = options.nonce;
-    request.integrity = options.integrity;
-    if request.integrity.is_empty() {
-        request.integrity = cx.window().scripts.integrity_of(&address);
-    }
+    let from_map = || cx.window().scripts.integrity_of(&address);
+    request.integrity = options.integrity.unwrap_or_else(from_map);
     request.is_from_parser = options.is_from_parser;
     // The script of a worker may not come from anywhere else, and it is up to
     // whoever starts it.

@@ -19,6 +19,8 @@ pub struct Policies {
 #[derive(Clone, Debug, Default)]
 struct State {
     csp: Vec<Policy>,
+    /// What `'self'` means, if it is not what the address says.
+    own: Option<Origin>,
     integrity: Vec<IntegrityPolicy>,
     referrer: ReferrerPolicy,
     embedder: Embedder,
@@ -71,6 +73,7 @@ impl State {
             one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
         let endpoints = endpoints.unwrap_or_default().into_iter();
         Self {
+            own: Some(own),
             referrer: one(headers, "referrer-policy")
                 .and_then(|value| ReferrerPolicy::from_header(&value))
                 .unwrap_or_default(),
@@ -129,8 +132,12 @@ impl Policies {
     /// Takes note of the address of whoever has these policies. Those with
     /// `srcdoc` act for what is around them.
     pub fn set_address(&self, url: &Url) {
+        let mut state = self.state();
         if url.path() != "srcdoc" || url.scheme() != "about" {
-            self.state().is_nameless = !matches!(url.scheme(), "http" | "https");
+            state.is_nameless = !matches!(url.scheme(), "http" | "https");
+        }
+        if url.scheme() == "data" {
+            state.own = None;
         }
     }
 
@@ -147,8 +154,9 @@ impl Policies {
     // From the markup.
 
     pub fn add_meta(&self, content: &str, url: &Url) {
-        if let Some(policy) = Policy::from_meta(content, url.origin()) {
-            let mut state = self.state();
+        let mut state = self.state();
+        let own = state.own.clone().unwrap_or_else(|| url.origin());
+        if let Some(policy) = Policy::from_meta(content, own) {
             state.upgrades |= policy.upgrades();
             state.csp.push(policy);
         }
@@ -315,14 +323,14 @@ impl Policies {
     /// Encrypts a request that should be:
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-request>,
     /// <https://w3c.github.io/webappsec-mixed-content/#upgrade-algorithm>
-    pub fn upgrade(&self, url: &mut Url, destination: Destination, with_cors: bool) {
+    pub fn upgrade(&self, url: &mut Url, destination: Destination, is_from_set: bool) {
         let (upgrades, is_encrypted) = {
             let state = self.state();
             (state.upgrades, state.is_encrypted)
         };
         let is_media = matches!(destination, Destination::Image | Destination::Audio | Destination::Video);
         let is_name = matches!(url.host(), Some(url::Host::Domain(_)));
-        let is_mixed = is_encrypted && is_media && !with_cors && is_name && !is_trustworthy(url);
+        let is_mixed = is_encrypted && is_media && !is_from_set && is_name && !is_trustworthy(url);
         if upgrades || is_mixed {
             match url.scheme() {
                 "http" => _ = url.set_scheme("https"),

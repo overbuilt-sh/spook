@@ -828,6 +828,13 @@ impl Page {
         self.scroll_by(by[1])
     }
 
+    /// Tells the page of a made up problem, for tests of what it does with them.
+    pub fn report_test(&mut self, message: &str) {
+        let Scripts { vm, world } = self.shown.scripts();
+        spook_bindings::report_test(world, vm, message);
+        self.after_scripts();
+    }
+
     /// Something used up that the user did something with the page. Returns
     /// whether that was still recent.
     pub fn use_up_activation(&mut self) -> bool {

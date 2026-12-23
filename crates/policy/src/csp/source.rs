@@ -105,6 +105,10 @@ impl Source {
 /// Whether an address belongs to a page, which may also use the safer of two
 /// protocols.
 fn is_own(url: &Url, own: &Origin) -> bool {
+    // What scripts made has an origin, but did not come from it.
+    if url.scheme() == "blob" {
+        return false;
+    }
     let Origin::Tuple(scheme, host, port) = own else { return false };
     if url.origin() == *own {
         return true;
@@ -259,6 +263,7 @@ mod tests {
             ("*.a.example", "https://xa.example/"),
             ("a.example/x", "https://a.example/x/y"),
             ("a.example/x", "https://a.example/X"),
+            ("'self'", "blob:https://own.example/1"),
             ("'self'", "http://own.example/"),
             ("'self'", "https://own.example:8/"),
             ("https://a.example/?q", "https://a.example/?q"),

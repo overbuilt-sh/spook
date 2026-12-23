@@ -1,9 +1,10 @@
 //! <https://w3c.github.io/reporting/>
 
 use crate::embedder::{Credentials, Destination, Mode, Policies, Redirect, Request};
-use crate::webidl::Member::{Get, Method};
-use crate::webidl::{Cx, Interface, Member, State, interface};
-use spook_js::{JsResult, ObjectId, Tracer, Value};
+use crate::webidl::Member::Method;
+use crate::webidl::{Cx, Interface, State, interface};
+use crate::world::World;
+use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use spook_net::policies::Entry;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,12 +21,6 @@ struct Report {
     url: String,
     entries: Rc<Entries>,
 }
-
-impl State for Report {}
-
-struct Body(Rc<Entries>);
-
-impl State for Body {}
 
 /// The observers of a window, and what they may have missed.
 #[derive(Default)]
@@ -92,6 +87,7 @@ pub fn post(cx: &Cx, target: Url, client: &Url, referrer: Option<&Url>, kind: &s
         destination: Destination::Report,
         mode: if kind == "application/csp-report" { Mode::NoCors } else { Mode::Cors },
         referrer: referrer.cloned(),
+        place: Some(cx.window().view.place()),
         ..Request::get(target, client.clone())
     };
     cx.world.request_for(None, request, Vec::new(), false, |_, _, _| {});
@@ -140,6 +136,18 @@ pub fn publish(cx: &mut Cx, policies: &Policies, url: &Url, report: spook_net::p
     tell(cx, url, report.kind, entries);
 }
 
+/// Makes up a report, for tests of pages:
+/// <https://w3c.github.io/reporting/#generate-test-report-command>
+pub fn test(world: &Rc<World>, vm: &mut Vm, message: &str) {
+    world.clone().task(vm, |cx| {
+        let info = cx.world.info(cx.window().document.get());
+        let entries = vec![("message", Entry::Text(message.to_owned()))];
+        let report =
+            spook_net::policies::Report { kind: "test", endpoints: vec!["default".to_owned()], entries };
+        publish(cx, &info.policies(), &info.client(), report);
+    });
+}
+
 /// Lets observers know of something.
 pub fn tell(cx: &mut Cx, url: &Url, kind: &'static str, entries: Entries) {
     let window = cx.window();
@@ -178,10 +186,29 @@ fn add(cx: &mut Cx, object: ObjectId, report: &Report) {
     });
 }
 
+/// Scripts get plain objects.
 fn objects(cx: &mut Cx, records: Vec<Report>) -> JsResult {
     let mut objects = Vec::new();
     for report in records {
-        objects.push(cx.create("Report", report)?);
+        let body = cx.vm.new_object();
+        // Dictionaries have their members in this order.
+        let mut entries: Vec<_> = report.entries.iter().collect();
+        entries.sort_by_key(|(name, _)| *name);
+        for (name, entry) in entries {
+            let value = match entry {
+                Entry::Text(text) => cx.vm.new_string(text),
+                Entry::Number(number) => (*number).into(),
+                Entry::Flag(flag) => (*flag).into(),
+                Entry::Nothing | Entry::Document => Value::Null,
+            };
+            cx.put(body, name, value);
+        }
+        let object = cx.vm.new_object();
+        let (kind, url) = (cx.vm.new_string(report.kind), cx.vm.new_string(&report.url));
+        cx.put(object, "type", kind);
+        cx.put(object, "url", url);
+        cx.put(object, "body", body.into());
+        objects.push(object.into());
     }
     Ok(cx.vm.new_array(objects).into())
 }
@@ -223,77 +250,4 @@ pub const REPORTING_OBSERVER: Interface = interface("ReportingObserver")
             let records = cx.state::<Observer>()?.records.take();
             objects(cx, records)
         }),
-    ]);
-
-const TO_JSON: Member = Method("toJSON", 0, |cx| {
-    let state = cx.this;
-    let text = if let Some(body) = cx.state_of::<Body>(state) {
-        to_json(&body.0)
-    } else {
-        let report = cx.state::<Report>()?;
-        let (kind, url) = (quote(report.kind), quote(&report.url));
-        format!("{{\"type\":{kind},\"url\":{url},\"body\":{}}}", to_json(&report.entries))
-    };
-    let (parse, text) = (cx.vm.builtin("JSON.parse")?, cx.vm.new_string(&text));
-    cx.vm.call(parse, Value::Undefined, &[text])
-});
-
-pub const REPORT: Interface = interface("Report").everywhere().members(&[
-    Get("type", |cx| {
-        let kind = cx.state::<Report>()?.kind;
-        cx.new_string(kind)
-    }),
-    Get("url", |cx| {
-        let report = cx.state::<Report>()?;
-        cx.new_string(&report.url)
-    }),
-    Get("body", |cx| {
-        let report = cx.state::<Report>()?;
-        let entries = report.entries.clone();
-        if report.kind == "csp-violation" {
-            return cx.cached("body", |cx| cx.create("CSPViolationReportBody", Body(entries)));
-        }
-        // All others are dictionaries.
-        cx.cached("body", |cx| {
-            let body = cx.vm.new_object();
-            for (name, entry) in entries.iter() {
-                let value = value(cx, entry)?;
-                cx.put(body, name, value);
-            }
-            Ok(body.into())
-        })
-    }),
-    TO_JSON,
-]);
-
-fn entry(cx: &mut Cx, name: &str) -> JsResult {
-    let body = cx.state::<Body>()?;
-    let entry = body.0.iter().find(|(known, _)| *known == name).map(|(_, entry)| entry);
-    value(cx, entry.unwrap_or(&Entry::Nothing))
-}
-
-fn value(cx: &mut Cx, entry: &Entry) -> JsResult {
-    match entry {
-        Entry::Text(text) => cx.new_string(text),
-        Entry::Number(number) => Ok((*number).into()),
-        Entry::Flag(flag) => Ok((*flag).into()),
-        Entry::Nothing | Entry::Document => Ok(Value::Null),
-    }
-}
-
-pub const REPORT_BODY: Interface = interface("ReportBody").everywhere().members(&[TO_JSON]);
-
-pub const CSP_BODY: Interface =
-    interface("CSPViolationReportBody").everywhere().extends("ReportBody").members(&[
-        Get("documentURL", |cx| entry(cx, "documentURL")),
-        Get("referrer", |cx| entry(cx, "referrer")),
-        Get("blockedURL", |cx| entry(cx, "blockedURL")),
-        Get("effectiveDirective", |cx| entry(cx, "effectiveDirective")),
-        Get("originalPolicy", |cx| entry(cx, "originalPolicy")),
-        Get("sourceFile", |cx| entry(cx, "sourceFile")),
-        Get("sample", |cx| entry(cx, "sample")),
-        Get("disposition", |cx| entry(cx, "disposition")),
-        Get("statusCode", |cx| entry(cx, "statusCode")),
-        Get("lineNumber", |cx| entry(cx, "lineNumber")),
-        Get("columnNumber", |cx| entry(cx, "columnNumber")),
     ]);

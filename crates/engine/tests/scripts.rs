@@ -314,3 +314,36 @@ fn scripts_change_style_sheets() {
     page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
     assert_eq!(page.title(), "2; 255, 0, 0; 1, 1, 1; 2, 2, 2; 3, 3, 3; 4, 4, 4; 255, 0, 0");
 }
+
+#[test]
+fn pages_with_scripts_to_start_are_not_at_rest() {
+    let mut page =
+        load(serve(&[("/", HTML, "<body>"), ("/slow.js", JS, "export default 1")]).join("/").unwrap());
+    assert!(page.is_at_rest());
+    let script = "const s = document.createElement('script'); s.type = 'module';
+        s.textContent = 'import one from \"/slow.js\"; document.title = one';
+        document.body.append(s); ''";
+    page.evaluate(script).unwrap();
+    assert!(!page.is_at_rest());
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.title(), "1");
+}
+
+#[test]
+fn import_maps_say_what_modules_have_to_be() {
+    let source = "<script type=importmap>{\"imports\": {\"a\": \"/a.js\"}, \"integrity\": {
+            \"/a.js\": \"sha256-2tlpeAV/wScEXB1LU20U6zTg2mjdLUjr/jKPZLa5XVM=\", \"/b.js\": \"sha256-2tlpeAV/wScEXB1LU20U6zTg2mjdLUjr/jKPZLa5XVM=\"}}</script><p id=p></p><script>
+        const show = async at => p.append(await import(at).then(m => m.default, e => e.name), ' ');
+        show('a').then(() => show('/b.js')).then(() => show('/c.js'))</script>";
+    let routes = [
+        ("/", HTML, source),
+        ("/a.js", JS, MODULE),
+        ("/b.js", JS, "export default 'bad'"),
+        ("/c.js", JS, MODULE),
+    ];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("p.textContent").unwrap(), "good TypeError good ");
+}
+
+const MODULE: &str = "export default 'good'";
