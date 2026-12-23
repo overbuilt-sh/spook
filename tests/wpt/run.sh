@@ -13,6 +13,7 @@ mkdir -p "$work/wpt" ~/.fonts
 
 command -v cc >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq build-essential) >&2
 command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
+command -v python3 >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3) >&2
 [ -f ~/.cargo/env ] && . ~/.cargo/env
 fc-list 2>/dev/null | grep -q Liberation || (sudo apt-get update -qq && sudo apt-get install -y -qq fontconfig fonts-liberation fonts-dejavu-core) >&2
 

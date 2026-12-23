@@ -1,5 +1,5 @@
-//! Serves a checkout on this machine only, as much like the server of the
-//! tests as is possible without running Python:
+//! Serves a checkout on this machine only, like the server of the tests does.
+//! That one is slow, so it only gets the requests that need Python:
 //! <https://web-platform-tests.org/writing-tests/server-features.html>
 
 use crate::list::metadata;
@@ -7,8 +7,9 @@ use spook_engine::Url;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -20,6 +21,8 @@ struct Site {
     root: PathBuf,
     ports: [u16; 2],
     ids: AtomicUsize,
+    /// The port of the server for Python handlers, if that could be started.
+    python: Option<u16>,
 }
 
 /// Starts the server and returns its address.
@@ -29,7 +32,11 @@ pub fn serve(root: PathBuf) -> Result<Url, Box<dyn Error>> {
     for (port, listener) in ports.iter_mut().zip(&listeners) {
         *port = listener.local_addr()?.port();
     }
-    let site = Arc::new(Site { root, ports, ids: AtomicUsize::new(0) });
+    let python = start_python(&root, ports);
+    if python.is_none() {
+        eprintln!("cannot run Python, so tests that need it will fail");
+    }
+    let site = Arc::new(Site { root, ports, ids: AtomicUsize::new(0), python });
     for listener in listeners {
         let site = site.clone();
         std::thread::spawn(move || {
@@ -42,7 +49,28 @@ pub fn serve(root: PathBuf) -> Result<Url, Box<dyn Error>> {
     Ok(Url::parse(&format!("http://localhost:{}/", ports[0]))?)
 }
 
+/// Starts `tests/wpt/handlers.py`, which ends together with this process.
+fn start_python(root: &Path, ports: [u16; 2]) -> Option<u16> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/handlers.py");
+    let mut process = Command::new("python3")
+        .arg(script)
+        .arg(root)
+        .args(ports.map(|port| port.to_string()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut line = String::new();
+    BufReader::new(process.stdout.take()?).read_line(&mut line).ok()?;
+    // Closing its input would end it.
+    std::mem::forget(process.stdin.take());
+    line.trim().parse().ok()
+}
+
 struct Request {
+    /// The first line and the headers, for those who understand more.
+    head: Vec<u8>,
+    body: Vec<u8>,
     method: String,
     url: Url,
     headers: Vec<(String, String)>,
@@ -67,12 +95,48 @@ impl Response {
     }
 }
 
+/// Reads a request.
+fn receive(reader: &mut BufReader<&TcpStream>) -> Option<Request> {
+    let (mut head, mut headers, mut first) = (Vec::new(), Vec::new(), None);
+    loop {
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).ok().filter(|count| *count > 0)?;
+        let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+        if text.is_empty() {
+            break;
+        }
+        let header = text.split_once(':').map(|(name, value)| (name.to_owned(), value.trim().to_owned()));
+        // Each connection to the other server is for one request.
+        if header.as_ref().is_none_or(|(name, _)| !name.eq_ignore_ascii_case("connection")) {
+            head.extend(line);
+        }
+        match (&first, header) {
+            (None, _) => first = Some(text),
+            (Some(_), header) => headers.extend(header),
+        }
+    }
+    let header =
+        |name: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+    let length = header("content-length").and_then(|length| length.parse().ok()).unwrap_or(0);
+    let mut body = Vec::new();
+    reader.take(length).read_to_end(&mut body).ok()?;
+    let first = first?;
+    let mut words = first.split(' ');
+    let method = words.next()?.to_owned();
+    let host = header("host").unwrap_or("localhost");
+    let url = Url::parse(&format!("http://{host}")).ok()?.join(words.next()?).ok()?;
+    Some(Request { head, body, method, url, headers })
+}
+
 impl Site {
     fn talk(&self, stream: &TcpStream) -> Option<()> {
         stream.set_nodelay(true).ok()?;
         let mut reader = BufReader::new(stream);
         loop {
-            let request = self.receive(&mut reader)?;
+            let request = receive(&mut reader)?;
+            if [".py", ".asis"].iter().any(|end| request.url.path().ends_with(end)) {
+                return self.ask_python(&request, stream);
+            }
             let response =
                 self.respond(&request).unwrap_or_else(|| Response::new(404, "text/plain", Vec::new()));
             let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, response.reason);
@@ -97,33 +161,31 @@ impl Site {
         }
     }
 
-    fn receive(&self, reader: &mut BufReader<&TcpStream>) -> Option<Request> {
-        let mut lines = reader.by_ref().lines().map_while(Result::ok);
-        let first = lines.next()?;
-        let headers: Vec<(String, String)> = lines
-            .take_while(|line| !line.is_empty())
-            .filter_map(|line| line.split_once(':').map(|(n, v)| (n.to_owned(), v.trim().to_owned())))
-            .collect();
-        let header =
-            |name: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
-        let length = header("content-length").and_then(|length| length.parse().ok()).unwrap_or(0);
-        std::io::copy(&mut reader.take(length), &mut std::io::sink()).ok()?;
-        let mut words = first.split(' ');
-        let method = words.next()?.to_owned();
-        let host = header("host").unwrap_or("localhost");
-        let url = Url::parse(&format!("http://{host}")).ok()?.join(words.next()?).ok()?;
-        Some(Request { method, url, headers })
+    /// Lets the other server answer.
+    fn ask_python(&self, request: &Request, mut stream: &TcpStream) -> Option<()> {
+        let Some(port) = self.python else {
+            return stream
+                .write_all(b"HTTP/1.1 500 No Python\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .ok();
+        };
+        let mut other = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        other.write_all(&request.head).ok()?;
+        other.write_all(b"Connection: close\r\n\r\n").ok()?;
+        other.write_all(&request.body).ok()?;
+        let mut buffer = [0; 16384];
+        // Some answers come in pieces on purpose.
+        loop {
+            let count = other.read(&mut buffer).ok()?;
+            if count == 0 {
+                return stream.shutdown(Shutdown::Both).ok();
+            }
+            stream.write_all(&buffer[..count]).ok()?;
+        }
     }
 
     fn respond(&self, request: &Request) -> Option<Response> {
-        match request.url.path() {
-            "/resources/testharnessreport.js" => {
-                return Some(Response::new(200, "text/javascript", REPORT.into()));
-            }
-            path if path.ends_with(".py") => {
-                return Some(Response::new(500, "text/plain", b"This server does not run Python".to_vec()));
-            }
-            _ => {}
+        if request.url.path() == "/resources/testharnessreport.js" {
+            return Some(Response::new(200, "text/javascript", REPORT.into()));
         }
         // Joining also resolved any "..", so nothing outside the checkout is served.
         let relative = Url::parse(&format!("file://{}", request.url.path())).ok()?.to_file_path().ok()?;
@@ -274,11 +336,7 @@ impl Site {
 }
 
 fn domain(name: &str, host: &str) -> String {
-    let name = match name {
-        "天気の女の子" => "xn--n8j6ds53lwwkrqhv28a",
-        "élève" => "xn--lve-6lad",
-        name => name,
-    };
+    let name = name.replace("天気の良い日", "xn--n8j6ds53lwwkrqhv28a").replace("élève", "xn--lve-6lad");
     if name.is_empty() { host.to_owned() } else { format!("{name}.{host}") }
 }
 

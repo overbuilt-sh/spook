@@ -33,6 +33,6 @@ passed completely, from the published runs of 18 to 23 December 2026:
 - `third_party`, which is where WPT keeps its copy of Test262, is 41% of all files. CSS is 29% and HTML 9%.
 - Our own numbers count the pages and variants that WPT generates from a file one by one, as wpt.fyi does, and a script
   test only passes if all of its subtests do. They are still not comparable: `tests/wpt/run.sh` leaves out
-  `third_party`, and its small server has no HTTPS, HTTP/2 or WebSockets and runs none of the Python handlers. Tests
+  `third_party`, and its server has no HTTPS, HTTP/2 or WebSockets. Tests
   for HTTPS run over HTTP on `localhost`. Comparing needs WPT's own runner to drive Spook.
 - We get there by implementing the standards. Recognizing a test and treating it specially is never acceptable.

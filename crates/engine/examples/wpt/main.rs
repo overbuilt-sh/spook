@@ -2,8 +2,7 @@
 //!
 //! Runs Web Platform Tests. Script tests pass if all of their subtests do;
 //! reference tests if a page and its reference draw the same pixels; crash
-//! tests if the page loads. Everything goes over plain HTTP, and nothing that
-//! needs Python on the server works. Workers are separate processes, so that a
+//! tests if the page loads. Everything goes over plain HTTP. Workers are separate processes, so that a
 //! crash or a hang costs one test.
 
 mod list;
