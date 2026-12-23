@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs Web Platform Tests on Linux and compares with the tests that passed
+# before. From the repository root, on a temporary boat.dev machine:
+#
+#   boat run --no-env --type default --push . 'sh tests/wpt/run.sh' > run.log
+#
+# Arguments limit the run to paths that start with them. The end of the output
+# is the new passing.txt, compressed: tests/wpt/update.sh run.log saves it.
+set -eu
+export LC_ALL=C
+work=${WPT_WORK:-$HOME/wpt-work}
+mkdir -p "$work/wpt" ~/.fonts
+
+command -v cc >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq build-essential) >&2
+command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
+[ -f ~/.cargo/env ] && . ~/.cargo/env
+fc-list 2>/dev/null | grep -q Liberation || (sudo apt-get update -qq && sudo apt-get install -y -qq fontconfig fonts-liberation fonts-dejavu-core) >&2
+
+git -C "$work/wpt" init -q
+git -C "$work/wpt" fetch -q --depth 1 https://github.com/web-platform-tests/wpt.git "$(cat tests/wpt/revision)"
+git -C "$work/wpt" checkout -q -f FETCH_HEAD
+# Tests expect this font, in which every glyph is a square, to be installed.
+cp "$work/wpt/fonts/Ahem.ttf" ~/.fonts/
+
+cargo run --release --locked -q -p spook-engine --example wpt -- "$work/wpt" "$work/out" "$@"
+echo "No longer passing:"
+sort tests/wpt/passing.txt 2>/dev/null | comm -23 - "$work/out/passing.txt" | head -50
+echo "-----passing.txt.gz-----"
+gzip -9c "$work/out/passing.txt" | base64
