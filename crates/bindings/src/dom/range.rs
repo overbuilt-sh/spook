@@ -300,7 +300,7 @@ pub const RANGE: Interface = interface("Range")
         Method("getBoundingClientRect", 0, |cx| {
             let rects = rects(cx)?;
             let rect = crate::cssom::view::union(&rects);
-            crate::cssom::view::new_rect(cx, rect)
+            crate::cssom::geometry::new_rect(cx, rect)
         }),
     ]);
 

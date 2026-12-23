@@ -337,8 +337,10 @@ fn name_argument(cx: &mut Cx) -> JsResult<String> {
     Ok(if name.starts_with("--") { name } else { name.to_ascii_lowercase() })
 }
 
-pub const STYLE_DECLARATION: Interface =
-    interface("CSSStyleDeclaration").alias("CSSStyleProperties").class(|| Rc::new(Properties)).members(&[
+pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
+    .aliases(&["CSSStyleProperties"])
+    .class(|| Rc::new(Properties))
+    .members(&[
         Attr(
             "cssText",
             |cx| {

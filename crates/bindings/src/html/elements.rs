@@ -2,7 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
 
 use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
-use crate::cssom::{declaration, view};
+use crate::cssom::{declaration, geometry, view};
 use crate::dom::{collection, element, events, mutation, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
@@ -1876,7 +1876,7 @@ pub const SVG_GRAPHICS: Interface =
     interface("SVGGraphicsElement").extends("SVGElement").members(&[Method("getBBox", 0, |cx| {
         let node = cx.this_node()?;
         let rect = view::union(&cx.view_of(node).boxes(node));
-        view::new_rect(cx, rect)
+        geometry::new_rect(cx, rect)
     })]);
 
 pub const SVG_SVG: Interface = interface("SVGSVGElement").extends("SVGGraphicsElement");

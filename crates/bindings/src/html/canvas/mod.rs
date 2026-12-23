@@ -7,7 +7,7 @@ mod bitmap;
 mod context;
 mod ink;
 mod offscreen;
-mod path;
+pub mod path;
 pub mod pixels;
 
 pub use bitmap::{
@@ -25,7 +25,7 @@ use crate::html::encoding::to_base64;
 use crate::html::reflect::parse_integer;
 use crate::webidl::Cx;
 use bitmap::BitmapContext;
-use context::Context;
+use context::{Attributes, Context};
 use offscreen::Placeholder;
 use spook_dom::NodeId;
 use spook_graphics::Surface;
@@ -150,11 +150,16 @@ fn backing_of(cx: &Cx, canvas: Value) -> Option<Backing> {
 }
 
 /// Makes the context that a canvas asks for first. Null if there is no such kind.
-fn make_context(cx: &mut Cx, kind: &str, interface: &str, backing: impl FnOnce(&Cx) -> Backing) -> JsResult {
+fn make_context(
+    cx: &mut Cx,
+    kind: &str,
+    interface: &str,
+    attributes: Attributes,
+    backing: impl FnOnce(&Cx) -> Backing,
+) -> JsResult {
     let canvas = cx.this;
     match kind {
         "2d" => {
-            let attributes = context::attributes(cx, 1)?;
             let context = Context::new(canvas, backing(cx), attributes);
             cx.create(interface, context)
         }
@@ -178,12 +183,13 @@ fn is_kind(cx: &Cx, context: Value, kind: &str) -> bool {
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-getcontext>
 pub fn get_context(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let kind = cx.string(0)?;
+    // Reading the options can make the context already.
+    let (kind, attributes) = (cx.string(0)?, context::attributes(cx, 1)?);
     refuse_placeholder(cx)?;
     if let Some(context) = kept(cx, cx.this, "context") {
         return Ok(if is_kind(cx, context, &kind) { context } else { Value::Null });
     }
-    let context = make_context(cx, &kind, "CanvasRenderingContext2D", |cx| {
+    let context = make_context(cx, &kind, "CanvasRenderingContext2D", attributes, |cx| {
         let backing = Backing::new(cx, size(cx, node), true);
         cx.view_of(node).show_surface(node, &backing.surface);
         backing

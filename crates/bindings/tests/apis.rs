@@ -248,3 +248,18 @@ fn canvases_without_elements() {
         "0,0,0,255 4 0,0,0,255 255,0,0,255 0 4 4 4 255,0,0,255 InvalidStateError 0,0,0,255 7 300"
     );
 }
+
+#[test]
+fn matrices_and_points() {
+    let mut page = Page::new("<canvas id=c></canvas>", &[]);
+    let source = "const m = new DOMMatrix('translate(5px, 1px) scale(2)'), p = new DOMPoint(1, 2);
+        const x = document.getElementById('c').getContext('2d'); x.setTransform(m); x.translate(1, 0);
+        const deep = m.rotate(90, 0, 0); let error; try { new DOMMatrix('scale(1em)') } catch (e) { error = e.name }
+        const q = structuredClone(DOMQuad.fromRect({ x: 1, y: 2, width: 3, height: 4 }));
+        console.log(String(m), p.matrixTransform(m).x, x.getTransform().e, m.is2D, deep.is2D, m.inverse().a, error,
+            q.p3.x, q.getBounds().height, WebKitCSSMatrix === DOMMatrix, JSON.stringify(p))";
+    assert_eq!(
+        page.run(source),
+        "matrix(2, 0, 0, 2, 5, 1) 7 7 true false 0.5 SyntaxError 4 4 true {\"x\":1,\"y\":2,\"z\":0,\"w\":1}"
+    );
+}

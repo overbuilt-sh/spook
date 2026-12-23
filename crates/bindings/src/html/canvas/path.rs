@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html#canvaspath>
 
 use super::context::Context;
+use crate::cssom::geometry;
 use crate::webidl::Member::{self, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Value};
@@ -339,12 +340,7 @@ pub const PATH_2D: Interface = interface("Path2D")
             return cx.type_error("The argument is not a Path2D");
         };
         let matrix = cx.dict(1)?;
-        let mut t = IDENTITY;
-        for (name, number) in ["a", "b", "c", "d", "e", "f"].into_iter().zip(&mut t) {
-            if let Some(value) = cx.member(matrix, name)? {
-                *number = cx.vm.to_number(value)?;
-            }
-        }
+        let t = geometry::flat(cx, matrix)?;
         if t.iter().all(|n| n.is_finite()) {
             let other = other.0.borrow().clone();
             cx.state::<Path2D>()?.0.borrow_mut().add_path(&other, t);

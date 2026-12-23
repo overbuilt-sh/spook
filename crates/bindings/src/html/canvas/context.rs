@@ -3,6 +3,7 @@
 use super::ink::{self, Style};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
 use super::{Backing, Source, pixels, source};
+use crate::cssom::geometry;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{Color, ComputedStyle, FontStyle, font_style};
@@ -577,8 +578,20 @@ const MEMBERS: &[Member] = &[
         transform(cx, matrix)
     }),
     Method("setTransform", 0, |cx| {
-        let matrix = if cx.arg_count() == 0 { Some(IDENTITY) } else { numbers::<6>(cx)? };
+        let matrix = match cx.arg_count() {
+            0 | 1 => {
+                let matrix = cx.dict(0)?;
+                geometry::flat(cx, matrix)
+                    .map(|matrix| matrix.iter().all(|n| n.is_finite()).then_some(matrix))?
+            }
+            count if count < 6 => return cx.type_error("Wrong number of arguments"),
+            _ => numbers::<6>(cx)?,
+        };
         settings(cx, |s| s.transform = matrix.unwrap_or(s.transform))
+    }),
+    Method("getTransform", 0, |cx| {
+        let transform = setting(cx, |s| s.transform)?;
+        geometry::new_flat(cx, transform)
     }),
     Method("resetTransform", 0, |cx| settings(cx, |s| s.transform = IDENTITY)),
     // Compositing.

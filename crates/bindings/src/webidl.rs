@@ -45,6 +45,8 @@ pub enum Member {
     AsyncIterable(Op),
     /// Like `Iterable`, but of single values.
     SetLike(Pairs),
+    /// A member that workers do not have.
+    InWindows(&'static Member),
 }
 
 #[derive(Clone, Copy)]
@@ -96,8 +98,8 @@ pub struct Interface {
     pub mixins: &'static [&'static [Member]],
     pub unscopable: &'static [&'static str],
     pub class: Option<fn() -> Rc<dyn HostClass>>,
-    /// Another name for the interface object.
-    pub alias: Option<&'static str>,
+    /// Other names for the interface object in windows.
+    pub aliases: &'static [&'static str],
     /// A function that `new` can be used with too, such as `Image`:
     /// <https://webidl.spec.whatwg.org/#LegacyFactoryFunction>
     pub factory: Option<(&'static str, Op)>,
@@ -124,7 +126,7 @@ pub const fn interface(name: &'static str) -> Interface {
         mixins: &[],
         unscopable: &[],
         class: None,
-        alias: None,
+        aliases: &[],
         factory: None,
         exposed: Exposed::Window,
     }
@@ -171,8 +173,8 @@ impl Interface {
         Self { factory: Some((name, op)), ..self }
     }
 
-    pub const fn alias(self, alias: &'static str) -> Self {
-        Self { alias: Some(alias), ..self }
+    pub const fn aliases(self, aliases: &'static [&'static str]) -> Self {
+        Self { aliases, ..self }
     }
 }
 
@@ -315,6 +317,11 @@ pub fn install(
         // The members of a global object are its own.
         let target = if interface.name == scope { global } else { prototype };
         for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
+            let member = match member {
+                Member::InWindows(_) if scope != "Window" => continue,
+                Member::InWindows(member) => member,
+                member => member,
+            };
             install_member(vm, member, id, target, constructor, prototype);
         }
         let tag = vm.new_string(interface.name);
@@ -338,7 +345,8 @@ pub fn install(
         if is_hidden {
             continue;
         }
-        for name in [Some(interface.name), interface.alias].into_iter().flatten() {
+        let aliases = if scope == "Window" { interface.aliases } else { &[] };
+        for name in std::iter::once(&interface.name).chain(aliases) {
             let key = vm.key(name);
             vm.define_value(global, key, constructor.into(), Flags::HIDDEN);
         }
@@ -483,6 +491,8 @@ fn install_member(
                 vm.define_value(target, key, function, Flags::HIDDEN);
             }
         }
+        // Unwrapped before.
+        Member::InWindows(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
         }

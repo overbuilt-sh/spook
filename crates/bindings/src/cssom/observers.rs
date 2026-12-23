@@ -1,7 +1,8 @@
 //! <https://drafts.csswg.org/resize-observer/> and
 //! <https://w3c.github.io/IntersectionObserver/>
 
-use super::view::{new_rect, style, union};
+use super::geometry::new_rect;
+use super::view::{style, union};
 use crate::embedder::Rect;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Platform, State, interface};

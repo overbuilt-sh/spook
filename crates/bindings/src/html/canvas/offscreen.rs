@@ -1,7 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html#the-offscreencanvas-interface>
 
 use super::bitmap::{self, Bitmap};
-use super::context::Context;
+use super::context::{self, Context};
 use super::{Backing, backing_of, is_kind, kept, make_context, png_blob, refuse_placeholder, size};
 use crate::webidl::Member::{Async, Attr, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -99,12 +99,13 @@ fn get_context(cx: &mut Cx) -> JsResult {
     if !["2d", "bitmaprenderer", "webgl", "webgl2", "webgpu"].contains(&kind.as_str()) {
         return cx.type_error("There is no such context");
     }
+    let attributes = context::attributes(cx, 1)?;
     let backing = in_use(cx)?;
     let context = canvas.context.get();
     if context.is_object() {
         return Ok(if is_kind(cx, context, &kind) { context } else { Value::Null });
     }
-    let context = make_context(cx, &kind, "OffscreenCanvasRenderingContext2D", |_| backing)?;
+    let context = make_context(cx, &kind, "OffscreenCanvasRenderingContext2D", attributes, |_| backing)?;
     if context.is_object() {
         canvas.context.set(context);
     }

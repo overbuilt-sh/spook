@@ -3,6 +3,7 @@
 
 use super::Source;
 use super::path::Matrix;
+use crate::cssom::geometry;
 use crate::webidl::Member::Method;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::Color;
@@ -119,12 +120,7 @@ pub const CANVAS_GRADIENT: Interface =
 pub const CANVAS_PATTERN: Interface =
     interface("CanvasPattern").everywhere().members(&[Method("setTransform", 0, |cx| {
         let matrix = cx.dict(0)?;
-        let mut transform = super::path::IDENTITY;
-        for (name, number) in ["a", "b", "c", "d", "e", "f"].into_iter().zip(&mut transform) {
-            if let Some(value) = cx.member(matrix, name)? {
-                *number = cx.vm.to_number(value)?;
-            }
-        }
+        let transform = geometry::flat(cx, matrix)?;
         if transform.iter().all(|n| n.is_finite()) {
             cx.state::<Pattern>()?.transform.set(transform);
         }

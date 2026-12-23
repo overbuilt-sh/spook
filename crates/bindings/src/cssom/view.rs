@@ -1,23 +1,16 @@
-//! <https://drafts.csswg.org/cssom-view/> and <https://drafts.fxtf.org/geometry/>
+//! <https://drafts.csswg.org/cssom-view/>
 
+use super::geometry::new_rect;
 use crate::dom::events;
 use crate::embedder::Rect;
-use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method, Static};
+use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
-use std::cell::Cell;
 use std::rc::Rc;
 
 // Rectangles.
-
-struct DomRect(Cell<Rect>);
-impl State for DomRect {}
-
-pub fn new_rect(cx: &mut Cx, rect: Rect) -> JsResult {
-    cx.create("DOMRect", DomRect(Cell::new(rect)))
-}
 
 /// The smallest box around all that are not empty, or the first.
 pub fn union(rects: &[Rect]) -> Rect {
@@ -31,96 +24,6 @@ pub fn union(rects: &[Rect]) -> Rect {
     }
     around.or(rects.first().copied()).unwrap_or_default()
 }
-
-fn rect(cx: &mut Cx) -> JsResult<Rect> {
-    Ok(cx.state::<DomRect>()?.0.get())
-}
-
-fn from_numbers(cx: &mut Cx) -> JsResult {
-    let mut numbers = [0.0; 4];
-    for (index, number) in numbers.iter_mut().enumerate() {
-        if cx.has(index) {
-            *number = cx.vm.to_number(cx.arg(index))?;
-        }
-    }
-    let [x, y, width, height] = numbers;
-    cx.construct(DomRect(Cell::new(Rect { x, y, width, height })))
-}
-
-fn from_rect(cx: &mut Cx, interface: &str) -> JsResult {
-    let other = cx.dict(0)?;
-    let mut numbers = [0.0; 4];
-    for (name, number) in ["x", "y", "width", "height"].into_iter().zip(&mut numbers) {
-        if let Some(value) = cx.member(other, name)? {
-            *number = cx.vm.to_number(value)?;
-        }
-    }
-    let [x, y, width, height] = numbers;
-    cx.create(interface, DomRect(Cell::new(Rect { x, y, width, height })))
-}
-
-type Edge = (&'static str, fn(Rect) -> f64);
-
-const EDGES: [Edge; 8] = [
-    ("x", |r| r.x),
-    ("y", |r| r.y),
-    ("width", |r| r.width),
-    ("height", |r| r.height),
-    ("top", |r| r.y.min(r.y + r.height)),
-    ("right", |r| r.x.max(r.x + r.width)),
-    ("bottom", |r| r.y.max(r.y + r.height)),
-    ("left", |r| r.x.min(r.x + r.width)),
-];
-
-macro_rules! edge {
-    ($index:literal) => {
-        Get(EDGES[$index].0, |cx| Ok((EDGES[$index].1)(rect(cx)?).into()))
-    };
-}
-
-pub const RECT_READ_ONLY: Interface =
-    interface("DOMRectReadOnly").everywhere().constructor(0, from_numbers).members(&[
-        Static("fromRect", 0, |cx| from_rect(cx, "DOMRectReadOnly")),
-        edge!(0),
-        edge!(1),
-        edge!(2),
-        edge!(3),
-        edge!(4),
-        edge!(5),
-        edge!(6),
-        edge!(7),
-        Method("toJSON", 0, |cx| {
-            let rect = rect(cx)?;
-            let object = cx.vm.new_object();
-            for (name, value) in EDGES {
-                cx.put(object, name, value(rect).into());
-            }
-            Ok(object.into())
-        }),
-    ]);
-
-macro_rules! side {
-    ($name:literal, $field:ident) => {
-        Attr(
-            $name,
-            |cx| Ok(rect(cx)?.$field.into()),
-            |cx| {
-                let ($field, state) = (cx.vm.to_number(cx.arg(0))?, cx.state::<DomRect>()?);
-                state.0.set(Rect { $field, ..state.0.get() });
-                Ok(Value::Undefined)
-            },
-        )
-    };
-}
-
-pub const RECT: Interface =
-    interface("DOMRect").everywhere().extends("DOMRectReadOnly").constructor(0, from_numbers).members(&[
-        Static("fromRect", 0, |cx| from_rect(cx, "DOMRect")),
-        side!("x", x),
-        side!("y", y),
-        side!("width", width),
-        side!("height", height),
-    ]);
 
 struct Rects(Vec<Value>);
 

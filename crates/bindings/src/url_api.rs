@@ -95,7 +95,7 @@ macro_rules! part {
 
 pub const URL: Interface = interface("URL")
     .everywhere()
-    .alias("webkitURL")
+    .aliases(&["webkitURL"])
     .constructor(1, |cx| match parse(cx)? {
         Some(url) => cx.construct(UrlState(RefCell::new(url))),
         None => cx.type_error("The address is not valid"),
