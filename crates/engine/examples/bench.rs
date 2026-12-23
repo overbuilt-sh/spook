@@ -1,9 +1,12 @@
 //! `cargo run --release -p spook-engine --example bench`
 //!
 //! Times each stage on a fixed, generated page and prints the median and the
-//! fastest run. No network, and no dependencies.
+//! fastest run. No network, and no dependencies. Then come changes by a script
+//! that asks about the result each time, and the mouse over pages.
+//!
+//! Files given as arguments are pages to time as well.
 
-use spook_engine::Page;
+use spook_engine::{Modifiers, Page};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -36,6 +39,74 @@ fn time(name: &str, mut run: impl FnMut() -> Duration) {
     println!("{name:<28} median {:>9.2?}   fastest {:>9.2?}", times[RUNS / 2], times[0]);
 }
 
+/// What a script does over and over, and what it is called.
+const CHANGES: [(&str, &str); 9] = [
+    ("read a box", "n += e.offsetWidth"),
+    ("color, read color", "e.style.color = i % 2 ? 'red' : 'blue'; n += getComputedStyle(e).color.length"),
+    ("class, read color", "e.className = i % 2 ? 'on' : 'off'; n += getComputedStyle(e).color.length"),
+    ("color, read a box", "e.style.color = i % 2 ? 'red' : 'blue'; n += e.offsetWidth"),
+    ("width, read a box", "e.style.width = 50 + i % 50 + 'px'; n += e.offsetWidth"),
+    ("text, read a box", "e.firstChild.data = 'text ' + i; n += e.offsetWidth"),
+    (
+        "add a box, read it",
+        "e = d.createElement('p'); e.textContent = 'new'; list.append(e); n += e.offsetHeight; e.remove()",
+    ),
+    ("hidden, read a box", "e.dataset.k = i; list.setAttribute('aria-label', i); n += e.offsetWidth"),
+    ("class of the body", "d.body.className = i % 2 ? 'on' : 'off'; n += e.offsetWidth"),
+];
+
+fn changes(first: &Page) {
+    println!("\n{:<28} {:>10} {:>10} {:>10}", "elements", 100, 1000, 10_000);
+    let mut pages = [100, 1000, 10_000].map(|count| {
+        let mut html = String::from(
+            "<!DOCTYPE html><style>p { margin: 0 } .on { color: teal } .off b { color: red } p:first-child { top: 0 }
+             .list > p { padding: 1px } .on .list p { color: navy }</style><div class=list id=list>",
+        );
+        for i in 0..count / 2 {
+            let _ = write!(html, "<p id=p{i}>text {i} and <b>more</b> of it</p>");
+        }
+        html += "</div><script></script>";
+        let mut page = first.sibling();
+        page.load_html(&html, None);
+        page.wait();
+        page
+    });
+    for (name, change) in CHANGES {
+        let times = pages.each_mut().map(|page| {
+            // A few milliseconds are enough for the fast ones.
+            let source = format!(
+                "(() => {{ const d = document, list = d.getElementById('list'); let n = 0, i = 0;
+                 let e = list.children[list.children.length >> 1]; const middle = e; n += e.offsetWidth;
+                 const start = performance.now();
+                 while (performance.now() - start < 300 && i < 3000) {{ e = middle; {change}; i++ }}
+                 return String((performance.now() - start) / i) }})()"
+            );
+            let result = page.evaluate(&source).expect("the script runs");
+            result.parse::<f64>().expect("a number")
+        });
+        println!("{name:<28} {:>7.3} ms {:>7.3} ms {:>7.3} ms", times[0], times[1], times[2]);
+    }
+}
+
+/// Moves the mouse down a page and draws it whenever that changes something.
+fn hover(page: &mut Page, pixels: &mut [u8]) {
+    let mut at = 0;
+    time("move the mouse", || {
+        at = (at + 37) % SIZE.1;
+        let start = Instant::now();
+        page.mouse_moved(400.0, at as f32, Modifiers::default());
+        page.content_height();
+        start.elapsed()
+    });
+    time("the same, and draw", || {
+        at = (at + 37) % SIZE.1;
+        let start = Instant::now();
+        page.mouse_moved(400.0, at as f32, Modifiers::default());
+        page.render(pixels, SIZE.0, SIZE.1, 1.0);
+        start.elapsed()
+    });
+}
+
 fn main() {
     let start = Instant::now();
     let first = Page::new(SIZE.0 as f32, SIZE.1 as f32);
@@ -66,5 +137,22 @@ fn main() {
             assert!(page.render(&mut pixels, SIZE.0, SIZE.1, 1.0));
             start.elapsed()
         });
+        hover(&mut page, &mut pixels);
+    }
+    changes(&first);
+    for path in std::env::args().skip(1) {
+        let Ok(html) = std::fs::read_to_string(&path) else { continue };
+        println!("\n{path}, {} KB", html.len() / 1024);
+        let mut page = first.sibling();
+        let mut parse = Duration::ZERO;
+        time("load, style and layout", || {
+            let start = Instant::now();
+            page.load_html(&html, None);
+            parse = start.elapsed();
+            page.content_height();
+            start.elapsed()
+        });
+        println!("{:<28} {parse:.2?}", "of that, parsing");
+        hover(&mut page, &mut pixels);
     }
 }
