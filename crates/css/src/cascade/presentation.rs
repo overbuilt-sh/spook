@@ -46,7 +46,9 @@ const OTHERS: [&str; 32] = [
 /// Whether an attribute is a property on elements of this name.
 fn applies(tag: &str, name: &str) -> bool {
     match name {
-        "x" | "y" | "width" | "height" => matches!(tag, "svg" | "rect" | "image" | "foreignObject"),
+        "x" | "y" | "width" | "height" => {
+            matches!(tag, "svg" | "rect" | "image" | "foreignObject" | "use" | "symbol")
+        }
         "cx" | "cy" => matches!(tag, "circle" | "ellipse"),
         "r" => tag == "circle",
         "rx" | "ry" => matches!(tag, "rect" | "ellipse"),

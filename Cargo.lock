@@ -2537,6 +2537,7 @@ dependencies = [
  "spook-css",
  "spook-dom",
  "spook-graphics",
+ "spook-layout",
  "spook-text",
 ]
 

@@ -18,6 +18,7 @@ pub fn text(clip: &ClipPath<LengthPercentage>, usual: ShapeBox) -> String {
         ShapeBox::HalfBorder => "half-border-box",
         ShapeBox::Padding => "padding-box",
         ShapeBox::Content => "content-box",
+        ShapeBox::View => "view-box",
     };
     match &clip.shape {
         None => area.to_owned(),

@@ -2,7 +2,9 @@
 
 use crate::loader::resolve;
 use crate::network::{Network, Signal};
-use spook_css::{StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet_at};
+use spook_css::{
+    StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
+};
 use spook_dom::{Document, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
@@ -120,6 +122,15 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
         }
     }
     found
+}
+
+/// The style sheets that are part of a document itself.
+pub fn inline(document: &Document) -> Vec<Stylesheet> {
+    let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
+        let Content::Inline(css) = source.content else { return None };
+        Some(wrap(vec![StyleText { css, base: None }], &[media_rule(&source.media)]))
+    });
+    texts.flatten().map(|text| parse_stylesheet(&text.css)).collect()
 }
 
 /// Loads all style sheets of a document at once.

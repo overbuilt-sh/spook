@@ -327,11 +327,39 @@ impl StyleEngine {
         viewport: Viewport,
         units: FontUnits,
     ) -> StyleMap {
+        let container = container.and_then(|container| document.element(container));
+        let initial = Rc::new(ComputedStyle::default());
+        self.style_below(document, root, (initial, None), container, viewport, units)
+    }
+
+    /// Computes the styles of an element and those in it as if it was inside of
+    /// one with another style. `top` is the style of the root element.
+    pub fn style_instance(
+        &self,
+        document: &Document,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        top: Option<Rc<ComputedStyle>>,
+        viewport: Viewport,
+        units: FontUnits,
+    ) -> StyleMap {
+        self.style_below(document, node, (parent.clone(), top), None, viewport, units)
+    }
+
+    fn style_below(
+        &self,
+        document: &Document,
+        root: NodeId,
+        (around, mut top): (Rc<ComputedStyle>, Option<Rc<ComputedStyle>>),
+        container: Option<&Element>,
+        viewport: Viewport,
+        units: FontUnits,
+    ) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
         let context = Context {
             document: &Tree::new(document),
-            container: container.and_then(|container| document.element(container)),
+            container,
             viewport,
             active,
             substitutions: Substitutions::default(),
@@ -339,9 +367,7 @@ impl StyleEngine {
             shared: RefCell::default(),
         };
         let mut styles = StyleMap::new();
-        let initial = Rc::new(ComputedStyle::default());
-        let mut top: Option<Rc<ComputedStyle>> = None;
-        let mut open: Vec<(NodeId, Rc<ComputedStyle>)> = vec![(root, initial)];
+        let mut open: Vec<(NodeId, Rc<ComputedStyle>)> = vec![(root, around)];
         while let Some((id, parent)) = open.pop() {
             let mut inside = parent.clone();
             if document.element(id).is_some() {

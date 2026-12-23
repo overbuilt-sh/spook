@@ -2,11 +2,13 @@
 //! element.
 
 use crate::network::{Network, Signal, Workers};
+use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
-use spook_layout::{Natural, Picture, svg_size};
+use spook_layout::{Natural, Picture};
 use spook_net::{Mode, Request, ResponseKind, Url};
+use spook_text::Fonts;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,13 +21,19 @@ const MAX_IMAGES: usize = 1024;
 #[derive(Clone)]
 pub enum Image {
     Bitmap(Arc<Bitmap>),
-    /// An SVG document and its root element.
-    Vector(Arc<Document>, NodeId),
+    Vector(Rc<Vector>),
     /// What a `<canvas>` shows.
     Surface(SharedSurface),
 }
 
-impl Image {
+/// A picture as it comes from the thread that loads it.
+enum Loaded {
+    Bitmap(Bitmap),
+    /// An SVG document and its root element.
+    Vector(Document, NodeId),
+}
+
+impl Loaded {
     fn load(source: &PictureSource, client: Option<&Url>, network: &Network) -> Option<(Self, bool)> {
         let request = Request {
             mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
@@ -40,20 +48,21 @@ impl Image {
             return None;
         }
         if response.mime_type() != "image/svg+xml" && !request.url.path().ends_with(".svg") {
-            let bitmap = Bitmap::decode(&response.body)?;
-            return Some((Self::Bitmap(bitmap.into()), is_shared));
+            return Some((Self::Bitmap(Bitmap::decode(&response.body)?), is_shared));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;
-        Some((Self::Vector(document.into(), root), is_shared))
+        Some((Self::Vector(document, root), is_shared))
     }
+}
 
+impl Image {
     pub fn natural_size(&self) -> Natural {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
-            Self::Vector(document, root) => document.element(*root).map(svg_size).unwrap_or_default(),
+            Self::Vector(vector) => vector.natural_size(),
             Self::Surface(surface) => {
                 let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
                 Natural::exact(surface.width() as f32, surface.height() as f32)
@@ -74,11 +83,7 @@ impl Image {
             Self::Surface(surface) => {
                 items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
             }
-            Self::Vector(document, root) => {
-                items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-                spook_svg::render(document, *root, area, spook_css::Color::BLACK, true, items);
-                items.push(DisplayItem::Pop);
-            }
+            Self::Vector(vector) => vector.draw(area, items),
         }
     }
 }
@@ -135,6 +140,7 @@ impl<'a> Pictures<'a> {
 fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
         "img" | "embed" => "src",
+        "image" => return element.attr("href").or_else(|| element.attr("xlink:href")),
         "object" => "data",
         "video" => "poster",
         "input" if element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => "src",
@@ -153,7 +159,7 @@ pub enum Status {
 }
 
 /// What came of a picture, and whether scripts may know it.
-type Answer = (PictureSource, Option<(Image, bool)>);
+type Answer = (PictureSource, Option<(Loaded, bool)>);
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
@@ -162,6 +168,7 @@ pub struct Images {
     network: Network,
     signal: Arc<Signal>,
     client: Option<Url>,
+    fonts: Rc<Fonts>,
     workers: Workers,
     sender: Sender<Answer>,
     finished: Receiver<Answer>,
@@ -176,7 +183,7 @@ impl Drop for Images {
 }
 
 impl Images {
-    pub fn new(client: Option<Url>, network: Network, signal: Arc<Signal>) -> Self {
+    pub fn new(client: Option<Url>, network: Network, signal: Arc<Signal>, fonts: Rc<Fonts>) -> Self {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
@@ -184,6 +191,7 @@ impl Images {
             network,
             signal,
             client,
+            fonts,
             workers: Workers::default(),
             sender,
             finished,
@@ -205,7 +213,7 @@ impl Images {
         let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
         self.workers.run(move || {
             // A broken picture must not take the worker down with it.
-            let load = || Image::load(&source, client.as_ref(), &network);
+            let load = || Loaded::load(&source, client.as_ref(), &network);
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
             if sender.send((source, image)).is_ok() {
                 signal.wake();
@@ -223,7 +231,16 @@ impl Images {
         while let Ok((source, image)) = self.finished.try_recv() {
             self.pending -= 1;
             self.generation += u64::from(image.is_some());
-            let status = image.map_or(Status::Failed, |(image, is_shared)| Status::Loaded(image, is_shared));
+            let status = image.map_or(Status::Failed, |(image, is_shared)| {
+                let image = match image {
+                    Loaded::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
+                    Loaded::Vector(document, root) => {
+                        let fragment = source.url.fragment().unwrap_or("");
+                        Image::Vector(Vector::new(document, root, fragment, self.fonts.clone()).into())
+                    }
+                };
+                Status::Loaded(image, is_shared)
+            });
             self.known.insert(source, status);
         }
     }

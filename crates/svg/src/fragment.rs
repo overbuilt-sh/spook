@@ -1,0 +1,141 @@
+//! What the end of an address says about how to show an SVG document:
+//! <https://svgwg.org/svg2-draft/linking.html#SVGFragmentIdentifiers>
+
+use crate::matrix::Matrix;
+use crate::measure::Area;
+use crate::scene::view_box;
+use spook_css::svg::{numbers, transform_attribute};
+use spook_dom::{Document, NodeId};
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Fragment {
+    /// The element that it names.
+    pub target: Option<NodeId>,
+    pub view_box: Option<String>,
+    pub ratio: Option<String>,
+    pub transform: Option<Matrix>,
+    /// Part of the picture, and whether it is given in percent.
+    pub region: Option<(Area, bool)>,
+}
+
+impl Fragment {
+    pub fn parse(fragment: &str, document: &Document) -> Self {
+        // Directives are for the browser, not for the document.
+        let fragment = fragment.split(":~:").next().unwrap_or(fragment);
+        let text = percent_decode(fragment);
+        if let Some(rest) = text.strip_prefix("svgView(") {
+            return Self::view(rest).unwrap_or_default();
+        }
+        if let Some(region) = region(fragment) {
+            return Self { region: Some(region), ..Self::default() };
+        }
+        let Some(target) = document.element_by_id(document.root(), &text) else { return Self::default() };
+        let element = document.element(target).filter(|element| element.name == "view");
+        let own = |name: &str| element?.attr(name).map(str::to_owned);
+        let is_valid = element.is_some_and(|element| view_box(element).is_some());
+        Self {
+            target: Some(target),
+            view_box: own("viewBox").filter(|_| is_valid),
+            ratio: own("preserveAspectRatio"),
+            ..Self::default()
+        }
+    }
+
+    /// Reads what is inside of an `svgView()`.
+    fn view(text: &str) -> Option<Self> {
+        let mut depth = 1;
+        let end = text.char_indices().find_map(|(at, c)| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            (depth == 0).then_some(at)
+        })?;
+        let after = &text[end + 1..];
+        if !after.is_empty() && !after.strip_prefix("&t=").is_some_and(|time| !time.contains('&')) {
+            return None;
+        }
+        let mut view = Self::default();
+        for part in text[..end].split(';').filter(|part| !part.is_empty()) {
+            let (name, value) = part.strip_suffix(')')?.split_once('(')?;
+            if name.contains(char::is_whitespace) {
+                return None;
+            }
+            match name {
+                "viewBox" => {
+                    let sizes = numbers(value).filter(|n| n.len() == 4 && n[2] >= 0.0 && n[3] >= 0.0);
+                    view.view_box = sizes.map(|_| value.to_owned());
+                }
+                "preserveAspectRatio" => view.ratio = Some(value.to_owned()),
+                "transform" => view.transform = transform_attribute(value),
+                _ => {}
+            }
+        }
+        Some(view)
+    }
+}
+
+/// The last region of a media fragment: <https://www.w3.org/TR/media-frags/#naming-space>
+fn region(fragment: &str) -> Option<(Area, bool)> {
+    let mut found = None;
+    for part in fragment.split('&') {
+        let (name, value) = part.split_once('=')?;
+        if percent_decode(name) != "xywh" {
+            continue;
+        }
+        let value = percent_decode(value);
+        let (value, percent) = match value.strip_prefix("percent:") {
+            Some(value) => (value, true),
+            None => (value.strip_prefix("pixel:").unwrap_or(&value), false),
+        };
+        let number = |text: &str| {
+            let plain = text.starts_with(|c: char| c.is_ascii_digit())
+                && text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+            text.parse::<f32>().ok().filter(|_| plain)
+        };
+        let sides: Option<Vec<f32>> = value.split(',').map(number).collect();
+        let Some([x, y, width, height]) = sides.and_then(|sides| Area::try_from(sides).ok()) else {
+            continue;
+        };
+        let fits = !percent || x + width <= 100.0 && y + height <= 100.0;
+        if width > 0.0 && height > 0.0 && fits {
+            found = Some(([x, y, width, height], percent));
+        }
+    }
+    found
+}
+
+/// Bytes that are written with a percent sign.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while at < bytes.len() {
+        if let (b'%', Some(high), Some(low)) = (bytes[at], digit(at + 1), digit(at + 2)) {
+            out.push((high * 16 + low) as u8);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regions_are_strict() {
+        assert_eq!(region("xywh=1,2,3,4&t=1"), Some(([1.0, 2.0, 3.0, 4.0], false)));
+        assert_eq!(region("xywh=percent:50,50,60,1"), None);
+        assert_eq!(region("name&xywh=1,2,3,4"), None);
+        assert_eq!(region("xywh=+1,2,3,4"), None);
+    }
+
+    #[test]
+    fn views_can_say_several_things() {
+        let view = Fragment::view("viewBox(0,0,1,2);transform(scale(2)))&t=0").unwrap();
+        assert_eq!(view.view_box.as_deref(), Some("0,0,1,2"));
+        assert_eq!(view.transform, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]));
+        assert_eq!(Fragment::view("viewBox(0,0,1,2))&xywh=1,2,3,4"), None);
+    }
+}

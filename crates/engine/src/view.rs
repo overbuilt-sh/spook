@@ -8,20 +8,23 @@ use crate::loader;
 use crate::network::{Network, Session, Signal, Storage, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
+use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Rect, Region, Request, Response,
     SharedSurface,
 };
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
+    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
+    media_matches,
 };
-use spook_dom::{Document, Interaction, NodeId};
+use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
-use spook_layout::{LayoutTree, Picture, layout};
+use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
 use spook_net::Url;
 use spook_net::policies::Policies;
+use spook_svg::Scene;
 use spook_text::{Fonts, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -110,6 +113,7 @@ struct Styled {
     interaction: Cell<Interaction>,
     styles: StyleMap,
     counter_styles: CounterStyles,
+    instances: Instances,
 }
 
 pub struct Frame {
@@ -173,14 +177,14 @@ impl View {
                 network.clone(),
                 signal.clone(),
             )),
-            fonts,
+            fonts: fonts.clone(),
             session,
             storage,
             sheets: RefCell::new(Sheets::new(sheets, url.clone(), encoding, network.clone(), signal.clone())),
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),
-            images: RefCell::new(Images::new(url.clone(), network.clone(), signal.clone())),
+            images: RefCell::new(Images::new(url.clone(), network.clone(), signal.clone(), fonts.clone())),
             signal,
             network,
             url: RefCell::new(url),
@@ -409,7 +413,13 @@ impl View {
             return old.clone();
         }
         let counter_styles = engine.counter_styles(viewport);
-        let new = Rc::new(Styled { basis, interaction: Cell::new(interaction), styles, counter_styles });
+        let new = Rc::new(Styled {
+            basis,
+            interaction: Cell::new(interaction),
+            styles,
+            counter_styles,
+            instances: Instances::new(engine, viewport),
+        });
         styled.insert(new).clone()
     }
 
@@ -427,6 +437,30 @@ impl View {
         // The new one can have its memory.
         self.frame.take();
         let document = &*self.document.borrow();
+        let viewport = self.current_viewport();
+        self.web_fonts.borrow().activate();
+        let (tree, painting) = self.with_scene(document, &styled, |scene, find| {
+            let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
+            let (styles, counters) = (&styled.styles, &styled.counter_styles);
+            let tree = layout(document, self.root, styles, counters, viewport, &*self.fonts, &sizes);
+            let painting = paint::paint(document, &tree, viewport, find, &self.fonts, scene);
+            (tree, painting)
+        });
+        self.web_fonts.borrow_mut().start();
+        let places = OnceCell::new();
+        let frame = Rc::new(Frame { styled, images: generation, focused, tree, painting, places });
+        *self.frame.borrow_mut() = Some(frame.clone());
+        frame
+    }
+
+    /// Calls `run` with what SVG elements need to know, and with a way to find
+    /// pictures.
+    fn with_scene<T>(
+        &self,
+        document: &Document,
+        styled: &Styled,
+        run: impl FnOnce(&Scene, paint::Pictures) -> T,
+    ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, address, element| {
@@ -444,32 +478,41 @@ impl View {
             }
             picture => pictures.get(picture),
         };
-        let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
-        let viewport = self.current_viewport();
-        let mut web_fonts = self.web_fonts.borrow_mut();
-        web_fonts.activate();
-        let tree = layout(
+        let host = Surroundings {
             document,
-            self.root,
-            &styled.styles,
-            &styled.counter_styles,
-            viewport,
-            &*self.fonts,
-            &sizes,
-        );
-        let painting = paint::paint(document, &tree, viewport, &find, &self.fonts);
-        web_fonts.start();
-        let places = OnceCell::new();
-        let frame = Rc::new(Frame { styled, images: generation, focused, tree, painting, places });
-        *self.frame.borrow_mut() = Some(frame.clone());
-        frame
+            styles: &styled.styles,
+            instances: &styled.instances,
+            fonts: &self.fonts,
+            pictures: &find,
+            foreign: Foreign::default(),
+        };
+        run(&Scene::new(document, &styled.styles, &self.fonts, &host), &find)
     }
 
     /// The topmost element at a point of the viewport that has a box there.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
         let frame = self.frame();
         let document = self.document.borrow();
-        frame.painting.hits.find([x, y], self.scroll.get(), |node| !document.is_inert(node))
+        frame.painting.hits.find([x, y], self.scroll.get(), |node, point| {
+            if document.is_inert(node) {
+                return None;
+            }
+            if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
+                return Some(node);
+            }
+            let fragment = geometry::find(frame.tree.root.as_ref()?, node)?;
+            let inside = match &fragment.content {
+                FragmentContent::Replaced { area, .. } => {
+                    let area = [area.x, area.y, area.width, area.height];
+                    self.with_scene(&document, &frame.styled, |scene, _| {
+                        spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point)
+                    })
+                }
+                _ => None,
+            };
+            let is_hit = fragment.style.pointer_events != PointerEvents::None;
+            inside.or(is_hit.then_some(node))
+        })
     }
 
     /// The place in the text of a control under a point of the viewport.

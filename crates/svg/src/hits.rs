@@ -1,0 +1,121 @@
+//! What is under a point:
+//! <https://svgwg.org/svg2-draft/interact.html#PointerEventsProp>
+
+use crate::clip;
+use crate::matrix::Matrix;
+use crate::measure::{Area, contains};
+use crate::paint::{is_drawn, stroke_shape};
+use crate::scene::{Scene, View, is_wanted};
+use crate::shapes;
+use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
+use spook_css::{ComputedStyle, Display, Overflow, PointerEvents};
+use spook_dom::NodeId;
+
+/// The topmost element at a point that is drawn as [`crate::draw`] does.
+pub fn hit(scene: &Scene, svg: NodeId, area: Area, matrix: Matrix, point: [f32; 2]) -> Option<NodeId> {
+    let viewport = scene.fitted(scene.svg(svg)?, area)?;
+    let view = View { matrix, viewport: viewport.size, styles: scene.styles };
+    let point = clip::into(viewport.matrix, clip::into(matrix, point)?)?;
+    children(scene, svg, view, point, 0)
+}
+
+fn children(scene: &Scene, node: NodeId, view: View, point: [f32; 2], depth: usize) -> Option<NodeId> {
+    let children: Vec<NodeId> = scene.document.children(node).collect();
+    children.into_iter().rev().find_map(|child| element(scene, child, view, point, None, depth + 1))
+}
+
+fn inside([x, y, width, height]: Area, point: [f32; 2]) -> bool {
+    point[0] >= x && point[1] >= y && point[0] < x + width && point[1] < y + height
+}
+
+/// `point` is in the units around the element.
+fn element(
+    scene: &Scene,
+    node: NodeId,
+    view: View,
+    mut point: [f32; 2],
+    used: Option<[Option<f32>; 2]>,
+    depth: usize,
+) -> Option<NodeId> {
+    let element = scene.svg(node)?;
+    let style = view.styles.get(&node).filter(|style| style.display != Display::None)?;
+    let is_symbol = element.name == "symbol" && used.is_some();
+    if depth > 64 || !(is_drawn(&element.name) || is_symbol) || !is_wanted(element) {
+        return None;
+    }
+    if let Some(own) = scene.transform(node, style, view) {
+        point = clip::into(own, point)?;
+    }
+    if let Some(clip) = &style.clip_path
+        && clip::of_shape(scene, clip, node, view).is_some_and(|clip| !clip.contains(point))
+    {
+        return None;
+    }
+    match element.name.as_str() {
+        "g" | "a" => children(scene, node, view, point, depth),
+        "switch" => self::element(scene, scene.chosen(node)?, view, point, None, depth + 1),
+        "svg" | "symbol" => {
+            let viewport = scene.viewport(element, style, view.viewport, used.unwrap_or_default())?;
+            let point = clip::into(viewport.matrix, point)?;
+            if style.overflow_x != Overflow::Visible && !inside(viewport.area, point) {
+                return None;
+            }
+            children(scene, node, View { viewport: viewport.size, ..view }, point, depth)
+        }
+        "use" => {
+            let shown = scene.instance(node, element, style, view.viewport)?;
+            let point = clip::into(shown.matrix, point)?;
+            let view = View { styles: &shown.styles, ..view };
+            // What it stands for is not part of the document.
+            self::element(scene, shown.node, view, point, Some(shown.size), depth + 1).map(|_| node)
+        }
+        "text" => {
+            let layout = scene.text_layout(node, view)?;
+            let piece = layout.at(point)?;
+            wants(&piece.style, || true, || true).then_some(piece.node)
+        }
+        "image" => {
+            let area = scene.bounds(node, view, false)?;
+            wants(style, || inside(area, point), || false).then_some(node)
+        }
+        // The boxes in it are found like all others.
+        "foreignObject" => None,
+        _ => {
+            let path = shapes::outline(scene, element, style, view.viewport)?;
+            if style.pointer_events == PointerEvents::BoundingBox {
+                return inside(crate::bounds(&path)?, point).then_some(node);
+            }
+            let filled = || contains(&path, style.svg.word(P::FillRule) == "evenodd", point);
+            let lined = || {
+                let track = || crate::Track::new(&path).length();
+                let shape = stroke_shape(scene, element, style, view.viewport, track);
+                shape.is_some_and(|shape| {
+                    contains(&spook_graphics::stroke_outline(&path, &shape, 1.0), false, point)
+                })
+            };
+            wants(style, filled, lined).then_some(node)
+        }
+    }
+}
+
+/// Whether an element is hit, by whether the point is in what it fills and on
+/// its line.
+fn wants(style: &ComputedStyle, filled: impl Fn() -> bool, lined: impl Fn() -> bool) -> bool {
+    let is_none = |value: Option<&SvgValue<_>>| matches!(value, Some(SvgValue::Color(SvgColor::None)));
+    let has_fill = !is_none(style.svg.get(P::Fill));
+    let stroke = style.svg.get(P::Stroke);
+    let has_stroke = stroke.is_some() && !is_none(stroke);
+    let shown = style.visible;
+    let (fill, stroke) = match style.pointer_events {
+        PointerEvents::None => (false, false),
+        PointerEvents::Auto | PointerEvents::VisiblePainted => (shown && has_fill, shown && has_stroke),
+        PointerEvents::VisibleFill => (shown, false),
+        PointerEvents::VisibleStroke => (false, shown),
+        PointerEvents::Visible => (shown, shown),
+        PointerEvents::Painted => (has_fill, has_stroke),
+        PointerEvents::Fill | PointerEvents::BoundingBox => (true, false),
+        PointerEvents::Stroke => (false, true),
+        PointerEvents::All => (true, true),
+    };
+    fill && filled() || stroke && lined()
+}

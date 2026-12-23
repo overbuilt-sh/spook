@@ -32,6 +32,8 @@ pub enum ShapeBox {
     HalfBorder,
     Padding,
     Content,
+    /// The viewport that an SVG element is in, and the border box of others.
+    View,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +232,7 @@ pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
         // Those of SVG, as they apply to other boxes.
         ("fill-box", ShapeBox::Content),
         ("stroke-box", ShapeBox::Border),
-        ("view-box", ShapeBox::Border),
+        ("view-box", ShapeBox::View),
     ];
     shape_in_box(cursor, &boxes, ShapeBox::Border).map(Some)
 }

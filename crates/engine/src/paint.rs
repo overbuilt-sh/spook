@@ -13,9 +13,10 @@ use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::image;
 use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport};
-use spook_dom::Document;
+use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
+use spook_svg::Scene;
 use spook_text::Fonts;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,6 +39,7 @@ pub fn paint(
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
+    scene: &Scene,
 ) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
@@ -54,6 +56,7 @@ pub fn paint(
     let tops = on_top(document, root);
     let mut painter = Painter {
         document,
+        scene,
         pictures,
         viewport,
         canvas: source,
@@ -163,8 +166,10 @@ fn kind(fragment: &Fragment) -> Kind {
     }
 }
 
-struct Painter<'a> {
+struct Painter<'a, 's> {
     document: &'a Document,
+    /// For SVG elements.
+    scene: &'a Scene<'s>,
     pictures: Pictures<'a>,
     root: &'a Fragment,
     /// The element whose background covers the whole canvas instead.
@@ -194,7 +199,7 @@ struct Painter<'a> {
     tops: Vec<*const Fragment>,
 }
 
-impl<'a> Painter<'a> {
+impl<'a> Painter<'a, '_> {
     /// The children of a fragment, ready to paint.
     fn children(&mut self, parent: Placed<'a>) -> impl Iterator<Item = Placed<'a>> + use<'a> {
         let Placed { fragment, x, y, mut around } = parent;
@@ -308,10 +313,10 @@ impl<'a> Painter<'a> {
         if let Some(clip) = &style.clip_path {
             let border_box = placed.fragment.rect.translate(placed.x, placed.y);
             let areas = Areas { fragment: placed.fragment, border_box };
-            if let Some((item, region)) = shapes::clip(self.document, clip, &areas) {
+            if let Some((items, region)) = shapes::clip(self.scene, clip, &areas) {
                 self.hits.spaces.push(Space::Clipped { around: self.space, region });
                 self.space = Some(self.hits.spaces.len() as u32 - 1);
-                self.list.items.push(item);
+                self.list.items.extend(items);
             }
         }
         if let Some(mask) = style.mask.as_ref().filter(|mask| mask.is_visible()) {
@@ -551,12 +556,18 @@ impl<'a> Painter<'a> {
                 let mut items = Vec::new();
                 let origin = areas.rect(layer.origin);
                 let local = match layer.image {
-                    image::Image::Url(address) => address.strip_prefix('#'),
+                    image::Image::Url(address) if address.starts_with('#') => Some(address),
                     _ => None,
                 };
                 let mut luminance = layer.mode == MaskMode::Luminance;
-                if let Some(id) = local {
-                    let brightness = spook_svg::mask(self.document, id, sides(origin), &mut items);
+                if let Some(address) = local {
+                    let brightness = spook_svg::mask_element(self.scene, address, sides(origin), &mut items);
+                    let brightness = brightness.unwrap_or_else(|| {
+                        // One that is missing has no effect.
+                        let (rect, radii) = (sides(EVERYTHING), Radii::default());
+                        items.push(DisplayItem::Rect { rect, radii, color: Color::BLACK });
+                        false
+                    });
                     luminance |= brightness && layer.mode == MaskMode::MatchSource;
                 } else {
                     let radii = areas.radii(layer.clip);
@@ -642,7 +653,12 @@ impl<'a> Painter<'a> {
                 fragment.clip().map(|_| DisplayItem::PushClip { rect: area, radii: Default::default() });
             let clips = usize::from(clip.is_some());
             items.extend(clip);
-            spook_svg::render(self.document, node, area, fragment.style.color, false, items);
+            let start = items.len();
+            spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
+            // Blending reaches out of this unless it is a group by itself.
+            self.blends |= items[start..]
+                .iter()
+                .any(|item| matches!(item, DisplayItem::PushBlend(mode) if *mode != BlendMode::Normal));
             items.extend((0..clips).map(|_| DisplayItem::Pop));
         }
     }
@@ -694,7 +710,10 @@ impl<'a> Painter<'a> {
         }
         let rect = fragment.rect.translate(x, y);
         let area = sides(rect);
-        if let Some(node) = fragment.node.filter(|_| style.pointer_events != PointerEvents::None) {
+        // What is in an SVG element decides for itself.
+        let is_svg = |node: &NodeId| self.scene.svg(*node).is_some();
+        let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
+        if let Some(node) = fragment.node.filter(can_hit) {
             self.hits.add(area, node, around.flow, self.space);
         }
         match &fragment.content {

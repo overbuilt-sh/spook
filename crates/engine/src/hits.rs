@@ -47,12 +47,15 @@ pub enum Region {
         lines: Vec<[[f32; 2]; 2]>,
         even_odd: bool,
     },
+    /// What a `<clipPath>` element leaves.
+    Element(spook_svg::Clip),
 }
 
 impl Region {
     fn contains(&self, point: [f32; 2]) -> bool {
         match self {
             Self::Rect(rect) => contains(*rect, point),
+            Self::Element(clip) => clip.contains(point),
             Self::Ellipse([x, y, width, height]) => {
                 let [dx, dy] = [(point[0] - x) / width - 0.5, (point[1] - y) / height - 0.5];
                 dx * dx + dy * dy < 0.25
@@ -83,8 +86,14 @@ impl HitMap {
         self.areas.push(Area { rect, node, clip, space });
     }
 
-    /// The topmost node at a point in the window, of those that `accepts` takes.
-    pub fn find(&self, window: [f32; 2], scroll: f32, accepts: impl Fn(NodeId) -> bool) -> Option<NodeId> {
+    /// The topmost node at a point in the window. `resolve` gets the node of an
+    /// area and the point as seen from its corner, and says what is there.
+    pub fn find(
+        &self,
+        window: [f32; 2],
+        scroll: f32,
+        resolve: impl Fn(NodeId, [f32; 2]) -> Option<NodeId>,
+    ) -> Option<NodeId> {
         let page = [window[0], window[1] + scroll];
         let mut points: Vec<[f32; 2]> = Vec::with_capacity(self.spaces.len());
         for space in &self.spaces {
@@ -113,8 +122,10 @@ impl HitMap {
             }
             true
         };
-        let mut areas = self.areas.iter().rev();
-        let area = areas.find(|a| contains(a.rect, point(a.space)) && shown(a.clip) && accepts(a.node))?;
-        Some(area.node)
+        let areas = self.areas.iter().rev();
+        areas.filter(|a| contains(a.rect, point(a.space)) && shown(a.clip)).find_map(|a| {
+            let [x, y] = point(a.space);
+            resolve(a.node, [x - a.rect[0], y - a.rect[1]])
+        })
     }
 }

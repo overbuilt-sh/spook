@@ -8,28 +8,29 @@ use crate::hits::Region;
 use spook_css::background::BoxArea;
 use spook_css::shape::{BasicShape, ClipPath, ShapeBox, path_data};
 use spook_css::{Edges, LengthPercentage};
-use spook_dom::Document;
 use spook_graphics::{DisplayItem, Radii};
 use spook_layout::Rect;
+use spook_svg::Scene;
 use spook_text::OutlineCommand;
 
 /// What a box is clipped to, for painting and for the mouse. `None` if that is
 /// up to something that is not supported.
 pub fn clip(
-    document: &Document,
+    scene: &Scene,
     clip: &ClipPath<LengthPercentage>,
     areas: &Areas,
-) -> Option<(DisplayItem, Region)> {
+) -> Option<(Vec<DisplayItem>, Region)> {
     let (area, area_radii) = reference(areas, clip.area);
     let Rect { x, y, width, height } = area;
     if let Some(url) = &clip.url {
-        let id = url.strip_prefix('#')?;
-        let (path, even_odd) = spook_svg::clip_outline(document, id, [x, y, width, height])?;
-        return Some(by_path(path, [0.0; 2], even_odd));
+        let clip = spook_svg::clip_element(scene, url, [x, y, width, height])?;
+        let mut items = Vec::new();
+        clip.push(spook_svg::IDENTITY, &mut items);
+        return Some((items, Region::Element(clip)));
     }
     let place = |at: &[LengthPercentage; 2]| [at[0].resolve(width), at[1].resolve(height)];
     let rounded = |rect: [f32; 4], radii: Radii| DisplayItem::PushClip { rect, radii };
-    Some(match &clip.shape {
+    let (item, region) = match &clip.shape {
         None => {
             let rect = [x, y, width, height];
             (rounded(rect, area_radii), Region::Rect(rect))
@@ -54,7 +55,8 @@ pub fn clip(
             let data = path_data(commands, [width, height]);
             by_path(spook_svg::parse_path(&data), [x, y], *even_odd)
         }
-    })
+    };
+    Some((vec![item], region))
 }
 
 fn by_path(mut path: Vec<OutlineCommand>, [x, y]: [f32; 2], even_odd: bool) -> (DisplayItem, Region) {
@@ -129,7 +131,7 @@ fn reference(areas: &Areas, area: ShapeBox) -> (Rect, Radii) {
         (rect, radii)
     };
     let area = match area {
-        ShapeBox::Border => BoxArea::Border,
+        ShapeBox::Border | ShapeBox::View => BoxArea::Border,
         ShapeBox::Padding => BoxArea::Padding,
         ShapeBox::Content => BoxArea::Content,
         ShapeBox::HalfBorder => return grow(areas.fragment.border.map(|width| -width / 2.0)),

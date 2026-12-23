@@ -13,4 +13,5 @@ workspace = true
 spook-css.workspace = true
 spook-dom.workspace = true
 spook-graphics.workspace = true
+spook-layout.workspace = true
 spook-text.workspace = true

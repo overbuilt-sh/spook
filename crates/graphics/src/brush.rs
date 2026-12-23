@@ -46,8 +46,9 @@ pub struct ShapeGradient {
 }
 
 /// A drawing that repeats in all directions.
+#[derive(Clone)]
 pub struct ShapePattern {
-    pub items: Vec<DisplayItem>,
+    pub items: Rc<[DisplayItem]>,
     pub tile: [f32; 4],
     /// From the units of the drawing to those of the path.
     pub transform: [f32; 6],

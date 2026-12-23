@@ -6,7 +6,7 @@
 mod decoration;
 mod order;
 mod text;
-mod transform;
+pub mod transform;
 
 use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};

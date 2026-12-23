@@ -73,11 +73,6 @@ impl Scanner<'_> {
     }
 }
 
-pub fn numbers(text: &str) -> Vec<f32> {
-    let mut scanner = Scanner { bytes: text.as_bytes(), position: 0 };
-    std::iter::from_fn(|| scanner.number()).collect()
-}
-
 /// Parses path data. An error ends the path there, keeping what came before.
 pub fn parse_path(data: &str) -> Vec<OutlineCommand> {
     let mut commands = Vec::new();
@@ -229,20 +224,21 @@ pub fn ellipse([cx, cy]: Point, [rx, ry]: Point) -> Vec<OutlineCommand> {
     out
 }
 
-pub fn rectangle([x, y, width, height]: [f32; 4], [rx, ry]: Point) -> Vec<OutlineCommand> {
-    let (rx, ry) = (rx.min(width / 2.0), ry.min(height / 2.0));
+/// A rectangle with rounded corners, clockwise from the top left.
+pub fn rounded([x, y, width, height]: [f32; 4], radii: [Point; 4]) -> Vec<OutlineCommand> {
     let (right, bottom) = (x + width, y + height);
-    let mut out = vec![OutlineCommand::Move([x + rx, y])];
+    let [top_left, top_right, bottom_right, bottom_left] = radii;
+    let mut out = vec![OutlineCommand::Move([x + top_left[0], y])];
     let corners = [
-        ([right - rx, y], [right, y + ry]),
-        ([right, bottom - ry], [right - rx, bottom]),
-        ([x + rx, bottom], [x, bottom - ry]),
-        ([x, y + ry], [x + rx, y]),
+        ([right - top_right[0], y], [right, y + top_right[1]], top_right),
+        ([right, bottom - bottom_right[1]], [right - bottom_right[0], bottom], bottom_right),
+        ([x + bottom_left[0], bottom], [x, bottom - bottom_left[1]], bottom_left),
+        ([x, y + top_left[1]], [x + top_left[0], y], top_left),
     ];
-    for (from, to) in corners {
+    for (from, to, radii) in corners {
         out.push(OutlineCommand::Line(from));
-        if rx > 0.0 && ry > 0.0 {
-            arc(from, to, [rx, ry], 0.0, false, true, &mut out);
+        if radii[0] > 0.0 && radii[1] > 0.0 {
+            arc(from, to, radii, 0.0, false, true, &mut out);
         }
     }
     out.push(OutlineCommand::Close);

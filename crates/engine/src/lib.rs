@@ -32,6 +32,7 @@ mod paint;
 mod profile;
 mod shapes;
 mod sheets;
+mod vector;
 mod view;
 mod web_fonts;
 

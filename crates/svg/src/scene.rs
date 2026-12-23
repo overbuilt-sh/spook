@@ -1,0 +1,233 @@
+//! What drawing and measuring need to know about a document.
+
+use crate::fragment::percent_decode;
+use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
+use crate::measure::Area;
+use spook_css::svg::{SvgProperty, leading_number, numbers};
+use spook_css::{ComputedStyle, StyleMap};
+use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_graphics::DisplayItem;
+use spook_text::{FontUnit, Fonts, TextShaper};
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What only the page around it knows.
+pub trait Host {
+    /// The styles of an element and those in it if they were children of the
+    /// `<use>` element `user`.
+    fn instance(&self, user: NodeId, target: NodeId, parent: &Rc<ComputedStyle>) -> Rc<StyleMap>;
+
+    /// The size of the picture that an `<image>` shows, once it has loaded.
+    fn picture_size(&self, node: NodeId) -> Option<[f32; 2]>;
+
+    fn draw_picture(&self, node: NodeId, area: Area, out: &mut Vec<DisplayItem>);
+
+    /// Draws the boxes inside of a `<foreignObject>`, whose corner is at the
+    /// origin.
+    fn draw_foreign(&self, node: NodeId, out: &mut Vec<DisplayItem>);
+}
+
+pub struct Scene<'a> {
+    pub document: &'a Document,
+    pub styles: &'a StyleMap,
+    pub fonts: &'a Fonts,
+    pub host: &'a dyn Host,
+    ids: OnceCell<HashMap<&'a str, NodeId>>,
+}
+
+/// Where an element is drawn.
+#[derive(Clone, Copy)]
+pub struct View<'s> {
+    /// From the units around an element to pixels.
+    pub matrix: Matrix,
+    /// What percentages refer to.
+    pub viewport: [f32; 2],
+    pub styles: &'s StyleMap,
+}
+
+impl View<'_> {
+    pub fn then(self, inner: Matrix) -> Self {
+        Self { matrix: multiply(self.matrix, inner), ..self }
+    }
+}
+
+/// The square root of the mean of the squares, which lengths without a
+/// direction are relative to.
+pub fn diagonal([width, height]: [f32; 2]) -> f32 {
+    width.hypot(height) / std::f32::consts::SQRT_2
+}
+
+/// Where an element that has a viewport of its own puts its content.
+pub struct Viewport {
+    pub matrix: Matrix,
+    pub size: [f32; 2],
+    /// The visible area in the units of the content.
+    pub area: Area,
+}
+
+impl<'a> Scene<'a> {
+    pub fn new(document: &'a Document, styles: &'a StyleMap, fonts: &'a Fonts, host: &'a dyn Host) -> Self {
+        Self { document, styles, fonts, host, ids: OnceCell::new() }
+    }
+
+    pub fn by_id(&self, id: &str) -> Option<NodeId> {
+        let ids = self.ids.get_or_init(|| {
+            let mut ids = HashMap::new();
+            for node in self.document.descendants(self.document.root()) {
+                if let Some(id) = self.document.element(node).and_then(|element| element.attr("id")) {
+                    // The first one counts.
+                    ids.entry(id).or_insert(node);
+                }
+            }
+            ids
+        });
+        ids.get(id).copied()
+    }
+
+    /// The element that an address in the document refers to.
+    pub fn target(&self, address: &str) -> Option<NodeId> {
+        let id = address.trim().strip_prefix('#')?;
+        self.by_id(id).or_else(|| self.by_id(&percent_decode(id)))
+    }
+
+    /// The element of this name that an address in the document refers to.
+    pub fn refer(&self, address: &str, name: &str) -> Option<(NodeId, &'a Element)> {
+        let node = self.target(address)?;
+        Some((node, self.svg(node).filter(|element| element.name == name)?))
+    }
+
+    /// An element, if it is from SVG.
+    pub fn svg(&self, node: NodeId) -> Option<&'a Element> {
+        self.document.element(node).filter(|element| element.namespace == Namespace::Svg)
+    }
+
+    /// A length from an attribute that is not a property.
+    pub fn length(&self, element: &Element, style: &ComputedStyle, name: &str, basis: f32) -> Option<f32> {
+        self.parse_length(element.attr(name)?, style, basis)
+    }
+
+    pub fn parse_length(&self, text: &str, style: &ComputedStyle, basis: f32) -> Option<f32> {
+        let (number, unit) = leading_number(text.trim_ascii())?;
+        let factor = match unit.to_ascii_lowercase().as_str() {
+            "" | "px" => 1.0,
+            "%" => basis / 100.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "q" => 96.0 / 101.6,
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            "em" => style.font_size,
+            "ex" => self.fonts.unit(&style.font(), FontUnit::X),
+            "ch" => self.fonts.unit(&style.font(), FontUnit::Zero),
+            "rem" => {
+                let root = self.document.descendants(self.document.root()).find_map(|n| self.styles.get(&n));
+                root.map_or(16.0, |root| root.font_size)
+            }
+            _ => return None,
+        };
+        Some(number * factor)
+    }
+
+    /// The place of a nested `<svg>`, or of a `<symbol>`. `size` is what a
+    /// `<use>` element says about its size.
+    pub fn viewport(
+        &self,
+        element: &Element,
+        style: &ComputedStyle,
+        around: [f32; 2],
+        size: [Option<f32>; 2],
+    ) -> Option<Viewport> {
+        let side = |own: Option<f32>, basis: f32, size: Option<f32>| size.or(own).unwrap_or(basis);
+        let width = side(style.width.resolve(around[0]), around[0], size[0]);
+        let height = side(style.height.resolve(around[1]), around[1], size[1]);
+        let at = |property, basis| style.svg.length(property, basis).unwrap_or(0.0);
+        let corner = [at(SvgProperty::X, around[0]), at(SvgProperty::Y, around[1])];
+        self.fitted(element, [corner[0], corner[1], width, height])
+    }
+
+    /// Fits the `viewBox` of an element into an area. `None` if nothing shows.
+    pub fn fitted(&self, element: &Element, [x, y, width, height]: Area) -> Option<Viewport> {
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let Some([left, top, across, down]) = view_box(element) else {
+            let size = [width, height];
+            return Some(Viewport { matrix: translation(x, y), size, area: [0.0, 0.0, width, height] });
+        };
+        if across == 0.0 || down == 0.0 {
+            return None;
+        }
+        let ratio = element.attr("preserveAspectRatio").unwrap_or("");
+        let fit = fit(ratio, [left, top, across, down], [x, y, width, height]);
+        let [sx, _, _, sy, dx, dy] = fit;
+        let area = [(x - dx) / sx, (y - dy) / sy, width / sx, height / sy];
+        Some(Viewport { matrix: fit, size: [across, down], area })
+    }
+}
+
+/// `None` if it is missing or wrong.
+pub fn view_box(element: &Element) -> Option<Area> {
+    let numbers: Area = numbers(element.attr("viewBox")?)?.try_into().ok()?;
+    (numbers[2] >= 0.0 && numbers[3] >= 0.0).then_some(numbers)
+}
+
+/// The transform that puts one area into another as `preserveAspectRatio` says:
+/// <https://svgwg.org/svg2-draft/coords.html#PreserveAspectRatioAttribute>
+pub fn fit(ratio: &str, from: Area, to: Area) -> Matrix {
+    let mut words = ratio.split_ascii_whitespace();
+    let align = words.next().unwrap_or("xMidYMid");
+    let (mut sx, mut sy) = (to[2] / from[2], to[3] / from[3]);
+    let part = |name: &str| match align.split_once(name).and_then(|(_, rest)| rest.get(..3)) {
+        Some("Min") => 0.0,
+        Some("Max") => 1.0,
+        _ => 0.5,
+    };
+    if align != "none" {
+        let even = if words.next() == Some("slice") { sx.max(sy) } else { sx.min(sy) };
+        (sx, sy) = (even, even);
+    }
+    let dx = (to[2] - from[2] * sx) * part("x");
+    let dy = (to[3] - from[3] * sy) * part("Y");
+    let moved = translation(to[0] + dx, to[1] + dy);
+    multiply(multiply(moved, scaling(sx, sy)), translation(-from[0], -from[1]))
+}
+
+/// The transform of coordinates that are parts of a box.
+pub fn of_box([x, y, width, height]: Area) -> Matrix {
+    [width, 0.0, 0.0, height, x, y]
+}
+
+/// Whether the units that an attribute names are those of a box.
+pub fn by_box(element: &Element, name: &str, default: bool) -> bool {
+    match element.attr(name).map(str::trim) {
+        Some("objectBoundingBox") => true,
+        Some("userSpaceOnUse") => false,
+        _ => default,
+    }
+}
+
+pub fn href(element: &Element) -> Option<&str> {
+    element.attr("href").or_else(|| element.attr("xlink:href"))
+}
+
+/// Whether the conditions of an element are met:
+/// <https://svgwg.org/svg2-draft/struct.html#ConditionalProcessing>
+pub fn is_wanted(element: &Element) -> bool {
+    let extensions = element.attr("requiredExtensions").is_none_or(|list| {
+        let known = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"];
+        !list.trim().is_empty() && list.split_ascii_whitespace().all(|one| known.contains(&one))
+    });
+    let speaks = |tag: &str| {
+        let tag = tag.trim().to_ascii_lowercase();
+        tag == "en" || tag.starts_with("en-us") || "en-us".starts_with(&format!("{tag}-"))
+    };
+    extensions && element.attr("systemLanguage").is_none_or(|list| list.split(',').any(speaks))
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self { matrix: IDENTITY, size: [0.0; 2], area: [0.0; 4] }
+    }
+}

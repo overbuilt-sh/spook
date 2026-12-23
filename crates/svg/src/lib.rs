@@ -1,12 +1,30 @@
-//! SVG shapes: <https://svgwg.org/svg2-draft/>
+//! SVG elements: where they are, and how they are drawn.
 //!
-//! Known gaps: gradients, patterns, text, masks, `<use>`, clipping relative to the
-//! size of a shape, and style
-//! sheets that target SVG elements.
+//! References: <https://svgwg.org/svg2-draft/>,
+//! <https://drafts.fxtf.org/css-masking/>
+//!
+//! Known gaps: vertical text, elements in other documents that `<use>` and
+//! the like refer to, and `shape-rendering`.
 
+mod clip;
+mod fragment;
+mod hits;
+mod markers;
+mod matrix;
+mod measure;
+mod paint;
 mod path;
-mod render;
-mod transform;
+mod scene;
+mod servers;
+mod shapes;
+mod text;
 
+pub use clip::{Clip, clip_element, mask_element, shape_outline};
+pub use fragment::Fragment;
+pub use hits::hit;
+pub use matrix::{IDENTITY, Matrix, invert, multiply, place};
+pub use measure::{Area, Track, bounds, union};
+pub use paint::draw;
 pub use path::parse_path;
-pub use render::{clip_outline, mask, render};
+pub use scene::{Host, Scene, View, fit, view_box};
+pub use text::{Piece, TextLayout};

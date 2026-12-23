@@ -26,6 +26,7 @@ mod table;
 
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{Clip, Cut, Fragment, FragmentContent, Rect, TextLine, TextLines};
+pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 

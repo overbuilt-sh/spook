@@ -36,7 +36,7 @@ impl Outline {
                 left: border.left + padding.left,
             },
             ShapeBox::HalfBorder => border.map(|border| border / 2.0),
-            ShapeBox::Border => Edges::default(),
+            ShapeBox::Border | ShapeBox::View => Edges::default(),
         };
         let sides = [
             [inset.left, inset.top],
