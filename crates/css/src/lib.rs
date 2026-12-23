@@ -22,5 +22,5 @@ pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, LengthPercentage, LineHeight, ListStyle, Overflow, Position, Size, TextAlign,
-    TextStyle, VerticalAlign, WhiteSpace, background, color_space, content, grid, image, text,
+    TextStyle, VerticalAlign, WhiteSpace, background, color_space, content, grid, image, shape, text,
 };

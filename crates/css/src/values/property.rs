@@ -3,10 +3,12 @@
 
 use super::background::{self, LayerValues, ShadowValue};
 use super::calc;
+use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
+use super::shape::{self, ClipPath};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
@@ -130,6 +132,11 @@ pub enum Longhand {
     Scale,
     BackfaceVisibility,
     Isolation,
+    ClipPath,
+    Contain,
+    ContentVisibility,
+    ContainIntrinsicWidth,
+    ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
     Float,
@@ -231,6 +238,11 @@ pub enum Value {
     /// Horizontal and vertical.
     Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
+    /// `None` for `none`.
+    ClipPath(Option<Rc<ClipPath<Length>>>),
+    Contain(Containment),
+    ContentVisibility(ContentVisibility),
+    ContainIntrinsic(Option<Length>),
     /// What announced changes do already.
     WillChange {
         stacks: bool,
@@ -291,6 +303,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
+        "contain-intrinsic-size" => start_and_end(cursor, &targets, contain::intrinsic_size),
         "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
             start_and_end(cursor, &targets, length_or_auto)
         }
@@ -542,6 +555,12 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "scale" => vec![Longhand::Scale],
         "backface-visibility" | "-webkit-backface-visibility" => vec![Longhand::BackfaceVisibility],
         "isolation" => vec![Longhand::Isolation],
+        "clip-path" | "-webkit-clip-path" => vec![Longhand::ClipPath],
+        "contain" => vec![Longhand::Contain],
+        "content-visibility" => vec![Longhand::ContentVisibility],
+        "contain-intrinsic-size" => vec![Longhand::ContainIntrinsicWidth, Longhand::ContainIntrinsicHeight],
+        "contain-intrinsic-width" | "contain-intrinsic-inline-size" => vec![Longhand::ContainIntrinsicWidth],
+        "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
         "will-change" => vec![Longhand::WillChange],
         "pointer-events" => vec![Longhand::PointerEvents],
         "float" => vec![Longhand::Float],
@@ -654,6 +673,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &[("auto", Value::Flag(false)), ("isolate", Value::Flag(true))])?
         }
         Longhand::WillChange => return will_change(cursor),
+        Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
+        Longhand::Contain => return contain::contain(cursor),
+        Longhand::ContentVisibility => contain::content_visibility(&mut cursor)?,
+        Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight => {
+            contain::intrinsic_size(&mut cursor)?
+        }
         Longhand::FontSize => font_size(&mut cursor)?,
         Longhand::FontWeight => font_weight(&mut cursor)?,
         Longhand::FontStyle => font_style(&mut cursor)?,
@@ -1011,7 +1036,7 @@ fn sides(
 }
 
 /// Repeats one to four values for the sides they leave out.
-fn four_sides<T: Clone>(values: &[T]) -> Option<Vec<T>> {
+pub(super) fn four_sides<T: Clone>(values: &[T]) -> Option<Vec<T>> {
     let order = match values.len() {
         1 => [0, 0, 0, 0],
         2 => [0, 1, 0, 1],
@@ -1100,7 +1125,7 @@ fn radius(cursor: &mut Cursor) -> Option<Length> {
 }
 
 /// `1px 2px / 3px`: horizontal radii, then vertical ones.
-fn border_radius(mut cursor: Cursor) -> Parsed {
+pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
     let corners = |mut cursor: Cursor| {
         cursor.trim();
         let mut radii = Vec::new();
@@ -1112,8 +1137,13 @@ fn border_radius(mut cursor: Cursor) -> Parsed {
     };
     let horizontal = corners(cursor.take_until(|t| *t == Token::Delim('/')))?;
     let vertical = if cursor.next().is_some() { corners(cursor)? } else { horizontal.clone() };
-    let pairs = horizontal.into_iter().zip(vertical).enumerate();
-    Some(pairs.map(|(i, (h, v))| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
+    let pairs: Vec<_> = horizontal.into_iter().zip(vertical).map(|(h, v)| [h, v]).collect();
+    pairs.try_into().ok()
+}
+
+fn border_radius(cursor: Cursor) -> Parsed {
+    let radii = corner_radii(cursor)?.into_iter().enumerate();
+    Some(radii.map(|(i, [h, v])| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
 }
 
 fn overflow(cursor: &mut Cursor) -> Option<Value> {
@@ -1540,6 +1570,7 @@ fn will_change(cursor: Cursor) -> Option<Value> {
                 (stacks, contains) = (true, true);
             }
             "z-index" => z_index = true,
+            "contain" => (stacks, contains) = (true, true),
             "opacity" | "isolation" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "position" => {
                 stacks = true
             }

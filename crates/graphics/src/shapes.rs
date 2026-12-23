@@ -158,7 +158,7 @@ impl Border {
             if sides.len() < 4 { self.wedges(sides).and_then(|p| p.transform(transform)) } else { None };
         let clipped = clip.is_some();
         if let Some(clip) = clip {
-            canvas.push_clip_path(clip);
+            canvas.push_clip_path(clip, FillRule::Winding);
         }
         canvas.fill_path(&ring, &paint, FillRule::EvenOdd, transform);
         if clipped {

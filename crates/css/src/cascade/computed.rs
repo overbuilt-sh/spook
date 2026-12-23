@@ -2,9 +2,11 @@ use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::syntax::{Cursor, Token};
 use crate::values::background::{BackgroundSize, BackgroundStyle, LayerValues, Shadow, ShadowValue};
+use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
+use crate::values::shape::ClipPath;
 use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
@@ -22,6 +24,12 @@ pub struct Edges<T> {
     pub right: T,
     pub bottom: T,
     pub left: T,
+}
+
+impl<T> Edges<T> {
+    pub fn each_ref(&self) -> Edges<&T> {
+        Edges { top: &self.top, right: &self.right, bottom: &self.bottom, left: &self.left }
+    }
 }
 
 impl<T: Clone> Edges<T> {
@@ -112,6 +120,11 @@ pub struct ComputedStyle {
     pub transform: Option<Rc<TransformStyle>>,
     /// Whether `isolation` or `will-change` asks for a stacking context.
     pub isolated: bool,
+    pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
+    contain: Containment,
+    content_visibility: ContentVisibility,
+    /// The width and height of the content if it does not count.
+    pub contain_intrinsic: [Option<f32>; 2],
     pub will_change: WillChange,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
@@ -260,6 +273,10 @@ impl Default for ComputedStyle {
             outline: None,
             transform: None,
             isolated: false,
+            clip_path: None,
+            contain: Containment::default(),
+            content_visibility: ContentVisibility::default(),
+            contain_intrinsic: [None; 2],
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
@@ -511,11 +528,36 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// What the box keeps to itself. `replaced` is whether it shows a picture
+    /// or the like.
+    pub fn containment(&self, replaced: bool) -> Containment {
+        self.declared_containment().on(self.display, replaced)
+    }
+
+    fn declared_containment(&self) -> Containment {
+        match self.content_visibility {
+            ContentVisibility::Visible => self.contain,
+            value => self.contain.and(value.containment()),
+        }
+    }
+
+    /// Whether `body` keeps its background and `overflow` instead of handing
+    /// them to the page.
+    pub fn is_contained(&self) -> bool {
+        self.declared_containment() != Containment::default()
+    }
+
+    /// Whether what is inside does not show at all.
+    pub fn skips_content(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
+    }
+
     /// Whether this is painted as a unit, with its own order of layers:
     /// <https://drafts.csswg.org/css-position/#stacking-context>
     pub fn is_stacking_context(&self) -> bool {
         self.opacity < 1.0
             || self.isolated
+            || self.clip_path.is_some()
             || self.will_change.stacks
             || self.contains_fixed()
             || matches!(self.position, Position::Fixed | Position::Sticky)
@@ -530,7 +572,10 @@ impl ComputedStyle {
 
     /// The same for `position: fixed`.
     pub fn contains_fixed(&self) -> bool {
-        (self.is_transformed() || self.will_change.contains) && self.display != Display::Inline
+        let contained = self.containment(false);
+        contained.layout
+            || contained.paint
+            || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
     }
 
     /// Whether any transform applies. Inline boxes other than pictures ignore
@@ -837,6 +882,21 @@ impl ComputedStyle {
             }
             (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
+            (Longhand::ClipPath, Value::ClipPath(clip)) => {
+                self.clip_path = clip.as_ref().map(|clip| clip.map(&|l| context.length(l, font_size)).into());
+            }
+            (Longhand::Contain, Value::Contain(contain)) => self.contain = *contain,
+            (Longhand::ContentVisibility, Value::ContentVisibility(value)) => {
+                self.content_visibility = *value;
+            }
+            (
+                Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight,
+                Value::ContainIntrinsic(size),
+            ) => {
+                let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
+                self.contain_intrinsic[axis] =
+                    size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
+            }
             (Longhand::WillChange, Value::WillChange { stacks, contains, z_index }) => {
                 self.will_change = WillChange { stacks: *stacks, contains: *contains, z_index: *z_index };
             }
@@ -1031,6 +1091,11 @@ impl ComputedStyle {
                 }
             }
             Longhand::Isolation => self.isolated = from.isolated,
+            Longhand::ClipPath => self.clip_path.clone_from(&from.clip_path),
+            Longhand::Contain => self.contain = from.contain,
+            Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
+            Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],
+            Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::Float => self.float = from.float,

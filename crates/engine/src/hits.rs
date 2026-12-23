@@ -34,6 +34,44 @@ pub enum Space {
     Fixed,
     /// Has a transform. This is the way back, from the space around it.
     Transformed { around: Option<u32>, inverse: [f32; 6] },
+    /// Ends at the edges of a region.
+    Clipped { around: Option<u32>, region: Region },
+}
+
+pub enum Region {
+    Rect(Rect),
+    /// The one that fills this rectangle.
+    Ellipse(Rect),
+    /// Whatever these lines go around.
+    Lines {
+        lines: Vec<[[f32; 2]; 2]>,
+        even_odd: bool,
+    },
+}
+
+impl Region {
+    fn contains(&self, point: [f32; 2]) -> bool {
+        match self {
+            Self::Rect(rect) => contains(*rect, point),
+            Self::Ellipse([x, y, width, height]) => {
+                let [dx, dy] = [(point[0] - x) / width - 0.5, (point[1] - y) / height - 0.5];
+                dx * dx + dy * dy < 0.25
+            }
+            Self::Lines { lines, even_odd } => {
+                // How often the outline goes around the point.
+                let mut turns = 0;
+                for [from, to] in lines {
+                    if (from[1] <= point[1]) != (to[1] <= point[1]) {
+                        let share = (point[1] - from[1]) / (to[1] - from[1]);
+                        if from[0] + share * (to[0] - from[0]) > point[0] {
+                            turns += if to[1] > from[1] { 1 } else { -1 };
+                        }
+                    }
+                }
+                if *even_odd { turns % 2 != 0 } else { turns != 0 }
+            }
+        }
+    }
 }
 
 fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
@@ -56,6 +94,11 @@ impl HitMap {
                     // Spaces come after those they are in.
                     let [x, y] = around.map_or(page, |space| points[space as usize]);
                     [a * x + c * y + e, b * x + d * y + f]
+                }
+                Space::Clipped { around, region } => {
+                    let point = around.map_or(page, |space| points[space as usize]);
+                    // Nothing contains a point that is not a number.
+                    if region.contains(point) { point } else { [f32::NAN; 2] }
                 }
             });
         }

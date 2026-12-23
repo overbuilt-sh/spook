@@ -121,6 +121,11 @@ pub enum DisplayItem {
     },
     /// The same, but shows only what is inside the letters of a text.
     PushClipText(Rc<[TextRun]>),
+    /// Shows what follows only inside of a path in CSS pixels.
+    PushClipPath {
+        path: Rc<[OutlineCommand]>,
+        even_odd: bool,
+    },
     /// Draws what follows as one picture that is then made see-through.
     PushOpacity(f32),
     /// Applies a transform to the coordinates that follow.

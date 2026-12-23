@@ -26,6 +26,7 @@ mod images;
 mod loader;
 mod page;
 mod paint;
+mod shapes;
 
 pub use page::{Page, Waker};
 pub use spook_net::Url;

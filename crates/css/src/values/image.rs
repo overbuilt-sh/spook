@@ -382,7 +382,7 @@ fn conic(cursor: &mut Cursor) -> Described {
 }
 
 /// A distance from the far edge, as one from the near edge.
-fn from_end(length: Length) -> Length {
+pub(super) fn from_end(length: Length) -> Length {
     let inner = match length {
         Length::Percent(n) => return Length::Percent(100.0 - n),
         Length::Calc(calc) => (*calc).clone(),

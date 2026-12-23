@@ -7,6 +7,7 @@
 use crate::backgrounds::{self, Areas};
 use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
+use crate::shapes;
 use spook_css::background::{BoxArea, Shadow};
 use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
@@ -33,9 +34,10 @@ pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, picture
     // https://drafts.csswg.org/css-backgrounds/#body-background
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
     let has_background = |f: &&Fragment| f.style.background_color.a > 0 || f.style.background.is_visible();
+    let can_share = |body: &&Fragment| !body.style.is_contained() && !root.style.is_contained();
     let source = Some(root)
         .filter(has_background)
-        .or_else(|| root.children.iter().find(is_body).filter(has_background));
+        .or_else(|| root.children.iter().find(is_body).filter(has_background).filter(can_share));
     let mut painter = Painter {
         document,
         pictures,
@@ -50,13 +52,32 @@ pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, picture
         has_floats: false,
         outlines: Vec::new(),
     };
+    let mut background = source.map_or(Color::WHITE, |f| f.style.background_color);
+    // What clips the root also clips the background it has for the page.
+    let areas = Areas { fragment: root, border_box: root.rect };
+    let clip = root.style.clip_path.as_ref().and_then(|clip| shapes::clip(document, clip, &areas));
+    let is_clipped = clip.is_some();
+    if let Some((item, _)) = clip {
+        let color = std::mem::replace(&mut background, Color::WHITE);
+        painter.list.items.push(item);
+        painter.list.items.push(DisplayItem::Rect {
+            rect: sides(EVERYTHING),
+            radii: Default::default(),
+            color,
+        });
+    }
     if let Some(source) = source {
         painter.canvas_background(root, source);
     }
+    painter.list.items.extend(is_clipped.then_some(DisplayItem::Pop));
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
     let Painter { list, hits, .. } = painter;
-    Painting { background: source.map_or(Color::WHITE, |f| f.style.background_color), list, hits }
+    Painting { background, list, hits }
 }
+
+/// Larger than any window.
+const FAR: f32 = 1e5;
+const EVERYTHING: Rect = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
 
 /// The clips that apply to content, by how it is positioned.
 #[derive(Clone, Copy, Default)]
@@ -228,6 +249,15 @@ impl<'a> Painter<'a> {
             self.space = Some(self.hits.spaces.len() as u32 - 1);
             self.list.items.push(DisplayItem::PushTransform(transform));
         }
+        if let Some(clip) = &style.clip_path {
+            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
+            let areas = Areas { fragment: placed.fragment, border_box };
+            if let Some((item, region)) = shapes::clip(self.document, clip, &areas) {
+                self.hits.spaces.push(Space::Clipped { around: self.space, region });
+                self.space = Some(self.hits.spaces.len() as u32 - 1);
+                self.list.items.push(item);
+            }
+        }
         let groups = self.list.items.len() - start;
         let outlines = std::mem::take(&mut self.outlines);
         let kept = std::mem::replace(&mut self.kept, self.pushed.len());
@@ -321,12 +351,9 @@ impl<'a> Painter<'a> {
     /// The background of the whole page, which is placed in the root's box.
     fn canvas_background(&mut self, root: &'a Fragment, source: &'a Fragment) {
         let areas = Areas { fragment: root, border_box: root.rect };
-        // Larger than any window.
-        const FAR: f32 = 1e5;
-        let everything = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
         // Text only clips the box that it is in.
         let source = Placed { fragment: source, x: 0.0, y: 0.0, around: Around::default() };
-        self.layers_of(source, &areas, Some(everything));
+        self.layers_of(source, &areas, Some(EVERYTHING));
     }
 
     /// The color and pictures behind a box.

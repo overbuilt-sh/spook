@@ -34,8 +34,8 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 ## Works today
 
 HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,
-block and inline layout, flexbox, grid, tables, floats, positioning and stacking, clipping, opacity, transforms,
-shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
+block and inline layout, flexbox, grid, tables, floats, positioning and stacking, containment, clipping to shapes, opacity,
+transforms, shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
 word breaking and letter case, system fonts with fallback, links, history and tabs.
 
 ## Not yet

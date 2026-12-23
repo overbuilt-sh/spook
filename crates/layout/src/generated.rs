@@ -43,6 +43,9 @@ pub struct Counters<'a> {
     depth: usize,
     /// How many quotes are open.
     quotes: usize,
+    /// The depth from which on counters may change. Those further out are
+    /// outside of an element with style containment.
+    scope: usize,
     visits: usize,
 }
 
@@ -64,16 +67,21 @@ enum Walk {
 impl<'a> Counters<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap) -> Self {
         let (values, made) = (HashMap::new(), Vec::new());
-        Self { document, styles, values, made, depth: 0, quotes: 0, visits: 0 }
+        Self { document, styles, values, made, depth: 0, quotes: 0, scope: 0, visits: 0 }
     }
 
-    /// Goes on to the children of an element.
-    pub fn descend(&mut self) {
+    /// Goes on to the children of an element. If that is `contained`, they
+    /// change nothing outside. Returns what [`Self::ascend`] needs.
+    pub fn descend(&mut self, contained: bool) -> Option<(usize, usize)> {
         self.depth += 1;
+        contained.then(|| (std::mem::replace(&mut self.scope, self.depth), self.quotes))
     }
 
     /// Goes back to the parent, whose children's counters end here.
-    pub fn ascend(&mut self) {
+    pub fn ascend(&mut self, around: Option<(usize, usize)>) {
+        if let Some((scope, quotes)) = around {
+            (self.scope, self.quotes) = (scope, quotes);
+        }
         while let Some((_, name)) = self.made.pop_if(|(depth, _)| *depth >= self.depth) {
             self.values.get_mut(&name).and_then(Vec::pop);
         }
@@ -104,6 +112,15 @@ impl<'a> Counters<'a> {
         }
         let last = nested.len() - 1;
         &mut nested[last]
+    }
+
+    /// The innermost counter that may change here.
+    fn changing(&mut self, name: &Rc<str>) -> &mut Counter {
+        let inside = |counter: &Counter| counter.depth >= self.scope;
+        if self.scope > 0 && !self.values.get(name).and_then(|nested| nested.last()).is_some_and(inside) {
+            self.reset(name, 0, false);
+        }
+        self.current(name)
     }
 
     /// What an element does to counters, or a pseudo-element if there is no
@@ -149,12 +166,12 @@ impl<'a> Counters<'a> {
             self.reset(name, value, *reversed);
         }
         for (name, change) in &changes.increment {
-            let counter = self.current(name);
+            let counter = self.changing(name);
             let step = if counter.reversed { -1 } else { 1 };
             counter.value = counter.value.saturating_add(change.unwrap_or(step));
         }
         for (name, value) in &changes.set {
-            self.current(name).value = *value;
+            self.changing(name).value = *value;
         }
     }
 
@@ -207,6 +224,9 @@ impl<'a> Counters<'a> {
     }
 
     fn add_inside(&mut self, total: &mut Total, node: NodeId, style: &ComputedStyle) -> Walk {
+        if style.containment(false).style {
+            return Walk::On;
+        }
         let shown = |part: &Option<Rc<ComputedStyle>>| {
             part.clone().filter(|style| style.display != Display::None && style.generated.content.is_some())
         };

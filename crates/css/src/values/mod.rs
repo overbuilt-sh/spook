@@ -4,11 +4,13 @@ pub mod background;
 mod calc;
 mod color;
 pub mod color_space;
+pub mod contain;
 pub mod content;
 pub mod counter_style;
 pub mod grid;
 pub mod image;
 mod property;
+pub mod shape;
 pub mod text;
 pub mod transform;
 

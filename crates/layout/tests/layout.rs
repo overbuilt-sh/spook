@@ -693,3 +693,29 @@ fn boxes_stretch_when_told_to() {
     let css = "div{height:50px} #t{float:left;width:stretch;height:stretch;margin:5px;border:1px solid}";
     assert_eq!(boxes(css, "<div><p id=t></div>", "t"), [[5.0, 5.0, 190.0, 40.0]]);
 }
+
+#[test]
+fn contained_boxes_are_sized_as_if_empty() {
+    let html = "<div id=t><p style=width:90px;height:70px></p></div>";
+    let size = |css: &str| {
+        let [_, _, width, height] = boxes(&format!("p{{margin:0}} #t{{float:left;{css}}}"), html, "t")[0];
+        (width, height)
+    };
+    assert_eq!(size(""), (90.0, 70.0));
+    assert_eq!(size("contain:size"), (0.0, 0.0));
+    assert_eq!(size("contain:strict;contain-intrinsic-size:auto 30px 20px"), (30.0, 20.0));
+    assert_eq!(size("contain:inline-size"), (0.0, 70.0));
+    assert_eq!(size("contain:content"), (90.0, 70.0));
+    assert_eq!(size("contain:size;display:grid;grid:12px/34px"), (34.0, 12.0));
+    assert_eq!(size("content-visibility:hidden;min-height:5px"), (0.0, 5.0));
+    // Not valid, and not for tables.
+    assert_eq!(size("contain:size inline-size"), (90.0, 70.0));
+    assert_eq!(size("contain:size;display:table"), (90.0, 70.0));
+}
+
+#[test]
+fn contained_boxes_hold_what_is_positioned() {
+    let html = "<div class=o><b id=t></b></div>";
+    let css = ".o{margin:20px;contain:layout} #t{position:fixed;top:1px;left:2px;width:3px;height:4px}";
+    assert_eq!(boxes(css, html, "t"), [[22.0, 21.0, 3.0, 4.0]]);
+}

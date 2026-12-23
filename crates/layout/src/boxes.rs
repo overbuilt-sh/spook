@@ -102,7 +102,8 @@ pub fn build(
     // <https://drafts.csswg.org/css-overflow/#overflow-propagation>
     let mut propagated = None;
     for (node, style) in std::iter::once((root, style)).chain(body) {
-        if propagated.is_none() && style.clips_overflow() {
+        let contained = style.is_contained() || styles[&root].is_contained();
+        if propagated.is_none() && style.clips_overflow() && (node == root || !contained) {
             let mut style = (**style).clone();
             (style.overflow_x, style.overflow_y) = (Overflow::Visible, Overflow::Visible);
             propagated = Some((node, Rc::new(style)));
@@ -193,7 +194,7 @@ impl Builder<'_> {
         {
             items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone() }));
             flex = false;
-        } else {
+        } else if !style.skips_content() {
             self.inside(source, style, &mut Vec::new(), &mut items);
         }
         if has_letter {
@@ -229,13 +230,23 @@ impl Builder<'_> {
     /// the picture's address if that is from the style.
     fn replaced(&self, source: Source, style: &ComputedStyle) -> Option<(Natural, Option<Rc<str>>)> {
         let Source::Element(id) = source else { return None };
+        let contained = |natural: Natural| {
+            let containment = style.containment(true);
+            let [width, height] = style.contain_intrinsic.map(|size| Some(size.unwrap_or(0.0)));
+            Natural {
+                width: if containment.width { width } else { natural.width },
+                height: if containment.height { height } else { natural.height },
+                ratio: natural.ratio.filter(|_| !containment.width),
+            }
+        };
         if let Some([ContentItem::Image(address)]) = style.generated.content.as_deref()
             && let Some(natural) = (self.pictures)(Picture::Address(address))
         {
-            return Some((natural, Some(address.clone())));
+            return Some((contained(natural), Some(address.clone())));
         }
         let own = || embedded_size(self.document.element(id)?);
-        (self.pictures)(Picture::Element(id)).or_else(own).map(|natural| (natural, None))
+        let natural = (self.pictures)(Picture::Element(id)).or_else(own)?;
+        Some((contained(natural), None))
     }
 
     /// Adds the boxes of an element's children. `open` holds the inline
@@ -249,7 +260,7 @@ impl Builder<'_> {
     ) {
         let document = self.document;
         let first = items.len();
-        self.counters.descend();
+        let around = self.counters.descend(style.containment(false).style);
         match source {
             Source::Element(id) => {
                 let part = |pick: fn(&Parts) -> &Option<Rc<ComputedStyle>>| {
@@ -271,7 +282,7 @@ impl Builder<'_> {
             }
             Source::Generated(id) => self.generated(id, style, items),
         }
-        self.counters.ascend();
+        self.counters.ascend(around);
         if style.display == Display::Inline {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));

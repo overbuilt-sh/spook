@@ -40,7 +40,7 @@ struct Clip {
     /// Everything inside shows, so drawing there needs no mask.
     clear: Bounds,
     /// Set if this clip is not a rectangle of whole pixels.
-    shape: Option<Path>,
+    shape: Option<(Path, FillRule)>,
     /// Made when first needed, for the layer with this index.
     mask: Option<(usize, Mask)>,
 }
@@ -211,7 +211,7 @@ impl<'a> Canvas<'a> {
                 bounds = [0.0; 4];
             }
         }
-        self.add_clip(bounds, clear, shape);
+        self.add_clip(bounds, clear, shape.map(|shape| (shape, FillRule::Winding)));
     }
 
     /// Shows nothing.
@@ -220,12 +220,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// Shows only what is inside a path of device pixels.
-    pub fn push_clip_path(&mut self, path: Path) {
+    pub fn push_clip_path(&mut self, path: Path, rule: FillRule) {
         let b = path.bounds();
-        self.add_clip([b.left(), b.top(), b.right(), b.bottom()], [0.0; 4], Some(path));
+        self.add_clip([b.left(), b.top(), b.right(), b.bottom()], [0.0; 4], Some((path, rule)));
     }
 
-    fn add_clip(&mut self, bounds: Bounds, clear: Bounds, shape: Option<Path>) {
+    fn add_clip(&mut self, bounds: Bounds, clear: Bounds, shape: Option<(Path, FillRule)>) {
         let (outer, outer_clear) = match self.clips.last() {
             Some(clip) => (clip.bounds, clip.clear),
             None => (self.whole(), [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]),
@@ -317,9 +317,10 @@ impl<'a> Canvas<'a> {
                     transforms.push(transform.pre_concat(Transform::from_row(*a, *b, *c, *d, *e, *f)));
                 }
                 DisplayItem::PushFixed => transforms.push(self.unscrolled),
-                DisplayItem::PushClip { .. } | DisplayItem::PushClipText(_) | DisplayItem::PushOpacity(_) => {
-                    transforms.push(transform)
-                }
+                DisplayItem::PushClip { .. }
+                | DisplayItem::PushClipText(_)
+                | DisplayItem::PushClipPath { .. }
+                | DisplayItem::PushOpacity(_) => transforms.push(transform),
                 DisplayItem::Pop => {
                     transforms.pop();
                     if transforms.is_empty() {
@@ -485,8 +486,8 @@ impl<'a> Canvas<'a> {
             }
         };
         for clip in &self.clips[start.map_or(0, |index| index + 1)..] {
-            if let Some(shape) = &clip.shape {
-                mask.intersect_path(shape, FillRule::Winding, true, shift);
+            if let Some((shape, rule)) = &clip.shape {
+                mask.intersect_path(shape, *rule, true, shift);
             }
         }
         if let Some(rect) = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]) {

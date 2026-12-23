@@ -77,6 +77,13 @@ impl Rasterizer {
                     draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
                 }
                 DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
+                DisplayItem::PushClipPath { path: outline, even_odd } => {
+                    let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+                    match path(outline).and_then(|path| path.transform(canvas.transform)) {
+                        Some(path) => canvas.push_clip_path(path, rule),
+                        None => canvas.push_clip_all(),
+                    }
+                }
                 DisplayItem::PushClipText(runs) => self.clip_text(canvas, fonts, runs),
                 DisplayItem::PushOpacity(opacity) => {
                     canvas.push_opacity(*opacity, &items[index + 1..]);
@@ -131,7 +138,7 @@ impl Rasterizer {
             }
         }
         match builder.finish() {
-            Some(path) => canvas.push_clip_path(path),
+            Some(path) => canvas.push_clip_path(path, FillRule::Winding),
             None => canvas.push_clip_all(),
         }
     }

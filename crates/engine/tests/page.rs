@@ -428,3 +428,47 @@ fn absurd_tables_do_no_harm() {
         pixel(&mut page, 5, 5);
     }
 }
+
+#[test]
+fn clip_paths_cut_drawing_and_hits() {
+    let shapes = [
+        // The first point is inside, the second one outside.
+        ("inset(10px 20px 30px 5px)", [10, 15], [90, 15]),
+        ("rect(auto 50px 50px auto)", [40, 40], [60, 40]),
+        ("xywh(50% 0 50% 100%)", [60, 40], [40, 40]),
+        ("circle()", [50, 5], [5, 5]),
+        ("ellipse(50px 10px at 50% 20px)", [5, 20], [50, 40]),
+        ("polygon(0 0, 100% 0, 0 100%)", [20, 20], [80, 80]),
+        (
+            "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 25% 25%, 75% 25%, 75% 75%, 25% 75%, 25% 25%)",
+            [10, 50],
+            [50, 50],
+        ),
+        ("path('M0 0H50V100H0Z')", [40, 40], [60, 40]),
+        ("shape(from left top, hline by 50%, line to 50px 100%, hline to left, close)", [40, 40], [60, 40]),
+        ("url(#half)", [40, 40], [60, 40]),
+    ];
+    let mut page = Page::new(200.0, 200.0);
+    for (shape, inside, outside) in shapes {
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><style>#t{{width:100px;height:100px;background:red;\
+                 clip-path:{shape}}}</style><div id=t></div><svg><clipPath id=half><rect width=50 height=100 /></clipPath></svg>"
+            ),
+            None,
+        );
+        for (at, shows) in [(inside, true), (outside, false)] {
+            let drawn = pixel(&mut page, at[0], at[1]) == [255, 0, 0, 255];
+            let hit = page.element_id_at(at[0] as f32, at[1] as f32).as_deref() == Some("t");
+            assert_eq!((drawn, hit), (shows, shows), "{shape} at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn paint_containment_clips() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("{CLIP}<div style='contain:paint'><a href=x>"), None);
+    assert_eq!(pixel(&mut page, 20, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 60, 20), [255; 4]);
+}

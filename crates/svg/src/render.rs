@@ -4,6 +4,7 @@ use spook_css::Color;
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke};
 use spook_text::OutlineCommand;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 struct Style {
@@ -53,18 +54,71 @@ pub fn render(
         (None, Some([_, _, w, h])) => ([width / w, 0.0, 0.0, height / h, x, y], [w, h]),
         (None, None) => ([1.0, 0.0, 0.0, 1.0, x, y], [width, height]),
     };
-    let style = Style {
-        fill: Some(Color::BLACK),
-        even_odd: false,
-        stroke: None,
-        stroke_width: 1.0,
-        cap: LineCap::Butt,
-        join: LineJoin::Miter,
-        opacity: 1.0,
-        fill_opacity: 1.0,
-        stroke_opacity: 1.0,
+    Renderer { document, color, viewport, is_clip: false, clips: HashMap::new(), out }
+        .element(svg, element, INITIAL, matrix);
+}
+
+const INITIAL: Style = Style {
+    fill: Some(Color::BLACK),
+    even_odd: false,
+    stroke: None,
+    stroke_width: 1.0,
+    cap: LineCap::Butt,
+    join: LineJoin::Miter,
+    opacity: 1.0,
+    fill_opacity: 1.0,
+    stroke_opacity: 1.0,
+};
+
+/// The outline of a `<clipPath>` element for a box in `area`, and whether it
+/// goes by the even-odd rule: <https://drafts.fxtf.org/css-masking/#ClipPathElement>
+pub fn clip_outline(document: &Document, id: &str, area: [f32; 4]) -> Option<(Vec<OutlineCommand>, bool)> {
+    let clip = document.element_by_id(document.root(), id)?;
+    let element = document.element(clip).filter(|element| element.name == "clipPath")?;
+    let [x, y, width, height] = area;
+    let matrix = match element.attr("clipPathUnits") {
+        Some("objectBoundingBox") => [width, 0.0, 0.0, height, x, y],
+        _ => [1.0, 0.0, 0.0, 1.0, x, y],
     };
-    Renderer { document, color, viewport, out }.element(svg, element, style, matrix);
+    Some(outline(document, clip, element, [width, height], matrix))
+}
+
+fn outline(
+    document: &Document,
+    clip: NodeId,
+    element: &Element,
+    viewport: [f32; 2],
+    matrix: Matrix,
+) -> (Vec<OutlineCommand>, bool) {
+    let mut out = Vec::new();
+    let color = Color::BLACK;
+    Renderer { document, color, viewport, is_clip: true, clips: HashMap::new(), out: &mut out }
+        .element(clip, element, INITIAL, matrix);
+    // Together they show what any of them does, which is only certain to work
+    // out for a single one that uses the even-odd rule.
+    let alone = out.len() == 1;
+    let (mut path, mut rule) = (Vec::new(), false);
+    for item in &out {
+        let DisplayItem::Path { path: part, transform: [a, b, c, d, e, f], even_odd, .. } = item else {
+            continue;
+        };
+        rule = alone && *even_odd;
+        let place = |[x, y]: [f32; 2]| [a * x + c * y + e, b * x + d * y + f];
+        path.extend(part.iter().map(|command| match *command {
+            OutlineCommand::Move(to) => OutlineCommand::Move(place(to)),
+            OutlineCommand::Line(to) => OutlineCommand::Line(place(to)),
+            OutlineCommand::Quad(a, to) => OutlineCommand::Quad(place(a), place(to)),
+            OutlineCommand::Cubic(a, b, to) => OutlineCommand::Cubic(place(a), place(b), place(to)),
+            OutlineCommand::Close => OutlineCommand::Close,
+        }));
+    }
+    (path, rule)
+}
+
+/// The id in a `url(#id)`.
+fn reference(value: &str) -> Option<&str> {
+    let inner = value.trim().strip_prefix("url(")?.strip_suffix(')')?;
+    inner.trim_matches(|c: char| c == '"' || c == '\'' || c.is_ascii_whitespace()).strip_prefix('#')
 }
 
 /// How `preserveAspectRatio` places a view box: where it goes in the space left
@@ -109,6 +163,10 @@ struct Renderer<'a> {
     color: Color,
     /// What percentages refer to.
     viewport: [f32; 2],
+    /// Whether only outlines matter.
+    is_clip: bool,
+    /// The `<clipPath>` elements used so far, by their id.
+    clips: HashMap<String, Option<NodeId>>,
     out: &'a mut Vec<DisplayItem>,
 }
 
@@ -119,6 +177,31 @@ impl Renderer<'_> {
             Some(Some(own)) => multiply(matrix, own),
             _ => matrix,
         };
+        let clipped = self.push_clip(element, matrix);
+        self.shape(id, element, style, matrix);
+        self.out.extend(clipped.then_some(DisplayItem::Pop));
+    }
+
+    /// Clips what follows if an element asks for it.
+    fn push_clip(&mut self, element: &Element, matrix: Matrix) -> bool {
+        let Some(id) = element.attr("clip-path").and_then(reference).filter(|_| !self.is_clip) else {
+            return false;
+        };
+        let document = self.document;
+        let find = || document.element_by_id(document.root(), id);
+        let clip = *self.clips.entry(id.to_owned()).or_insert_with(find);
+        let Some((clip, element)) = clip.and_then(|clip| Some((clip, document.element(clip)?))) else {
+            return false;
+        };
+        if element.name != "clipPath" || element.attr("clipPathUnits") == Some("objectBoundingBox") {
+            return false;
+        }
+        let (path, even_odd) = outline(document, clip, element, self.viewport, matrix);
+        self.out.push(DisplayItem::PushClipPath { path: path.into(), even_odd });
+        true
+    }
+
+    fn shape(&mut self, id: NodeId, element: &Element, style: Style, matrix: Matrix) {
         let [width, height] = self.viewport;
         let number = |name: &str| {
             let basis = match name {
@@ -127,6 +210,11 @@ impl Renderer<'_> {
                 _ => width.hypot(height) / std::f32::consts::SQRT_2,
             };
             element.attr(name).and_then(|value| length(value, basis)).unwrap_or(0.0)
+        };
+        // Either radius stands in for the other.
+        let radius = |name: &str, other: &str| match element.attr(name) {
+            Some(value) if value.trim() != "auto" => number(name),
+            _ => number(other),
         };
         let points = |close: bool| {
             let numbers = numbers(element.attr("points").unwrap_or(""));
@@ -139,7 +227,8 @@ impl Renderer<'_> {
             path
         };
         let path = match element.name.as_str() {
-            "svg" | "g" | "a" => {
+            "clipPath" if !self.is_clip => return,
+            "svg" | "g" | "a" | "clipPath" => {
                 for child in self.document.children(id) {
                     if let Some(element) = self.document.element(child) {
                         self.element(child, element, style, matrix);
@@ -153,14 +242,10 @@ impl Renderer<'_> {
                 if area[2] <= 0.0 || area[3] <= 0.0 {
                     return;
                 }
-                // Either radius stands in for the other.
-                let radius = |name: &str, other: &str| {
-                    if element.attr(name).is_some() { number(name) } else { number(other) }
-                };
                 rectangle(area, [radius("rx", "ry").max(0.0), radius("ry", "rx").max(0.0)])
             }
             "circle" => ellipse([number("cx"), number("cy")], [number("r"); 2]),
-            "ellipse" => ellipse([number("cx"), number("cy")], [number("rx"), number("ry")]),
+            "ellipse" => ellipse([number("cx"), number("cy")], [radius("rx", "ry"), radius("ry", "rx")]),
             "line" => vec![
                 OutlineCommand::Move([number("x1"), number("y1")]),
                 OutlineCommand::Line([number("x2"), number("y2")]),
@@ -205,7 +290,8 @@ impl Renderer<'_> {
                 "fill" => style.fill = paint().unwrap_or(style.fill),
                 "stroke" => style.stroke = paint().unwrap_or(style.stroke),
                 "stroke-width" => style.stroke_width = number().unwrap_or(style.stroke_width),
-                "fill-rule" => style.even_odd = value == "evenodd",
+                "fill-rule" if !self.is_clip => style.even_odd = value == "evenodd",
+                "clip-rule" if self.is_clip => style.even_odd = value == "evenodd",
                 "fill-opacity" => style.fill_opacity = number().unwrap_or(1.0),
                 "stroke-opacity" => style.stroke_opacity = number().unwrap_or(1.0),
                 "opacity" => style.opacity *= number().unwrap_or(1.0),

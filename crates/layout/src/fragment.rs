@@ -131,7 +131,8 @@ impl Fragment {
         let style = &self.style;
         let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
             && style.display != Display::Inline;
-        if !style.clips_overflow() || !is_box {
+        let all = style.containment(self.is_replaced()).paint;
+        if !is_box || !(all || style.clips_overflow()) {
             return None;
         }
         let Edges { top, right, bottom, left } = self.border;
@@ -148,10 +149,10 @@ impl Fragment {
         }
         // `clip` can leave the other axis open.
         const FAR: f32 = 1e6;
-        if style.overflow_x == Overflow::Visible {
+        if style.overflow_x == Overflow::Visible && !all {
             (rect.x, rect.width, radii) = (rect.x - FAR, rect.width + 2.0 * FAR, Default::default());
         }
-        if style.overflow_y == Overflow::Visible {
+        if style.overflow_y == Overflow::Visible && !all {
             (rect.y, rect.height, radii) = (rect.y - FAR, rect.height + 2.0 * FAR, Default::default());
         }
         Some(Clip { rect, radii })

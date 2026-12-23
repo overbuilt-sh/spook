@@ -234,6 +234,8 @@ impl Layout<'_> {
             && specified(&style.height).is_none()
             && style.min_height == Size::Auto
             && !style.overflow_y.scrolls();
+        let emptied = self.emptied_height(node, width, (min_height, max_height));
+        let fixed_height = fixed_height.or(emptied);
         // The same for contents that only take a definite height or limits.
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
@@ -265,6 +267,9 @@ impl Layout<'_> {
             contents.height = contents.height.max(flow.end(all).unwrap_or(0.0));
         }
         flow.leave(before);
+        if style.containment(false).layout {
+            (contents.first_baseline, contents.last_baseline) = (None, None);
+        }
         if let Some(marker) = &node.marker
             && contents.first_baseline.is_none()
         {
@@ -275,7 +280,7 @@ impl Layout<'_> {
             contents.first_baseline = Some(above);
         }
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
-        if grows {
+        if grows && emptied.is_none() {
             height = height.max(contents.height.min(max_height));
         }
         if matches!(node.content, BoxContent::Table(_)) {
@@ -312,10 +317,25 @@ impl Layout<'_> {
             },
             margin,
             bottom,
-            natural: contents.height + vertical,
+            natural: emptied.unwrap_or(contents.height) + vertical,
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
         }
+    }
+
+    /// The height of the content of a box that is sized as if it were empty:
+    /// <https://drafts.csswg.org/css-contain/#containment-size>
+    #[inline(never)]
+    fn emptied_height(&self, node: &BoxNode, width: f32, limits: (f32, f32)) -> Option<f32> {
+        let style = &node.style;
+        if node.replaced.is_some() || !style.containment(false).height {
+            return None;
+        }
+        let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
+            BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
+            _ => 0.0,
+        });
+        Some(height.min(limits.1).max(limits.0))
     }
 
     /// The width of a box's content area. `basis` is the size of the containing
@@ -657,7 +677,12 @@ impl Layout<'_> {
                 .map(|b| self.outer_intrinsic(b, intrinsic))
                 .fold(0.0, f32::max)
         };
+        let emptied = node.replaced.is_none() && node.style.containment(false).width;
         let width = match (&node.content, node.replaced) {
+            _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
+                BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
+                _ => 0.0,
+            }),
             (_, Some(natural)) => {
                 natural.used_width(&node.style, (None, None), &inset(&node.style, 0.0), None)
             }
@@ -788,6 +813,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || style.overflow_x.scrolls()
         || style.overflow_y.scrolls()
         || node.replaced.is_some()
+        || style.contains_fixed() && (style.containment(false).layout || style.containment(false).paint)
         || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
 }
 
