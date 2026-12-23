@@ -46,20 +46,32 @@ pub struct Address {
     pub certificate: Vec<u8>,
 }
 
+/// The names of the machine, which have to be those of the original: tests
+/// count on their being different sites, and on neither being trustworthy
+/// without encryption as `localhost` is.
+const HOST: &str = "web-platform.test";
+const OTHER_HOST: &str = "not-web-platform.test";
 /// The names that tests use before that of the machine.
 const NAMES: [&str; 5] = ["www", "www1", "www2", "xn--n8j6ds53lwwkrqhv28a", "xn--lve-6lad"];
 
-/// Makes a certificate for this run, and what a server needs to use it.
-#[expect(deprecated, reason = "nobody listens in who has a quantum computer")]
-fn certify() -> Result<(Vec<u8>, Arc<ServerConfig>), Box<dyn Error>> {
+/// All hosts that this serves.
+pub fn names() -> Vec<String> {
     let mut names = Vec::new();
-    for host in ["localhost", "alt.localhost"] {
+    for host in [HOST, OTHER_HOST] {
         names.push(host.to_owned());
         for name in NAMES {
             names.push(format!("{name}.{host}"));
             names.extend(NAMES.map(|outer| format!("{outer}.{name}.{host}")));
         }
     }
+    names
+}
+
+/// Makes a certificate for this run, and what a server needs to use it.
+#[expect(deprecated, reason = "nobody listens in who has a quantum computer")]
+fn certify() -> Result<(Vec<u8>, Arc<ServerConfig>), Box<dyn Error>> {
+    let mut names = names();
+    names.push("127.0.0.1".to_owned());
     let made = rcgen::generate_simple_self_signed(names)?;
     let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
     let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -102,7 +114,7 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
             }
         });
     }
-    let url = |scheme: &str, port: u16| Url::parse(&format!("{scheme}://localhost:{port}/"));
+    let url = |scheme: &str, port: u16| Url::parse(&format!("{scheme}://{HOST}:{port}/"));
     Ok(Address { http: url("http", ports.http[0])?, https: url("https", ports.https[0])?, certificate })
 }
 
@@ -201,7 +213,7 @@ fn receive(reader: &mut BufReader<impl Stream>, scheme: &str) -> Option<Request>
     let first = first?;
     let mut words = first.split(' ');
     let method = words.next()?.to_owned();
-    let host = header("host").unwrap_or("localhost");
+    let host = header("host").unwrap_or(HOST);
     let url = Url::parse(&format!("{scheme}://{host}")).ok()?.join(words.next()?).ok()?;
     Some(Request { head, body, method, url, headers })
 }
@@ -248,9 +260,8 @@ impl Site {
         };
         let port = ports[usize::from(request.url.scheme() == "https")];
         let mut other = TcpStream::connect(("127.0.0.1", port)).ok()?;
-        other.write_all(&request.head).ok()?;
-        other.write_all(b"Connection: close\r\n\r\n").ok()?;
-        other.write_all(&request.body).ok()?;
+        // In one piece, or the other side waits for more before it answers.
+        other.write_all(&[&request.head[..], b"Connection: close\r\n\r\n", &request.body].concat()).ok()?;
         let mut buffer = [0; 16384];
         // Some answers come in pieces on purpose.
         loop {
@@ -398,9 +409,9 @@ impl Site {
             request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
         };
         Some(match name {
-            "host" => "localhost".into(),
-            "domains" => domain(key, "localhost"),
-            "hosts" => domain(second, if key == "alt" { "alt.localhost" } else { "localhost" }),
+            "host" => HOST.into(),
+            "domains" => domain(key, HOST),
+            "hosts" => domain(second, if key == "alt" { OTHER_HOST } else { HOST }),
             "ports" => match (key, second) {
                 ("http", _) => self.ports.http[usize::from(second == "1")].to_string(),
                 ("https" | "h2", _) => self.ports.https[usize::from(second == "1")].to_string(),

@@ -685,8 +685,7 @@ fn read_module(
     if !response.is_ok() {
         return Err(format!("Cannot load the module {address}: status {}", response.status));
     }
-    let found =
-        response.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_owned();
+    let found = response.mime_type();
     let fits = match kind {
         Some("json") => found.ends_with("/json") || found.ends_with("+json"),
         Some("text") => true,

@@ -3,7 +3,7 @@
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::range;
-use crate::embedder::{Embedder, Policies, State};
+use crate::embedder::{Embedder, Policies, Request, State};
 use crate::fetch;
 use crate::html::canvas;
 use crate::html::loads::Loads;
@@ -25,6 +25,7 @@ use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use spook_net::policies::Sandbox;
+use spook_net::{Mode, Place};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -43,6 +44,12 @@ pub struct Window {
     pub origin: url::Origin,
     /// What it may do.
     pub sandbox: Sandbox,
+    /// Whether nobody on the network could have changed this or what is around
+    /// it: <https://html.spec.whatwg.org/multipage/webappapis.html#secure-context>
+    pub is_secure: bool,
+    /// The address that the document had at first:
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url>
+    pub address: Url,
     pub is_closed: Cell<bool>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
@@ -81,6 +88,19 @@ impl HostData for Kept {
 impl Window {
     pub fn prototype(&self, interface: u16) -> ObjectId {
         self.prototypes[interface as usize]
+    }
+
+    /// Names what this window's origin stores here, unless it has none.
+    pub fn storage_key(&self) -> Option<String> {
+        self.view.place().storage_key(&self.origin)
+    }
+
+    /// Says where a request comes from, which decides about cookies.
+    pub fn sign(&self, request: &mut Request) {
+        // Navigations are about where they lead.
+        if request.mode != Mode::Navigate && request.place.is_none() {
+            request.place = Some(self.view.place());
+        }
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
@@ -243,19 +263,21 @@ pub fn open_for_worker(
     origin: url::Origin,
     client: Url,
     policies: Arc<Policies>,
+    is_secure: bool,
 ) -> Rc<Window> {
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
     world.navigables.borrow_mut().push(navigable.clone());
     let info = world.info(document);
-    *info.url.borrow_mut() = url;
+    *info.url.borrow_mut() = url.clone();
     *info.creator.borrow_mut() = Some(client);
     *info.policies.borrow_mut() = policies;
     info.realm.set(Some(cx.vm.current_realm()));
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
-    let parts = Parts { navigable: &navigable, document, view, origin, sandbox: Sandbox::OPEN };
+    let sandbox = Sandbox::OPEN;
+    let parts = Parts { navigable: &navigable, document, view, origin, sandbox, is_secure, address: url };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     window
@@ -291,14 +313,20 @@ pub fn create(
     }
     info.policies.borrow_mut().clone_from(&origin.policies);
     info.policies().set_address(&origin.url);
+    let address = match creator {
+        Some(creator) => world.info(creator.document.get()).client(),
+        None => origin.url.clone(),
+    };
     *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();
     let view = if is_first {
         world.embedder.clone()
     } else {
         let around = navigable.parent.as_ref().and_then(|n| n.window()).map(|w| w.view.clone());
+        let url = info.client();
+        let place = around.as_ref().map_or_else(|| Place::top(&url), |around| around.place().inside(&url));
         let around = around.unwrap_or_else(|| world.embedder.clone());
-        around.open_view(document, &info.client(), origin.encoding, navigable.container, origin.policies)
+        around.open_view(document, &url, origin.encoding, navigable.container, place, origin.policies)
     };
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
@@ -309,7 +337,14 @@ pub fn create(
     *info.state.borrow_mut() = origin.state;
     let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
     info.realm.set(Some(realm));
-    let parts = Parts { navigable, document, view, origin: who, sandbox };
+    let around = match &navigable.parent {
+        Some(parent) => parent.window(),
+        // Those who open a window decide what is in it.
+        None => creator.cloned(),
+    };
+    let is_secure =
+        spook_net::policies::is_trustworthy(&address) && around.is_none_or(|around| around.is_secure);
+    let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, address };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     if let Some(refresh) = origin.refresh {
@@ -324,6 +359,8 @@ struct Parts<'a> {
     view: Rc<dyn Embedder>,
     origin: url::Origin,
     sandbox: Sandbox,
+    is_secure: bool,
+    address: Url,
 }
 
 fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<Window> {
@@ -332,7 +369,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     if !is_first {
         vm.set_global_this(this);
     }
-    let (prototypes, constructors) = world.install(vm);
+    let (prototypes, constructors) = world.install(vm, parts.is_secure);
     let id = world.interface_id(world.scope);
     let prototype = prototypes[id as usize];
     if !world.is_worker() {
@@ -361,6 +398,8 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         view: parts.view,
         origin: parts.origin,
         sandbox: parts.sandbox,
+        is_secure: parts.is_secure,
+        address: parts.address,
         is_closed: Cell::new(false),
         close_watchers: Manager::default(),
         types: Types::default(),
@@ -493,12 +532,7 @@ pub const SHARED: &[Member] = &[
         let origin = cx.window().origin.ascii_serialization();
         cx.new_string(&origin)
     }),
-    Get("isSecureContext", |cx| {
-        let url = cx.world.info(document(cx)).client();
-        let is_local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-            || url.host_str().is_some_and(|h| h.ends_with(".localhost"));
-        Ok((matches!(url.scheme(), "https" | "file") || is_local).into())
-    }),
+    Get("isSecureContext", |cx| Ok(cx.window().is_secure.into())),
     Get("trustedTypes", trusted_types::factory),
     Get("crossOriginIsolated", |_| Ok(Value::FALSE)),
     Method("setTimeout", 1, timers::set_timeout),
@@ -604,6 +638,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         replaceable!("screen", |cx| cx.cached("screen", |cx| cx.create("Screen", ()))),
+        Member::Secure(&crate::html::cookies::STORE),
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
         Get("closed", |cx| Ok(cx.window().navigable.is_closed.get().into())),

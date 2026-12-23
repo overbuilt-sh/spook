@@ -19,9 +19,13 @@ import localpaths  # noqa: E402,F401
 
 from wptserve import handlers, stash  # noqa: E402
 from wptserve.config import ConfigBuilder  # noqa: E402
-from wptserve.server import WebTestHttpd  # noqa: E402
+from wptserve.server import BaseWebTestRequestHandler, WebTestHttpd  # noqa: E402
 
 NAMES = ["www", "www1", "www2", "天気の良い日", "élève"]
+
+
+# Answers come in several pieces, and each would wait for the last to arrive.
+BaseWebTestRequestHandler.disable_nagle_algorithm = True
 
 
 def main():
@@ -33,8 +37,8 @@ def main():
         logger,
         subdomains={*NAMES, *(f"{a}.{b}" for a in NAMES for b in NAMES)},
         not_subdomains={"nonexistent"},
-        browser_host="localhost",
-        alternate_hosts={"alt": "alt.localhost"},
+        browser_host="web-platform.test",
+        alternate_hosts={"alt": "not-web-platform.test"},
         doc_root=root,
         ports={"http": http, "https": https, "ws": [1], "wss": [1], "h2": https[:1]},
         check_subdomains=False,

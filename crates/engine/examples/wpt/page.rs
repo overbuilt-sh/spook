@@ -1,10 +1,10 @@
 //! Runs single tests, in a process that may crash.
 
-use crate::server::Address;
+use crate::server::{self, Address};
 use spook_dom::{Document, Element};
-use spook_engine::{Key, Modifiers, Page, Url, trust_only};
+use spook_engine::{Cookie, Key, Modifiers, Page, Url, trust_only};
 use std::error::Error;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
@@ -16,7 +16,7 @@ const LONG: Duration = Duration::from_secs(60);
 /// of output: the status, how many of its subtests passed and how many there
 /// are, and then those that failed.
 pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
-    trust_only(&origin.certificate);
+    trust_only(&origin.certificate, server::names());
     let first = Page::new(WIDTH as f32, HEIGHT as f32);
     for path in std::io::stdin().lines() {
         println!("{}", test(&first, origin, &path?).unwrap_or_else(|| "error\t0\t0".into()));
@@ -52,6 +52,11 @@ fn drive(page: &mut Page) -> bool {
         "" => return false,
         "again" => {}
         "useActivation" => _ = page.use_up_activation(),
+        "cookies" => {
+            let cookies: Vec<String> = page.cookies().iter().map(describe).collect();
+            let _ = page.evaluate(&format!("__driver.answer = [{}]; ''", cookies.join(", ")));
+        }
+        "deleteCookies" => page.remove_cookies(),
         "keyDown" | "keyUp" => {
             let (key, code) = (text(0).to_owned(), text(1).to_owned());
             let key = Key { key, code, modifiers, ..Key::default() };
@@ -64,6 +69,26 @@ fn drive(page: &mut Page) -> bool {
         other => unreachable!("the step {other}"),
     }
     true
+}
+
+/// A cookie as <https://w3c.github.io/webdriver/#cookies> wants it, in a script.
+fn describe(cookie: &Cookie) -> String {
+    let text = |text: &str| {
+        let units: Vec<String> = text.encode_utf16().map(|unit| format!("\\u{unit:04x}")).collect();
+        format!("\"{}\"", units.concat())
+    };
+    let since = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let expiry = cookie.expires.map(|time| format!(", expiry: {}", since(time))).unwrap_or_default();
+    format!(
+        "{{name: {}, value: {}, path: {}, domain: {}, secure: {}, httpOnly: {}, sameSite: '{:?}'{expiry}}}",
+        text(&cookie.name),
+        text(&cookie.value),
+        text(&cookie.path),
+        text(&cookie.domain),
+        cookie.secure,
+        cookie.http_only,
+        cookie.same_site,
+    )
 }
 
 fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {

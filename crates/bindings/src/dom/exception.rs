@@ -2,15 +2,63 @@
 
 use crate::webidl::Member::{Const, Get};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::JsResult;
+use spook_js::{JsResult, Value};
 
 #[derive(Clone, Debug)]
 pub struct DomException {
     pub name: String,
     pub message: String,
+    pub limits: Limits,
+}
+
+/// What a `QuotaExceededError` says about what there is and what was wanted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limits {
+    pub quota: Option<f64>,
+    pub requested: Option<f64>,
 }
 
 impl State for DomException {}
+
+impl DomException {
+    pub fn new(name: &str, message: &str) -> Self {
+        Self { name: name.to_owned(), message: message.to_owned(), limits: Limits::default() }
+    }
+
+    /// The object for this, with the interface that errors of this name have.
+    pub fn make(self, cx: &mut Cx) -> JsResult {
+        const QUOTA: &str = "QuotaExceededError";
+        cx.create(if self.name == QUOTA { QUOTA } else { "DOMException" }, self)
+    }
+}
+
+/// <https://webidl.spec.whatwg.org/#quotaexceedederror>
+pub const QUOTA_EXCEEDED_ERROR: Interface = interface("QuotaExceededError")
+    .everywhere()
+    .extends("DOMException")
+    .constructor(0, |cx| {
+        let message = cx.string_or(0, "")?;
+        let options = cx.dict(1)?;
+        let mut limits = Limits::default();
+        for (name, slot) in [("quota", &mut limits.quota), ("requested", &mut limits.requested)] {
+            *slot = cx.member(options, name)?.map(|value| cx.finite(value)).transpose()?;
+            if slot.is_some_and(|value| value < 0.0) {
+                return cx.vm.throw_range(&format!("The {name} cannot be negative"));
+            }
+        }
+        if let Limits { quota: Some(quota), requested: Some(requested) } = limits
+            && requested < quota
+        {
+            return cx.vm.throw_range("The quota has room for what was requested");
+        }
+        cx.construct(DomException { limits, ..DomException::new("QuotaExceededError", &message) })
+    })
+    .members(&[
+        Get("quota", |cx| Ok(cx.state::<DomException>()?.limits.quota.map_or(Value::Null, Value::from))),
+        Get("requested", |cx| {
+            Ok(cx.state::<DomException>()?.limits.requested.map_or(Value::Null, Value::from))
+        }),
+    ]);
 
 pub const DOM_EXCEPTION: Interface =
     interface("DOMException").everywhere().constructor(0, construct).members(&[
@@ -86,5 +134,5 @@ const NAMES: [(u8, &str); 25] = [
 fn construct(cx: &mut Cx) -> JsResult {
     let message = cx.string_or(0, "")?;
     let name = cx.string_or(1, "Error")?;
-    cx.construct(DomException { name, message })
+    cx.construct(DomException::new(&name, &message))
 }

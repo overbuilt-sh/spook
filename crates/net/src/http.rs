@@ -1,8 +1,9 @@
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
-use crate::cookies::Access;
+use crate::clear::clear;
 use crate::{
-    Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, policy, read_bounded,
+    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, is_same_site,
+    policy, read_bounded,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -29,7 +30,11 @@ impl Resolver for Names {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        if !uri.host().is_some_and(|host| host.ends_with(".localhost")) {
+        let is_ours = |host: &str| {
+            host.ends_with(".localhost")
+                || SERVER.get().is_some_and(|server| server.names.iter().any(|name| name == host))
+        };
+        if !uri.host().is_some_and(is_ours) {
             return self.0.resolve(uri, config, timeout);
         }
         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
@@ -46,6 +51,8 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     let mut origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
     // Whether the response comes from another origin than the page.
     let mut is_foreign = false;
+    // Whether another site redirected this, which it may have made up.
+    let mut was_elsewhere = false;
     for count in 0.. {
         if count > 0 {
             policy::prepare(&mut request, &first_url, true)?;
@@ -61,7 +68,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         let origin_text = origin.clone().unwrap_or_default();
         if with_cors && cors::needs_preflight(&request) {
             let question = Request { credentials: Credentials::Omit, ..cors::preflight(&request) };
-            let answer = send(&question, &origin_text, false, true, cookies, end)?;
+            let answer = send(&question, &origin_text, None, true, cookies, end)?;
             cors::allows(&request, &origin_text, &answer)?;
         }
         let with_credentials = match request.credentials {
@@ -69,7 +76,8 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
             Credentials::SameOrigin => !is_foreign,
             Credentials::Include => true,
         };
-        let mut response = send(&request, &origin_text, with_credentials, with_cors, cookies, end)?;
+        let access = with_credentials.then(|| Access::request(&request, was_elsewhere));
+        let mut response = send(&request, &origin_text, access.as_ref(), with_cors, cookies, end)?;
         if with_cors {
             cors::check(&request, &origin_text, &response)?;
         }
@@ -106,6 +114,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         if target.fragment().is_none() {
             target.set_fragment(request.url.fragment());
         }
+        was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, url));
         policy::follow_policy(&mut request, &response);
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
     }
@@ -145,12 +154,23 @@ fn redirect(
     Ok(())
 }
 
-static TRUSTED: OnceLock<Vec<Certificate<'static>>> = OnceLock::new();
+/// A server on this machine that stands for others.
+struct Server {
+    certificates: Vec<Certificate<'static>>,
+    names: Vec<String>,
+}
 
-/// Trusts only servers with this certificate (in DER form), for tests with a
-/// server of their own. Has to come before the first request of the process.
-pub fn trust_only(certificate: &[u8]) {
-    let _ = TRUSTED.set(vec![Certificate::from_der(certificate).to_owned()]);
+/// How often to ask again if there was no answer at all.
+const MAX_RETRIES: usize = 3;
+
+static SERVER: OnceLock<Server> = OnceLock::new();
+
+/// Trusts only servers with this certificate (in DER form), and looks for the
+/// hosts with these names on this machine. This is for tests with a server of
+/// their own, and has to come before the first request of the process.
+pub fn trust_only(certificate: &[u8], names: Vec<String>) {
+    let certificates = vec![Certificate::from_der(certificate).to_owned()];
+    let _ = SERVER.set(Server { certificates, names });
 }
 
 /// Sends one request and reads the answer, whatever it is.
@@ -158,15 +178,17 @@ pub fn trust_only(certificate: &[u8]) {
 fn send(
     request: &Request,
     origin: &str,
-    with_credentials: bool,
+    credentials: Option<&Access>,
     with_cors: bool,
     cookies: &Cookies,
     end: Instant,
 ) -> Result<Response, Error> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
-        let tls = match TRUSTED.get() {
-            Some(trusted) => TlsConfig::builder().root_certs(RootCerts::new_with_certs(trusted)).build(),
+        let tls = match SERVER.get() {
+            Some(server) => {
+                TlsConfig::builder().root_certs(RootCerts::new_with_certs(&server.certificates)).build()
+            }
             None => TlsConfig::default(),
         };
         let config = ureq::Agent::config_builder()
@@ -182,10 +204,6 @@ fn send(
     let network = |e: ureq::Error| Error::Network(e.to_string());
     let url = &request.url;
     let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
-    let access = Access::Request {
-        client: request.client.as_ref(),
-        is_safe_navigation: request.mode == Mode::Navigate && is_get,
-    };
     let has = |name: &str| request.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
 
     let mut builder = http::Request::builder().method(request.method.as_str()).uri(sendable(url));
@@ -208,10 +226,10 @@ fn send(
     if let Some(referrer) = &request.referrer {
         builder = builder.header("Referer", referrer.as_str());
     }
-    if with_credentials {
+    if let Some(access) = credentials {
         let cookies = cookies.get(url, access);
         if !cookies.is_empty() {
-            builder = builder.header("Cookie", cookies);
+            builder = builder.header("Cookie", cookies.into_bytes());
         }
     }
     let timeout = Some(end.saturating_duration_since(Instant::now()));
@@ -228,7 +246,19 @@ fn send(
         }
         _ => {
             let message = builder.body(()).map_err(invalid)?;
-            agent.run(agent.configure_request(message).timeout_global(timeout).build())
+            let run = || agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build());
+            // The server may just have closed the connections it had. Asking
+            // again does no harm: <https://httpwg.org/specs/rfc9110.html#idempotent.methods>
+            let is_over = |answer: &Result<_, _>| {
+                is_get && answer.as_ref().is_err_and(was_closed) && Instant::now() < end
+            };
+            let mut answer = run();
+            for _ in 0..MAX_RETRIES {
+                if is_over(&answer) {
+                    answer = run();
+                }
+            }
+            answer
         }
     };
     let (parts, body) = answer.map_err(network)?.into_parts();
@@ -237,10 +267,12 @@ fn send(
         .iter()
         .map(|(name, value)| (name.to_string(), value.as_bytes().iter().map(|b| char::from(*b)).collect()))
         .collect();
-    if with_credentials {
-        for (_, cookie) in headers.iter().filter(|(name, _)| name == "set-cookie") {
-            cookies.set(url, cookie, access);
+    if let Some(access) = credentials {
+        for cookie in parts.headers.get_all("set-cookie") {
+            cookies.set(url, &String::from_utf8_lossy(cookie.as_bytes()), access);
         }
+        let values = headers.iter().filter(|(name, _)| name == "clear-site-data");
+        clear(cookies, url, request.place.as_ref(), values.map(|(_, value)| value.as_str()));
     }
     let is_empty = request.method == "HEAD" || matches!(parts.status.as_u16(), 101 | 204 | 205 | 304);
     Ok(Response {
@@ -253,6 +285,18 @@ fn send(
         kind: ResponseKind::Basic,
         referrer: None,
     })
+}
+
+/// Whether a server closed the connection instead of answering.
+fn was_closed(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    let kinds = [
+        ErrorKind::UnexpectedEof,
+        ErrorKind::ConnectionReset,
+        ErrorKind::ConnectionAborted,
+        ErrorKind::BrokenPipe,
+    ];
+    matches!(error, ureq::Error::Io(error) if kinds.contains(&error.kind()))
 }
 
 /// The address without its fragment, and with nothing that the library does

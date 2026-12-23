@@ -157,6 +157,26 @@ fn origins_are_kept_apart() {
 }
 
 #[test]
+fn pages_hear_of_what_others_store() {
+    let url = serve(&[("/", HTML, "page")]);
+    let mut first = load(url.clone());
+    let listen = "heard = []; onstorage = e => heard.push([e.key, e.oldValue, e.newValue, e.storageArea === localStorage])";
+    first.evaluate(listen).unwrap();
+    let mut second = first.sibling();
+    second.navigate(url);
+    second.wait();
+    second.evaluate(listen).unwrap();
+    second
+        .evaluate("localStorage.a = 1; localStorage.a = 1; sessionStorage.b = 2; localStorage.clear()")
+        .unwrap();
+    first.wait();
+    second.wait();
+    let heard = r#"[["a",null,"1",true],[null,null,null,true]]"#;
+    assert_eq!(first.evaluate("JSON.stringify(heard)").as_deref(), Ok(heard));
+    assert_eq!(second.evaluate("JSON.stringify(heard)").as_deref(), Ok("[]"));
+}
+
+#[test]
 fn profiles_outlive_the_browser() {
     let url = serve(&[("/", HTML, "page")]);
     let directory = std::env::temp_dir().join(format!("spook-profile-test-{}", std::process::id()));
@@ -192,9 +212,19 @@ fn profiles_outlive_the_browser() {
         assert_eq!(mode & 0o077, 0, "{}", file.display());
     }
     // Nothing is left of an origin that deletes everything.
+    let kept = third.site_data();
+    assert_eq!((kept.len(), kept[0].cookies, kept[0].bytes > 0), (1, 1, true));
+    third.remove_site_data(&kept[0].site);
+    assert!(third.site_data().is_empty());
     drop(third);
-    drop(run("localStorage.clear()"));
     assert!(everything(&directory.join("storage")).is_empty());
+    // What cannot be read is not lost by writing over it.
+    let cookies = directory.join("cookies");
+    let _ = std::fs::remove_file(&cookies);
+    std::fs::create_dir(&cookies).unwrap();
+    std::fs::write(cookies.join("precious"), "1").unwrap();
+    drop(run("document.cookie = 'new=1; Max-Age=1000'"));
+    assert!(cookies.join("precious").exists());
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

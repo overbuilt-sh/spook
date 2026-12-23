@@ -310,6 +310,8 @@ fn send(cx: &mut Cx) -> JsResult {
     xhr.sent.set(true);
     let (this, upload) = (cx.this, xhr.upload.get());
     if xhr.waits.get() {
+        let mut request = request;
+        cx.window().sign(&mut request);
         let result = cx.request_now(request, None);
         xhr.sent.set(false);
         xhr.state.set(4);

@@ -63,14 +63,16 @@ pub struct Post {
     state: Mutex<Inside>,
     changed: Condvar,
     is_stopped: AtomicBool,
+    /// Whether this belongs to a page that nobody sees now, but may again.
+    is_asleep: AtomicBool,
     /// Wakes a thread that waits for other things as well.
     wake: Option<Arc<dyn Loader>>,
 }
 
 impl Post {
     pub fn new(wake: Option<Arc<dyn Loader>>) -> Arc<Self> {
-        let is_stopped = AtomicBool::new(false);
-        Arc::new(Self { state: Mutex::default(), changed: Condvar::new(), is_stopped, wake })
+        let (is_stopped, is_asleep) = (AtomicBool::new(false), AtomicBool::new(false));
+        Arc::new(Self { state: Mutex::default(), changed: Condvar::new(), is_stopped, is_asleep, wake })
     }
 
     pub fn send(&self, letter: impl FnOnce(&Rc<World>, &mut Vm) + Send + 'static) {
@@ -83,6 +85,17 @@ impl Post {
         state.letters.push_back(Box::new(letter));
         drop(state);
         self.call();
+    }
+
+    pub fn set_asleep(&self, is_asleep: bool) {
+        self.is_asleep.store(is_asleep, Ordering::Relaxed);
+    }
+
+    /// Sends something that is only of interest at the moment.
+    pub fn send_if_awake(&self, letter: impl FnOnce(&Rc<World>, &mut Vm) + Send + 'static) {
+        if !self.is_asleep.load(Ordering::Relaxed) {
+            self.send(letter);
+        }
     }
 
     /// Wakes the thread.

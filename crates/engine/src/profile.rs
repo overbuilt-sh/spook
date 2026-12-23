@@ -2,11 +2,11 @@
 //!
 //! Only what a host asks to keep is kept: see [`crate::Page::with_profile`].
 
-use crate::network::{Session, Storage};
+use crate::network::Session;
 use spook_bindings::StorageArea;
-use spook_net::{Cookies, record};
+use spook_net::Cookies;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,9 @@ pub struct Profile {
     cookies: Cell<u64>,
     storage: RefCell<HashMap<String, u64>>,
     saved: Cell<Option<Instant>>,
+    /// Files that are there but could not be read. They are left alone, as
+    /// writing them would lose what they have.
+    unreadable: RefCell<HashSet<PathBuf>>,
 }
 
 /// Writes files on a thread of its own, in order.
@@ -63,6 +66,7 @@ impl Profile {
             cookies: Cell::new(0),
             storage: RefCell::default(),
             saved: Cell::new(None),
+            unreadable: RefCell::default(),
         })
     }
 
@@ -72,14 +76,32 @@ impl Profile {
 
     pub fn cookies(&self) -> Cookies {
         let cookies = Cookies::default();
-        cookies.restore(&read(&self.directory.join("cookies")));
+        cookies.restore(&self.read(&self.directory.join("cookies")));
         cookies
     }
 
     pub fn storage(&self, origin: &str) -> StorageArea {
-        let text = self.storage_file(origin).map(|path| read(&path)).unwrap_or_default();
-        let pairs = text.lines().filter_map(|line| <[String; 2]>::try_from(record::read(line)).ok());
-        StorageArea::new(pairs.map(|[key, value]| (key, value)).collect())
+        let text = self.storage_file(origin).map(|path| self.read(&path)).unwrap_or_default();
+        StorageArea::from_text(&text)
+    }
+
+    /// What a file has, or nothing if there is none or it cannot be read.
+    fn read(&self, path: &Path) -> String {
+        match read(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                eprintln!("could not read {}: {error}", path.display());
+                self.unreadable.borrow_mut().insert(path.to_owned());
+                String::new()
+            }
+        }
+    }
+
+    fn write(&self, writer: &Writer, path: PathBuf, text: String) {
+        if !self.unreadable.borrow().contains(&path) {
+            writer.write(path, text);
+        }
     }
 
     /// Where the data of an origin is. File names are limited to 255 bytes.
@@ -94,6 +116,30 @@ impl Profile {
         (name.len() <= 250).then(|| self.directory.join("storage").join(name))
     }
 
+    /// How large the files of all storage keys are.
+    pub fn storage_sizes(&self) -> HashMap<String, u64> {
+        let files = fs::read_dir(self.directory.join("storage")).into_iter().flatten().flatten();
+        let known = |file: fs::DirEntry| {
+            let name = file.file_name().into_string().ok().filter(|name| !name.starts_with('~'))?;
+            let mut parts = name.split('%');
+            let mut key = parts.next()?.to_owned();
+            for part in parts {
+                key.push(u8::from_str_radix(part.get(..2)?, 16).ok()?.into());
+                key += &part[2..];
+            }
+            Some((key, file.metadata().ok()?.len()))
+        };
+        files.filter_map(known).collect()
+    }
+
+    /// Removes the file of a storage key, even if it cannot be read.
+    pub fn forget(&self, key: &str) {
+        if let (Some(writer), Some(path)) = (&self.writer, self.storage_file(key)) {
+            self.unreadable.borrow_mut().remove(&path);
+            writer.write(path, String::new());
+        }
+    }
+
     /// Writes what changed. Returns when to call this again, if it is too
     /// early now.
     pub fn save(&self, session: &Session, now: bool) -> Option<Instant> {
@@ -101,8 +147,9 @@ impl Profile {
         let version = session.cookies.version();
         let areas = session.storage.borrow();
         let mut saved = self.storage.borrow_mut();
-        let is_new =
-            |origin: &String, area: &Storage| area.version.get() != saved.get(origin).copied().unwrap_or(0);
+        let is_new = |origin: &String, area: &Rc<StorageArea>| {
+            area.version() != saved.get(origin).copied().unwrap_or(0)
+        };
         let changed: Vec<_> = areas.iter().filter(|(origin, area)| is_new(origin, area)).collect();
         if version == self.cookies.get() && changed.is_empty() {
             return None;
@@ -112,13 +159,12 @@ impl Profile {
         }
         self.saved.set(Some(Instant::now()));
         if version != self.cookies.replace(version) {
-            writer.write(self.directory.join("cookies"), session.cookies.to_text());
+            self.write(writer, self.directory.join("cookies"), session.cookies.to_text());
         }
         for (origin, area) in changed {
-            saved.insert(origin.clone(), area.version.get());
-            let lines = area.pairs.borrow().iter().map(|(key, value)| record::write(&[key, value])).collect();
+            saved.insert(origin.clone(), area.version());
             if let Some(path) = self.storage_file(origin) {
-                writer.write(path, lines);
+                self.write(writer, path, area.to_text());
             }
         }
         None
@@ -171,16 +217,13 @@ impl Drop for Writer {
     }
 }
 
-/// What a file has, or nothing if there is none or it cannot be read.
-fn read(path: &Path) -> String {
+fn read(path: &Path) -> io::Result<String> {
     let mut bytes = Vec::new();
-    match File::open(path).and_then(|file| file.take(MAX_FILE).read_to_end(&mut bytes)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            eprintln!("could not read {}: {error}", path.display());
-        }
-        _ => {}
+    File::open(path)?.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(io::ErrorKind::FileTooLarge.into());
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Replaces a file at once, so that it is never half written.
@@ -227,11 +270,14 @@ fn make_directory(path: &Path) -> io::Result<()> {
 impl Session {
     pub fn with_profile(profile: Profile) -> Self {
         let cookies = Arc::new(profile.cookies());
-        Self { cookies, region: RefCell::default(), storage: RefCell::default(), profile: Some(profile) }
+        let mut session = Self::default();
+        session.cookies = cookies;
+        session.profile = Some(profile);
+        session
     }
 
     /// The `localStorage` of an origin.
-    pub fn storage(&self, origin: &str) -> Storage {
+    pub fn storage(&self, origin: &str) -> Rc<StorageArea> {
         let mut areas = self.storage.borrow_mut();
         let load = || self.profile.as_ref().map(|profile| profile.storage(origin)).unwrap_or_default();
         areas.entry(origin.to_owned()).or_insert_with(|| Rc::new(load())).clone()

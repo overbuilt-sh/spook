@@ -1,5 +1,6 @@
 //! Requests and responses.
 
+use crate::Place;
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy};
 use std::sync::Arc;
 use url::Url;
@@ -44,6 +45,9 @@ pub struct Request {
     pub redirect: Redirect,
     /// The document that asks, or `None` if it is the user.
     pub client: Option<Url>,
+    /// Where that document is or, for one that will be inside of others, where
+    /// the one around it is. A navigation without it is that of a whole page.
+    pub place: Option<Place>,
     /// What to send as the referrer, as far as the policy allows.
     pub referrer: Option<Url>,
     pub referrer_policy: ReferrerPolicy,
@@ -75,6 +79,7 @@ impl Request {
             mode: Mode::NoCors,
             credentials: Credentials::Include,
             redirect: Redirect::Follow,
+            place: None,
             referrer: client.clone(),
             referrer_policy: ReferrerPolicy::Unset,
             destination: Destination::Empty,
@@ -142,18 +147,64 @@ impl Response {
 
     /// The essence of the MIME type in lowercase, or nothing if it is unknown.
     pub fn mime_type(&self) -> String {
-        let kind = self.header("content-type").unwrap_or("");
-        kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+        self.content_type().0
     }
 
     pub fn charset(&self) -> Option<String> {
-        let parameters = self.header("content-type")?.split(';').skip(1);
-        let mut pairs = parameters.filter_map(|p| p.split_once('='));
-        let (_, charset) = pairs.find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))?;
-        Some(charset.trim().trim_matches('"').to_ascii_lowercase())
+        self.content_type().1
+    }
+
+    /// The MIME type and charset. If there are several, the last one counts:
+    /// <https://fetch.spec.whatwg.org/#concept-header-extract-mime-type>
+    fn content_type(&self) -> (String, Option<String>) {
+        let mut found = (String::new(), None);
+        let headers = self.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        for value in headers.flat_map(|(_, value)| split_unquoted(value)) {
+            let mut parts = value.split(';');
+            let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let is_known = essence.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty());
+            if !is_known || essence == "*/*" {
+                continue;
+            }
+            let mut pairs = parts.filter_map(|part| part.split_once('='));
+            let charset = pairs.find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"));
+            let charset = charset.map(|(_, name)| name.trim().trim_matches('"').to_ascii_lowercase());
+            // The same type again keeps the charset that was given before.
+            found = if found.0 == essence { (essence, charset.or(found.1)) } else { (essence, charset) };
+        }
+        found
     }
 
     pub fn is_ok(&self) -> bool {
         (200..300).contains(&self.status)
+    }
+}
+
+/// The parts between commas that are not in quotes.
+fn split_unquoted(text: &str) -> impl Iterator<Item = &str> {
+    let mut is_quoted = false;
+    text.split(move |c| {
+        is_quoted ^= c == '"';
+        c == ',' && !is_quoted
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_content_type_counts() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let kind = |values: &[&str]| {
+            let mut response = Response::found(url.clone(), "", Vec::new());
+            response.headers = values.iter().map(|v| ("Content-Type".to_owned(), (*v).to_owned())).collect();
+            (response.mime_type(), response.charset())
+        };
+        assert_eq!(kind(&["application/json", "text/html; charset=UTF-8"]).0, "text/html");
+        assert_eq!(kind(&["text/html;charset=a, text/html, x"]), ("text/html".into(), Some("a".into())));
+        assert_eq!(kind(&["text/html;charset=a, text/css"]), ("text/css".into(), None));
+        assert_eq!(kind(&["text/html;x=\",b/c\""]), ("text/html".into(), None));
+        assert_eq!(kind(&[]), (String::new(), None));
     }
 }

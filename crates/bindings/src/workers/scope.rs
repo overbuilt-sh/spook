@@ -75,7 +75,8 @@ impl Drop for Ending {
 pub fn run(mut plan: Plan) {
     let (post, parent) = (plan.post.clone(), plan.parent.clone());
     let _ending = Ending { post: post.clone(), parent: parent.clone(), commons: plan.commons.clone() };
-    let host = Rc::new(Host::new(plan.loader.clone(), post.clone(), parent.clone(), plan.region.clone()));
+    let ends = [post.clone(), parent.clone()];
+    let host = Rc::new(Host::new(plan.loader.clone(), ends, plan.region.clone(), plan.place.clone()));
     let scope = if plan.is_shared { "SharedWorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
     let commons = plan.commons.clone();
     let (mut vm, world) = World::for_worker(host, plan.limits, scope, post.clone(), commons);
@@ -113,12 +114,12 @@ pub fn run(mut plan: Plan) {
 }
 
 fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
-    let Plan { is_shared, url, name, origin, client, end, parent, credentials, .. } = plan;
+    let Plan { is_shared, url, name, origin, client, is_secure, end, parent, credentials, .. } = plan;
     let address = url.to_string();
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
-        let window = window::open_for_worker(&mut cx, name, url, origin, client, policies);
+        let window = window::open_for_worker(&mut cx, name, url, origin, client, policies, is_secure);
         let port = end.map(|end| Rc::new(Port::new(world, end)));
         if let Some(port) = &port {
             port.settle(&cx, window.global);

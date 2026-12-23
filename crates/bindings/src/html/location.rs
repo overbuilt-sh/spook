@@ -74,7 +74,8 @@ pub const LOCATION: Interface = interface("Location").members(&[
     }),
     Method("reload", 0, |cx| {
         let window = cx.window();
-        if window.navigable.is_top() {
+        // The host only sees the page itself, not windows that it opened.
+        if std::rc::Rc::ptr_eq(&window.navigable, &cx.world.main()) {
             window.view.navigate(Navigation::Reload);
         } else if let Some(container) = window.navigable.container
             && url(cx).as_str() == "about:srcdoc"

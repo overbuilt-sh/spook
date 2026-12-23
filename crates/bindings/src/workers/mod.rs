@@ -23,6 +23,7 @@ use crate::window::Window;
 use crate::world::World;
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Limits, ObjectId, Tracer, Value};
+use spook_net::Place;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -49,6 +50,8 @@ struct Plan {
     /// Who starts it, and what that allows itself.
     creator: Url,
     creator_policies: Arc<Policies>,
+    is_secure: bool,
+    place: Place,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
     post: Arc<Post>,
@@ -209,6 +212,8 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         },
         creator: own.clone(),
         creator_policies,
+        is_secure: window.is_secure,
+        place: window.view.place(),
         end,
         post: post.clone(),
         parent: world.post.clone(),
@@ -252,8 +257,8 @@ fn destination(is_shared: bool) -> Destination {
 /// `is_strict` asks for the right type however it was loaded.
 fn read(result: Result<Response, String>, is_strict: bool) -> Option<(Url, String)> {
     let response = result.ok().filter(Response::is_ok)?;
-    let kind = response.header("content-type").unwrap_or("").split(';').next().unwrap_or("");
-    if (is_strict || matches!(response.url.scheme(), "http" | "https")) && !is_javascript(kind) {
+    let kind = response.mime_type();
+    if (is_strict || matches!(response.url.scheme(), "http" | "https")) && !is_javascript(&kind) {
         return None;
     }
     Some((response.url.clone(), spook_encoding::decode(&response.body, Encoding::Utf8)))

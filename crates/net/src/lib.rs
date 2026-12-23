@@ -8,6 +8,7 @@
 //!
 //! Not supported yet: caching, streaming.
 
+mod clear;
 mod cookies;
 mod cors;
 mod data;
@@ -16,12 +17,15 @@ mod http;
 mod message;
 mod policy;
 pub mod record;
+mod site;
 
-pub use cookies::{Cookies, site};
+pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
 pub use http::trust_only;
 pub use message::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+pub use site::{Place, is_same_site, site, site_of};
 pub use spook_policy as policies;
+pub use spook_policy::is_local;
 pub use url::Url;
 
 use std::fmt;

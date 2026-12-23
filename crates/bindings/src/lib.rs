@@ -27,9 +27,9 @@ pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};
 pub use html::policy::read_meta;
 pub use html::script::ReadyState;
-pub use html::storage::StorageArea;
+pub use html::storage::{SessionAreas, StorageArea};
 pub use html::{input, user_activation};
-pub use post::Rest;
+pub use post::{Post, Rest};
 pub use region::Region;
 pub use webidl::Cx;
 pub use window::{Origin, open, shown, traversed};
@@ -40,6 +40,7 @@ use webidl::Interface;
 /// Every interface, parents before what inherits from them.
 const INTERFACES: &[&Interface] = &[
     &dom::exception::DOM_EXCEPTION,
+    &dom::exception::QUOTA_EXCEEDED_ERROR,
     &dom::events::EVENT_TARGET,
     &dom::events::EVENT,
     &dom::events::CUSTOM_EVENT,
@@ -75,6 +76,7 @@ const INTERFACES: &[&Interface] = &[
     &dom::ui_events::TOGGLE_EVENT,
     &dom::ui_events::COMMAND_EVENT,
     &dom::ui_events::STORAGE_EVENT,
+    &html::cookies::CHANGE_EVENT,
     &dom::ui_events::PROGRESS_EVENT,
     &dom::ui_events::ANIMATION_EVENT,
     &dom::ui_events::TRANSITION_EVENT,
@@ -219,6 +221,7 @@ const INTERFACES: &[&Interface] = &[
     &html::navigator::SCREEN,
     &html::navigator::CRYPTO,
     &html::storage::STORAGE,
+    &html::cookies::COOKIE_STORE,
     &html::messaging::MESSAGE_CHANNEL,
     &html::messaging::MESSAGE_PORT,
     &html::broadcast::BROADCAST_CHANNEL,
