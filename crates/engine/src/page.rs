@@ -160,6 +160,15 @@ impl Page {
         page
     }
 
+    /// Like [`Page::sibling`], but with cookies and stored data of its own.
+    pub fn private_sibling(&self) -> Self {
+        let Viewport { width, height } = self.viewport;
+        let mut page = Self::with(width, height, self.fonts.clone(), Rc::default());
+        page.set_scale(self.scale);
+        page.signal.set_host(self.signal.host());
+        page
+    }
+
     pub fn set_waker(&mut self, waker: Waker) {
         self.signal.set_host(Some(waker));
     }
@@ -411,6 +420,16 @@ impl Page {
             let is_quiet = !is_busy && page.shown.view.due().is_none_or(|due| due > soon);
             is_quiet || loaded.elapsed() > Duration::from_secs(3)
         });
+    }
+
+    /// Whether nothing will happen anymore without input.
+    pub fn is_at_rest(&self) -> bool {
+        let is_busy = self.shown.scripts.as_ref().is_some_and(|s| s.world.is_busy());
+        self.loading.is_none()
+            && self.shown.is_complete()
+            && !self.shown.view.is_loading()
+            && !is_busy
+            && self.shown.view.due().is_none()
     }
 
     fn finish(&mut self, mut loaded: Loaded) {

@@ -25,5 +25,7 @@ cp "$work/wpt/fonts/Ahem.ttf" ~/.fonts/
 cargo run --release --locked -q -p spook-engine --example wpt -- "$work/wpt" "$work/out" "$@"
 echo "No longer passing:"
 sort tests/wpt/passing.txt 2>/dev/null | comm -23 - "$work/out/passing.txt" | head -50
+echo "Most common failures:"
+awk -F'\t' '{ print substr($4 == "" ? $3 : $4, 1, 120) }' "$work/out/details.txt" | sort | uniq -c | sort -rn | head -60
 echo "-----passing.txt.gz-----"
 gzip -9c "$work/out/passing.txt" | base64

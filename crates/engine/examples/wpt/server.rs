@@ -1,0 +1,382 @@
+//! Serves a checkout on this machine only, as much like the server of the
+//! tests as is possible without running Python:
+//! <https://web-platform-tests.org/writing-tests/server-features.html>
+
+use crate::list::metadata;
+use spook_engine::Url;
+use std::error::Error;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// Says how the tests went, once they are done.
+const REPORT: &str = include_str!("report.js");
+
+struct Site {
+    root: PathBuf,
+    ports: [u16; 2],
+    ids: AtomicUsize,
+}
+
+/// Starts the server and returns its address.
+pub fn serve(root: PathBuf) -> Result<Url, Box<dyn Error>> {
+    let listeners = [TcpListener::bind("127.0.0.1:0")?, TcpListener::bind("127.0.0.1:0")?];
+    let mut ports = [0; 2];
+    for (port, listener) in ports.iter_mut().zip(&listeners) {
+        *port = listener.local_addr()?.port();
+    }
+    let site = Arc::new(Site { root, ports, ids: AtomicUsize::new(0) });
+    for listener in listeners {
+        let site = site.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let site = site.clone();
+                std::thread::spawn(move || site.talk(&stream));
+            }
+        });
+    }
+    Ok(Url::parse(&format!("http://localhost:{}/", ports[0]))?)
+}
+
+struct Request {
+    method: String,
+    url: Url,
+    headers: Vec<(String, String)>,
+}
+
+struct Response {
+    status: u16,
+    reason: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Response {
+    fn new(status: u16, kind: &str, body: Vec<u8>) -> Self {
+        let headers = vec![("Content-Type".to_owned(), kind.to_owned())];
+        Self { status, reason: String::new(), headers, body }
+    }
+
+    fn set(&mut self, name: &str, value: &str) {
+        self.headers.retain(|(own, _)| !own.eq_ignore_ascii_case(name));
+        self.headers.push((name.to_owned(), value.to_owned()));
+    }
+}
+
+impl Site {
+    fn talk(&self, stream: &TcpStream) -> Option<()> {
+        stream.set_nodelay(true).ok()?;
+        let mut reader = BufReader::new(stream);
+        loop {
+            let request = self.receive(&mut reader)?;
+            let response =
+                self.respond(&request).unwrap_or_else(|| Response::new(404, "text/plain", Vec::new()));
+            let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, response.reason);
+            for (name, value) in &response.headers {
+                let _ = write!(head, "{name}: {value}\r\n");
+            }
+            let has_length = response.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-length"));
+            if !has_length && !matches!(response.status, 100..200 | 204 | 304) {
+                let _ = write!(head, "Content-Length: {}\r\n", response.body.len());
+            }
+            head.push_str("\r\n");
+            // Header values are bytes, which these files write as Latin-1 or UTF-8.
+            let mut bytes = head.into_bytes();
+            if request.method != "HEAD" {
+                bytes.extend_from_slice(&response.body);
+            }
+            let mut out = stream;
+            out.write_all(&bytes).ok()?;
+            if has_length {
+                return None;
+            }
+        }
+    }
+
+    fn receive(&self, reader: &mut BufReader<&TcpStream>) -> Option<Request> {
+        let mut lines = reader.by_ref().lines().map_while(Result::ok);
+        let first = lines.next()?;
+        let headers: Vec<(String, String)> = lines
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.split_once(':').map(|(n, v)| (n.to_owned(), v.trim().to_owned())))
+            .collect();
+        let header =
+            |name: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+        let length = header("content-length").and_then(|length| length.parse().ok()).unwrap_or(0);
+        std::io::copy(&mut reader.take(length), &mut std::io::sink()).ok()?;
+        let mut words = first.split(' ');
+        let method = words.next()?.to_owned();
+        let host = header("host").unwrap_or("localhost");
+        let url = Url::parse(&format!("http://{host}")).ok()?.join(words.next()?).ok()?;
+        Some(Request { method, url, headers })
+    }
+
+    fn respond(&self, request: &Request) -> Option<Response> {
+        match request.url.path() {
+            "/resources/testharnessreport.js" => {
+                return Some(Response::new(200, "text/javascript", REPORT.into()));
+            }
+            path if path.ends_with(".py") => {
+                return Some(Response::new(500, "text/plain", b"This server does not run Python".to_vec()));
+            }
+            _ => {}
+        }
+        // Joining also resolved any "..", so nothing outside the checkout is served.
+        let relative = Url::parse(&format!("file://{}", request.url.path())).ok()?.to_file_path().ok()?;
+        let path = self.root.join(relative.strip_prefix("/").ok()?);
+        let (file, mut response) = match std::fs::read(&path) {
+            Ok(body) => {
+                let kind = content_type(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
+                (path, Response::new(200, kind, body))
+            }
+            Err(_) => {
+                let (file, page) = wrapper(&path, request.url.query())?;
+                (file, Response::new(200, "text/html", page.into_bytes()))
+            }
+        };
+        self.headers(&file, request, &mut response);
+        let query = request.url.query_pairs();
+        let pipes: Vec<_> =
+            query.filter(|(name, _)| name == "pipe").map(|(_, pipe)| pipe.into_owned()).collect();
+        let name = file.file_name()?.to_string_lossy();
+        if name.contains(".sub.") && !pipes.iter().any(|pipe| pipe.starts_with("sub")) {
+            response.body = self.substitute(&response.body, request, true);
+        }
+        for pipe in pipes.iter().flat_map(|pipes| split(pipes, '|')) {
+            self.pipe(&pipe, request, &mut response);
+        }
+        Some(response)
+    }
+
+    /// Applies the `.headers` files next to a file.
+    fn headers(&self, file: &Path, request: &Request, response: &mut Response) {
+        let Some(name) = file.file_name().map(|name| name.to_string_lossy().into_owned()) else { return };
+        for name in ["__dir__", &name] {
+            for (end, has_values) in [(".headers", false), (".sub.headers", true)] {
+                let Ok(mut bytes) = std::fs::read(file.with_file_name(format!("{name}{end}"))) else {
+                    continue;
+                };
+                if has_values {
+                    bytes = self.substitute(&bytes, request, false);
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                // Several of the same name in one file are all sent.
+                let mut own: Vec<&str> = Vec::new();
+                for (name, value) in text.lines().filter_map(|line| line.split_once(':')) {
+                    if own.iter().any(|own| own.eq_ignore_ascii_case(name)) {
+                        response.headers.push((name.to_owned(), value.trim().to_owned()));
+                    } else {
+                        response.set(name, value.trim());
+                        own.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs one of the functions of `?pipe=`.
+    fn pipe(&self, pipe: &str, request: &Request, response: &mut Response) {
+        let (name, arguments) = pipe.split_once('(').unwrap_or((pipe, ""));
+        let arguments = split(arguments.strip_suffix(')').unwrap_or(arguments), ',');
+        let argument = |at: usize| arguments.get(at).map_or("", |text| text.trim());
+        match name.trim() {
+            "sub" => response.body = self.substitute(&response.body, request, argument(0) != "none"),
+            "status" => response.status = argument(0).parse().unwrap_or(500),
+            "header" if argument(2).eq_ignore_ascii_case("true") => {
+                response.headers.push((argument(0).to_owned(), argument(1).to_owned()));
+            }
+            "header" => response.set(argument(0), argument(1)),
+            "slice" => {
+                let place = |text: &str, other: usize| match text.parse::<isize>() {
+                    Ok(at) if at < 0 => response.body.len().saturating_sub(at.unsigned_abs()),
+                    Ok(at) => at.unsigned_abs().min(response.body.len()),
+                    Err(_) => other,
+                };
+                let (from, to) = (place(argument(0), 0), place(argument(1), response.body.len()));
+                response.body = response.body.get(from..to).unwrap_or_default().to_vec();
+            }
+            // Everything arrives at once, but as late as it would have.
+            "trickle" => {
+                let waits =
+                    argument(0).split(':').filter_map(|part| part.strip_prefix('d')?.parse::<f64>().ok());
+                std::thread::sleep(Duration::from_secs_f64(waits.sum::<f64>().clamp(0.0, 20.0)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Fills in `{{name}}`.
+    fn substitute(&self, bytes: &[u8], request: &Request, escape: bool) -> Vec<u8> {
+        let mut variables = Vec::new();
+        let (mut out, mut rest) = (Vec::new(), bytes);
+        while let Some(start) = find(rest, b"{{") {
+            let Some(length) = find(&rest[start..], b"}}") else { break };
+            out.extend_from_slice(&rest[..start]);
+            let name = String::from_utf8_lossy(&rest[start + 2..start + length]);
+            let value = self.value(name.trim(), request, &mut variables).unwrap_or_default();
+            out.extend_from_slice(if escape { escaped(&value) } else { value }.as_bytes());
+            rest = &rest[start + length + 2..];
+        }
+        out.extend_from_slice(rest);
+        out
+    }
+
+    fn value(&self, name: &str, request: &Request, variables: &mut Vec<(String, String)>) -> Option<String> {
+        if name.starts_with('$') {
+            let Some((variable, name)) = name.split_once(':') else {
+                return variables.iter().find(|(own, _)| own == name).map(|(_, value)| value.clone());
+            };
+            let value = self.value(name, request, variables)?;
+            variables.push((variable.to_owned(), value.clone()));
+            return Some(value);
+        }
+        let mut parts = name.split(['[', '(', ',']).map(|part| part.trim_end_matches([']', ')']).trim());
+        let (name, key, second) = (parts.next()?, parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let url = &request.url;
+        let header = |name: &str| {
+            request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
+        };
+        Some(match name {
+            "host" => "localhost".into(),
+            "domains" => domain(key, "localhost"),
+            "hosts" => domain(second, if key == "alt" { "alt.localhost" } else { "localhost" }),
+            "ports" => match (key, second) {
+                ("http", "1") => self.ports[1].to_string(),
+                ("http", _) => self.ports[0].to_string(),
+                // Nothing answers there.
+                _ => "1".into(),
+            },
+            "location" => {
+                let (host, port) = (url.host_str()?, url.port().unwrap_or(80));
+                match key {
+                    "server" => format!("http://{host}:{port}"),
+                    "scheme" => "http".into(),
+                    "host" => format!("{host}:{port}"),
+                    "hostname" => host.into(),
+                    "port" => port.to_string(),
+                    "path" | "pathname" => url.path().into(),
+                    "query" => format!("?{}", url.query().unwrap_or("")),
+                    _ => return None,
+                }
+            }
+            "GET" => url.query_pairs().find(|(name, _)| name == key)?.1.into_owned(),
+            "headers" => header(key)?,
+            "header_or_default" => header(key).unwrap_or_else(|| second.into()),
+            "uuid" => format!("00000000-0000-4000-8000-{:012x}", self.ids.fetch_add(1, Ordering::Relaxed)),
+            "url_base" => "/".into(),
+            _ => return None,
+        })
+    }
+}
+
+fn domain(name: &str, host: &str) -> String {
+    let name = match name {
+        "天気の女の子" => "xn--n8j6ds53lwwkrqhv28a",
+        "élève" => "xn--lve-6lad",
+        name => name,
+    };
+    if name.is_empty() { host.to_owned() } else { format!("{name}.{host}") }
+}
+
+fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|part| part == what)
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+/// Splits at a character that is not in parentheses. A backslash keeps the
+/// character after it from meaning anything.
+fn split(text: &str, separator: char) -> Vec<String> {
+    let (mut parts, mut depth, mut chars) = (vec![String::new()], 0, text.chars());
+    while let Some(c) = chars.next() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        let Some(part) = parts.last_mut() else { break };
+        match c {
+            '\\' if separator == ',' => part.extend(chars.next()),
+            '\\' => part.extend(std::iter::once(c).chain(chars.next())),
+            c if c == separator && depth == 0 => parts.push(String::new()),
+            c => part.push(c),
+        }
+    }
+    parts
+}
+
+/// Makes the page that runs a script, and says where the script is.
+fn wrapper(page: &Path, query: Option<&str>) -> Option<(PathBuf, String)> {
+    let name = page.file_name()?.to_str()?;
+    let (base, kind) = match (name.split_once(".any."), name.strip_suffix(".html")?) {
+        (Some((base, end)), _) => (format!("{base}.any.js"), end.strip_suffix("html")?.trim_end_matches('.')),
+        (None, base) if base.ends_with(".window") => (format!("{base}.js"), ""),
+        (None, base) if base.ends_with(".worker") => (format!("{base}.js"), "worker"),
+        _ => return None,
+    };
+    let file = page.with_file_name(&base);
+    let text = String::from_utf8_lossy(&std::fs::read(&file).ok()?).into_owned();
+    let mut out = String::from("<!doctype html>\n<meta charset=utf-8>\n");
+    if let Some(title) = metadata(&text, "title").next() {
+        let _ = writeln!(out, "<title>{}</title>", title.replace('&', "&amp;").replace('<', "&lt;"));
+    }
+    if metadata(&text, "timeout").any(|timeout| timeout == "long") {
+        out.push_str("<meta name=\"timeout\" content=\"long\">\n");
+    }
+    out.push_str("<script src=\"/resources/testharness.js\"></script>\n");
+    out.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
+    let query = query.map_or(String::new(), |query| format!("?{query}"));
+    let script = base.replace(".any.js", ".any.worker.js");
+    let start = match kind {
+        "" => {
+            out.push_str(
+                "<script>self.GLOBAL = { isWindow() { return true; }, isWorker() { return false; }, ",
+            );
+            out.push_str("isShadowRealm() { return false; } };</script>\n");
+            for script in metadata(&text, "script") {
+                let _ = writeln!(out, "<script src=\"{}\"></script>", escaped(script));
+            }
+            let _ = write!(out, "<div id=log></div>\n<script src=\"{base}\"></script>\n");
+            return Some((file, out));
+        }
+        "worker" => format!("new Worker(\"{script}{query}\")"),
+        "worker-module" => format!("new Worker(\"{script}{query}\", {{ type: \"module\" }})"),
+        "sharedworker" => format!("new SharedWorker(\"{script}{query}\")"),
+        // The other kinds need more than one line, and nothing here has them.
+        kind => format!("(() => {{ throw new Error(\"no {kind}\"); }})()"),
+    };
+    let _ = write!(out, "<div id=log></div>\n<script>\nfetch_tests_from_worker({start});\n</script>\n");
+    Some((file, out))
+}
+
+fn content_type(extension: &str) -> &'static str {
+    match extension {
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "xht" | "xhtm" | "xhtml" => "application/xhtml+xml",
+        "xml" => "application/xml",
+        "mp3" => "audio/mpeg",
+        "oga" => "audio/ogg",
+        "wav" => "audio/x-wav",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "gif" => "image/gif",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "css" => "text/css",
+        "htm" | "html" => "text/html",
+        "js" | "mjs" => "text/javascript",
+        "txt" | "md" => "text/plain",
+        "vtt" => "text/vtt",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}

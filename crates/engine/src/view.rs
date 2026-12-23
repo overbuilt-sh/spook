@@ -374,6 +374,8 @@ impl View {
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
             "width" | "height" if style.display == Display::Inline => return None,
+            "width" if style.border_box => place.size[0],
+            "height" if style.border_box => place.size[1],
             "width" => {
                 let around = resolve(&padding.left) + resolve(&padding.right);
                 place.size[0] - place.border.left - place.border.right - around
