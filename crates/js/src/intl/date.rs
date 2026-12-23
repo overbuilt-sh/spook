@@ -40,7 +40,7 @@ impl HourCycle {
 }
 
 /// What a format is made from.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Setup {
     pub locale: String,
     pub data: String,
@@ -50,8 +50,23 @@ pub struct Setup {
     pub hour_cycle: HourCycle,
     pub date_style: Option<Style>,
     pub time_style: Option<Style>,
-    /// The wanted fields if there is no style.
+    /// The fields that the options ask for.
+    pub asked: Vec<(char, usize)>,
+    /// The wanted fields if there is no style, which are those and maybe usual ones.
     pub fields: Vec<(char, usize)>,
+    /// Whether the format is for something without a time zone.
+    pub is_plain: bool,
+}
+
+/// The objects of `Temporal` that can be formatted. Each shows only the fields it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Instant,
+    Date,
+    Time,
+    DateTime,
+    YearMonth,
+    MonthDay,
 }
 
 #[derive(Debug)]
@@ -65,6 +80,8 @@ pub struct DateTimeFormat {
     /// Special numbers for a field, or for all.
     numbers: Vec<(Option<char>, String)>,
     ranges: OnceCell<Ranges>,
+    /// The formats for objects of `Temporal` that were needed so far.
+    variants: [OnceCell<Option<Rc<DateTimeFormat>>>; 6],
 }
 
 impl DateTimeFormat {
@@ -97,11 +114,13 @@ impl DateTimeFormat {
                 let pattern = parse(section.text(&format!("time/{}", style.name())));
                 let mut skeleton = Skeleton::of(&pattern);
                 let is_half_day = matches!(skeleton.get(Kind::Hour), Some(('h' | 'K', _)));
-                if is_half_day == setup.hour_cycle.is_half_day() {
+                let is_plain = !setup.is_plain || !skeleton.has(Kind::Zone);
+                if is_plain && is_half_day == setup.hour_cycle.is_half_day() {
                     return pattern;
                 }
                 skeleton.set(letter, skeleton.get(Kind::Hour).map_or(1, |(_, length)| length));
-                let fields: Vec<_> = skeleton.fields().filter(|(c, _)| *c != 'a').collect();
+                let is_shown = |c| c != 'a' && !(setup.is_plain && kind_of(c) == Some(Kind::Zone));
+                let fields: Vec<_> = skeleton.fields().filter(|(c, _)| is_shown(*c)).collect();
                 patterns.best(&Skeleton::new(fields))
             });
             match (date, time) {
@@ -113,7 +132,46 @@ impl DateTimeFormat {
             }
         };
         set_hour_letter(&mut pattern, letter);
-        Self { setup, pattern, calendar, section, patterns, symbols, numbers, ranges: OnceCell::new() }
+        let (ranges, variants) = (OnceCell::new(), Default::default());
+        Self { setup, pattern, calendar, section, patterns, symbols, numbers, ranges, variants }
+    }
+
+    /// The format for an object of `Temporal`, if it has any of the fields that are asked for.
+    pub fn variant(&self, shown: Shown) -> Option<&Rc<Self>> {
+        self.variants[shown as usize].get_or_init(|| self.make_variant(shown).map(Rc::new)).as_ref()
+    }
+
+    fn make_variant(&self, shown: Shown) -> Option<Self> {
+        let mut setup = self.setup.clone();
+        if shown != Shown::Instant {
+            setup.is_plain = true;
+            setup.zone = Zone::Fixed(0);
+        }
+        if setup.date_style.is_none() && setup.time_style.is_none() {
+            setup.fields = fields_for(&setup.asked, shown)?;
+            return Some(Self::new(setup));
+        }
+        match shown {
+            Shown::Instant | Shown::DateTime => {}
+            Shown::Time => {
+                setup.time_style?;
+                setup.date_style = None;
+            }
+            Shown::Date | Shown::YearMonth | Shown::MonthDay => {
+                setup.date_style?;
+                setup.time_style = None;
+            }
+        }
+        let format = Self::new(setup);
+        let kinds = match shown {
+            Shown::YearMonth => [Kind::Era, Kind::Year, Kind::Month],
+            Shown::MonthDay => [Kind::Month, Kind::Day, Kind::Day],
+            _ => return Some(format),
+        };
+        // There are no styles without a day or a year, so take the pattern with these fields that is closest.
+        let is_shown = |c| kind_of(c).is_some_and(|kind| kinds.contains(&kind));
+        let fields = Skeleton::of(&format.pattern).fields().filter(|(c, _)| is_shown(*c)).collect();
+        Some(Self::new(Setup { date_style: None, fields, ..format.setup }))
     }
 
     pub fn moment(&self, time: f64) -> Moment {
@@ -294,6 +352,29 @@ impl DateTimeFormat {
     pub fn day_period_key(&self, moment: &Moment) -> Option<String> {
         day_periods(&self.setup.data, moment.hour, false).into_iter().next()
     }
+}
+
+/// `GetDateTimeFormat`: the fields for an object of `Temporal`, with "j" for hours in the locale's way.
+fn fields_for(asked: &[(char, usize)], shown: Shown) -> Option<Vec<(char, usize)>> {
+    const ALL: &str = "EyMdBjmsS";
+    let (own, usual, others) = match shown {
+        Shown::Instant => (ALL, "yMdjms", "GzOv"),
+        Shown::DateTime => (ALL, "yMdjms", "G"),
+        Shown::Date => ("EyMd", "yMd", "G"),
+        Shown::Time => ("BjmsS", "jms", ""),
+        Shown::YearMonth => ("yM", "yM", "G"),
+        Shown::MonthDay => ("Md", "Md", ""),
+    };
+    let has = |letters: &str| asked.iter().any(|(c, _)| letters.contains(*c));
+    let mut fields: Vec<_> =
+        asked.iter().filter(|(c, _)| own.contains(*c) || others.contains(*c)).copied().collect();
+    if !has(own) {
+        if has(ALL) {
+            return None;
+        }
+        fields.extend(usual.chars().map(|c| (c, 1)));
+    }
+    Some(fields)
 }
 
 /// The names of the parts of the day that an hour is in, the most special first.

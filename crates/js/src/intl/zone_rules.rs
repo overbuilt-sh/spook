@@ -87,6 +87,35 @@ impl Rules {
         }
     }
 
+    /// The first time after another when the offset changes.
+    pub fn next_change(&self, time: i64) -> Option<i64> {
+        let from = self.changes.partition_point(|(at, _)| *at <= time);
+        let known = self.changes[from..].iter().map(|(at, _)| *at);
+        // The rules for all later years start with the last known change.
+        let last = self.changes.last().map_or(i64::MIN, |(at, _)| *at);
+        let yearly = self.yearly.iter().flat_map(|yearly| yearly.changes_around(time.max(last)));
+        known.chain(yearly.filter(|at| *at > time && *at > last)).find(|at| self.is_change(*at))
+    }
+
+    /// The last time before another when the offset changed.
+    pub fn previous_change(&self, time: i64) -> Option<i64> {
+        let last = self.changes.last().map_or(i64::MIN, |(at, _)| *at);
+        let mut yearly: Vec<i64> = self
+            .yearly
+            .iter()
+            .flat_map(|yearly| yearly.changes_around(time))
+            .filter(|at| *at > last)
+            .collect();
+        yearly.reverse();
+        let known = self.changes.iter().rev().map(|(at, _)| *at);
+        yearly.into_iter().chain(known).find(|at| *at < time && self.is_change(*at))
+    }
+
+    /// Whether the offset changes, and not just its name.
+    fn is_change(&self, time: i64) -> bool {
+        self.at(time).seconds != self.at(time - 1).seconds
+    }
+
     /// The offset, if it is and was always the same.
     pub fn fixed(&self) -> Option<i32> {
         let is_fixed =
@@ -168,6 +197,20 @@ impl Yearly {
         let is_daylight =
             if start < end { (start..end).contains(&time) } else { !(end..start).contains(&time) };
         if is_daylight { daylight.offset } else { self.standard }
+    }
+}
+
+impl Yearly {
+    /// The changes in the year of a time and those next to it, in order.
+    fn changes_around(&self, time: i64) -> impl Iterator<Item = i64> {
+        let year = date_of(time.div_euclid(DAY)).0;
+        let mut changes = Vec::new();
+        for (year, daylight) in (year - 1..=year + 1).zip(self.daylight.iter().cycle()) {
+            changes.push(daylight.start.in_year(year) - i64::from(self.standard.seconds));
+            changes.push(daylight.end.in_year(year) - i64::from(daylight.offset.seconds));
+        }
+        changes.sort_unstable();
+        changes.into_iter()
     }
 }
 
@@ -297,6 +340,32 @@ mod tests {
         let change = days_until(2030, 3, 10) * DAY + 7 * 3600;
         assert_eq!(offset("America/New_York", change - 1), (-18_000, false));
         assert_eq!(offset("America/New_York", change), (-14_400, true));
+    }
+
+    #[test]
+    fn changes_can_be_found_in_both_directions() {
+        let zone = |name| Rules::parse(jiff_tzdb::get(name).unwrap().1).unwrap();
+        let (new_york, utc) = (zone("America/New_York"), zone("UTC"));
+        assert_eq!(new_york.next_change(1_710_054_000 - 1), Some(1_710_054_000));
+        assert_eq!(new_york.next_change(1_710_054_000), Some(1_730_613_600));
+        assert_eq!(new_york.previous_change(1_730_613_600), Some(1_710_054_000));
+        assert_eq!(new_york.previous_change(-2_717_650_800), None);
+        assert_eq!(new_york.next_change(i64::from(i32::MIN) * 100), Some(-2_717_650_800));
+        assert_eq!((utc.next_change(0), utc.previous_change(0)), (None, None));
+        // Every way through the changes gives the same, also far ahead.
+        for name in ["America/New_York", "Africa/Casablanca", "Australia/Lord_Howe", "Europe/Dublin"] {
+            let (zone, mut time, mut found) = (zone(name), -4_000_000_000, Vec::new());
+            while let Some(next) = zone.next_change(time).filter(|next| *next < 8_000_000_000) {
+                found.push(next);
+                time = next;
+            }
+            let mut time = 8_000_000_000;
+            while let Some(previous) = zone.previous_change(time) {
+                assert_eq!(found.pop(), Some(previous), "{name}");
+                time = previous;
+            }
+            assert!(found.is_empty(), "{name}");
+        }
     }
 
     #[test]

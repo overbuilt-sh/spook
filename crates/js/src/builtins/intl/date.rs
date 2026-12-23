@@ -3,10 +3,12 @@
 use super::*;
 use crate::builtins::date::time_clip;
 use crate::intl::Choice;
-use crate::intl::date::{DateTimeFormat, Digits, HourCycle, Month, Setup, Style, Text, ZoneName};
+use crate::intl::date::{DateTimeFormat, Digits, HourCycle, Month, Setup, Shown, Style, Text, ZoneName};
 use crate::intl::locale::{CALENDARS, Request, hour_letters, maximize};
 use crate::intl::number::text_of;
 use crate::intl::zone::Zone;
+use crate::temporal::Object;
+use crate::temporal::iso::Time;
 
 /// Which fields a format is for, and which it has if none is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +19,8 @@ pub(in crate::builtins) enum Purpose {
     Both,
     Date,
     Time,
+    /// Like `Both`, and with the time zone.
+    Zoned,
 }
 
 pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
@@ -27,7 +31,7 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
         this_format(vm, format)?;
         bound_function(vm, format, 1, |vm, call| {
             let format = this_format(vm, call.capture(vm, 0))?;
-            let time = time_or_now(vm, call.arg(vm, 0))?;
+            let (format, time) = formattable_or_now(vm, &format, call.arg(vm, 0))?;
             Ok(vm.new_string(&text_of(&format.format(time))))
         })
     });
@@ -44,7 +48,7 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
             }),
             ("formatToParts", 1, |vm, call| {
                 let format = this_format(vm, call.this)?;
-                let time = time_or_now(vm, call.arg(vm, 0))?;
+                let (format, time) = formattable_or_now(vm, &format, call.arg(vm, 0))?;
                 Ok(parts_array(vm, format.format(time)))
             }),
             ("resolvedOptions", 0, resolved_options),
@@ -66,13 +70,19 @@ fn this_format(vm: &mut Vm, value: Value) -> JsResult<Rc<DateTimeFormat>> {
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     let prototype = prototype_of(vm, call, |i| i.intl_date_time_format_prototype)?;
-    let format = create(vm, call.arg(vm, 0), call.arg(vm, 1), Purpose::Any)?;
+    let format = create(vm, call.arg(vm, 0), call.arg(vm, 1), Purpose::Any, None)?;
     let object = vm.heap.new_object(Some(prototype), new_object(Service::DateTimeFormat(format)));
     chain(vm, call, prototype, object)
 }
 
-/// `CreateDateTimeFormat`
-fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsResult<Rc<DateTimeFormat>> {
+/// `CreateDateTimeFormat`. If a time zone is given, the options must not have one.
+fn create(
+    vm: &mut Vm,
+    locales: Value,
+    options: Value,
+    purpose: Purpose,
+    own_zone: Option<&Zone>,
+) -> JsResult<Rc<DateTimeFormat>> {
     let mut requested = locale_list(vm, locales)?;
     let options = Options::coerce(vm, options)?;
     read_matcher(vm, &options)?;
@@ -113,7 +123,10 @@ fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsRe
         is_half_day => usual_hour_cycle(&resolved.locale, is_half_day),
     };
     let zone = match options.string(vm, "timeZone")? {
-        None => (*local_zone(vm)).clone(),
+        None => own_zone.cloned().unwrap_or_else(|| (*local_zone(vm)).clone()),
+        Some(_) if own_zone.is_some() => {
+            return vm.throw_type("The time zone is that of the date and cannot be set");
+        }
         Some(name) => match Zone::parse(&name) {
             Some(zone) => zone,
             None => return vm.throw_range(&format!("Invalid time zone specified: {name}")),
@@ -128,6 +141,7 @@ fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsRe
     }
     let date_style = options.choice::<Style>(vm, "dateStyle")?;
     let time_style = options.choice::<Style>(vm, "timeStyle")?;
+    let asked = fields.clone();
     if date_style.is_some() || time_style.is_some() {
         if !fields.is_empty() {
             return vm.throw_type("dateStyle and timeStyle cannot be used with options for single fields");
@@ -146,8 +160,11 @@ fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsRe
             if purpose != Purpose::Time {
                 fields.extend([('y', 1), ('M', 1), ('d', 1)]);
             }
-            if matches!(purpose, Purpose::Time | Purpose::Both) {
+            if matches!(purpose, Purpose::Time | Purpose::Both | Purpose::Zoned) {
                 fields.extend([('j', 1), ('m', 1), ('s', 1)]);
+            }
+            if purpose == Purpose::Zoned && !fields.iter().any(|(c, _)| "zOv".contains(*c)) {
+                fields.push(('z', 1));
             }
         }
     }
@@ -160,7 +177,9 @@ fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsRe
         hour_cycle,
         date_style,
         time_style,
+        asked,
         fields,
+        is_plain: false,
     })))
 }
 
@@ -247,9 +266,72 @@ fn clip(vm: &mut Vm, time: f64) -> JsResult<f64> {
     if time.is_nan() { vm.throw_range("Invalid time value") } else { Ok(time) }
 }
 
-fn time_or_now(vm: &mut Vm, value: Value) -> JsResult<f64> {
-    let time = if value.is_undefined() { vm.hooks.now().floor() } else { vm.to_number(value)? };
-    clip(vm, time)
+/// Something to format: a time, or an object of `Temporal`.
+#[derive(Clone)]
+enum Formattable {
+    Time(f64),
+    Object(Object),
+}
+
+/// `ToDateTimeFormattable`
+fn formattable(vm: &mut Vm, value: Value) -> JsResult<Formattable> {
+    match temporal::slots(vm, value) {
+        None | Some(Object::Duration(_)) => vm.to_number(value).map(Formattable::Time),
+        Some(object) => Ok(Formattable::Object(object.clone())),
+    }
+}
+
+fn formattable_or_now(
+    vm: &mut Vm,
+    format: &Rc<DateTimeFormat>,
+    value: Value,
+) -> JsResult<(Rc<DateTimeFormat>, f64)> {
+    let what = if value.is_undefined() {
+        Formattable::Time(vm.hooks.now().floor())
+    } else {
+        formattable(vm, value)?
+    };
+    time_to_format(vm, format, &what)
+}
+
+/// `HandleDateTimeValue`: the format for something, and its time in milliseconds.
+fn time_to_format(
+    vm: &mut Vm,
+    format: &Rc<DateTimeFormat>,
+    what: &Formattable,
+) -> JsResult<(Rc<DateTimeFormat>, f64)> {
+    let object = match what {
+        Formattable::Time(time) => return Ok((Rc::clone(format), clip(vm, *time)?)),
+        Formattable::Object(object) => object,
+    };
+    let (shown, time, calendar) = match object {
+        Object::Instant(time) => (Shown::Instant, *time, None),
+        Object::PlainDate(date, calendar) => (Shown::Date, date.at(Time::NOON).epoch(), Some(*calendar)),
+        Object::PlainTime(time) => (Shown::Time, time.0.into(), None),
+        Object::PlainDateTime(shown, calendar) => (Shown::DateTime, shown.epoch(), Some(*calendar)),
+        Object::PlainYearMonth(date, calendar) => {
+            (Shown::YearMonth, date.at(Time::NOON).epoch(), Some(*calendar))
+        }
+        Object::PlainMonthDay(date, calendar) => {
+            (Shown::MonthDay, date.at(Time::NOON).epoch(), Some(*calendar))
+        }
+        Object::ZonedDateTime(_) | Object::Duration(_) => {
+            return vm.throw_type("Dates with a time zone can only be formatted with their toLocaleString");
+        }
+    };
+    // Months of different calendars do not start on the same day, not even those of ISO 8601.
+    let is_full = !matches!(shown, Shown::YearMonth | Shown::MonthDay);
+    if let Some(calendar) = calendar
+        && calendar.name() != format.setup.calendar
+        && !(is_full && calendar.is_iso())
+    {
+        let (own, other) = (&format.setup.calendar, calendar.name());
+        return vm.throw_range(&format!("A date in the calendar {other} cannot be formatted in {own}"));
+    }
+    match format.variant(shown) {
+        Some(format) => Ok((Rc::clone(format), time.div_euclid(1_000_000) as f64)),
+        None => vm.throw_type("The value has none of the fields that the format shows"),
+    }
 }
 
 fn range(vm: &mut Vm, call: &Call) -> JsResult<Vec<(Part, Source)>> {
@@ -258,10 +340,21 @@ fn range(vm: &mut Vm, call: &Call) -> JsResult<Vec<(Part, Source)>> {
     if start.is_undefined() || end.is_undefined() {
         return vm.throw_type("start and end of a range are required");
     }
-    let start = vm.to_number(start)?;
-    let end = vm.to_number(end)?;
-    let (start, end) = (clip(vm, start)?, clip(vm, end)?);
-    Ok(format.ranges().format(&format, start, end))
+    let start = formattable(vm, start)?;
+    let end = formattable(vm, end)?;
+    let is_same_kind = match (&start, &end) {
+        (Formattable::Object(start), Formattable::Object(end)) => {
+            std::mem::discriminant(start) == std::mem::discriminant(end)
+        }
+        (Formattable::Time(_), Formattable::Time(_)) => true,
+        _ => false,
+    };
+    if !is_same_kind {
+        return vm.throw_type("start and end of a range must be of the same kind");
+    }
+    let (own, start) = time_to_format(vm, &format, &start)?;
+    let (_, end) = time_to_format(vm, &format, &end)?;
+    Ok(own.ranges().format(&own, start, end))
 }
 
 fn resolved_options(vm: &mut Vm, call: &Call) -> JsResult {
@@ -316,14 +409,43 @@ pub(in crate::builtins) fn date_to_locale_string(
     time: f64,
     purpose: Purpose,
 ) -> JsResult {
+    let format = format_for(vm, call, purpose)?;
+    Ok(vm.new_string(&text_of(&format.format(time))))
+}
+
+/// The format for the arguments of a `toLocale…String` method.
+fn format_for(vm: &mut Vm, call: &Call, purpose: Purpose) -> JsResult<Rc<DateTimeFormat>> {
     let (locales, options) = (call.arg(vm, 0), call.arg(vm, 1));
     let is_usual = locales.is_undefined() && options.is_undefined();
     let format = match &vm.intl.date_formats[purpose as usize] {
         Some(format) if is_usual => Rc::clone(format),
-        _ => create(vm, locales, options, purpose)?,
+        _ => create(vm, locales, options, purpose, None)?,
     };
     if is_usual {
         vm.intl.date_formats[purpose as usize] = Some(Rc::clone(&format));
     }
+    Ok(format)
+}
+
+/// What `toLocaleString` gives for the objects of `Temporal`.
+pub(in crate::builtins) fn temporal_to_locale_string(vm: &mut Vm, call: &Call, object: Object) -> JsResult {
+    if let Object::ZonedDateTime(zoned) = &object {
+        let (locales, options) = (call.arg(vm, 0), call.arg(vm, 1));
+        let format = create(vm, locales, options, Purpose::Zoned, Some(&zoned.zone))?;
+        let calendar = zoned.calendar;
+        if !calendar.is_iso() && calendar.name() != format.setup.calendar {
+            let (own, other) = (&format.setup.calendar, calendar.name());
+            return vm.throw_range(&format!("A date in the calendar {other} cannot be formatted in {own}"));
+        }
+        let time = zoned.time.div_euclid(1_000_000) as f64;
+        return Ok(vm.new_string(&text_of(&format.format(time))));
+    }
+    let purpose = match object {
+        Object::PlainTime(_) => Purpose::Time,
+        Object::PlainDate(..) | Object::PlainYearMonth(..) | Object::PlainMonthDay(..) => Purpose::Date,
+        _ => Purpose::Both,
+    };
+    let format = format_for(vm, call, purpose)?;
+    let (format, time) = time_to_format(vm, &format, &Formattable::Object(object))?;
     Ok(vm.new_string(&text_of(&format.format(time))))
 }

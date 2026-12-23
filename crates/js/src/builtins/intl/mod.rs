@@ -7,7 +7,7 @@ mod list;
 mod locale;
 mod names;
 mod number;
-mod options;
+pub(super) mod options;
 mod plural;
 mod relative;
 mod segment;
@@ -23,7 +23,8 @@ use crate::intl::number::{Part, Source};
 use crate::intl::{Service, zone};
 use crate::vm::Intrinsics;
 pub(super) use collate::locale_compare;
-pub(super) use date::{Purpose, date_to_locale_string, local_zone, zone_name};
+pub(super) use date::{Purpose, date_to_locale_string, local_zone, temporal_to_locale_string, zone_name};
+pub(super) use duration::duration_to_locale_string;
 pub(super) use number::number_to_locale_string;
 use options::{Options, Properties, choices};
 

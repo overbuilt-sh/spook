@@ -7,6 +7,7 @@ use crate::intl::duration::{
     has_two_digit_hours, is_valid, styles_of,
 };
 use crate::intl::number::text_of;
+use crate::temporal::Object;
 
 pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
     let interface = Interface { name: "DurationFormat", length: 0, construct, has_supported_locales: true };
@@ -31,8 +32,13 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     vm.require_new(call, "Intl.DurationFormat")?;
     let prototype = prototype_of(vm, call, |i| i.intl_duration_format_prototype)?;
-    let requested = locale_list(vm, call.arg(vm, 0))?;
-    let options = Options::new(vm, call.arg(vm, 1))?;
+    let format = create(vm, call.arg(vm, 0), call.arg(vm, 1))?;
+    Ok(vm.heap.new_object(Some(prototype), new_object(Service::DurationFormat(Rc::new(format)))).into())
+}
+
+fn create(vm: &mut Vm, locales: Value, options: Value) -> JsResult<DurationFormat> {
+    let requested = locale_list(vm, locales)?;
+    let options = Options::new(vm, options)?;
     read_matcher(vm, &options)?;
     let system = value_option(vm, &options, "numberingSystem")?;
     let resolved = resolve(vm, &requested, &[number::numbering_request(system)]);
@@ -58,15 +64,14 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
             previous = Some(options.style);
         }
     }
-    let format = DurationFormat {
+    Ok(DurationFormat {
         locale: resolved.locale,
         data: resolved.data,
         numbering_system: resolved.values[0].clone().unwrap_or_default(),
         style,
         units,
         fractional_digits: options.number(vm, "fractionalDigits", 0, 9)?,
-    };
-    Ok(vm.heap.new_object(Some(prototype), new_object(Service::DurationFormat(Rc::new(format)))).into())
+    })
 }
 
 fn this_format(vm: &mut Vm, call: &Call) -> JsResult<Rc<DurationFormat>> {
@@ -88,9 +93,18 @@ fn parts(vm: &mut Vm, call: &Call) -> JsResult<Vec<UnitPart>> {
 
 /// `ToDurationRecord`
 fn to_duration(vm: &mut Vm, value: Value) -> JsResult<Duration> {
+    if let Some(Object::Duration(duration)) = temporal::slots(vm, value) {
+        return Ok(duration.0);
+    }
     let object = match value {
         Value::Object(object) => object,
-        Value::String(_) => return vm.throw_range("Invalid duration"),
+        Value::String(_) => {
+            let text = vm.to_js_string(value)?.to_string();
+            return match crate::temporal::parse::duration(&text) {
+                Ok(duration) => Ok(duration.0),
+                Err(_) => vm.throw_range("Invalid duration"),
+            };
+        }
         _ => return vm.throw_type("A duration must be an object"),
     };
     // The properties are read in alphabetical order.
@@ -135,4 +149,15 @@ fn resolved_options(vm: &mut Vm, call: &Call) -> JsResult {
         out.value("fractionalDigits", Value::Number(digits as f64));
     }
     Ok(out.finish())
+}
+
+/// `Temporal.Duration.prototype.toLocaleString`
+pub(in crate::builtins) fn duration_to_locale_string(
+    vm: &mut Vm,
+    call: &Call,
+    duration: &crate::temporal::duration::Duration,
+) -> JsResult {
+    let format = create(vm, call.arg(vm, 0), call.arg(vm, 1))?;
+    let parts = format.format(&duration.0);
+    Ok(vm.new_string(&text_of(parts.iter().map(|(part, _)| part))))
 }

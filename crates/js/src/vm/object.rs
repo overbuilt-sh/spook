@@ -136,7 +136,7 @@ impl Vm {
                 Some((slot, flags)) => {
                     let mut value = self.heap[object].slots[slot];
                     if value.is_empty() {
-                        value = self.materialize_prototype(object, slot);
+                        value = self.materialize(object, slot);
                     }
                     (value, flags)
                 }
@@ -163,9 +163,22 @@ impl Vm {
         Property::data(value, flags)
     }
 
-    /// Creates the `prototype` object of a function when it is first needed.
+    /// Creates the value of an empty slot when it is first needed. These are the
+    /// `prototype` of functions and `Temporal` of global objects.
     #[cold]
-    pub(crate) fn materialize_prototype(&mut self, function: ObjectId, slot: usize) -> Value {
+    pub(crate) fn materialize(&mut self, object: ObjectId, slot: usize) -> Value {
+        if matches!(self.heap[object].kind, Kind::Closure(_)) {
+            return self.materialize_prototype(object, slot);
+        }
+        let Some(realm) = self.realms.iter().position(|realm| realm.global == object) else {
+            return Value::Undefined;
+        };
+        let value = crate::builtins::temporal_of(self, realm as u32).into();
+        self.heap[object].slots[slot] = value;
+        value
+    }
+
+    fn materialize_prototype(&mut self, function: ObjectId, slot: usize) -> Value {
         let Kind::Closure(closure) = &self.heap[function].kind else { return Value::Undefined };
         let intrinsics = &self.realms[closure.realm as usize].intrinsics;
         let (is_async, is_generator) = (closure.code.is_async, closure.code.is_generator);

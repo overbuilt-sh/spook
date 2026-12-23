@@ -6,7 +6,7 @@ pub(super) use crate::intl::choices;
 use crate::intl::decimal::{DigitOptions, RoundingMode, RoundingPriority, TrailingZeros};
 
 /// Options given to a function, if any were.
-pub(super) struct Options(Option<ObjectId>);
+pub(in crate::builtins) struct Options(Option<ObjectId>);
 
 impl Options {
     /// `GetOptionsObject`
@@ -15,6 +15,19 @@ impl Options {
             Value::Undefined => Ok(Self(None)),
             Value::Object(object) => Ok(Self(Some(object))),
             _ => vm.throw_type("Incorrect options information provided"),
+        }
+    }
+
+    /// The options of a function that also takes a text for the most important one.
+    pub fn or_text(vm: &mut Vm, value: Value, name: &str) -> JsResult<Self> {
+        match value {
+            Value::Undefined => vm.throw_type(&format!("The option {name} is required")),
+            Value::String(_) => {
+                let object = vm.heap.new_object(None, Kind::Ordinary);
+                vm.put_value(object, name, value);
+                Ok(Self(Some(object)))
+            }
+            _ => Self::new(vm, value),
         }
     }
 

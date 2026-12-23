@@ -41,6 +41,7 @@ mod regexp;
 mod stack;
 mod string;
 mod syntax;
+mod temporal;
 mod value;
 mod vm;
 

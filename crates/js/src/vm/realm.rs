@@ -52,7 +52,9 @@ intrinsics! {
     bigint64_array_prototype, biguint64_array, biguint64_array_prototype, disposable_stack,
     disposable_stack_prototype, async_disposable_stack, async_disposable_stack_prototype, eval,
     intl_locale_prototype, intl_number_format_prototype, intl_date_time_format_prototype, intl_relative_time_format_prototype, intl_display_names_prototype, intl_duration_format_prototype, intl_segmenter_prototype, intl_segments_prototype, intl_segment_iterator_prototype, intl_collator_prototype, intl_list_format_prototype,
-    intl_plural_rules_prototype,
+    intl_plural_rules_prototype, temporal, temporal_instant_prototype, temporal_zoned_date_time_prototype,
+    temporal_plain_date_prototype, temporal_plain_time_prototype, temporal_plain_date_time_prototype,
+    temporal_plain_year_month_prototype, temporal_plain_month_day_prototype, temporal_duration_prototype,
 }
 
 /// A variable that a script declared with `let`, `const` or `class`.

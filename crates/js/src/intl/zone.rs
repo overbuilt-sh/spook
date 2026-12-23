@@ -46,8 +46,13 @@ impl Zone {
 
     /// The offset at a time in milliseconds since the Unix epoch.
     pub fn offset(&self, time: f64) -> Offset {
+        self.offset_at((time / 1000.0).floor() as i64)
+    }
+
+    /// The offset at a time in seconds since the Unix epoch.
+    pub fn offset_at(&self, time: i64) -> Offset {
         match self {
-            Self::Named(_, rules) => rules.at((time / 1000.0).floor() as i64),
+            Self::Named(_, rules) => rules.at(time),
             Self::Fixed(minutes) => Offset { seconds: minutes * 60, is_daylight: false },
         }
     }

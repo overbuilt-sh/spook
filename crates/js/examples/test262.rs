@@ -29,7 +29,6 @@ use spook_js::{Error, Hooks, Limits, ModuleSource, ObjectId, Value, Vm};
 
 /// Features that are not implemented, with the reason.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("Temporal", "Temporal is not implemented"),
     ("ShadowRealm", "not in the standard"),
     ("decorators", "not in the standard"),
     ("source-phase-imports", "needs WebAssembly modules"),
@@ -413,7 +412,7 @@ fn run_test(options: &Options, harness: &mut Harness, test: &str) -> Outcome {
         Err(error) => return Outcome { status: Status::Fail, reason: error.to_string() },
     };
     let metadata = Metadata::parse(&source);
-    if let Some(reason) = skip_reason(test, &metadata) {
+    if let Some(reason) = skip_reason(&metadata) {
         return Outcome { status: Status::Skip, reason };
     }
     let is_fixed = ["onlyStrict", "noStrict", "raw", "module"].iter().any(|flag| metadata.has_flag(flag));
@@ -430,10 +429,7 @@ fn run_test(options: &Options, harness: &mut Harness, test: &str) -> Outcome {
     Outcome { status: Status::Pass, reason: String::new() }
 }
 
-fn skip_reason(test: &str, metadata: &Metadata) -> Option<String> {
-    if test.starts_with("intl402/Temporal/") {
-        return Some("Temporal: not implemented".to_owned());
-    }
+fn skip_reason(metadata: &Metadata) -> Option<String> {
     let unsupported = UNSUPPORTED.iter().find(|(name, _)| metadata.features.iter().any(|f| f == name));
     if let Some((feature, reason)) = unsupported {
         return Some(format!("{feature}: {reason}"));

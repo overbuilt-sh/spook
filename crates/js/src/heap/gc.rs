@@ -296,7 +296,8 @@ impl Trace for Kind {
             | Kind::WeakMap(_)
             | Kind::WeakSet(_)
             | Kind::WeakRef(_)
-            | Kind::RawJson => {}
+            | Kind::RawJson
+            | Kind::Temporal(_) => {}
             Kind::Host(host) => {
                 if let Some(data) = &host.data {
                     data.trace(&mut Tracer(m));

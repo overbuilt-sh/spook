@@ -1304,7 +1304,7 @@ impl Vm {
                     return self.get_with(start, key.into(), value);
                 }
                 if found.is_empty() {
-                    found = self.materialize_prototype(object, slot);
+                    found = self.materialize(object, slot);
                 }
                 site.cache.set(Cache {
                     shape: self.heap[start].shape,

@@ -237,6 +237,8 @@ pub enum Kind {
     DisposableStack(Box<DisposableStack>),
     /// An object of one of the constructors on `Intl`.
     Intl(Box<crate::intl::Object>),
+    /// An object of one of the constructors on `Temporal`.
+    Temporal(Box<crate::temporal::Object>),
     /// `JSON.rawJSON`
     RawJson,
     Host(Host),

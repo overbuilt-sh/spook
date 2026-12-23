@@ -119,6 +119,10 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("toLocaleDateString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Date)),
             ("toLocaleString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Both)),
             ("toLocaleTimeString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Time)),
+            ("toTemporalInstant", 0, |vm, call| {
+                let time = this_time(vm, call)?;
+                temporal::instant_from_time(vm, time)
+            }),
             ("toString", 0, |vm, call| {
                 format(vm, call, |vm, utc, t| format!("{} {}", date_text(t), time_text(vm, utc, t)))
             }),

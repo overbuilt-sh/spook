@@ -22,7 +22,8 @@ impl Vm {
             return (!value.is_empty()).then_some(value);
         }
         let global = &self.heap.objects[realm.global];
-        (global.shape == cache.shape).then(|| global.slots[cache.slot as usize])
+        let value = (global.shape == cache.shape).then(|| global.slots[cache.slot as usize]);
+        value.filter(|v| !v.is_empty())
     }
 
     /// The value of a global variable, or `None` if there is no such thing.
@@ -43,7 +44,8 @@ impl Vm {
             && !flags.is_accessor()
         {
             site.cache.set(Cache { shape: self.heap[global].shape, slot: slot as u32, ..Cache::EMPTY });
-            return Ok(Some(self.heap[global].slots[slot]));
+            let value = self.heap[global].slots[slot];
+            return Ok(Some(if value.is_empty() { self.materialize(global, slot) } else { value }));
         }
         if !self.has_property(global, name)? {
             return Ok(None);

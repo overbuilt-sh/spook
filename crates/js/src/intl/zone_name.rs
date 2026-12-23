@@ -37,6 +37,9 @@ impl<'a> Names<'a> {
         let offset = zone.offset(time);
         let width = if is_long { "long" } else { "short" };
         let name = match zone {
+            Zone::Fixed(0) if style != Style::Offset => {
+                self.section.get(&format!("metazone/GMT/{width}/standard")).map(str::to_owned)
+            }
             Zone::Fixed(_) => None,
             Zone::Named(name, _) => match style {
                 Style::Offset => None,

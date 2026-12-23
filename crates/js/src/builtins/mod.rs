@@ -22,6 +22,7 @@ mod reflect;
 mod regexp;
 mod string;
 mod symbol;
+mod temporal;
 mod typed_array;
 mod uint8;
 mod weak;
@@ -30,6 +31,7 @@ use crate::heap::{Atom, Flags, Kind, ObjectId, PropertyKey};
 use crate::string::JsString;
 use crate::value::Value;
 use crate::vm::{Call, JsResult, NativeFunction, Realm, Vm};
+pub(crate) use temporal::temporal_of;
 
 type Native = fn(&mut Vm, &Call) -> JsResult;
 
@@ -231,5 +233,7 @@ pub(crate) fn set_up_realm(vm: &mut Vm) {
     atomics::set_up(vm);
     disposable::set_up(vm);
     intl::set_up(vm);
+    // Made when it is first used, because it is large.
+    vm.define_global("Temporal", Value::Empty);
     global::set_up(vm);
 }
