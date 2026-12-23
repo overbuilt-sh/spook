@@ -452,12 +452,12 @@ impl Hooks for TestHooks {
         Instant::now() > self.deadline
     }
 
-    fn resolve_module(&mut self, specifier: &str, referrer: &str) -> Result<String, String> {
+    fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
         let directory = Path::new(referrer).parent().unwrap_or(Path::new(""));
         Ok(directory.join(specifier.trim_start_matches("./")).to_string_lossy().into_owned())
     }
 
-    fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
+    fn load_module(&mut self, _: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
         match std::fs::read_to_string(address) {
             Ok(text) => ModuleSource::Ready(text),
             Err(error) => ModuleSource::Failed(error.to_string()),

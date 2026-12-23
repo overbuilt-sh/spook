@@ -36,7 +36,7 @@ pub(crate) use names::Names;
 pub(crate) use object::{Descriptor, PreferredType};
 pub(crate) use operator::{power, wrap_bigint};
 pub use property::{Property, Slot};
-pub(crate) use realm::{Intrinsics, Lexical, Realm};
+pub(crate) use realm::{Intrinsics, Lexical, Realm, RealmStatus};
 
 use crate::compiler::Code;
 use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
@@ -118,6 +118,8 @@ pub struct Vm {
     pub(crate) realms: Vec<Realm>,
     /// The realm of the running function.
     pub(crate) realm: u32,
+    /// Realms that the host comes back to.
+    pub(crate) outer_realms: Vec<u32>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) modules: module::Modules,
     /// Values the host holds on to.
@@ -154,6 +156,7 @@ impl Vm {
             frames: Vec::with_capacity(64),
             realms: Vec::new(),
             realm: 0,
+            outer_realms: Vec::new(),
             jobs: VecDeque::new(),
             modules: module::Modules::default(),
             persistent: Vec::new(),
@@ -179,20 +182,27 @@ impl Vm {
     /// Adds a realm with fresh built-ins. Returns its index.
     pub fn create_realm(&mut self) -> u32 {
         let outer = self.realm;
-        self.realm = self.realms.len() as u32;
-        self.realms.push(Realm {
-            global: ObjectId::DANGLING,
-            global_this: ObjectId::DANGLING,
-            intrinsics: Intrinsics::new(),
-            lexicals: Vec::new(),
-            lexical_names: Default::default(),
-            regexp_slots: Vec::new(),
-            last_match: None,
-            last_input: None,
-            scripted: Vec::new(),
-        });
+        let free = self.realms.iter().position(|realm| realm.status == RealmStatus::Gone);
+        let index = free.unwrap_or(self.realms.len());
+        if index == self.realms.len() {
+            self.realms.push(Realm::new());
+        } else {
+            self.realms[index] = Realm::new();
+        }
+        self.realm = index as u32;
         crate::builtins::set_up_realm(self);
         std::mem::replace(&mut self.realm, outer)
+    }
+
+    /// Says that a realm is only needed as long as anything uses its functions.
+    /// Its index may then come back from `create_realm`.
+    pub fn release_realm(&mut self, realm: u32) {
+        self.realms[realm as usize].status = RealmStatus::Released;
+    }
+
+    /// Keeps something of the host's as long as the current realm.
+    pub fn set_realm_data(&mut self, data: std::rc::Rc<dyn crate::host::HostData>) {
+        self.realms[self.realm as usize].host.0 = Some(data);
     }
 
     #[inline]
@@ -294,6 +304,8 @@ impl Vm {
             stack,
             frames,
             realms,
+            realm: current,
+            outer_realms,
             jobs,
             modules,
             persistent,
@@ -304,18 +316,38 @@ impl Vm {
             hooks,
             ..
         } = self;
+        let mut released: Vec<u32> = Vec::new();
         let registries = heap.collect(self.collections, |m| {
             m.values(stack);
             frames.iter().for_each(|f| f.trace(m));
-            realms.iter().for_each(|r| r.trace(m));
+            for (index, realm) in realms.iter().enumerate().filter(|(_, r)| r.status == RealmStatus::Kept) {
+                realm.trace(m);
+                modules.trace(index as u32, m);
+            }
             jobs.iter().for_each(|j| j.trace(m));
-            modules.trace(m);
             persistent.iter().flatten().for_each(|v| m.value(*v));
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|(.., p)| m.object(*p));
             names.all().into_iter().for_each(|n| m.atom(n));
             hooks.trace_roots(&mut crate::host::Tracer(m));
+            // The others stay if anything uses them.
+            released = (0..realms.len() as u32)
+                .filter(|index| realms[*index as usize].status == RealmStatus::Released)
+                .collect();
+            loop {
+                m.drain();
+                let is_used =
+                    |index: &u32| index == current || outer_realms.contains(index) || m.uses_realm(*index);
+                let Some(used) = released.iter().position(is_used) else { break };
+                let index = released.swap_remove(used);
+                realms[index as usize].trace(m);
+                modules.trace(index, m);
+            }
         });
+        for index in released {
+            self.realms[index as usize] = Realm { status: RealmStatus::Gone, ..Realm::new() };
+            self.modules.forget(index);
+        }
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
         self.collect_at = MIN_COLLECT.max(self.heap.live / 2);

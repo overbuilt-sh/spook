@@ -68,6 +68,14 @@ impl Vm {
         value
     }
 
+    /// The object that a host object stands for, if any.
+    fn stand_in(&mut self, object: ObjectId) -> Option<ObjectId> {
+        match &self.heap[object].kind {
+            Kind::Host(Host { class: Some(class), .. }) => Rc::clone(class).stands_for(self, object),
+            _ => None,
+        }
+    }
+
     // [[GetOwnProperty]]
 
     pub(crate) fn get_own_property(
@@ -88,6 +96,9 @@ impl Vm {
             }
             Kind::Host(Host { class: Some(class), .. }) => {
                 let class = Rc::clone(class);
+                if let Some(target) = class.stands_for(self, object) {
+                    return self.get_own_property(target, key);
+                }
                 if let Some((value, flags)) = class.get(self, object, key)? {
                     self.keep(value);
                     return Ok(Some(Property::data(value, flags)));
@@ -229,6 +240,9 @@ impl Vm {
             (Kind::Namespace(_), _) => return Ok(false),
             (Kind::Host(Host { class: Some(class), .. }), _) => {
                 let class = Rc::clone(class);
+                if let Some(target) = class.stands_for(self, object) {
+                    return self.define_own_property(target, key, descriptor);
+                }
                 if descriptor.is_accessor() {
                     if class.get(self, object, key)?.is_some() {
                         return Ok(false);
@@ -434,6 +448,11 @@ impl Vm {
                     }
                 }
                 Kind::Namespace(_) => return self.namespace_has(object, key),
+                Kind::Host(_) => {
+                    if let Some(target) = self.stand_in(object) {
+                        return self.has_property(target, key);
+                    }
+                }
                 _ => {}
             }
             if self.get_own_property(object, key)?.is_some() {
@@ -498,6 +517,11 @@ impl Vm {
                     Kind::TypedArray(_) => {
                         if let Some(index) = self.typed_array_index(key) {
                             return Ok(self.typed_array_get(object, index).unwrap_or_default());
+                        }
+                    }
+                    Kind::Host(_) => {
+                        if let Some(target) = self.stand_in(object) {
+                            return self.get_with(target, key, receiver);
                         }
                     }
                     _ => {}
@@ -573,9 +597,14 @@ impl Vm {
                         }
                     }
                 }
-                Kind::Host(Host { class: Some(class), .. }) if receiver == Value::Object(object) => {
+                Kind::Host(Host { class: Some(class), .. }) => {
                     let class = Rc::clone(class);
-                    if let Some(done) = class.set(self, object, key, value)? {
+                    if let Some(target) = class.stands_for(self, object) {
+                        return self.set_with(target, key, value, receiver);
+                    }
+                    if receiver == Value::Object(object)
+                        && let Some(done) = class.set(self, object, key, value)?
+                    {
                         return Ok(done);
                     }
                 }
@@ -630,6 +659,9 @@ impl Vm {
             Kind::Namespace(_) if !self.heap.is_symbol(key) => return Ok(!self.namespace_has(object, key)?),
             Kind::Host(Host { class: Some(class), .. }) => {
                 let class = Rc::clone(class);
+                if let Some(target) = class.stands_for(self, object) {
+                    return self.delete(target, key);
+                }
                 if let Some(deleted) = class.delete(self, object, key)? {
                     return Ok(deleted);
                 }
@@ -685,6 +717,9 @@ impl Vm {
             Kind::Array { .. } => names.push(PropertyKey::Atom(self.names.length)),
             Kind::Host(Host { class: Some(class), .. }) => {
                 let class = Rc::clone(class);
+                if let Some(target) = class.stands_for(self, object) {
+                    return self.own_keys(target);
+                }
                 keys = class.keys(self, object)?;
             }
             _ => {}
@@ -710,12 +745,18 @@ impl Vm {
         if let Kind::Proxy(_) = self.heap[object].kind {
             return self.proxy_get_prototype_of(object);
         }
+        if let Some(target) = self.stand_in(object) {
+            return self.get_prototype_of(target);
+        }
         Ok(self.heap.prototype(object))
     }
 
     pub fn set_prototype_of(&mut self, object: ObjectId, prototype: Option<ObjectId>) -> JsResult<bool> {
         if let Kind::Proxy(_) = self.heap[object].kind {
             return self.proxy_set_prototype_of(object, prototype);
+        }
+        if let Some(target) = self.stand_in(object) {
+            return Ok(self.get_prototype_of(target)? == prototype);
         }
         if self.heap.prototype(object) == prototype {
             return Ok(true);
@@ -749,6 +790,10 @@ impl Vm {
     }
 
     pub(crate) fn prevent_extensions(&mut self, object: ObjectId) -> JsResult<bool> {
+        // What a window's proxy stands for may change.
+        if self.stand_in(object).is_some() {
+            return Ok(false);
+        }
         match self.heap[object].kind {
             Kind::Proxy(_) => return self.proxy_prevent_extensions(object),
             // Its length may change by itself.

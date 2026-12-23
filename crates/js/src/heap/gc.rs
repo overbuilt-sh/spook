@@ -27,6 +27,8 @@ pub struct Marker<'h> {
     /// Values in marked weak maps whose keys are not marked yet.
     waiting: FastMap<WeakKey, Vec<Value>>,
     live: usize,
+    /// Realms that functions in use belong to.
+    realms: Vec<bool>,
     /// Identifies this collection to code that can be reached many times.
     pub cycle: u32,
 }
@@ -47,6 +49,7 @@ impl<'h> Marker<'h> {
             code_work: Vec::new(),
             waiting: FastMap::default(),
             live: 0,
+            realms: Vec::new(),
             cycle,
         }
     }
@@ -106,6 +109,19 @@ impl<'h> Marker<'h> {
         }
     }
 
+    fn realm(&mut self, realm: u32) {
+        let realm = realm as usize;
+        if self.realms.len() <= realm {
+            self.realms.resize(realm + 1, false);
+        }
+        self.realms[realm] = true;
+    }
+
+    /// Whether any function found so far belongs to a realm.
+    pub fn uses_realm(&self, realm: u32) -> bool {
+        self.realms.get(realm as usize).copied().unwrap_or(false)
+    }
+
     pub fn key(&mut self, key: PropertyKey) {
         if let PropertyKey::Atom(atom) = key {
             self.atom(atom);
@@ -143,7 +159,8 @@ impl<'h> Marker<'h> {
         }
     }
 
-    fn drain(&mut self) {
+    /// Follows everything that was marked.
+    pub fn drain(&mut self) {
         let heap = self.heap;
         loop {
             if let Some(id) = self.object_work.pop() {
@@ -286,11 +303,15 @@ impl Trace for Kind {
                 }
             }
             Kind::Closure(c) => {
+                m.realm(c.realm);
                 m.code(&c.code);
                 c.environment.iter().for_each(|e| m.environment(*e));
                 c.home.iter().chain(&c.instance_init).for_each(|o| m.object(*o));
             }
-            Kind::Native(n) => m.values(&n.captures),
+            Kind::Native(n) => {
+                m.realm(n.realm);
+                m.values(&n.captures);
+            }
             Kind::Bound(b) => {
                 m.object(b.target);
                 m.value(b.this);

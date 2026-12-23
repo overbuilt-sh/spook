@@ -49,13 +49,14 @@ pub trait Hooks {
         false
     }
 
-    /// Turns a specifier into the module's address, which also identifies it.
-    fn resolve_module(&mut self, specifier: &str, _referrer: &str) -> Result<String, String> {
+    /// Turns a specifier into the module's address, which also identifies it in
+    /// its realm.
+    fn resolve_module(&mut self, _realm: u32, specifier: &str, _referrer: &str) -> Result<String, String> {
         Ok(specifier.to_owned())
     }
 
     /// Fetches a module. `kind` is its `type` import attribute, such as "json".
-    fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
+    fn load_module(&mut self, _realm: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
         ModuleSource::Failed(format!("Cannot find module '{address}'"))
     }
 
@@ -95,6 +96,12 @@ impl Hooks for NoHooks {}
 /// The behaviour of host objects: a chance to answer property operations
 /// before the object's ordinary properties are looked at.
 pub trait HostClass {
+    /// Another object that this one stands for at the moment, like a window's
+    /// proxy does. It then answers everything instead.
+    fn stands_for(&self, _vm: &mut Vm, _object: ObjectId) -> Option<ObjectId> {
+        None
+    }
+
     /// The value and flags of a property the host provides, or `None` for all others.
     fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         Ok(None)

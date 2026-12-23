@@ -9,7 +9,7 @@ use spook_js::{Error, Hooks, Limits, ModuleSource, Value, Vm};
 struct FileHooks;
 
 impl Hooks for FileHooks {
-    fn resolve_module(&mut self, specifier: &str, referrer: &str) -> Result<String, String> {
+    fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
         if !specifier.starts_with('.') && !specifier.starts_with('/') {
             return Err(format!("Cannot resolve module '{specifier}'"));
         }
@@ -17,7 +17,7 @@ impl Hooks for FileHooks {
         Ok(base.join(specifier).to_string_lossy().into_owned())
     }
 
-    fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
+    fn load_module(&mut self, _: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
         match std::fs::read_to_string(address) {
             Ok(text) => ModuleSource::Ready(text),
             Err(error) => ModuleSource::Failed(format!("{address}: {error}")),

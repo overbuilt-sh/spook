@@ -1,8 +1,10 @@
 use crate::hash::FastMap;
 use crate::heap::{Atom, Marker, ObjectId, Trace};
+use crate::host::{HostData, Tracer};
 use crate::regexp::Captures;
 use crate::string::JsString;
 use crate::value::Value;
+use std::rc::Rc;
 
 macro_rules! intrinsics {
     ($($id:ident),* $(,)?) => {
@@ -75,6 +77,47 @@ pub struct Realm {
     pub last_input: Option<JsString>,
     /// Built-ins written in JavaScript that were used already, by their source.
     pub scripted: Vec<(&'static str, Value)>,
+    pub status: RealmStatus,
+    /// What the host keeps along with it.
+    pub host: HostPart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealmStatus {
+    /// Stays, whether or not anything refers to it.
+    Kept,
+    /// Goes once none of its functions can be reached.
+    Released,
+    /// Its place can be used again.
+    Gone,
+}
+
+#[derive(Default)]
+pub struct HostPart(pub Option<Rc<dyn HostData>>);
+
+impl std::fmt::Debug for HostPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostPart")
+    }
+}
+
+impl Realm {
+    /// One without any of its objects yet.
+    pub fn new() -> Self {
+        Self {
+            global: ObjectId::DANGLING,
+            global_this: ObjectId::DANGLING,
+            intrinsics: Intrinsics::new(),
+            lexicals: Vec::new(),
+            lexical_names: FastMap::default(),
+            regexp_slots: Vec::new(),
+            last_match: None,
+            last_input: None,
+            scripted: Vec::new(),
+            status: RealmStatus::Kept,
+            host: HostPart::default(),
+        }
+    }
 }
 
 impl Trace for Realm {
@@ -87,5 +130,8 @@ impl Trace for Realm {
         self.scripted.iter().for_each(|(_, f)| m.value(*f));
         self.lexicals.iter().for_each(|l| m.value(l.value));
         self.lexical_names.keys().for_each(|n| m.atom(*n));
+        if let Some(host) = &self.host.0 {
+            host.trace(&mut Tracer(m));
+        }
     }
 }

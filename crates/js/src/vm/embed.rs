@@ -379,7 +379,9 @@ impl Vm {
     /// Runs `f` with another realm as the current one.
     pub fn in_realm<T>(&mut self, realm: u32, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.realm, realm);
+        self.outer_realms.push(outer);
         let result = f(self);
+        self.outer_realms.pop();
         self.realm = outer;
         result
     }

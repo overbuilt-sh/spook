@@ -112,7 +112,8 @@ impl Module {
 #[derive(Debug, Default)]
 pub(crate) struct Modules {
     list: Vec<Module>,
-    by_address: FastMap<(String, Option<String>), ModuleId>,
+    /// By realm, address and type.
+    by_address: FastMap<(u32, ModuleKey), ModuleId>,
     /// Imports whose graph is still loading.
     waiting: Vec<(ModuleId, Capability)>,
     async_counter: u32,
@@ -131,25 +132,43 @@ impl std::ops::IndexMut<ModuleId> for Modules {
     }
 }
 
-impl Trace for Modules {
-    fn trace(&self, m: &mut Marker<'_>) {
-        for module in &self.list {
-            module.code.iter().for_each(|c| m.code(c));
-            module.environment.iter().for_each(|e| m.environment(*e));
-            let objects = [module.coroutine, module.namespace, module.meta];
-            objects.iter().flatten().for_each(|o| m.object(*o));
-            module.error.iter().for_each(|e| m.value(*e));
-            module.local_exports.iter().for_each(|(name, _)| m.atom(*name));
-            let imports = module.imports.iter().map(|i| i.name);
-            for name in imports.chain(module.indirect_exports.iter().map(|(_, _, name)| *name)) {
-                if let ExportName::Name(name) = name {
-                    m.atom(name);
-                }
-            }
-            module.indirect_exports.iter().for_each(|(name, ..)| m.atom(*name));
-            module.capability.iter().for_each(|c| c.trace(m));
+impl Modules {
+    /// Marks what the modules of a realm need.
+    pub fn trace(&self, realm: u32, m: &mut Marker<'_>) {
+        for module in self.list.iter().filter(|module| module.realm == realm) {
+            module.trace(m);
         }
-        self.waiting.iter().for_each(|(_, c)| c.trace(m));
+        let waiting = self.waiting.iter().filter(|(id, _)| self[*id].realm == realm);
+        waiting.for_each(|(_, c)| c.trace(m));
+    }
+
+    /// Lets go of the modules of a realm that is gone. Their numbers stay.
+    pub fn forget(&mut self, realm: u32) {
+        self.by_address.retain(|(of, _), _| *of != realm);
+        let list = &self.list;
+        self.waiting.retain(|(id, _)| list[id.0 as usize].realm != realm);
+        for module in self.list.iter_mut().filter(|module| module.realm == realm) {
+            *module = Module::new(String::new(), u32::MAX);
+        }
+    }
+}
+
+impl Trace for Module {
+    fn trace(&self, m: &mut Marker<'_>) {
+        self.code.iter().for_each(|c| m.code(c));
+        self.environment.iter().for_each(|e| m.environment(*e));
+        let objects = [self.coroutine, self.namespace, self.meta];
+        objects.iter().flatten().for_each(|o| m.object(*o));
+        self.error.iter().for_each(|e| m.value(*e));
+        self.local_exports.iter().for_each(|(name, _)| m.atom(*name));
+        let imports = self.imports.iter().map(|i| i.name);
+        for name in imports.chain(self.indirect_exports.iter().map(|(_, _, name)| *name)) {
+            if let ExportName::Name(name) = name {
+                m.atom(name);
+            }
+        }
+        self.indirect_exports.iter().for_each(|(name, ..)| m.atom(*name));
+        self.capability.iter().for_each(|c| c.trace(m));
     }
 }
 
@@ -192,13 +211,13 @@ impl Vm {
 
     /// Whether a module was asked for or loaded already.
     pub fn has_module(&self, address: &str) -> bool {
-        self.modules.by_address.contains_key(&(address.to_owned(), None))
+        self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
     }
 
     /// Gives the runtime a module it was told is `Pending`. `kind` is the same
     /// as in the call to `Hooks::load_module`.
     pub fn provide_module(&mut self, address: &str, kind: Option<&str>, source: ModuleSource) {
-        let key = (address.to_owned(), kind.map(str::to_owned));
+        let key = (self.realm, (address.to_owned(), kind.map(str::to_owned)));
         let Some(id) = self.modules.by_address.get(&key).copied() else { return };
         if self.modules[id].status != Status::Loading {
             return;
@@ -215,7 +234,7 @@ impl Vm {
     fn start_import(&mut self, specifier: &str, referrer: &str, kind: Option<String>) -> JsResult {
         let constructor = self.intrinsics().promise.into();
         let capability = self.new_capability(constructor)?;
-        match self.hooks.resolve_module(specifier, referrer) {
+        match self.hooks.resolve_module(self.realm, specifier, referrer) {
             Ok(address) => {
                 let id = self.load_module((address, kind));
                 self.load_requests(vec![id]);
@@ -233,16 +252,18 @@ impl Vm {
     fn add_module(&mut self, key: ModuleKey) -> ModuleId {
         let id = ModuleId(self.modules.list.len() as u32);
         self.modules.list.push(Module::new(key.0.clone(), self.realm));
-        self.modules.by_address.insert(key, id);
+        self.modules.by_address.insert((self.realm, key), id);
         id
     }
 
     /// The module at an address, asking the host for it if it is new.
     fn load_module(&mut self, key: ModuleKey) -> ModuleId {
+        let key = (self.realm, key);
         if let Some(id) = self.modules.by_address.get(&key) {
             return *id;
         }
-        let source = self.hooks.load_module(&key.0, key.1.as_deref());
+        let key = key.1;
+        let source = self.hooks.load_module(self.realm, &key.0, key.1.as_deref());
         let kind = key.1.clone();
         let id = self.add_module(key);
         self.fill_module(id, kind.as_deref(), source);
@@ -259,10 +280,11 @@ impl Vm {
                     continue;
                 }
                 let kind = request.kind.clone();
-                let address = self.hooks.resolve_module(&request.specifier, &module.address);
+                let realm = module.realm;
+                let address = self.hooks.resolve_module(realm, &request.specifier, &module.address);
                 match address {
                     Ok(address) => {
-                        let requested = self.load_module((address, kind));
+                        let requested = self.in_realm(realm, |vm| vm.load_module((address, kind)));
                         self.modules[id].requests[index].module = Some(requested);
                         pending.push(requested);
                     }
@@ -507,7 +529,7 @@ impl Vm {
                 let given = call.arg(vm, 0);
                 vm.to_js_string(given)?.to_string()
             };
-            match vm.hooks.resolve_module(&specifier, &address) {
+            match vm.hooks.resolve_module(vm.realm, &specifier, &address) {
                 Ok(found) => Ok(vm.new_string(&found)),
                 Err(message) => vm.throw_type(&message),
             }

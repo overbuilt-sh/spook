@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -175,11 +175,11 @@ fn host_promises() {
 struct Modules(HashMap<&'static str, &'static str>);
 
 impl Hooks for Modules {
-    fn resolve_module(&mut self, specifier: &str, _referrer: &str) -> Result<String, String> {
+    fn resolve_module(&mut self, _: u32, specifier: &str, _referrer: &str) -> Result<String, String> {
         Ok(specifier.trim_start_matches("./").to_owned())
     }
 
-    fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
+    fn load_module(&mut self, _: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
         match self.0.get(address) {
             Some(&"later") => ModuleSource::Pending,
             Some(text) => ModuleSource::Ready((*text).to_owned()),
@@ -415,4 +415,61 @@ fn host_objects_live_as_long_as_their_tree() {
     run_in(&mut vm, "two = null");
     assert_eq!(live(&mut vm), [1]);
     assert_eq!(run_in(&mut vm, "[node(1).mark, node(3).mark]"), "one,");
+}
+
+/// Stands for the object with the id that it finds in its cell.
+struct Proxy(Rc<Cell<Option<ObjectId>>>);
+
+impl HostClass for Proxy {
+    fn stands_for(&self, _: &mut Vm, _: ObjectId) -> Option<ObjectId> {
+        self.0.get()
+    }
+
+    fn get(&self, vm: &mut Vm, _: ObjectId, _: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        vm.throw_type("closed")
+    }
+}
+
+#[test]
+fn proxies_of_the_host_stand_for_others() {
+    let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+    let target = Rc::new(Cell::new(None));
+    let proxy = vm.new_host_object(Some(Rc::new(Proxy(target.clone()))), 0, None, None);
+    let (global, key) = (vm.global(), vm.key("proxy"));
+    vm.set(global, key, proxy.into()).unwrap();
+    target.set(Some(vm.new_object()));
+    let source = "Object.defineProperty(proxy, 'me', { get() { return this === proxy }, enumerable: true });\
+        proxy.a = 1;\
+        [proxy.me, proxy.a, 'a' in proxy, Object.keys(proxy), delete proxy.a, proxy.a, Reflect.setPrototypeOf(proxy, null),\
+        Reflect.preventExtensions(proxy)] + ''";
+    assert_eq!(run_in(&mut vm, source), "true,1,true,me,a,true,,false,false");
+    target.set(None);
+    assert_eq!(run_in(&mut vm, "try { proxy.a } catch (e) { e.message }"), "closed");
+}
+
+struct Marked(Rc<Cell<u32>>);
+
+impl HostData for Marked {
+    fn trace(&self, _: &mut Tracer) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+#[test]
+fn released_realms_go_with_their_functions() {
+    let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+    let realm = vm.create_realm();
+    let traced = Rc::new(Cell::new(0));
+    vm.in_realm(realm, |vm| vm.set_realm_data(Rc::new(Marked(traced.clone()))));
+    let f = vm.in_realm(realm, |vm| vm.run_script("var x = 1; () => ++x + [].concat(2)", "")).unwrap();
+    let (global, key) = (vm.global(), vm.key("f"));
+    vm.set(global, key, f).unwrap();
+    vm.release_realm(realm);
+    vm.collect_garbage();
+    assert_eq!((run_in(&mut vm, "f()").as_str(), traced.get()), ("22", 1));
+    run_in(&mut vm, "f = null");
+    vm.collect_garbage();
+    assert_eq!(traced.get(), 1);
+    assert_eq!(vm.create_realm(), realm);
+    assert_eq!(vm.in_realm(realm, |vm| run_in(vm, "typeof x + [1, 2].map(x => x * 2)")), "undefined2,4");
 }

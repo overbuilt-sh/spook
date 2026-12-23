@@ -124,11 +124,11 @@ impl spook_js::Hooks for Hooks {
         self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
     }
 
-    fn resolve_module(&mut self, specifier: &str, referrer: &str) -> Result<String, String> {
+    fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
         self.0.scripts.resolve(specifier, referrer)
     }
 
-    fn load_module(&mut self, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
+    fn load_module(&mut self, _: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
         self.0.scripts.load(address, kind)
     }
 
