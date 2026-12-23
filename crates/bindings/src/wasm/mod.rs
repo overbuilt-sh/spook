@@ -3,7 +3,7 @@
 //! The engine in `spook-wasm` knows nothing about scripts. Its functions,
 //! memories and so on have numbers in a store; [`Machine`] has that store and
 //! what connects it to the objects that scripts see. How the two collect
-//! garbage together is described in docs/decisions/0007-webassembly.md.
+//! garbage together is described in docs/decisions/0008-webassembly.md.
 
 mod address;
 mod call;

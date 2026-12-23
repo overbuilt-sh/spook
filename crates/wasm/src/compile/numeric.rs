@@ -244,9 +244,44 @@ impl Compiler<'_> {
             self.emit_value(Op::new(code, dst, value, number));
             return;
         }
+        if self.fuse_sum(code, a, b, result) || self.fuse_sum(code, b, a, result) {
+            return;
+        }
         let (a, b) = (self.read(a), self.read(b));
         let dst = self.push(result);
         self.emit_value(Op::new(code, dst, a, b));
+    }
+
+    /// Makes one operation of a sum and the one before, if that made `part`
+    /// by shifting or multiplying.
+    fn fuse_sum(&mut self, code: Code, part: Operand, other: Operand, result: ValType) -> bool {
+        let Some(last) = self.last.filter(|last| last + 1 == self.code.len()) else { return false };
+        let op = self.code[last];
+        let other = match other.place {
+            Place::Home => other.home,
+            Place::Local(slot) => slot,
+            Place::Constant(_) => return false,
+        };
+        if part.place != Place::Home || op.a != part.home || other == part.home {
+            return false;
+        }
+        let code = match (code, op.code, op.c) {
+            (Code::I32Add, Code::I32ShlImm, 1) => Code::I32AddShl1,
+            (Code::I32Add, Code::I32ShlImm, 2) => Code::I32AddShl2,
+            (Code::I32Add, Code::I32ShlImm, 3) => Code::I32AddShl3,
+            (Code::F32Add, Code::F32Mul, _) => Code::F32MulAdd,
+            (Code::F64Add, Code::F64Mul, _) => Code::F64MulAdd,
+            _ => return false,
+        };
+        self.code.pop();
+        let dst = self.push(result);
+        if matches!(code, Code::F32MulAdd | Code::F64MulAdd) {
+            self.emit_value(Op::new(code, dst, op.b, op.c));
+            self.extra(Op::new(Code::Extra, other, 0, 0));
+        } else {
+            self.emit_value(Op::new(code, dst, other, op.b));
+        }
+        true
     }
 
     /// Adds whether a value is zero, or null.

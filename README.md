@@ -79,7 +79,8 @@ and `1` to `9` to switch tabs.
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
 | `net` | HTTP, HTTPS and file loading | |
 | `js` | JavaScript engine | |
-| `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js` |
+| `wasm` | WebAssembly engine | |
+| `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |
 | `engine` | Pages, navigation, input, rendering: the public API | all of the above |
 
 `apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.
@@ -94,12 +95,13 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, images, SVG shapes, 2D canvas
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
+- **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB
 - **Browser:** tabs, history, links, and logins that survive a restart
 
 ## Not yet
 
-Scrolling inside boxes, animations and transitions, WebAssembly, audio and video,
+Scrolling inside boxes, animations and transitions, audio and video,
 extensions, and a process for each site. Much of this is being built right now.
 
 ## Working on Spook

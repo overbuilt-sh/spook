@@ -199,6 +199,10 @@ impl Scripts {
 
     /// What the runtime gets when it asks for a module.
     pub fn load(&self, address: &str, kind: Option<&str>) -> ModuleSource {
+        // An error of the script that asks for it, not of loading.
+        if let Some(kind) = kind.filter(|kind| !matches!(*kind, "json" | "text")) {
+            return ModuleSource::Invalid("TypeError", format!("Modules cannot have the type '{kind}'"));
+        }
         let known = if kind.is_none() { self.preloaded.borrow_mut().remove(address) } else { None };
         match known {
             Some(Some(Ok(source))) => source.for_runtime(address.to_owned()),
@@ -700,8 +704,7 @@ fn read_module(
     let found = response.mime_type();
     let fits = match kind {
         Some("json") => found.ends_with("/json") || found.ends_with("+json"),
-        Some("text") => true,
-        Some(kind) => return Err(format!("Modules cannot have the type '{kind}'")),
+        Some(_) => true,
         None => is_javascript(&found),
     };
     if kind.is_none() && found.eq_ignore_ascii_case("application/wasm") {

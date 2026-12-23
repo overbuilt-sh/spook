@@ -267,6 +267,14 @@ macro_rules! define_code {
             Extra,
             Unreachable,
 
+            // What often comes together. Adds `b` and `c`, shifted.
+            I32AddShl1,
+            I32AddShl2,
+            I32AddShl3,
+            /// Adds `a` of an extra word to the product of `b` and `c`, rounding twice.
+            F32MulAdd,
+            F64MulAdd,
+
             // Moving values.
             Copy,
             Copy128,

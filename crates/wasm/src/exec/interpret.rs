@@ -148,6 +148,12 @@ macro_rules! define_execute {
                         op
                     }};
                 }
+                macro_rules! add_shifted {
+                    ($op:expr, $shift:literal) => {{
+                        let shifted = (get(slots, $op.c) as u32) << $shift;
+                        set(slots, $op.a, u64::from((get(slots, $op.b) as u32).wrapping_add(shifted)));
+                    }};
+                }
                 // Calls the function with an index in the store.
                 macro_rules! call {
                     ($function:expr, $window:expr) => {{
@@ -317,6 +323,20 @@ macro_rules! define_execute {
                             let value = low_bytes::<$n7>(get(slots, op.a));
                             *unwrap!(bytes_at_mut::<$n7>(memory, get(slots, op.b), offset)) = value;
                         })*
+
+                        Code::I32AddShl1 => add_shifted!(op, 1),
+                        Code::I32AddShl2 => add_shifted!(op, 2),
+                        Code::I32AddShl3 => add_shifted!(op, 3),
+                        Code::F32MulAdd => {
+                            let [a, b, c] =
+                                [op.b, op.c, extra!().a].map(|slot| <f32 as Slot>::load(get(slots, slot)));
+                            set(slots, op.a, (a * b + c).store());
+                        }
+                        Code::F64MulAdd => {
+                            let [a, b, c] =
+                                [op.b, op.c, extra!().a].map(|slot| <f64 as Slot>::load(get(slots, slot)));
+                            set(slots, op.a, (a * b + c).store());
+                        }
 
                         Code::Extra | Code::Unreachable => exit!(Exit::Trap(Trap::Unreachable)),
 

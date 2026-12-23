@@ -14,7 +14,8 @@ The goal is to pass them. No browser passes all of Web Platform Tests, so what w
   that draw nothing are not passes.
 - A test that passed must keep passing. The list of passing tests is kept in the repository to check this.
 - Suites are pinned to a revision, so numbers can be compared. They are never copied into the repository.
-- Full runs happen on temporary boat.dev machines: see `tests/wpt/run.sh`.
+- Full runs happen on temporary boat.dev machines: see `tests/wpt/run.sh`. The WebAssembly tests only take seconds:
+  `sh tests/wasm/run.sh` gets and runs them anywhere.
 
 Reference tests compare a page with its reference, so ignoring a feature in both can pass by accident: the first
 baseline has 264 WOFF2 passes without any support for web fonts. We count these, as WPT itself does, but a pass rate

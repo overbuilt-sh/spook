@@ -230,3 +230,102 @@ fn garbage_is_no_module() {
         }
     }
 }
+
+/// Several instructions become one operation where nothing can tell.
+#[test]
+fn merged_operations_do_the_same() {
+    let bodies = [
+        // Counts up, by a slot and by constants.
+        (
+            "(loop (local.set 1 (i32.add (local.get 1) (i32.const 3)))
+                (local.set 2 (i32.add (local.get 2) (i32.const 1)))
+                (br_if 0 (i32.lt_u (local.get 1) (local.get 0)))) (local.get 2)",
+            [(0, 1), (3, 1), (10, 4), (100, 34)],
+        ),
+        // Down to zero, and signed.
+        (
+            "(local.set 1 (i32.const 5))
+            (loop (local.set 2 (i32.add (local.get 2) (local.get 0)))
+                (br_if 0 (local.tee 1 (i32.sub (local.get 1) (i32.const 1)))))
+            (loop (local.set 1 (i32.add (local.get 1) (i32.const -2)))
+                (br_if 0 (i32.gt_s (local.get 1) (i32.const -7)))) (i32.add (local.get 1) (local.get 2))",
+            [(0, -8), (1, -3), (10, 42), (-1, -13)],
+        ),
+        // One way skips the addition, but not the comparison.
+        (
+            "(block (br_if 0 (i32.eqz (local.get 0)))
+                (local.set 1 (i32.add (local.get 1) (i32.const 4))))
+            (if (result i32) (i32.lt_s (local.get 1) (i32.const 4))
+                (then (i32.const 100)) (else (local.get 1)))",
+            [(0, 100), (1, 4), (2, 4), (-1, 4)],
+        ),
+        // The limit changes along with the number.
+        (
+            "(local.set 1 (local.get 0))
+            (local.set 1 (i32.add (local.get 1) (i32.const 1)))
+            (if (result i32) (i32.ne (local.get 1) (local.get 1)) (then (i32.const 1)) (else (local.get 1)))",
+            [(0, 1), (1, 2), (-1, 0), (7, 8)],
+        ),
+        // Shifted, on either side, and with itself.
+        (
+            "(local.set 1 (i32.add (local.get 0) (i32.shl (local.get 0) (i32.const 2))))
+            (local.set 1 (i32.add (i32.shl (local.get 1) (i32.const 1)) (local.get 0)))
+            (i32.add (i32.shl (local.get 1) (i32.const 3)) (i32.shl (local.get 0) (i32.const 3)))",
+            [(0, 0), (1, 96), (-1, -96), (100, 9600)],
+        ),
+        // Rounds twice, unlike a fused multiplication.
+        (
+            "(i32.trunc_sat_f64_s (f64.mul (f64.const 0x1p60) (f64.add
+                (f64.mul (f64.const 0x1.0000001p0) (f64.const 0x1.0000001p0))
+                (f64.sub (f64.convert_i32_s (i32.mul (local.get 0) (i32.const 0))) (f64.const 0x1.0000002p0)))))",
+            [(0, 0), (1, 0), (2, 0), (3, 0)],
+        ),
+    ];
+    for (body, cases) in bodies {
+        let mut store = Store::new();
+        let source =
+            format!(r#"(module (func (export "run") (param i32) (result i32) (local i32 i32) {body}))"#);
+        let instance = instance(&mut store, &source, &[]);
+        let run = func(&store, instance, 0);
+        for (argument, expected) in cases {
+            let mut outcome = store.call(run, &[u64::from(argument as u32)]);
+            while outcome == Outcome::Interrupt {
+                outcome = store.resume();
+            }
+            assert_eq!(outcome, Outcome::Done);
+            assert_eq!(store.results(1)[0] as u32 as i32, expected, "{body} with {argument}");
+        }
+    }
+}
+
+#[test]
+fn calls_can_be_set_aside() {
+    let mut store = Store::new();
+    let ty = FuncType { params: [ValType::I32].into(), results: [ValType::I32].into() };
+    let host = store.new_host_function(ty, 0);
+    let source = r#"(module
+        (import "m" "f" (func $host (param i32) (result i32)))
+        (func $deep (param i32 i32) (result i32)
+            (if (result i32) (local.get 0)
+                (then (i32.add (local.get 1) (call $deep (i32.sub (local.get 0) (i32.const 1)) (local.get 1))))
+                (else (call $host (local.get 1)))))
+        (func (export "run") (param i32 i32) (result i32) (call $deep (local.get 0) (local.get 1))))"#;
+    let instance = instance(&mut store, source, &[Extern::Func(host)]);
+    let run = func(&store, instance, 0);
+    let mut waiting = Vec::new();
+    for (depth, number) in [(3, 5), (10, 1), (0, 9)] {
+        assert_eq!(store.call(run, &[depth, number]), Outcome::Call { func: host, id: 0 });
+        assert_eq!(store.arguments(host), [number]);
+        waiting.push((depth * number, store.suspend().unwrap()));
+    }
+    // One goes on within another, at another place of the stack.
+    let (first, suspension) = waiting.remove(1);
+    store.restore(suspension).unwrap();
+    for (sum, suspension) in waiting {
+        store.restore(suspension).unwrap();
+        assert_eq!(store.finish_call(&[100]), Outcome::Done);
+        assert_eq!(store.results(1), [sum + 100]);
+    }
+    assert_eq!(store.finish_call(&[7]), Outcome::Done);
+    assert_eq!(store.results(1), [first + 7]);
+}
