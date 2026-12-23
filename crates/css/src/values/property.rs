@@ -1,7 +1,7 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
-use super::background::{self, LayerValues, ShadowValue};
+use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::calc;
 use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
@@ -26,14 +26,9 @@ pub enum Longhand {
     Display,
     Color,
     BackgroundColor,
-    BackgroundImage,
-    BackgroundX,
-    BackgroundY,
-    BackgroundSize,
-    BackgroundRepeat,
-    BackgroundAttachment,
-    BackgroundOrigin,
-    BackgroundClip,
+    Background(LayerPart),
+    /// Masks have the same layers as backgrounds.
+    Mask(LayerPart),
     ObjectFit,
     ObjectPosition,
     FontSize,
@@ -286,6 +281,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         return;
     }
     let name = &*physical(&name.to_ascii_lowercase()).into_owned();
+    let name = name.strip_prefix("-webkit-").filter(|name| name.starts_with("mask")).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
         if is_valid(cursor.tokens(), 0) {
@@ -331,7 +327,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "grid-template" => grid::whole(cursor).map(grid_whole),
         "grid" => grid_shorthand(cursor),
         "background" => background::shorthand(cursor),
-        "background-position" => background::positions(cursor),
+        "background-position" => background::positions(cursor, Longhand::Background),
+        "mask-position" => background::positions(cursor, Longhand::Mask),
+        "mask" => background::mask(cursor),
         "outline" => border(cursor, &targets),
         "font" => font(cursor),
         "list-style" => list_style_shorthand(cursor),
@@ -420,28 +418,30 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "display" => vec![Longhand::Display],
         "color" => vec![Longhand::Color],
         "background-color" => vec![Longhand::BackgroundColor],
-        "background-image" => vec![Longhand::BackgroundImage],
-        "background-position" => vec![Longhand::BackgroundX, Longhand::BackgroundY],
-        "background-position-x" => vec![Longhand::BackgroundX],
-        "background-position-y" => vec![Longhand::BackgroundY],
-        "background-size" => vec![Longhand::BackgroundSize],
-        "background-repeat" => vec![Longhand::BackgroundRepeat],
-        "background-attachment" => vec![Longhand::BackgroundAttachment],
-        "background-origin" => vec![Longhand::BackgroundOrigin],
-        "background-clip" | "-webkit-background-clip" => vec![Longhand::BackgroundClip],
+        "background-image" => vec![Longhand::Background(LayerPart::Image)],
+        "background-position" => vec![Longhand::Background(LayerPart::X), Longhand::Background(LayerPart::Y)],
+        "background-position-x" => vec![Longhand::Background(LayerPart::X)],
+        "background-position-y" => vec![Longhand::Background(LayerPart::Y)],
+        "background-size" => vec![Longhand::Background(LayerPart::Size)],
+        "background-repeat" => vec![Longhand::Background(LayerPart::Repeat)],
+        "background-attachment" => vec![Longhand::Background(LayerPart::Attachment)],
+        "background-origin" => vec![Longhand::Background(LayerPart::Origin)],
+        "background-clip" | "-webkit-background-clip" => vec![Longhand::Background(LayerPart::Clip)],
         "object-fit" => vec![Longhand::ObjectFit],
         "object-position" => vec![Longhand::ObjectPosition],
-        "background" => vec![
-            Longhand::BackgroundColor,
-            Longhand::BackgroundImage,
-            Longhand::BackgroundX,
-            Longhand::BackgroundY,
-            Longhand::BackgroundSize,
-            Longhand::BackgroundRepeat,
-            Longhand::BackgroundAttachment,
-            Longhand::BackgroundOrigin,
-            Longhand::BackgroundClip,
-        ],
+        "background" => {
+            let layers = LayerPart::BACKGROUND.map(Longhand::Background);
+            std::iter::once(Longhand::BackgroundColor).chain(layers).collect()
+        }
+        "mask" => LayerPart::MASK.map(Longhand::Mask).to_vec(),
+        "mask-position" => vec![Longhand::Mask(LayerPart::X), Longhand::Mask(LayerPart::Y)],
+        "mask-image" => vec![Longhand::Mask(LayerPart::Image)],
+        "mask-size" => vec![Longhand::Mask(LayerPart::Size)],
+        "mask-repeat" => vec![Longhand::Mask(LayerPart::Repeat)],
+        "mask-origin" => vec![Longhand::Mask(LayerPart::Origin)],
+        "mask-clip" => vec![Longhand::Mask(LayerPart::Clip)],
+        "mask-mode" => vec![Longhand::Mask(LayerPart::Mode)],
+        "mask-composite" => vec![Longhand::Mask(LayerPart::Composite)],
         "font-size" => vec![Longhand::FontSize],
         "font-weight" => vec![Longhand::FontWeight],
         "font-style" => vec![Longhand::FontStyle],
@@ -625,14 +625,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::CounterSet => return content::counter_changes(cursor, 0).map(Value::Counters),
         Longhand::CounterIncrement => return content::counter_changes(cursor, 1).map(Value::Counters),
         Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
-        Longhand::BackgroundImage
-        | Longhand::BackgroundX
-        | Longhand::BackgroundY
-        | Longhand::BackgroundSize
-        | Longhand::BackgroundRepeat
-        | Longhand::BackgroundAttachment
-        | Longhand::BackgroundOrigin
-        | Longhand::BackgroundClip => return background::longhand(cursor, property),
+        Longhand::Background(part) => return background::longhand(cursor, part, false),
+        Longhand::Mask(part) => return background::longhand(cursor, part, true),
         Longhand::ObjectFit => {
             let fit = Value::ObjectFit;
             keyword(

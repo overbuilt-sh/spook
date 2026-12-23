@@ -472,3 +472,35 @@ fn paint_containment_clips() {
     assert_eq!(pixel(&mut page, 20, 20), [255, 0, 0, 255]);
     assert_eq!(pixel(&mut page, 60, 20), [255; 4]);
 }
+
+#[test]
+fn masks_hide_parts() {
+    let red = |mask: &str, x: usize| {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><div style='width:100px;height:50px;background:red;{mask}'></div>\
+                 <svg><mask id=dim><rect width=50 height=50 fill=lime /></mask></svg>"
+            ),
+            None,
+        );
+        255 - pixel(&mut page, x, 20)[1]
+    };
+    assert_eq!((red("mask-image:none", 25), red("mask-image:none", 75)), (255, 255));
+    let half = "linear-gradient(90deg,#000 50%,#0000 0)";
+    let masked = |css: &str| (red(css, 25), red(css, 75));
+    assert_eq!(masked(&format!("-webkit-mask:{half}")), (255, 0));
+    assert_eq!(masked(&format!("mask:{half} 50px 0")), (0, 255));
+    assert_eq!(masked(&format!("mask:{half} no-repeat 0 0/60px")), (255, 0));
+    // Several go together from the last to the first.
+    let all = "linear-gradient(#000,#000)";
+    assert_eq!(masked(&format!("mask:{half},{all}")), (255, 255));
+    assert_eq!(masked(&format!("mask:{half} intersect,{all}")), (255, 0));
+    assert_eq!(masked(&format!("mask:{all} exclude,{half}")), (0, 255));
+    assert_eq!(masked(&format!("mask:{all} subtract,{half}")), (0, 255));
+    // Brightness counts for the masks of SVG.
+    assert_eq!(masked("mask-image:url(#dim)"), (182, 0));
+    assert_eq!(masked("mask:url(#dim) alpha"), (255, 0));
+    // A picture that is missing hides everything.
+    assert_eq!(masked("mask-image:url(missing.png)"), (0, 0));
+}

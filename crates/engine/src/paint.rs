@@ -8,10 +8,11 @@ use crate::backgrounds::{self, Areas};
 use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
 use crate::shapes;
-use spook_css::background::{BoxArea, Shadow};
+use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
+use spook_css::image;
 use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
-use spook_graphics::{DisplayItem, DisplayList, Radii, TextRun};
+use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment};
 use std::collections::HashMap;
 
@@ -258,6 +259,10 @@ impl<'a> Painter<'a> {
                 self.list.items.push(item);
             }
         }
+        if let Some(mask) = style.mask.as_ref().filter(|mask| mask.is_visible()) {
+            let layers = self.masks(mask, placed);
+            self.list.items.push(DisplayItem::PushMask(layers.into()));
+        }
         let groups = self.list.items.len() - start;
         let outlines = std::mem::take(&mut self.outlines);
         let kept = std::mem::replace(&mut self.kept, self.pushed.len());
@@ -419,6 +424,35 @@ impl<'a> Painter<'a> {
                     .map(|_| DisplayItem::Pop),
             );
         }
+    }
+
+    /// The masks of a box: <https://drafts.fxtf.org/css-masking/#masks>
+    fn masks(&mut self, mask: &BackgroundStyle, placed: Placed<'a>) -> Vec<MaskLayer> {
+        let border_box = placed.fragment.rect.translate(placed.x, placed.y);
+        let areas = Areas { fragment: placed.fragment, border_box };
+        let layers = (0..mask.images.len()).filter_map(|index| mask.layer(index));
+        layers
+            .map(|layer| {
+                let mut items = Vec::new();
+                let origin = areas.rect(layer.origin);
+                let local = match layer.image {
+                    image::Image::Url(address) => address.strip_prefix('#'),
+                    _ => None,
+                };
+                let mut luminance = layer.mode == MaskMode::Luminance;
+                if let Some(id) = local {
+                    let brightness = spook_svg::mask(self.document, id, sides(origin), &mut items);
+                    luminance |= brightness && layer.mode == MaskMode::MatchSource;
+                } else {
+                    let radii = areas.radii(layer.clip);
+                    let clip = areas.rect(layer.clip);
+                    items.push(DisplayItem::PushClip { rect: sides(clip), radii });
+                    backgrounds::layer(&layer, origin, clip, self.pictures, &mut items);
+                    items.push(DisplayItem::Pop);
+                }
+                MaskLayer { items, luminance, composite: layer.composite }
+            })
+            .collect()
     }
 
     /// The shadows on one side of an edge, from the lowest to the topmost.

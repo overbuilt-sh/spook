@@ -115,6 +115,55 @@ fn outline(
     (path, rule)
 }
 
+/// Draws a `<mask>` element for a box in `area`, and returns whether its
+/// brightness counts: <https://drafts.fxtf.org/css-masking/#MaskElement>
+pub fn mask(document: &Document, id: &str, area: [f32; 4], out: &mut Vec<DisplayItem>) -> bool {
+    let Some((mask, element)) = document
+        .element_by_id(document.root(), id)
+        .and_then(|mask| Some((mask, document.element(mask).filter(|element| element.name == "mask")?)))
+    else {
+        // One that is missing has no effect.
+        let whole = [-1e5, -1e5, 2e5, 2e5];
+        out.push(DisplayItem::Rect { rect: whole, radii: Default::default(), color: Color::BLACK });
+        return false;
+    };
+    let [x, y, width, height] = area;
+    let in_box = |name: &str, default: bool| match element.attr(name) {
+        Some("objectBoundingBox") => true,
+        Some("userSpaceOnUse") => false,
+        _ => default,
+    };
+    let by_box = in_box("maskUnits", true);
+    let side = |name: &str, default: f32, size: f32| {
+        let basis = if by_box { 1.0 } else { size };
+        let value = element.attr(name).and_then(|value| length(value, basis)).unwrap_or(default * basis);
+        if by_box { value * size } else { value }
+    };
+    let rect = [
+        x + side("x", -0.1, width),
+        y + side("y", -0.1, height),
+        side("width", 1.2, width).max(0.0),
+        side("height", 1.2, height).max(0.0),
+    ];
+    let matrix = match in_box("maskContentUnits", false) {
+        true => [width, 0.0, 0.0, height, x, y],
+        false => [1.0, 0.0, 0.0, 1.0, x, y],
+    };
+    out.push(DisplayItem::PushClip { rect, radii: Default::default() });
+    let (color, viewport) = (Color::BLACK, [width, height]);
+    let mut renderer = Renderer { document, color, viewport, is_clip: false, clips: HashMap::new(), out };
+    let style = renderer.style(element, INITIAL);
+    for child in document.children(mask) {
+        if let Some(element) = document.element(child) {
+            renderer.element(child, element, style, matrix);
+        }
+    }
+    out.push(DisplayItem::Pop);
+    let kind =
+        element.attr("mask-type").or_else(|| element.attr("style")?.split_once("mask-type:").map(|s| s.1));
+    !kind.is_some_and(|kind| kind.trim_start().starts_with("alpha"))
+}
+
 /// The id in a `url(#id)`.
 fn reference(value: &str) -> Option<&str> {
     let inner = value.trim().strip_prefix("url(")?.strip_suffix(')')?;

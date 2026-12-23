@@ -9,4 +9,4 @@ mod render;
 mod transform;
 
 pub use path::parse_path;
-pub use render::{clip_outline, render};
+pub use render::{clip_outline, mask, render};

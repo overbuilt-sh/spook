@@ -1,7 +1,7 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::syntax::{Cursor, Token};
-use crate::values::background::{BackgroundSize, BackgroundStyle, LayerValues, Shadow, ShadowValue};
+use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
@@ -121,6 +121,7 @@ pub struct ComputedStyle {
     /// Whether `isolation` or `will-change` asks for a stacking context.
     pub isolated: bool,
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
+    pub mask: Option<Rc<BackgroundStyle>>,
     contain: Containment,
     content_visibility: ContentVisibility,
     /// The width and height of the content if it does not count.
@@ -274,6 +275,7 @@ impl Default for ComputedStyle {
             transform: None,
             isolated: false,
             clip_path: None,
+            mask: None,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
             contain_intrinsic: [None; 2],
@@ -558,6 +560,7 @@ impl ComputedStyle {
         self.opacity < 1.0
             || self.isolated
             || self.clip_path.is_some()
+            || self.mask.as_ref().is_some_and(|mask| mask.is_visible())
             || self.will_change.stacks
             || self.contains_fixed()
             || matches!(self.position, Position::Fixed | Position::Sticky)
@@ -792,48 +795,14 @@ impl ComputedStyle {
             }
             (Longhand::Clip, _) => self.clip = None,
             (Longhand::Opacity, Value::Number(n)) => self.opacity = n.clamp(0.0, 1.0),
-            (Longhand::BackgroundImage, Value::Layers(values))
-                if let LayerValues::Images(list) = &**values =>
-            {
-                let current = self.color;
-                self.background_mut().images =
-                    list.iter().map(|image| image.map(current, &|l| context.length(l, font_size))).collect();
+            (Longhand::Background(part), Value::Layers(values)) => {
+                let color = self.color;
+                Rc::make_mut(&mut self.background)
+                    .set(part, values, color, &|l| context.length(l, font_size));
             }
-            (Longhand::BackgroundX | Longhand::BackgroundY, Value::Layers(values))
-                if let LayerValues::Offsets(list) = &**values =>
-            {
-                let list = list.iter().map(|l| context.length(l, font_size)).collect();
-                let background = self.background_mut();
-                *(if property == Longhand::BackgroundX { &mut background.x } else { &mut background.y }) =
-                    list;
-            }
-            (Longhand::BackgroundSize, Value::Layers(values)) if let LayerValues::Sizes(list) = &**values => {
-                let size = |size: &BackgroundSize<Length>| match size {
-                    BackgroundSize::Cover => BackgroundSize::Cover,
-                    BackgroundSize::Contain => BackgroundSize::Contain,
-                    BackgroundSize::Sizes(sizes) => BackgroundSize::Sizes(
-                        sizes.each_ref().map(|size| size.as_ref().map(|l| context.length(l, font_size))),
-                    ),
-                };
-                self.background_mut().sizes = list.iter().map(size).collect();
-            }
-            (Longhand::BackgroundRepeat, Value::Layers(values))
-                if let LayerValues::Repeats(list) = &**values =>
-            {
-                self.background_mut().repeats.clone_from(list);
-            }
-            (Longhand::BackgroundAttachment, Value::Layers(values))
-                if let LayerValues::Fixed(list) = &**values =>
-            {
-                self.background_mut().fixed.clone_from(list);
-            }
-            (Longhand::BackgroundOrigin, Value::Layers(values))
-                if let LayerValues::Areas(list) = &**values =>
-            {
-                self.background_mut().origins.clone_from(list);
-            }
-            (Longhand::BackgroundClip, Value::Layers(values)) if let LayerValues::Areas(list) = &**values => {
-                self.background_mut().clips.clone_from(list);
+            (Longhand::Mask(part), Value::Layers(values)) => {
+                let color = self.color;
+                self.mask_mut().set(part, values, color, &|l| context.length(l, font_size));
             }
             (Longhand::BoxShadow | Longhand::TextShadow, Value::Shadows(list)) => {
                 let shadow = |shadow: &ShadowValue| {
@@ -959,8 +928,8 @@ impl ComputedStyle {
         }
     }
 
-    fn background_mut(&mut self) -> &mut BackgroundStyle {
-        Rc::make_mut(&mut self.background)
+    fn mask_mut(&mut self) -> &mut BackgroundStyle {
+        Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
     }
 
     fn outline_mut(&mut self) -> &mut Outline {
@@ -1053,18 +1022,12 @@ impl ComputedStyle {
             Longhand::ZIndex => self.z_index = from.z_index,
             Longhand::Clip => self.clip = from.clip.clone(),
             Longhand::Opacity => self.opacity = from.opacity,
-            Longhand::BackgroundImage => {
-                self.background_mut().images.clone_from(&from.background.images);
-            }
-            Longhand::BackgroundX => self.background_mut().x.clone_from(&from.background.x),
-            Longhand::BackgroundY => self.background_mut().y.clone_from(&from.background.y),
-            Longhand::BackgroundSize => self.background_mut().sizes.clone_from(&from.background.sizes),
-            Longhand::BackgroundRepeat => {
-                self.background_mut().repeats.clone_from(&from.background.repeats);
-            }
-            Longhand::BackgroundAttachment => self.background_mut().fixed.clone_from(&from.background.fixed),
-            Longhand::BackgroundOrigin => self.background_mut().origins.clone_from(&from.background.origins),
-            Longhand::BackgroundClip => self.background_mut().clips.clone_from(&from.background.clips),
+            Longhand::Background(part) => Rc::make_mut(&mut self.background).copy(part, &from.background),
+            Longhand::Mask(part) => match &from.mask {
+                Some(mask) => self.mask_mut().copy(part, mask),
+                None if self.mask.is_some() => self.mask_mut().copy(part, &BackgroundStyle::mask()),
+                None => {}
+            },
             Longhand::ObjectFit => self.object_fit = from.object_fit,
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),

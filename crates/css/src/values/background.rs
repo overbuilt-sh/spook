@@ -1,4 +1,5 @@
-//! Backgrounds and shadows: <https://drafts.csswg.org/css-backgrounds/>
+//! Backgrounds and shadows: <https://drafts.csswg.org/css-backgrounds/>, and
+//! masks: <https://drafts.fxtf.org/css-masking/#masks>
 
 use super::image::{Image, image, offset, position};
 use super::property::{Longhand, Value, color, keyword, length, non_negative_length};
@@ -22,6 +23,57 @@ pub enum BoxArea {
     Content,
     /// The shapes of its letters.
     Text,
+    /// Everything, in and around the box.
+    All,
+}
+
+/// What part of a mask's picture says how much shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskMode {
+    /// Whichever suits the kind of picture.
+    MatchSource,
+    Alpha,
+    Luminance,
+}
+
+/// How a mask goes together with those below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Composite {
+    Add,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+/// The properties that make up the layers of a background or a mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LayerPart {
+    Image,
+    X,
+    Y,
+    Size,
+    Repeat,
+    Attachment,
+    Origin,
+    Clip,
+    Mode,
+    Composite,
+}
+
+impl LayerPart {
+    pub const BACKGROUND: [Self; 8] =
+        [Self::Image, Self::X, Self::Y, Self::Size, Self::Repeat, Self::Attachment, Self::Origin, Self::Clip];
+    pub const MASK: [Self; 9] = [
+        Self::Image,
+        Self::X,
+        Self::Y,
+        Self::Size,
+        Self::Repeat,
+        Self::Origin,
+        Self::Clip,
+        Self::Mode,
+        Self::Composite,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +94,8 @@ pub enum LayerValues {
     /// Whether the picture stays put when the page scrolls.
     Fixed(Vec<bool>),
     Areas(Vec<BoxArea>),
+    Modes(Vec<MaskMode>),
+    Composites(Vec<Composite>),
 }
 
 /// Layers are front to back. There is one for each picture; other lists repeat
@@ -56,6 +110,9 @@ pub struct BackgroundStyle {
     pub fixed: Vec<bool>,
     pub origins: Vec<BoxArea>,
     pub clips: Vec<BoxArea>,
+    /// Only for masks, like `composites`.
+    pub modes: Vec<MaskMode>,
+    pub composites: Vec<Composite>,
 }
 
 impl Default for BackgroundStyle {
@@ -69,6 +126,8 @@ impl Default for BackgroundStyle {
             fixed: vec![false],
             origins: vec![BoxArea::Padding],
             clips: vec![BoxArea::Border],
+            modes: vec![MaskMode::MatchSource],
+            composites: vec![Composite::Add],
         }
     }
 }
@@ -81,9 +140,68 @@ pub struct Layer<'a> {
     pub fixed: bool,
     pub origin: BoxArea,
     pub clip: BoxArea,
+    pub mode: MaskMode,
+    pub composite: Composite,
 }
 
 impl BackgroundStyle {
+    /// What masks start out with.
+    pub fn mask() -> Self {
+        Self { origins: vec![BoxArea::Border], ..Self::default() }
+    }
+
+    /// Copies one part of all layers.
+    pub fn copy(&mut self, part: LayerPart, from: &Self) {
+        match part {
+            LayerPart::Image => self.images.clone_from(&from.images),
+            LayerPart::X => self.x.clone_from(&from.x),
+            LayerPart::Y => self.y.clone_from(&from.y),
+            LayerPart::Size => self.sizes.clone_from(&from.sizes),
+            LayerPart::Repeat => self.repeats.clone_from(&from.repeats),
+            LayerPart::Attachment => self.fixed.clone_from(&from.fixed),
+            LayerPart::Origin => self.origins.clone_from(&from.origins),
+            LayerPart::Clip => self.clips.clone_from(&from.clips),
+            LayerPart::Mode => self.modes.clone_from(&from.modes),
+            LayerPart::Composite => self.composites.clone_from(&from.composites),
+        }
+    }
+
+    /// Sets one part of all layers.
+    pub fn set(
+        &mut self,
+        part: LayerPart,
+        values: &LayerValues,
+        color: Color,
+        length: &impl Fn(&Length) -> LengthPercentage,
+    ) {
+        match values {
+            LayerValues::Images(list) => {
+                self.images = list.iter().map(|image| image.map(color, length)).collect();
+            }
+            LayerValues::Offsets(list) => {
+                *(if part == LayerPart::X { &mut self.x } else { &mut self.y }) =
+                    list.iter().map(length).collect();
+            }
+            LayerValues::Sizes(list) => {
+                let size = |size: &BackgroundSize<Length>| match size {
+                    BackgroundSize::Cover => BackgroundSize::Cover,
+                    BackgroundSize::Contain => BackgroundSize::Contain,
+                    BackgroundSize::Sizes(sizes) => {
+                        BackgroundSize::Sizes(sizes.each_ref().map(|size| size.as_ref().map(length)))
+                    }
+                };
+                self.sizes = list.iter().map(size).collect();
+            }
+            LayerValues::Repeats(list) => self.repeats.clone_from(list),
+            LayerValues::Fixed(list) => self.fixed.clone_from(list),
+            LayerValues::Areas(list) => {
+                *(if part == LayerPart::Origin { &mut self.origins } else { &mut self.clips }) = list.clone();
+            }
+            LayerValues::Modes(list) => self.modes.clone_from(list),
+            LayerValues::Composites(list) => self.composites.clone_from(list),
+        }
+    }
+
     pub fn layer(&self, index: usize) -> Option<Layer<'_>> {
         fn pick<T>(list: &[T], index: usize) -> Option<&T> {
             list.get(index % list.len().max(1))
@@ -96,6 +214,8 @@ impl BackgroundStyle {
             fixed: *pick(&self.fixed, index)?,
             origin: *pick(&self.origins, index)?,
             clip: *pick(&self.clips, index)?,
+            mode: *pick(&self.modes, index)?,
+            composite: *pick(&self.composites, index)?,
         })
     }
 
@@ -174,8 +294,43 @@ fn clip(cursor: &mut Cursor) -> Option<BoxArea> {
     area(cursor).or_else(|| keyword(cursor, &[("text", BoxArea::Text)]))
 }
 
+/// The boxes of masks, which also have names from SVG.
+fn mask_area(cursor: &mut Cursor) -> Option<BoxArea> {
+    let svg =
+        [("fill-box", BoxArea::Content), ("stroke-box", BoxArea::Border), ("view-box", BoxArea::Border)];
+    area(cursor).or_else(|| keyword(cursor, &svg))
+}
+
+fn mask_clip(cursor: &mut Cursor) -> Option<BoxArea> {
+    mask_area(cursor).or_else(|| keyword(cursor, &[("no-clip", BoxArea::All), ("text", BoxArea::Text)]))
+}
+
+fn mode(cursor: &mut Cursor) -> Option<MaskMode> {
+    let words = [
+        ("match-source", MaskMode::MatchSource),
+        ("alpha", MaskMode::Alpha),
+        ("luminance", MaskMode::Luminance),
+    ];
+    keyword(cursor, &words)
+}
+
+fn composite(cursor: &mut Cursor) -> Option<Composite> {
+    let words = [
+        ("add", Composite::Add),
+        ("subtract", Composite::Subtract),
+        ("intersect", Composite::Intersect),
+        ("exclude", Composite::Exclude),
+        // The names that go with the old prefix.
+        ("source-over", Composite::Add),
+        ("source-out", Composite::Subtract),
+        ("source-in", Composite::Intersect),
+        ("xor", Composite::Exclude),
+    ];
+    keyword(cursor, &words)
+}
+
 /// The value of a property other than the shorthand.
-pub fn longhand(cursor: Cursor, property: Longhand) -> Option<Value> {
+pub fn longhand(cursor: Cursor, part: LayerPart, is_mask: bool) -> Option<Value> {
     fn list<T>(cursor: Cursor, parse: impl Fn(&mut Cursor) -> Option<T>) -> Option<Vec<T>> {
         let parts = cursor.split_commas().into_iter();
         parts
@@ -185,24 +340,26 @@ pub fn longhand(cursor: Cursor, property: Longhand) -> Option<Value> {
             })
             .collect()
     }
-    let values = match property {
-        Longhand::BackgroundImage => LayerValues::Images(list(cursor, image)?),
-        Longhand::BackgroundX => LayerValues::Offsets(list(cursor, |c| offset(c, "left", "right"))?),
-        Longhand::BackgroundY => LayerValues::Offsets(list(cursor, |c| offset(c, "top", "bottom"))?),
-        Longhand::BackgroundSize => LayerValues::Sizes(list(cursor, size)?),
-        Longhand::BackgroundRepeat => LayerValues::Repeats(list(cursor, repeat)?),
-        Longhand::BackgroundAttachment => LayerValues::Fixed(list(cursor, attachment)?),
-        Longhand::BackgroundOrigin => LayerValues::Areas(list(cursor, area)?),
-        Longhand::BackgroundClip => LayerValues::Areas(list(cursor, clip)?),
-        _ => return None,
+    let values = match part {
+        LayerPart::Image => LayerValues::Images(list(cursor, image)?),
+        LayerPart::X => LayerValues::Offsets(list(cursor, |c| offset(c, "left", "right"))?),
+        LayerPart::Y => LayerValues::Offsets(list(cursor, |c| offset(c, "top", "bottom"))?),
+        LayerPart::Size => LayerValues::Sizes(list(cursor, size)?),
+        LayerPart::Repeat => LayerValues::Repeats(list(cursor, repeat)?),
+        LayerPart::Attachment => LayerValues::Fixed(list(cursor, attachment)?),
+        LayerPart::Origin => LayerValues::Areas(list(cursor, if is_mask { mask_area } else { area })?),
+        LayerPart::Clip => LayerValues::Areas(list(cursor, if is_mask { mask_clip } else { clip })?),
+        LayerPart::Mode => LayerValues::Modes(list(cursor, mode)?),
+        LayerPart::Composite => LayerValues::Composites(list(cursor, composite)?),
     };
     Some(Value::Layers(values.into()))
 }
 
 type Parsed = Option<Vec<(Longhand, Value)>>;
 
-/// `background-position`, for both axes.
-pub fn positions(cursor: Cursor) -> Parsed {
+/// `background-position` or `mask-position`, for both axes. `property` makes
+/// either of them.
+pub fn positions(cursor: Cursor, property: fn(LayerPart) -> Longhand) -> Parsed {
     let (mut x, mut y) = (Vec::new(), Vec::new());
     for mut part in cursor.split_commas() {
         part.trim();
@@ -211,7 +368,7 @@ pub fn positions(cursor: Cursor) -> Parsed {
         y.push(down);
     }
     let value = |list| Value::Layers(LayerValues::Offsets(list).into());
-    Some(vec![(Longhand::BackgroundX, value(x)), (Longhand::BackgroundY, value(y))])
+    Some(vec![(property(LayerPart::X), value(x)), (property(LayerPart::Y), value(y))])
 }
 
 pub fn shorthand(cursor: Cursor) -> Parsed {
@@ -285,14 +442,96 @@ pub fn shorthand(cursor: Cursor) -> Parsed {
     let value = |values: LayerValues| Value::Layers(values.into());
     Some(vec![
         (Longhand::BackgroundColor, last_color),
-        (Longhand::BackgroundImage, value(LayerValues::Images(images))),
-        (Longhand::BackgroundX, value(LayerValues::Offsets(x))),
-        (Longhand::BackgroundY, value(LayerValues::Offsets(y))),
-        (Longhand::BackgroundSize, value(LayerValues::Sizes(sizes))),
-        (Longhand::BackgroundRepeat, value(LayerValues::Repeats(repeats))),
-        (Longhand::BackgroundAttachment, value(LayerValues::Fixed(fixed))),
-        (Longhand::BackgroundOrigin, value(LayerValues::Areas(origins))),
-        (Longhand::BackgroundClip, value(LayerValues::Areas(clips))),
+        (Longhand::Background(LayerPart::Image), value(LayerValues::Images(images))),
+        (Longhand::Background(LayerPart::X), value(LayerValues::Offsets(x))),
+        (Longhand::Background(LayerPart::Y), value(LayerValues::Offsets(y))),
+        (Longhand::Background(LayerPart::Size), value(LayerValues::Sizes(sizes))),
+        (Longhand::Background(LayerPart::Repeat), value(LayerValues::Repeats(repeats))),
+        (Longhand::Background(LayerPart::Attachment), value(LayerValues::Fixed(fixed))),
+        (Longhand::Background(LayerPart::Origin), value(LayerValues::Areas(origins))),
+        (Longhand::Background(LayerPart::Clip), value(LayerValues::Areas(clips))),
+    ])
+}
+
+/// The `mask` shorthand.
+pub fn mask(cursor: Cursor) -> Parsed {
+    let (mut images, mut x, mut y, mut sizes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut repeats, mut origins, mut clips) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut modes, mut composites) = (Vec::new(), Vec::new());
+    for mut part in cursor.split_commas() {
+        part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let (mut picture, mut place, mut extent, mut tiling, mut kind, mut mix) =
+            (None, None, None, None, None, None);
+        let mut areas = Vec::new();
+        while !part.is_empty() {
+            if picture.is_none()
+                && let Some(value) = image(&mut part)
+            {
+                picture = Some(value);
+            } else if place.is_none()
+                && let Some(value) = position(&mut part)
+            {
+                place = Some(value);
+                part.skip_whitespace();
+                if part.eat(&Token::Delim('/')) {
+                    part.skip_whitespace();
+                    extent = Some(size(&mut part)?);
+                }
+            } else if tiling.is_none()
+                && let Some(value) = repeat(&mut part)
+            {
+                tiling = Some(value);
+            } else if areas.len() < 2
+                && let Some(value) = mask_clip(&mut part)
+            {
+                areas.push(value);
+            } else if kind.is_none()
+                && let Some(value) = mode(&mut part)
+            {
+                kind = Some(value);
+            } else if mix.is_none()
+                && let Some(value) = composite(&mut part)
+            {
+                mix = Some(value);
+            } else {
+                return None;
+            }
+            part.skip_whitespace();
+        }
+        let [across, down] = place.unwrap_or([Length::Percent(0.0), Length::Percent(0.0)]);
+        images.push(picture.unwrap_or(Image::None));
+        x.push(across);
+        y.push(down);
+        sizes.push(extent.unwrap_or(BackgroundSize::Sizes([None, None])));
+        repeats.push(tiling.unwrap_or([Repeat::Repeat; 2]));
+        modes.push(kind.unwrap_or(MaskMode::MatchSource));
+        composites.push(mix.unwrap_or(Composite::Add));
+        let only_clips = |area: &BoxArea| matches!(area, BoxArea::All | BoxArea::Text);
+        // One box is for both, unless it is only valid for clipping.
+        let (origin, clip) = match areas.as_slice() {
+            [] => (BoxArea::Border, BoxArea::Border),
+            [one] if only_clips(one) => (BoxArea::Border, *one),
+            [one] => (*one, *one),
+            [first, second, ..] if only_clips(first) => (*second, *first),
+            [first, second, ..] => (*first, *second),
+        };
+        origins.push(origin);
+        clips.push(clip);
+    }
+    let value = |part, values: LayerValues| (Longhand::Mask(part), Value::Layers(values.into()));
+    Some(vec![
+        value(LayerPart::Image, LayerValues::Images(images)),
+        value(LayerPart::X, LayerValues::Offsets(x)),
+        value(LayerPart::Y, LayerValues::Offsets(y)),
+        value(LayerPart::Size, LayerValues::Sizes(sizes)),
+        value(LayerPart::Repeat, LayerValues::Repeats(repeats)),
+        value(LayerPart::Origin, LayerValues::Areas(origins)),
+        value(LayerPart::Clip, LayerValues::Areas(clips)),
+        value(LayerPart::Mode, LayerValues::Modes(modes)),
+        value(LayerPart::Composite, LayerValues::Composites(composites)),
     ])
 }
 

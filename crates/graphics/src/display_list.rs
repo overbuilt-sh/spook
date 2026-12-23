@@ -1,4 +1,5 @@
 use crate::{Bitmap, Gradient};
+use spook_css::background::Composite;
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
@@ -52,6 +53,15 @@ impl Tiling {
     pub fn once(tile: [f32; 4]) -> Self {
         Self { tile, gap: [0.0; 2] }
     }
+}
+
+/// How much of what it covers a drawing lets through.
+pub struct MaskLayer {
+    pub items: Vec<DisplayItem>,
+    /// Whether brightness counts, and not only how opaque it is.
+    pub luminance: bool,
+    /// How this goes together with the masks below it.
+    pub composite: Composite,
 }
 
 /// Rectangles are `[x, y, width, height]` in CSS pixels.
@@ -121,6 +131,8 @@ pub enum DisplayItem {
     },
     /// The same, but shows only what is inside the letters of a text.
     PushClipText(Rc<[TextRun]>),
+    /// Shows what follows only as much as the masks say, topmost first.
+    PushMask(Rc<[MaskLayer]>),
     /// Shows what follows only inside of a path in CSS pixels.
     PushClipPath {
         path: Rc<[OutlineCommand]>,

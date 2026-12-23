@@ -1,7 +1,10 @@
 use crate::canvas::{Bounds, Canvas, intersect};
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
-use crate::{DisplayItem, DisplayList, Gradient, LineCap, LineJoin, Radii, Stroke, TextRun, Tiling};
+use crate::{
+    DisplayItem, DisplayList, Gradient, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
+};
+use spook_css::background::Composite;
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
@@ -88,6 +91,12 @@ impl Rasterizer {
                 DisplayItem::PushOpacity(opacity) => {
                     canvas.push_opacity(*opacity, &items[index + 1..]);
                 }
+                DisplayItem::PushMask(layers) => {
+                    let transform = canvas.transform;
+                    canvas.push_mask(&items[index + 1..], |corner, size| {
+                        self.mask(fonts, layers, transform, corner, size)
+                    });
+                }
                 DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
                 DisplayItem::PushFixed => canvas.push_fixed(),
                 DisplayItem::Pop => canvas.pop(),
@@ -114,6 +123,48 @@ impl Rasterizer {
         inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
         self.items(&mut inner, fonts, items);
         place.fill(canvas, &pixmap);
+    }
+
+    /// Draws masks for an area whose top left corner is a point in device
+    /// pixels: <https://drafts.fxtf.org/css-masking/#the-mask-composite>
+    fn mask(
+        &mut self,
+        fonts: &Fonts,
+        layers: &[MaskLayer],
+        transform: Transform,
+        [left, top]: [i32; 2],
+        [width, height]: [u32; 2],
+    ) -> Option<Mask> {
+        let mut result = Mask::new(width, height)?;
+        for (index, layer) in layers.iter().enumerate().rev() {
+            let mut pixmap = Pixmap::new(width, height)?;
+            let mut canvas = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+            canvas.transform = transform.post_translate(-left as f32, -top as f32);
+            self.items(&mut canvas, fonts, &layer.items);
+            let mut mask = Mask::new(width, height)?;
+            for (value, pixel) in mask.data_mut().iter_mut().zip(pixmap.pixels()) {
+                let [red, green, blue] = [pixel.red(), pixel.green(), pixel.blue()].map(f32::from);
+                *value = match layer.luminance {
+                    true => (red * 0.2126 + green * 0.7152 + blue * 0.0722).round() as u8,
+                    false => pixel.alpha(),
+                };
+            }
+            if index + 1 == layers.len() {
+                result = mask;
+                continue;
+            }
+            for (below, above) in result.data_mut().iter_mut().zip(mask.data()) {
+                let (a, b) = (u32::from(*above), u32::from(*below));
+                let value = match layer.composite {
+                    Composite::Add => 255 * a + b * (255 - a),
+                    Composite::Subtract => a * (255 - b),
+                    Composite::Intersect => a * b,
+                    Composite::Exclude => a * (255 - b) + b * (255 - a),
+                };
+                *below = ((value + 127) / 255) as u8;
+            }
+        }
+        Some(result)
     }
 
     /// Makes the letters of a text the clip for what follows.

@@ -27,6 +27,8 @@ impl Areas<'_> {
         let border = self.fragment.border;
         match area {
             BoxArea::Border => Edges::all(0.0),
+            // Larger than anything that shows.
+            BoxArea::All => Edges::all(-1e5),
             BoxArea::Padding | BoxArea::Text => border,
             BoxArea::Content => {
                 let padding = self.fragment.style.padding.map(|p| p.resolve(self.border_box.width).max(0.0));

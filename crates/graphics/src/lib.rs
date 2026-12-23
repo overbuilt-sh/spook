@@ -12,6 +12,8 @@ mod shadow;
 mod shapes;
 
 pub use bitmap::Bitmap;
-pub use display_list::{DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke, TextRun, Tiling};
+pub use display_list::{
+    DisplayItem, DisplayList, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
+};
 pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;

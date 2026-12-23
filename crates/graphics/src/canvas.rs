@@ -49,7 +49,13 @@ struct Layer {
     pixmap: Pixmap,
     left: i32,
     top: i32,
-    opacity: f32,
+    effect: Effect,
+}
+
+/// What happens to a layer when it is done.
+enum Effect {
+    Opacity(f32),
+    Mask(Mask),
 }
 
 enum Undo {
@@ -258,25 +264,43 @@ impl<'a> Canvas<'a> {
     pub fn push_opacity(&mut self, opacity: f32, items: &[DisplayItem]) {
         let opacity = opacity.clamp(0.0, 1.0);
         let (bounds, count) = self.group(items);
-        let [left, top, right, bottom] = intersect(bounds, self.visible());
         // A single thing cannot overlap itself, so it needs no layer.
-        let layer = if count < 2 || is_empty([left, top, right, bottom]) || self.layers.len() >= MAX_LAYERS {
-            None
-        } else {
-            let (left, top) = (left.floor(), top.floor());
-            let size = ((right.ceil() - left) as u32, (bottom.ceil() - top) as u32);
-            Pixmap::new(size.0, size.1).map(|pixmap| (pixmap, left as i32, top as i32))
-        };
-        match layer {
-            Some((pixmap, left, top)) => {
-                self.layers.push(Layer { pixmap, left, top, opacity });
-                self.undo.push(Undo::Layer);
-            }
-            None => {
-                self.undo.push(Undo::Alpha(self.alpha));
-                self.alpha *= opacity;
-            }
+        if count < 2 || !self.push_layer(bounds, Effect::Opacity(opacity)) {
+            self.undo.push(Undo::Alpha(self.alpha));
+            self.alpha *= opacity;
         }
+    }
+
+    /// Shows what follows only as much as a mask says. `draw` makes the mask
+    /// for an area of the canvas.
+    pub fn push_mask(
+        &mut self,
+        items: &[DisplayItem],
+        draw: impl FnOnce([i32; 2], [u32; 2]) -> Option<Mask>,
+    ) {
+        let (bounds, _) = self.group(items);
+        let is_layer = self.push_layer(bounds, Effect::Opacity(0.0));
+        if let Some(layer) = self.layers.last_mut().filter(|_| is_layer) {
+            let size = [layer.pixmap.width(), layer.pixmap.height()];
+            layer.effect = draw([layer.left, layer.top], size).map_or(Effect::Opacity(0.0), Effect::Mask);
+        } else {
+            // There is nothing to see, or too much to keep track of.
+            self.push_clip_all();
+        }
+    }
+
+    /// Makes a layer for what draws within `bounds`, unless that is nothing.
+    fn push_layer(&mut self, bounds: Bounds, effect: Effect) -> bool {
+        let [left, top, right, bottom] = intersect(bounds, self.visible());
+        if is_empty([left, top, right, bottom]) || self.layers.len() >= MAX_LAYERS {
+            return false;
+        }
+        let (left, top) = (left.floor(), top.floor());
+        let size = ((right.ceil() - left) as u32, (bottom.ceil() - top) as u32);
+        let Some(pixmap) = Pixmap::new(size.0, size.1) else { return false };
+        self.layers.push(Layer { pixmap, left: left as i32, top: top as i32, effect });
+        self.undo.push(Undo::Layer);
+        true
     }
 
     /// Roughly where a group draws, and how many things it has.
@@ -320,6 +344,7 @@ impl<'a> Canvas<'a> {
                 DisplayItem::PushClip { .. }
                 | DisplayItem::PushClipText(_)
                 | DisplayItem::PushClipPath { .. }
+                | DisplayItem::PushMask(_)
                 | DisplayItem::PushOpacity(_) => transforms.push(transform),
                 DisplayItem::Pop => {
                     transforms.pop();
@@ -338,8 +363,12 @@ impl<'a> Canvas<'a> {
             Some(Undo::Transform(transform)) => self.transform = transform,
             Some(Undo::Alpha(alpha)) => self.alpha = alpha,
             Some(Undo::Layer) => {
-                let Some(layer) = self.layers.pop() else { return };
-                let paint = PixmapPaint { opacity: layer.opacity, ..PixmapPaint::default() };
+                let Some(mut layer) = self.layers.pop() else { return };
+                let mut paint = PixmapPaint::default();
+                match &layer.effect {
+                    Effect::Opacity(opacity) => paint.opacity = *opacity,
+                    Effect::Mask(mask) => layer.pixmap.apply_mask(mask),
+                }
                 let picture = layer.pixmap.as_ref();
                 let draw = |target: &mut PixmapMut, left, top| {
                     let (x, y) = (layer.left - left, layer.top - top);
