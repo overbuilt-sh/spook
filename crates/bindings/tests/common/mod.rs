@@ -1,17 +1,30 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, StorageArea, World, open,
+    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, StorageArea,
+    World, open,
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
 type Storage = Rc<StorageArea>;
+
+/// What there is on the network, by address, with its type.
+#[derive(Clone, Default)]
+pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>);
+
+impl Loader for Resources {
+    fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
+        done(Ok(self.answer(&request)));
+    }
+    fn wake(&self) {}
+}
 
 thread_local! {
     /// How often pages of this test collect garbage; see `Limits::stress_gc`.
@@ -20,7 +33,7 @@ thread_local! {
 
 #[derive(Default)]
 pub struct Host {
-    pub resources: RefCell<HashMap<String, (String, String)>>,
+    pub resources: Resources,
     pub log: RefCell<Vec<String>>,
     pub requests: RefCell<Vec<(u64, Request)>>,
     pub seen: RefCell<Vec<Request>>,
@@ -48,8 +61,11 @@ impl Embedder for Host {
         if request.url.path().ends_with("broken") {
             Err("broken".to_owned())
         } else {
-            Ok(self.answer(&request))
+            Ok(self.resources.answer(&request))
         }
+    }
+    fn loader(&self) -> Arc<dyn Loader> {
+        Arc::new(self.resources.clone())
     }
     fn navigate(&self, navigation: Navigation) {
         self.navigations.borrow_mut().push(navigation);
@@ -134,11 +150,15 @@ impl Embedder for Host {
     }
 }
 
-impl Host {
+impl Resources {
+    pub fn insert(&self, address: String, content: (String, String)) {
+        self.0.lock().unwrap().insert(address, content);
+    }
+
     fn answer(&self, request: &Request) -> Response {
         let mut address = request.url.clone();
         address.set_fragment(None);
-        let known = self.resources.borrow().get(address.as_str()).cloned();
+        let known = self.0.lock().unwrap().get(address.as_str()).cloned();
         let status = if known.is_some() { 200 } else { 404 };
         let (kind, body) = known.unwrap_or_default();
         Response {
@@ -186,7 +206,7 @@ impl Page {
                 _ => "text/plain",
             };
             let address = format!("https://example.org/dir/{name}");
-            host.resources.borrow_mut().insert(address, (kind.to_owned(), (*content).to_owned()));
+            host.resources.insert(address, (kind.to_owned(), (*content).to_owned()));
         }
         let document = Rc::new(RefCell::new(Document::new()));
         let limits = Limits { stress_gc: STRESS.get(), ..Limits::default() };
@@ -211,7 +231,7 @@ impl Page {
             let requests = self.host.requests.take();
             let answered = !requests.is_empty();
             for (id, request) in requests {
-                let answer = self.host.answer(&request);
+                let answer = self.host.resources.answer(&request);
                 self.world.respond(&mut self.vm, id, Ok(answer));
             }
             let next = self.world.run(&mut self.vm, Duration::from_millis(50));
@@ -220,7 +240,9 @@ impl Page {
             match next {
                 _ if answered || had_frame => {}
                 Some(wait) if wait < Duration::from_millis(100) => std::thread::sleep(wait),
-                _ if self.world.is_busy() => {}
+                _ if self.world.rest() < Rest::Until(Instant::now() + Duration::from_millis(100)) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 _ => return,
             }
         }

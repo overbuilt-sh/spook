@@ -134,6 +134,7 @@ pub fn fill(cx: &mut Cx, headers: Value, given: Value) -> JsResult<()> {
 }
 
 pub const HEADERS: Interface = interface("Headers")
+    .everywhere()
     .constructor(0, |cx| {
         let object = cx.construct(Headers { list: RefCell::default(), guard: Cell::new(Guard::None) })?;
         if cx.has(0) {

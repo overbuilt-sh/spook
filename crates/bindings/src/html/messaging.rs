@@ -2,24 +2,260 @@
 
 use super::structured_clone::{self, Stored};
 use crate::dom::events;
+use crate::post::{Commons, Post, lock};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{JsResult, Shape, Tracer, Value};
+use crate::world::World;
+use spook_js::{JsResult, ObjectId, Shape, Tracer, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+/// A copied value, and the ports that move with it.
+pub struct Message {
+    stored: Stored,
+    ports: Vec<End>,
+}
 
 #[derive(Default)]
-struct Port {
-    other: Cell<Value>,
-    /// Messages that came before the port was started, and the ports that came with them.
-    waiting: RefCell<Vec<(Stored, Vec<Value>)>>,
+struct Side {
+    waiting: VecDeque<Message>,
+    /// Which thread it is on, and the number of the port there. Nothing while it
+    /// moves.
+    home: Option<(Arc<Post>, u64)>,
+    is_closed: bool,
+}
+
+/// What connects two ports, which may be on different threads.
+type Pipe = [Mutex<Side>; 2];
+
+/// One end of a pipe. Without it the other one is of no use.
+pub struct End {
+    pipe: Arc<Pipe>,
+    side: usize,
+}
+
+/// All pipes of a page, as messages in them can hold each other.
+#[derive(Default)]
+pub struct Pipes(Mutex<Vec<Weak<Pipe>>>);
+
+impl Pipes {
+    fn add(&self, pipe: &Arc<Pipe>) {
+        let mut all = lock(&self.0);
+        if all.len() == all.capacity() {
+            all.retain(|pipe| pipe.strong_count() > 0);
+        }
+        all.push(Arc::downgrade(pipe));
+    }
+
+    /// Lets go of every message.
+    pub fn clear(&self) {
+        let all = std::mem::take(&mut *lock(&self.0));
+        for pipe in all.iter().filter_map(Weak::upgrade) {
+            pipe.iter().for_each(|side| drop_all(std::mem::take(&mut lock(side).waiting)));
+        }
+    }
+}
+
+/// Drops messages. Ports in them can have messages with ports in turn, so this
+/// does not leave that to recursion.
+fn drop_all(messages: impl IntoIterator<Item = Message>) {
+    let mut work: Vec<Message> = messages.into_iter().collect();
+    while let Some(message) = work.pop() {
+        for end in message.ports {
+            work.extend(std::mem::take(&mut end.own().waiting));
+        }
+    }
+}
+
+pub fn pipe(commons: &Commons) -> [End; 2] {
+    let pipe = Arc::new([Mutex::default(), Mutex::default()]);
+    commons.pipes.add(&pipe);
+    [0, 1].map(|side| End { pipe: pipe.clone(), side })
+}
+
+impl End {
+    fn own(&self) -> MutexGuard<'_, Side> {
+        lock(&self.pipe[self.side])
+    }
+
+    fn other(&self) -> MutexGuard<'_, Side> {
+        lock(&self.pipe[1 - self.side])
+    }
+
+    /// Leaves a message at the other end.
+    fn send(&self, world: &Rc<World>, message: Message) {
+        let is_lost = message.ports.iter().any(|end| Arc::ptr_eq(&end.pipe, &self.pipe));
+        let mut other = self.other();
+        if is_lost || other.is_closed {
+            drop(other);
+            return drop_all([message]);
+        }
+        other.waiting.push_back(message);
+        let home = other.home.clone();
+        drop(other);
+        let Some((post, id)) = home else { return };
+        if Arc::ptr_eq(&post, &world.post) {
+            world.message_came(id);
+        } else {
+            post.send(move |world, _| world.message_came(id));
+        }
+    }
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        let messages = {
+            let mut own = self.own();
+            own.is_closed = true;
+            own.home = None;
+            std::mem::take(&mut own.waiting)
+        };
+        drop_all(messages);
+        let home = self.other().home.clone();
+        if let Some((post, id)) = home {
+            post.send(move |world, _| world.port_ended(id));
+        }
+    }
+}
+
+/// What a `MessagePort` holds, or a worker or its global object, which are ports
+/// of a kind.
+#[derive(Default)]
+pub struct Port {
+    /// Nothing once it was closed or sent elsewhere.
+    end: RefCell<Option<End>>,
+    id: u64,
     started: Cell<bool>,
-    closed: Cell<bool>,
+    /// The object at the other end, if that is on this thread.
+    peer: Cell<Option<ObjectId>>,
 }
 
 impl State for Port {
     fn trace(&self, tracer: &mut Tracer) {
-        tracer.value(self.other.get());
-        self.waiting.borrow().iter().flat_map(|(_, ports)| ports).for_each(|v| tracer.value(*v));
+        self.peer.get().into_iter().for_each(|peer| tracer.object(peer));
+    }
+}
+
+/// A port that is in use, and the object that gets its events.
+#[derive(Clone)]
+pub struct Known {
+    port: Rc<Port>,
+    object: ObjectId,
+    pub realm: u32,
+}
+
+impl Known {
+    pub fn trace(&self, world: &World, tracer: &mut Tracer) {
+        let end = self.port.end.borrow();
+        let Some(end) = end.as_ref().filter(|_| self.port.started.get()) else { return };
+        let has_messages = !end.own().waiting.is_empty();
+        let other = end.other();
+        let is_elsewhere = other.home.as_ref().is_none_or(|(post, _)| !Arc::ptr_eq(post, &world.post));
+        if has_messages || (is_elsewhere && !other.is_closed) {
+            tracer.object(self.object);
+        }
+    }
+
+    pub fn close(&self) {
+        drop(self.port.end.take());
+    }
+
+    pub fn is_live(&self, is_live: &dyn Fn(ObjectId) -> bool) -> bool {
+        is_live(self.object)
+    }
+}
+
+impl World {
+    fn message_came(&self, id: u64) {
+        let known = self.ports.borrow().get(&id).cloned();
+        if let Some(known) = known.filter(|known| known.port.started.get()) {
+            self.take_message(known);
+        }
+    }
+
+    /// Queues the event that brings the next message.
+    fn take_message(&self, known: Known) {
+        let window = self.window_of(known.realm);
+        self.queue_for(Some(&window), vec![known.object.into()], move |cx, values| {
+            let message = known.port.end.borrow().as_ref().and_then(|end| end.own().waiting.pop_front());
+            if let Some(message) = message {
+                receive(cx, values[0], message, "", Value::Null);
+            }
+        });
+    }
+
+    fn port_ended(&self, id: u64) {
+        let Some(known) = self.ports.borrow().get(&id).cloned() else { return };
+        known.port.peer.set(None);
+        let window = self.window_of(known.realm);
+        self.queue_for(Some(&window), vec![known.object.into()], |cx, values| {
+            if cx.is(values[0], "MessagePort") {
+                events::fire(cx, values[0], "close", false, false);
+            }
+        });
+    }
+}
+
+impl Port {
+    pub fn new(world: &World, end: End) -> Self {
+        Self { end: RefCell::new(Some(end)), id: world.next_id(), ..Self::default() }
+    }
+
+    /// Lets messages come to an object of this thread.
+    pub fn settle(self: &Rc<Self>, cx: &Cx, object: ObjectId) {
+        if let Some(end) = &*self.end.borrow() {
+            end.own().home = Some((cx.world.post.clone(), self.id));
+            self.meet(&cx.world, end, Some(object));
+        }
+        let known = Known { port: self.clone(), object, realm: cx.vm.current_realm() };
+        cx.world.ports.borrow_mut().insert(self.id, known);
+    }
+
+    /// Tells the port at the other end that this one came or went.
+    fn meet(&self, world: &World, end: &End, object: Option<ObjectId>) {
+        let home = end.other().home.clone();
+        let Some((_, id)) = home.filter(|(post, _)| Arc::ptr_eq(post, &world.post)) else { return };
+        if let Some(other) = world.ports.borrow().get(&id) {
+            other.port.peer.set(object);
+            self.peer.set(object.map(|_| other.object));
+        }
+    }
+
+    pub fn start(&self, cx: &Cx) {
+        if self.started.replace(true) {
+            return;
+        }
+        let count = self.end.borrow().as_ref().map_or(0, |end| end.own().waiting.len());
+        let known = cx.world.ports.borrow().get(&self.id).cloned();
+        if let Some(known) = known {
+            (0..count).for_each(|_| cx.world.take_message(known.clone()));
+        }
+    }
+
+    /// Takes the end away, to close it or to send it elsewhere.
+    pub fn take(&self, world: &World) -> Option<End> {
+        let end = self.end.take()?;
+        self.meet(world, &end, None);
+        self.peer.set(None);
+        end.own().home = None;
+        world.ports.borrow_mut().remove(&self.id);
+        Some(end)
+    }
+
+    /// `postMessage(message, transfer)`
+    pub fn post(&self, cx: &mut Cx) -> JsResult {
+        let moved = transfer_list(cx, 1)?;
+        if moved.contains(&cx.this) {
+            return cx.throw("DataCloneError", "A port cannot be sent through itself");
+        }
+        let message = pack(cx, cx.arg(0), &moved)?;
+        let end = self.end.borrow();
+        if let Some(end) = &*end {
+            end.send(&cx.world, message);
+        }
+        Ok(Value::Undefined)
     }
 }
 
@@ -31,14 +267,21 @@ impl State for Channel {
     }
 }
 
+/// The object for a port that came from somewhere.
+pub fn open(cx: &mut Cx, end: End) -> JsResult {
+    let port = Port::new(&cx.world, end);
+    let object = cx.create("MessagePort", port)?;
+    if let (Some(port), Value::Object(object)) = (cx.state_of::<Port>(object), object) {
+        port.settle(cx, object);
+    }
+    Ok(object)
+}
+
 pub const MESSAGE_CHANNEL: Interface = interface("MessageChannel")
+    .everywhere()
     .constructor(0, |cx| {
-        let ports = [cx.create("MessagePort", Port::default())?, cx.create("MessagePort", Port::default())?];
-        for (port, other) in [(ports[0], ports[1]), (ports[1], ports[0])] {
-            if let Some(port) = cx.state_of::<Port>(port) {
-                port.other.set(other);
-            }
-        }
+        let [first, second] = pipe(&cx.world.commons);
+        let ports = [open(cx, first)?, open(cx, second)?];
         cx.construct(Channel(ports))
     })
     .members(&[
@@ -46,30 +289,15 @@ pub const MESSAGE_CHANNEL: Interface = interface("MessageChannel")
         Get("port2", |cx| Ok(cx.state::<Channel>()?.0[1])),
     ]);
 
-pub const MESSAGE_PORT: Interface = interface("MessagePort").extends("EventTarget").members(&[
-    Method("postMessage", 1, |cx| {
-        let port = cx.state::<Port>()?;
-        let moved = transfer_list(cx, 1)?;
-        if moved.contains(&cx.this) {
-            return cx.throw("DataCloneError", "A port cannot be sent through itself");
-        }
-        let (stored, ports) = send(cx, cx.arg(0), &moved)?;
-        let other = port.other.get();
-        if let Some(target) = cx.state_of::<Port>(other).filter(|t| !t.closed.get() && !port.closed.get()) {
-            if target.started.get() {
-                deliver(cx, other, stored, ports);
-            } else {
-                target.waiting.borrow_mut().push((stored, ports));
-            }
-        }
-        Ok(Value::Undefined)
-    }),
+pub const MESSAGE_PORT: Interface = interface("MessagePort").everywhere().extends("EventTarget").members(&[
+    Method("postMessage", 1, |cx| cx.state::<Port>()?.post(cx)),
     Method("start", 0, |cx| {
-        start(cx, cx.this);
+        cx.state::<Port>()?.start(cx);
         Ok(Value::Undefined)
     }),
     Method("close", 0, |cx| {
-        cx.state::<Port>()?.closed.set(true);
+        let port = cx.state::<Port>()?;
+        drop(port.take(&cx.world));
         Ok(Value::Undefined)
     }),
     // Setting it starts the port.
@@ -78,7 +306,7 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").extends("EventTarge
         |cx| super::handlers::get(cx, "message"),
         |cx| {
             super::handlers::set(cx, "message")?;
-            start(cx, cx.this);
+            cx.state::<Port>()?.start(cx);
             Ok(Value::Undefined)
         },
     ),
@@ -86,33 +314,26 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").extends("EventTarge
     Handler("onclose"),
 ]);
 
-fn start(cx: &mut Cx, port: Value) {
-    let Some(state) = cx.state_of::<Port>(port) else { return };
-    if !state.started.replace(true) {
-        for (stored, ports) in state.waiting.take() {
-            deliver(cx, port, stored, ports);
-        }
-    }
+fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
+    let Message { stored, ports } = message;
+    let ports: Vec<Value> = ports.into_iter().filter_map(|end| open(cx, end).ok()).collect();
+    cx.hold(&ports);
+    let data = structured_clone::load_with(cx, &stored, &ports);
+    deliver(cx, target, data, ports, origin, source);
 }
 
-/// Queues the event that brings a message.
-fn deliver(cx: &mut Cx, target: Value, stored: Stored, ports: Vec<Value>) {
-    let mut values = vec![target];
-    values.extend(ports);
-    cx.queue(values, move |cx, values| {
-        let is_closed = cx.state_of::<Port>(values[0]).is_some_and(|p| p.closed.get());
-        if !is_closed {
-            receive(cx, values[0], &stored, &values[1..], "", Value::Null);
-        }
-    });
-}
-
-fn receive(cx: &mut Cx, target: Value, stored: &Stored, ports: &[Value], origin: &str, source: Value) {
-    let (kind, data) = match structured_clone::load_with(cx, stored, ports) {
+/// Fires the event for a message that was read, or could not be.
+pub fn deliver(cx: &mut Cx, target: Value, data: JsResult, ports: Vec<Value>, origin: &str, source: Value) {
+    let (kind, data) = match data {
         Ok(data) => ("message", data),
         Err(_) => ("messageerror", Value::Null),
     };
-    let ports = cx.vm.new_array(ports.to_vec());
+    cx.hold(&[data]);
+    let ports = cx.vm.new_array(ports);
+    if let Ok(freeze) = cx.vm.builtin("Object.freeze") {
+        let result = cx.vm.call(freeze, Value::Undefined, &[ports.into()]);
+        cx.check(result);
+    }
     let origin = cx.vm.new_string(origin);
     let fields = [("data", data), ("ports", ports.into()), ("origin", origin), ("source", source)];
     let event = events::create(cx, "MessageEvent", kind, [false; 3], &fields);
@@ -124,27 +345,31 @@ fn transfer_list(cx: &mut Cx, index: usize) -> JsResult<Vec<Value>> {
     let Value::Object(object) = cx.arg(index) else { return Ok(Vec::new()) };
     let is_list = !cx.vm.iterator_method(object.into())?.is_nullish();
     let list = if is_list { Some(object.into()) } else { cx.member(Some(object), "transfer")? };
-    list.map_or(Ok(Vec::new()), |list| cx.vm.values_of(list))
+    let list = list.map_or(Ok(Vec::new()), |list| cx.vm.values_of(list))?;
+    if list.iter().any(|value| value.as_object().is_none()) {
+        return cx.type_error("Only objects can be moved");
+    }
+    Ok(list)
 }
 
 /// Copies a message, and takes away what moves with it.
-fn send(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<(Stored, Vec<Value>)> {
+fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
     let mut ports = Vec::new();
     for (index, value) in moved.iter().enumerate() {
         let is_buffer = value.as_object().is_some_and(|o| matches!(cx.vm.shape(o), Shape::ArrayBuffer));
-        let is_port = cx.state_of::<Port>(*value).is_some_and(|p| !p.closed.get());
-        if !(is_buffer || is_port) || moved[..index].contains(value) {
+        let port = cx.state_of::<Port>(*value).filter(|port| port.end.borrow().is_some());
+        if !(is_buffer || port.is_some()) || moved[..index].contains(value) {
             return cx.throw("DataCloneError", "This object cannot be moved");
         }
-        if is_port {
-            ports.push(*value);
-        }
+        ports.extend(port.map(|port| (*value, port)));
     }
-    let stored = structured_clone::store(cx, value, &ports)?;
-    for buffer in moved.iter().filter(|v| !ports.contains(v)).filter_map(|v| v.as_object()) {
+    let objects: Vec<Value> = ports.iter().map(|(value, _)| *value).collect();
+    let stored = structured_clone::store(cx, value, &objects)?;
+    for buffer in moved.iter().filter(|v| !objects.contains(v)).filter_map(|v| v.as_object()) {
         cx.vm.detach_array_buffer(buffer);
     }
-    Ok((stored, ports))
+    let ports = ports.iter().filter_map(|(_, port)| port.take(&cx.world)).collect();
+    Ok(Message { stored, ports })
 }
 
 /// `window.postMessage(message, targetOrigin, transfer)`
@@ -172,12 +397,12 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
             Err(_) => return cx.throw("SyntaxError", "The target origin is not an address"),
         },
     };
-    let (stored, ports) = send(cx, cx.arg(0), &moved)?;
+    let message = pack(cx, cx.arg(0), &moved)?;
     if fits {
         let origin = source.origin.ascii_serialization();
-        cx.world.queue_for(Some(&window.clone()), ports, move |cx, ports| {
+        cx.world.queue_for(Some(&window.clone()), Vec::new(), move |cx, _| {
             let source = source.navigable.value(cx);
-            receive(cx, window.this.into(), &stored, ports, &origin, source);
+            receive(cx, window.this.into(), message, &origin, source);
         });
     }
     Ok(Value::Undefined)
@@ -186,6 +411,8 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
 /// `structuredClone(value, options)`
 pub fn structured_clone(cx: &mut Cx) -> JsResult {
     let moved = transfer_list(cx, 1)?;
-    let (stored, ports) = send(cx, cx.arg(0), &moved)?;
+    let Message { stored, ports } = pack(cx, cx.arg(0), &moved)?;
+    let ports = ports.into_iter().map(|end| open(cx, end)).collect::<JsResult<Vec<_>>>()?;
+    cx.hold(&ports);
     structured_clone::load_with(cx, &stored, &ports)
 }

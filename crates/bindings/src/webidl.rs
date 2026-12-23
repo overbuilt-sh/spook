@@ -98,6 +98,18 @@ pub struct Interface {
     pub class: Option<fn() -> Rc<dyn HostClass>>,
     /// Another name for the interface object.
     pub alias: Option<&'static str>,
+    pub exposed: Exposed,
+}
+
+/// Whose scripts see the name of an interface:
+/// <https://webidl.spec.whatwg.org/#Exposed>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exposed {
+    Window,
+    Worker,
+    /// Only where it is the interface of the global object.
+    Itself,
+    Everywhere,
 }
 
 pub const fn interface(name: &'static str) -> Interface {
@@ -110,6 +122,7 @@ pub const fn interface(name: &'static str) -> Interface {
         unscopable: &[],
         class: None,
         alias: None,
+        exposed: Exposed::Window,
     }
 }
 
@@ -136,6 +149,18 @@ impl Interface {
 
     pub const fn class(self, class: fn() -> Rc<dyn HostClass>) -> Self {
         Self { class: Some(class), ..self }
+    }
+
+    pub const fn everywhere(self) -> Self {
+        Self { exposed: Exposed::Everywhere, ..self }
+    }
+
+    pub const fn in_itself(self) -> Self {
+        Self { exposed: Exposed::Itself, ..self }
+    }
+
+    pub const fn in_workers(self) -> Self {
+        Self { exposed: Exposed::Worker, ..self }
     }
 
     pub const fn alias(self, alias: &'static str) -> Self {
@@ -234,8 +259,13 @@ fn enter(vm: &mut Vm, world: Rc<World>, call: &Call, this: Value, id: u16, lengt
     result
 }
 
-/// Makes the prototypes and interface objects of the current realm.
-pub fn install(vm: &mut Vm, interfaces: &'static [&'static Interface]) -> (Vec<ObjectId>, Vec<Value>) {
+/// Makes the prototypes and interface objects of the current realm, whose global
+/// object has the interface `scope`.
+pub fn install(
+    vm: &mut Vm,
+    interfaces: &'static [&'static Interface],
+    scope: &str,
+) -> (Vec<ObjectId>, Vec<Value>) {
     let global = vm.global();
     let mut prototypes: Vec<ObjectId> = Vec::with_capacity(interfaces.len());
     let mut constructors: Vec<Value> = Vec::with_capacity(interfaces.len());
@@ -265,7 +295,7 @@ pub fn install(vm: &mut Vm, interfaces: &'static [&'static Interface]) -> (Vec<O
         }
         constructors.push(constructor.into());
         // The members of a global object are its own.
-        let target = if interface.name == "Window" { global } else { prototype };
+        let target = if interface.name == scope { global } else { prototype };
         for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
             install_member(vm, member, id, target, constructor, prototype);
         }
@@ -280,6 +310,15 @@ pub fn install(vm: &mut Vm, interfaces: &'static [&'static Interface]) -> (Vec<O
             }
             let key = vm.symbol_unscopables();
             vm.define_value(prototype, key, list.into(), Flags::CONFIGURABLE);
+        }
+        let is_hidden = match interface.exposed {
+            Exposed::Window => scope != "Window",
+            Exposed::Worker => scope == "Window",
+            Exposed::Itself => scope != interface.name,
+            Exposed::Everywhere => false,
+        };
+        if is_hidden {
+            continue;
         }
         for name in [Some(interface.name), interface.alias].into_iter().flatten() {
             let key = vm.key(name);

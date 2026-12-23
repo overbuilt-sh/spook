@@ -205,6 +205,7 @@ pub fn add_type(cx: &mut Cx, list: Value, kind: Option<String>) -> JsResult<()> 
 }
 
 pub const REQUEST: Interface = interface("Request")
+    .everywhere()
     .constructor(1, |cx| {
         let state = from_arguments(cx)?;
         cx.construct(state)

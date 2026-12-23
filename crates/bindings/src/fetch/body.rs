@@ -17,11 +17,12 @@ use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Bytes that are there already, or a stream. Neither if there is no body.
 #[derive(Default)]
 pub struct Body {
-    bytes: RefCell<Option<Rc<[u8]>>>,
+    bytes: RefCell<Option<Arc<[u8]>>>,
     /// Undefined until a script asks for it.
     stream: Cell<Value>,
     /// Whether the bytes were read without a stream.
@@ -32,7 +33,7 @@ pub struct Body {
 
 impl Body {
     pub fn new(bytes: Option<Vec<u8>>) -> Rc<Self> {
-        Rc::new(Self { bytes: RefCell::new(bytes.map(Rc::from)), ..Self::default() })
+        Rc::new(Self { bytes: RefCell::new(bytes.map(Arc::from)), ..Self::default() })
     }
 
     fn of_stream(stream: Value, is_from_script: bool) -> Rc<Self> {
@@ -66,7 +67,7 @@ impl Body {
     }
 
     /// The bytes, which are taken away, unless there is a stream.
-    fn take(&self) -> Option<Rc<[u8]>> {
+    fn take(&self) -> Option<Arc<[u8]>> {
         let bytes = self.bytes.borrow_mut().as_mut().map(std::mem::take);
         self.used.set(bytes.is_some());
         bytes
@@ -228,7 +229,7 @@ pub const BODY: &[Member] = &[
         let body = this_body(cx)?.0;
         body.check_usable(cx)?;
         if body.is_none() {
-            return readable::from_bytes(cx, Rc::default());
+            return readable::from_bytes(cx, Arc::default());
         }
         let stream = body.stream(cx)?;
         decoded(cx, stream)

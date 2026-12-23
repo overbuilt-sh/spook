@@ -12,46 +12,47 @@ pub struct DomException {
 
 impl State for DomException {}
 
-pub const DOM_EXCEPTION: Interface = interface("DOMException").constructor(0, construct).members(&[
-    Get("name", |cx| {
-        let state = cx.state::<DomException>()?;
-        cx.new_string(&state.name)
-    }),
-    Get("message", |cx| {
-        let state = cx.state::<DomException>()?;
-        cx.new_string(&state.message)
-    }),
-    Get("code", |cx| {
-        let state = cx.state::<DomException>()?;
-        let index = NAMES.iter().position(|(_, name)| *name == state.name);
-        Ok((index.map_or(0, |index| index + 1) as f64).into())
-    }),
-    Const("INDEX_SIZE_ERR", 1.0),
-    Const("DOMSTRING_SIZE_ERR", 2.0),
-    Const("HIERARCHY_REQUEST_ERR", 3.0),
-    Const("WRONG_DOCUMENT_ERR", 4.0),
-    Const("INVALID_CHARACTER_ERR", 5.0),
-    Const("NO_DATA_ALLOWED_ERR", 6.0),
-    Const("NO_MODIFICATION_ALLOWED_ERR", 7.0),
-    Const("NOT_FOUND_ERR", 8.0),
-    Const("NOT_SUPPORTED_ERR", 9.0),
-    Const("INUSE_ATTRIBUTE_ERR", 10.0),
-    Const("INVALID_STATE_ERR", 11.0),
-    Const("SYNTAX_ERR", 12.0),
-    Const("INVALID_MODIFICATION_ERR", 13.0),
-    Const("NAMESPACE_ERR", 14.0),
-    Const("INVALID_ACCESS_ERR", 15.0),
-    Const("VALIDATION_ERR", 16.0),
-    Const("TYPE_MISMATCH_ERR", 17.0),
-    Const("SECURITY_ERR", 18.0),
-    Const("NETWORK_ERR", 19.0),
-    Const("ABORT_ERR", 20.0),
-    Const("URL_MISMATCH_ERR", 21.0),
-    Const("QUOTA_EXCEEDED_ERR", 22.0),
-    Const("TIMEOUT_ERR", 23.0),
-    Const("INVALID_NODE_TYPE_ERR", 24.0),
-    Const("DATA_CLONE_ERR", 25.0),
-]);
+pub const DOM_EXCEPTION: Interface =
+    interface("DOMException").everywhere().constructor(0, construct).members(&[
+        Get("name", |cx| {
+            let state = cx.state::<DomException>()?;
+            cx.new_string(&state.name)
+        }),
+        Get("message", |cx| {
+            let state = cx.state::<DomException>()?;
+            cx.new_string(&state.message)
+        }),
+        Get("code", |cx| {
+            let state = cx.state::<DomException>()?;
+            let index = NAMES.iter().position(|(_, name)| *name == state.name);
+            Ok((index.map_or(0, |index| index + 1) as f64).into())
+        }),
+        Const("INDEX_SIZE_ERR", 1.0),
+        Const("DOMSTRING_SIZE_ERR", 2.0),
+        Const("HIERARCHY_REQUEST_ERR", 3.0),
+        Const("WRONG_DOCUMENT_ERR", 4.0),
+        Const("INVALID_CHARACTER_ERR", 5.0),
+        Const("NO_DATA_ALLOWED_ERR", 6.0),
+        Const("NO_MODIFICATION_ALLOWED_ERR", 7.0),
+        Const("NOT_FOUND_ERR", 8.0),
+        Const("NOT_SUPPORTED_ERR", 9.0),
+        Const("INUSE_ATTRIBUTE_ERR", 10.0),
+        Const("INVALID_STATE_ERR", 11.0),
+        Const("SYNTAX_ERR", 12.0),
+        Const("INVALID_MODIFICATION_ERR", 13.0),
+        Const("NAMESPACE_ERR", 14.0),
+        Const("INVALID_ACCESS_ERR", 15.0),
+        Const("VALIDATION_ERR", 16.0),
+        Const("TYPE_MISMATCH_ERR", 17.0),
+        Const("SECURITY_ERR", 18.0),
+        Const("NETWORK_ERR", 19.0),
+        Const("ABORT_ERR", 20.0),
+        Const("URL_MISMATCH_ERR", 21.0),
+        Const("QUOTA_EXCEEDED_ERR", 22.0),
+        Const("TIMEOUT_ERR", 23.0),
+        Const("INVALID_NODE_TYPE_ERR", 24.0),
+        Const("DATA_CLONE_ERR", 25.0),
+    ]);
 
 /// By code, starting at 1.
 const NAMES: [(u8, &str); 25] = [

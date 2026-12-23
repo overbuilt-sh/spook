@@ -39,6 +39,17 @@ fn with_bytes(cx: &mut Cx, width: u32, height: u32, bytes: Vec<u8>) -> JsResult<
     Ok(ImageData { width, height, data })
 }
 
+/// The size and pixels of an `ImageData`.
+pub fn read(cx: &mut Cx, value: Value) -> Option<(u32, u32, Vec<u8>)> {
+    let image = cx.state_of::<ImageData>(value)?;
+    Some((image.width, image.height, cx.vm.buffer_source_bytes(image.data).unwrap_or_default()))
+}
+
+pub fn image(cx: &mut Cx, width: u32, height: u32, bytes: Vec<u8>) -> JsResult {
+    let state = with_bytes(cx, width, height, bytes)?;
+    cx.create("ImageData", state)
+}
+
 fn construct(cx: &mut Cx) -> JsResult {
     let data = cx.arg(0);
     let is_array = data
@@ -65,7 +76,7 @@ fn construct(cx: &mut Cx) -> JsResult {
     cx.construct(ImageData { width, height, data })
 }
 
-pub const IMAGE_DATA: Interface = interface("ImageData").constructor(2, construct).members(&[
+pub const IMAGE_DATA: Interface = interface("ImageData").everywhere().constructor(2, construct).members(&[
     Get("width", |cx| Ok(cx.state::<ImageData>()?.width.into())),
     Get("height", |cx| Ok(cx.state::<ImageData>()?.height.into())),
     Get("data", |cx| Ok(cx.state::<ImageData>()?.data)),

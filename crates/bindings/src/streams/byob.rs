@@ -26,7 +26,7 @@ fn controller(cx: &mut Cx) -> JsResult {
     if controller.is_undefined() { cx.type_error("The request was answered already") } else { Ok(controller) }
 }
 
-pub const BYOB_REQUEST: Interface = interface("ReadableStreamBYOBRequest").members(&[
+pub const BYOB_REQUEST: Interface = interface("ReadableStreamBYOBRequest").everywhere().members(&[
     Get("view", |cx| Ok(cx.state::<ByobRequest>()?.view.get())),
     Method("respond", 1, |cx| {
         let count = whole_number(cx, cx.arg(0))?;

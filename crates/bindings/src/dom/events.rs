@@ -7,7 +7,7 @@ use spook_js::{Flags, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub const EVENT: Interface = interface("Event").constructor(1, construct).members(&[
+pub const EVENT: Interface = interface("Event").everywhere().constructor(1, construct).members(&[
     Const("NONE", 0.0),
     Const("CAPTURING_PHASE", 1.0),
     Const("AT_TARGET", 2.0),
@@ -72,7 +72,7 @@ pub const EVENT: Interface = interface("Event").constructor(1, construct).member
 ]);
 
 pub const EVENT_TARGET: Interface =
-    interface("EventTarget").constructor(0, |cx| cx.construct(())).members(&[
+    interface("EventTarget").everywhere().constructor(0, |cx| cx.construct(())).members(&[
         Method("addEventListener", 2, add_event_listener),
         Method("removeEventListener", 2, remove_event_listener),
         Method("dispatchEvent", 1, |cx| {
@@ -760,7 +760,8 @@ pub const CUSTOM_EVENT: Interface = event(
             Ok(Value::Undefined)
         }),
     ],
-);
+)
+.everywhere();
 
 /// `document.createEvent(interface)`
 pub fn create_event(cx: &mut Cx) -> JsResult {

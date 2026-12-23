@@ -200,8 +200,11 @@ impl Site {
                 (path, Response::new(200, kind, body))
             }
             Err(_) => {
-                let (file, page) = wrapper(&path, request.url.query())?;
-                (file, Response::new(200, "text/html", page.into_bytes()))
+                let made = worker_script(&path).map(|(file, text)| (file, "text/javascript", text));
+                let page =
+                    || wrapper(&path, request.url.query()).map(|(file, text)| (file, "text/html", text));
+                let (file, kind, text) = made.or_else(page)?;
+                (file, Response::new(200, kind, text.into_bytes()))
             }
         };
         self.headers(&file, request, &mut response);
@@ -373,6 +376,33 @@ fn split(text: &str, separator: char) -> Vec<String> {
     parts
 }
 
+/// Makes the script that runs another one in a worker, and says where that is.
+fn worker_script(path: &Path) -> Option<(PathBuf, String)> {
+    let name = path.file_name()?.to_str()?;
+    let (base, import) = match name.strip_suffix(".any.worker.js") {
+        Some(base) => (base, ["importScripts(\"", "\");\n"]),
+        None => (name.strip_suffix(".any.worker-module.js")?, ["import \"", "\";\n"]),
+    };
+    let base = format!("{base}.any.js");
+    let file = path.with_file_name(&base);
+    let text = String::from_utf8_lossy(&std::fs::read(&file).ok()?).into_owned();
+    let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = String::new();
+    if let Some(title) = metadata(&text, "title").next() {
+        let _ = writeln!(out, "self.META_TITLE = \"{}\";", quoted(title));
+    }
+    out.push_str("self.GLOBAL = { isWindow() { return false; }, isWorker() { return true; }, ");
+    out.push_str("isShadowRealm() { return false; } };\n");
+    let scripts = std::iter::once("/resources/testharness.js").chain(metadata(&text, "script"));
+    for script in scripts.chain([base.as_str()]) {
+        // A module needs more than a bare name.
+        let start = if script.contains('/') || import[0].starts_with("importScripts") { "" } else { "./" };
+        let _ = write!(out, "{}{start}{}{}", import[0], quoted(script), import[1]);
+    }
+    out.push_str("done();\n");
+    Some((file, out))
+}
+
 /// Makes the page that runs a script, and says where the script is.
 fn wrapper(page: &Path, query: Option<&str>) -> Option<(PathBuf, String)> {
     let name = page.file_name()?.to_str()?;
@@ -395,6 +425,7 @@ fn wrapper(page: &Path, query: Option<&str>) -> Option<(PathBuf, String)> {
     out.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
     let query = query.map_or(String::new(), |query| format!("?{query}"));
     let script = base.replace(".any.js", ".any.worker.js");
+    let module = base.replace(".any.js", ".any.worker-module.js");
     let start = match kind {
         "" => {
             out.push_str(
@@ -408,7 +439,8 @@ fn wrapper(page: &Path, query: Option<&str>) -> Option<(PathBuf, String)> {
             return Some((file, out));
         }
         "worker" => format!("new Worker(\"{script}{query}\")"),
-        "worker-module" => format!("new Worker(\"{script}{query}\", {{ type: \"module\" }})"),
+        "worker-module" => format!("new Worker(\"{module}{query}\", {{ type: \"module\" }})"),
+        "sharedworker-module" => format!("new SharedWorker(\"{module}{query}\", {{ type: \"module\" }})"),
         "sharedworker" => format!("new SharedWorker(\"{script}{query}\")"),
         // The other kinds need more than one line, and nothing here has them.
         kind => format!("(() => {{ throw new Error(\"no {kind}\"); }})()"),

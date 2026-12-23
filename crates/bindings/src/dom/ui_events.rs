@@ -246,7 +246,8 @@ pub const MESSAGE_EVENT: Interface = event(
             Ok(Value::Undefined)
         }),
     ],
-);
+)
+.everywhere();
 
 pub const ERROR_EVENT: Interface = event(
     "ErrorEvent",
@@ -257,10 +258,11 @@ pub const ERROR_EVENT: Interface = event(
         Field("colno", Long(0)),
         Field("error", Any),
     ],
-);
+)
+.everywhere();
 
 pub const REJECTION_EVENT: Interface =
-    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Any)]);
+    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Any)]).everywhere();
 
 pub const HASH_CHANGE_EVENT: Interface =
     event("HashChangeEvent", &[Field("oldURL", Str("")), Field("newURL", Str(""))]);
@@ -329,7 +331,8 @@ pub const STORAGE_EVENT: Interface = event(
 pub const PROGRESS_EVENT: Interface = event(
     "ProgressEvent",
     &[Field("lengthComputable", Bool), Field("loaded", Double(0.0)), Field("total", Double(0.0))],
-);
+)
+.everywhere();
 
 pub const ANIMATION_EVENT: Interface = event(
     "AnimationEvent",
@@ -355,7 +358,8 @@ pub const MEDIA_QUERY_EVENT: Interface =
     event("MediaQueryListEvent", &[Field("media", Str("")), Field("matches", Bool)]);
 
 pub const CLOSE_EVENT: Interface =
-    event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))]);
+    event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))])
+        .everywhere();
 
 pub const CLIPBOARD_EVENT: Interface = event("ClipboardEvent", &[Field("clipboardData", Object)]);
 

@@ -9,21 +9,25 @@ mod dom;
 mod embedder;
 mod fetch;
 mod html;
+mod post;
 mod region;
 mod streams;
 mod url_api;
 mod webidl;
 mod window;
+mod workers;
 mod world;
 
 pub use embedder::{
-    Credentials, Embedder, Mode, Navigation, Picture, Rect, Redirect, Request, Response, ResponseKind, State,
+    Credentials, Embedder, Loader, Mode, Navigation, Picture, Rect, Redirect, Request, Response,
+    ResponseKind, State,
 };
 pub use html::canvas::SharedSurface;
 pub use html::input;
 pub use html::markup::{Markup, escape, read as read_markup};
 pub use html::script::ReadyState;
 pub use html::storage::StorageArea;
+pub use post::Rest;
 pub use region::Region;
 pub use webidl::Cx;
 pub use window::{Origin, open, shown, traversed};
@@ -196,6 +200,14 @@ const INTERFACES: &[&Interface] = &[
     &html::storage::STORAGE,
     &html::messaging::MESSAGE_CHANNEL,
     &html::messaging::MESSAGE_PORT,
+    &html::broadcast::BROADCAST_CHANNEL,
+    &workers::WORKER,
+    &workers::SHARED_WORKER,
+    &workers::WORKER_SCOPE,
+    &workers::DEDICATED_SCOPE,
+    &workers::SHARED_SCOPE,
+    &workers::WORKER_LOCATION,
+    &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
     &cssom::media::MEDIA_QUERY_LIST,
     &cssom::view::RECT_READ_ONLY,

@@ -52,6 +52,7 @@ fn value_of(cx: &mut Cx, entry: &Entry) -> Value {
 }
 
 pub const FORM_DATA: Interface = interface("FormData")
+    .everywhere()
     .constructor(0, |cx| {
         let entries = if cx.has(0) {
             let form = cx.node(0)?;

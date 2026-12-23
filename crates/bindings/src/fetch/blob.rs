@@ -8,14 +8,13 @@ use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The data of a `Blob`, or of a `File` if it has a name.
 #[derive(Clone, Debug, Default)]
 pub struct Blob {
-    pub bytes: Rc<[u8]>,
+    pub bytes: Arc<[u8]>,
     pub kind: String,
     pub name: Option<String>,
     /// In milliseconds since 1970.
@@ -60,6 +59,7 @@ fn from_parts(cx: &mut Cx, options: usize) -> JsResult<Blob> {
 }
 
 pub const BLOB: Interface = interface("Blob")
+    .everywhere()
     .constructor(0, |cx| {
         let blob = from_parts(cx, 1)?;
         cx.construct(blob)
@@ -109,6 +109,7 @@ pub const BLOB: Interface = interface("Blob")
     ]);
 
 pub const FILE: Interface = interface("File")
+    .everywhere()
     .extends("Blob")
     .constructor(2, |cx| {
         let (blob, name) = (from_parts(cx, 2)?, cx.string(1)?);
@@ -133,31 +134,38 @@ pub const FILE: Interface = interface("File")
 
 /// Blobs that have an address: <https://w3c.github.io/FileAPI/#blob-url-store>
 #[derive(Default)]
-pub struct Blobs {
-    known: RefCell<HashMap<String, Blob>>,
-    count: Cell<u64>,
-}
+pub struct Blobs(Mutex<HashMap<String, (url::Origin, Blob)>>);
 
 impl Blobs {
-    pub fn add(&self, origin: &str, blob: Blob) -> String {
-        let count = self.count.get() + 1;
-        self.count.set(count);
-        // Only this page can use it, so it need not be hard to guess.
-        let address = format!("blob:{origin}/00000000-0000-4000-8000-{count:012x}");
-        self.known.borrow_mut().insert(address.clone(), blob);
-        address
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, (url::Origin, Blob)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Frames of other origins share this, so the address must be hard to guess.
+    pub fn add(&self, origin: &url::Origin, blob: Blob) -> Option<String> {
+        let id = crate::html::navigator::random_uuid()?;
+        let address = format!("blob:{}/{id}", origin.ascii_serialization());
+        self.known().insert(address.clone(), (origin.clone(), blob));
+        Some(address)
+    }
+
+    /// Whose scripts made an address.
+    pub fn origin(&self, address: &url::Url) -> Option<url::Origin> {
+        let mut address = address.clone();
+        address.set_fragment(None);
+        self.known().get(address.as_str()).map(|(origin, _)| origin.clone())
     }
 
     pub fn remove(&self, address: &str) {
-        self.known.borrow_mut().remove(address);
+        self.known().remove(address);
     }
 
     pub fn respond(&self, request: &Request) -> Result<Response, String> {
         let mut address = request.url.clone();
         address.set_fragment(None);
-        let known = self.known.borrow();
+        let known = self.known();
         let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
-        let blob = blob.ok_or_else(|| "there is no such blob".to_owned())?;
+        let (_, blob) = blob.ok_or_else(|| "there is no such blob".to_owned())?;
         let mut headers = vec![("Content-Length".to_owned(), blob.bytes.len().to_string())];
         if !blob.kind.is_empty() {
             headers.push(("Content-Type".to_owned(), blob.kind.clone()));

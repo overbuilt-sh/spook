@@ -108,6 +108,7 @@ fn from_script(cx: &mut Cx, body: Option<(Rc<Body>, Option<String>)>) -> JsResul
 }
 
 pub const RESPONSE: Interface = interface("Response")
+    .everywhere()
     .constructor(0, |cx| {
         let body = cx.arg(0);
         let body = if body.is_nullish() { None } else { Some(from_init(cx, body, false)?) };

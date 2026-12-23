@@ -6,7 +6,7 @@
 mod context;
 mod ink;
 mod path;
-mod pixels;
+pub mod pixels;
 
 pub use context::{CONTEXT, TEXT_METRICS};
 pub use ink::{CANVAS_GRADIENT, CANVAS_PATTERN};

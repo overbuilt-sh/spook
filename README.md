@@ -45,4 +45,4 @@ scripts and modules, events, forms and text input, `fetch` with CORS, cookies, s
 
 ## Not yet
 
-Workers, animations and transitions, shadow trees on screen, scrolling inside boxes, right-to-left text.
+Animations and transitions, shadow trees on screen, scrolling inside boxes, right-to-left text.

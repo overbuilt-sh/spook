@@ -83,6 +83,7 @@ fn decoder(cx: &mut Cx) -> JsResult<Rc<Decode>> {
 }
 
 pub const TEXT_ENCODER_STREAM: Interface = interface("TextEncoderStream")
+    .everywhere()
     .constructor(0, |cx| {
         let transform = create(cx, Transformer::Encode(Rc::default()))?;
         cx.construct(Text { transform, decoder: None })
@@ -94,6 +95,7 @@ pub const TEXT_ENCODER_STREAM: Interface = interface("TextEncoderStream")
     ]);
 
 pub const TEXT_DECODER_STREAM: Interface = interface("TextDecoderStream")
+    .everywhere()
     .constructor(0, |cx| {
         let decoder = Rc::new(TextDecoder::from_arguments(cx)?);
         let transform = create(cx, Transformer::Decode(decoder.clone()))?;

@@ -347,33 +347,35 @@ fn construct(cx: &mut Cx) -> JsResult {
     Ok(stream)
 }
 
-pub const TRANSFORM_STREAM: Interface = interface("TransformStream").constructor(0, construct).members(&[
-    Get("readable", |cx| Ok(cx.state::<Transform>()?.readable.get())),
-    Get("writable", |cx| Ok(cx.state::<Transform>()?.writable.get())),
-]);
+pub const TRANSFORM_STREAM: Interface =
+    interface("TransformStream").everywhere().constructor(0, construct).members(&[
+        Get("readable", |cx| Ok(cx.state::<Transform>()?.readable.get())),
+        Get("writable", |cx| Ok(cx.state::<Transform>()?.writable.get())),
+    ]);
 
-pub const TRANSFORM_CONTROLLER: Interface = interface("TransformStreamDefaultController").members(&[
-    Get("desiredSize", |cx| {
-        let stream = cx.state::<Controller>()?.stream;
-        let controller = readable_controller(cx, stream);
-        Ok(number_or_null(data::<ReadableController>(cx, controller).desired_size(cx)))
-    }),
-    Method("enqueue", 0, |cx| {
-        let stream = cx.state::<Controller>()?.stream;
-        enqueue(cx, stream, cx.arg(0))?;
-        Ok(Value::Undefined)
-    }),
-    Method("error", 0, |cx| {
-        let stream = cx.state::<Controller>()?.stream;
-        error(cx, stream, cx.arg(0));
-        Ok(Value::Undefined)
-    }),
-    Method("terminate", 0, |cx| {
-        let stream = cx.state::<Controller>()?.stream;
-        let readable = readable_controller(cx, stream);
-        controller::close(cx, readable);
-        let reason = new_type_error(cx, "The stream was terminated");
-        error_writable(cx, stream, reason);
-        Ok(Value::Undefined)
-    }),
-]);
+pub const TRANSFORM_CONTROLLER: Interface =
+    interface("TransformStreamDefaultController").everywhere().members(&[
+        Get("desiredSize", |cx| {
+            let stream = cx.state::<Controller>()?.stream;
+            let controller = readable_controller(cx, stream);
+            Ok(number_or_null(data::<ReadableController>(cx, controller).desired_size(cx)))
+        }),
+        Method("enqueue", 0, |cx| {
+            let stream = cx.state::<Controller>()?.stream;
+            enqueue(cx, stream, cx.arg(0))?;
+            Ok(Value::Undefined)
+        }),
+        Method("error", 0, |cx| {
+            let stream = cx.state::<Controller>()?.stream;
+            error(cx, stream, cx.arg(0));
+            Ok(Value::Undefined)
+        }),
+        Method("terminate", 0, |cx| {
+            let stream = cx.state::<Controller>()?.stream;
+            let readable = readable_controller(cx, stream);
+            controller::close(cx, readable);
+            let reason = new_type_error(cx, "The stream was terminated");
+            error_writable(cx, stream, reason);
+            Ok(Value::Undefined)
+        }),
+    ]);

@@ -214,6 +214,17 @@ impl Vm {
         self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
     }
 
+    /// Whether the code of a module started to run.
+    pub fn has_module_run(&self, address: &str) -> bool {
+        let id = self.modules.by_address.get(&(self.realm, (address.to_owned(), None)));
+        id.is_some_and(|id| {
+            matches!(
+                self.modules[*id].status,
+                Status::Evaluating | Status::EvaluatingAsync | Status::Evaluated
+            )
+        })
+    }
+
     /// Gives the runtime a module it was told is `Pending`. `kind` is the same
     /// as in the call to `Hooks::load_module`.
     pub fn provide_module(&mut self, address: &str, kind: Option<&str>, source: ModuleSource) {
@@ -311,6 +322,10 @@ impl Vm {
                 return self.fail_module(id, error.into());
             }
             ModuleSource::Ready(text) => text,
+            ModuleSource::Moved(text, address) => {
+                self.modules[id].address = address;
+                text
+            }
         };
         let result = match kind {
             None => self.parse_module(id, &text),

@@ -97,7 +97,7 @@ pub fn pattern(cx: &mut Cx) -> JsResult {
 }
 
 pub const CANVAS_GRADIENT: Interface =
-    interface("CanvasGradient").members(&[Method("addColorStop", 2, |cx| {
+    interface("CanvasGradient").everywhere().members(&[Method("addColorStop", 2, |cx| {
         let (at, text) = (cx.double(0)?, cx.string(1)?);
         if !(0.0..=1.0).contains(&at) {
             return cx.throw("IndexSizeError", "The offset is not between 0 and 1");
@@ -117,7 +117,7 @@ pub const CANVAS_GRADIENT: Interface =
     })]);
 
 pub const CANVAS_PATTERN: Interface =
-    interface("CanvasPattern").members(&[Method("setTransform", 0, |cx| {
+    interface("CanvasPattern").everywhere().members(&[Method("setTransform", 0, |cx| {
         let matrix = cx.dict(0)?;
         let mut transform = super::path::IDENTITY;
         for (name, number) in ["a", "b", "c", "d", "e", "f"].into_iter().zip(&mut transform) {

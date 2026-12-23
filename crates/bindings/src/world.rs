@@ -6,21 +6,25 @@ use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{Embedder, Response};
-use crate::fetch::blob::Blobs;
+use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
 use crate::html::input::Input;
+use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
 use crate::html::script::ReadyState;
+use crate::post::{self, Commons, Post, Rest};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
+use crate::workers::{Inside, Running};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
-use spook_js::{Error, JsResult, ObjectId, Tracer, Value, Vm};
+use spook_js::{Error, JsResult, Limits, ObjectId, Tracer, Value, Vm};
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -28,6 +32,8 @@ use url::Url;
 const TASK_BUDGET: Duration = Duration::from_secs(5);
 /// The same, once a page had to be stopped before.
 const REDUCED_BUDGET: Duration = Duration::from_millis(500);
+/// Workers may take as long as they like, until they are ended.
+const WORKER_BUDGET: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 /// How often a page may be stopped before it gets no more turns.
 const MAX_STOPS: u32 = 5;
 
@@ -66,6 +72,9 @@ pub struct Pending {
 pub struct World {
     pub document: Rc<RefCell<Document>>,
     pub embedder: Rc<dyn Embedder>,
+    /// The interface of the global objects.
+    pub scope: &'static str,
+    pub limits: Limits,
     interfaces: &'static [&'static Interface],
     ids: HashMap<&'static str, u16>,
     parents: Vec<Option<u16>>,
@@ -106,10 +115,19 @@ pub struct World {
     pub surfaces: Surfaces,
     pub input: Input,
     pub watchers: Watchers,
-    pub blobs: Blobs,
     pub reactions: Reactions,
     /// Objects that have to stay although no script can reach them.
     pub kept: RefCell<Vec<ObjectId>>,
+
+    // Threads.
+    /// Where other threads leave something to do for this one.
+    pub post: Arc<Post>,
+    pub commons: Arc<Commons>,
+    /// Set if this is a worker.
+    inside: OnceCell<Inside>,
+    pub workers: RefCell<Vec<Running>>,
+    pub ports: RefCell<HashMap<u64, Known>>,
+    pub channels: RefCell<HashMap<u64, Listening>>,
 
     // Collection.
     visited: RefCell<HashSet<NodeId>>,
@@ -132,7 +150,7 @@ impl spook_js::Hooks for Hooks {
     }
 
     fn should_interrupt(&mut self) -> bool {
-        self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
+        self.0.post.is_stopped() || self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
@@ -156,7 +174,30 @@ impl World {
     pub fn new(
         document: Rc<RefCell<Document>>,
         embedder: Rc<dyn Embedder>,
-        limits: spook_js::Limits,
+        limits: Limits,
+    ) -> (Vm, Rc<Self>) {
+        let post = Post::new(Some(embedder.loader()));
+        Self::make(document, embedder, limits, "Window", post, Arc::default())
+    }
+
+    /// The world of a worker, which has no document to show.
+    pub fn for_worker(
+        embedder: Rc<dyn Embedder>,
+        limits: Limits,
+        scope: &'static str,
+        post: Arc<Post>,
+        commons: Arc<Commons>,
+    ) -> (Vm, Rc<Self>) {
+        Self::make(Rc::new(RefCell::new(Document::new())), embedder, limits, scope, post, commons)
+    }
+
+    fn make(
+        document: Rc<RefCell<Document>>,
+        embedder: Rc<dyn Embedder>,
+        limits: Limits,
+        scope: &'static str,
+        post: Arc<Post>,
+        commons: Arc<Commons>,
     ) -> (Vm, Rc<Self>) {
         let interfaces = crate::INTERFACES;
         let ids: HashMap<_, _> = interfaces.iter().enumerate().map(|(id, i)| (i.name, id as u16)).collect();
@@ -164,6 +205,8 @@ impl World {
         let world = Rc::new(Self {
             document,
             embedder,
+            scope,
+            limits,
             interfaces,
             ids,
             parents,
@@ -193,9 +236,14 @@ impl World {
             surfaces: Surfaces::default(),
             input: Input::default(),
             watchers: Watchers::default(),
-            blobs: Blobs::default(),
             reactions: Reactions::default(),
             kept: RefCell::default(),
+            post,
+            commons,
+            inside: OnceCell::new(),
+            workers: RefCell::default(),
+            ports: RefCell::default(),
+            channels: RefCell::default(),
             visited: RefCell::default(),
             doomed: RefCell::default(),
             held: RefCell::default(),
@@ -208,6 +256,14 @@ impl World {
     /// Lets go of everything, as objects and the world refer to each other. No
     /// script can run after this.
     pub fn close(&self) {
+        // Workers end with whoever started them.
+        self.workers.take();
+        self.close_channels(|_, _| true);
+        self.ports.take();
+        if !self.is_worker() {
+            self.commons.pipes.clear();
+        }
+        self.post.stop();
         self.windows.take();
         self.navigables.take();
         self.tasks.take();
@@ -215,10 +271,29 @@ impl World {
         self.pending.take();
     }
 
+    // Workers.
+
+    pub fn is_worker(&self) -> bool {
+        self.scope != "Window"
+    }
+
+    pub fn inside(&self) -> Option<&Inside> {
+        self.inside.get()
+    }
+
+    pub fn set_inside(&self, inside: Inside) {
+        _ = self.inside.set(inside);
+    }
+
+    /// Whether this is a worker that wants to end.
+    pub fn is_closing(&self) -> bool {
+        self.inside().is_some_and(|inside| inside.is_closing.get())
+    }
+
     /// Installs the interfaces in the current realm.
     pub fn install(&self, vm: &mut Vm) -> (Vec<ObjectId>, Vec<Value>) {
         prepare(vm);
-        install(vm, self.interfaces)
+        install(vm, self.interfaces, self.scope)
     }
 
     // Interfaces.
@@ -308,6 +383,15 @@ impl World {
             }
             !is_gone
         });
+        // What these leave behind may send something.
+        let ports: Vec<Known> = {
+            let mut known = self.ports.borrow_mut();
+            known.extract_if(|_, port| port.realm == window.realm).map(|(_, port)| port).collect()
+        };
+        ports.iter().for_each(Known::close);
+        self.close_channels(|_, listening| listening.realm == window.realm);
+        let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
+        drop(ended);
         vm.release_realm(window.realm);
     }
 
@@ -458,6 +542,9 @@ impl World {
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.pending.borrow().values().flat_map(|p| &p.values).for_each(|v| tracer.value(*v));
         self.kept.borrow().iter().for_each(|o| tracer.object(*o));
+        self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
+        self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
+        self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
         self.observers.trace(self, tracer);
         self.reactions.trace(tracer);
         self.watchers.trace(self, tracer);
@@ -499,6 +586,7 @@ impl World {
                 *window = None;
             }
         }
+        self.ports.borrow_mut().retain(|_, port| port.is_live(is_live));
         self.watchers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
@@ -535,7 +623,12 @@ impl World {
     pub fn task<T>(self: &Rc<Self>, vm: &mut Vm, f: impl FnOnce(&mut Cx) -> T) -> T {
         let outermost = self.deadline.get().is_none();
         if outermost {
-            let budget = if self.stops.get() > 0 { REDUCED_BUDGET } else { TASK_BUDGET };
+            let budget = match self.stops.get() {
+                // Nobody waits for these.
+                _ if self.is_worker() => WORKER_BUDGET,
+                0 => TASK_BUDGET,
+                _ => REDUCED_BUDGET,
+            };
             self.deadline.set(Some(Instant::now() + budget));
             self.patience.set(PATIENCE);
         }
@@ -591,7 +684,7 @@ impl World {
     ) -> u64 {
         let id = self.next_id();
         if request.url.scheme() == "blob" {
-            let result = self.blobs.respond(&request);
+            let result = self.commons.blobs.respond(&request);
             self.queue_for(window, values, move |cx, values| done(cx, values, result));
             return id;
         }
@@ -631,7 +724,7 @@ impl World {
         limit: Option<Duration>,
     ) -> Result<Response, String> {
         if request.url.scheme() == "blob" {
-            return self.blobs.respond(&request);
+            return self.commons.blobs.respond(&request);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
         let result = self.embedder.request_now(request, limit.unwrap_or(patience).min(patience));
@@ -659,7 +752,10 @@ impl World {
     pub fn run(self: &Rc<Self>, vm: &mut Vm, budget: Duration) -> Option<Duration> {
         let end = Instant::now() + budget;
         loop {
-            if self.is_stopped() {
+            for letter in self.post.take() {
+                letter(self, vm);
+            }
+            if self.is_stopped() || self.is_closing() {
                 return None;
             }
             let task = self.tasks.borrow_mut().pop_front();
@@ -667,9 +763,12 @@ impl World {
             if let Some(Task { run, values, window }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
+            if self.is_closing() {
+                return None;
+            }
             let ran_timer = crate::html::timers::run_due(self, vm);
             self.scripts_progress(vm);
-            if is_idle && !ran_timer && self.tasks.borrow().is_empty() {
+            if is_idle && !ran_timer && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
                 return next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
             }
@@ -725,11 +824,16 @@ impl World {
         self.is_stopped() || self.info(self.document.borrow().root()).ready.get() == ReadyState::Complete
     }
 
-    /// Whether anything is going on that may change the page by itself.
-    pub fn is_busy(&self) -> bool {
-        !self.tasks.borrow().is_empty()
+    /// What this and its workers wait for, except for the timers here.
+    pub fn rest(&self) -> Rest {
+        let sent = post::sent();
+        // These may send something and rest right after, so they come first.
+        let rest = self.workers.borrow().iter().map(Running::state).min().unwrap_or(Rest::Forever);
+        let is_busy = !self.tasks.borrow().is_empty()
             || !self.pending.borrow().is_empty()
-            || self.open_windows().iter().any(|w| !w.scripts.is_done(self, w))
+            || !self.post.is_empty()
+            || self.open_windows().iter().any(|w| !w.scripts.is_done(self, w));
+        if is_busy || post::sent() != sent { Rest::Never } else { rest }
     }
 }
 

@@ -76,7 +76,7 @@ pub fn create_bytes(cx: &mut Cx, source: Source) -> JsResult {
 }
 
 /// A byte stream over something that is there already.
-pub fn from_bytes(cx: &mut Cx, bytes: std::rc::Rc<[u8]>) -> JsResult {
+pub fn from_bytes(cx: &mut Cx, bytes: std::sync::Arc<[u8]>) -> JsResult {
     let is_empty = bytes.is_empty();
     let stream = create_bytes(cx, Source::Bytes(bytes, Default::default()))?;
     if is_empty {
@@ -185,57 +185,58 @@ fn construct(cx: &mut Cx) -> JsResult {
     Ok(stream)
 }
 
-pub const READABLE_STREAM: Interface = interface("ReadableStream").constructor(0, construct).members(&[
-    Static("from", 1, |cx| iterable::from(cx, cx.arg(0))),
-    Get("locked", |cx| Ok(is_locked(cx, cx.this).into())),
-    Async("cancel", 0, |cx| {
-        if is_locked(cx, cx.this) {
-            return cx.type_error("The stream is locked to a reader");
-        }
-        Ok(cancel(cx, cx.this, cx.arg(0)))
-    }),
-    Method("getReader", 0, |cx| {
-        let options = cx.dict(0)?;
-        match cx.member_string(options, "mode")?.as_deref() {
-            None => reader::acquire(cx, cx.this, false),
-            Some("byob") => reader::acquire(cx, cx.this, true),
-            Some(_) => cx.type_error("The mode is not known"),
-        }
-    }),
-    Method("pipeThrough", 1, |cx| {
-        let pair = cx.dict(0)?;
-        let readable = cx.member(pair, "readable")?.unwrap_or_default();
-        if !is_readable(cx, readable) {
-            return cx.type_error("The member 'readable' is not a ReadableStream");
-        }
-        cx.hold(&[readable]);
-        let writable = cx.member(pair, "writable")?.unwrap_or_default();
-        if cx.state_of::<Writable>(writable).is_none() {
-            return cx.type_error("The member 'writable' is not a WritableStream");
-        }
-        cx.hold(&[writable]);
-        let options = pipe::Options::from_argument(cx, 1)?;
-        if is_locked(cx, cx.this) || writable::is_locked(cx, writable) {
-            return cx.type_error("The stream is locked");
-        }
-        let done = pipe::pipe(cx, cx.this, writable, options)?;
-        set_handled(cx, done);
-        Ok(readable)
-    }),
-    Async("pipeTo", 1, |cx| {
-        let target = cx.arg(0);
-        if cx.state_of::<Writable>(target).is_none() {
-            return cx.type_error("The argument is not a WritableStream");
-        }
-        let options = pipe::Options::from_argument(cx, 1)?;
-        if is_locked(cx, cx.this) || writable::is_locked(cx, target) {
-            return cx.type_error("The stream is locked");
-        }
-        pipe::pipe(cx, cx.this, target, options)
-    }),
-    Method("tee", 0, |cx| {
-        let branches = tee(cx, cx.this, false)?;
-        Ok(cx.vm.new_array(branches.to_vec()).into())
-    }),
-    AsyncIterable(iterator::values),
-]);
+pub const READABLE_STREAM: Interface =
+    interface("ReadableStream").everywhere().constructor(0, construct).members(&[
+        Static("from", 1, |cx| iterable::from(cx, cx.arg(0))),
+        Get("locked", |cx| Ok(is_locked(cx, cx.this).into())),
+        Async("cancel", 0, |cx| {
+            if is_locked(cx, cx.this) {
+                return cx.type_error("The stream is locked to a reader");
+            }
+            Ok(cancel(cx, cx.this, cx.arg(0)))
+        }),
+        Method("getReader", 0, |cx| {
+            let options = cx.dict(0)?;
+            match cx.member_string(options, "mode")?.as_deref() {
+                None => reader::acquire(cx, cx.this, false),
+                Some("byob") => reader::acquire(cx, cx.this, true),
+                Some(_) => cx.type_error("The mode is not known"),
+            }
+        }),
+        Method("pipeThrough", 1, |cx| {
+            let pair = cx.dict(0)?;
+            let readable = cx.member(pair, "readable")?.unwrap_or_default();
+            if !is_readable(cx, readable) {
+                return cx.type_error("The member 'readable' is not a ReadableStream");
+            }
+            cx.hold(&[readable]);
+            let writable = cx.member(pair, "writable")?.unwrap_or_default();
+            if cx.state_of::<Writable>(writable).is_none() {
+                return cx.type_error("The member 'writable' is not a WritableStream");
+            }
+            cx.hold(&[writable]);
+            let options = pipe::Options::from_argument(cx, 1)?;
+            if is_locked(cx, cx.this) || writable::is_locked(cx, writable) {
+                return cx.type_error("The stream is locked");
+            }
+            let done = pipe::pipe(cx, cx.this, writable, options)?;
+            set_handled(cx, done);
+            Ok(readable)
+        }),
+        Async("pipeTo", 1, |cx| {
+            let target = cx.arg(0);
+            if cx.state_of::<Writable>(target).is_none() {
+                return cx.type_error("The argument is not a WritableStream");
+            }
+            let options = pipe::Options::from_argument(cx, 1)?;
+            if is_locked(cx, cx.this) || writable::is_locked(cx, target) {
+                return cx.type_error("The stream is locked");
+            }
+            pipe::pipe(cx, cx.this, target, options)
+        }),
+        Method("tee", 0, |cx| {
+            let branches = tee(cx, cx.this, false)?;
+            Ok(cx.vm.new_array(branches.to_vec()).into())
+        }),
+        AsyncIterable(iterator::values),
+    ]);

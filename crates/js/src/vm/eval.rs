@@ -55,6 +55,16 @@ impl Vm {
         })
     }
 
+    /// Whether a text is a script, without running it.
+    pub fn is_script(&mut self, text: &str) -> bool {
+        let result: JsResult<bool> = self.enter(|vm| {
+            let source = Rc::new(Source::new("", text, None));
+            let options = ParseOptions::new(Goal::Script, vm.native_stack);
+            Ok(parse(text, options).and_then(|ast| vm.build(ast, &source, None)).is_ok())
+        });
+        result.unwrap_or(false)
+    }
+
     /// `GlobalDeclarationInstantiation` up to where functions are created.
     fn declare_globals(&mut self, code: &Code, deletable: bool) -> JsResult<()> {
         let globals = &code.globals;

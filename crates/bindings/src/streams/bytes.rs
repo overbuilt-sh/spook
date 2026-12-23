@@ -547,7 +547,7 @@ pub fn pull_from(cx: &mut Cx, controller: Value, all: &[u8], taken: &Cell<usize>
     Ok(())
 }
 
-pub const BYTE_CONTROLLER: Interface = interface("ReadableByteStreamController").members(&[
+pub const BYTE_CONTROLLER: Interface = interface("ReadableByteStreamController").everywhere().members(&[
     Get("byobRequest", |cx| byob_request(cx, cx.this)),
     Get("desiredSize", |cx| Ok(number_or_null(cx.state::<Controller>()?.desired_size(cx)))),
     Method("close", 0, |cx| {

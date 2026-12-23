@@ -10,7 +10,7 @@ use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Embedder, Navigation, Picture as PictureState, Rect, Region, Request, Response, SharedSurface,
+    Embedder, Loader, Navigation, Picture as PictureState, Rect, Region, Request, Response, SharedSurface,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
@@ -573,7 +573,36 @@ fn url_decode(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Loads for the workers of a page.
+struct Background {
+    network: Network,
+    workers: Workers,
+    signal: Arc<Signal>,
+}
+
+impl Loader for Background {
+    fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
+        let network = self.network.clone();
+        self.workers.run(move || done(load(&network, &request)));
+    }
+
+    fn wake(&self) {
+        self.signal.wake();
+    }
+}
+
+fn load(network: &Network, request: &Request) -> Result<Response, String> {
+    let load = || network.fetch(request).map_err(|error| error.to_string());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
+    result.unwrap_or_else(|_| Err("loading failed".to_owned()))
+}
+
 impl Embedder for View {
+    fn loader(&self) -> Arc<dyn Loader> {
+        let (network, workers) = (self.network.clone(), self.workers.clone());
+        Arc::new(Background { network, workers, signal: self.signal.clone() })
+    }
+
     fn console(&self, level: &str, message: &str) {
         let mut messages = self.messages.borrow_mut();
         if messages.len() < MAX_MESSAGES {
@@ -584,10 +613,7 @@ impl Embedder for View {
     fn request(&self, id: u64, request: Request) {
         let (network, sender, signal) = (self.network.clone(), self.sender.clone(), self.signal.clone());
         self.workers.run(move || {
-            let load = || network.fetch(&request).map_err(|error| error.to_string());
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
-            let result = result.unwrap_or_else(|_| Err("loading failed".to_owned()));
-            if sender.send((id, result)).is_ok() {
+            if sender.send((id, load(&network, &request))).is_ok() {
                 signal.wake();
             }
         });

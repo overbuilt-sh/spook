@@ -1,0 +1,196 @@
+//! Scripts on other threads, and messages between them.
+
+mod common;
+
+use common::{Page, STRESS, output};
+
+/// Runs a script in a page, where `inside` makes a worker from the text of a function.
+fn run(source: &str) -> String {
+    let mut page = Page::new("", &[("empty.js", "")]);
+    page.run(&format!(
+        "const inside = (f, options) => new Worker(URL.createObjectURL(new Blob([`(${{f}})()`],
+             {{ type: 'text/javascript' }})), options);
+         {source}"
+    ))
+}
+
+#[test]
+fn workers_answer_messages() {
+    let page = "<script>const w = new Worker('w.js', { name: 'n' });
+        w.postMessage({ list: [1, 2], when: new Date(5) });
+        w.onmessage = e => console.log(e.data, e.origin === '', e.source, e.target === w)</script>";
+    let worker =
+        "onmessage = e => postMessage([e.data.list.length, e.data.when.getTime(), name, self === this,
+        self instanceof DedicatedWorkerGlobalScope, typeof window, typeof document, typeof Worker,
+        location.href, String(location), navigator.language, typeof navigator.javaEnabled].join(' '))";
+    assert_eq!(
+        output(page, &[("w.js", worker)]),
+        "2 5 n true true undefined undefined function https://example.org/dir/w.js \
+         https://example.org/dir/w.js en-US undefined true null true"
+    );
+}
+
+#[test]
+fn scopes_have_the_right_interfaces() {
+    let source = "const w = inside(() => {
+        const names = ['Window', 'Document', 'Node', 'Navigator', 'SharedWorker', 'WorkerNavigator', 'Blob',
+            'WorkerLocation', 'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope', 'EventTarget', 'fetch',
+            'requestIdleCallback', 'localStorage', 'setTimeout', 'importScripts', 'MessageChannel'];
+        postMessage(names.filter(n => n in self).join(' '));
+        const own = Object.getPrototypeOf(self);
+        postMessage([Object.getPrototypeOf(own) === WorkerGlobalScope.prototype, String(self),
+            self.hasOwnProperty('postMessage')].join(' '));
+      }); w.onmessage = e => console.log(e.data);
+      console.log(typeof WorkerGlobalScope, typeof WorkerNavigator)";
+    assert_eq!(
+        run(source),
+        "undefined undefined\nWorkerNavigator Blob WorkerLocation DedicatedWorkerGlobalScope EventTarget \
+         fetch setTimeout importScripts MessageChannel\ntrue [object DedicatedWorkerGlobalScope] true"
+    );
+}
+
+#[test]
+fn errors_reach_the_page() {
+    let source = "const w = inside(() => { onmessage = () => { throw new TypeError('bad') } });
+        w.onerror = e => { console.log(e.constructor.name, e.message, e.lineno, e.error); e.preventDefault() };
+        w.postMessage(1);
+        const missing = new Worker('missing.js');
+        missing.onerror = e => console.log('missing', e.constructor.name);";
+    let mut lines: Vec<String> = run(source).lines().map(str::to_owned).collect();
+    lines.sort();
+    assert_eq!(lines, ["ErrorEvent Uncaught TypeError: bad 1 null", "missing Event"]);
+    assert_eq!(
+        run("try { new Worker('http://[') } catch (e) { console.log(e.name) }
+             new Worker('https://other.example/w.js').onerror = e => console.log(e.type)"),
+        "SyntaxError\nerror"
+    );
+    let unhandled = run("inside(() => { throw new Error('alone') })");
+    assert!(unhandled.starts_with("error: Uncaught Error: alone"), "{unhandled}");
+}
+
+#[test]
+fn busy_workers_can_be_ended() {
+    let source = "const w = inside(() => { postMessage('up'); for (;;); });
+        w.onmessage = e => { console.log(e.data); w.terminate(); w.postMessage(1); console.log('over') }";
+    assert_eq!(run(source), "up\nover");
+    // The page goes away while one runs.
+    let source = "inside(() => { postMessage('up'); for (;;); }).onmessage = e => { console.log(e.data); }";
+    let mut page = Page::start("", &[]);
+    page.world.clone().task(&mut page.vm, |cx| {
+        let made = format!(
+            "const inside = f => new Worker(URL.createObjectURL(new Blob([`(${{f}})()`]))); {source}"
+        );
+        assert!(cx.vm.run_script(&made, "test.js").is_ok());
+    });
+}
+
+#[test]
+fn workers_close_themselves() {
+    let source = "const w = inside(() => { setInterval(() => postMessage('tick'), 1); let n = 0;
+            onmessage = () => { close(); postMessage('last') } });
+        let n = 0; w.onmessage = e => { if (++n == 2) w.postMessage(1); if (e.data == 'last') console.log('last') }";
+    assert_eq!(run(source), "last");
+}
+
+#[test]
+fn ports_and_buffers_move_between_threads() {
+    let source = "const w = inside(() => { onmessage = e => { const [port] = e.ports;
+            port.onmessage = e => { const bytes = new Uint8Array(e.data); bytes[0]++;
+                port.postMessage(e.data, [e.data]) };
+            port.postMessage('ready') } });
+        const { port1, port2 } = new MessageChannel(), buffer = new ArrayBuffer(3);
+        w.postMessage('take', [port2]);
+        port1.onmessage = e => { if (e.data == 'ready') { port1.postMessage(buffer, [buffer]);
+            console.log('sent', buffer.byteLength) } else console.log(new Uint8Array(e.data).join()) }";
+    assert_eq!(run(source), "sent 0\n1,0,0");
+    // One that went to and fro still has its messages, in order.
+    let source = "const w = inside(() => { onmessage = e => postMessage(0, e.ports) });
+        const { port1, port2 } = new MessageChannel();
+        port1.postMessage(1); w.postMessage('', [port2]); port1.postMessage(2);
+        w.onmessage = e => { e.ports[0].onmessage = e => console.log(e.data); port1.postMessage(3) }";
+    assert_eq!(run(source), "1\n2\n3");
+    // What cannot be copied throws at once.
+    let source =
+        "const w = inside(() => {}); try { w.postMessage(() => {}) } catch (e) { console.log(e.name) }";
+    assert_eq!(run(source), "DataCloneError");
+}
+
+#[test]
+fn deep_chains_of_ports_are_dropped() {
+    let source = "let last = new MessageChannel(); last = last.port2;
+        for (let i = 0; i < 50000; i++) { const c = new MessageChannel(); c.port1.postMessage(0, [last]); last = c.port2 }
+        last = null; console.log('made')";
+    assert_eq!(run(source), "made");
+}
+
+#[test]
+fn workers_load_scripts_and_data() {
+    let page = "<script>new Worker('w.js').onmessage = e => console.log(e.data)</script>";
+    let worker = "importScripts('a.js', 'a.js'); const said = [count];
+        try { importScripts('missing.js') } catch (e) { said.push(e.name) }
+        try { importScripts('data.txt') } catch (e) { said.push(e.name) }
+        fetch('data.txt').then(r => r.text()).then(t => { said.push(t); const x = new XMLHttpRequest();
+            x.open('GET', 'data.txt', false); x.send(); said.push(x.responseText); postMessage(said.join(' ')) })";
+    let files = [("w.js", worker), ("a.js", "var count = (self.count ?? 0) + 1"), ("data.txt", "text")];
+    assert_eq!(output(page, &files), "2 NetworkError NetworkError text text");
+}
+
+#[test]
+fn modules_run_in_workers() {
+    let page = "<script>new Worker('m.js', { type: 'module' }).onmessage = e => console.log(e.data);
+        new Worker('none.js', { type: 'module' }).onerror = e => console.log('failed')</script>";
+    let module =
+        "import { x } from './x.js'; let error; try { importScripts('x.js') } catch (e) { error = e.name }
+        postMessage([x, import.meta.url, this, error].join())";
+    let log = output(page, &[("m.js", module), ("x.js", "export const x = await 7")]);
+    let mut lines: Vec<&str> = log.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["7,https://example.org/dir/m.js,,TypeError", "failed"]);
+}
+
+#[test]
+fn workers_start_workers() {
+    let address = "data:text/javascript,postMessage(origin+typeof(onmessage))";
+    let page = "<script>new Worker('w.js').onmessage = e => console.log(e.data)</script>";
+    let worker = format!("new Worker('{address}').onmessage = e => postMessage('inner ' + e.data)");
+    let mut page = Page::start(page, &[("w.js", &worker)]);
+    let source = "postMessage(origin + typeof onmessage)";
+    page.host.resources.insert(address.to_owned(), ("text/javascript".to_owned(), source.to_owned()));
+    page.settle();
+    assert_eq!(page.log(), "inner nullobject");
+}
+
+#[test]
+fn shared_workers_have_many_owners() {
+    let page = "<script>const said = [];
+        for (const name of ['a', 'a', 'b']) { const w = new SharedWorker('s.js', name);
+            w.port.onmessage = e => { said.push(name + e.data); if (said.length == 3) console.log(said.sort().join(' ')) } }
+        </script>";
+    let worker = "let n = 0; onconnect = e => e.ports[0].postMessage(++n)";
+    assert_eq!(output(page, &[("s.js", worker)]), "a1 a2 b1");
+}
+
+#[test]
+fn broadcasts_reach_all_threads() {
+    let source = "const channel = new BroadcastChannel('c'), other = new BroadcastChannel('c');
+        const shut = new BroadcastChannel('c'); shut.onmessage = () => console.log('never'); shut.close();
+        try { shut.postMessage(1) } catch (e) { console.log(e.name) }
+        inside(() => { const c = new BroadcastChannel('c');
+            c.onmessage = e => c.postMessage('back ' + e.data); postMessage(0) }).onmessage = () => {
+            channel.onmessage = e => { console.log('own', e.data); channel.close(); other.close() };
+            channel.postMessage('hello') }; other.onmessage = e => console.log('other', e.data, e.origin)";
+    let log = run(source);
+    let mut lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.remove(0), "InvalidStateError");
+    assert_eq!(lines[0], "other hello https://example.org");
+    assert!(lines.contains(&"own back hello"), "{log}");
+}
+
+#[test]
+fn workers_survive_collection() {
+    STRESS.set(7);
+    let source = "const w = inside(() => { onmessage = e => { const c = new MessageChannel();
+            c.port1.onmessage = m => postMessage(m.data); c.port2.postMessage({ x: [e.data] }) } });
+        w.onmessage = e => console.log(e.data.x[0]); w.postMessage('kept')";
+    assert_eq!(run(source), "kept");
+}

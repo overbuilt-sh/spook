@@ -484,30 +484,32 @@ fn construct(cx: &mut Cx) -> JsResult {
     Ok(stream)
 }
 
-pub const WRITABLE_STREAM: Interface = interface("WritableStream").constructor(0, construct).members(&[
-    Get("locked", |cx| Ok(is_locked(cx, cx.this).into())),
-    Async("abort", 0, |cx| {
-        if is_locked(cx, cx.this) {
-            return cx.type_error("The stream is locked to a writer");
-        }
-        Ok(abort(cx, cx.this, cx.arg(0)))
-    }),
-    Async("close", 0, |cx| {
-        if is_locked(cx, cx.this) {
-            return cx.type_error("The stream is locked to a writer");
-        }
-        if cx.state::<Writable>()?.is_closing() {
-            return cx.type_error("The stream is closed already");
-        }
-        Ok(close(cx, cx.this))
-    }),
-    Method("getWriter", 0, |cx| writer::acquire(cx, cx.this)),
-]);
+pub const WRITABLE_STREAM: Interface =
+    interface("WritableStream").everywhere().constructor(0, construct).members(&[
+        Get("locked", |cx| Ok(is_locked(cx, cx.this).into())),
+        Async("abort", 0, |cx| {
+            if is_locked(cx, cx.this) {
+                return cx.type_error("The stream is locked to a writer");
+            }
+            Ok(abort(cx, cx.this, cx.arg(0)))
+        }),
+        Async("close", 0, |cx| {
+            if is_locked(cx, cx.this) {
+                return cx.type_error("The stream is locked to a writer");
+            }
+            if cx.state::<Writable>()?.is_closing() {
+                return cx.type_error("The stream is closed already");
+            }
+            Ok(close(cx, cx.this))
+        }),
+        Method("getWriter", 0, |cx| writer::acquire(cx, cx.this)),
+    ]);
 
-pub const WRITABLE_CONTROLLER: Interface = interface("WritableStreamDefaultController").members(&[
-    Get("signal", |cx| Ok(cx.state::<Controller>()?.signal)),
-    Method("error", 0, |cx| {
-        error(cx, cx.this, cx.arg(0));
-        Ok(Value::Undefined)
-    }),
-]);
+pub const WRITABLE_CONTROLLER: Interface =
+    interface("WritableStreamDefaultController").everywhere().members(&[
+        Get("signal", |cx| Ok(cx.state::<Controller>()?.signal)),
+        Method("error", 0, |cx| {
+            error(cx, cx.this, cx.arg(0));
+            Ok(Value::Undefined)
+        }),
+    ]);

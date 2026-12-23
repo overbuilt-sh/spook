@@ -119,7 +119,7 @@ fn size_function(cx: &mut Cx, name: &'static str, f: fn(&mut Cx, Value) -> JsRes
 }
 
 pub const BYTE_LENGTH: Interface =
-    interface("ByteLengthQueuingStrategy").constructor(1, construct).members(&[
+    interface("ByteLengthQueuingStrategy").everywhere().constructor(1, construct).members(&[
         Get("highWaterMark", high_water_mark),
         Get("size", |cx| {
             size_function(cx, "byte length size", |cx, chunk| {
@@ -130,7 +130,8 @@ pub const BYTE_LENGTH: Interface =
         }),
     ]);
 
-pub const COUNT: Interface = interface("CountQueuingStrategy").constructor(1, construct).members(&[
-    Get("highWaterMark", high_water_mark),
-    Get("size", |cx| size_function(cx, "count size", |_, _| Ok(1.0.into()))),
-]);
+pub const COUNT: Interface =
+    interface("CountQueuingStrategy").everywhere().constructor(1, construct).members(&[
+        Get("highWaterMark", high_water_mark),
+        Get("size", |cx| size_function(cx, "count size", |_, _| Ok(1.0.into()))),
+    ]);

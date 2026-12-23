@@ -473,10 +473,19 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     let mut request = Request::get(url, client);
     request.mode = Mode::Cors;
     request.credentials = crate::embedder::Credentials::SameOrigin;
+    // The script of a worker may not come from anywhere else.
+    let is_worker = cx.world.inside().is_some_and(|inside| {
+        request.credentials = inside.credentials;
+        !inside.has_asked.replace(true)
+    });
+    if is_worker {
+        request.mode = Mode::SameOrigin;
+    }
     if !is_preload {
         cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
     }
     cx.request(request, Vec::new(), true, move |cx, _, result| {
+        let place = result.as_ref().ok().map(|response| response.url.clone());
         let source = read_module(&address, kind.as_deref(), result);
         let window = cx.window();
         let scripts = &window.scripts;
@@ -493,7 +502,14 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         }
         scripts.modules_loading.set(scripts.modules_loading.get().saturating_sub(1));
         let source = match source {
-            Ok(text) => ModuleSource::Ready(text),
+            Ok(text) => {
+                if let Some(url) = &place
+                    && is_worker
+                {
+                    *cx.world.info(window.document.get()).url.borrow_mut() = url.clone();
+                }
+                place.map_or(ModuleSource::Ready(text.clone()), |url| ModuleSource::Moved(text, url.into()))
+            }
             Err(error) => {
                 scripts.failed.borrow_mut().insert(address.clone());
                 ModuleSource::Failed(error)

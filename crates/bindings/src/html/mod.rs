@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
 pub mod activation;
+pub mod broadcast;
 pub mod canvas;
 pub mod console;
 pub mod cross_origin;

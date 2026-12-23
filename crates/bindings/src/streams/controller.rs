@@ -220,24 +220,25 @@ pub fn pull_steps(cx: &mut Cx, controller: Value, request: ReadRequest) {
     request.chunk(cx, chunk);
 }
 
-pub const DEFAULT_CONTROLLER: Interface = interface("ReadableStreamDefaultController").members(&[
-    Get("desiredSize", |cx| Ok(number_or_null(cx.state::<Controller>()?.desired_size(cx)))),
-    Method("close", 0, |cx| {
-        if !cx.state::<Controller>()?.is_open(cx) {
-            return cx.type_error("The stream is closed already");
-        }
-        close(cx, cx.this);
-        Ok(Value::Undefined)
-    }),
-    Method("enqueue", 0, |cx| {
-        if !cx.state::<Controller>()?.is_open(cx) {
-            return cx.type_error("The stream is closed already");
-        }
-        enqueue(cx, cx.this, cx.arg(0))?;
-        Ok(Value::Undefined)
-    }),
-    Method("error", 0, |cx| {
-        error(cx, cx.this, cx.arg(0));
-        Ok(Value::Undefined)
-    }),
-]);
+pub const DEFAULT_CONTROLLER: Interface =
+    interface("ReadableStreamDefaultController").everywhere().members(&[
+        Get("desiredSize", |cx| Ok(number_or_null(cx.state::<Controller>()?.desired_size(cx)))),
+        Method("close", 0, |cx| {
+            if !cx.state::<Controller>()?.is_open(cx) {
+                return cx.type_error("The stream is closed already");
+            }
+            close(cx, cx.this);
+            Ok(Value::Undefined)
+        }),
+        Method("enqueue", 0, |cx| {
+            if !cx.state::<Controller>()?.is_open(cx) {
+                return cx.type_error("The stream is closed already");
+            }
+            enqueue(cx, cx.this, cx.arg(0))?;
+            Ok(Value::Undefined)
+        }),
+        Method("error", 0, |cx| {
+            error(cx, cx.this, cx.arg(0));
+            Ok(Value::Undefined)
+        }),
+    ]);

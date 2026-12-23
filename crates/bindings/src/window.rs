@@ -200,6 +200,25 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
     });
 }
 
+/// Makes what stands for the window in a worker, with an empty document that
+/// nothing shows.
+pub fn open_for_worker(cx: &mut Cx, name: String, url: Url, origin: url::Origin, client: Url) -> Rc<Window> {
+    let world = cx.world.clone();
+    let document = world.document.borrow().root();
+    let navigable = Navigable::new(cx.vm, None, None, None, name);
+    world.navigables.borrow_mut().push(navigable.clone());
+    let info = world.info(document);
+    *info.url.borrow_mut() = url;
+    *info.creator.borrow_mut() = Some(client);
+    info.realm.set(Some(cx.vm.current_realm()));
+    info.ready.set(ReadyState::Complete);
+    let view = world.embedder.clone();
+    let parts = Parts { navigable: &navigable, document, view, origin, scripting: true };
+    let window = install(cx.vm, &world, parts, true);
+    *navigable.window.borrow_mut() = Rc::downgrade(&window);
+    window
+}
+
 /// Makes the window that shows a document. The first one is that of the page.
 /// `creator` is the window that a document without an address of its own
 /// belongs to, and `sandbox` what a container allows its content to do.
@@ -267,14 +286,16 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         vm.set_global_this(this);
     }
     let (prototypes, constructors) = world.install(vm);
-    let id = world.interface_id("Window");
+    let id = world.interface_id(world.scope);
     let prototype = prototypes[id as usize];
-    // Elements with names are found between the two.
-    let named = vm.new_host_object(Some(Rc::new(Named)), 0, None, vm.prototype(prototype));
-    let tag = vm.new_string("WindowProperties");
-    let key = vm.symbol_to_string_tag();
-    vm.define_value(named, key, tag, Flags::CONFIGURABLE);
-    vm.set_prototype(prototype, Some(named));
+    if !world.is_worker() {
+        // Elements with names are found between the two.
+        let named = vm.new_host_object(Some(Rc::new(Named)), 0, None, vm.prototype(prototype));
+        let tag = vm.new_string("WindowProperties");
+        let key = vm.symbol_to_string_tag();
+        vm.define_value(named, key, tag, Flags::CONFIGURABLE);
+        vm.set_prototype(prototype, Some(named));
+    }
     vm.set_prototype(global, Some(prototype));
     let platform = Platform {
         world: world.clone(),
@@ -411,6 +432,50 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())
 }
 
+/// What windows and workers have in common:
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#windoworworkerglobalscope>
+pub const SHARED: &[Member] = &[
+    replaceable!("performance", |cx| cx.cached("performance", |cx| cx.create("Performance", ()))),
+    Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
+    replaceable!("origin", |cx| {
+        let origin = cx.window().origin.ascii_serialization();
+        cx.new_string(&origin)
+    }),
+    Get("isSecureContext", |cx| {
+        let url = cx.world.info(document(cx)).client();
+        let is_local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            || url.host_str().is_some_and(|h| h.ends_with(".localhost"));
+        Ok((matches!(url.scheme(), "https" | "file") || is_local).into())
+    }),
+    Get("crossOriginIsolated", |_| Ok(Value::FALSE)),
+    Method("setTimeout", 1, timers::set_timeout),
+    Method("setInterval", 1, timers::set_interval),
+    Method("clearTimeout", 0, timers::clear),
+    Method("clearInterval", 0, timers::clear),
+    Method("queueMicrotask", 1, |cx| {
+        let callback = cx.function(0)?;
+        let run = cx.vm.new_function_from("", 1, |vm, call| {
+            let callback = call.arg(vm, 0);
+            if let Some(world) = world_of(vm) {
+                let mut cx = Cx::new(vm, &world);
+                cx.call_back(callback, Value::Undefined, &[]);
+            }
+            Ok(Value::Undefined)
+        });
+        cx.vm.queue_job(run.into(), vec![callback]);
+        Ok(Value::Undefined)
+    }),
+    Method("structuredClone", 1, messaging::structured_clone),
+    Method("reportError", 1, |cx| {
+        let error = cx.arg(0);
+        cx.report(error);
+        Ok(Value::Undefined)
+    }),
+    Method("atob", 1, encoding::atob),
+    Method("btoa", 1, encoding::btoa),
+    Member::Async("fetch", 1, fetch::fetch),
+];
+
 pub const WINDOW: Interface = interface("Window")
     .extends("EventTarget")
     .members(&[
@@ -485,22 +550,9 @@ pub const WINDOW: Interface = interface("Window")
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         replaceable!("screen", |cx| cx.cached("screen", |cx| cx.create("Screen", ()))),
-        replaceable!("performance", |cx| cx.cached("performance", |cx| cx.create("Performance", ()))),
-        Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
         Get("closed", |cx| Ok(cx.window().navigable.is_closed.get().into())),
-        replaceable!("origin", |cx| {
-            let origin = cx.window().origin.ascii_serialization();
-            cx.new_string(&origin)
-        }),
-        Get("isSecureContext", |cx| {
-            let url = cx.world.info(document(cx)).client();
-            let is_local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-                || url.host_str().is_some_and(|h| h.ends_with(".localhost"));
-            Ok((matches!(url.scheme(), "https" | "file") || is_local).into())
-        }),
-        Get("crossOriginIsolated", |_| Ok(Value::FALSE)),
         Get("originAgentCluster", |_| Ok(Value::FALSE)),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
@@ -532,37 +584,11 @@ pub const WINDOW: Interface = interface("Window")
         Method("resizeTo", 0, |_| Ok(Value::Undefined)),
         Method("resizeBy", 0, |_| Ok(Value::Undefined)),
         // Timers
-        Method("setTimeout", 1, timers::set_timeout),
-        Method("setInterval", 1, timers::set_interval),
-        Method("clearTimeout", 0, timers::clear),
-        Method("clearInterval", 0, timers::clear),
         Method("requestAnimationFrame", 1, timers::request_frame),
         Method("cancelAnimationFrame", 1, timers::cancel_frame),
         Method("requestIdleCallback", 1, timers::request_idle),
         Method("cancelIdleCallback", 1, timers::clear),
-        Method("queueMicrotask", 1, |cx| {
-            let callback = cx.function(0)?;
-            let run = cx.vm.new_function_from("", 1, |vm, call| {
-                let callback = call.arg(vm, 0);
-                if let Some(world) = world_of(vm) {
-                    let mut cx = Cx::new(vm, &world);
-                    cx.call_back(callback, Value::Undefined, &[]);
-                }
-                Ok(Value::Undefined)
-            });
-            cx.vm.queue_job(run.into(), vec![callback]);
-            Ok(Value::Undefined)
-        }),
-        Method("structuredClone", 1, messaging::structured_clone),
         Method("postMessage", 1, messaging::post_to_window),
-        Method("reportError", 1, |cx| {
-            let error = cx.arg(0);
-            cx.report(error);
-            Ok(Value::Undefined)
-        }),
-        Method("atob", 1, encoding::atob),
-        Method("btoa", 1, encoding::btoa),
-        Member::Async("fetch", 1, fetch::fetch),
         // Prompts and the window itself
         Method("alert", 0, |cx| {
             let text = cx.string_or(0, "")?;
@@ -590,7 +616,7 @@ pub const WINDOW: Interface = interface("Window")
         replaceable!("statusbar", bar),
         replaceable!("toolbar", bar),
     ])
-    .mixins(&[handlers::GLOBAL_HANDLERS, handlers::WINDOW_HANDLERS]);
+    .mixins(&[SHARED, handlers::GLOBAL_HANDLERS, handlers::WINDOW_HANDLERS]);
 
 fn bar(cx: &mut Cx) -> JsResult {
     cx.cached("bar", |cx| {

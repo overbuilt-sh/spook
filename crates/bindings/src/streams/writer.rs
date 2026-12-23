@@ -124,6 +124,7 @@ fn active(cx: &mut Cx) -> JsResult {
 }
 
 pub const WRITER: Interface = interface("WritableStreamDefaultWriter")
+    .everywhere()
     .constructor(1, |cx| {
         let stream = cx.arg(0);
         check(cx, stream)?;

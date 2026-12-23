@@ -6,6 +6,7 @@ use crate::webidl::Cx;
 use spook_js::{Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub enum Source {
@@ -21,7 +22,7 @@ pub enum Source {
     /// The writable side of a `TransformStream`.
     Transform(Value),
     /// Bytes that are there already, and how many of them were taken.
-    Bytes(Rc<[u8]>, Rc<Cell<usize>>),
+    Bytes(Arc<[u8]>, Rc<Cell<usize>>),
 }
 
 impl Source {

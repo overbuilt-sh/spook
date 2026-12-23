@@ -3,7 +3,7 @@
 //! <https://drafts.csswg.org/cssom-view/#the-screen-interface>,
 //! <https://w3c.github.io/hr-time/> and <https://w3c.github.io/webcrypto/>
 
-use crate::webidl::Member::{Get, Method};
+use crate::webidl::Member::{self, Get, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_js::{JsResult, Shape, Value};
 
@@ -17,28 +17,34 @@ fn languages(cx: &mut Cx) -> JsResult {
     })
 }
 
-pub const NAVIGATOR: Interface = interface("Navigator").members(&[
+/// What workers know as well.
+pub const EVERYWHERE: &[Member] = &[
     Get("appCodeName", |cx| cx.new_string("Mozilla")),
     Get("appName", |cx| cx.new_string("Netscape")),
     Get("appVersion", |cx| cx.new_string(spook_net::USER_AGENT.trim_start_matches("Mozilla/"))),
     Get("platform", |cx| cx.new_string("")),
     Get("product", |cx| cx.new_string("Gecko")),
-    Get("productSub", |cx| cx.new_string("20030107")),
     Get("userAgent", |cx| cx.new_string(spook_net::USER_AGENT)),
-    Get("vendor", |cx| cx.new_string("")),
-    Get("vendorSub", |cx| cx.new_string("")),
     Get("language", |cx| cx.new_string(cx.view().region().locale())),
     Get("languages", languages),
     Get("onLine", |_| Ok(Value::TRUE)),
-    Get("cookieEnabled", |_| Ok(Value::TRUE)),
     Get("hardwareConcurrency", |_| Ok(4.0.into())),
-    Get("maxTouchPoints", |_| Ok(0.0.into())),
-    Get("webdriver", |_| Ok(Value::FALSE)),
-    Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
-    Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
     Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
-    Method("sendBeacon", 1, crate::fetch::send_beacon),
-]);
+];
+
+pub const NAVIGATOR: Interface = interface("Navigator")
+    .members(&[
+        Get("productSub", |cx| cx.new_string("20030107")),
+        Get("vendor", |cx| cx.new_string("")),
+        Get("vendorSub", |cx| cx.new_string("")),
+        Get("cookieEnabled", |_| Ok(Value::TRUE)),
+        Get("maxTouchPoints", |_| Ok(0.0.into())),
+        Get("webdriver", |_| Ok(Value::FALSE)),
+        Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
+        Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
+        Method("sendBeacon", 1, crate::fetch::send_beacon),
+    ])
+    .mixins(&[EVERYWHERE]);
 
 fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())
@@ -59,7 +65,7 @@ fn time_origin(cx: &Cx) -> f64 {
     (now - cx.world.precise_now()).round()
 }
 
-pub const PERFORMANCE: Interface = interface("Performance").extends("EventTarget").members(&[
+pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends("EventTarget").members(&[
     Method("now", 0, |cx| Ok(cx.world.now().into())),
     Get("timeOrigin", |cx| cx.cached("timeOrigin", |cx| Ok(time_origin(cx).into()))),
     // The old way to ask when things happened. Only the start is known.
@@ -97,7 +103,17 @@ fn random_bytes(cx: &mut Cx, bytes: &mut [u8]) -> JsResult<()> {
     }
 }
 
-pub const CRYPTO: Interface = interface("Crypto").members(&[
+/// <https://www.rfc-editor.org/rfc/rfc9562#section-5.4>
+pub fn random_uuid() -> Option<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Some([&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-"))
+}
+
+pub const CRYPTO: Interface = interface("Crypto").everywhere().members(&[
     Method("getRandomValues", 1, |cx| {
         let array = cx.arg(0);
         let is_integers = matches!(
@@ -115,13 +131,8 @@ pub const CRYPTO: Interface = interface("Crypto").members(&[
         memory.borrow_mut()[start..start + length].copy_from_slice(&bytes);
         Ok(array)
     }),
-    Method("randomUUID", 0, |cx| {
-        let mut bytes = [0; 16];
-        random_bytes(cx, &mut bytes)?;
-        bytes[6] = bytes[6] & 0x0f | 0x40;
-        bytes[8] = bytes[8] & 0x3f | 0x80;
-        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let parts = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]];
-        cx.new_string(&parts.join("-"))
+    Method("randomUUID", 0, |cx| match random_uuid() {
+        Some(uuid) => cx.new_string(&uuid),
+        None => cx.throw("OperationError", "The system has no random numbers"),
     }),
 ]);

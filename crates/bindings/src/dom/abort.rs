@@ -37,6 +37,7 @@ impl State for Controller {
 }
 
 pub const ABORT_CONTROLLER: Interface = interface("AbortController")
+    .everywhere()
     .constructor(0, |cx| {
         let signal = cx.create("AbortSignal", Signal::default())?;
         cx.construct(Controller(signal))
@@ -51,7 +52,7 @@ pub const ABORT_CONTROLLER: Interface = interface("AbortController")
         }),
     ]);
 
-pub const ABORT_SIGNAL: Interface = interface("AbortSignal").extends("EventTarget").members(&[
+pub const ABORT_SIGNAL: Interface = interface("AbortSignal").everywhere().extends("EventTarget").members(&[
     Static("abort", 0, |cx| {
         let reason = reason_argument(cx);
         cx.create("AbortSignal", Signal { reason: Cell::new(Some(reason)), ..Signal::default() })

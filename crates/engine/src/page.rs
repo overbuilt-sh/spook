@@ -3,7 +3,9 @@ use crate::network::{Network, Session, Signal, Storage};
 use crate::profile::Profile;
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
-use spook_bindings::{Embedder, Navigation as Wanted, Origin, Region, State, World, open, shown, traversed};
+use spook_bindings::{
+    Embedder, Navigation as Wanted, Origin, Region, Rest, State, World, open, shown, traversed,
+};
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
@@ -355,7 +357,11 @@ impl Page {
             world.respond(vm, id, result);
         }
         match world.run(vm, TURN) {
-            Some(Duration::ZERO) => self.signal.wake(),
+            Some(Duration::ZERO) => {
+                // That there is more to do has to show.
+                view.wake_at(Instant::now());
+                self.signal.wake();
+            }
             Some(delay) => view.wake_at(Instant::now() + delay),
             None => {}
         }
@@ -465,21 +471,17 @@ impl Page {
                 return false;
             }
             let loaded: &mut Instant = loaded.get_or_insert_with(Instant::now);
-            let is_busy = page.shown.scripts.as_ref().is_some_and(|s| s.world.is_busy());
             let soon = Instant::now() + Duration::from_millis(300);
-            let is_quiet = !is_busy && page.shown.view.due().is_none_or(|due| due > soon);
-            is_quiet || loaded.elapsed() > Duration::from_secs(3)
+            page.shown.rest() > Rest::Until(soon) || loaded.elapsed() > Duration::from_secs(3)
         });
     }
 
     /// Whether nothing will happen anymore without input.
     pub fn is_at_rest(&self) -> bool {
-        let is_busy = self.shown.scripts.as_ref().is_some_and(|s| s.world.is_busy());
         self.loading.is_none()
             && self.shown.is_complete()
             && !self.shown.view.is_loading()
-            && !is_busy
-            && self.shown.view.due().is_none()
+            && self.shown.rest() == Rest::Forever
     }
 
     fn finish(&mut self, mut loaded: Loaded) {
@@ -847,6 +849,12 @@ impl Page {
 }
 
 impl Shown {
+    /// What scripts wait for, here and in workers.
+    fn rest(&self) -> Rest {
+        let timer = self.view.due().map_or(Rest::Forever, Rest::Until);
+        self.scripts.as_ref().map_or(timer, |scripts| scripts.world.rest().min(timer))
+    }
+
     fn new(id: u64, view: View, goal: Option<Goal>) -> Self {
         let mut shown = Self {
             id,

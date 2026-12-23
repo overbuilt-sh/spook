@@ -121,7 +121,7 @@ fn links_and_forms_find_their_window() {
     ];
     let mut page = Page::new(&markup, &resources);
     assert_eq!(page.run("document.links[0].click()"), "b");
-    page.host.resources.borrow_mut().insert(
+    page.host.resources.insert(
         "https://example.org/dir/c.html?q=1".to_owned(),
         ("text/html".to_owned(), "<script>parent.console.log('c', location.search)</script>".to_owned()),
     );

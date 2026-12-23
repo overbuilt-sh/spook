@@ -37,17 +37,19 @@ impl State for Xhr {
     }
 }
 
-pub const XHR_TARGET: Interface = interface("XMLHttpRequestEventTarget").extends("EventTarget").members(&[
-    Handler("onloadstart"),
-    Handler("onprogress"),
-    Handler("onabort"),
-    Handler("onerror"),
-    Handler("onload"),
-    Handler("ontimeout"),
-    Handler("onloadend"),
-]);
+pub const XHR_TARGET: Interface =
+    interface("XMLHttpRequestEventTarget").everywhere().extends("EventTarget").members(&[
+        Handler("onloadstart"),
+        Handler("onprogress"),
+        Handler("onabort"),
+        Handler("onerror"),
+        Handler("onload"),
+        Handler("ontimeout"),
+        Handler("onloadend"),
+    ]);
 
-pub const XHR_UPLOAD: Interface = interface("XMLHttpRequestUpload").extends("XMLHttpRequestEventTarget");
+pub const XHR_UPLOAD: Interface =
+    interface("XMLHttpRequestUpload").everywhere().extends("XMLHttpRequestEventTarget");
 
 fn wrong_state<T>(cx: &mut Cx) -> JsResult<T> {
     cx.throw("InvalidStateError", "The request is not in the right state for this")
@@ -58,6 +60,7 @@ fn not_while_waiting<T>(cx: &mut Cx) -> JsResult<T> {
 }
 
 pub const XHR: Interface = interface("XMLHttpRequest")
+    .everywhere()
     .extends("XMLHttpRequestEventTarget")
     .constructor(0, |cx| {
         let upload = cx.create("XMLHttpRequestUpload", ())?;
@@ -437,7 +440,9 @@ fn text(cx: &mut Cx, xhr: &Xhr) -> JsResult {
 }
 
 fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
-    let Some(bytes) = body(xhr).filter(|_| xhr.state.get() == 4) else { return Ok(Value::Null) };
+    let Some(bytes) = body(xhr).filter(|_| xhr.state.get() == 4 && !cx.world.is_worker()) else {
+        return Ok(Value::Null);
+    };
     let essence = essence_of(xhr);
     let text = if is_xml(&essence) {
         let declared = declared_encoding(xhr).map(Encoding::name);

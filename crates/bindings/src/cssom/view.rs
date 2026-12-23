@@ -78,25 +78,26 @@ macro_rules! edge {
     };
 }
 
-pub const RECT_READ_ONLY: Interface = interface("DOMRectReadOnly").constructor(0, from_numbers).members(&[
-    Static("fromRect", 0, |cx| from_rect(cx, "DOMRectReadOnly")),
-    edge!(0),
-    edge!(1),
-    edge!(2),
-    edge!(3),
-    edge!(4),
-    edge!(5),
-    edge!(6),
-    edge!(7),
-    Method("toJSON", 0, |cx| {
-        let rect = rect(cx)?;
-        let object = cx.vm.new_object();
-        for (name, value) in EDGES {
-            cx.put(object, name, value(rect).into());
-        }
-        Ok(object.into())
-    }),
-]);
+pub const RECT_READ_ONLY: Interface =
+    interface("DOMRectReadOnly").everywhere().constructor(0, from_numbers).members(&[
+        Static("fromRect", 0, |cx| from_rect(cx, "DOMRectReadOnly")),
+        edge!(0),
+        edge!(1),
+        edge!(2),
+        edge!(3),
+        edge!(4),
+        edge!(5),
+        edge!(6),
+        edge!(7),
+        Method("toJSON", 0, |cx| {
+            let rect = rect(cx)?;
+            let object = cx.vm.new_object();
+            for (name, value) in EDGES {
+                cx.put(object, name, value(rect).into());
+            }
+            Ok(object.into())
+        }),
+    ]);
 
 macro_rules! side {
     ($name:literal, $field:ident) => {
@@ -113,7 +114,7 @@ macro_rules! side {
 }
 
 pub const RECT: Interface =
-    interface("DOMRect").extends("DOMRectReadOnly").constructor(0, from_numbers).members(&[
+    interface("DOMRect").everywhere().extends("DOMRectReadOnly").constructor(0, from_numbers).members(&[
         Static("fromRect", 0, |cx| from_rect(cx, "DOMRect")),
         side!("x", x),
         side!("y", y),

@@ -15,7 +15,7 @@ pub fn new_bytes(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
 }
 
 pub const TEXT_ENCODER: Interface =
-    interface("TextEncoder").constructor(0, |cx| cx.construct(())).members(&[
+    interface("TextEncoder").everywhere().constructor(0, |cx| cx.construct(())).members(&[
         Get("encoding", |cx| cx.new_string("utf-8")),
         Method("encode", 0, |cx| {
             let text = cx.string_or(0, "")?;
@@ -88,6 +88,7 @@ impl TextDecoder {
 }
 
 pub const TEXT_DECODER: Interface = interface("TextDecoder")
+    .everywhere()
     .constructor(0, |cx| {
         let decoder = TextDecoder::from_arguments(cx)?;
         cx.construct(decoder)

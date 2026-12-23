@@ -1,10 +1,36 @@
 //! <https://html.spec.whatwg.org/multipage/structured-data.html>
 
+use super::canvas::pixels;
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
 use crate::webidl::Cx;
 use spook_js::{JsResult, JsString, ObjectId, Shape, Value};
 use std::collections::HashMap;
+
+/// A string that may go to another thread.
+#[derive(Clone, Debug)]
+enum Text {
+    Latin1(Box<[u8]>),
+    Utf16(Box<[u16]>),
+}
+
+impl From<JsString> for Text {
+    fn from(text: JsString) -> Self {
+        match text {
+            JsString::Latin1(bytes) => Self::Latin1((&*bytes).into()),
+            JsString::Utf16(units) => Self::Utf16((&*units).into()),
+        }
+    }
+}
+
+impl Text {
+    fn make(&self) -> JsString {
+        match self {
+            Self::Latin1(bytes) => JsString::from_latin1(bytes),
+            Self::Utf16(units) => JsString::from_units(units),
+        }
+    }
+}
 
 /// A value that no runtime holds.
 #[derive(Clone, Debug)]
@@ -13,7 +39,7 @@ enum Part {
     Null,
     Bool(bool),
     Number(f64),
-    String(JsString),
+    String(Text),
     BigInt(String),
     /// The place of an object in `Stored::objects`.
     Object(usize),
@@ -21,17 +47,18 @@ enum Part {
 
 #[derive(Clone, Debug)]
 enum Object {
-    Plain(Vec<(JsString, Part)>),
-    Array(u32, Vec<(JsString, Part)>),
+    Plain(Vec<(Text, Part)>),
+    Array(u32, Vec<(Text, Part)>),
     /// A primitive in its object.
     Boxed(Part),
     Date(f64),
-    RegExp(JsString, JsString),
+    RegExp(Text, Text),
     Map(Vec<(Part, Part)>),
     Set(Vec<Part>),
     Error {
         name: String,
-        message: Option<JsString>,
+        message: Option<Text>,
+        cause: Option<Part>,
     },
     Buffer(Vec<u8>),
     View {
@@ -42,6 +69,8 @@ enum Object {
     },
     Exception(DomException),
     Blob(Blob),
+    /// Width, height and pixels.
+    Image(u32, u32, Vec<u8>),
     /// An object that moves to the other side: its place in the list of those.
     Moved(usize),
     /// Not filled in yet.
@@ -91,7 +120,7 @@ impl Writer {
             Value::Null => Part::Null,
             Value::Bool(b) => Part::Bool(b),
             Value::Number(n) => Part::Number(n),
-            Value::String(_) => Part::String(cx.vm.to_js_string(value)?),
+            Value::String(_) => Part::String(cx.vm.to_js_string(value)?.into()),
             Value::BigInt(_) => Part::BigInt(cx.vm.to_js_string(value)?.to_string()),
             Value::Symbol(_) => return cx.throw("DataCloneError", "Symbols cannot be cloned"),
             Value::Object(object) => {
@@ -123,7 +152,7 @@ impl Writer {
             Shape::Number(n) => Object::Boxed(Part::Number(n)),
             Shape::String(value) | Shape::BigInt(value) => Object::Boxed(self.part(cx, value)?),
             Shape::Date(time) => Object::Date(time),
-            Shape::RegExp(source, flags) => Object::RegExp(source, flags),
+            Shape::RegExp(source, flags) => Object::RegExp(source.into(), flags.into()),
             Shape::Map(entries) => {
                 let entries = entries.into_iter().map(|(k, v)| Ok((self.part(cx, k)?, self.part(cx, v)?)));
                 Object::Map(entries.collect::<JsResult<_>>()?)
@@ -137,7 +166,10 @@ impl Writer {
                 let name = if name.is_undefined() { "Error".to_owned() } else { cx.text(name)? };
                 let key = cx.vm.key("message");
                 let message = cx.vm.plain_property(object, key).map(|(value, _)| cx.vm.to_js_string(value));
-                Object::Error { name, message: message.transpose()? }
+                let message = message.transpose()?.map(Text::from);
+                let key = cx.vm.key("cause");
+                let cause = cx.vm.plain_property(object, key).map(|(value, _)| self.part(cx, value));
+                Object::Error { name, message, cause: cause.transpose()? }
             }
             Shape::ArrayBuffer => Object::Buffer(cx.vm.buffer_source_bytes(value).unwrap_or_default()),
             Shape::View(kind, buffer, offset, length) => match self.part(cx, buffer.into())? {
@@ -149,6 +181,8 @@ impl Writer {
                     Object::Exception((*exception).clone())
                 } else if let Some(blob) = cx.state_of::<Blob>(value) {
                     Object::Blob((*blob).clone())
+                } else if let Some((width, height, bytes)) = pixels::read(cx, value) {
+                    Object::Image(width, height, bytes)
                 } else {
                     return cx.throw("DataCloneError", "This object cannot be cloned");
                 }
@@ -157,7 +191,7 @@ impl Writer {
         })
     }
 
-    fn properties(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Vec<(JsString, Part)>> {
+    fn properties(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Vec<(Text, Part)>> {
         let mut properties = Vec::new();
         for key in cx.vm.own_keys(object)? {
             let is_shown = cx
@@ -166,7 +200,7 @@ impl Writer {
                 .is_some_and(|(_, flags)| flags.0 & spook_js::Flags::ENUMERABLE.0 != 0);
             if is_shown && !cx.vm.is_symbol(key) {
                 let value = cx.vm.get(object, key)?;
-                properties.push((cx.vm.key_name(key), self.part(cx, value)?));
+                properties.push((cx.vm.key_name(key).into(), self.part(cx, value)?));
             }
         }
         Ok(properties)
@@ -200,17 +234,17 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             }
             Object::Date(time) => construct(cx, "Date", &[(*time).into()])?,
             Object::RegExp(source, flags) => {
-                let arguments = [source, flags].map(|text| cx.vm.new_js_string(text.clone()));
+                let arguments = [source, flags].map(|text| cx.vm.new_js_string(text.make()));
                 construct(cx, "RegExp", &arguments)?
             }
             Object::Map(_) => construct(cx, "Map", &[])?,
             Object::Set(_) => construct(cx, "Set", &[])?,
-            Object::Error { name, message } => {
+            Object::Error { name, message, .. } => {
                 let error = cx.vm.new_error_named(name, "");
                 let key = cx.vm.key("message");
                 match message {
                     Some(message) => {
-                        let message = cx.vm.new_js_string(message.clone());
+                        let message = cx.vm.new_js_string(message.make());
                         cx.vm.define_value(error, key, message, spook_js::Flags::HIDDEN);
                     }
                     None => _ = cx.vm.delete(error, key)?,
@@ -221,6 +255,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::View { .. } | Object::Open => Value::Null,
             Object::Exception(exception) => cx.create("DOMException", exception.clone())?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
+            Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Moved(index) => moved.get(*index).copied().unwrap_or(Value::Null),
         };
         cx.hold(&[value]);
@@ -244,10 +279,14 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Plain(properties) | Object::Array(_, properties) => {
                 for (name, part) in properties {
                     let value = value_of(cx, part)?;
-                    let name = cx.vm.new_js_string(name.clone());
+                    let name = cx.vm.new_js_string(name.make());
                     let key = cx.vm.to_property_key(name)?;
                     cx.vm.define_value(target, key, value, spook_js::Flags::ALL);
                 }
+            }
+            Object::Error { cause: Some(cause), .. } => {
+                let (key, value) = (cx.vm.key("cause"), value_of(cx, cause)?);
+                cx.vm.define_value(target, key, value, spook_js::Flags::HIDDEN);
             }
             Object::Map(entries) => {
                 let set = cx.vm.builtin("Map.prototype.set")?;
@@ -275,7 +314,7 @@ fn primitive(cx: &mut Cx, part: &Part) -> JsResult {
         Part::Null | Part::Object(_) => Value::Null,
         Part::Bool(b) => (*b).into(),
         Part::Number(n) => (*n).into(),
-        Part::String(text) => cx.vm.new_js_string(text.clone()),
+        Part::String(text) => cx.vm.new_js_string(text.make()),
         Part::BigInt(digits) => {
             let digits = cx.vm.new_string(digits);
             let make = cx.vm.builtin("BigInt")?;

@@ -415,7 +415,7 @@ fn metric(cx: &mut Cx, index: usize) -> JsResult {
     Ok(cx.state::<Metrics>()?.0[index].into())
 }
 
-pub const TEXT_METRICS: Interface = interface("TextMetrics").members(&[
+pub const TEXT_METRICS: Interface = interface("TextMetrics").everywhere().members(&[
     Get("width", |cx| metric(cx, 0)),
     Get("actualBoundingBoxLeft", |cx| metric(cx, 1)),
     Get("actualBoundingBoxRight", |cx| metric(cx, 2)),

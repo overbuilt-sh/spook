@@ -45,6 +45,15 @@ pub enum Picture {
     Loaded(u32, u32),
 }
 
+/// Loads things for the workers of a page, on whatever thread they are.
+pub trait Loader: Send + Sync {
+    /// Calls `done` with the answer, on any thread.
+    fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>);
+
+    /// Wakes the thread of the page, for a call to `World::run`.
+    fn wake(&self);
+}
+
 /// The engine around a document. Implementations must not call back into
 /// scripts from any of these.
 pub trait Embedder {
@@ -57,6 +66,8 @@ pub trait Embedder {
 
     /// Loads something while the script waits, for this long at most.
     fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String>;
+
+    fn loader(&self) -> std::sync::Arc<dyn Loader>;
 
     fn navigate(&self, navigation: Navigation);
 

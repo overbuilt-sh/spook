@@ -1,0 +1,147 @@
+//! How the threads of a page talk: each has a world of its own and a post box,
+//! where the others leave something to do.
+
+use crate::embedder::Loader;
+use crate::fetch::blob::Blobs;
+use crate::html::broadcast::Air;
+use crate::html::messaging::Pipes;
+use crate::world::World;
+use spook_js::Vm;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Something for another thread's world to do.
+pub type Letter = Box<dyn FnOnce(&Rc<World>, &mut Vm) + Send>;
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the page and all of its workers share.
+#[derive(Default)]
+pub struct Commons {
+    pub blobs: Blobs,
+    pub air: Air,
+    pub pipes: Pipes,
+    /// How many workers there are.
+    pub workers: AtomicUsize,
+}
+
+/// What a thread waits for.
+/// The one that ends first is the least.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rest {
+    /// It works, or waits for something that is on its way.
+    #[default]
+    Never,
+    /// Only a timer.
+    Until(Instant),
+    /// Nothing but what others may send.
+    Forever,
+}
+
+/// How many letters were ever sent, to notice when some were while one looks at
+/// several threads.
+static SENT: AtomicU64 = AtomicU64::new(0);
+
+pub fn sent() -> u64 {
+    SENT.load(Ordering::SeqCst)
+}
+
+#[derive(Default)]
+struct Inside {
+    letters: VecDeque<Letter>,
+    /// Whether to look around although no letter came.
+    is_called: bool,
+    rest: Rest,
+}
+
+pub struct Post {
+    state: Mutex<Inside>,
+    changed: Condvar,
+    is_stopped: AtomicBool,
+    /// Wakes a thread that waits for other things as well.
+    wake: Option<Arc<dyn Loader>>,
+}
+
+impl Post {
+    pub fn new(wake: Option<Arc<dyn Loader>>) -> Arc<Self> {
+        let is_stopped = AtomicBool::new(false);
+        Arc::new(Self { state: Mutex::default(), changed: Condvar::new(), is_stopped, wake })
+    }
+
+    pub fn send(&self, letter: impl FnOnce(&Rc<World>, &mut Vm) + Send + 'static) {
+        SENT.fetch_add(1, Ordering::SeqCst);
+        let mut state = lock(&self.state);
+        // Nobody reads it any more.
+        if self.is_stopped() {
+            return;
+        }
+        state.letters.push_back(Box::new(letter));
+        drop(state);
+        self.call();
+    }
+
+    /// Wakes the thread.
+    pub fn call(&self) {
+        let mut state = lock(&self.state);
+        state.is_called = true;
+        state.rest = Rest::Never;
+        drop(state);
+        self.changed.notify_all();
+        if let Some(host) = &self.wake {
+            host.wake();
+        }
+    }
+
+    pub fn take(&self) -> VecDeque<Letter> {
+        std::mem::take(&mut lock(&self.state).letters)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        lock(&self.state).letters.is_empty()
+    }
+
+    pub fn state(&self) -> Rest {
+        if self.is_stopped() { Rest::Forever } else { lock(&self.state).rest }
+    }
+
+    /// Waits until something comes, or for some time.
+    pub fn wait(&self, most: Option<Duration>) {
+        let mut state = lock(&self.state);
+        if !state.is_called && !self.is_stopped() {
+            state = match most {
+                Some(most) => {
+                    self.changed.wait_timeout(state, most).unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => self.changed.wait(state).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+        state.is_called = false;
+        state.rest = Rest::Never;
+    }
+
+    /// Says what the thread waits for now, unless something came in the meantime.
+    pub fn rest(&self, rest: Rest) -> bool {
+        let mut state = lock(&self.state);
+        if !state.is_called {
+            state.rest = rest;
+        }
+        !state.is_called
+    }
+
+    /// Ends the thread soon, and any script that runs there.
+    pub fn stop(&self) {
+        self.is_stopped.store(true, Ordering::Relaxed);
+        // What a letter has may send others as it goes.
+        drop(self.take());
+        self.call();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.is_stopped.load(Ordering::Relaxed)
+    }
+}

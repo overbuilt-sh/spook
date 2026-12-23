@@ -1,0 +1,335 @@
+//! The inside of a worker: its thread, and what its scripts see as `self`.
+
+use super::host::Host;
+use super::{Plan, read};
+use crate::dom::events;
+use crate::embedder::{Credentials, Request};
+use crate::html::error::{self, Report};
+use crate::html::messaging::{self, End, Port};
+use crate::html::{navigator, timers};
+use crate::post::{Commons, Post, Rest};
+use crate::webidl::Member::{Attr, Get, Handler, Method};
+use crate::webidl::{Cx, Interface, interface, world_of};
+use crate::window::{self, SHARED};
+use crate::world::World;
+use spook_js::{Error, JsResult, Value, Vm};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// How long a worker runs before it reads its letters again.
+const TURN: Duration = Duration::from_millis(50);
+
+const FRAME: Duration = Duration::from_micros(16_667);
+
+/// What the world of a worker knows about that.
+pub struct Inside {
+    pub parent: Arc<Post>,
+    pub is_shared: bool,
+    pub is_module: bool,
+    pub credentials: Credentials,
+    /// The port to who started it, unless it is shared.
+    port: Option<Rc<Port>>,
+    /// Whether its module was asked for.
+    pub has_asked: Cell<bool>,
+    /// Whether its script ran.
+    is_ready: Cell<bool>,
+    /// Who wants to connect once it did.
+    early: RefCell<Vec<End>>,
+    /// Whether it wants to end.
+    pub is_closing: Cell<bool>,
+}
+
+/// Tells the parent that a worker is over, however that came.
+struct Ending {
+    post: Arc<Post>,
+    parent: Arc<Post>,
+    commons: Arc<Commons>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.commons.workers.fetch_sub(1, Ordering::Relaxed);
+        self.post.stop();
+        let post = self.post.clone();
+        self.parent.send(move |world, _| _ = world.end_worker(&post));
+    }
+}
+
+/// The thread of a worker.
+pub fn run(mut plan: Plan) {
+    let (post, parent) = (plan.post.clone(), plan.parent.clone());
+    let _ending = Ending { post: post.clone(), parent: parent.clone(), commons: plan.commons.clone() };
+    let host = Rc::new(Host::new(plan.loader.clone(), post.clone(), parent.clone(), plan.region.clone()));
+    let scope = if plan.is_shared { "SharedWorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
+    let commons = plan.commons.clone();
+    let (mut vm, world) = World::for_worker(host, plan.limits, scope, post.clone(), commons);
+    let source = plan.source.take();
+    let is_module = source.is_none();
+    let address = plan.url.to_string();
+    open(&mut vm, &world, plan, is_module);
+    world.task(&mut vm, |cx| begin(cx, source, &address));
+    let mut frame = Instant::now();
+    while !post.is_stopped() && !world.is_closing() {
+        let mut next = world.run(&mut vm, TURN);
+        if world.wants_frame() {
+            let left = (frame + FRAME).saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                frame = Instant::now();
+                world.run_frame(&mut vm);
+                continue;
+            }
+            next = Some(next.map_or(left, |next| next.min(left)));
+        }
+        match next {
+            Some(Duration::ZERO) => {}
+            next => {
+                let timer = next.map_or(Rest::Forever, |next| Rest::Until(Instant::now() + next));
+                let rest = world.rest().min(timer);
+                if post.rest(rest) && rest != Rest::Never {
+                    // It may have waited for this to have nothing to do.
+                    parent.call();
+                }
+                post.wait(next);
+            }
+        }
+    }
+    world.close();
+}
+
+fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
+    let Plan { is_shared, url, name, origin, client, end, parent, credentials, .. } = plan;
+    vm.task(|vm| {
+        let mut cx = Cx::new(vm, world);
+        let window = window::open_for_worker(&mut cx, name, url, origin, client);
+        let port = end.map(|end| Rc::new(Port::new(world, end)));
+        if let Some(port) = &port {
+            port.settle(&cx, window.global);
+        }
+        world.set_inside(Inside {
+            parent,
+            is_shared,
+            is_module,
+            credentials,
+            port,
+            has_asked: Cell::new(false),
+            is_ready: Cell::new(false),
+            early: RefCell::default(),
+            is_closing: Cell::new(false),
+        });
+    });
+}
+
+/// Runs the script, or loads and runs the module.
+fn begin(cx: &mut Cx, source: Option<String>, address: &str) {
+    if let Some(source) = source {
+        let result = cx.vm.run_script(&source, address);
+        if result.is_err() && !cx.vm.is_script(&source) {
+            return fail(cx);
+        }
+        cx.check(result);
+        cx.checkpoint_if_done();
+        return ready(cx);
+    }
+    let name = address.to_owned();
+    let promise = match cx.vm.import(address, address) {
+        Ok(promise) => promise,
+        Err(error) => {
+            cx.check(Err(error));
+            return;
+        }
+    };
+    let done = cx.vm.react(promise, Vec::new(), move |vm, _, result| {
+        let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
+        let mut cx = Cx::new(vm, &world);
+        match result {
+            // It, or something that it imports, is not there or not a script.
+            Err(_) if !cx.vm.has_module_run(&name) => fail(&cx),
+            Err(error) => {
+                cx.report(error);
+                ready(&mut cx);
+            }
+            Ok(_) => ready(&mut cx),
+        }
+        Ok(Value::Undefined)
+    });
+    cx.vm.set_handled(done);
+}
+
+/// Now messages may come.
+fn ready(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let Some(inside) = world.inside() else { return };
+    inside.is_ready.set(true);
+    if let Some(port) = &inside.port {
+        port.start(cx);
+    }
+    for end in inside.early.take() {
+        connect(cx, end);
+    }
+}
+
+/// Lets the parent know that there is nothing to run.
+fn fail(cx: &Cx) {
+    let Some(inside) = cx.world.inside() else { return };
+    let post = cx.world.post.clone();
+    inside.parent.send(move |world, vm| world.task(vm, |cx| super::fail(cx, &post)));
+    inside.is_closing.set(true);
+}
+
+/// Another `SharedWorker` is for this one.
+pub fn connect(cx: &mut Cx, end: End) {
+    let world = cx.world.clone();
+    let Some(inside) = world.inside() else { return };
+    if !inside.is_ready.get() {
+        return inside.early.borrow_mut().push(end);
+    }
+    let Ok(port) = messaging::open(cx, end) else { return };
+    let (ports, data) = (cx.vm.new_array(vec![port]), cx.vm.new_string(""));
+    let fields = [("data", data), ("ports", ports.into()), ("source", port)];
+    let event = events::create(cx, "MessageEvent", "connect", [false; 3], &fields);
+    let global = cx.vm.global();
+    events::dispatch(cx, global.into(), event);
+}
+
+/// Hands an error that nothing in the worker took care of to its parent.
+pub fn report_outside(world: &World, report: Report) {
+    let Some(inside) = world.inside().filter(|inside| !inside.is_shared) else { return };
+    let post = world.post.clone();
+    inside.parent.send(move |world, vm| {
+        world.task(vm, |cx| {
+            for object in cx.world.worker_objects(&post) {
+                let realm = cx.vm.realm_of(object.into()).unwrap_or(0);
+                cx.in_realm(realm, |cx| error::report_from_worker(cx, object, &report));
+            }
+        });
+    });
+}
+
+/// <https://html.spec.whatwg.org/multipage/workers.html#importing-scripts-and-libraries>
+fn import_scripts(cx: &mut Cx) -> JsResult {
+    let world = cx.world.clone();
+    if world.inside().is_none_or(|inside| inside.is_module) {
+        return cx.type_error("Modules have import instead");
+    }
+    let document = cx.window().document.get();
+    let mut addresses = Vec::new();
+    for argument in cx.args() {
+        let address = cx.text(argument)?;
+        match world.resolve_utf8(document, &address) {
+            Some(url) => addresses.push(url),
+            None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),
+        }
+    }
+    let client = world.info(document).client();
+    for url in addresses {
+        let failed = format!("Cannot load the script {url}");
+        let request = Request::get(url, client.clone());
+        let Some((url, source)) = read(world.request_now(request, None), true) else {
+            return cx.throw("NetworkError", &failed);
+        };
+        let is_own = url.scheme() == "data" || url.origin() == cx.window().origin;
+        match cx.vm.run_script(&source, url.as_str()) {
+            Ok(_) => {}
+            // Scripts of others do not tell what went wrong.
+            Err(Error::Exception(_)) if !is_own => {
+                return cx.throw("NetworkError", "The script of another origin failed");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn this_scope(cx: &mut Cx) -> JsResult {
+    Ok(cx.vm.global().into())
+}
+
+pub const WORKER_SCOPE: Interface = interface("WorkerGlobalScope")
+    .in_workers()
+    .extends("EventTarget")
+    .members(&[
+        Get("self", this_scope),
+        Get("location", |cx| cx.cached("location", |cx| cx.create("WorkerLocation", ()))),
+        Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("WorkerNavigator", ()))),
+        Method("importScripts", 0, import_scripts),
+        Handler("onerror"),
+        Handler("onlanguagechange"),
+        Handler("onoffline"),
+        Handler("ononline"),
+        Handler("onrejectionhandled"),
+        Handler("onunhandledrejection"),
+    ])
+    .mixins(&[SHARED]);
+
+/// `name`, which scripts may replace.
+const NAME: crate::webidl::Member = Attr(
+    "name",
+    |cx| {
+        let name = cx.window().navigable.name.borrow().clone();
+        cx.new_string(&name)
+    },
+    |cx| {
+        let (global, value) = (cx.vm.global(), cx.arg(0));
+        cx.put(global, "name", value);
+        Ok(Value::Undefined)
+    },
+);
+
+fn close(cx: &mut Cx) -> JsResult {
+    if let Some(inside) = cx.world.inside() {
+        inside.is_closing.set(true);
+    }
+    Ok(Value::Undefined)
+}
+
+pub const DEDICATED_SCOPE: Interface =
+    interface("DedicatedWorkerGlobalScope").in_itself().extends("WorkerGlobalScope").members(&[
+        NAME,
+        Method("postMessage", 1, |cx| {
+            let port = cx.world.inside().and_then(|inside| inside.port.clone());
+            port.map_or(Ok(Value::Undefined), |port| port.post(cx))
+        }),
+        Method("close", 0, close),
+        Method("requestAnimationFrame", 1, timers::request_frame),
+        Method("cancelAnimationFrame", 1, timers::cancel_frame),
+        Handler("onmessage"),
+        Handler("onmessageerror"),
+    ]);
+
+pub const SHARED_SCOPE: Interface = interface("SharedWorkerGlobalScope")
+    .in_itself()
+    .extends("WorkerGlobalScope")
+    .members(&[NAME, Method("close", 0, close), Handler("onconnect")]);
+
+pub const WORKER_NAVIGATOR: Interface =
+    interface("WorkerNavigator").in_workers().mixins(&[navigator::EVERYWHERE]);
+
+macro_rules! part {
+    ($name:literal) => {
+        Get($name, |cx| {
+            let document = cx.window().document.get();
+            let text = crate::url_api::part(&cx.world.info(document).url.borrow(), $name);
+            cx.new_string(&text)
+        })
+    };
+}
+
+pub const WORKER_LOCATION: Interface = interface("WorkerLocation").in_workers().members(&[
+    part!("href"),
+    Method("toString", 0, |cx| {
+        let document = cx.window().document.get();
+        let text = cx.world.info(document).url.borrow().to_string();
+        cx.new_string(&text)
+    }),
+    part!("origin"),
+    part!("protocol"),
+    part!("host"),
+    part!("hostname"),
+    part!("port"),
+    part!("pathname"),
+    part!("search"),
+    part!("hash"),
+]);

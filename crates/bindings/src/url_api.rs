@@ -94,6 +94,7 @@ macro_rules! part {
 }
 
 pub const URL: Interface = interface("URL")
+    .everywhere()
     .alias("webkitURL")
     .constructor(1, |cx| match parse(cx)? {
         Some(url) => cx.construct(UrlState(RefCell::new(url))),
@@ -109,13 +110,15 @@ pub const URL: Interface = interface("URL")
             let Some(blob) = cx.state_of::<Blob>(cx.arg(0)) else {
                 return cx.type_error("The argument is not a Blob");
             };
-            let origin = cx.window().origin.ascii_serialization();
-            let address = cx.world.blobs.add(&origin, (*blob).clone());
-            cx.new_string(&address)
+            let origin = cx.window().origin.clone();
+            match cx.world.commons.blobs.add(&origin, (*blob).clone()) {
+                Some(address) => cx.new_string(&address),
+                None => cx.throw("OperationError", "The system has no random numbers"),
+            }
         }),
         Static("revokeObjectURL", 1, |cx| {
             let address = cx.string(0)?;
-            cx.world.blobs.remove(&address);
+            cx.world.commons.blobs.remove(&address);
             Ok(Value::Undefined)
         }),
         Attr(
@@ -203,6 +206,7 @@ pub fn pairs(cx: &mut Cx, value: Value) -> JsResult<List> {
 }
 
 pub const SEARCH_PARAMS: Interface = interface("URLSearchParams")
+    .everywhere()
     .constructor(0, |cx| {
         let list = match cx.arg(0) {
             Value::Undefined => List::new(),

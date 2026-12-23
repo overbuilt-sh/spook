@@ -10,6 +10,9 @@ use crate::vm::{JsResult, Vm};
 #[derive(Clone, Debug)]
 pub enum ModuleSource {
     Ready(String),
+    /// The text, and the address that it came from in the end. Its own imports
+    /// are relative to that.
+    Moved(String, String),
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,

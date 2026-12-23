@@ -36,6 +36,20 @@ objects freely. Each window has its own realm, document, parser, tasks and reque
 - **No separate processes.** Pages of other origins are kept apart by these checks and by safe Rust, not by the
   system. That is weaker than what big browsers do, and may change.
 
+## Workers
+
+Each worker is a thread with a runtime, a `World` and an event loop of its own, so a busy one cannot hold up the page.
+Its global object is a `Window` in all but its interface, with an empty document that nothing shows.
+
+- **Threads only send each other letters.** A letter is a function that the other thread runs with its own world, from
+  its post box (`post.rs`). What it carries are copies; no object of a runtime ever leaves its thread.
+- **Ports are two ends of a pipe that both threads can reach.** Sending a port elsewhere moves its end into the
+  message. A port that nothing refers to stays while the other end is on another thread, as a message may come.
+- **Workers end with who started them.** Stopping one interrupts its script and drops its letters. They have no time
+  limit, as nobody waits for them, but a page can only have 200.
+
+`SharedArrayBuffer` cannot be sent, as no page is isolated from other origins in the sense of the specification.
+
 ## Interfaces are tables
 
 Every interface is a constant table of its members, written like the specification's IDL. One installer makes the

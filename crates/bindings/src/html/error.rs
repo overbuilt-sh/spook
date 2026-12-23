@@ -2,7 +2,7 @@
 
 use crate::dom::events::{self, Event};
 use crate::webidl::Cx;
-use spook_js::Value;
+use spook_js::{ObjectId, Value};
 
 /// Where an error came from: the script, line and column at the top of its stack.
 fn place(description: &str) -> (String, f64, f64) {
@@ -17,29 +17,67 @@ fn place(description: &str) -> (String, f64, f64) {
     (name.unwrap_or("").to_owned(), number(row), number(column))
 }
 
+/// What is known about an error, for those who cannot have the error itself.
+#[derive(Clone, Debug)]
+pub struct Report {
+    message: String,
+    file: String,
+    line: f64,
+    column: f64,
+    description: String,
+}
+
 /// Tells the window about an error that no script caught.
 pub fn report(cx: &mut Cx, error: Value) {
     cx.hold(&[error]);
     let description = cx.vm.describe_exception(error);
     let message = format!("Uncaught {}", description.lines().next().unwrap_or(""));
+    let (file, line, column) = place(&description);
+    let report = Report { message, file, line, column, description };
     let window = cx.window();
     // An error while reporting one goes only to the console.
     let handled = !window.reporting.replace(true) && {
-        let (file, line, column) = place(&description);
-        let values = [
-            ("message", cx.vm.new_string(&message)),
-            ("filename", cx.vm.new_string(&file)),
-            ("lineno", line.into()),
-            ("colno", column.into()),
-            ("error", error),
-        ];
-        let event = events::create(cx, "ErrorEvent", "error", [false, true, false], &values);
-        let handled = !events::dispatch(cx, window.this.into(), event);
+        let handled = tell(cx, window.this.into(), &report, error);
         window.reporting.set(false);
         handled
     };
     if !handled {
-        cx.world.embedder.console("error", &format!("Uncaught {description}"));
+        // Whoever started a worker hears of it, and the console if they do not care.
+        if cx.world.inside().is_some_and(|inside| !inside.is_shared) {
+            crate::workers::report_outside(&cx.world, report);
+        } else {
+            log(cx, &report);
+        }
+    }
+}
+
+fn log(cx: &Cx, report: &Report) {
+    cx.world.embedder.console("error", &format!("Uncaught {}", report.description));
+}
+
+/// Fires an `error` event. Returns whether someone took care of it.
+fn tell(cx: &mut Cx, target: Value, report: &Report, error: Value) -> bool {
+    let values = [
+        ("message", cx.vm.new_string(&report.message)),
+        ("filename", cx.vm.new_string(&report.file)),
+        ("lineno", report.line.into()),
+        ("colno", report.column.into()),
+        ("error", error),
+    ];
+    let event = events::create(cx, "ErrorEvent", "error", [false, true, false], &values);
+    !events::dispatch(cx, target, event)
+}
+
+/// An error that nothing in a worker took care of.
+pub fn report_from_worker(cx: &mut Cx, worker: ObjectId, report: &Report) {
+    let window = cx.window();
+    if tell(cx, worker.into(), report, Value::Null) || tell(cx, window.this.into(), report, Value::Null) {
+        return;
+    }
+    if cx.world.inside().is_some_and(|inside| !inside.is_shared) {
+        crate::workers::report_outside(&cx.world, report.clone());
+    } else {
+        log(cx, report);
     }
 }
 

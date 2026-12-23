@@ -318,13 +318,17 @@ fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId
     listener.current.get()
 }
 
+fn is_global(cx: &Cx, object: Value) -> bool {
+    cx.is(object, "Window") || cx.is(object, "WorkerGlobalScope")
+}
+
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#the-event-handler-processing-algorithm>
 pub fn run(cx: &mut Cx, listener: &Listener, event: &Event, object: Value, current: Value) {
     let function = callback(cx, listener, current);
     if !cx.vm.is_function(function) {
         return cx.checkpoint_if_done();
     }
-    let is_error = cx.is(object, "ErrorEvent") && *listener.kind == *"error" && cx.is(current, "Window");
+    let is_error = cx.is(object, "ErrorEvent") && *listener.kind == *"error" && is_global(cx, current);
     let arguments = if is_error { super::error::handler_arguments(event) } else { vec![object] };
     let result = cx.call_back(function, current, &arguments);
     let Some(result) = result else { return };

@@ -260,6 +260,7 @@ fn construct(cx: &mut Cx, is_byob: bool) -> JsResult {
 }
 
 pub const DEFAULT_READER: Interface = interface("ReadableStreamDefaultReader")
+    .everywhere()
     .constructor(1, |cx| construct(cx, false))
     .members(&[Async("read", 0, |cx| {
         active(cx)?;
@@ -270,6 +271,7 @@ pub const DEFAULT_READER: Interface = interface("ReadableStreamDefaultReader")
     .mixins(&[COMMON]);
 
 pub const BYOB_READER: Interface = interface("ReadableStreamBYOBReader")
+    .everywhere()
     .constructor(1, |cx| construct(cx, true))
     .members(&[Async("read", 1, |cx| {
         let view = View::new(cx, cx.arg(0))?;

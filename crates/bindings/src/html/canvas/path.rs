@@ -315,6 +315,7 @@ pub const PATH: &[Member] = &[
 ];
 
 pub const PATH_2D: Interface = interface("Path2D")
+    .everywhere()
     .constructor(0, |cx| {
         let mut outline = Outline::default();
         if let Some(other) = cx.state_of::<Path2D>(cx.arg(0)) {

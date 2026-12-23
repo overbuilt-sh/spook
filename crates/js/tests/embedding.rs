@@ -256,6 +256,19 @@ fn modules_can_arrive_later() {
     vm.provide_module("a", None, ModuleSource::Ready("export const x = 'arrived'".to_owned()));
     vm.run_jobs();
     assert_eq!(run_in(&mut vm, "globalThis.out"), "arrived");
+    let (mut vm, _) = import(&[
+        ("main", "globalThis.out = import.meta.url; import './b'; await 1; throw 1"),
+        ("b", "later"),
+    ]);
+    assert!(!vm.has_module_run("main"));
+    vm.provide_module(
+        "b",
+        None,
+        ModuleSource::Moved("globalThis.b = import.meta.url".to_owned(), "c".to_owned()),
+    );
+    vm.run_jobs();
+    assert_eq!(run_in(&mut vm, "[globalThis.b, globalThis.out].join()"), "c,main");
+    assert!(vm.has_module_run("main") && vm.is_script("x + 1") && !vm.is_script("x +"));
 }
 
 // Limits.
