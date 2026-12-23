@@ -135,7 +135,7 @@ impl Replay {
                 for [x, y] in way([x, y], [to_x, to_y], count as usize) {
                     inputs.push_back(Box::new(move |page| page.mouse_moved(x, y, NONE)));
                 }
-                inputs.push_back(Box::new(move |page| page.mouse_released(to_x, to_y, 0, NONE)));
+                inputs.push_back(Box::new(move |page| _ = page.mouse_released(to_x, to_y, 0, NONE)));
             }
             ("click", Ok(&[x, y])) => inputs.push_back(Box::new(move |page| {
                 page.mouse_moved(x, y, NONE);

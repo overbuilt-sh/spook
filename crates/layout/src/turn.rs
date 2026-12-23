@@ -417,6 +417,12 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
         [*x, *y] = [piece.x, piece.y];
         upright(Rc::make_mut(whole), writing, all);
     }
+    if let Some(scrolling) = &mut fragment.scrolling {
+        let [x, y] = scrolling.end;
+        let end = Rect { x, y, width: 0.0, height: 0.0 }.turned(own, writing, page);
+        scrolling.end = [end.x, end.y];
+        scrolling.area = scrolling.area.map(|area| area.turned(own, writing, page));
+    }
     fragment.rect = fragment.rect.turned(size, writing, page);
     fragment.border = turn(fragment.border, writing, page);
     if let Some(upright) = &fragment.style.upright {

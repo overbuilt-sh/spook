@@ -134,7 +134,7 @@ pub fn build(
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     pictures: Pictures,
-) -> Option<(BoxNode, bool)> {
+) -> Option<(BoxNode, bool, [Overflow; 2])> {
     let root = document.children(root).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
@@ -144,9 +144,15 @@ pub fn build(
     // The window clips and scrolls in place of the root element, or else the body:
     // <https://drafts.csswg.org/css-overflow/#overflow-propagation>
     let mut adjusted = Vec::new();
+    let mut window = [Overflow::Auto; 2];
     for (node, style) in std::iter::once((root, style)).chain(body) {
         let contained = style.is_contained() || styles[&root].is_contained();
         if adjusted.is_empty() && style.clips_overflow() && (node == root || !contained) {
+            window = [style.overflow_x, style.overflow_y].map(|overflow| match overflow {
+                Overflow::Visible => Overflow::Auto,
+                Overflow::Clip => Overflow::Hidden,
+                overflow => overflow,
+            });
             let mut style = (**style).clone();
             (style.overflow_x, style.overflow_y) = (Overflow::Visible, Overflow::Visible);
             adjusted.push((node, Rc::new(style)));
@@ -183,7 +189,7 @@ pub fn build(
     }
     builder.counters.enter(Some(root), style);
     let root = builder.container(Source::Element(root), style);
-    Some((root, builder.has_vertical))
+    Some((root, builder.has_vertical, window))
 }
 
 impl BoxNode {

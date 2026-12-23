@@ -27,11 +27,12 @@ mod workers;
 mod world;
 
 pub use cssom::sheets::ScriptSheet;
+pub use cssom::view::union;
 pub use embedder::FontState;
 pub use embedder::NewTab;
 pub use embedder::{
-    BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect,
-    Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
+    Alignment, BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies,
+    Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
 pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};

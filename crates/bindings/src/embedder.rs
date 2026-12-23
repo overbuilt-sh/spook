@@ -167,6 +167,16 @@ pub struct SvgLetter {
 
 /// The engine around a document. Implementations must not call back into
 /// scripts from any of these.
+/// Where something should be within what scrolls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    Start,
+    Center,
+    End,
+    /// Where it is, if all of it can be seen there.
+    Nearest,
+}
+
 pub trait Embedder {
     fn console(&self, level: &str, message: &str);
 
@@ -224,7 +234,13 @@ pub trait Embedder {
     }
 
     /// Reveals an element by scrolling.
-    fn reveal(&self, _node: NodeId) {}
+    fn reveal(&self, node: NodeId) {
+        self.scroll_into_view(node, [Alignment::Nearest; 2]);
+    }
+
+    /// The same, but says where it should be in all that scrolls it, across
+    /// and down.
+    fn scroll_into_view(&self, _node: NodeId, _place: [Alignment; 2]) {}
 
     /// Asks to be run again after some time, or as soon as possible.
     fn wake_after(&self, delay: Duration);
@@ -360,6 +376,35 @@ pub trait Embedder {
     fn scroll(&self) -> [f64; 2];
 
     fn scroll_to(&self, x: f64, y: f64) -> bool;
+
+    /// How far the content of an element is scrolled.
+    fn scroll_offset(&self, _node: NodeId) -> [f64; 2] {
+        [0.0; 2]
+    }
+
+    /// Scrolls the content of an element as far as that goes. Returns whether
+    /// it moved.
+    fn scroll_element(&self, _node: NodeId, _to: [f64; 2]) -> bool {
+        false
+    }
+
+    /// The first box of an element on the page as if nothing was scrolled. Only
+    /// sticky boxes are where scrolling puts them.
+    fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
+        let ([x, y], rect) = (self.scroll(), *self.boxes(node).first()?);
+        Some(Rect { x: rect.x + x, y: rect.y + y, ..rect })
+    }
+
+    /// Whether [`Self::take_scrolled`] has something to tell.
+    fn has_scrolled(&self) -> bool {
+        false
+    }
+
+    /// What was scrolled since this was last asked, and what came to rest.
+    /// `None` stands for the page.
+    fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
+        Default::default()
+    }
 
     /// The topmost element at a point of the viewport.
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId>;

@@ -1,0 +1,551 @@
+//! Boxes that scroll, and those that stick: how far they can move, and what
+//! moves with them.
+//!
+//! <https://drafts.csswg.org/css-overflow-3/#scrollable>,
+//! <https://drafts.csswg.org/css-position-3/#stickypos-insets>
+//!
+//! Layout and the display list have everything in the place where it is without
+//! any scrolling. Drawing, hit testing and geometry look up the shifts here, so
+//! that scrolling needs none of the work before.
+
+use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Position, Viewport, WritingMode};
+use spook_dom::{Document, NodeId};
+use spook_graphics::Shift;
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// How far each box is scrolled. Those that are not shown stay in here.
+pub type Offsets = HashMap<NodeId, [f32; 2]>;
+
+/// `[left, top, right, bottom]`
+type Bounds = [f32; 4];
+
+const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+
+fn join(a: Bounds, b: Bounds) -> Bounds {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn bounds(rect: Rect) -> Bounds {
+    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
+}
+
+/// The last box around something that moves it, by its place in
+/// [`Tree::movers`], and whether it stays when the page scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Link {
+    pub mover: Option<u32>,
+    pub is_pinned: bool,
+}
+
+/// What moves the content of a box, by how that is positioned.
+#[derive(Clone, Copy, Debug)]
+pub struct Links {
+    flow: Link,
+    absolute: Link,
+    fixed: Link,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        let fixed = Link { mover: None, is_pinned: true };
+        Self { flow: Link::default(), absolute: Link::default(), fixed }
+    }
+}
+
+impl Links {
+    /// What moves `fragment` itself.
+    pub fn of(&self, tree: &Tree, fragment: &Fragment) -> Link {
+        match fragment.style.position {
+            Position::Absolute => self.absolute,
+            Position::Fixed => self.fixed,
+            Position::Sticky => {
+                let mover = tree.sticky(fragment).or(self.flow.mover);
+                Link { mover, ..self.flow }
+            }
+            _ => self.flow,
+        }
+    }
+
+    /// The same for what is inside of it. `own` is what moves it.
+    pub fn inside(&self, tree: &Tree, fragment: &Fragment, own: Link) -> Self {
+        let mut links = Self { flow: own, ..*self };
+        if let Some(scroller) = tree.scroller(fragment) {
+            links.flow.mover = Some(scroller);
+        }
+        if fragment.is_box() && fragment.style.contains_absolute() {
+            links.absolute = links.flow;
+            if fragment.style.contains_fixed() {
+                links.fixed = links.flow;
+            }
+        }
+        links
+    }
+}
+
+/// Something that moves what is in it.
+pub struct Mover {
+    pub node: Option<NodeId>,
+    pub around: Link,
+    pub shift: Arc<Shift>,
+    /// What transforms around it make of a shift.
+    linear: [f32; 4],
+    pub kind: Kind,
+}
+
+pub enum Kind {
+    Scroller(Scroller),
+    Sticky(Sticky),
+}
+
+pub struct Scroller {
+    /// The padding box. This and other places are as if nothing had a transform.
+    pub port: Rect,
+    /// The least and greatest offsets, across and down.
+    pub range: [[f32; 2]; 2],
+    pub style: Rc<ComputedStyle>,
+}
+
+pub struct Sticky {
+    rect: Rect,
+    margin: Edges<f32>,
+    /// What it never leaves. Set if that is all that a box scrolls.
+    inside: Rect,
+    fills: Option<u32>,
+    /// How far from the edges it wants to be at least.
+    insets: Edges<Option<f32>>,
+}
+
+/// Everything that moves in a document, from the outside in.
+#[derive(Default)]
+pub struct Tree {
+    pub movers: Vec<Mover>,
+    scrollers: HashMap<usize, u32>,
+    stickies: HashMap<usize, u32>,
+    nodes: HashMap<NodeId, u32>,
+    /// The size of the window and how far the page scrolls in it.
+    window: [f32; 2],
+    pub range: [[f32; 2]; 2],
+}
+
+fn address(fragment: &Fragment) -> usize {
+    std::ptr::from_ref(fragment).addr()
+}
+
+/// The parts of a document that a box can reach, by how they are positioned.
+struct Reach {
+    flow: Bounds,
+    absolute: Bounds,
+    fixed: Bounds,
+}
+
+/// The containing block, and how transforms change directions.
+#[derive(Clone, Copy)]
+struct Around {
+    content: Rect,
+    /// Set if that is all that a box scrolls.
+    fills: Option<u32>,
+    /// That of a table for its parts.
+    table: Option<Rect>,
+    linear: [f32; 4],
+}
+
+impl Tree {
+    /// The tree has to stay where it is in memory, except for the root.
+    pub fn new(document: &Document, layout: &LayoutTree, viewport: Viewport) -> Self {
+        let Viewport { width, height } = viewport;
+        let mut tree = Self { window: [width, height], ..Self::default() };
+        let Some(root) = &layout.root else { return tree };
+        let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
+        let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0] };
+        let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
+        let [left, _, right, _] = join(reach.flow, reach.absolute);
+        let across = if root.style.rtl { [left.min(0.0), 0.0] } else { [0.0, (right - width).max(0.0)] };
+        tree.range = [whole(across), whole([0.0, (layout.height - height).max(0.0)])];
+        for index in 0..tree.movers.len() {
+            let Kind::Sticky(Sticky { fills: Some(fills), .. }) = tree.movers[index].kind else { continue };
+            let range = tree.range_of(Some(fills));
+            if let Kind::Sticky(sticky) = &mut tree.movers[index].kind {
+                let inside = &mut sticky.inside;
+                (inside.x, inside.y) = (inside.x + range[0][0], inside.y + range[1][0]);
+                inside.width += range[0][1] - range[0][0];
+                inside.height += range[1][1] - range[1][0];
+            }
+        }
+        tree
+    }
+
+    fn walk(
+        &mut self,
+        document: &Document,
+        fragment: &Fragment,
+        [x, y]: [f32; 2],
+        links: Links,
+        mut around: Around,
+    ) -> Reach {
+        let style = &fragment.style;
+        let rect = fragment.rect.translate(x, y);
+        if style.position == Position::Sticky {
+            let link = links.flow;
+            let sticky = self.new_sticky(fragment, rect, link, around);
+            self.stickies.insert(address(fragment), self.movers.len() as u32);
+            self.add(fragment, link, around.linear, Kind::Sticky(sticky));
+        }
+        let own = links.of(self, fragment);
+        let transform = fragment.transform();
+        if let Some([a, b, c, d, ..]) = transform {
+            let [e, f, g, h] = around.linear;
+            around.linear = [e * a + g * b, f * a + h * b, e * c + g * d, f * c + h * d];
+        }
+        let border = fragment.border;
+        let port = Rect {
+            x: rect.x + border.left,
+            y: rect.y + border.top,
+            width: (rect.width - border.left - border.right).max(0.0),
+            height: (rect.height - border.top - border.bottom).max(0.0),
+        };
+        let is_block = matches!(fragment.content, FragmentContent::Box) && style.display != Display::Inline;
+        let scroller = (is_block && is_scroller(document, fragment)).then(|| {
+            let index = self.movers.len() as u32;
+            self.scrollers.insert(address(fragment), index);
+            let scroller = Scroller { port, range: [[0.0; 2]; 2], style: style.clone() };
+            self.add(fragment, own, around.linear, Kind::Scroller(scroller));
+            index
+        });
+        if fragment.is_box() && style.display != Display::Inline {
+            let padding = |length: &LengthPercentage| length.resolve(around.content.width);
+            let Edges { top, right, bottom, left } = style.padding.map(padding);
+            around.fills = scroller;
+            around.content = Rect {
+                x: port.x + left,
+                y: port.y + top,
+                width: (port.width - left - right).max(0.0),
+                height: (port.height - top - bottom).max(0.0),
+            };
+            if style.display.is_table() || !style.display.is_table_part() {
+                around.table = style.display.is_table().then_some(port);
+            }
+        }
+
+        let inside = links.inside(self, fragment, own);
+        let mut content = NOTHING;
+        let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING };
+        let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
+        let is_box = fragment.is_box();
+        let ends = scroller.map(|_| ends(style));
+        // Nobody can scroll to what is before the start.
+        let reachable = |shown: Bounds| {
+            let [left, top, right, bottom] = bounds(port);
+            let is_beyond = |ends: [bool; 2]| {
+                (if ends[0] { shown[0] >= right } else { shown[2] <= left })
+                    || (if ends[1] { shown[1] >= bottom } else { shown[3] <= top })
+            };
+            if ends.is_some_and(is_beyond) { NOTHING } else { shown }
+        };
+        for child in &fragment.children {
+            let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
+            content = join(content, reachable(inner.flow));
+            for (inner, outer, stays) in [
+                (inner.absolute, &mut reach.absolute, is_box && absolute),
+                (inner.fixed, &mut reach.fixed, is_box && fixed),
+            ] {
+                let (target, inner) = if stays { (&mut content, reachable(inner)) } else { (outer, inner) };
+                *target = join(*target, inner);
+            }
+        }
+
+        let mut shown = bounds(rect);
+        if let Some(index) = scroller {
+            let range = range(fragment, port, rect, content);
+            if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
+                scroller.range = range;
+            }
+        } else if let Some(clip) = fragment.clip() {
+            let [left, top, right, bottom] = bounds(clip.rect.translate(x, y));
+            let seen =
+                [content[0].max(left), content[1].max(top), content[2].min(right), content[3].min(bottom)];
+            if seen[0] < seen[2] && seen[1] < seen[3] {
+                shown = join(shown, seen);
+            }
+        } else if !style.is_layout_contained() {
+            shown = join(shown, content);
+        }
+        if let Some([a, b, c, d, e, f]) = transform {
+            let [left, top, right, bottom] = shown;
+            let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
+            shown = corners.into_iter().fold(NOTHING, |all, [px, py]| {
+                let (px, py) = (px - rect.x, py - rect.y);
+                let (px, py) = (a * px + c * py + e + rect.x, b * px + d * py + f + rect.y);
+                join(all, [px, py, px, py])
+            });
+        }
+        let target = match style.position {
+            Position::Absolute => &mut reach.absolute,
+            Position::Fixed => &mut reach.fixed,
+            _ => &mut reach.flow,
+        };
+        *target = join(*target, shown);
+        reach
+    }
+
+    fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
+        let index = self.movers.len() as u32;
+        if let (Some(node), Kind::Scroller(_)) = (fragment.node, &kind) {
+            self.nodes.entry(node).or_insert(index);
+        }
+        self.movers.push(Mover { node: fragment.node, around, shift: Arc::default(), linear, kind });
+    }
+
+    fn new_sticky(&self, fragment: &Fragment, rect: Rect, link: Link, around: Around) -> Sticky {
+        let style = &fragment.style;
+        let port = self.port(self.scroller_around(link.mover));
+        let width = around.content.width;
+        let margin = style.margin.map(|margin| margin.resolve(width).unwrap_or(0.0));
+        let Edges { top, right, bottom, left } = &style.inset;
+        let insets = Edges {
+            top: top.resolve(port.height),
+            right: right.resolve(port.width),
+            bottom: bottom.resolve(port.height),
+            left: left.resolve(port.width),
+        };
+        let (mut inside, mut fills) = (around.content, around.fills);
+        if let Some(area) = fragment.scrolling.as_ref().and_then(|scrolling| scrolling.area) {
+            (inside, fills) = (area.translate(rect.x, rect.y), None);
+        } else if let Some(table) = around.table.filter(|_| style.display.is_table_part()) {
+            (inside, fills) = (table, None);
+        }
+        Sticky { rect, margin, inside, fills, insets }
+    }
+
+    /// The box that scrolls the content of a mover, itself included.
+    pub fn scroller_around(&self, mut mover: Option<u32>) -> Option<u32> {
+        while let Some(index) = mover {
+            let Mover { kind, around, .. } = &self.movers[index as usize];
+            if matches!(kind, Kind::Scroller(_)) {
+                break;
+            }
+            mover = around.mover;
+        }
+        mover
+    }
+
+    /// Where a box shows its content, or the window for the page.
+    fn port(&self, scroller: Option<u32>) -> Rect {
+        match scroller.map(|index| &self.movers[index as usize].kind) {
+            Some(Kind::Scroller(scroller)) => scroller.port,
+            _ => Rect { x: 0.0, y: 0.0, width: self.window[0], height: self.window[1] },
+        }
+    }
+
+    fn range_of(&self, scroller: Option<u32>) -> [[f32; 2]; 2] {
+        match scroller.map(|index| &self.movers[index as usize].kind) {
+            Some(Kind::Scroller(scroller)) => scroller.range,
+            _ => self.range,
+        }
+    }
+
+    pub fn scroller(&self, fragment: &Fragment) -> Option<u32> {
+        self.scrollers.get(&address(fragment)).copied()
+    }
+
+    pub fn sticky(&self, fragment: &Fragment) -> Option<u32> {
+        self.stickies.get(&address(fragment)).copied()
+    }
+
+    /// The box of an element if it scrolls.
+    pub fn of_node(&self, node: NodeId) -> Option<(u32, &Scroller)> {
+        let index = *self.nodes.get(&node)?;
+        self.scroller_at(index).map(|scroller| (index, scroller))
+    }
+
+    pub fn scroller_at(&self, index: u32) -> Option<&Scroller> {
+        match &self.movers.get(index as usize)?.kind {
+            Kind::Scroller(scroller) => Some(scroller),
+            Kind::Sticky(_) => None,
+        }
+    }
+
+    /// Puts everything where it belongs after something scrolled.
+    pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
+        for mover in &self.movers {
+            let shift = match &mover.kind {
+                Kind::Scroller(scroller) => {
+                    let offset = mover.node.and_then(|node| offsets.get_mut(&node));
+                    offset.map_or([0.0; 2], |offset| {
+                        *offset = clamp(*offset, scroller.range);
+                        offset.map(|along| -along)
+                    })
+                }
+                Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page),
+            };
+            mover.shift.set(shift);
+        }
+    }
+
+    fn stuck(&self, sticky: &Sticky, link: Link, page: [f32; 2]) -> [f32; 2] {
+        let scroller = self.scroller_around(link.mover);
+        let port = self.port(scroller);
+        let scrolled = match scroller {
+            Some(index) => self.movers[index as usize].shift.get().map(|along| -along),
+            None if link.is_pinned => [0.0; 2],
+            None => page,
+        };
+        // Others around it may have moved it already.
+        let mut moved = [0.0; 2];
+        let mut next = link.mover;
+        while next != scroller
+            && let Some(index) = next
+        {
+            let mover = &self.movers[index as usize];
+            let by = mover.shift.get();
+            moved = [moved[0] + by[0], moved[1] + by[1]];
+            next = mover.around.mover;
+        }
+        let Sticky { rect, margin, inside, insets, .. } = sticky;
+        let axis = |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted| {
+            let [before, after]: [Option<f32>; 2] = wanted;
+            let least = (area[0] - (start - margins[0])).min(0.0);
+            let most = (area[1] - (start + size + margins[1])).max(0.0);
+            let mut by = 0.0f32;
+            if let Some(after) = after {
+                by = (view[1] - after - start - size).min(0.0).max(least);
+            }
+            if let Some(before) = before {
+                by = by.max((view[0] + before - start).min(most));
+            }
+            by
+        };
+        let view = |axis: usize, start: f32, size: f32| {
+            let start = start + scrolled[axis] - moved[axis];
+            [start, start + size]
+        };
+        [
+            axis(
+                rect.x,
+                rect.width,
+                [inside.x, inside.x + inside.width],
+                view(0, port.x, port.width),
+                [margin.left, margin.right],
+                [insets.left, insets.right],
+            ),
+            axis(
+                rect.y,
+                rect.height,
+                [inside.y, inside.y + inside.height],
+                view(1, port.y, port.height),
+                [margin.top, margin.bottom],
+                [insets.top, insets.bottom],
+            ),
+        ]
+    }
+
+    /// The way from where layout put something to where it is in the window.
+    /// `page` is how far the page has scrolled.
+    pub fn on_window(&self, link: Link, page: [f32; 2]) -> [f32; 2] {
+        let [x, y] = self.moved(link, false);
+        if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
+    }
+
+    /// How far a node is from its place because it is sticky itself.
+    pub fn stuck_by(&self, node: NodeId, link: Link) -> [f32; 2] {
+        let own = link.mover.map(|index| &self.movers[index as usize]);
+        let own = own.filter(|mover| mover.node == Some(node) && matches!(mover.kind, Kind::Sticky(_)));
+        own.map_or([0.0; 2], |Mover { shift, linear: [a, b, c, d], .. }| {
+            let [x, y] = shift.get();
+            [a * x + c * y, b * x + d * y]
+        })
+    }
+
+    /// How far something is from where layout put it, without the page's own
+    /// scrolling. `only_sticky` leaves out all other scrolling too.
+    pub fn moved(&self, link: Link, only_sticky: bool) -> [f32; 2] {
+        let (mut total, mut next) = ([0.0; 2], link.mover);
+        while let Some(index) = next {
+            let Mover { around, shift, linear: [a, b, c, d], kind, .. } = &self.movers[index as usize];
+            if !only_sticky || matches!(kind, Kind::Sticky(_)) {
+                let [x, y] = shift.get();
+                total = [total[0] + a * x + c * y, total[1] + b * x + d * y];
+            }
+            next = around.mover;
+        }
+        total
+    }
+}
+
+pub fn clamp(offset: [f32; 2], range: [[f32; 2]; 2]) -> [f32; 2] {
+    [0, 1].map(|axis| {
+        let [least, most] = range[axis];
+        offset[axis].max(least).min(most)
+    })
+}
+
+/// Less than half a pixel is only rounding.
+fn whole([least, most]: [f32; 2]) -> [f32; 2] {
+    [if least > -0.5 { 0.0 } else { least }, if most < 0.5 { 0.0 } else { most }]
+}
+
+/// Whether a block scrolls its content. Text controls do that on their own.
+fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
+    let style = &fragment.style;
+    let scrolls = style.overflow_x.scrolls() || style.overflow_y.scrolls();
+    let is_text = |node| document.element(node).is_some_and(|element| element.is_text_control());
+    scrolls && !style.display.is_table() && fragment.node.is_some_and(|node| !is_text(node))
+}
+
+/// Whether scrolling starts at the right, and at the bottom.
+fn ends(style: &ComputedStyle) -> [bool; 2] {
+    let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
+    let is_reversed = is_flex && style.flex.reverse;
+    let along_lines = style.rtl != (is_reversed && !style.flex.column);
+    let across_lines = is_reversed && style.flex.column;
+    match style.writing {
+        WritingMode::HorizontalTb => [along_lines, across_lines],
+        WritingMode::VerticalRl | WritingMode::SidewaysRl => [!across_lines, along_lines],
+        WritingMode::VerticalLr => [across_lines, along_lines],
+        WritingMode::SidewaysLr => [across_lines, !along_lines],
+    }
+}
+
+/// How far a box scrolls to show all of `content`:
+/// <https://drafts.csswg.org/css-overflow-3/#scrollable-overflow-region>
+fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[f32; 2]; 2] {
+    let style = &fragment.style;
+    let padding = style.padding.map(|length| length.resolve(rect.width));
+    let is_vertical = style.writing.is_vertical();
+    let has_items =
+        matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+    for child in &fragment.children {
+        let style = &child.style;
+        let is_text = matches!(child.content, FragmentContent::Text { .. });
+        if is_text || style.position.leaves_flow() {
+            continue;
+        }
+        // There is still a margin and the padding after what is in the flow.
+        let margin = style.margin.map(|margin| margin.resolve(port.width).unwrap_or(0.0));
+        let [left, top, right, bottom] = bounds(child.rect.translate(rect.x, rect.y));
+        // Where blocks end is known already, as their margins can collapse.
+        if !is_vertical || has_items {
+            content[0] = content[0].min(left - margin.left - padding.left);
+            content[2] = content[2].max(right + margin.right + padding.right);
+        }
+        if is_vertical || has_items {
+            content[1] = content[1].min(top - margin.top - padding.top);
+            content[3] = content[3].max(bottom + margin.bottom + padding.bottom);
+        }
+    }
+    if let Some(scrolling) = &fragment.scrolling {
+        let [x, y] = [rect.x + scrolling.end[0], rect.y + scrolling.end[1]];
+        content = join(content, [x, y, x, y]);
+    }
+    let [from_right, from_bottom] = ends(style);
+    let [_, _, port_right, port_bottom] = bounds(port);
+    let along = |from_end: bool, before: f32, after: f32| {
+        whole(if from_end { [before.min(0.0), 0.0] } else { [0.0, after.max(0.0)] })
+    };
+    [
+        along(from_right, content[0] - port.x, content[2] - port_right),
+        along(from_bottom, content[1] - port.y, content[3] - port_bottom),
+    ]
+}

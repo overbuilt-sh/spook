@@ -17,6 +17,7 @@ fn rule(style: &ComputedStyle, width: f32, height: f32) -> Fragment {
     own.display = Display::Block;
     own.background_color = style.color;
     Fragment {
+        scrolling: None,
         node: None,
         style: Rc::new(own),
         rect: Rect { x: 0.0, y: 0.0, width, height },

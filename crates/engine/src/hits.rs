@@ -2,34 +2,51 @@
 //! can hit, so the last one that has the point is also the one on top.
 
 use spook_dom::NodeId;
+use spook_graphics::Shift;
+use std::sync::Arc;
 
-/// Rounded corners are ignored.
 type Rect = [f32; 4];
+/// Across and down, clockwise from the top left.
+type Radii = [[f32; 2]; 4];
 
 #[derive(Default)]
 pub struct HitMap {
     areas: Vec<Area>,
-    pub clips: Vec<Clip>,
+    pub links: Vec<Link>,
     pub spaces: Vec<Space>,
 }
 
 struct Area {
     rect: Rect,
+    /// Set if there are round corners.
+    radii: Option<Box<Radii>>,
     node: NodeId,
-    clip: Option<u32>,
+    link: Option<u32>,
     space: Option<u32>,
 }
 
-/// Something that hides content outside of it. `parent` is the next one around.
-pub struct Clip {
+/// Something that a box does to what is in it. `parent` is the next one around.
+pub struct Link {
     pub parent: Option<u32>,
-    pub rect: Rect,
-    pub radii: [[f32; 2]; 4],
     pub space: Option<u32>,
+    pub kind: LinkKind,
+}
+
+pub enum LinkKind {
+    /// Hides what is outside.
+    Clip { rect: Rect, radii: Radii },
+    /// Moves everything.
+    Shift(Arc<Shift>),
 }
 
 /// A coordinate system inside another one, or inside the page's.
-pub enum Space {
+pub struct Space {
+    pub kind: SpaceKind,
+    /// The links around all that is in here.
+    pub link: Option<u32>,
+}
+
+pub enum SpaceKind {
     /// Does not scroll with the page.
     Fixed,
     /// Has a transform. This is the way back, from the space around it.
@@ -81,9 +98,23 @@ fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
     point[0] >= x && point[1] >= y && point[0] < x + width && point[1] < y + height
 }
 
+/// Whether a point is in a rectangle, and not cut off by a round corner.
+fn contains_rounded(rect: Rect, radii: &Radii, point: [f32; 2]) -> bool {
+    let [x, y, width, height] = rect;
+    let (left, top) = (point[0] - x, point[1] - y);
+    let (right, bottom) = (width - left, height - top);
+    let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    contains(rect, point)
+        && corners.iter().zip(radii).all(|([across, down], [rx, ry])| {
+            let is_past = across >= rx || down >= ry;
+            is_past || ((rx - across) / rx).hypot((ry - down) / ry) <= 1.0
+        })
+}
+
 impl HitMap {
-    pub fn add(&mut self, rect: Rect, node: NodeId, clip: Option<u32>, space: Option<u32>) {
-        self.areas.push(Area { rect, node, clip, space });
+    pub fn add(&mut self, rect: Rect, radii: Radii, node: NodeId, link: Option<u32>, space: Option<u32>) {
+        let radii = radii.iter().flatten().any(|radius| *radius > 0.0).then(|| Box::new(radii));
+        self.areas.push(Area { rect, radii, node, link, space });
     }
 
     /// The topmost node at a point in the window. `resolve` gets the node of an
@@ -91,41 +122,62 @@ impl HitMap {
     pub fn find(
         &self,
         window: [f32; 2],
-        scroll: f32,
+        scroll: [f32; 2],
         resolve: impl Fn(NodeId, [f32; 2]) -> Option<NodeId>,
     ) -> Option<NodeId> {
-        let page = [window[0], window[1] + scroll];
+        // How far each link and those around it move things.
+        let mut moved: Vec<[f32; 2]> = Vec::with_capacity(self.links.len());
+        for link in &self.links {
+            let [x, y] = link.parent.map_or([0.0; 2], |parent| moved[parent as usize]);
+            let [across, down] = if let LinkKind::Shift(shift) = &link.kind { shift.get() } else { [0.0; 2] };
+            moved.push([x + across, y + down]);
+        }
+        let moved = |link: Option<u32>| link.map_or([0.0; 2], |link| moved[link as usize]);
+        let page = [window[0] + scroll[0], window[1] + scroll[1]];
         let mut points: Vec<[f32; 2]> = Vec::with_capacity(self.spaces.len());
+        // Points of a space already count the links around it.
+        let point = |points: &[[f32; 2]], space: Option<u32>, link: Option<u32>| {
+            let ([x, y], around) = match space {
+                Some(space) => (points[space as usize], moved(self.spaces[space as usize].link)),
+                None => (page, [0.0; 2]),
+            };
+            let [across, down] = moved(link);
+            [x + around[0] - across, y + around[1] - down]
+        };
         for space in &self.spaces {
-            points.push(match space {
-                Space::Fixed => window,
-                Space::Transformed { around, inverse: [a, b, c, d, e, f] } => {
+            points.push(match &space.kind {
+                SpaceKind::Fixed => window,
+                SpaceKind::Transformed { around, inverse: [a, b, c, d, e, f] } => {
                     // Spaces come after those they are in.
-                    let [x, y] = around.map_or(page, |space| points[space as usize]);
+                    let [x, y] = point(&points, *around, space.link);
                     [a * x + c * y + e, b * x + d * y + f]
                 }
-                Space::Clipped { around, region } => {
-                    let point = around.map_or(page, |space| points[space as usize]);
+                SpaceKind::Clipped { around, region } => {
+                    let point = point(&points, *around, space.link);
                     // Nothing contains a point that is not a number.
                     if region.contains(point) { point } else { [f32::NAN; 2] }
                 }
             });
         }
-        let point = |space: Option<u32>| space.map_or(page, |space| points[space as usize]);
-        let shown = |mut clip: Option<u32>| {
-            while let Some(index) = clip {
-                let around = &self.clips[index as usize];
-                if !contains(around.rect, point(around.space)) {
+        let shown = |mut next: Option<u32>| {
+            while let Some(index) = next {
+                let link = &self.links[index as usize];
+                if let LinkKind::Clip { rect, radii } = &link.kind
+                    && !contains_rounded(*rect, radii, point(&points, link.space, link.parent))
+                {
                     return false;
                 }
-                clip = around.parent;
+                next = link.parent;
             }
             true
         };
-        let areas = self.areas.iter().rev();
-        areas.filter(|a| contains(a.rect, point(a.space)) && shown(a.clip)).find_map(|a| {
-            let [x, y] = point(a.space);
-            resolve(a.node, [x - a.rect[0], y - a.rect[1]])
+        self.areas.iter().rev().find_map(|area| {
+            let [x, y] = point(&points, area.space, area.link);
+            let is_there = match &area.radii {
+                Some(radii) => contains_rounded(area.rect, radii, [x, y]),
+                None => contains(area.rect, [x, y]),
+            } && shown(area.link);
+            is_there.then(|| resolve(area.node, [x - area.rect[0], y - area.rect[1]])).flatten()
         })
     }
 }

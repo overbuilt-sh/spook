@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
@@ -8,19 +9,21 @@ use crate::loader;
 use crate::network::{Network, Session, Signal, Workers};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
+use crate::scroll::{Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    BlobLoader, Embedder, FontState, Loader, Navigation, NewTab, Picture as PictureState, PictureSource,
-    Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea,
-    SvgLetter, Tab,
+    Alignment, BlobLoader, Embedder, FontState, Loader, Navigation, NewTab, Picture as PictureState,
+    PictureSource, Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side,
+    StorageArea, SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
+use spook_css::scroll::Overscroll;
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
+    ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
     StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
@@ -51,8 +54,14 @@ pub struct Message {
     pub text: String,
 }
 
+/// How long after the last movement scrolling is over.
+const REST: Duration = Duration::from_millis(100);
+
 /// Identifies what there is to see.
-pub type Stamp = (u64, u64, [u64; 2], u64, Interaction, Viewport, f32, u64);
+pub type Stamp = (u64, u64, [u64; 2], [u64; 2], Interaction, Viewport, u64);
+
+/// See [`View::scrolled_area`].
+type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedStyle>);
 
 type Answer = (u64, Result<Response, String>);
 
@@ -77,7 +86,19 @@ pub struct View {
 
     pub viewport: Cell<Viewport>,
     pub scale: Cell<f32>,
-    pub scroll: Cell<f32>,
+    pub scroll: Cell<[f32; 2]>,
+    /// How far the boxes in the page are scrolled.
+    offsets: RefCell<Offsets>,
+    /// Counts all scrolling.
+    scrolls: Cell<u64>,
+    /// What scripts have to hear about: what was scrolled, and what still is.
+    /// `None` stands for the page.
+    scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
+    /// Scrollbars that show, if any ever do.
+    pub shows_bars: Cell<bool>,
+    bars: RefCell<Vec<Recent>>,
+    /// When the user will have stopped scrolling, unless there is more.
+    rests_at: Cell<Option<Instant>>,
     sheets: RefCell<Sheets>,
     /// Whether style sheets may have come or gone, and with which version of
     /// the document that was last looked at.
@@ -136,12 +157,21 @@ pub struct Frame {
     focused: Option<NodeId>,
     pub tree: LayoutTree,
     pub painting: Painting,
+    pub movers: Tree,
     places: OnceCell<Places>,
 }
 
 impl Frame {
     pub fn places(&self) -> &Places {
-        self.places.get_or_init(|| self.tree.root.as_ref().map(geometry::places).unwrap_or_default())
+        self.places.get_or_init(|| {
+            self.tree.root.as_ref().map(|root| geometry::places(root, &self.movers)).unwrap_or_default()
+        })
+    }
+
+    /// The outermost bounds of a box in the window.
+    fn on_window(&self, place: &geometry::Placed, scroll: [f32; 2]) -> Rect {
+        let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
+        Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect }
     }
 }
 
@@ -204,7 +234,13 @@ impl View {
             encoding,
             viewport: Cell::new(viewport),
             scale: Cell::new(scale),
-            scroll: Cell::new(0.0),
+            scroll: Cell::default(),
+            offsets: RefCell::default(),
+            scrolls: Cell::default(),
+            scrolled: RefCell::default(),
+            rests_at: Cell::default(),
+            shows_bars: Cell::default(),
+            bars: RefCell::default(),
             surfaces: RefCell::default(),
             drawings: Cell::new(0),
             styles: RefCell::default(),
@@ -268,9 +304,9 @@ impl View {
             [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
         let [right, bottom] =
             [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
-        let scroll = if place.is_fixed { 0.0 } else { self.scroll.get() };
+        let rect = frame.on_window(&place, self.scroll.get());
         let size = [place.size[0] - left - right, place.size[1] - top - bottom].map(|length| length.max(0.0));
-        Some([place.rect.x as f32 + left, place.rect.y as f32 + top - scroll, size[0], size[1]])
+        Some([rect.x as f32 + left, rect.y as f32 + top, size[0], size[1]])
     }
 
     /// The innermost document at a point of the viewport, and where the point
@@ -306,7 +342,7 @@ impl View {
 
     /// `scroll` is that of a document inside of another, and `open` are the
     /// pushes around what follows.
-    fn draw(&self, scroll: Option<f32>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
+    fn draw(&self, scroll: Option<[f32; 2]>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
         let frame = self.frame();
         for item in &frame.painting.list.items {
             let item = match (item, scroll) {
@@ -318,8 +354,8 @@ impl View {
                     continue;
                 }
                 // Only the page itself has a window that it could be fixed to.
-                (DisplayItem::PushFixed, Some(scroll)) => {
-                    DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, scroll])
+                (DisplayItem::PushFixed, Some([across, down])) => {
+                    DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, across, down])
                 }
                 _ => item.clone(),
             };
@@ -350,13 +386,13 @@ impl View {
             open.extend(filtered.iter().filter(|item| !is_filter(item)).cloned());
             items.extend_from_slice(&open[first.unwrap_or(0)..]);
         }
-        let scroll = child.scroll.get();
         let frame = child.frame();
+        let scroll = child.scroll.get();
         if !frame.painting.is_clear {
             let (rect, color) = ([x, y, width, height], frame.painting.background);
             items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
         }
-        let moved = DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y - scroll]);
+        let moved = DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x - scroll[0], y - scroll[1]]);
         open.push(moved.clone());
         items.push(moved);
         child.draw(Some(scroll), items, open);
@@ -435,6 +471,11 @@ impl View {
         if self.due.get().is_some_and(|due| due <= Instant::now()) {
             self.due.set(None);
         }
+        if let Some(rests_at) = self.rests_at.get().filter(|_| !self.is_at_rest()) {
+            self.wake_at(rests_at);
+        }
+        self.follow_bars();
+        self.children().iter().for_each(|child| child.woken());
     }
 
     // Style and layout.
@@ -455,16 +496,16 @@ impl View {
         let (sheets, images) = (self.sheets.borrow().generation, self.images.borrow().generation);
         let images = images + self.images.borrow().moves;
         let loaded = [images, self.web_fonts.borrow().generation];
-        let (viewport, scroll) = (self.current_viewport(), self.scroll.get());
+        let viewport = self.current_viewport();
         let mut inside = DefaultHasher::new();
         for child in self.children() {
-            let (_, sheets, loaded, drawings, .., scroll, inner) = child.stamp();
-            (sheets, loaded, drawings, scroll.to_bits(), inner).hash(&mut inside);
+            let (_, sheets, loaded, drawings, .., inner) = child.stamp();
+            (sheets, loaded, drawings, inner).hash(&mut inside);
         }
-        let drawings = self.drawings.get();
+        let drawings = [self.drawings.get(), self.scrolls.get()];
         let interaction = document.interaction();
         let version = document.version() + document.animation_version();
-        (version, sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
+        (version, sheets, loaded, drawings, interaction, viewport, inside.finish())
     }
 
     /// Brings the styles up to date. Returns the number of what a frame shows.
@@ -605,7 +646,7 @@ impl View {
                 self.images.borrow_mut().forget_shown();
                 let document = &*self.document.borrow();
                 let painting = self.with_scene(document, |scene, find| {
-                    paint::paint(document, &old.tree, viewport, find, &self.fonts, scene)
+                    paint::paint(document, &old.tree, &old.movers, viewport, find, &self.fonts, scene)
                 });
                 Some(Rc::new(Frame { moves, painting, ..old }))
             } else {
@@ -619,15 +660,19 @@ impl View {
         self.images.borrow_mut().forget_shown();
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let (tree, painting) = self.with_scene(document, |scene, find| {
+        let (tree, movers, painting) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
             let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
             let tree = measure(Stage::Layout, || {
                 layout(document, self.root, styles.map(), &counters, viewport, &*self.fonts, &sizes)
             });
-            let painting =
-                measure(Stage::Paint, || paint::paint(document, &tree, viewport, find, &self.fonts, scene));
-            (tree, painting)
+            let movers = Tree::new(document, &tree, viewport);
+            self.scroll.set(clamp(self.scroll.get(), movers.range));
+            movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+            let painting = measure(Stage::Paint, || {
+                paint::paint(document, &tree, &movers, viewport, find, &self.fonts, scene)
+            });
+            (tree, movers, painting)
         });
         self.web_fonts.borrow_mut().start();
         let places = OnceCell::new();
@@ -640,6 +685,7 @@ impl View {
             focused,
             tree,
             painting,
+            movers,
             places,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
@@ -740,15 +786,286 @@ impl View {
         }
     }
 
-    /// Returns whether this moved the page.
-    pub fn scroll_by(&self, delta: f32) -> bool {
-        self.set_scroll(self.scroll.get() + delta)
+    // Scrolling. `None` stands for the page, and nodes for their boxes.
+
+    /// How far the page is scrolled.
+    pub fn page_scroll(&self) -> [f32; 2] {
+        self.scroll.get()
     }
 
-    pub fn set_scroll(&self, position: f32) -> bool {
-        let limit = (self.frame().tree.height - self.current_viewport().height).max(0.0);
-        let position = position.clamp(0.0, limit);
-        self.scroll.replace(position) != position
+    fn offset(&self, node: Option<NodeId>) -> [f32; 2] {
+        match node {
+            Some(node) => self.offsets.borrow().get(&node).copied().unwrap_or_default(),
+            None => self.scroll.get(),
+        }
+    }
+
+    /// Returns whether this moved the page.
+    pub fn set_scroll(&self, to: [f32; 2]) -> bool {
+        self.scroll_target(None, to, false)
+    }
+
+    fn scroll_box(&self, node: NodeId, to: [f32; 2]) -> bool {
+        self.scroll_target(Some(node), to, false)
+    }
+
+    /// Scrolls something as far as it goes, and returns whether it moved.
+    pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
+        let frame = self.frame();
+        let range = match node {
+            Some(node) => match frame.movers.of_node(node) {
+                Some((_, scroller)) => scroller.range,
+                None => return false,
+            },
+            None => frame.movers.range,
+        };
+        let to = clamp(to, range);
+        let from = self.offset(node);
+        if from == to {
+            return false;
+        }
+        for axis in (0..2).filter(|axis| from[*axis] != to[*axis]) {
+            self.show_bar(node, axis, false);
+        }
+        match node {
+            Some(node) => _ = self.offsets.borrow_mut().insert(node, to),
+            None => self.scroll.set(to),
+        }
+        frame.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        self.scrolls.set(self.scrolls.get() + 1);
+        for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
+            list.push(node);
+        }
+        let rests_at = by_user.then(|| Instant::now() + REST);
+        self.rests_at.set(rests_at);
+        if let Some(rests_at) = rests_at {
+            self.wake_at(rests_at);
+        }
+        self.signal.wake();
+        true
+    }
+
+    /// Shows a scrollbar for a while.
+    pub fn show_bar(&self, node: Option<NodeId>, axis: usize, is_wide: bool) {
+        if !self.shows_bars.get() {
+            return;
+        }
+        let mut bars = self.bars.borrow_mut();
+        let known = bars.iter().position(|bar| (bar.node, bar.axis) == (node, axis));
+        let was_wide = known.is_some_and(|known| bars.remove(known).is_wide);
+        bars.push(Recent { node, axis, since: Instant::now(), is_wide: is_wide || was_wide });
+        drop(bars);
+        self.follow_bars();
+    }
+
+    /// Forgets bars that are gone, and wakes the page when others change.
+    fn follow_bars(&self) {
+        let now = Instant::now();
+        self.bars.borrow_mut().retain(|bar| bar.changes_at(now).is_some());
+        let next = self.bars.borrow().iter().filter_map(|bar| bar.changes_at(now)).min();
+        if let Some(next) = next {
+            self.wake_at(next);
+        }
+    }
+
+    pub fn recent_bars(&self) -> Vec<Recent> {
+        self.bars.borrow().clone()
+    }
+
+    /// The documents that show in this one, and where.
+    pub fn shown_children(&self) -> Vec<(Rc<Self>, [f32; 4])> {
+        let children = self.children.borrow().clone();
+        let shown = |(node, view): (Option<NodeId>, rc::Weak<Self>)| {
+            Some((view.upgrade()?, self.content_area(node?)?))
+        };
+        children.into_iter().filter_map(shown).collect()
+    }
+
+    /// Where something scrolls in the window, what of that is not hidden by
+    /// boxes around it, how far it goes and is, and its style.
+    pub fn scrolled_area(&self, node: Option<NodeId>) -> Option<ScrolledArea> {
+        let frame = self.frame();
+        let Viewport { width, height } = self.current_viewport();
+        let window = [0.0, 0.0, width, height];
+        let area = |node: NodeId| {
+            let rect = *self.boxes(node).first()?;
+            let [top, right, bottom, left] = self.borders(node);
+            let size = [rect.width - left - right, rect.height - top - bottom];
+            Some([rect.x + left, rect.y + top, size[0], size[1]].map(|side| side as f32))
+        };
+        let Some(node) = node else {
+            let style = frame.tree.root.as_ref()?.style.clone();
+            return Some((window, window, frame.movers.range, self.scroll.get(), style));
+        };
+        let (index, scroller) = frame.movers.of_node(node)?;
+        let (own, mut seen) = (area(node)?, window);
+        let mut next = Some(index);
+        while let Some(index) = frame.movers.scroller_around(next) {
+            let mover = &frame.movers.movers[index as usize];
+            seen = intersect(seen, area(mover.node?)?);
+            next = mover.around.mover;
+        }
+        Some((own, seen, scroller.range, self.offset(Some(node)), scroller.style.clone()))
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.rests_at.get().is_none_or(|time| time <= Instant::now())
+    }
+
+    /// Whether scripts have to hear about scrolling, here or further inside.
+    pub fn has_news(&self) -> bool {
+        self.has_scrolled() || self.children().iter().any(|child| child.has_news())
+    }
+
+    /// What the user scrolls along an axis from a node: the innermost box
+    /// around it that can still go that way.
+    /// <https://drafts.csswg.org/css-overscroll-1/#scroll-chaining-and-boundary-default-actions>
+    pub fn find_scroller(
+        self: &Rc<Self>,
+        mut node: Option<NodeId>,
+        axis: usize,
+        by: f32,
+    ) -> Option<(Rc<Self>, Option<NodeId>)> {
+        let mut view = self.clone();
+        loop {
+            let frame = view.frame();
+            let movers = &frame.movers;
+            let goes = |offset: [f32; 2], range: [[f32; 2]; 2]| {
+                let [least, most] = range[axis];
+                (offset[axis] + by).clamp(least, most) != offset[axis]
+            };
+            let around = |node: &NodeId| Some(frame.places().get(node)?.first()?.link.mover);
+            let own = |node: &NodeId| movers.of_node(*node).map(|(index, _)| Some(index));
+            let mut next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
+            while let Some(index) = movers.scroller_around(next)
+                && let Some(scroller) = movers.scroller_at(index)
+            {
+                let mover = &movers.movers[index as usize];
+                let style = &scroller.style;
+                let overflow = [style.overflow_x, style.overflow_y][axis];
+                if overflow.is_user_scrollable() && goes(view.offset(mover.node), scroller.range) {
+                    return Some((view.clone(), mover.node));
+                }
+                if style.scroll.overscroll[axis] != Overscroll::Auto {
+                    return None;
+                }
+                next = mover.around.mover;
+            }
+            if frame.tree.overflow[axis].is_user_scrollable() && goes(view.scroll.get(), movers.range) {
+                return Some((view.clone(), None));
+            }
+            let root = frame.tree.root.as_ref();
+            if root.is_some_and(|root| root.style.scroll.overscroll[axis] != Overscroll::Auto) {
+                return None;
+            }
+            let (outer, container) = view.around.as_ref()?;
+            (node, view) = (Some(*container), outer.upgrade()?);
+        }
+    }
+
+    /// Scrolls one axis for the user.
+    pub fn scroll_axis(&self, node: Option<NodeId>, axis: usize, by: f32) -> bool {
+        let mut to = self.offset(node);
+        to[axis] += by;
+        self.scroll_target(node, to, true)
+    }
+
+    /// How far a key like Page Down goes, which leaves a bit of what was there.
+    pub fn page_length(&self, node: Option<NodeId>, axis: usize) -> f32 {
+        let Some((area, _, _, _, style)) = self.scrolled_area(node) else { return 0.0 };
+        let Edges { top, right, bottom, left } = &style.scroll.padding;
+        let [before, after] = [[left, right], [top, bottom]][axis];
+        let size = area[axis + 2];
+        let padding = [before, after].map(|side| side.as_ref().map_or(0.0, |side| side.resolve(size)));
+        let size = (size - padding[0] - padding[1]).max(0.0);
+        (size * 0.875).max(size - 100.0)
+    }
+
+    /// The innermost document that has a node.
+    pub fn view_of(self: &Rc<Self>, node: NodeId) -> Rc<Self> {
+        let owner = self.document.borrow().owner(node);
+        if self.root == owner {
+            return self.clone();
+        }
+        let inside = self.children().into_iter().map(|child| child.view_of(node));
+        inside.into_iter().find(|view| view.root == owner).unwrap_or_else(|| self.clone())
+    }
+
+    pub fn scroll_axis_to(&self, node: Option<NodeId>, axis: usize, to: f32) -> bool {
+        let mut offset = self.offset(node);
+        offset[axis] = to;
+        self.scroll_target(node, offset, true)
+    }
+
+    /// Scrolls everything around a node until it is seen:
+    /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
+    fn bring_into_view(&self, node: NodeId, place: [Alignment; 2]) {
+        let frame = self.frame();
+        let Some(link) = frame.places().get(&node).and_then(|boxes| Some(boxes.first()?.link)) else {
+            return;
+        };
+        let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
+        let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
+        let mut next = link.mover;
+        loop {
+            let scroller = frame.movers.scroller_around(next);
+            let target = scroller.and_then(|index| frame.movers.movers[index as usize].node);
+            if scroller.is_none() && link.is_pinned {
+                return;
+            }
+            let (port, style) = match target {
+                Some(target) => {
+                    let Some(rect) = self.boxes(target).first().copied() else { return };
+                    let [top, right, bottom, left] = self.borders(target);
+                    let (x, y) = (rect.x + left, rect.y + top);
+                    let (width, height) = (rect.width - left - right, rect.height - top - bottom);
+                    (Rect { x, y, width, height }, self.style_of(target))
+                }
+                None => {
+                    let Viewport { width, height } = self.current_viewport();
+                    let port = Rect { x: 0.0, y: 0.0, width: width.into(), height: height.into() };
+                    let root = frame.tree.root.as_ref();
+                    (port, root.map(|root| root.style.clone()))
+                }
+            };
+            let mut rect = spook_bindings::union(&self.boxes(node));
+            // A sticky box is wanted where it belongs, not where it sticks.
+            let [x, y] = frame.movers.stuck_by(node, link).map(f64::from);
+            (rect.x, rect.y) = (rect.x - x, rect.y - y);
+            let padding = style.map(|style| {
+                let of = |length: &Option<LengthPercentage>, size: f64| {
+                    f64::from(length.as_ref().map_or(0.0, |length| length.resolve(size as f32)))
+                };
+                let Edges { top, right, bottom, left } = &style.scroll.padding;
+                [
+                    [of(left, port.width), of(right, port.width)],
+                    [of(top, port.height), of(bottom, port.height)],
+                ]
+            });
+            let padding = padding.unwrap_or_default();
+            let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
+                let (start, end) = (start - margins[0], start + size + margins[1]);
+                let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
+                let by = match place[axis] {
+                    Alignment::Start => start - from,
+                    Alignment::End => end - to,
+                    Alignment::Center => (start + end - from - to) / 2.0,
+                    // Something larger than the space is fine where it covers all of it.
+                    Alignment::Nearest if (start >= from) == (end <= to) => 0.0,
+                    Alignment::Nearest if (start < from) == (end - start <= to - from) => start - from,
+                    Alignment::Nearest => end - to,
+                };
+                by as f32
+            };
+            let by = [
+                along(0, rect.x, rect.width, port.x, port.width, [margin.left, margin.right]),
+                along(1, rect.y, rect.height, port.y, port.height, [margin.top, margin.bottom]),
+            ];
+            let [x, y] = self.offset(target);
+            self.scroll_target(target, [x + by[0], y + by[1]], false);
+            let Some(index) = scroller else { return };
+            next = frame.movers.movers[index as usize].around.mover;
+        }
     }
 
     /// Scrolls to the element that an address names. Returns whether there is one.
@@ -762,14 +1079,11 @@ impl View {
             })
         };
         if let Some(target) = find(name).or_else(|| find(&percent_decode(name))) {
-            let top = self.frame().places().get(&target).map(|boxes| boxes[0].rect.y as f32);
-            if let Some(top) = top {
-                self.set_scroll(top);
-            }
+            self.scroll_into_view(target, [Alignment::Nearest, Alignment::Start]);
             return true;
         }
         if name.is_empty() || name.eq_ignore_ascii_case("top") {
-            self.set_scroll(0.0);
+            self.set_scroll([0.0; 2]);
             return true;
         }
         false
@@ -936,10 +1250,12 @@ impl Embedder for View {
             encoding,
         };
         let network = self.network.with(policies).at(place);
+        let shows_bars = self.shows_bars.get();
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
         view.around = container.map(|node| (Rc::downgrade(&self), node));
         view.is_parsing.set(true);
+        view.shows_bars.set(shows_bars);
         let view = Rc::new(view);
         let mut children = self.children.borrow_mut();
         children.retain(|(node, view)| view.strong_count() > 0 && (node.is_none() || *node != container));
@@ -992,14 +1308,8 @@ impl Embedder for View {
         self.console("alert", message);
     }
 
-    fn reveal(&self, node: NodeId) {
-        let Some(rect) = self.boxes(node).first().copied() else { return };
-        let height = f64::from(self.current_viewport().height);
-        if rect.y < 0.0 {
-            self.scroll_by(rect.y as f32);
-        } else if rect.y + rect.height > height {
-            self.scroll_by((rect.y + rect.height - height).min(rect.y) as f32);
-        }
+    fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2]) {
+        self.bring_into_view(node, place);
     }
 
     fn wake_after(&self, delay: Duration) {
@@ -1096,7 +1406,6 @@ impl Embedder for View {
     }
 
     fn boxes(&self, node: NodeId) -> Vec<Rect> {
-        let scroll = f64::from(self.scroll.get());
         let frame = self.frame();
         let Some(boxes) = frame.places().get(&node) else {
             let document = self.document.borrow();
@@ -1104,11 +1413,7 @@ impl Embedder for View {
             drop(document);
             return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
         };
-        let to_window = |place: &geometry::Placed| Rect {
-            y: place.rect.y - if place.is_fixed { 0.0 } else { scroll },
-            ..place.rect
-        };
-        boxes.iter().map(to_window).collect()
+        boxes.iter().map(|place| frame.on_window(place, self.scroll.get())).collect()
     }
 
     fn borders(&self, node: NodeId) -> [f64; 4] {
@@ -1120,6 +1425,10 @@ impl Embedder for View {
 
     fn scroll_size(&self, node: NodeId) -> [f64; 2] {
         let frame = self.frame();
+        if let Some((_, scroller)) = frame.movers.of_node(node) {
+            let [across, down] = scroller.range.map(|[least, most]| most - least);
+            return [scroller.port.width + across, scroller.port.height + down].map(f64::from);
+        }
         let fragment = frame.tree.root.as_ref().and_then(|root| geometry::find(root, node));
         fragment.map_or([0.0; 2], |fragment| geometry::scroll_size(fragment).map(f64::from))
     }
@@ -1158,15 +1467,47 @@ impl Embedder for View {
     }
 
     fn page_size(&self) -> [f64; 2] {
-        [self.current_viewport().width.into(), self.frame().tree.height.into()]
+        let Viewport { width, height } = self.current_viewport();
+        let [across, down] = self.frame().movers.range.map(|[least, most]| most - least);
+        [width + across, height + down].map(f64::from)
     }
 
     fn scroll(&self) -> [f64; 2] {
-        [0.0, self.scroll.get().into()]
+        self.scroll.get().map(f64::from)
     }
 
-    fn scroll_to(&self, _: f64, y: f64) -> bool {
-        self.set_scroll(y as f32)
+    fn scroll_to(&self, x: f64, y: f64) -> bool {
+        self.set_scroll([x as f32, y as f32])
+    }
+
+    fn scroll_offset(&self, node: NodeId) -> [f64; 2] {
+        let frame = self.frame();
+        match frame.movers.of_node(node) {
+            Some(_) => self.offset(Some(node)).map(f64::from),
+            None => [0.0; 2],
+        }
+    }
+
+    fn scroll_element(&self, node: NodeId, to: [f64; 2]) -> bool {
+        self.scroll_box(node, to.map(|along| along as f32))
+    }
+
+    fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
+        let frame = self.frame();
+        let place = frame.places().get(&node)?.first()?;
+        let [x, y] = frame.movers.moved(place.link, true).map(f64::from);
+        Some(Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect })
+    }
+
+    fn has_scrolled(&self) -> bool {
+        let [scrolled, resting] = &*self.scrolled.borrow();
+        !scrolled.is_empty() || (!resting.is_empty() && self.is_at_rest())
+    }
+
+    fn take_scrolled(&self) -> [Vec<Option<NodeId>>; 2] {
+        let [scrolled, resting] = &mut *self.scrolled.borrow_mut();
+        let ended = if self.is_at_rest() { std::mem::take(resting) } else { Vec::new() };
+        [std::mem::take(scrolled), ended]
     }
 
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId> {

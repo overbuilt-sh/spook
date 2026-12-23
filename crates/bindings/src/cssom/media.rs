@@ -53,13 +53,27 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
 /// media queries have other answers.
 pub fn view_changed(cx: &mut Cx) {
     let window = cx.window();
-    let (resized, scrolled) = window.take_view_change();
+    let (resized, mut scrolled) = window.take_view_change();
+    let [moved, ended] = window.view.take_scrolled();
+    scrolled |= moved.contains(&None);
     if resized {
         events::fire(cx, window.this.into(), "resize", false, false);
     }
     if scrolled {
         events::fire_at(cx, window.document.get(), "scroll", true, false);
-        events::fire_at(cx, window.document.get(), "scrollend", true, false);
+    }
+    for (kind, targets) in [("scroll", moved), ("scrollend", ended)] {
+        for target in targets {
+            match target {
+                Some(node) if cx.world.document.borrow().contains(node) => {
+                    events::fire_at(cx, node, kind, false, false);
+                }
+                None if kind == "scrollend" => {
+                    events::fire_at(cx, window.document.get(), kind, true, false);
+                }
+                _ => {}
+            }
+        }
     }
     for list in cx.world.watchers.queries() {
         cx.hold(&[list]);

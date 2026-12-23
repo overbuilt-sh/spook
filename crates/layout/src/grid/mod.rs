@@ -298,7 +298,10 @@ impl Layout<'_> {
         let (sizes, row_gap) = rows;
         let rows = Lanes::new(&sizes, &hidden, row_gap, (flex.align_content, false), Some(used_height));
 
-        let mut contents = Contents { height: used_height, ..Contents::default() };
+        let end = |lanes: &Lanes| lanes.tracks.last().map_or(0.0, |track| track[1]);
+        let across = if style.rtl { width - end(&columns) } else { end(&columns) };
+        let tracks = Some([across, end(&rows)]);
+        let mut contents = Contents { height: used_height, tracks, ..Contents::default() };
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let first_row = spans.iter().map(|span| span.start).min();
@@ -325,6 +328,10 @@ impl Layout<'_> {
             }
             let mut fragment = laid.fragment;
             fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
+            if item.node.style.position == Position::Sticky {
+                let Rect { x, y, .. } = fragment.rect;
+                fragment.scrolling.get_or_insert_default().area = Some(area.translate(-x, -y));
+            }
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);

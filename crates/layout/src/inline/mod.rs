@@ -1271,6 +1271,7 @@ impl Lines<'_> {
                         ends: [true; 2],
                         cut: None,
                         breaking: None,
+                        scrolling: None,
                         content: FragmentContent::Text { text, shaped, metrics, lines, rtl: level % 2 == 1 },
                         children: Vec::new(),
                     });
@@ -1538,6 +1539,7 @@ impl Lines<'_> {
             ends: [open.first, last],
             cut: None,
             breaking: None,
+            scrolling: None,
             content: FragmentContent::Box,
             children,
         };

@@ -4,7 +4,8 @@
 //! itself. Once everything else has its place, a walk from the root replaces
 //! the placeholders, so that every containing block is known when it is needed.
 //!
-//! Known gap: `sticky` boxes scroll with the page.
+//! `sticky` boxes stay in their place here. How far they move depends on the
+//! scrolling, so that is up to those who draw.
 
 use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
@@ -44,6 +45,7 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
         ends: [true; 2],
         cut: None,
         breaking: None,
+        scrolling: None,
         content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align, area: None }),
         children: Vec::new(),
     }

@@ -142,7 +142,7 @@ impl Window {
     pub fn has_view_changed(&self) -> bool {
         let now = self.view_state();
         match self.seen.get() {
-            Some(known) => known != now,
+            Some(known) => known != now || self.view.has_scrolled(),
             None => {
                 self.seen.set(Some(now));
                 false

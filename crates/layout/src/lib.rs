@@ -4,8 +4,7 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: scrolling inside boxes, hyphenation without
-//! soft hyphens, and `line-break` other than `anywhere`.
+//! Known gaps: hyphenation without soft hyphens, and `line-break` other than `anywhere`.
 
 mod bidi;
 mod block;
@@ -34,7 +33,7 @@ pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 
-use spook_css::{CounterStyles, StyleMap, Viewport, WritingMode};
+use spook_css::{CounterStyles, Overflow, StyleMap, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
 use std::cell::Cell;
@@ -56,6 +55,8 @@ pub struct LayoutTree {
     pub root: Option<Fragment>,
     /// Height of the whole page, at least the viewport's.
     pub height: f32,
+    /// What the window does with content that is too wide or too high.
+    pub overflow: [Overflow; 2],
 }
 
 pub fn layout(
@@ -67,8 +68,9 @@ pub fn layout(
     shaper: &dyn TextShaper,
     pictures: Pictures,
 ) -> LayoutTree {
-    let Some((root, has_vertical)) = boxes::build(document, root, styles, counter_styles, pictures) else {
-        return LayoutTree { root: None, height: viewport.height };
+    let Some((root, has_vertical, overflow)) = boxes::build(document, root, styles, counter_styles, pictures)
+    else {
+        return LayoutTree { root: None, height: viewport.height, overflow: [Overflow::Auto; 2] };
     };
     let writing = root.style.writing;
     let window = [viewport.width, viewport.height];
@@ -95,5 +97,5 @@ pub fn layout(
     }
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
     let end = position::end(&root, 0.0, 0.0, position::Reach::default());
-    LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height) }
+    LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height), overflow }
 }

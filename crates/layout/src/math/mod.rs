@@ -208,6 +208,7 @@ fn piece_of_text(
     rtl: bool,
 ) -> Fragment {
     Fragment {
+        scrolling: None,
         node: node.node,
         style: node.style.clone(),
         rect: Rect {

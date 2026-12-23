@@ -6,8 +6,9 @@
 
 use crate::backgrounds::{self, Areas};
 use crate::controls::{self, Editing};
-use crate::hits::{Clip, HitMap, Space};
+use crate::hits::{HitMap, Link, LinkKind, Space, SpaceKind};
 use crate::images::Image;
+use crate::scroll::Tree;
 use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter};
@@ -76,6 +77,7 @@ impl Painting {
 pub fn paint(
     document: &Document,
     tree: &LayoutTree,
+    movers: &Tree,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -103,13 +105,15 @@ pub fn paint(
     let mut painter = Painter {
         document,
         scene,
+        movers,
         pictures,
         viewport,
         canvas: source,
         list,
         hits: HitMap::default(),
-        clip_of: HashMap::new(),
+        link_of: HashMap::new(),
         pushed: Vec::new(),
+        used: None,
         kept: 0,
         space: None,
         has_floats: false,
@@ -166,7 +170,7 @@ fn on_top<'a>(document: &Document, root: &'a Fragment) -> Vec<Placed<'a>> {
     found.into_iter().map(|(_, placed)| placed).collect()
 }
 
-/// The clips that apply to content, by how it is positioned.
+/// The clips and shifts that apply to content, by how it is positioned.
 #[derive(Clone, Copy, Default)]
 struct Around {
     flow: Option<u32>,
@@ -213,10 +217,28 @@ fn kind(fragment: &Fragment) -> Kind {
     }
 }
 
+/// What a link is for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// All of a fragment.
+    Whole,
+    Content,
+    Scrolled,
+    Stuck,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pushed {
+    Link(u32),
+    /// A shift that does not apply, although one around the group does it.
+    Undone(u32),
+}
+
 struct Painter<'a, 's> {
     document: &'a Document,
     /// For SVG elements.
     scene: &'a Scene<'s>,
+    movers: &'a Tree,
     pictures: Pictures<'a>,
     root: &'a Fragment,
     /// The element whose background covers the whole canvas instead.
@@ -224,12 +246,14 @@ struct Painter<'a, 's> {
     viewport: Viewport,
     list: DisplayList,
     hits: HitMap,
-    /// Clips made so far, by the address of their fragment.
-    clip_of: HashMap<(*const Fragment, bool), u32>,
-    /// Clips in effect at the end of the display list. The first `kept` are
+    /// Links made so far, by the address of their fragment.
+    link_of: HashMap<(*const Fragment, Part), u32>,
+    /// What is in effect at the end of the display list. The first `kept` are
     /// outside of the current group and cannot be undone within it.
-    pushed: Vec<u32>,
+    pushed: Vec<Pushed>,
     kept: usize,
+    /// The link that `pushed` is for.
+    used: Option<u32>,
     space: Option<u32>,
     /// Whether any float was found so far.
     has_floats: bool,
@@ -253,7 +277,10 @@ impl<'a> Painter<'a, '_> {
         let Placed { fragment, x, y, mut around } = parent;
         if let Some(clip) = fragment.clip() {
             around.flow =
-                Some(self.clip(fragment, false, around.flow, clip.rect.translate(x, y), clip.radii));
+                Some(self.clip(fragment, Part::Content, around.flow, clip.rect.translate(x, y), clip.radii));
+        }
+        if let Some(scroller) = self.movers.scroller(fragment) {
+            around.flow = Some(self.shift(fragment, Part::Scrolled, around.flow, scroller));
         }
         if fragment.is_box() && fragment.style.contains_absolute() {
             around.absolute = around.flow;
@@ -265,12 +292,18 @@ impl<'a> Painter<'a, '_> {
         fragment.children.iter().map(move |child| Placed { fragment: child, x, y, around })
     }
 
-    /// Works out which clips apply to an absolutely positioned box.
+    /// Works out which links apply to a positioned box.
     fn position(&mut self, placed: &mut Placed<'a>) {
         let Placed { fragment, x, y, around } = placed;
         around.flow = match fragment.style.position {
             Position::Absolute => around.absolute,
             Position::Fixed => around.fixed,
+            Position::Sticky => {
+                if let Some(sticky) = self.movers.sticky(fragment) {
+                    around.flow = Some(self.shift(fragment, Part::Stuck, around.flow, sticky));
+                }
+                return;
+            }
             _ => return,
         };
         let Some(edges) = &fragment.style.clip else { return };
@@ -283,7 +316,7 @@ impl<'a> Painter<'a, '_> {
             width: (right.unwrap_or(rect.width) - left).max(0.0),
             height: (bottom.unwrap_or(rect.height) - top).max(0.0),
         };
-        around.flow = Some(self.clip(fragment, true, around.flow, area, Default::default()));
+        around.flow = Some(self.clip(fragment, Part::Whole, around.flow, area, Default::default()));
     }
 
     /// Makes a clip for the content of a fragment, or for all of it. The same
@@ -291,16 +324,30 @@ impl<'a> Painter<'a, '_> {
     fn clip(
         &mut self,
         fragment: &Fragment,
-        whole: bool,
+        part: Part,
         parent: Option<u32>,
         rect: Rect,
         radii: [[f32; 2]; 4],
     ) -> u32 {
-        let (clips, space) = (&mut self.hits.clips, self.space);
-        *self.clip_of.entry((std::ptr::from_ref(fragment), whole)).or_insert_with(|| {
-            let rect = [rect.x, rect.y, rect.width, rect.height];
-            clips.push(Clip { parent, rect, radii, space });
-            clips.len() as u32 - 1
+        self.link(fragment, part, parent, || LinkKind::Clip { rect: sides(rect), radii })
+    }
+
+    fn shift(&mut self, fragment: &Fragment, part: Part, parent: Option<u32>, mover: u32) -> u32 {
+        let shift = &self.movers.movers[mover as usize].shift;
+        self.link(fragment, part, parent, || LinkKind::Shift(shift.clone()))
+    }
+
+    fn link(
+        &mut self,
+        fragment: &Fragment,
+        part: Part,
+        parent: Option<u32>,
+        kind: impl FnOnce() -> LinkKind,
+    ) -> u32 {
+        let (links, space) = (&mut self.hits.links, self.space);
+        *self.link_of.entry((std::ptr::from_ref(fragment), part)).or_insert_with(|| {
+            links.push(Link { parent, space, kind: kind() });
+            links.len() as u32 - 1
         })
     }
 
@@ -323,15 +370,19 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
+    fn enter(&mut self, kind: SpaceKind, link: Option<u32>) {
+        self.hits.spaces.push(Space { kind, link });
+        self.space = Some(self.hits.spaces.len() as u32 - 1);
+    }
+
     fn stacking_context(&mut self, placed: Placed<'a>) {
         let style = &placed.fragment.style;
-        self.use_clip(placed.around.flow);
+        self.use_link(placed.around.flow);
         let start = self.list.items.len();
         let space = self.space;
         let mut backdrop = None;
         if style.position == Position::Fixed && !placed.around.holds_fixed {
-            self.hits.spaces.push(Space::Fixed);
-            self.space = Some(self.hits.spaces.len() as u32 - 1);
+            self.enter(SpaceKind::Fixed, placed.around.flow);
             self.list.items.push(DisplayItem::PushFixed);
         }
         // This one is part of the group around it.
@@ -355,16 +406,14 @@ impl<'a> Painter<'a, '_> {
                 self.space = space;
                 return;
             };
-            self.hits.spaces.push(Space::Transformed { around: self.space, inverse });
-            self.space = Some(self.hits.spaces.len() as u32 - 1);
+            self.enter(SpaceKind::Transformed { around: self.space, inverse }, placed.around.flow);
             self.list.items.push(DisplayItem::PushTransform(transform));
         }
         if let Some(clip) = &style.clip_path {
             let border_box = placed.fragment.rect.translate(placed.x, placed.y);
             let areas = Areas { fragment: placed.fragment, border_box };
             if let Some((items, region)) = shapes::clip(self.scene, clip, &areas) {
-                self.hits.spaces.push(Space::Clipped { around: self.space, region });
-                self.space = Some(self.hits.spaces.len() as u32 - 1);
+                self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
                 self.list.items.extend(items);
             }
         }
@@ -428,7 +477,8 @@ impl<'a> Painter<'a, '_> {
         self.paint_layers(&layers[below..]);
         self.outlines = outlines;
 
-        self.pop_clips(self.kept);
+        self.pop_links(self.kept);
+        self.used = placed.around.flow;
         self.kept = kept;
         // Blending only sees what is in the same group.
         let mut isolates = std::mem::replace(&mut self.blends, blends);
@@ -467,7 +517,7 @@ impl<'a> Painter<'a, '_> {
 
     fn paint_outlines(&mut self) {
         for (clip, outline) in std::mem::take(&mut self.outlines) {
-            self.use_clip(clip);
+            self.use_link(clip);
             self.list.items.push(outline);
         }
     }
@@ -543,7 +593,7 @@ impl<'a> Painter<'a, '_> {
         if color.a == 0 && !visible {
             return;
         }
-        self.use_clip(around.flow);
+        self.use_link(around.flow);
         let areas = Areas { fragment, border_box: rect };
         let clip = style.background.color_clip();
         let blends = visible && style.background.blends.iter().any(|mode| *mode != BlendMode::Normal);
@@ -658,29 +708,48 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
-    fn pop_clips(&mut self, count: usize) {
+    fn pop_links(&mut self, count: usize) {
         while self.pushed.len() > count {
             self.pushed.pop();
             self.list.items.push(DisplayItem::Pop);
         }
     }
 
-    /// Makes sure that exactly `clip` and those around it are in effect.
-    fn use_clip(&mut self, clip: Option<u32>) {
-        if self.pushed.last().copied() == clip {
+    /// Makes sure that exactly `link` and those around it are in effect.
+    fn use_link(&mut self, link: Option<u32>) {
+        if self.used == link {
             return;
         }
-        let around = |clip: &u32| self.hits.clips[*clip as usize].parent;
-        let mut wanted: Vec<u32> = std::iter::successors(clip, around).collect();
+        self.used = link;
+        let around = |link: &u32| self.hits.links[*link as usize].parent;
+        let mut wanted: Vec<Pushed> = std::iter::successors(link, around).map(Pushed::Link).collect();
         wanted.reverse();
+        let kept = &self.pushed[..self.kept];
+        if !wanted.starts_with(kept) {
+            // Something in the group is not in all of the boxes around it.
+            let is_undone = |link: u32| kept.contains(&Pushed::Undone(link));
+            let undone = kept.iter().filter_map(|pushed| match pushed {
+                Pushed::Link(link) if !wanted.contains(pushed) && !is_undone(*link) => {
+                    let is_shift = matches!(self.hits.links[*link as usize].kind, LinkKind::Shift(_));
+                    is_shift.then_some(Pushed::Undone(*link))
+                }
+                _ => None,
+            });
+            let missing = wanted.iter().filter(|link| !kept.contains(link));
+            wanted = kept.iter().copied().chain(undone).chain(missing.copied()).collect();
+        }
         let common = self.pushed.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
-        self.pop_clips(common.max(self.kept));
-        for clip in wanted.split_off(common) {
-            if !self.pushed.contains(&clip) {
-                let Clip { rect, radii, .. } = self.hits.clips[clip as usize];
-                self.list.items.push(DisplayItem::PushClip { rect, radii });
-                self.pushed.push(clip);
-            }
+        self.pop_links(common);
+        for pushed in wanted.split_off(common) {
+            let (Pushed::Link(link) | Pushed::Undone(link)) = pushed;
+            self.list.items.push(match &self.hits.links[link as usize].kind {
+                LinkKind::Clip { rect, radii } => DisplayItem::PushClip { rect: *rect, radii: *radii },
+                LinkKind::Shift(shift) if matches!(pushed, Pushed::Undone(_)) => {
+                    DisplayItem::PushUnshift(shift.clone())
+                }
+                LinkKind::Shift(shift) => DisplayItem::PushShift(shift.clone()),
+            });
+            self.pushed.push(pushed);
         }
     }
 
@@ -689,7 +758,7 @@ impl<'a> Painter<'a, '_> {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
         let area = [content.x, content.y, content.width, content.height];
-        self.use_clip(around.flow);
+        self.use_link(around.flow);
         let items = &mut self.list.items;
         if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
             let object = backgrounds::object_area(&fragment.style, image.natural_size(), content);
@@ -730,9 +799,15 @@ impl<'a> Painter<'a, '_> {
         let Some(node) = fragment.node else { return };
         if self.editing.as_ref().is_some_and(|editing| editing.node == node) {
             let clip = fragment.clip().map(|clip| {
-                self.clip(fragment, false, around.flow, clip.rect.translate(placed.x, placed.y), clip.radii)
+                self.clip(
+                    fragment,
+                    Part::Content,
+                    around.flow,
+                    clip.rect.translate(placed.x, placed.y),
+                    clip.radii,
+                )
             });
-            self.use_clip(clip.or(around.flow));
+            self.use_link(clip.or(around.flow));
             let Some(editing) = &self.editing else { return };
             let moved = |[x, y, width, height]: [f32; 4]| {
                 [x + rect.x - editing.shift[0], y + rect.y - editing.shift[1], width, height]
@@ -752,7 +827,7 @@ impl<'a> Painter<'a, '_> {
             }
         }
         if fragment.style.appearance {
-            self.use_clip(around.flow);
+            self.use_link(around.flow);
             controls::draw(self.document, node, rect, &fragment.style, &mut self.list.items);
         }
     }
@@ -781,7 +856,8 @@ impl<'a> Painter<'a, '_> {
         let is_svg = |node: &NodeId| self.scene.svg(*node).is_some();
         let can_hit = |node: &NodeId| style.pointer_events != PointerEvents::None || is_svg(node);
         if let Some(node) = fragment.node.filter(can_hit) {
-            self.hits.add(area, node, around.flow, self.space);
+            let radii = fragment.corner_radii();
+            self.hits.add(area, radii, node, around.flow, self.space);
         }
         match &fragment.content {
             FragmentContent::Box if let Some(cut) = &fragment.cut => {
@@ -794,7 +870,7 @@ impl<'a> Painter<'a, '_> {
                 {
                     return;
                 }
-                self.use_clip(around.flow);
+                self.use_link(around.flow);
                 let beyond = own.map(|is_own| if *is_own { FAR } else { 0.0 });
                 let clip = [
                     rect.x - beyond.left,
@@ -816,14 +892,14 @@ impl<'a> Painter<'a, '_> {
                 let shown = self.canvas.is_none_or(|canvas| !std::ptr::eq(canvas, fragment));
                 let shadows = style.shadows.as_deref().unwrap_or_default();
                 if !shadows.is_empty() {
-                    self.use_clip(around.flow);
+                    self.use_link(around.flow);
                     self.shadows(style.color, shadows, (area, radii), false);
                 }
                 if shown && rect.width > 0.0 && rect.height > 0.0 {
                     self.background(placed, rect);
                 }
                 if shadows.iter().any(|shadow| shadow.inset) {
-                    self.use_clip(around.flow);
+                    self.use_link(around.flow);
                     let areas = Areas { fragment, border_box: rect };
                     let edge = (sides(areas.rect(BoxArea::Padding)), areas.radii(BoxArea::Padding));
                     self.shadows(style.color, shadows, edge, true);
@@ -831,7 +907,7 @@ impl<'a> Painter<'a, '_> {
                 let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
                 if widths.iter().any(|w| *w > 0.0) {
-                    self.use_clip(around.flow);
+                    self.use_link(around.flow);
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
                         radii,
@@ -861,7 +937,7 @@ impl<'a> Painter<'a, '_> {
                 }
             }
             FragmentContent::Text { shaped, metrics, lines, .. } => {
-                self.use_clip(around.flow);
+                self.use_link(around.flow);
                 let turn = text_turn(style.writing, rect);
                 let rect = if turn.is_some() {
                     Rect { x: 0.0, y: 0.0, width: rect.height, height: rect.width }
@@ -905,7 +981,7 @@ impl<'a> Painter<'a, '_> {
                 if style.background_color.a == 0 && !visible {
                     return;
                 }
-                self.use_clip(around.flow);
+                self.use_link(around.flow);
                 let (radii, color) = (Radii::default(), style.background_color);
                 for cell in cells.iter() {
                     let cell = sides(cell.translate(rect.x, rect.y));
@@ -918,7 +994,7 @@ impl<'a> Painter<'a, '_> {
                 }
             }
             FragmentContent::Lines(segments) => {
-                self.use_clip(around.flow);
+                self.use_link(around.flow);
                 for Segment { rect: line, horizontal, border } in segments.iter() {
                     let area = sides(line.translate(rect.x, rect.y));
                     let width = border.width;

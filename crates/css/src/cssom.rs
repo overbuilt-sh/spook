@@ -372,7 +372,7 @@ fn number(n: f32) -> String {
     if matches!(text, "-0" | "") { "0".to_owned() } else { text.to_owned() }
 }
 
-fn color_text(Color { r, g, b, a }: Color) -> String {
+pub(crate) fn color_text(Color { r, g, b, a }: Color) -> String {
     if a == 255 {
         return format!("rgb({r}, {g}, {b})");
     }
@@ -971,7 +971,11 @@ impl ComputedStyle {
             "grid-row-end" => grid_line(&grid.row[1]),
             "grid-column-start" => grid_line(&grid.column[0]),
             "grid-column-end" => grid_line(&grid.column[1]),
-            _ => return self.initial_text(name),
+            _ => {
+                let colors = self.scrollbar_color.as_deref();
+                let scroll = self.scroll.text(name, colors, &length, &four);
+                return scroll.or_else(|| self.initial_text(name));
+            }
         })
     }
 

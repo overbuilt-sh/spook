@@ -96,6 +96,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Layout:** block and inline, flexbox, grid, tables, columns, floats, positioning, containment
 - **Style:** most selectors, `:has()`, nesting, custom properties, math functions, media and feature queries, shadow trees
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, images, SVG shapes, 2D canvas
+- **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
@@ -106,7 +107,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Not yet
 
-Scrolling inside boxes, animations and transitions, audio and video,
+Smooth scrolling and scroll snapping, animations and transitions, audio and video,
 extensions, and a process for each site. Much of this is being built right now.
 
 ## Working on Spook

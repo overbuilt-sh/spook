@@ -2,7 +2,7 @@
 
 use super::geometry::new_rect;
 use crate::dom::events;
-use crate::embedder::Rect;
+use crate::embedder::{Alignment, Rect};
 use crate::webidl::Member::{self, ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::window::scrolls_page;
@@ -132,26 +132,39 @@ fn scroll_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(size.round().into())
 }
 
-/// Only the page scrolls so far, so other elements are always at the start.
+/// Something that scripts scroll: the page, or an element.
+fn scrolled_by(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    (!scrolls_page(cx, node)).then_some(node)
+}
+
+fn position_of(cx: &Cx, target: Option<NodeId>) -> [f64; 2] {
+    target.map_or_else(|| cx.view().scroll(), |node| cx.view_of(node).scroll_offset(node))
+}
+
+fn move_to(cx: &Cx, target: Option<NodeId>, to: [f64; 2]) {
+    match target {
+        Some(node) => cx.view_of(node).scroll_element(node, to),
+        None => cx.view().scroll_to(to[0], to[1]),
+    };
+}
+
 fn scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    Ok(if scrolls_page(cx, node) { cx.view().scroll()[axis] } else { 0.0 }.into())
+    Ok(position_of(cx, scrolled_by(cx, node))[axis].into())
 }
 
 fn set_scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
     let value = cx.vm.to_number(cx.arg(0))?;
-    if scrolls_page(cx, node) {
-        let mut to = cx.view().scroll();
-        to[axis] = if value.is_finite() { value } else { 0.0 };
-        cx.view().scroll_to(to[0], to[1]);
-    }
+    let target = scrolled_by(cx, node);
+    let mut to = position_of(cx, target);
+    to[axis] = if value.is_finite() { value } else { 0.0 };
+    move_to(cx, target, to);
     Ok(Value::Undefined)
 }
 
 /// `scrollTo(x, y)` or `scrollTo({ left, top })`, or by that much.
-pub fn scroll_page(cx: &mut Cx, relative: bool) -> JsResult {
-    let now = cx.view().scroll();
+fn scroll(cx: &mut Cx, target: Option<NodeId>, relative: bool) -> JsResult {
     let mut given = [None, None];
     if cx.arg_count() < 2 {
         let options = cx.dict(0)?;
@@ -161,20 +174,57 @@ pub fn scroll_page(cx: &mut Cx, relative: bool) -> JsResult {
     } else {
         given = [Some(cx.arg(0)), Some(cx.arg(1))];
     }
-    let mut to = now;
-    for ((given, now), to) in given.into_iter().zip(now).zip(&mut to) {
+    let mut numbers = [None; 2];
+    for (given, number) in given.into_iter().zip(&mut numbers) {
         if let Some(value) = given {
-            let number = Some(cx.vm.to_number(value)?).filter(|n| n.is_finite()).unwrap_or(0.0);
-            *to = if relative { now + number } else { number };
+            *number = Some(Some(cx.vm.to_number(value)?).filter(|n| n.is_finite()).unwrap_or(0.0));
         }
     }
-    cx.view().scroll_to(to[0], to[1]);
+    let now = position_of(cx, target);
+    let to = [0, 1].map(|axis| match numbers[axis] {
+        Some(number) if relative => now[axis] + number,
+        Some(number) => number,
+        None => now[axis],
+    });
+    move_to(cx, target, to);
     Ok(Value::Undefined)
+}
+
+pub fn scroll_page(cx: &mut Cx, relative: bool) -> JsResult {
+    scroll(cx, None, relative)
 }
 
 fn scroll_element(cx: &mut Cx, relative: bool) -> JsResult {
     let node = cx.this_node()?;
-    if scrolls_page(cx, node) { scroll_page(cx, relative) } else { Ok(Value::Undefined) }
+    let target = scrolled_by(cx, node);
+    scroll(cx, target, relative)
+}
+
+/// <https://drafts.csswg.org/cssom-view/#dom-element-scrollintoview>
+fn scroll_into_view(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let mut place = [Alignment::Nearest, Alignment::Start];
+    match cx.arg(0) {
+        Value::Object(options) => {
+            for (name, place) in ["inline", "block"].into_iter().zip(&mut place) {
+                *place = match cx.member_string(Some(options), name)?.as_deref() {
+                    None => *place,
+                    Some("start") => Alignment::Start,
+                    Some("center") => Alignment::Center,
+                    Some("end") => Alignment::End,
+                    Some("nearest") => Alignment::Nearest,
+                    Some(_) => return cx.type_error("There is no such place"),
+                };
+            }
+        }
+        Value::Undefined => {}
+        other if cx.vm.to_boolean(other) => {}
+        _ => place[1] = Alignment::End,
+    }
+    if crate::html::is_shown(cx, node) {
+        cx.view_of(node).scroll_into_view(node, place);
+    }
+    Ok(Value::Undefined)
 }
 
 pub const ELEMENT_GEOMETRY: &[Member] = &[
@@ -205,31 +255,7 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
             && !(checks_visibility && style(cx, node, "visibility") != "visible");
         Ok(is_visible.into())
     }),
-    Method("scrollIntoView", 0, |cx| {
-        let node = cx.this_node()?;
-        let block = match cx.arg(0) {
-            Value::Object(options) => {
-                cx.member_string(Some(options), "block")?.unwrap_or_else(|| "start".to_owned())
-            }
-            Value::Undefined => "start".to_owned(),
-            other => if cx.vm.to_boolean(other) { "start" } else { "end" }.to_owned(),
-        };
-        let Some(rect) = Some(boxes(cx, node)).filter(|b| !b.is_empty()).map(|b| union(&b)) else {
-            return Ok(Value::Undefined);
-        };
-        let ([x, y], [_, height]) = (cx.view().scroll(), cx.view().viewport());
-        let top = match block.as_str() {
-            "center" => rect.y + (rect.height - height) / 2.0,
-            "end" => rect.y + rect.height - height,
-            "nearest" => {
-                cx.view_of(node).reveal(node);
-                return Ok(Value::Undefined);
-            }
-            _ => rect.y,
-        };
-        cx.view().scroll_to(x, y + top);
-        Ok(Value::Undefined)
-    }),
+    Method("scrollIntoView", 0, scroll_into_view),
     Method("scroll", 0, |cx| scroll_element(cx, false)),
     Method("scrollTo", 0, |cx| scroll_element(cx, false)),
     Method("scrollBy", 0, |cx| scroll_element(cx, true)),
@@ -267,21 +293,22 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
 
 fn offset(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
+    let place = |cx: &Cx, node: NodeId| {
+        let is_shown = crate::html::is_shown(cx, node);
+        is_shown.then(|| cx.view_of(node).unscrolled_box(node)).flatten()
+    };
     let corner = |rect: Rect| [rect.x, rect.y][axis];
-    let own = boxes(cx, node).first().copied();
-    let Some(own) = own.filter(|_| crate::html::html_name(cx, node) != "body") else { return Ok(0.0.into()) };
+    let own = place(cx, node).filter(|_| crate::html::html_name(cx, node) != "body");
+    let Some(own) = own else { return Ok(0.0.into()) };
     let parent = offset_parent(cx, node).filter(|parent| {
         // A plain body counts as the page.
         crate::html::html_name(cx, *parent) != "body" || style(cx, *parent, "position") != "static"
     });
-    let origin = match parent {
-        Some(parent) => {
-            let rect = boxes(cx, parent).first().copied().unwrap_or_default();
-            let [top, _, _, left] = cx.view_of(parent).borders(parent);
-            corner(rect) + [left, top][axis]
-        }
-        None => -cx.view().scroll()[axis],
-    };
+    let origin = parent.map_or(0.0, |parent| {
+        let rect = place(cx, parent).unwrap_or_default();
+        let [top, _, _, left] = cx.view_of(parent).borders(parent);
+        corner(rect) + [left, top][axis]
+    });
     Ok((corner(own) - origin).round().into())
 }
 

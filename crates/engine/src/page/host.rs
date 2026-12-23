@@ -190,7 +190,7 @@ impl Page {
                 () if entry.document == self.shown.id => (&self.shown.title, entry.scroll),
                 () => (known().map_or(&entry.title, |shown| &shown.title), entry.scroll),
             };
-            Visit { url: entry.url.clone(), title: title.clone(), scroll }
+            Visit { url: entry.url.clone(), title: title.clone(), scroll: scroll[1] }
         };
         let mut visits: Vec<_> = self.history.iter().map(visit).collect();
         if let Some(current) = self.history.get(self.current).filter(|e| e.document == self.shown.id) {
@@ -204,7 +204,13 @@ impl Page {
     pub fn restore(&mut self, visits: Vec<Visit>, current: usize) {
         self.history = Vec::new();
         for Visit { url, title, scroll } in visits {
-            self.history.push(Entry { url, document: self.next_id, scroll, state: None, title });
+            self.history.push(Entry {
+                url,
+                document: self.next_id,
+                scroll: [0.0, scroll],
+                state: None,
+                title,
+            });
             self.next_id += 1;
         }
         self.current = current.min(self.history.len().saturating_sub(1));

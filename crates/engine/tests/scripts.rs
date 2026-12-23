@@ -3,6 +3,7 @@
 use spook_engine::{Page, Region, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::time::{Duration, Instant};
 
 const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript";
@@ -373,6 +374,16 @@ fn import_maps_say_what_modules_have_to_be() {
     let mut page = load(serve(Box::leak(Box::new(routes))));
     page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("p.textContent").unwrap(), "good TypeError good ");
+}
+
+#[test]
+fn pages_with_an_inline_style_sheet_finish_loading() {
+    let mut page = Page::new(200.0, 100.0);
+    let markup = "<script>onload = () => document.title = 'done'</script><style>b { color: red }</style>";
+    page.load_html(markup, None);
+    let started = Instant::now();
+    page.run_until(Duration::from_secs(20), &mut |page| page.title() == "done");
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 const MODULE: &str = "export default 'good'";

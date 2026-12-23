@@ -65,10 +65,12 @@ impl View {
         let mut place = None;
         if needs_box {
             let frame = self.frame();
-            let found = frame.tree.root.as_ref().and_then(|root| geometry::locate(root, outer));
-            place = found.and_then(|(fragment, mut matrix, is_fixed)| {
+            let found =
+                frame.tree.root.as_ref().and_then(|root| geometry::locate(root, &frame.movers, outer));
+            place = found.and_then(|(fragment, mut matrix, link)| {
                 let FragmentContent::Replaced { area, .. } = &fragment.content else { return None };
-                matrix[5] -= if is_fixed { 0.0 } else { self.scroll.get() };
+                let [x, y] = frame.movers.on_window(link, self.scroll.get());
+                (matrix[4], matrix[5]) = (matrix[4] + x, matrix[5] + y);
                 Some(([area.x, area.y, area.width, area.height], matrix))
             });
         }

@@ -896,3 +896,262 @@ fn style_sheets_say_what_asks_for_their_pictures() {
         ["/ ", "/b.css /css/a.css", "/b.png /", "/css/a.css /", "/css/a.png /css/a.css", "/own.png /moved"];
     assert_eq!(asked, expected);
 }
+
+const TALL: &str = "<style>body { margin: 0 } #box { width: 100px; height: 100px; overflow: auto }
+    #in { height: 500px } #a { height: 150px; background: #f00 } #b { height: 350px; background: #00f }
+    </style><div id=box><div id=in><div id=a></div><div id=b></div></div></div><div style=height:900px>";
+
+fn wheel(page: &mut Page, x: f32, y: f32, by: f32) -> bool {
+    page.wheel_turned(x, y, [0.0, by], Modifiers::default())
+}
+
+#[test]
+fn boxes_scroll_their_content() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(TALL, None);
+    assert_eq!(page.element_id_at(50.0, 90.0).as_deref(), Some("a"));
+    assert!(wheel(&mut page, 50.0, 50.0, 100.0));
+    assert_eq!(page.scroll(), 0.0);
+    // What is drawn, hit and measured agrees.
+    assert_eq!(pixel(&mut page, 50, 40), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 50, 60), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 150, 60), [255, 255, 255, 255]);
+    assert_eq!(page.element_id_at(50.0, 40.0).as_deref(), Some("a"));
+    assert_eq!(page.element_id_at(50.0, 60.0).as_deref(), Some("b"));
+    let measured =
+        "const r = b.getBoundingClientRect(); [r.y, box.scrollTop, box.scrollHeight, b.offsetTop].join()";
+    assert_eq!(page.evaluate(measured).unwrap(), "50,100,500,150");
+    // At its end, the page goes on.
+    assert!(wheel(&mut page, 50.0, 50.0, 1000.0));
+    assert_eq!((page.evaluate("box.scrollTop").unwrap().as_str(), page.scroll()), ("400", 0.0));
+    assert!(wheel(&mut page, 50.0, 50.0, 30.0));
+    assert_eq!(page.scroll(), 30.0);
+}
+
+#[test]
+fn scrolling_needs_no_new_frame() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(TALL, None);
+    pixel(&mut page, 0, 0);
+    spook_engine::timing::take();
+    wheel(&mut page, 50.0, 50.0, 10.0);
+    pixel(&mut page, 0, 0);
+    let spent = spook_engine::timing::take();
+    use spook_engine::timing::Stage;
+    for stage in [Stage::Style, Stage::Layout, Stage::Paint] {
+        assert_eq!(spent.count[stage as usize], 0, "{stage:?}");
+    }
+}
+
+#[test]
+fn boxes_keep_the_page_still_if_they_say_so() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(&format!("{TALL}<style>#box {{ overscroll-behavior: contain }}"), None);
+    assert!(wheel(&mut page, 50.0, 50.0, 1000.0));
+    assert!(!wheel(&mut page, 50.0, 50.0, 1000.0));
+    assert!(wheel(&mut page, 50.0, 150.0, 10.0));
+}
+
+#[test]
+fn hidden_overflow_is_for_scripts() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(&format!("{TALL}<style>#box {{ overflow: hidden }} body {{ overflow: hidden }}"), None);
+    assert!(!wheel(&mut page, 50.0, 50.0, 10.0));
+    let scrolled = page.evaluate("box.scrollTo(0, 60); scrollTo(0, 70); [box.scrollTop, scrollY].join()");
+    assert_eq!(scrolled.unwrap(), "60,70");
+}
+
+#[test]
+fn sticky_boxes_stay_in_view() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } #bar { position: sticky; top: 10px; height: 20px; background: #0f0 }
+        section { height: 300px }</style><p style='margin: 0; height: 50px'></p>
+        <section><div id=bar></div></section><section></section>",
+        None,
+    );
+    let top = |page: &mut Page| page.evaluate("bar.getBoundingClientRect().top").unwrap();
+    assert_eq!(top(&mut page), "50");
+    page.scroll_to(100.0);
+    assert_eq!(top(&mut page), "10");
+    assert_eq!(pixel(&mut page, 50, 15), [0, 255, 0, 255]);
+    assert_eq!(page.element_id_at(50.0, 15.0).as_deref(), Some("bar"));
+    assert_eq!(page.evaluate("bar.offsetTop").unwrap(), "110");
+    // It never leaves the box around it.
+    page.scroll_to(345.0);
+    assert_eq!(top(&mut page), "-15");
+}
+
+#[test]
+fn boxes_from_outside_do_not_scroll_along() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } #box { width: 100px; height: 100px; overflow: auto }
+        #group { opacity: 0.99; height: 500px } #out { position: absolute; top: 20px; width: 10px;
+        height: 10px; background: #0f0 }</style><div id=box><div id=group><div id=out></div></div></div>",
+        None,
+    );
+    let before = pixel(&mut page, 5, 25);
+    wheel(&mut page, 50.0, 50.0, 50.0);
+    assert_eq!(pixel(&mut page, 5, 25), before);
+    assert_eq!(page.element_id_at(5.0, 25.0).as_deref(), Some("out"));
+    assert_eq!(page.evaluate("[box.scrollTop, out.getBoundingClientRect().top].join()").unwrap(), "50,20");
+}
+
+#[test]
+fn scrolling_brings_elements_into_view() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(TALL, None);
+    let script = "b.style.scrollMarginTop = '5px'; box.style.scrollPaddingTop = '7px'; b.scrollIntoView();
+        [box.scrollTop, scrollY].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "138,7");
+}
+
+#[test]
+fn scripts_hear_of_scrolling_once_a_frame() {
+    let mut page = Page::new(200.0, 200.0);
+    let script = "<script>log = []; for (const kind of ['scroll', 'scrollend'])
+        addEventListener(kind, e => log.push(kind + ' ' + (e.target.id || 'page')), true)</script>";
+    page.load_html(&format!("{TALL}</div>{script}"), None);
+    page.wait();
+    for _ in 0..3 {
+        wheel(&mut page, 50.0, 50.0, 10.0);
+    }
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "scroll box,scrollend box");
+}
+
+#[test]
+fn scrollbars_show_while_scrolling_and_can_be_dragged() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_shows_scrollbars(true);
+    page.load_html("<body style='margin:0;height:1000px'>", None);
+    let white = [255; 4];
+    assert_eq!(pixel(&mut page, 195, 10), white);
+    wheel(&mut page, 50.0, 50.0, 1.0);
+    assert_ne!(pixel(&mut page, 195, 10), white);
+    let mouse = Modifiers::default();
+    page.mouse_moved(195.0, 10.0, mouse);
+    page.mouse_pressed(195.0, 10.0, 0, mouse);
+    page.mouse_moved(120.0, 300.0, mouse);
+    assert_eq!(page.scroll(), 900.0);
+    page.mouse_moved(120.0, 10.0, mouse);
+    assert!(page.scroll() < 20.0);
+    page.mouse_released(120.0, 10.0, 0, mouse);
+    page.mouse_moved(120.0, 300.0, mouse);
+    assert!(page.scroll() < 20.0);
+    // They go away by themselves.
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| pixel(page, 195, 10) == white);
+    assert_eq!(pixel(&mut page, 195, 10), white);
+    assert!(!page.needs_drawing());
+}
+
+#[test]
+fn gestures_stay_with_what_they_started_on() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(TALL, None);
+    page.wheel_started();
+    assert!(wheel(&mut page, 50.0, 50.0, 1000.0));
+    assert!(!wheel(&mut page, 50.0, 50.0, 10.0));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    page.wheel_started();
+    assert!(wheel(&mut page, 50.0, 50.0, 10.0));
+    assert_eq!(page.scroll(), 10.0);
+}
+
+#[test]
+fn keys_scroll_where_the_mouse_was_pressed() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(TALL, None);
+    assert!(page.scroll_by_key([0.0, 1.0], true));
+    assert_eq!(page.scroll(), 175.0);
+    page.scroll_to(0.0);
+    page.click(50.0, 50.0);
+    assert!(page.scroll_by_key([0.0, 40.0], false));
+    assert_eq!((page.evaluate("box.scrollTop").unwrap().as_str(), page.scroll()), ("40", 0.0));
+}
+
+#[test]
+fn boxes_scroll_sideways_and_backwards() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>div { width: 100px; height: 50px; overflow: auto; padding: 10px } p { flex: none; margin: 0;
+        width: 300px; height: 200px }</style><div id=a><p></p></div><div id=b dir=rtl><p></p></div>
+        <div id=c style='display:flex;flex-direction:column-reverse'><p></p></div>",
+        None,
+    );
+    let measured = "[a, b, c].map(e => { e.scrollTo(-999, -999); const least = [e.scrollLeft, e.scrollTop];
+        e.scrollTo(999, 999); return [...least, e.scrollLeft, e.scrollTop, e.scrollWidth, e.scrollHeight] }).join('|')";
+    let expected = "0,0,200,150,320,220|-200,0,0,150,320,220|0,-150,200,0,320,220";
+    assert_eq!(page.evaluate(measured).unwrap(), expected);
+}
+
+#[test]
+fn vertical_text_scrolls_to_the_left() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>#a { writing-mode: vertical-rl; width: 100px; height: 50px; overflow: auto }
+        p { margin: 0; width: 300px; height: 80px }</style><div id=a><p></p></div>",
+        None,
+    );
+    let measured = "a.scrollTo(-999, 999); [a.scrollLeft, a.scrollTop, a.scrollWidth, a.scrollHeight].join()";
+    assert_eq!(page.evaluate(measured).unwrap(), "-200,30,300,80");
+}
+
+#[test]
+fn only_what_can_be_reached_counts_for_scrolling() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>div { width: 100px; height: 100px } .box { overflow: auto }</style>
+        <div class=box id=a><div style='transform: translate(300px, -300px)'></div></div>
+        <div class=box id=b><div style='contain: layout; height: 0'><p style='height: 500px'></p></div></div>
+        <div class=box id=c style='display: flex; padding: 10px'><div style='height: 150px; flex: none'></div></div>",
+        None,
+    );
+    let measured = "[a, b, c].map(e => [e.scrollWidth, e.scrollHeight]).join('|')";
+    assert_eq!(page.evaluate(measured).unwrap(), "100,100|100,100|120,170");
+}
+
+#[test]
+fn sticky_boxes_scroll_to_where_they_belong() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } h1 { position: sticky; top: 0; bottom: 0; height: 20px; margin: 0 }
+        section { height: 300px }</style><h1></h1><section></section><h1 id=a></h1><section></section>",
+        None,
+    );
+    assert_eq!(page.evaluate("a.scrollIntoView(); scrollY").unwrap(), "320");
+}
+
+#[test]
+fn round_corners_let_the_mouse_through() {
+    let mut page = Page::new(200.0, 200.0);
+    let css =
+        "body { margin: 0 } div { width: 100px; height: 100px } #a { overflow: auto; border-radius: 50px }";
+    page.load_html(
+        &format!(
+            "<style>{css}</style><div id=a><p style='height: 900px'></p></div><p style='height: 900px'>"
+        ),
+        None,
+    );
+    assert_ne!(page.element_id_at(5.0, 5.0).as_deref(), Some("a"));
+    assert!(wheel(&mut page, 5.0, 5.0, 10.0));
+    assert_eq!((page.scroll(), page.evaluate("a.scrollTop").unwrap().as_str()), (10.0, "0"));
+}
+
+#[test]
+fn padding_and_empty_tracks_count_for_scrolling() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>div { width: 50px; height: 50px; padding: 5px }</style><div id=a><p style='margin: 0;
+        height: 90px'></p></div><div id=b style='display: grid; overflow: auto; grid: 80px 20px / 70px 30px'></div>",
+        None,
+    );
+    let measured = "[a, b].map(e => [e.scrollWidth, e.scrollHeight]).join('|')";
+    assert_eq!(page.evaluate(measured).unwrap(), "60,100|110,110");
+    page.load_html(
+        "<div id=a style='width: 20px; padding: 10px 20px'><p style='margin: -5px -7px; height: 20px'></p></div>",
+        None,
+    );
+    assert_eq!(page.evaluate("[a.scrollWidth, a.scrollHeight].join()").unwrap(), "60,30");
+}

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::ModifiersState;
 use winit::window::{self, CursorIcon, Fullscreen, WindowId};
@@ -612,7 +612,10 @@ impl ApplicationHandler<Wake> for App {
                     ElementState::Released => browser.mouse_released(button, modifiers),
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                if phase == TouchPhase::Started {
+                    browser.wheel_started();
+                }
                 let by = match delta {
                     MouseScrollDelta::LineDelta(columns, lines) => [-columns * LINE, -lines * LINE],
                     MouseScrollDelta::PixelDelta(position) => {

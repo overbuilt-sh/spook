@@ -31,5 +31,5 @@ pub use values::{
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
     align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, inline,
-    math, path, shape, svg, text, transform, writing,
+    math, path, scroll, shape, svg, text, transform, writing,
 };

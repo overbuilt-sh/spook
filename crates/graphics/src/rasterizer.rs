@@ -82,6 +82,21 @@ impl Rasterizer {
         Some(Bitmap::of(picture))
     }
 
+    /// Draws `list`, which does not scroll, over what is there already.
+    pub fn draw_over(
+        &mut self,
+        list: &DisplayList,
+        fonts: &Fonts,
+        pixels: &mut [u8],
+        [width, height]: [u32; 2],
+        scale: f32,
+    ) -> bool {
+        let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
+        let mut canvas = Canvas::new(target, scale, [0.0; 2]);
+        self.items(&mut canvas, fonts, &list.items, list.reaches());
+        true
+    }
+
     /// `reaches` are those of the list, if known.
     fn items(
         &mut self,
@@ -197,6 +212,8 @@ impl Rasterizer {
                 }
                 DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
                 DisplayItem::PushFixed => canvas.push_fixed(),
+                DisplayItem::PushShift(shift) => canvas.push_shift(shift, false),
+                DisplayItem::PushUnshift(shift) => canvas.push_shift(shift, true),
                 DisplayItem::Embedded(..) => {}
                 DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color, blur } => {

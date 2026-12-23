@@ -5,9 +5,10 @@
 
 use crate::shapes::rounded;
 use crate::trim;
-use crate::{DisplayItem, Radii, filter};
+use crate::{DisplayItem, Radii, Shift, filter};
 use spook_css::Color;
 use spook_css::filter::BlendMode;
+use std::rc::Rc;
 use tiny_skia::{
     FillRule, Mask, Paint, Path, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint,
     PremultipliedColorU8, Rect, Shader, Stroke, Transform,
@@ -17,6 +18,8 @@ use tiny_skia::{
 pub const MAX_AREA: f32 = 5e7;
 /// Groups nested deeper than this lose some accuracy instead of memory.
 const MAX_LAYERS: usize = 16;
+/// How many masks to keep, each as large as the canvas.
+const MAX_MASKS: usize = 4;
 
 /// `[left, top, right, bottom]`
 pub type Bounds = [f32; 4];
@@ -46,7 +49,17 @@ struct Clip {
     /// Set if this clip is not a rectangle of whole pixels.
     shape: Option<(Path, FillRule)>,
     /// Made when first needed, for the layer with this index.
-    mask: Option<(usize, Mask)>,
+    mask: Option<(usize, Rc<Mask>)>,
+}
+
+/// The mask of some clips, kept because boxes that scroll or stick often need
+/// the same one again.
+struct KnownMask {
+    /// The area it is for, as `[left, top, width, height]`.
+    area: [i32; 4],
+    bounds: Bounds,
+    shapes: Vec<(Path, FillRule)>,
+    mask: Rc<Mask>,
 }
 
 struct Layer {
@@ -77,6 +90,8 @@ pub struct Canvas<'a> {
     layers: Vec<Layer>,
     clips: Vec<Clip>,
     undo: Vec<Undo>,
+    /// The latest is last.
+    masks: Vec<KnownMask>,
     /// From CSS pixels to device pixels.
     pub transform: Transform,
     /// The same, for what does not scroll.
@@ -94,6 +109,7 @@ impl<'a> Canvas<'a> {
             layers: Vec::new(),
             clips: Vec::new(),
             undo: Vec::new(),
+            masks: Vec::new(),
             transform: unscrolled.pre_translate(-scroll[0], -scroll[1]),
             unscrolled,
             alpha: 1.0,
@@ -274,10 +290,26 @@ impl<'a> Canvas<'a> {
         self.transform = self.unscrolled;
     }
 
+    /// The current transform after a shift, or without one that is part of it.
+    /// Pixels stay whole, or else edges and text would tremble.
+    fn shifted(&self, transform: Transform, shift: &Shift, undo: bool) -> Transform {
+        let ([x, y], t) = (shift.get(), transform);
+        let [x, y] = [t.sx * x + t.kx * y, t.ky * x + t.sy * y].map(f32::round);
+        if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
+    }
+
+    pub fn push_shift(&mut self, shift: &Shift, undo: bool) {
+        self.undo.push(Undo::Transform(self.transform));
+        self.transform = self.shifted(self.transform, shift, undo);
+    }
+
     /// `items` is everything after the push, of which only the part up to the
     /// matching pop matters.
     pub fn push_opacity(&mut self, opacity: f32, items: &[DisplayItem]) {
         let opacity = opacity.clamp(0.0, 1.0);
+        if opacity == 0.0 {
+            return self.push_clip_all();
+        }
         let (bounds, count) = self.group(items);
         // A single thing cannot overlap itself, so it needs no layer.
         if count < 2 || !self.push_layer(bounds, Effect::Opacity(opacity)) {
@@ -374,13 +406,19 @@ impl<'a> Canvas<'a> {
         let nothing = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         let (mut bounds, mut count) = (nothing, 0);
         let mut reach = 0.0;
-        let mut transforms = vec![self.transform];
+        let everywhere = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
+        // Transforms, and what clips in the group leave.
+        let mut transforms = vec![(self.transform, everywhere)];
         for item in items {
-            let transform = transforms.last().copied().unwrap_or_default();
+            let (transform, limit) =
+                transforms.last().copied().unwrap_or((Transform::identity(), everywhere));
             let mut add = |rect: [f32; 4], margin: f32| {
                 let [x, y, w, h] = rect;
                 let rect = [x - margin, y - margin, w + 2.0 * margin, h + 2.0 * margin];
-                bounds = union(bounds, self.device_bounds(transform, rect));
+                let shown = intersect(self.device_bounds(transform, rect), limit);
+                if !is_empty(shown) {
+                    bounds = union(bounds, shown);
+                }
                 count += 1;
             };
             match item {
@@ -403,29 +441,41 @@ impl<'a> Canvas<'a> {
                 }
                 // Working out where a path goes is not worth it.
                 DisplayItem::Path { .. } => {
-                    bounds = union(bounds, self.whole());
+                    bounds = union(bounds, intersect(self.whole(), limit));
                     count += 2;
                 }
                 DisplayItem::PushTransform([a, b, c, d, e, f]) => {
-                    transforms.push(transform.pre_concat(Transform::from_row(*a, *b, *c, *d, *e, *f)));
+                    let next = transform.pre_concat(Transform::from_row(*a, *b, *c, *d, *e, *f));
+                    transforms.push((next, limit));
                 }
-                DisplayItem::PushFixed => transforms.push(self.unscrolled),
-                DisplayItem::PushClip { .. }
-                | DisplayItem::PushClipText(_)
+                DisplayItem::PushFixed => transforms.push((self.unscrolled, limit)),
+                DisplayItem::PushShift(shift) => {
+                    transforms.push((self.shifted(transform, shift, false), limit))
+                }
+                DisplayItem::PushUnshift(shift) => {
+                    transforms.push((self.shifted(transform, shift, true), limit))
+                }
+                DisplayItem::PushClip { rect, .. } => {
+                    // Edges may be moved to whole pixels.
+                    let [left, top, right, bottom] = self.device_bounds(transform, *rect);
+                    let clip = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+                    transforms.push((transform, intersect(limit, clip)));
+                }
+                DisplayItem::PushClipText(_)
                 | DisplayItem::PushClipPath { .. }
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushBlend(_)
-                | DisplayItem::PushOpacity(_) => transforms.push(transform),
+                | DisplayItem::PushOpacity(_) => transforms.push((transform, limit)),
                 DisplayItem::PushFilters(filters) => {
                     reach += filter::reach(filters, transform.sx.hypot(transform.ky));
                     // Even one thing looks different with its shadow.
                     count += 2;
-                    transforms.push(transform);
+                    transforms.push((transform, limit));
                 }
                 DisplayItem::PushEffects(effects) => {
                     add(effects.bounds(), 1.0);
                     count += 1;
-                    transforms.push(transform);
+                    transforms.push((transform, limit));
                 }
                 DisplayItem::Backdrop { rect, .. } => {
                     add(*rect, 1.0);
@@ -461,6 +511,9 @@ impl<'a> Canvas<'a> {
                 let picture = layer.pixmap.as_ref();
                 let draw = |target: &mut PixmapMut, left, top| {
                     let (x, y) = (layer.left - left, layer.top - top);
+                    if paint.blend_mode == tiny_skia::BlendMode::SourceOver {
+                        return put_over(target, &layer.pixmap, [x, y], paint.opacity);
+                    }
                     target.draw_pixmap(x, y, picture, &paint, Transform::identity(), None);
                 };
                 match self.layers.last_mut() {
@@ -500,8 +553,8 @@ impl<'a> Canvas<'a> {
         let bounds = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
         self.draw(bounds, |target, origin, mask| {
             let (x, y) = ((x - origin[0]) as i32, (y - origin[1]) as i32);
-            if mask.is_none() && paint.opacity == 1.0 {
-                return put_over(target, pixmap, x, y);
+            if mask.is_none() {
+                return put_over(target, pixmap, [x, y], paint.opacity);
             }
             target.draw_pixmap(x, y, pixmap.as_ref(), &paint, Transform::identity(), mask);
         });
@@ -605,7 +658,7 @@ impl<'a> Canvas<'a> {
             self.prepare_mask();
         }
         let mask = self.clips.last().and_then(|clip| clip.mask.as_ref()).filter(|_| masked);
-        let mask = mask.map(|(_, mask)| mask);
+        let mask = mask.map(|(_, mask)| &**mask);
         match self.layers.last_mut() {
             Some(layer) => {
                 draw(&mut layer.pixmap.as_mut(), [layer.left as f32, layer.top as f32], mask);
@@ -616,42 +669,70 @@ impl<'a> Canvas<'a> {
 
     fn prepare_mask(&mut self) {
         let layer = self.layers.len();
-        let (width, height, x, y) = match self.layers.last() {
-            Some(l) => (l.pixmap.width(), l.pixmap.height(), l.left as f32, l.top as f32),
-            None => (self.base.width(), self.base.height(), 0.0, 0.0),
+        let area = match self.layers.last() {
+            Some(l) => [l.left, l.top, l.pixmap.width() as i32, l.pixmap.height() as i32],
+            None => [0, 0, self.base.width() as i32, self.base.height() as i32],
         };
-        let current = |clip: &Clip| clip.mask.as_ref().is_some_and(|(owner, _)| *owner == layer);
         let Some(last) = self.clips.last() else { return };
-        if current(last) {
+        if last.mask.as_ref().is_some_and(|(owner, _)| *owner == layer) {
             return;
         }
         let bounds = last.bounds;
-        let shift = Transform::from_translate(-x, -y);
-        // Continue from the closest clip around this one that has a mask.
-        let start = self.clips.iter().rposition(current);
-        let mut mask = match start.and_then(|index| self.clips[index].mask.clone()) {
-            Some((_, mask)) => mask,
+        let shapes = || self.clips.iter().filter_map(|clip| clip.shape.as_ref());
+        let known = self.masks.iter().position(|known| {
+            known.area == area && known.bounds == bounds && known.shapes.iter().eq(shapes())
+        });
+        let known = match known {
+            Some(index) => self.masks.remove(index),
             None => {
-                let Some(mut mask) = Mask::new(width, height) else { return };
-                mask.data_mut().fill(255);
-                mask
+                let shapes: Vec<_> = shapes().cloned().collect();
+                let Some(mask) = self.make_mask(area, bounds, &shapes) else { return };
+                KnownMask { area, bounds, shapes, mask: Rc::new(mask) }
             }
         };
-        for clip in &self.clips[start.map_or(0, |index| index + 1)..] {
-            if let Some((shape, rule)) = &clip.shape {
-                let [_, _, right, bottom] = self.whole();
-                match trim::trimmed(shape, right as u32, bottom as u32) {
-                    Some(shape) => mask.intersect_path(&shape, *rule, true, shift),
-                    None => mask.data_mut().fill(0),
-                }
+        if let Some(last) = self.clips.last_mut() {
+            last.mask = Some((layer, known.mask.clone()));
+        }
+        if self.masks.len() >= MAX_MASKS {
+            self.masks.remove(0);
+        }
+        self.masks.push(known);
+    }
+
+    fn make_mask(
+        &self,
+        [left, top, width, height]: [i32; 4],
+        bounds: Bounds,
+        shapes: &[(Path, FillRule)],
+    ) -> Option<Mask> {
+        let mut mask = Mask::new(width as u32, height as u32)?;
+        // Only what the clips leave takes any work.
+        let within = |at: f32, corner: i32, size: i32| (at as i32).saturating_sub(corner).clamp(0, size);
+        let across = [within(bounds[0].floor(), left, width), within(bounds[2].ceil(), left, width)];
+        let down = [within(bounds[1].floor(), top, height), within(bounds[3].ceil(), top, height)];
+        if across[0] >= across[1] || down[0] >= down[1] {
+            return Some(mask);
+        }
+        let mut part = Mask::new((across[1] - across[0]) as u32, (down[1] - down[0]) as u32)?;
+        part.data_mut().fill(255);
+        let shift = Transform::from_translate(-(left + across[0]) as f32, -(top + down[0]) as f32);
+        for (shape, rule) in shapes {
+            let [_, _, right, bottom] = self.whole();
+            match trim::trimmed(shape, right as u32, bottom as u32) {
+                Some(shape) => part.intersect_path(&shape, *rule, true, shift),
+                None => return Some(mask),
             }
         }
-        if let Some(rect) = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]) {
-            mask.intersect_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, shift);
+        if bounds.iter().any(|edge| edge.fract() != 0.0) {
+            let rect = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3])?;
+            part.intersect_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, shift);
         }
-        if let Some(last) = self.clips.last_mut() {
-            last.mask = Some((layer, mask));
+        let [start, end] = across.map(|at| at as usize);
+        let rows = mask.data_mut().chunks_exact_mut(width as usize).skip(down[0] as usize);
+        for (row, part) in rows.zip(part.data().chunks_exact(end - start)) {
+            row[start..end].copy_from_slice(part);
         }
+        Some(mask)
     }
 }
 
@@ -680,7 +761,7 @@ fn blend_mode(mode: BlendMode) -> tiny_skia::BlendMode {
 
 /// Draws a picture over another, pixel for pixel. Most pixels are either solid
 /// or not there at all.
-fn put_over(target: &mut PixmapMut, picture: &Pixmap, x: i32, y: i32) {
+fn put_over(target: &mut PixmapMut, picture: &Pixmap, [x, y]: [i32; 2], opacity: f32) {
     let [across, down] = [target.width(), target.height()].map(|side| side as i32);
     let (left, right) = (x.max(0), (x + picture.width() as i32).min(across));
     let (top, bottom) = (y.max(0), (y + picture.height() as i32).min(down));
@@ -695,6 +776,12 @@ fn put_over(target: &mut PixmapMut, picture: &Pixmap, x: i32, y: i32) {
         for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
             match from[3] {
                 0 => {}
+                alpha if opacity < 1.0 => {
+                    let rest = 1.0 - f32::from(alpha) * opacity / 255.0;
+                    for (to, from) in to.iter_mut().zip(from) {
+                        *to = (f32::from(*from) * opacity + f32::from(*to) * rest + 0.5) as u8;
+                    }
+                }
                 255 => *to = *from,
                 alpha => {
                     let rest = 255 - u16::from(alpha);
@@ -703,6 +790,31 @@ fn put_over(target: &mut PixmapMut, picture: &Pixmap, x: i32, y: i32) {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_mix_like_the_rasterizer() {
+        let mut picture = Pixmap::new(256, 16).unwrap();
+        for (index, pixel) in picture.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let alpha = (index % 256) as u32;
+            let part = |n: u32| (alpha * n / 16) as u8;
+            *pixel = [part(index as u32 / 256), part(7), part(16), alpha as u8];
+        }
+        for opacity in [1.0, 0.75, 0.3] {
+            let mut expected = Pixmap::new(256, 16).unwrap();
+            expected.fill(tiny_skia::Color::from_rgba8(20, 130, 240, 200));
+            let mut mixed = expected.clone();
+            let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
+            expected.draw_pixmap(0, 0, picture.as_ref(), &paint, Transform::identity(), None);
+            put_over(&mut mixed.as_mut(), &picture, [0, 0], opacity);
+            let most = expected.data().iter().zip(mixed.data()).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{opacity}: {most:?}");
         }
     }
 }

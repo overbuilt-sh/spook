@@ -384,6 +384,7 @@ fn track(node: &Rc<BoxNode>, rect: Rect, cells: Vec<Rect>, children: Vec<Fragmen
         ends: [true; 2],
         cut: None,
         breaking: None,
+        scrolling: None,
         content: FragmentContent::Track(cells.into()),
         children,
     }
@@ -533,6 +534,7 @@ fn lines(table: &Table, style: &ComputedStyle, xs: &[f32], ys: &[f32]) -> Fragme
         ends: [true; 2],
         cut: None,
         breaking: None,
+        scrolling: None,
         content: FragmentContent::Lines(segments.collect()),
         children: Vec::new(),
     }

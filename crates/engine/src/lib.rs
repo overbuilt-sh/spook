@@ -21,6 +21,7 @@
 //! sensitive.
 
 mod backgrounds;
+mod bars;
 mod controls;
 mod geometry;
 mod hits;
@@ -30,6 +31,7 @@ mod network;
 mod page;
 mod paint;
 mod profile;
+mod scroll;
 mod shapes;
 mod sheets;
 mod site_data;

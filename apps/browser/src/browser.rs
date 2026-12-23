@@ -976,6 +976,11 @@ impl Browser {
         self.run(command);
     }
 
+    /// Fingers start to scroll on a trackpad.
+    pub fn wheel_started(&mut self) {
+        self.send(Order::WheelStarted(self.id));
+    }
+
     pub fn wheel(&mut self, by: [f32; 2], modifiers: Modifiers) {
         let (x, y) = self.mouse;
         if self.menu.is_some() {

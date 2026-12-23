@@ -116,6 +116,18 @@ pub struct Fragment {
     /// Set if this is just a piece of a box, or the box goes on elsewhere.
     pub cut: Option<Cut>,
     pub(crate) breaking: Option<Box<Breaking>>,
+    /// Set for boxes that scroll, and for some of those that stick.
+    pub scrolling: Option<Box<Scrolling>>,
+}
+
+/// What layout knows about a box that scrolling needs.
+#[derive(Clone, Debug, Default)]
+pub struct Scrolling {
+    /// A point where the content ends that is in the flow, with margins and
+    /// padding, from the corner of the box.
+    pub end: [f32; 2],
+    /// The grid area that a `sticky` box stays in, from its own corner.
+    pub area: Option<Rect>,
 }
 
 /// The box that a fragment is a piece of.

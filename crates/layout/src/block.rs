@@ -5,6 +5,7 @@ use crate::breaks::{Breaking, Groups, LineSpan};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::Flow;
+use crate::fragment::Scrolling;
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
 use crate::position::{placeholder, relative_offset};
@@ -198,6 +199,8 @@ pub struct Contents {
     /// The width of a formula, which is only known once it is laid out.
     pub width: Option<f32>,
     pub formula: Metrics,
+    /// Where the tracks of a grid end, even if nothing is in the last ones.
+    pub tracks: Option<[f32; 2]>,
 }
 
 impl Layout<'_> {
@@ -433,6 +436,7 @@ impl Layout<'_> {
                 ends: [true; 2],
                 cut: None,
                 breaking: breaking.map(Box::new),
+                scrolling: self.scrolling(style, width + horizontal, &inset, &border, &contents),
                 content: match node.replaced {
                     Some(_) => FragmentContent::Replaced {
                         area: Rect { x: inset.left, y: inset.top, width, height },
@@ -464,6 +468,28 @@ impl Layout<'_> {
         let fragment = self.marker(marker, Some(above), side);
         contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
         contents.first_baseline = Some(above);
+    }
+
+    #[inline(never)]
+    fn scrolling(
+        &self,
+        style: &ComputedStyle,
+        width: f32,
+        inset: &Edges<f32>,
+        border: &Edges<f32>,
+        contents: &Contents,
+    ) -> Option<Box<Scrolling>> {
+        if !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
+            return None;
+        }
+        let end = match contents.tracks {
+            Some([x, y]) if style.rtl => [border.left + x, inset.top + y + inset.bottom - border.bottom],
+            Some([x, y]) => {
+                [inset.left + x + inset.right - border.right, inset.top + y + inset.bottom - border.bottom]
+            }
+            None => [width / 2.0, inset.top + contents.height + inset.bottom - border.bottom],
+        };
+        Some(Scrolling { end, area: None }.into())
     }
 
     /// Where to cut off the content of a box, if it has to be. `limit` is the
@@ -885,6 +911,7 @@ impl Layout<'_> {
             ends: [true; 2],
             cut: None,
             breaking: None,
+            scrolling: None,
             content: FragmentContent::Box,
             children: contents.fragments,
         }

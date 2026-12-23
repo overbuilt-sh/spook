@@ -308,6 +308,7 @@ impl Layout<'_> {
                 grows: true,
                 ..Breaking::default()
             })),
+            scrolling: None,
         };
         for child in &mut strip.children {
             self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
@@ -640,6 +641,7 @@ fn rules(strips: &Strips, own: &ColumnStyle, most: usize, y: f32, height: f32) -
         content: FragmentContent::Lines(segments.collect()),
         children: Vec::new(),
         cut: None,
+        scrolling: None,
         breaking: None,
     })
 }

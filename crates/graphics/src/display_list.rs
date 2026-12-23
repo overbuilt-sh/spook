@@ -6,6 +6,7 @@ use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,21 @@ impl Tiling {
     /// A single copy.
     pub fn once(tile: [f32; 4]) -> Self {
         Self { tile, gap: [0.0; 2] }
+    }
+}
+
+/// How far something moves, which can change without a new display list.
+#[derive(Debug, Default)]
+pub struct Shift(AtomicU64);
+
+impl Shift {
+    pub fn get(&self) -> [f32; 2] {
+        let bits = self.0.load(Ordering::Relaxed);
+        [f32::from_bits((bits >> 32) as u32), f32::from_bits(bits as u32)]
+    }
+
+    pub fn set(&self, [x, y]: [f32; 2]) {
+        self.0.store(u64::from(x.to_bits()) << 32 | u64::from(y.to_bits()), Ordering::Relaxed);
     }
 }
 
@@ -195,6 +211,10 @@ pub enum DisplayItem {
     PushTransform([f32; 6]),
     /// Stops scrolling what follows with the page.
     PushFixed,
+    /// Moves what follows, by whole pixels of the screen.
+    PushShift(Arc<Shift>),
+    /// Leaves out what a shift around this does.
+    PushUnshift(Arc<Shift>),
     Pop,
 }
 
@@ -234,6 +254,8 @@ impl DisplayItem {
                 | Self::PushEffects(_)
                 | Self::PushTransform(_)
                 | Self::PushFixed
+                | Self::PushShift(_)
+                | Self::PushUnshift(_)
         )
     }
 }

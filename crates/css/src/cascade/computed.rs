@@ -14,6 +14,7 @@ use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::inline::Shift;
 use crate::values::math::{self, MathStyle};
+use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::ClipPath;
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
@@ -70,7 +71,7 @@ impl<T: Clone> Edges<T> {
         }
     }
 
-    fn side(&mut self, side: u8) -> &mut T {
+    pub(crate) fn side(&mut self, side: u8) -> &mut T {
         match side {
             0 => &mut self.top,
             1 => &mut self.right,
@@ -117,6 +118,8 @@ pub struct ComputedStyle {
     /// are not inherited but apply to nearly all descendants.
     pub decorations: Option<Rc<[AppliedDecoration]>>,
     pub text_shadows: Option<Rc<[Shadow]>>,
+    /// The colors of the thumb and the track of scrollbars, if not the usual.
+    pub scrollbar_color: Option<Rc<[Color; 2]>>,
     pub(crate) custom: CustomProperties,
     /// Only some of these are inherited.
     pub svg: SvgStyle,
@@ -207,6 +210,7 @@ pub struct ComputedStyle {
     /// Shared, as most elements have nothing to do with grids.
     pub grid: Rc<GridStyle>,
     pub generated: Rc<GeneratedStyle>,
+    pub scroll: Rc<ScrollStyle>,
     /// Styles of the element's pseudo-elements.
     pub parts: Option<Rc<Parts>>,
     /// The style on the page, if this one is turned.
@@ -276,6 +280,7 @@ struct Shared {
     grid: Rc<GridStyle>,
     background: Rc<BackgroundStyle>,
     generated: Rc<GeneratedStyle>,
+    scroll: Rc<ScrollStyle>,
     disc: Rc<str>,
 }
 
@@ -286,13 +291,15 @@ thread_local! {
         grid: Rc::default(),
         background: Rc::default(),
         generated: Rc::default(),
+        scroll: Rc::default(),
         disc: "disc".into(),
     };
 }
 
 impl Default for ComputedStyle {
     fn default() -> Self {
-        let Shared { font_family, custom, grid, background, generated, disc } = SHARED.with(Clone::clone);
+        let Shared { font_family, custom, grid, background, generated, scroll, disc } =
+            SHARED.with(Clone::clone);
         Self {
             color: Color::BLACK,
             font_size: 16.0,
@@ -325,6 +332,7 @@ impl Default for ComputedStyle {
             backdrop_filters: None,
             blend_mode: BlendMode::Normal,
             text_shadows: None,
+            scrollbar_color: None,
             custom,
             svg: SvgStyle::default(),
             display: Display::Inline,
@@ -384,6 +392,7 @@ impl Default for ComputedStyle {
             flex: FlexStyle::default(),
             grid,
             generated,
+            scroll,
             parts: None,
             upright: None,
             copies_parent: false,
@@ -509,6 +518,7 @@ impl ComputedStyle {
             cursor: parent.cursor,
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
+            scrollbar_color: parent.scrollbar_color.clone(),
             custom: parent.custom.clone(),
             svg: parent.svg.inherit(),
             ..Self::default()
@@ -769,6 +779,11 @@ impl ComputedStyle {
         self.declared_containment() != Containment::default()
     }
 
+    /// Whether what sticks out of the box does not count as its content.
+    pub fn is_layout_contained(&self) -> bool {
+        self.containment(false).layout
+    }
+
     /// Whether what is inside does not show at all.
     pub fn skips_content(&self) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
@@ -895,6 +910,7 @@ impl ComputedStyle {
                 | Longhand::TextOrientation
                 | Longhand::TextCombine
                 | Longhand::TextBoxEdge
+                | Longhand::Scroll(ScrollPart::BarColor)
         ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
         match &declaration.value {
             Value::Inherit => {
@@ -1323,6 +1339,17 @@ impl ComputedStyle {
                 let value = value.compute(property, color, |l| context.length(l, font_size));
                 self.svg.set(property, Some(value));
             }
+            (Longhand::Scroll(ScrollPart::BarColor), Value::Scroll(ScrollValue::BarColor(colors))) => {
+                let used = |value: &Value| match value {
+                    Value::Color(color) => *color,
+                    Value::MixedColor(tokens) => mixed(tokens, self.color),
+                    _ => self.color,
+                };
+                self.scrollbar_color = colors.as_ref().map(|colors| colors.each_ref().map(used).into());
+            }
+            (Longhand::Scroll(part), value) => {
+                Rc::make_mut(&mut self.scroll).set(part, value, &|l| context.length(l, font_size));
+            }
             // The parser never pairs a property with another property's value.
             _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
         }
@@ -1507,6 +1534,10 @@ impl ComputedStyle {
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
             Longhand::Custom => {}
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
+            Longhand::Scroll(ScrollPart::BarColor) => {
+                self.scrollbar_color.clone_from(&from.scrollbar_color);
+            }
+            Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {
                 *self.border_width.side(side) = *from.border_width.get(side);

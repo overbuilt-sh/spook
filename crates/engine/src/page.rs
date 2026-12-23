@@ -4,6 +4,7 @@ mod tabs;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
 
+use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
@@ -56,9 +57,17 @@ pub struct Page {
 
     shown: Shown,
     /// What to draw until the new document has something to show.
-    previous: Option<(Rc<Frame>, f32)>,
+    previous: Option<(Rc<Frame>, [f32; 2])>,
     /// The state of the page that was drawn last.
     drawn: Option<Stamp>,
+    /// How the scrollbars looked then.
+    drawn_bars: Looks,
+    shows_bars: bool,
+    /// The scrollbar that the mouse holds, and where.
+    dragged: Option<Dragged>,
+    gesture: Option<Gesture>,
+    /// Where the mouse was last pressed, for keys that scroll.
+    pressed_at: Option<(Rc<View>, Option<NodeId>)>,
     /// Whether the mouse is selecting text in a control.
     is_selecting: bool,
 
@@ -71,6 +80,29 @@ pub struct Page {
 }
 
 type Stamp = (u64, crate::view::Stamp);
+type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
+
+/// Something that scrolls: a node's box in a document, or the document.
+type Target = (Rc<View>, Option<NodeId>);
+
+/// Fingers that move on a trackpad, and the momentum after that.
+struct Gesture {
+    last: Instant,
+    /// How far it went in all.
+    path: [f32; 2],
+    /// What each axis scrolls until the end, once that is known.
+    targets: [Option<Target>; 2],
+}
+
+/// The longest pause within a gesture, and before its momentum.
+const PAUSE: Duration = Duration::from_millis(150);
+
+struct Dragged {
+    view: Rc<View>,
+    node: Option<NodeId>,
+    axis: usize,
+    grab: f32,
+}
 
 /// A document and what runs in it.
 struct Shown {
@@ -103,7 +135,7 @@ impl Drop for Scripts {
 
 enum Goal {
     Fragment(String),
-    Position(f32),
+    Position([f32; 2]),
 }
 
 struct Entry {
@@ -111,7 +143,7 @@ struct Entry {
     /// The [`Shown::id`] it was last shown with. Entries that only differ in
     /// their fragment or state share one.
     document: u64,
-    scroll: f32,
+    scroll: [f32; 2],
     state: Option<State>,
     /// Of the document, once that is gone.
     title: String,
@@ -203,6 +235,11 @@ impl Page {
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,
+            drawn_bars: Looks::new(),
+            shows_bars: false,
+            dragged: None,
+            gesture: None,
+            pressed_at: None,
             is_selecting: false,
             history: Vec::new(),
             kept: Vec::new(),
@@ -218,6 +255,7 @@ impl Page {
         let Viewport { width, height } = self.viewport;
         let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
         page.set_scale(self.scale);
+        page.set_shows_scrollbars(self.shows_bars);
         page.signal.set_host(self.signal.host());
         if self.tabs.is_on.get() {
             page.set_opens_tabs(true);
@@ -232,6 +270,7 @@ impl Page {
         session.region.clone_from(&self.session.region);
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.set_scale(self.scale);
+        page.set_shows_scrollbars(self.shows_bars);
         page.signal.set_host(self.signal.host());
         page
     }
@@ -272,6 +311,12 @@ impl Page {
     pub fn set_opens_windows(&mut self, opens_windows: bool) {
         self.opens_windows = opens_windows;
         self.shown.view.opens_windows.set(opens_windows);
+    }
+
+    /// Shows scrollbars while something scrolls. Without this there are none.
+    pub fn set_shows_scrollbars(&mut self, shows: bool) {
+        self.shows_bars = shows;
+        self.shown.view.shows_bars.set(shows);
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -408,7 +453,9 @@ impl Page {
 
     /// Whether anything changed since the page was last drawn.
     pub fn needs_drawing(&self) -> bool {
-        self.previous.is_none() && self.drawn != Some(self.shown.stamp())
+        self.previous.is_none()
+            && (self.drawn != Some(self.shown.stamp())
+                || (self.shows_bars && self.drawn_bars != bars::looks(&self.shown.view, Instant::now())))
     }
 
     /// Runs what scripts have to do now.
@@ -432,7 +479,7 @@ impl Page {
         }
         view.is_parsing.set(world.is_parsing());
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
-        if view.wants_frame.get() || world.wants_frame() || is_new {
+        if view.wants_frame.get() || world.wants_frame() || view.has_news() || is_new {
             let now = Instant::now();
             let next = last_frame.as_ref().map_or(now, |(time, _)| *time + FRAME);
             if next > now {
@@ -503,7 +550,8 @@ impl Page {
             Some(Goal::Fragment(name)) => self.shown.view.show_fragment(name),
             Some(Goal::Position(position)) => {
                 self.shown.view.set_scroll(*position);
-                self.shown.view.scroll.get() >= *position
+                let now = self.shown.view.page_scroll();
+                now[0] >= position[0] && now[1] >= position[1]
             }
             None => return,
         };
@@ -577,7 +625,7 @@ impl Page {
             (NavigationKind::Replace, _) if !self.history.is_empty() => {
                 let document = self.shown.id;
                 self.history[self.current] =
-                    Entry { url, document, scroll: 0.0, state: None, title: String::new() };
+                    Entry { url, document, scroll: [0.0; 2], state: None, title: String::new() };
                 self.forget_unused();
             }
             _ => self.push_history(url, None),
@@ -588,7 +636,7 @@ impl Page {
     fn push_history(&mut self, url: Url, state: Option<State>) {
         self.history.truncate(self.current + 1);
         let (document, title) = (self.shown.id, String::new());
-        self.history.push(Entry { url, document, scroll: 0.0, state, title });
+        self.history.push(Entry { url, document, scroll: [0.0; 2], state, title });
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
@@ -604,7 +652,7 @@ impl Page {
 
     fn save_scroll(&mut self) {
         if let Some(entry) = self.history.get_mut(self.current) {
-            entry.scroll = self.shown.view.scroll.get();
+            entry.scroll = self.shown.view.page_scroll();
         }
     }
 
@@ -661,7 +709,7 @@ impl Page {
                 // It is blank at first.
                 let frame = self.previous.take();
                 self.previous =
-                    frame.or_else(|| Some((self.shown.view.frame(), self.shown.view.scroll.get())));
+                    frame.or_else(|| Some((self.shown.view.frame(), self.shown.view.page_scroll())));
                 shown
             }
         };
@@ -669,12 +717,14 @@ impl Page {
         if shown.scripts.is_none() {
             self.previous = None;
         }
+        shown.view.shows_bars.set(self.shows_bars);
         self.replace(shown);
         self.signal.wake();
     }
 
     /// Shows a document, keeping the previous one if history may return to it.
     fn replace(&mut self, new: Shown) {
+        (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         let mut old = std::mem::replace(&mut self.shown, new);
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
@@ -729,7 +779,7 @@ impl Page {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.shown.view.viewport.set(viewport);
-            self.shown.view.scroll_by(0.0);
+            self.shown.view.frame();
             self.signal.wake();
         }
     }
@@ -750,7 +800,7 @@ impl Page {
     }
 
     pub fn scroll(&self) -> f32 {
-        self.shown.view.scroll.get()
+        self.shown.view.page_scroll()[1]
     }
 
     /// Returns true if this moved the page.
@@ -760,11 +810,8 @@ impl Page {
 
     pub fn scroll_to(&mut self, position: f32) -> bool {
         self.shown.goal = None;
-        let moved = self.shown.view.set_scroll(position);
-        if moved && self.shown.scripts.is_some() {
-            self.signal.wake();
-        }
-        moved
+        let [across, _] = self.shown.view.page_scroll();
+        self.shown.view.set_scroll([across, position])
     }
 
     pub fn content_height(&mut self) -> f32 {
@@ -804,6 +851,9 @@ impl Page {
     }
 
     pub fn cursor_at(&self, x: f32, y: f32) -> MouseCursor {
+        if self.dragged.is_some() || self.bar_at([x, y]).is_some() {
+            return MouseCursor::Default;
+        }
         let (view, x, y) = self.shown.view.view_at(x, y);
         view.cursor(x, y)
     }
@@ -826,6 +876,9 @@ impl Page {
     }
 
     pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
+        if self.bar_moved([x, y]) {
+            return;
+        }
         if self.shown.scripts.is_some() {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
@@ -859,6 +912,12 @@ impl Page {
     /// `button` is 0 for the main button, 1 for the middle one and 2 for the
     /// other.
     pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        if button == 0 && self.bar_pressed([x, y]) {
+            return;
+        }
+        let (inside, left, top) = self.shown.view.view_at(x, y);
+        let pressed = inside.hit(left, top);
+        self.pressed_at = Some((inside, pressed));
         let offset = self.text_at(x, y);
         self.is_selecting = button == 0 && offset.is_some();
         let Scripts { vm, world } = self.shown.scripts();
@@ -869,12 +928,53 @@ impl Page {
     /// Returns whether the host should show a menu for what is there, as the
     /// page has none of its own.
     pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) -> bool {
+        if button == 0 && self.dragged.take().is_some() {
+            return false;
+        }
         self.is_selecting = false;
         let Scripts { vm, world } = self.shown.scripts();
         let shows_menu =
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
         self.after_scripts();
         shows_menu
+    }
+
+    fn bars(&self) -> Vec<Bar> {
+        if !self.shows_bars {
+            return Vec::new();
+        }
+        let window = [0.0, 0.0, self.viewport.width, self.viewport.height];
+        bars::all(&self.shown.view, window, window)
+    }
+
+    fn bar_at(&self, point: [f32; 2]) -> Option<Bar> {
+        self.bars().into_iter().rev().find(|bar| bar.is_at(point))
+    }
+
+    /// Returns whether a scrollbar takes the mouse.
+    fn bar_moved(&mut self, point: [f32; 2]) -> bool {
+        if let Some(Dragged { view, node, axis, grab }) = &self.dragged {
+            view.show_bar(*node, *axis, true);
+            let is_it = |bar: &Bar| {
+                Rc::ptr_eq(&bar.view, view) && (bar.recent.node, bar.recent.axis) == (*node, *axis)
+            };
+            if let Some(bar) = self.bars().into_iter().find(is_it) {
+                view.scroll_axis_to(*node, *axis, bar.follow(point, *grab));
+            }
+            return true;
+        }
+        let Some(bar) = self.bar_at(point) else { return false };
+        bar.view.show_bar(bar.recent.node, bar.recent.axis, true);
+        false
+    }
+
+    fn bar_pressed(&mut self, point: [f32; 2]) -> bool {
+        let Some(bar) = self.bar_at(point) else { return false };
+        self.shown.goal = None;
+        let Bar { view, recent, .. } = &bar;
+        self.dragged =
+            Some(Dragged { view: view.clone(), node: recent.node, axis: recent.axis, grab: bar.grab(point) });
+        self.bar_moved(point)
     }
 
     /// Turns the mouse wheel, which scrolls unless the page does something
@@ -889,13 +989,67 @@ impl Page {
                 return false;
             }
         }
-        // What is inside goes first, until it is at its end.
-        let (inside, ..) = self.shown.view.view_at(x, y);
-        if !Rc::ptr_eq(&inside, &self.shown.view) && inside.scroll_by(by[1]) {
-            self.signal.wake();
-            return true;
+        self.shown.goal = None;
+        let (inside, x, y) = self.shown.view.view_at(x, y);
+        let node = inside.hit(x, y);
+        let mut gesture = self.gesture.take().filter(|gesture| gesture.last.elapsed() < PAUSE);
+        let mut by = by;
+        if let Some(Gesture { last, path, .. }) = &mut gesture {
+            *last = Instant::now();
+            *path = [path[0] + by[0].abs(), path[1] + by[1].abs()];
+            // Fingers never move in a perfectly straight line.
+            for axis in 0..2 {
+                if path[axis] * 2.0 < path[1 - axis] {
+                    by[axis] = 0.0;
+                }
+            }
         }
-        self.scroll_by(by[1])
+        let mut moved = false;
+        for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
+            // What scrolled first keeps the gesture, even at its end.
+            let held = gesture.as_ref().and_then(|gesture| gesture.targets[axis].clone());
+            let Some((view, target)) = held.or_else(|| inside.find_scroller(node, axis, by)) else {
+                continue;
+            };
+            moved |= view.scroll_axis(target, axis, by);
+            if let Some(gesture) = &mut gesture {
+                gesture.targets[axis] = Some((view, target));
+            }
+        }
+        self.gesture = gesture;
+        moved
+    }
+
+    /// Says that fingers start to scroll on a trackpad, or that their momentum
+    /// does. All turns of the wheel from here on belong together until there
+    /// is a pause.
+    pub fn wheel_started(&mut self) {
+        if self.gesture.as_ref().is_none_or(|gesture| gesture.last.elapsed() >= PAUSE) {
+            self.gesture = Some(Gesture { last: Instant::now(), path: [0.0; 2], targets: [None, None] });
+        }
+    }
+
+    /// Scrolls for a key: what is around the element with the focus, or around
+    /// where the mouse was last pressed. Lengths are in pixels, or in pages of
+    /// what is scrolled.
+    pub fn scroll_by_key(&mut self, by: [f32; 2], in_pages: bool) -> bool {
+        self.shown.goal = None;
+        let focused = self.shown.view.document.borrow().interaction().focused;
+        let pressed = self
+            .pressed_at
+            .clone()
+            .filter(|(view, node)| node.is_none_or(|node| view.document.borrow().is_connected(node)));
+        let (view, node) = match focused {
+            Some(node) => (self.shown.view.view_of(node), Some(node)),
+            None => pressed.unwrap_or_else(|| (self.shown.view.clone(), None)),
+        };
+        let mut moved = false;
+        for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
+            let Some((view, target)) = view.find_scroller(node, axis, by) else { continue };
+            let page = if in_pages { view.page_length(target, axis) } else { 1.0 };
+            moved |= view.scroll_axis(target, axis, by * page);
+        }
+        moved
     }
 
     /// Tells the page of a made up problem, for tests of what it does with them.
@@ -962,18 +1116,24 @@ impl Page {
             Some((frame, scroll)) => (frame.clone(), *scroll),
             None => {
                 self.drawn = Some(self.shown.stamp());
-                (self.shown.view.frame(), self.scroll())
+                (self.shown.view.frame(), self.shown.view.page_scroll())
             }
         };
         let painting = &frame.painting;
-        let offset = [0.0, scroll];
         let whole =
             (self.previous.is_none() && self.shown.view.has_embedded()).then(|| self.shown.view.drawing());
         let (list, background) = (whole.as_ref().unwrap_or(&painting.list), painting.background);
         let (rasterizer, fonts) = (&mut self.rasterizer, &self.fonts);
-        measure(Stage::Draw, || {
-            rasterizer.draw(list, fonts, background, pixels, width, height, scale, offset)
-        })
+        let is_drawn = measure(Stage::Draw, || {
+            rasterizer.draw(list, fonts, background, pixels, width, height, scale, scroll)
+        });
+        if self.previous.is_none() && self.shows_bars {
+            let now = Instant::now();
+            self.drawn_bars = bars::looks(&self.shown.view, now);
+            let list = bars::drawing(&self.bars(), now);
+            self.rasterizer.draw_over(&list, &self.fonts, pixels, [width, height], scale);
+        }
+        is_drawn
     }
 }
 

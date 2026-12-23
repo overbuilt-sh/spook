@@ -139,3 +139,14 @@ fn missing_filters_do_nothing() {
     let svg = "<rect width=50 height=50 fill=lime filter='grayscale(1) url(#none)' />";
     assert_eq!(draw("", svg).at(25, 25), LIME);
 }
+
+#[test]
+fn shapes_in_boxes_are_where_scrolling_puts_them() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } div { height: 100px; overflow: auto } svg { display: block }</style>
+        <div id=box><svg width=50 height=500><rect id=r y=80 width=10 height=10 /></svg></div>",
+        None,
+    );
+    assert_eq!(page.evaluate("box.scrollTop = 30; r.getBoundingClientRect().y").unwrap(), "50");
+}

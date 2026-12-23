@@ -29,6 +29,8 @@ pub type PaneId = u64;
 
 /// How far one arrow key press or wheel notch scrolls.
 pub const LINE: f32 = 40.0;
+/// Further than any page goes.
+const FAR: f32 = 1e9;
 /// How often tabs that nobody sees get their turn.
 const PAUSE: Duration = Duration::from_secs(1);
 /// Pages with deep trees need more than threads usually get.
@@ -57,6 +59,8 @@ pub enum Order {
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
     Released(PaneId, f32, f32, u8, Modifiers),
+    /// Fingers start to scroll on a trackpad.
+    WheelStarted(PaneId),
     Wheel(PaneId, f32, f32, [f32; 2], Modifiers),
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
@@ -440,6 +444,7 @@ impl Host {
                 }
                 self.point(pane);
             }
+            Order::WheelStarted(pane) => _ = self.in_pane(pane, |page, _| page.wheel_started()),
             Order::Wheel(pane, x, y, by, modifiers) => {
                 self.in_pane(pane, |page, zoom| {
                     page.wheel_turned(x / zoom, y / zoom, by.map(|by| by / zoom), modifiers)
@@ -502,6 +507,7 @@ impl Host {
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
         page.set_wants_icons(true);
         page.set_opens_tabs(true);
+        page.set_shows_scrollbars(true);
         if let Some((visits, current)) = history {
             page.restore(visits, current);
         }
@@ -747,20 +753,21 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
     if control || alt {
         return false;
     }
-    let most = page.viewport_height() * 0.9;
-    let by = match key.key.as_str() {
-        "ArrowDown" if meta => f32::MAX,
-        "ArrowUp" if meta => f32::MIN,
+    let (by, in_pages) = match key.key.as_str() {
+        "ArrowDown" if meta => ([0.0, FAR], false),
+        "ArrowUp" if meta => ([0.0, -FAR], false),
         _ if meta => return false,
-        "ArrowDown" => LINE,
-        "ArrowUp" => -LINE,
-        " " if shift => -most,
-        "PageDown" | " " => most,
-        "PageUp" => -most,
-        "Home" => f32::MIN,
-        "End" => f32::MAX,
+        "ArrowDown" => ([0.0, LINE], false),
+        "ArrowUp" => ([0.0, -LINE], false),
+        "ArrowRight" => ([LINE, 0.0], false),
+        "ArrowLeft" => ([-LINE, 0.0], false),
+        " " if shift => ([0.0, -1.0], true),
+        "PageDown" | " " => ([0.0, 1.0], true),
+        "PageUp" => ([0.0, -1.0], true),
+        "Home" => ([0.0, -FAR], false),
+        "End" => ([0.0, FAR], false),
         _ => return false,
     };
-    page.scroll_by(by);
+    page.scroll_by_key(by, in_pages);
     true
 }

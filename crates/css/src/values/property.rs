@@ -17,6 +17,7 @@ use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::math::{self, MathDepth};
+use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
@@ -199,6 +200,7 @@ pub enum Longhand {
     TextCombine,
     UnicodeBidi,
     Svg(SvgProperty),
+    Scroll(ScrollPart),
     /// Any custom property. The value holds its name.
     Custom,
 }
@@ -326,6 +328,7 @@ pub enum Value {
     PointerEvents(PointerEvents),
     ContainIntrinsic(Option<Length>),
     Svg(SvgValue<Length>),
+    Scroll(ScrollValue),
     /// What announced changes do already.
     WillChange {
         stacks: bool,
@@ -365,6 +368,8 @@ impl Declaration {
             Longhand::BorderStyle(at) => Longhand::BorderStyle(side(at)),
             Longhand::BorderColor(at) => Longhand::BorderColor(side(at)),
             Longhand::Inset(at) => Longhand::Inset(side(at)),
+            Longhand::Scroll(ScrollPart::Margin(at)) => Longhand::Scroll(ScrollPart::Margin(side(at))),
+            Longhand::Scroll(ScrollPart::Padding(at)) => Longhand::Scroll(ScrollPart::Padding(side(at))),
             Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
             property if writing.is_vertical() => across(property),
             property => property,
@@ -514,7 +519,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "font-variant" => font_variant(cursor),
         "font-synthesis" => font_synthesis(cursor),
         "list-style" => list_style_shorthand(cursor),
-        _ => single(cursor, targets[0]).map(|value| vec![(targets[0], value)]),
+        _ => scroll::shorthand(name, cursor)
+            .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
     for (property, value) in parsed.into_iter().flatten() {
         push(property, value);
@@ -894,6 +900,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "left" => vec![Longhand::Inset(3)],
         "marker" => SvgProperty::MARKERS.map(Longhand::Svg).to_vec(),
         _ if let Some(property) = SvgProperty::from_name(name) => vec![Longhand::Svg(property)],
+        _ if let Some(parts) = scroll::longhands(name) => parts.into_iter().map(Longhand::Scroll).collect(),
         _ => {
             let (group, rest) = name.split_once('-')?;
             let (side, detail) = rest.split_once('-').unwrap_or((rest, ""));
@@ -995,6 +1002,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &[("auto", Value::Flag(false)), ("isolate", Value::Flag(true))])?
         }
         Longhand::WillChange => return will_change(cursor),
+        Longhand::Scroll(part) => scroll::single(&mut cursor, part)?,
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
         Longhand::ShapeOutside => {
             return shape::shape_outside(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new)));
@@ -1475,7 +1483,7 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
     Some(length)
 }
 
-fn non_negative(cursor: &mut Cursor) -> Option<Value> {
+pub(super) fn non_negative(cursor: &mut Cursor) -> Option<Value> {
     non_negative_length(cursor).map(Value::Length)
 }
 
