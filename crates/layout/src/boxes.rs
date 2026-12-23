@@ -452,66 +452,58 @@ impl Builder<'_> {
             && backdrop.display != Display::None
             && self.document.top_layer().contains(&id)
         {
-            let node = self.container(Source::Generated(id), backdrop);
-            items.push(Item::Inline(InlineItem::OutOfFlow(node.into())));
+            let node = self.boxed(Source::Generated(id), backdrop);
+            add(items, InlineItem::OutOfFlow(node));
         }
         self.counters.enter(element.map(|_| id), style);
-        match style.display {
-            Display::None => {}
-            Display::Contents => self.inside(source, style, open, items),
-            _ if style.is_item => items.push(Item::Block(self.container(source, style).into())),
-            _ if element.is_some_and(|element| element.name == "br") => {
-                self.letter = None;
-                items.push(Item::Inline(InlineItem::LineBreak { style: style.clone() }));
-            }
-            _ if style.position.leaves_flow() || style.float != Float::None => {
-                let letter = self.letter.take();
-                let node = self.container(source, style).into();
-                self.letter = letter;
-                items.push(Item::Inline(match style.position.leaves_flow() {
-                    true => InlineItem::OutOfFlow(node),
-                    false => InlineItem::Float(node),
-                }));
-            }
-            // Pictures cannot be part of a table, or be one.
-            display
-                if (display == Display::Inline || display.is_table() || display.is_table_part())
-                    && self.replaced(source, style).is_some() =>
-            {
-                // Laid out as a unit, like an inline-block.
-                self.letter = None;
-                let node = self.container(source, &as_inline_block(style));
-                items.push(Item::Inline(InlineItem::Atomic(node.into())));
-            }
-            Display::Inline => {
-                items.push(Item::Inline(InlineItem::Open { node: id, style: style.clone(), start: true }));
-                open.push((id, style.clone()));
-                match element.and_then(replacement_text) {
-                    Some(alt) => self.text(&alt.text, id, style, items),
-                    None => self.inside(source, style, open, items),
-                }
-                open.pop();
-                items.push(Item::Inline(InlineItem::Close { end: true }));
-            }
-            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable => {
-                self.letter = None;
-                items.push(Item::Inline(InlineItem::Atomic(self.container(source, style).into())));
-            }
-            display if display.is_table_part() => {
-                self.letter = None;
-                items.push(Item::Part(self.container(source, style).into()));
-            }
-            _ => {
-                items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-                let block = self.container(source, style);
-                // What follows is no longer on the first line.
-                self.letter = None;
-                items.push(Item::Block(open.iter().rev().fold(block, |b, (_, s)| carry(b, s)).into()));
-                items.extend(open.iter().map(|(node, style)| {
-                    Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
-                }));
-            }
+        if style.display == Display::Contents {
+            return self.inside(source, style, open, items);
         }
+        if !style.is_item && element.is_some_and(|element| element.name == "br") {
+            self.letter = None;
+            return add(items, InlineItem::LineBreak { style: style.clone() });
+        }
+        let leaves_flow = style.position.leaves_flow() || style.float != Float::None;
+        let display = style.display;
+        // Pictures cannot be part of a table, or be one. They are laid out as a
+        // unit, like an inline-block.
+        let is_picture = !style.is_item
+            && !leaves_flow
+            && (display == Display::Inline || display.is_table() || display.is_table_part())
+            && self.replaced(source, style).is_some();
+        if is_picture {
+            self.letter = None;
+            let node = self.boxed(source, &as_inline_block(style));
+            return add(items, InlineItem::Atomic(node));
+        }
+        if display == Display::Inline && !style.is_item && !leaves_flow {
+            add(items, InlineItem::Open { node: id, style: style.clone(), start: true });
+            open.push((id, style.clone()));
+            match element.and_then(replacement_text) {
+                Some(alt) => self.text(&alt.text, id, style, items),
+                None => self.inside(source, style, open, items),
+            }
+            open.pop();
+            return add(items, InlineItem::Close { end: true });
+        }
+        let is_block = !display.is_table_part() && !is_atomic(display);
+        let letter = match style.is_item || is_block && !leaves_flow {
+            true => None,
+            false => self.letter.take().filter(|_| leaves_flow),
+        };
+        let node = self.boxed(source, style);
+        if !style.is_item {
+            // What follows a block is no longer on the first line.
+            self.letter = letter;
+        }
+        place(node, style, open, items);
+    }
+
+    /// The boxes of elements in each other are made by functions in each other,
+    /// so what those have on the stack counts.
+    #[inline(never)]
+    fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
+        self.container(source, style).into()
     }
 
     /// Adds text, with a box for the first letter if that has its own style.
@@ -642,6 +634,37 @@ impl Builder<'_> {
     }
 }
 
+fn is_atomic(display: Display) -> bool {
+    matches!(display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+}
+
+#[inline(never)]
+fn add(items: &mut Vec<Item>, item: InlineItem) {
+    items.push(Item::Inline(item));
+}
+
+/// Adds the box of an element to those around it. `open` are the inline
+/// elements that it is in.
+#[inline(never)]
+fn place(node: Rc<BoxNode>, style: &ComputedStyle, open: &OpenBoxes, items: &mut Vec<Item>) {
+    let item = match style.display {
+        _ if style.is_item => Item::Block(node),
+        _ if style.position.leaves_flow() => Item::Inline(InlineItem::OutOfFlow(node)),
+        _ if style.float != Float::None => Item::Inline(InlineItem::Float(node)),
+        display if is_atomic(display) => Item::Inline(InlineItem::Atomic(node)),
+        display if display.is_table_part() => Item::Part(node),
+        _ => {
+            items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
+            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style))));
+            items.extend(open.iter().map(|(node, style)| {
+                Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
+            }));
+            return;
+        }
+    };
+    items.push(item);
+}
+
 fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     change(style, |style| style.display = Display::InlineBlock)
 }
@@ -665,7 +688,7 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
 }
 
 /// Gives a block the effects of an inline box that it splits.
-fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
+fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>) -> Rc<BoxNode> {
     if inline.position == Position::Static && !inline.is_stacking_context() {
         return block;
     }
@@ -677,7 +700,7 @@ fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
     style.opacity = inline.opacity;
     style.filters = inline.filters.clone();
     style.blend_mode = inline.blend_mode;
-    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block.into()]))
+    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block])).into()
 }
 
 pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {

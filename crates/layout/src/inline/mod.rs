@@ -8,7 +8,7 @@ mod order;
 mod text;
 pub mod transform;
 
-use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
+use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::clamp::Clamp;
 use crate::columns::LineSpan;
@@ -168,6 +168,45 @@ fn advance(piece: &Piece, basis: f32) -> f32 {
     edge.margin + edge.inset
 }
 
+/// Puts a box into a line of `block`. Percentages refer to `basis`.
+#[inline(never)]
+fn as_atomic(
+    node: &BoxNode,
+    mut laid: LaidOut,
+    (width, height): (f32, Option<f32>),
+    block: &Style,
+) -> Atomic {
+    let margin = laid.margin;
+    laid.fragment.rect.x = margin.left;
+    laid.fragment.rect.y = margin.top;
+    laid.fragment.shift(relative_offset(&node.style, width, height, block.rtl));
+    let outer = margin.top + laid.fragment.rect.height + margin.bottom;
+    let is_flipped = block.writing.is_flipped();
+    let is_central = block.font().vertical.is_some();
+    if is_flipped {
+        laid.fragment.rect.y = outer - laid.fragment.rect.y - laid.fragment.rect.height;
+    }
+    // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
+    let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
+    let baseline = match node.style.display {
+        Display::InlineTable => laid.first_baseline,
+        _ => laid.last_baseline.filter(|_| !scrolls),
+    };
+    Atomic {
+        width: margin.left + laid.fragment.rect.width + margin.right,
+        height: outer,
+        baseline: match baseline {
+            Some(baseline) if is_flipped => outer - margin.top - baseline,
+            Some(baseline) => margin.top + baseline,
+            None if is_central => outer / 2.0,
+            None => outer,
+        },
+        align: node.style.vertical_align.clone(),
+        level: 0,
+        fragment: Some(laid.fragment),
+    }
+}
+
 impl Layout<'_> {
     /// Cuts inline content into unbreakable chunks. `basis` resolves percentage
     /// padding and margins.
@@ -183,6 +222,27 @@ impl Layout<'_> {
         if events.is_empty() {
             return Vec::new();
         }
+        let mut atomics = Vec::new();
+        for event in &events {
+            if let Event::Atomic { node, .. } = event {
+                atomics.push(atomic(node));
+            }
+        }
+        self.pieces((text, events), atomics, block, basis, smallest)
+    }
+
+    /// The boxes in the text are laid out by now, so that boxes in boxes do not
+    /// have all of this on the stack.
+    #[inline(never)]
+    fn pieces(
+        &self,
+        (text, events): (String, Vec<Event>),
+        atomics: Vec<Atomic>,
+        block: &ComputedStyle,
+        basis: f32,
+        smallest: bool,
+    ) -> Vec<Chunk> {
+        let mut atomics = atomics.into_iter();
         let order = Order::new(&text, &events, block);
         let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
         let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
@@ -245,15 +305,15 @@ impl Layout<'_> {
                     chunk.width += edge.margin + edge.inset;
                     chunk.pieces.push(Piece::Close { style, end, level });
                 }
-                Event::Atomic { node, end } => {
-                    let mut atomic = atomic(node);
+                Event::Atomic { end, .. } => {
+                    let Some(mut atomic) = atomics.next() else { continue };
                     if let Some(order) = &order {
                         (atomic.level, chunk.base) = (order.level(end - 1), order.base(end - 1));
                     }
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
                     chunk.solid = true;
-                    chunk.pieces.push(Piece::Atomic(Box::new(atomic)));
+                    chunk.pieces.push(Piece::Atomic(atomic.into()));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
@@ -594,36 +654,8 @@ impl Layout<'_> {
         flow: &mut Flow,
     ) -> Contents {
         let atomic = |node: &BoxNode| {
-            let mut laid = self.inline_block(node, width, height);
-            let margin = laid.margin;
-            laid.fragment.rect.x = margin.left;
-            laid.fragment.rect.y = margin.top;
-            laid.fragment.shift(relative_offset(&node.style, width, height, block.rtl));
-            let outer = margin.top + laid.fragment.rect.height + margin.bottom;
-            let is_flipped = block.writing.is_flipped();
-            let is_central = block.font().vertical.is_some();
-            if is_flipped {
-                laid.fragment.rect.y = outer - laid.fragment.rect.y - laid.fragment.rect.height;
-            }
-            // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
-            let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
-            let baseline = match node.style.display {
-                Display::InlineTable => laid.first_baseline,
-                _ => laid.last_baseline.filter(|_| !scrolls),
-            };
-            Atomic {
-                width: margin.left + laid.fragment.rect.width + margin.right,
-                height: outer,
-                baseline: match baseline {
-                    Some(baseline) if is_flipped => outer - margin.top - baseline,
-                    Some(baseline) => margin.top + baseline,
-                    None if is_central => outer / 2.0,
-                    None => outer,
-                },
-                align: node.style.vertical_align.clone(),
-                level: 0,
-                fragment: Some(laid.fragment),
-            }
+            let laid = self.inline_block(node, width, height);
+            as_atomic(node, laid, (width, height), block)
         };
         if flow.is_done() {
             return Contents::default();

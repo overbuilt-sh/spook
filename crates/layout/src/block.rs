@@ -328,11 +328,7 @@ impl Layout<'_> {
         if let Some(marker) = &node.marker
             && contents.first_baseline.is_none()
         {
-            // An empty item still has a line for its marker.
-            let Extent { above, below, .. } = self.extent(style);
-            let fragment = self.marker(marker, Some(above), side);
-            contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
-            contents.first_baseline = Some(above);
+            self.marker_line(marker, style, side, &mut contents);
         }
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
         if grows && emptied.is_none() {
@@ -397,6 +393,21 @@ impl Layout<'_> {
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
         }
+    }
+
+    /// An empty item still has a line for its marker.
+    #[inline(never)]
+    fn marker_line(
+        &self,
+        marker: &Marker,
+        style: &ComputedStyle,
+        side: Option<f32>,
+        contents: &mut Contents,
+    ) {
+        let Extent { above, below, .. } = self.extent(style);
+        let fragment = self.marker(marker, Some(above), side);
+        contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
+        contents.first_baseline = Some(above);
     }
 
     /// Where to cut off the content of a box, if it has to be. `limit` is the

@@ -30,7 +30,7 @@ pub enum Image {
 enum Loaded {
     Bitmap(Bitmap),
     /// An SVG document and its root element.
-    Vector(Document, NodeId),
+    Vector(Box<Document>, NodeId),
 }
 
 impl Loaded {
@@ -53,7 +53,7 @@ impl Loaded {
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;
-        Some((Self::Vector(document, root), is_shared))
+        Some((Self::Vector(document.into(), root), is_shared))
     }
 }
 
@@ -243,7 +243,7 @@ impl Images {
                     Loaded::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
                     Loaded::Vector(document, root) => {
                         let fragment = source.url.fragment().unwrap_or("");
-                        Image::Vector(Vector::new(document, root, fragment, self.fonts.clone()).into())
+                        Image::Vector(Vector::new(*document, root, fragment, self.fonts.clone()).into())
                     }
                 };
                 Status::Loaded(image, is_shared)
