@@ -1,7 +1,7 @@
 //! Loading from a server that only knows HTTP/1.1.
 
 use spook_net::{Client, Credentials, Event, Request, Response, Url};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -116,6 +116,31 @@ fn a_connection_that_is_gone_is_replaced() {
     let post = Request { method: "POST".into(), ..Request::get(url, None) };
     assert_eq!(client.fetch(&post).unwrap().body, b"hello");
     assert_eq!(seen.requests.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn a_connection_may_end_right_after_an_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = std::thread::spawn(move || {
+        // Each connection answers once, though it seems to stay.
+        for (end, body) in [("\r\n\r\n", "one"), ("data", "two")] {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Closing with something unread would take the answer away too.
+            let mut got = Vec::new();
+            while !got.ends_with(end.as_bytes()) {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                got.push(byte[0]);
+            }
+            send(&mut stream, &format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}"));
+        }
+    });
+    let client = Client::default();
+    assert_eq!(get(&client, &url).body, b"one");
+    let post = Request { method: "POST".into(), body: Some(b"data".to_vec()), ..Request::get(url, None) };
+    assert_eq!(client.fetch(&post).unwrap().body, b"two");
+    server.join().unwrap();
 }
 
 #[test]
