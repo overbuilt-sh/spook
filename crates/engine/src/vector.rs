@@ -203,7 +203,11 @@ impl Vector {
         let color = styles.get(&self.root).map(|style| style.background_color).filter(|c| c.a > 0);
         out.extend(color.map(|color| DisplayItem::Rect { rect, radii, color }));
         let inner = self.fragment.transform.or_else(|| self.enlarged([width, height])).unwrap_or(IDENTITY);
+        let style = styles.get(&self.root);
+        let filters = style.and_then(|style| style.filters.as_ref());
+        let pushed = filters.map_or(0, |filters| spook_svg::push_filters(&scene, filters, rect, out));
         spook_svg::draw(&scene, self.root, rect, [IDENTITY, inner], out);
+        out.extend((0..pushed).map(|_| DisplayItem::Pop));
         out.push(DisplayItem::Pop);
     }
 }

@@ -7,6 +7,7 @@
 //! the like refer to, and `shape-rendering`.
 
 mod clip;
+mod filter;
 mod fragment;
 mod hits;
 mod markers;
@@ -20,11 +21,12 @@ mod shapes;
 mod text;
 
 pub use clip::{Clip, clip_element, mask_element, shape_outline};
+pub use filter::push_filters;
 pub use fragment::Fragment;
 pub use hits::hit;
 pub use matrix::{IDENTITY, Matrix, invert, multiply, place};
 pub use measure::{Area, Track, bounds, union};
 pub use paint::draw;
 pub use path::parse_path;
-pub use scene::{Host, Scene, View, fit, view_box};
+pub use scene::{Host, Scene, View, fit, href, view_box};
 pub use text::{Piece, TextLayout};

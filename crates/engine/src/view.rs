@@ -275,31 +275,90 @@ impl View {
 
     /// Everything to draw, with the documents inside in their places.
     pub fn drawing(&self) -> DisplayList {
-        let frame = self.frame();
         let mut drawing = DisplayList::default();
-        let items = &mut drawing.items;
-        for item in &frame.painting.list.items {
-            let &DisplayItem::Embedded(node, [x, y, width, height]) = item else {
-                items.push(item.clone());
-                continue;
-            };
-            let Some(child) = self.child(NodeId::from_bits(node)) else { continue };
-            let (list, scroll) = (child.drawing(), child.scroll.get());
-            let frame = child.frame();
-            if !frame.painting.is_clear {
-                let (rect, color) = ([x, y, width, height], frame.painting.background);
-                items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
-            }
-            items.push(DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y - scroll]));
-            items.extend(list.items.into_iter().map(|item| match item {
-                // Only the page itself has a window that it could be fixed to.
-                DisplayItem::PushFixed => DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, scroll]),
-                item => item,
-            }));
-            items.push(DisplayItem::Pop);
-        }
+        self.draw(None, &mut drawing.items, &mut Vec::new());
         drawing.finish();
         drawing
+    }
+
+    /// `scroll` is that of a document inside of another, and `open` are the
+    /// pushes around what follows.
+    fn draw(&self, scroll: Option<f32>, items: &mut Vec<DisplayItem>, open: &mut Vec<DisplayItem>) {
+        let frame = self.frame();
+        for item in &frame.painting.list.items {
+            let item = match (item, scroll) {
+                (&DisplayItem::Embedded(node, area), _) => {
+                    let node = NodeId::from_bits(node);
+                    if let Some(child) = self.child(node) {
+                        self.draw_child(node, &child, area, items, open);
+                    }
+                    continue;
+                }
+                // Only the page itself has a window that it could be fixed to.
+                (DisplayItem::PushFixed, Some(scroll)) => {
+                    DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, scroll])
+                }
+                _ => item.clone(),
+            };
+            if item.is_push() {
+                open.push(item.clone());
+            } else if matches!(item, DisplayItem::Pop) {
+                open.pop();
+            }
+            items.push(item);
+        }
+    }
+
+    fn draw_child(
+        &self,
+        node: NodeId,
+        child: &Self,
+        [x, y, width, height]: [f32; 4],
+        items: &mut Vec<DisplayItem>,
+        open: &mut Vec<DisplayItem>,
+    ) {
+        // Filters could mislead about what other sites show, or measure it, so
+        // these are drawn in between two filtered parts.
+        let is_filter = |item: &DisplayItem| matches!(item, DisplayItem::PushEffects(_));
+        let first = open.iter().position(is_filter).filter(|_| self.is_foreign(node, child));
+        let filtered = first.map(|first| open.split_off(first));
+        if let Some(filtered) = &filtered {
+            items.extend(filtered.iter().map(|_| DisplayItem::Pop));
+            open.extend(filtered.iter().filter(|item| !is_filter(item)).cloned());
+            items.extend_from_slice(&open[first.unwrap_or(0)..]);
+        }
+        let scroll = child.scroll.get();
+        let frame = child.frame();
+        if !frame.painting.is_clear {
+            let (rect, color) = ([x, y, width, height], frame.painting.background);
+            items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
+        }
+        let moved = DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y - scroll]);
+        open.push(moved.clone());
+        items.push(moved);
+        child.draw(Some(scroll), items, open);
+        items.push(DisplayItem::Pop);
+        open.pop();
+        if let (Some(filtered), Some(first)) = (filtered, first) {
+            items.extend(open.drain(first..).map(|_| DisplayItem::Pop));
+            items.extend_from_slice(&filtered);
+            open.extend(filtered);
+        }
+    }
+
+    /// Whether a document inside of this one is from somewhere else.
+    fn is_foreign(&self, node: NodeId, child: &Self) -> bool {
+        let document = self.document.borrow();
+        let sandbox = document.element(node).and_then(|element| element.attr("sandbox"));
+        let is_apart = |list: &str| {
+            !list.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("allow-same-origin"))
+        };
+        let (own, other) = (self.url.borrow(), child.url.borrow());
+        sandbox.is_some_and(is_apart)
+            || match (own.as_ref(), other.as_ref()) {
+                (Some(own), Some(other)) => other.scheme() != "about" && own.origin() != other.origin(),
+                _ => false,
+            }
     }
 
     pub fn base(&self) -> Option<Url> {

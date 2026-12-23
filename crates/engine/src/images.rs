@@ -140,7 +140,11 @@ impl<'a> Pictures<'a> {
 fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
         "img" | "embed" => "src",
-        "image" => return element.attr("href").or_else(|| element.attr("xlink:href")),
+        "feImage" => {
+            // Elements of the page are not loaded.
+            return spook_svg::href(element).filter(|address| !address.trim().starts_with('#'));
+        }
+        "image" => return spook_svg::href(element),
         "object" => "data",
         "video" => "poster",
         "input" if element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => "src",

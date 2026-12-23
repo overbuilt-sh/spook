@@ -1,3 +1,4 @@
+use crate::effects::Effects;
 use crate::{Bitmap, Brush, Gradient, Surface};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
@@ -177,6 +178,8 @@ pub enum DisplayItem {
     PushBlend(BlendMode),
     /// Draws what follows as one picture that is then changed.
     PushFilters(Rc<[Filter<f32>]>),
+    /// The same with a filter made of several steps.
+    PushEffects(Rc<Effects>),
     /// Changes what is behind a rectangle. The last `own` pushes belong to the
     /// same box, so that is below them.
     Backdrop {
@@ -228,6 +231,7 @@ impl DisplayItem {
                 | Self::PushOpacity(_)
                 | Self::PushBlend(_)
                 | Self::PushFilters(_)
+                | Self::PushEffects(_)
                 | Self::PushTransform(_)
                 | Self::PushFixed
         )

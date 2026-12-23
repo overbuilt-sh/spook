@@ -1,6 +1,7 @@
 use crate::brush::matrix;
-use crate::canvas::{Bounds, Canvas, intersect};
+use crate::canvas::{self, Bounds, Canvas, intersect};
 use crate::display_list::text_reach;
+use crate::effects::Effects;
 use crate::filter::{self, Edge};
 use crate::line;
 use crate::shadow::blurred;
@@ -175,6 +176,11 @@ impl Rasterizer {
                     self.filtered(canvas, fonts, &items[index..index + length], filters);
                     index += length + 1;
                 }
+                DisplayItem::PushEffects(effects) => {
+                    let length = group(&items[index..]);
+                    self.effects(canvas, fonts, &items[index..index + length], effects);
+                    index += length + 1;
+                }
                 DisplayItem::Backdrop { rect, radii, filters, own } => {
                     if let Some((picture, at)) = backdrop(canvas, *rect, filters, *own) {
                         canvas.push_clip(*rect, *radii);
@@ -223,6 +229,73 @@ impl Rasterizer {
         self.items(&mut inner, fonts, items, &[]);
         let picture = filter::apply(picture, filters, transform, Edge::Nothing);
         canvas.draw_pixmap(&picture, [left as i32, top as i32]);
+    }
+
+    /// The same for filters of several steps. These only work on pictures that
+    /// are upright, so a group that is turned is turned afterwards.
+    fn effects(&mut self, canvas: &mut Canvas, fonts: &Fonts, items: &[DisplayItem], effects: &Effects) {
+        let [x, y, width, height] = effects.bounds();
+        let transform = canvas.transform;
+        let is_empty = effects.steps.is_empty() || width <= 0.0 || height <= 0.0;
+        if canvas.depth >= MAX_DEPTH
+            || is_empty
+            || !canvas.shows(canvas.device_bounds(transform, effects.bounds()))
+        {
+            return;
+        }
+        if canvas.is_upright() {
+            let [mut left, mut top, mut right, mut bottom] =
+                canvas.device_bounds(transform, effects.bounds());
+            if let Some(reach) = effects.reach() {
+                let reach = reach * transform.sx.max(transform.sy) + 2.0;
+                let seen = canvas.visible();
+                (left, top) = (left.max(seen[0] - reach), top.max(seen[1] - reach));
+                (right, bottom) = (right.min(seen[2] + reach), bottom.min(seen[3] + reach));
+            }
+            let (left, top) = (left.floor(), top.floor());
+            let size = [right.ceil() - left, bottom.ceil() - top];
+            if size[0] * size[1] < canvas::MAX_AREA {
+                let inside = transform.post_translate(-left, -top);
+                if let Some(picture) = self.apart(canvas.depth, fonts, items, effects, size, inside) {
+                    canvas.draw_pixmap(&picture, [left as i32, top as i32]);
+                }
+                return;
+            }
+        }
+        let scale = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt();
+        let scale = scale.min((canvas::MAX_AREA / 2.0 / (width * height)).sqrt());
+        let size = [(width * scale).ceil(), (height * scale).ceil()];
+        let inside = Transform::from_translate(-x, -y).post_scale(scale, scale);
+        if let Some(picture) = self.apart(canvas.depth, fonts, items, effects, size, inside) {
+            let rect = [x, y, size[0] / scale, size[1] / scale];
+            if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
+                place.fill(canvas, &picture);
+            }
+        }
+    }
+
+    /// Draws a group into a picture of its own and applies effects.
+    fn apart(
+        &mut self,
+        depth: usize,
+        fonts: &Fonts,
+        items: &[DisplayItem],
+        effects: &Effects,
+        [width, height]: [f32; 2],
+        transform: Transform,
+    ) -> Option<Pixmap> {
+        let mut draw = |items: &[DisplayItem], transform: Transform| {
+            let mut picture = Pixmap::new(width as u32, height as u32)?;
+            let mut inner = Canvas::new(picture.as_mut(), 1.0, [0.0; 2]);
+            inner.transform = transform;
+            inner.depth = depth + 1;
+            self.items(&mut inner, fonts, items, &[]);
+            Some(picture)
+        };
+        let source = draw(items, transform)?;
+        effects.apply(&source, transform, |items| {
+            draw(items, transform.pre_translate(effects.origin[0], effects.origin[1]))
+        })
     }
 
     /// Draws a small drawing once and copies the result.

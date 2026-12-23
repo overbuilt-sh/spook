@@ -112,3 +112,30 @@ fn shapes_are_hit_where_they_are_drawn() {
     assert_eq!(page.cursor_at(50.0, 50.0), MouseCursor::Pointer);
     assert_eq!(page.cursor_at(13.0, 13.0), MouseCursor::Default);
 }
+
+#[test]
+fn filters_work_on_shapes_and_boxes() {
+    let svg = "<filter id=f x=0 y=0 width=2 height=1 color-interpolation-filters=sRGB>\
+               <feFlood flood-color=lime /><feComposite in2=SourceAlpha operator=in />\
+               <feOffset dx=50 /><feMerge><feMergeNode /><feMergeNode in=SourceGraphic /></feMerge></filter>\
+               <rect width=50 height=50 fill=red filter='url(#f)' />";
+    let drawing = draw("", svg);
+    assert_eq!([drawing.at(25, 25), drawing.at(75, 25), drawing.at(125, 25)], [RED, LIME, WHITE]);
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let html = format!(
+        "<!DOCTYPE html><body style='margin:0'><div style='width:50px;height:50px;background:red;\
+         transform:translate(100px,50px) rotate(90deg);filter:url(#f)'></div><svg>{svg}</svg>"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    let drawing = Drawing(pixels);
+    assert_eq!([drawing.at(125, 75), drawing.at(125, 98)], [RED, RED]);
+}
+
+#[test]
+fn missing_filters_do_nothing() {
+    let svg = "<rect width=50 height=50 fill=lime filter='grayscale(1) url(#none)' />";
+    assert_eq!(draw("", svg).at(25, 25), LIME);
+}

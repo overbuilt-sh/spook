@@ -135,7 +135,13 @@ impl<'a, 's> Painter<'a, 's> {
     }
 
     /// `used` is the size from a `<use>` element that shows this one.
-    fn element(&mut self, node: NodeId, view: View, paints: Option<&Paints>, used: Option<[Option<f32>; 2]>) {
+    pub fn element(
+        &mut self,
+        node: NodeId,
+        view: View,
+        paints: Option<&Paints>,
+        used: Option<[Option<f32>; 2]>,
+    ) {
         let Some(element) = self.scene.svg(node) else { return };
         let is_symbol = element.name == "symbol" && used.is_some();
         let Some(style) = view.styles.get(&node) else { return };
@@ -232,6 +238,18 @@ impl<'a, 's> Painter<'a, 's> {
             && let Some(clip) = clip::of_shape(self.scene, clip, node, *view)
         {
             clip.push(view.matrix, &mut self.out);
+        }
+        if let Some(filters) = &style.filters {
+            let area = self.scene.bounds(node, *view, false);
+            let name = self.scene.svg(node).map_or("", |element| &element.name);
+            let is_empty = area.is_none_or(|[_, _, width, height]| match name {
+                "rect" | "circle" | "ellipse" | "image" => width <= 0.0 || height <= 0.0,
+                _ => width <= 0.0 && height <= 0.0,
+            });
+            if is_empty && (shapes::is_shape(name) || name == "image") {
+                return None;
+            }
+            self.filters(filters, area, *view);
         }
         Some(pushes(self))
     }
@@ -331,14 +349,21 @@ impl<'a, 's> Painter<'a, 's> {
         let ratio = element.attr("preserveAspectRatio").unwrap_or("");
         let [sx, _, _, sy, x, y] = fit(ratio, [0.0, 0.0, natural[0], natural[1]], area);
         let placed = [x, y, natural[0] * sx, natural[1] * sy];
+        let stretches = (sx - sy).abs() > 1e-3 * sx;
         let covers = placed[2] > area[2] + 1e-3 || placed[3] > area[3] + 1e-3;
         let clips = covers && style.overflow_x != Overflow::Visible;
         self.out.push(DisplayItem::PushTransform(view.matrix));
         if clips {
             self.out.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
         }
-        self.scene.host.draw_picture(node, placed, &mut self.out);
-        self.out.extend((0..1 + usize::from(clips)).map(|_| DisplayItem::Pop));
+        if stretches {
+            self.out.push(DisplayItem::PushTransform([sx, 0.0, 0.0, sy, x, y]));
+            self.scene.host.draw_picture(node, [0.0, 0.0, natural[0], natural[1]], &mut self.out);
+        } else {
+            self.scene.host.draw_picture(node, placed, &mut self.out);
+        }
+        let pushed = 1 + usize::from(clips) + usize::from(stretches);
+        self.out.extend((0..pushed).map(|_| DisplayItem::Pop));
     }
 
     fn shape(&mut self, element: &Element, style: &ComputedStyle, view: View, paints: Option<&Paints>) {

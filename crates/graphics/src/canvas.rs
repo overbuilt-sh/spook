@@ -14,7 +14,7 @@ use tiny_skia::{
 };
 
 /// The most pixels of a layer with filters, which can be larger than what shows.
-const MAX_AREA: f32 = 5e7;
+pub const MAX_AREA: f32 = 5e7;
 /// Groups nested deeper than this lose some accuracy instead of memory.
 const MAX_LAYERS: usize = 16;
 
@@ -135,7 +135,7 @@ impl<'a> Canvas<'a> {
         [t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty]
     }
 
-    fn device_bounds(&self, transform: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
+    pub fn device_bounds(&self, transform: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
         let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         for (x, y) in [(x, y), (x + width, y), (x, y + height), (x + width, y + height)] {
             let t = &transform;
@@ -420,6 +420,11 @@ impl<'a> Canvas<'a> {
                     reach += filter::reach(filters, transform.sx.hypot(transform.ky));
                     // Even one thing looks different with its shadow.
                     count += 2;
+                    transforms.push(transform);
+                }
+                DisplayItem::PushEffects(effects) => {
+                    add(effects.bounds(), 1.0);
+                    count += 1;
                     transforms.push(transform);
                 }
                 DisplayItem::Backdrop { rect, .. } => {

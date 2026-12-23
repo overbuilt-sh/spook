@@ -324,7 +324,7 @@ impl<'a> Painter<'a, '_> {
             self.list.items.push(DisplayItem::PushMask(layers.into()));
         }
         let usable = |filters: &Rc<[Filter<f32>]>| {
-            // One that is missing disables all of them.
+            // Those made of elements need more than a list.
             !filters.iter().any(|filter| matches!(filter, Filter::Reference(_)))
         };
         if let Some(filters) = style.backdrop_filters.as_ref().filter(|filters| usable(filters))
@@ -339,10 +339,16 @@ impl<'a> Painter<'a, '_> {
             backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, own });
         }
         let groups = self.list.items.len() - start;
-        let filtered = style.filters.as_ref().filter(|filters| usable(filters));
-        self.list.items.extend(filtered.map(|filters| DisplayItem::PushFilters(filters.clone())));
+        let filtered = style.filters.as_ref().map_or(0, |filters| {
+            if usable(filters) {
+                self.list.items.push(DisplayItem::PushFilters(filters.clone()));
+                return 1;
+            }
+            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
+            spook_svg::push_filters(self.scene, filters, sides(border_box), &mut self.list.items)
+        });
         self.list.items.extend(backdrop);
-        let groups = groups + usize::from(filtered.is_some());
+        let groups = groups + filtered;
         let inside = self.list.items.len();
         let blends = std::mem::take(&mut self.blends);
         let backdrops = std::mem::take(&mut self.backdrops);
@@ -705,10 +711,16 @@ impl<'a> Painter<'a, '_> {
         {
             (x, y) = (x - editing.shift[0], y - editing.shift[1]);
         }
+        let rect = fragment.rect.translate(x, y);
         if !style.visible {
+            // What is in an SVG element can still show.
+            if let FragmentContent::Replaced { area, .. } = &fragment.content
+                && fragment.node.is_some_and(|node| self.scene.svg(node).is_some())
+            {
+                self.picture(placed, area.translate(rect.x, rect.y), None);
+            }
             return;
         }
-        let rect = fragment.rect.translate(x, y);
         let area = sides(rect);
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| self.scene.svg(*node).is_some();

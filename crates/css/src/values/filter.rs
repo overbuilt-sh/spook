@@ -1,7 +1,5 @@
 //! Filters: <https://drafts.fxtf.org/filter-effects/>, and blend modes:
 //! <https://drafts.fxtf.org/compositing/>
-//!
-//! Known gap: filters made of SVG elements.
 
 use super::property::{Value, color, keyword, length, non_negative_length, number};
 use super::{Color, Length, calc};

@@ -7,6 +7,7 @@ mod bitmap;
 mod brush;
 mod canvas;
 mod display_list;
+pub mod effects;
 mod filter;
 mod gradient;
 mod line;

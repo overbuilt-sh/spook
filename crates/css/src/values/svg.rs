@@ -269,6 +269,8 @@ pub enum SvgColor {
     Color(Color),
     /// Made from the current color.
     Mixed(Rc<[Token]>),
+    /// The result of that.
+    Derived(Color),
     /// What the element fills with that refers to this one.
     ContextFill,
     ContextStroke,
@@ -277,7 +279,7 @@ pub enum SvgColor {
 impl SvgColor {
     pub fn resolve(&self, current: Color) -> Option<Color> {
         match self {
-            Self::Color(color) => Some(*color),
+            Self::Color(color) | Self::Derived(color) => Some(*color),
             Self::Current => Some(current),
             _ => None,
         }
@@ -437,7 +439,7 @@ impl SvgValue<Length> {
         length: impl Fn(&Length) -> LengthPercentage,
     ) -> SvgValue<LengthPercentage> {
         let color = |color: &SvgColor| match color {
-            SvgColor::Mixed(tokens) => SvgColor::Color(mixed(tokens)),
+            SvgColor::Mixed(tokens) => SvgColor::Derived(mixed(tokens)),
             other => other.clone(),
         };
         let can_be_negative = matches!(property.grammar(), Grammar::Length { negative: true, .. });

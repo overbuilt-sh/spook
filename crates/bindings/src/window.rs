@@ -282,6 +282,7 @@ pub fn create(
         *info.creator.borrow_mut() = Url::parse("data:,").ok();
     }
     info.policies.borrow_mut().clone_from(&origin.policies);
+    *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();
     let view = if is_first {
         world.embedder.clone()
@@ -290,7 +291,6 @@ pub fn create(
         let around = around.unwrap_or_else(|| world.embedder.clone());
         around.open_view(document, &info.client(), origin.encoding, navigable.container, origin.policies)
     };
-    *info.url.borrow_mut() = origin.url;
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
     *info.content_type.borrow_mut() = origin.content_type;
