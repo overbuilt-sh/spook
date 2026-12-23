@@ -20,7 +20,7 @@ pub use database::DATABASE;
 pub use factory::{FACTORY, VERSION_CHANGE_EVENT, factory};
 pub use index::INDEX;
 pub use live::Live;
-pub use names::DOM_STRING_LIST;
+pub use names::{DOM_STRING_LIST, one_or_many};
 pub use range::KEY_RANGE;
 pub use request::{OPEN_REQUEST, REQUEST};
 pub use store::OBJECT_STORE;

@@ -3,7 +3,8 @@
 //! Runs Web Platform Tests. Script tests pass if all of their subtests do;
 //! reference tests if a page and its reference draw the same pixels; crash
 //! tests if the page loads. `--shard 2/4` as a prefix runs the second of four
-//! equal parts, and `--minutes 90` stops a run that takes longer. Tests with ".https." in their name go over HTTPS.
+//! equal parts, and `--minutes 90` stops a run that takes longer. Tests with ".https." in their name or
+//! `wpt_flags=https` in their query go over HTTPS.
 //! Workers are separate processes, so that a crash or a hang costs one test.
 
 mod list;

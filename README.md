@@ -96,7 +96,8 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
-- **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB
+- **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
+  WebSockets
 - **Browser:** tabs, history, links, and logins that survive a restart
 
 ## Not yet

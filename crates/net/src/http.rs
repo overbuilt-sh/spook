@@ -20,8 +20,18 @@ use url::Url;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 20;
 
-/// Names below `localhost` always are this machine:
+/// Whether a name always is this machine, as those below `localhost` are:
 /// <https://www.rfc-editor.org/rfc/rfc6761#section-6.3>
+pub fn is_here(host: &str) -> bool {
+    let is_known = |server: &Server| server.names.iter().any(|name| name == host.trim_end_matches('.'));
+    host.ends_with(".localhost") || SERVER.get().is_some_and(is_known)
+}
+
+/// The only certificate to trust, if there is one.
+pub fn trusted() -> Option<Vec<u8>> {
+    SERVER.get()?.certificates.first().map(|certificate| certificate.der().to_vec())
+}
+
 #[derive(Debug, Default)]
 struct Names(DefaultResolver);
 
@@ -32,13 +42,7 @@ impl Resolver for Names {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let is_ours = |host: &str| {
-            host.ends_with(".localhost")
-                || SERVER
-                    .get()
-                    .is_some_and(|server| server.names.iter().any(|name| name == host.trim_end_matches('.')))
-        };
-        if !uri.host().is_some_and(is_ours) {
+        if !uri.host().is_some_and(is_here) {
             return self.0.resolve(uri, config, timeout);
         }
         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });

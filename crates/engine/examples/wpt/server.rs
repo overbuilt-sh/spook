@@ -33,8 +33,8 @@ struct Site {
     ports: Ports,
     ids: AtomicUsize,
     /// The ports of the server for Python handlers, if that could be started:
-    /// for what came over HTTP, and over HTTPS.
-    python: Option<[u16; 2]>,
+    /// for what came over HTTP, over HTTPS, and for WebSockets with ws and wss.
+    python: Option<[u16; 4]>,
 }
 
 /// Where the server is, and what those who ask it have to trust.
@@ -67,9 +67,16 @@ pub fn names() -> Vec<String> {
     names
 }
 
+struct Certificate {
+    der: Vec<u8>,
+    config: Arc<ServerConfig>,
+    /// The key and the certificate as PEM.
+    text: String,
+}
+
 /// Makes a certificate for this run, and what a server needs to use it.
 #[expect(deprecated, reason = "nobody listens in who has a quantum computer")]
-fn certify() -> Result<(Vec<u8>, Arc<ServerConfig>), Box<dyn Error>> {
+fn certify() -> Result<Certificate, Box<dyn Error>> {
     let mut names = names();
     names.push("127.0.0.1".to_owned());
     let made = rcgen::generate_simple_self_signed(names)?;
@@ -78,18 +85,19 @@ fn certify() -> Result<(Vec<u8>, Arc<ServerConfig>), Box<dyn Error>> {
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(vec![made.cert.der().clone()], key.into())?;
-    Ok((made.cert.der().to_vec(), Arc::new(config)))
+    let text = made.signing_key.serialize_pem() + &made.cert.pem();
+    Ok(Certificate { der: made.cert.der().to_vec(), config: Arc::new(config), text })
 }
 
 /// Starts the server.
 pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
-    let (certificate, config) = certify()?;
+    let Certificate { der: certificate, config, text } = certify()?;
     let bind = || TcpListener::bind("127.0.0.1:0");
     let (plain, secure) = ([bind()?, bind()?], [bind()?, bind()?]);
     let port = |listener: &TcpListener| listener.local_addr().map(|address| address.port());
     let ports =
         Ports { http: [port(&plain[0])?, port(&plain[1])?], https: [port(&secure[0])?, port(&secure[1])?] };
-    let python = start_python(&root, ports);
+    let python = start_python(&root, ports, &text);
     if python.is_none() {
         eprintln!("cannot run Python, so tests that need it will fail");
     }
@@ -119,12 +127,16 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
 }
 
 /// Starts `tests/wpt/handlers.py`, which ends together with this process.
-fn start_python(root: &Path, ports: Ports) -> Option<[u16; 2]> {
+fn start_python(root: &Path, ports: Ports, certificate: &str) -> Option<[u16; 4]> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/handlers.py");
+    // Its server only reads certificates from files.
+    let file = std::env::temp_dir().join(format!("spook-wpt-{}.pem", std::process::id()));
+    std::fs::write(&file, certificate).ok()?;
     let mut process = Command::new("python3")
         .arg(script)
         .arg(root)
         .args(ports.http.iter().chain(&ports.https).map(u16::to_string))
+        .arg(&file)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -133,8 +145,9 @@ fn start_python(root: &Path, ports: Ports) -> Option<[u16; 2]> {
     BufReader::new(process.stdout.take()?).read_line(&mut line).ok()?;
     // Closing its input would end it.
     std::mem::forget(process.stdin.take());
-    let (http, https) = line.trim().split_once(' ')?;
-    Some([http.parse().ok()?, https.parse().ok()?])
+    let _ = std::fs::remove_file(file);
+    let ports = line.split_whitespace().map(|port| port.parse().ok()).collect::<Option<Vec<u16>>>()?;
+    ports.try_into().ok()
 }
 
 /// A connection, encrypted or not.
@@ -412,9 +425,11 @@ impl Site {
             "host" => HOST.into(),
             "domains" => domain(key, HOST),
             "hosts" => domain(second, if key == "alt" { OTHER_HOST } else { HOST }),
-            "ports" => match (key, second) {
+            "ports" => match (key, self.python) {
                 ("http", _) => self.ports.http[usize::from(second == "1")].to_string(),
                 ("https" | "h2", _) => self.ports.https[usize::from(second == "1")].to_string(),
+                ("ws", Some(ports)) => ports[2].to_string(),
+                ("wss", Some(ports)) => ports[3].to_string(),
                 // Nothing answers there.
                 _ => "1".into(),
             },

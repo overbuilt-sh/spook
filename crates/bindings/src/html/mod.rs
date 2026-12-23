@@ -37,6 +37,7 @@ pub mod structured_clone;
 pub mod timers;
 pub mod trusted_types;
 pub mod user_activation;
+pub mod websocket;
 
 use crate::dom::shadow;
 use crate::webidl::Cx;

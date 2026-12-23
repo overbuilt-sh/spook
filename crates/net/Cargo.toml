@@ -11,6 +11,14 @@ workspace = true
 
 [dependencies]
 spook-policy.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+httparse.workspace = true
+percent-encoding.workspace = true
 psl.workspace = true
+sha1.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
 ureq.workspace = true
 url.workspace = true
+webpki-roots.workspace = true

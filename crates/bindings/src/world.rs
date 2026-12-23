@@ -139,6 +139,7 @@ pub struct World {
     pub watchers: Watchers,
     pub reactions: Reactions,
     pub databases: crate::indexed_db::Live,
+    pub sockets: crate::html::websocket::Sockets,
     /// Objects that have to stay although no script can reach them.
     pub kept: RefCell<Vec<ObjectId>>,
 
@@ -261,6 +262,7 @@ impl World {
             watchers: Watchers::default(),
             reactions: Reactions::default(),
             databases: crate::indexed_db::Live::default(),
+            sockets: crate::html::websocket::Sockets::default(),
             kept: RefCell::default(),
             post,
             commons,
@@ -286,6 +288,7 @@ impl World {
         self.workers.take();
         self.close_channels(|_, _| true);
         self.databases.close(|_| true);
+        self.sockets.close(|_| true);
         self.ports.take();
         if !self.is_worker() {
             self.commons.pipes.clear();
@@ -421,6 +424,7 @@ impl World {
         ports.iter().for_each(Known::close);
         self.close_channels(|_, listening| listening.realm == window.realm);
         self.databases.close(|realm| realm == window.realm);
+        self.sockets.close(|realm| realm == window.realm);
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
         vm.release_realm(window.realm);
@@ -579,6 +583,7 @@ impl World {
         self.pending.borrow().values().flat_map(|p| &p.values).for_each(|v| tracer.value(*v));
         self.kept.borrow().iter().for_each(|o| tracer.object(*o));
         self.databases.trace(tracer);
+        self.sockets.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
@@ -621,6 +626,7 @@ impl World {
         self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
         self.wasm.collected(is_live);
         self.databases.collected(is_live);
+        self.sockets.collected(is_live);
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;
@@ -910,7 +916,7 @@ impl World {
             || !self.post.is_empty()
             || self.databases.is_busy()
             || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
-        if is_busy || post::sent() != sent { Rest::Never } else { rest }
+        if is_busy || post::sent() != sent { Rest::Never } else { rest.min(self.sockets.rest()) }
     }
 }
 
