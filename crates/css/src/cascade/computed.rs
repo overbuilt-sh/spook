@@ -122,7 +122,7 @@ pub struct ComputedStyle {
     pub isolated: bool,
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
     pub mask: Option<Rc<BackgroundStyle>>,
-    decoration: Option<Rc<TextDecoration>>,
+    pub(crate) decoration: Option<Rc<TextDecoration>>,
     pub clamp: Option<Rc<LineClamp>>,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
     legacy_box: bool,
