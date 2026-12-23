@@ -1,13 +1,15 @@
 //! Layout: a styled document in, positioned fragments out.
 //!
 //! References: <https://drafts.csswg.org/css2/visudet.html>,
+//! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: floats, positioning, flexbox, grid, table layout, overflow,
+//! Known gaps: floats, positioning, grid, table layout, overflow,
 //! `vertical-align` and justified text.
 
 mod block;
 mod boxes;
+mod flex;
 mod fragment;
 mod inline;
 

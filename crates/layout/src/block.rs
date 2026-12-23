@@ -3,8 +3,9 @@
 use crate::boxes::{BoxContent, BoxNode};
 use crate::inline::font_request;
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Edges, Size, Viewport};
+use spook_css::{ComputedStyle, Edges, FlexWrap, Size, Viewport};
 use spook_text::TextShaper;
+use std::cell::{Cell, RefCell};
 
 /// A set of adjoining margins. They collapse to the largest positive one plus
 /// the most negative one.
@@ -28,12 +29,58 @@ impl MarginStrut {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sizing {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sizing {
     /// Fill the containing block.
     Stretch,
     /// Fit the content, as inline-blocks do.
     ShrinkToFit,
+}
+
+/// Which of a box's two natural widths: as narrow as it goes without anything
+/// sticking out, or as wide as it gets without wrapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intrinsic {
+    Min,
+    Max,
+}
+
+/// What a box is given to be laid out in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Space {
+    pub width: f32,
+    /// `None` if it depends on the content.
+    pub height: Option<f32>,
+    pub sizing: Sizing,
+    /// Whether the box establishes a new formatting context, which keeps its
+    /// children's margins inside it.
+    pub isolated: bool,
+    /// Border box sizes that override the box's own properties.
+    pub exact_width: Option<f32>,
+    pub exact_height: Option<f32>,
+    /// Take the height from the content, whatever `height` says.
+    pub ignore_height: bool,
+}
+
+impl Space {
+    pub fn new(width: f32, height: Option<f32>, sizing: Sizing, isolated: bool) -> Self {
+        Self { width, height, sizing, isolated, exact_width: None, exact_height: None, ignore_height: false }
+    }
+}
+
+/// The border box height a flex item took, and its first baseline.
+#[derive(Clone, Copy)]
+pub struct Measured {
+    pub height: f32,
+    pub baseline: Option<f32>,
+}
+
+/// Measurements of a box. Flex containers measure their items before they
+/// place them, so without this the work would double with each nested one.
+#[derive(Default)]
+pub struct Cache {
+    intrinsic: [Cell<Option<f32>>; 2],
+    pub measured: RefCell<Vec<(Space, Measured)>>,
 }
 
 /// A laid out block whose position its parent has yet to decide.
@@ -66,7 +113,8 @@ pub struct Contents {
 impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, viewport: Viewport) -> (Fragment, f32) {
-        let mut laid = self.block(node, viewport.width, Some(viewport.height), Sizing::Stretch, true);
+        let mut laid =
+            self.block(node, Space::new(viewport.width, Some(viewport.height), Sizing::Stretch, true));
         laid.fragment.rect.x = laid.margin.left;
         laid.fragment.rect.y = laid.margin.top;
         let bottom = laid.margin.top + laid.fragment.rect.height + laid.margin.bottom;
@@ -74,19 +122,11 @@ impl Layout<'_> {
     }
 
     pub fn inline_block(&self, node: &BoxNode, available: f32) -> LaidOut {
-        self.block(node, available, None, Sizing::ShrinkToFit, true)
+        self.block(node, Space::new(available, None, Sizing::ShrinkToFit, true))
     }
 
-    /// `isolated` boxes establish a new formatting context, which keeps their
-    /// children's margins inside them.
-    fn block(
-        &self,
-        node: &BoxNode,
-        containing_width: f32,
-        containing_height: Option<f32>,
-        sizing: Sizing,
-        isolated: bool,
-    ) -> LaidOut {
+    pub fn block(&self, node: &BoxNode, space: Space) -> LaidOut {
+        let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
         let style = &node.style;
         let border = style.border_width;
         let padding = style.padding.map(|p| p.resolve(containing_width).max(0.0));
@@ -101,20 +141,22 @@ impl Layout<'_> {
         let horizontal = inset.left + inset.right;
         let available = (containing_width - margin.left - margin.right - horizontal).max(0.0);
         let specified = |size: Size| content_size(size, Some(containing_width), horizontal, style);
-        // A picture's missing side follows from the other and its proportions.
-        let natural_width = node.replaced.map(|(width, height)| {
-            match content_size(style.height, containing_height, inset.top + inset.bottom, style) {
+        let natural_width = || {
+            let (width, height) = node.replaced?;
+            // A picture's missing side follows from the other and its proportions.
+            Some(match content_size(style.height, containing_height, inset.top + inset.bottom, style) {
                 Some(fixed) if height > 0.0 => fixed * width / height,
                 _ => width,
-            }
-        });
-        let width = specified(style.width).or(natural_width).unwrap_or_else(|| match sizing {
+            })
+        };
+        let width = specified(style.width).or_else(natural_width).unwrap_or_else(|| match sizing {
             Sizing::Stretch => available,
-            Sizing::ShrinkToFit => self.max_content(node).min(available),
+            Sizing::ShrinkToFit => self.fit_content(node, available),
         });
         let width = width
             .min(specified(style.max_width).unwrap_or(f32::INFINITY))
             .max(specified(style.min_width).unwrap_or(0.0));
+        let width = space.exact_width.map_or(width, |exact| (exact - horizontal).max(0.0));
 
         if sizing == Sizing::Stretch {
             let spare = (containing_width - width - horizontal - margin.left - margin.right).max(0.0);
@@ -131,12 +173,21 @@ impl Layout<'_> {
         let natural_height = node
             .replaced
             .map(|(natural, height)| if natural > 0.0 { height * width / natural } else { height });
-        let fixed_height = specified(style.height).or(natural_height);
+        let min_height = specified(style.min_height).unwrap_or(0.0);
+        let max_height = specified(style.max_height).unwrap_or(f32::INFINITY);
+        let fixed_height = match space.exact_height {
+            Some(exact) => Some((exact - vertical).max(0.0)),
+            None => specified(style.height)
+                .filter(|_| !space.ignore_height)
+                .or(natural_height)
+                .map(|height| height.min(max_height).max(min_height)),
+        };
 
         let mut top = MarginStrut::new(margin.top);
         let mut bottom = MarginStrut::new(margin.bottom);
         let mut contents = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, width, style),
+            BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
@@ -149,10 +200,7 @@ impl Layout<'_> {
                 )
             }
         };
-        let height = fixed_height
-            .unwrap_or(contents.height)
-            .min(specified(style.max_height).unwrap_or(f32::INFINITY))
-            .max(specified(style.min_height).unwrap_or(0.0));
+        let height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
 
         for fragment in &mut contents.fragments {
             fragment.rect = fragment.rect.translate(inset.left, inset.top);
@@ -162,7 +210,11 @@ impl Layout<'_> {
             contents.fragments.push(self.marker(marker, style, inset.left, first_baseline));
         }
         LaidOut {
-            empty: !isolated && height == 0.0 && vertical == 0.0 && contents.first_baseline.is_none(),
+            empty: !isolated
+                && !matches!(node.content, BoxContent::Flex(_))
+                && height == 0.0
+                && vertical == 0.0
+                && contents.first_baseline.is_none(),
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
@@ -195,7 +247,7 @@ impl Layout<'_> {
         // Whether anything so far separates `pending` from the parent's top.
         let mut at_top = true;
         for block in blocks {
-            let mut laid = self.block(block, width, height, Sizing::Stretch, false);
+            let mut laid = self.block(block, Space::new(width, height, Sizing::Stretch, false));
             pending = pending.join(laid.top);
             let offset = if at_top && outer_top.is_some() { 0.0 } else { pending.resolve() };
             laid.fragment.rect.x = laid.margin.left;
@@ -252,29 +304,59 @@ impl Layout<'_> {
         }
     }
 
-    /// The width a box's content takes if nothing wraps.
-    pub fn max_content(&self, node: &BoxNode) -> f32 {
-        if let Some((width, _)) = node.replaced {
-            return width;
-        }
-        match &node.content {
-            BoxContent::Inlines(items) => self.max_content_inline(items),
-            BoxContent::Blocks(blocks) => {
-                blocks.iter().map(|b| self.outer_max_content(b)).fold(0.0, f32::max)
-            }
-        }
+    /// <https://drafts.csswg.org/css-sizing/#fit-content-size>
+    pub fn fit_content(&self, node: &BoxNode, available: f32) -> f32 {
+        let widest = self.intrinsic(node, Intrinsic::Max);
+        if widest <= available { widest } else { self.intrinsic(node, Intrinsic::Min).max(available) }
     }
 
-    /// [`Self::max_content`] including margins, borders and padding.
-    /// Percentages count as nothing, as there is no width to take them of yet.
-    pub fn outer_max_content(&self, node: &BoxNode) -> f32 {
+    /// The natural width of a box's content.
+    pub fn intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        let cached = &node.cache.intrinsic[intrinsic as usize];
+        if let Some(width) = cached.get() {
+            return width;
+        }
+        let widest =
+            |boxes: &[BoxNode]| boxes.iter().map(|b| self.outer_intrinsic(b, intrinsic)).fold(0.0, f32::max);
+        let width = match (&node.content, node.replaced) {
+            (_, Some((width, height))) => match content_size(node.style.height, None, 0.0, &node.style) {
+                Some(fixed) if height > 0.0 => fixed * width / height,
+                _ => width,
+            },
+            (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, intrinsic),
+            (BoxContent::Blocks(blocks), _) => widest(blocks),
+            (BoxContent::Flex(items), _) => {
+                let flex = &node.style.flex;
+                if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
+                    widest(items)
+                } else {
+                    let gaps = flex.column_gap.resolve(0.0) * items.len().saturating_sub(1) as f32;
+                    items.iter().map(|item| self.flex_contribution(item, intrinsic)).sum::<f32>() + gaps
+                }
+            }
+        };
+        cached.set(Some(width));
+        width
+    }
+
+    /// [`Self::intrinsic`] including margins, borders and padding.
+    pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        self.outer_width(node, |inset| {
+            content_size(node.style.width, None, inset, &node.style)
+                .unwrap_or_else(|| self.intrinsic(node, intrinsic))
+        })
+    }
+
+    /// Adds margins, borders and padding to the content width that `content`
+    /// returns. Percentages count as nothing, as there is no width to take them
+    /// of yet.
+    pub fn outer_width(&self, node: &BoxNode, content: impl Fn(f32) -> f32) -> f32 {
         let style = &node.style;
         let padding = style.padding.map(|p| p.resolve(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
         let specified = |size: Size| content_size(size, None, inset, style);
-        let width = specified(style.width)
-            .unwrap_or_else(|| self.max_content(node))
+        let width = content(inset)
             .min(specified(style.max_width).unwrap_or(f32::INFINITY))
             .max(specified(style.min_width).unwrap_or(0.0));
         width + inset + margin.left + margin.right
@@ -283,7 +365,7 @@ impl Layout<'_> {
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a
 /// percentage of something unknown.
-fn content_size(size: Size, basis: Option<f32>, inset: f32, style: &ComputedStyle) -> Option<f32> {
+pub fn content_size(size: Size, basis: Option<f32>, inset: f32, style: &ComputedStyle) -> Option<f32> {
     let Size::Fixed(length) = size else { return None };
     let size = match (length, basis) {
         (spook_css::LengthPercentage::Percent(_), None) => return None,

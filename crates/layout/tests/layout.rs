@@ -169,3 +169,90 @@ fn deep_nesting_is_not_exponential() {
     let html = "<span style='display:inline-block'>".repeat(300) + "x";
     assert_eq!(texts("", &html).len(), 1);
 }
+
+/// Boxes of the children `a`, `b` and `c` of a flex container.
+fn flex(css: &str, children: &str) -> Vec<[f32; 4]> {
+    let body = format!("<div id=f>{children}</div>");
+    ["a", "b", "c"].iter().flat_map(|id| boxes(&format!("#f{{display:flex}} {css}"), &body, id)).collect()
+}
+
+const THREE: &str = "<div id=a>a</div> <div id=b>bb</div> <span id=c>c</span>";
+
+#[test]
+fn flex_rows_fit_their_content_and_stretch() {
+    assert_eq!(
+        flex("#b{height:50px} #c{align-self:center}", THREE),
+        [[0.0, 0.0, 10.0, 50.0], [10.0, 0.0, 20.0, 50.0], [30.0, 15.0, 10.0, 20.0]]
+    );
+}
+
+#[test]
+fn flex_grow_and_shrink() {
+    let widths = |css: &str| flex(css, THREE).iter().map(|b| b[2]).collect::<Vec<_>>();
+    assert_eq!(widths("#f>*{flex:1} #b{flex-grow:2}"), [50.0, 100.0, 50.0]);
+    assert_eq!(widths("#f{gap:10px} #a{flex:1} #b,#c{flex:none;width:30px}"), [120.0, 30.0, 30.0]);
+    // Factors that add up to less than one leave some space.
+    assert_eq!(widths("#a{flex:0.5 1 0px} #b,#c{flex:none;width:50px}"), [50.0, 50.0, 50.0]);
+    // Shrinking is in proportion to size.
+    assert_eq!(widths("#a{width:200px} #b{width:100px} #c{width:100px}"), [100.0, 50.0, 50.0]);
+    // Items at a limit leave the rest to others.
+    assert_eq!(widths("#f>*{flex:1} #a{max-width:20px}"), [20.0, 90.0, 90.0]);
+    // Text does not shrink past its longest word unless told that it may.
+    let long = "<div id=a>aaaaaaaaaaaaaaa bb</div><div id=b>b</div>";
+    assert_eq!(flex("#b{width:100px}", long)[0][2], 150.0);
+    assert_eq!(flex("#b{width:100px;flex-shrink:0} #a{min-width:0}", long)[0][2], 100.0);
+}
+
+#[test]
+fn flex_justify_and_auto_margins() {
+    let lefts = |css: &str| flex(css, THREE).iter().map(|b| b[0]).collect::<Vec<_>>();
+    assert_eq!(lefts("#f{justify-content:center}"), [80.0, 90.0, 110.0]);
+    assert_eq!(lefts("#f{justify-content:flex-end}"), [160.0, 170.0, 190.0]);
+    assert_eq!(lefts("#f{justify-content:space-between}"), [0.0, 90.0, 190.0]);
+    assert_eq!(lefts("#f{justify-content:space-evenly}"), [40.0, 90.0, 150.0]);
+    assert_eq!(lefts("#b{margin-left:auto}"), [0.0, 170.0, 190.0]);
+    assert_eq!(lefts("#f{flex-direction:row-reverse}"), [190.0, 170.0, 160.0]);
+    assert_eq!(lefts("#a{order:1}"), [30.0, 0.0, 20.0]);
+}
+
+#[test]
+fn flex_wraps_onto_lines() {
+    let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
+    assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
+    let reverse = "#f{flex-wrap:wrap-reverse;height:60px} #f>*{width:100px}";
+    assert_eq!(flex(reverse, THREE)[1..], [[100.0, 30.0, 100.0, 30.0], [0.0, 0.0, 100.0, 30.0]]);
+}
+
+#[test]
+fn flex_columns() {
+    let css = "#f{flex-direction:column;height:100px} #b{flex:1} #c{align-self:flex-end}";
+    assert_eq!(
+        flex(css, THREE),
+        [[0.0, 0.0, 200.0, 20.0], [0.0, 20.0, 200.0, 60.0], [190.0, 80.0, 10.0, 20.0]]
+    );
+    // Without a height, nothing grows, and the column is as tall as its items.
+    let css = "#f{flex-direction:column} #b{flex:1}";
+    assert_eq!(flex(css, THREE)[2], [0.0, 40.0, 200.0, 20.0]);
+    let sticky_footer = "#f{flex-direction:column;min-height:100px} #b{flex:1}";
+    assert_eq!(flex(sticky_footer, THREE)[2], [0.0, 80.0, 200.0, 20.0]);
+}
+
+#[test]
+fn flex_baselines() {
+    // Ascents are 15 and 30.
+    let tops = flex("#f{align-items:baseline} #b{font-size:40px}", THREE);
+    assert_eq!([tops[0][1], tops[1][1]], [15.0, 0.0]);
+}
+
+#[test]
+fn flex_text_and_nesting() {
+    let css = "#f{display:inline-flex;height:40px;align-items:center;padding:0 5px}";
+    assert_eq!(boxes(css, "x<span id=f>ab<b>c</b></span>", "f")[0][2], 40.0);
+    assert_eq!(
+        texts(css, "<span id=f>ab<b>c</b></span>"),
+        [[5.0, 10.0, 20.0, 20.0], [25.0, 10.0, 10.0, 20.0]]
+    );
+    // Each level measures its items first, which must not double the work.
+    let deep = "<div style='display:flex'><div style='display:flex;flex-direction:column'>".repeat(40);
+    assert_eq!(texts("", &format!("{deep}x")).len(), 1);
+}

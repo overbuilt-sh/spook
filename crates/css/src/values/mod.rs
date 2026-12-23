@@ -62,6 +62,8 @@ pub enum Display {
     Inline,
     InlineBlock,
     ListItem,
+    Flex,
+    InlineFlex,
     /// No box of its own; children take its place.
     Contents,
 }
@@ -135,6 +137,74 @@ impl WhiteSpace {
     pub fn wraps(self) -> bool {
         !matches!(self, Self::NoWrap | Self::Pre)
     }
+}
+
+/// Properties of flex containers and their items.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexStyle {
+    pub column: bool,
+    pub reverse: bool,
+    pub wrap: FlexWrap,
+    pub justify_content: Distribute,
+    pub align_content: Distribute,
+    pub align_items: Align,
+    pub row_gap: LengthPercentage,
+    pub column_gap: LengthPercentage,
+    /// `None` is `auto`: the container decides.
+    pub align_self: Option<Align>,
+    pub grow: f32,
+    pub shrink: f32,
+    pub basis: Size,
+    pub order: i32,
+}
+
+impl Default for FlexStyle {
+    fn default() -> Self {
+        Self {
+            column: false,
+            reverse: false,
+            wrap: FlexWrap::NoWrap,
+            justify_content: Distribute::Start,
+            align_content: Distribute::Stretch,
+            align_items: Align::Stretch,
+            row_gap: LengthPercentage::ZERO,
+            column_gap: LengthPercentage::ZERO,
+            align_self: None,
+            grow: 0.0,
+            shrink: 1.0,
+            basis: Size::Auto,
+            order: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// How one item sits in the space it is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Stretch,
+    Start,
+    Center,
+    End,
+    Baseline,
+}
+
+/// How several items share the space left over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Distribute {
+    Stretch,
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

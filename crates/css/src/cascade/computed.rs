@@ -1,7 +1,7 @@
 use super::Viewport;
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FontFamily, FontStyle, Length, LengthPercentage, LineHeight,
-    ListStyle, Longhand, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
+    BorderStyle, Color, Declaration, Display, FlexStyle, FontFamily, FontStyle, Length, LengthPercentage,
+    LineHeight, ListStyle, Longhand, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
 };
 use std::rc::Rc;
 
@@ -67,6 +67,7 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub border_box: bool,
+    pub flex: FlexStyle,
 }
 
 impl Default for ComputedStyle {
@@ -99,6 +100,7 @@ impl Default for ComputedStyle {
             max_width: Size::Auto,
             max_height: Size::Auto,
             border_box: false,
+            flex: FlexStyle::default(),
         }
     }
 }
@@ -290,6 +292,21 @@ impl ComputedStyle {
             (Longhand::MaxWidth, _) => self.max_width = size(),
             (Longhand::MaxHeight, _) => self.max_height = size(),
             (Longhand::BoxSizing, Value::BorderBox(border_box)) => self.border_box = *border_box,
+            (Longhand::FlexDirection, Value::FlexDirection { column, reverse }) => {
+                (self.flex.column, self.flex.reverse) = (*column, *reverse);
+            }
+            (Longhand::FlexWrap, Value::FlexWrap(wrap)) => self.flex.wrap = *wrap,
+            (Longhand::FlexGrow, Value::Number(n)) => self.flex.grow = *n,
+            (Longhand::FlexShrink, Value::Number(n)) => self.flex.shrink = *n,
+            (Longhand::FlexBasis, _) => self.flex.basis = size(),
+            (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
+            (Longhand::RowGap, _) => self.flex.row_gap = length(),
+            (Longhand::ColumnGap, _) => self.flex.column_gap = length(),
+            (Longhand::JustifyContent, Value::Distribute(d)) => self.flex.justify_content = *d,
+            (Longhand::AlignContent, Value::Distribute(d)) => self.flex.align_content = *d,
+            (Longhand::AlignItems, Value::Align(align)) => self.flex.align_items = *align,
+            (Longhand::AlignSelf, Value::Align(align)) => self.flex.align_self = Some(*align),
+            (Longhand::AlignSelf, Value::Auto) => self.flex.align_self = None,
             // The parser never pairs a property with another property's value.
             _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
         }
@@ -332,6 +349,20 @@ impl ComputedStyle {
             Longhand::MaxWidth => self.max_width = from.max_width,
             Longhand::MaxHeight => self.max_height = from.max_height,
             Longhand::BoxSizing => self.border_box = from.border_box,
+            Longhand::FlexDirection => {
+                (self.flex.column, self.flex.reverse) = (from.flex.column, from.flex.reverse);
+            }
+            Longhand::FlexGrow => self.flex.grow = from.flex.grow,
+            Longhand::FlexShrink => self.flex.shrink = from.flex.shrink,
+            Longhand::FlexBasis => self.flex.basis = from.flex.basis,
+            Longhand::JustifyContent => self.flex.justify_content = from.flex.justify_content,
+            Longhand::AlignContent => self.flex.align_content = from.flex.align_content,
+            Longhand::AlignItems => self.flex.align_items = from.flex.align_items,
+            Longhand::AlignSelf => self.flex.align_self = from.flex.align_self,
+            Longhand::RowGap => self.flex.row_gap = from.flex.row_gap,
+            Longhand::ColumnGap => self.flex.column_gap = from.flex.column_gap,
+            Longhand::Order => self.flex.order = from.flex.order,
+            Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
         }
     }
 }

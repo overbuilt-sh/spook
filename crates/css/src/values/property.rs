@@ -2,8 +2,8 @@
 //! cascade only ever sees longhands.
 
 use super::{
-    BorderStyle, Color, Display, FontFamily, FontStyle, Length, LineHeight, ListStyle, TextAlign,
-    VerticalAlign, WhiteSpace,
+    Align, BorderStyle, Color, Display, Distribute, FlexWrap, FontFamily, FontStyle, Length, LineHeight,
+    ListStyle, TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -37,6 +37,18 @@ pub enum Longhand {
     MaxWidth,
     MaxHeight,
     BoxSizing,
+    FlexDirection,
+    FlexWrap,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    JustifyContent,
+    AlignContent,
+    AlignItems,
+    AlignSelf,
+    RowGap,
+    ColumnGap,
+    Order,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +76,11 @@ pub enum Value {
     WhiteSpace(WhiteSpace),
     ListStyle(ListStyle),
     BorderBox(bool),
+    Number(f32),
+    FlexDirection { column: bool, reverse: bool },
+    FlexWrap(FlexWrap),
+    Align(Align),
+    Distribute(Distribute),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +127,9 @@ pub fn parse_property(name: &str, cursor: Cursor, important: bool, out: &mut Vec
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             border(cursor, &targets)
         }
+        "flex" => flex(cursor),
+        "flex-flow" => flex_flow(cursor),
+        "gap" | "grid-gap" => gap(cursor),
         "background" => background(cursor),
         "font" => font(cursor),
         "list-style" => list_style_shorthand(cursor),
@@ -155,6 +175,21 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "max-width" => vec![Longhand::MaxWidth],
         "max-height" => vec![Longhand::MaxHeight],
         "box-sizing" => vec![Longhand::BoxSizing],
+        "flex-direction" => vec![Longhand::FlexDirection],
+        "flex-wrap" => vec![Longhand::FlexWrap],
+        "flex-grow" => vec![Longhand::FlexGrow],
+        "flex-shrink" => vec![Longhand::FlexShrink],
+        "flex-basis" => vec![Longhand::FlexBasis],
+        "justify-content" => vec![Longhand::JustifyContent],
+        "align-content" => vec![Longhand::AlignContent],
+        "align-items" => vec![Longhand::AlignItems],
+        "align-self" => vec![Longhand::AlignSelf],
+        "row-gap" | "grid-row-gap" => vec![Longhand::RowGap],
+        "column-gap" | "grid-column-gap" => vec![Longhand::ColumnGap],
+        "order" => vec![Longhand::Order],
+        "flex" => vec![Longhand::FlexGrow, Longhand::FlexShrink, Longhand::FlexBasis],
+        "flex-flow" => vec![Longhand::FlexDirection, Longhand::FlexWrap],
+        "gap" | "grid-gap" => vec![Longhand::RowGap, Longhand::ColumnGap],
         "margin" => all(Longhand::Margin),
         "padding" => all(Longhand::Padding),
         "border-width" => all(Longhand::BorderWidth),
@@ -255,6 +290,19 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             &mut cursor,
             &[("border-box", Value::BorderBox(true)), ("content-box", Value::BorderBox(false))],
         )?,
+        Longhand::FlexDirection => flex_direction(&mut cursor)?,
+        Longhand::FlexWrap => flex_wrap(&mut cursor)?,
+        Longhand::FlexGrow | Longhand::FlexShrink => {
+            number(&mut cursor).filter(|n| *n >= 0.0).map(Value::Number)?
+        }
+        Longhand::Order => number(&mut cursor).filter(|n| n.fract() == 0.0).map(Value::Number)?,
+        Longhand::FlexBasis => flex_basis(&mut cursor)?,
+        Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
+        Longhand::JustifyContent | Longhand::AlignContent => distribute(&mut cursor)?,
+        Longhand::AlignItems => align(&mut cursor)?,
+        Longhand::AlignSelf => {
+            keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| align(&mut cursor))?
+        }
     };
     if property != Longhand::Display {
         cursor.skip_whitespace();
@@ -348,7 +396,163 @@ fn color(cursor: &mut Cursor) -> Option<Value> {
         .or_else(|| keyword(cursor, &[("currentcolor", Value::CurrentColor)]))
 }
 
-/// Flex, grid and table containers are laid out as plain blocks for now.
+fn number(cursor: &mut Cursor) -> Option<f32> {
+    let Some(Token::Number(n)) = cursor.peek() else { return None };
+    cursor.next();
+    Some(*n)
+}
+
+fn flex_direction(cursor: &mut Cursor) -> Option<Value> {
+    let direction = |column, reverse| Value::FlexDirection { column, reverse };
+    keyword(
+        cursor,
+        &[
+            ("row", direction(false, false)),
+            ("row-reverse", direction(false, true)),
+            ("column", direction(true, false)),
+            ("column-reverse", direction(true, true)),
+        ],
+    )
+}
+
+fn flex_wrap(cursor: &mut Cursor) -> Option<Value> {
+    keyword(
+        cursor,
+        &[
+            ("nowrap", Value::FlexWrap(FlexWrap::NoWrap)),
+            ("wrap", Value::FlexWrap(FlexWrap::Wrap)),
+            ("wrap-reverse", Value::FlexWrap(FlexWrap::WrapReverse)),
+        ],
+    )
+}
+
+fn flex_flow(mut cursor: Cursor) -> Parsed {
+    let (mut direction, mut wrap) = (None, None);
+    while !cursor.is_empty() {
+        if direction.is_none()
+            && let Some(value) = flex_direction(&mut cursor)
+        {
+            direction = Some(value);
+        } else if wrap.is_none()
+            && let Some(value) = flex_wrap(&mut cursor)
+        {
+            wrap = Some(value);
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    Some(vec![
+        (Longhand::FlexDirection, direction.unwrap_or(Value::Initial)),
+        (Longhand::FlexWrap, wrap.unwrap_or(Value::Initial)),
+    ])
+}
+
+fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
+    non_negative(cursor).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
+}
+
+/// <https://drafts.csswg.org/css-flexbox/#flex-property>
+fn flex(mut cursor: Cursor) -> Parsed {
+    let expand = |grow, shrink, basis| {
+        Some(vec![
+            (Longhand::FlexGrow, Value::Number(grow)),
+            (Longhand::FlexShrink, Value::Number(shrink)),
+            (Longhand::FlexBasis, basis),
+        ])
+    };
+    if keyword(&mut cursor, &[("none", Value::Auto)]).is_some() {
+        cursor.skip_whitespace();
+        return if cursor.is_empty() { expand(0.0, 0.0, Value::Auto) } else { None };
+    }
+    let (mut factors, mut basis) = (None, None);
+    while !cursor.is_empty() {
+        // A bare zero is only a basis after both factors.
+        if factors.is_none()
+            && let Some(grow) = number(&mut cursor)
+        {
+            cursor.skip_whitespace();
+            factors = Some((grow, number(&mut cursor).unwrap_or(1.0)));
+        } else if basis.is_none()
+            && let Some(value) = flex_basis(&mut cursor)
+        {
+            basis = Some(value);
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    if factors.is_none() && basis.is_none() {
+        return None;
+    }
+    let (grow, shrink) = factors.unwrap_or((1.0, 1.0));
+    if grow < 0.0 || shrink < 0.0 {
+        return None;
+    }
+    expand(grow, shrink, basis.unwrap_or(Value::Length(Length::Percent(0.0))))
+}
+
+fn gap_length(cursor: &mut Cursor) -> Option<Value> {
+    non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::Length(Length::Px(0.0)))]))
+}
+
+fn gap(mut cursor: Cursor) -> Parsed {
+    let row = gap_length(&mut cursor)?;
+    cursor.skip_whitespace();
+    let column = if cursor.is_empty() { row.clone() } else { gap_length(&mut cursor)? };
+    cursor.skip_whitespace();
+    cursor.is_empty().then(|| vec![(Longhand::RowGap, row), (Longhand::ColumnGap, column)])
+}
+
+/// Skips the words that refine an alignment. They are not supported, but the
+/// alignment they refine is.
+fn skip_modifier(cursor: &mut Cursor) {
+    if keyword(cursor, &["safe", "unsafe", "first"].map(|word| (word, Value::Auto))).is_some() {
+        cursor.skip_whitespace();
+    }
+}
+
+fn align(cursor: &mut Cursor) -> Option<Value> {
+    skip_modifier(cursor);
+    keyword(
+        cursor,
+        &[
+            ("normal", Value::Align(Align::Stretch)),
+            ("stretch", Value::Align(Align::Stretch)),
+            ("start", Value::Align(Align::Start)),
+            ("self-start", Value::Align(Align::Start)),
+            ("flex-start", Value::Align(Align::Start)),
+            ("center", Value::Align(Align::Center)),
+            ("end", Value::Align(Align::End)),
+            ("self-end", Value::Align(Align::End)),
+            ("flex-end", Value::Align(Align::End)),
+            ("baseline", Value::Align(Align::Baseline)),
+        ],
+    )
+}
+
+fn distribute(cursor: &mut Cursor) -> Option<Value> {
+    skip_modifier(cursor);
+    keyword(
+        cursor,
+        &[
+            ("normal", Value::Distribute(Distribute::Stretch)),
+            ("stretch", Value::Distribute(Distribute::Stretch)),
+            ("start", Value::Distribute(Distribute::Start)),
+            ("left", Value::Distribute(Distribute::Start)),
+            ("flex-start", Value::Distribute(Distribute::Start)),
+            ("center", Value::Distribute(Distribute::Center)),
+            ("end", Value::Distribute(Distribute::End)),
+            ("right", Value::Distribute(Distribute::End)),
+            ("flex-end", Value::Distribute(Distribute::End)),
+            ("space-between", Value::Distribute(Distribute::SpaceBetween)),
+            ("space-around", Value::Distribute(Distribute::SpaceAround)),
+            ("space-evenly", Value::Distribute(Distribute::SpaceEvenly)),
+        ],
+    )
+}
+
+/// Grid and table containers are laid out as plain blocks for now.
 fn display(mut cursor: Cursor) -> Option<Value> {
     let mut words = Vec::new();
     while let Some(token) = cursor.next() {
@@ -362,11 +566,14 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "none" => Display::None,
         "contents" => Display::Contents,
         "inline" => Display::Inline,
-        "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
+        "flex" | "block flex" => Display::Flex,
+        "inline-flex" | "inline flex" => Display::InlineFlex,
+        "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
         "list-item" => Display::ListItem,
-        "block" | "flow-root" | "flex" | "grid" | "table" | "table-row" | "table-cell"
-        | "table-row-group" | "table-header-group" | "table-footer-group" | "table-caption"
-        | "block flex" | "block grid" | "block flow" => Display::Block,
+        "block" | "flow-root" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
+        | "table-header-group" | "table-footer-group" | "table-caption" | "block grid" | "block flow" => {
+            Display::Block
+        }
         "table-column" | "table-column-group" => Display::None,
         _ => return None,
     }))

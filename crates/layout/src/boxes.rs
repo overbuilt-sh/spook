@@ -1,5 +1,6 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
+use crate::block::Cache;
 use spook_css::{ComputedStyle, Display, ListStyle, StyleMap};
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
@@ -12,12 +13,15 @@ pub struct BoxNode {
     pub replaced: Option<(f32, f32)>,
     /// List item marker text.
     pub marker: Option<String>,
+    pub cache: Cache,
 }
 
-/// A block container holds either blocks or inline content, never both.
+/// A block container holds either blocks or inline content, never both. A flex
+/// container only holds items.
 pub enum BoxContent {
     Blocks(Vec<BoxNode>),
     Inlines(Vec<InlineItem>),
+    Flex(Vec<BoxNode>),
 }
 
 pub enum InlineItem {
@@ -48,15 +52,44 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn container(&self, id: NodeId, style: &Rc<ComputedStyle>) -> BoxNode {
         let mut items = Vec::new();
+        let mut flex = matches!(style.display, Display::Flex | Display::InlineFlex);
         let replaced = self.document.element(id).filter(|e| e.name == "svg").map(svg_size);
         if replaced.is_some() {
+            flex = false;
         } else if let Some(text) = self.document.element(id).and_then(|e| replacement_text(e, true)) {
             items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone() }));
+            flex = false;
+        } else if flex {
+            self.flex_items(id, style, &mut items);
         } else {
             self.children(id, style, &mut Vec::new(), &mut items);
         }
         let marker = (style.display == Display::ListItem).then(|| self.marker(id, style)).flatten();
-        BoxNode { node: Some(id), style: style.clone(), content: contents(items, style), replaced, marker }
+        let content = if flex {
+            let mut items = wrap_inlines(items, style);
+            items.sort_by_key(|item| item.style.flex.order);
+            BoxContent::Flex(items)
+        } else {
+            contents(items, style)
+        };
+        BoxNode { node: Some(id), style: style.clone(), content, replaced, marker, cache: Cache::default() }
+    }
+
+    /// Every child element becomes an item, even an inline one, and so does
+    /// every run of text: <https://drafts.csswg.org/css-flexbox/#flex-items>
+    fn flex_items(&self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        for child in self.document.children(id) {
+            if let Some(text) = self.document.text(child) {
+                let (text, style) = (text.to_owned(), style.clone());
+                items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style }));
+            } else if let Some(style) = self.styles.get(&child) {
+                match style.display {
+                    Display::None => {}
+                    Display::Contents => self.flex_items(child, style, items),
+                    _ => items.push(Item::Block(self.container(child, style))),
+                }
+            }
+        }
     }
 
     /// Adds the boxes of `id`'s children. `open` holds the inline elements
@@ -100,10 +133,10 @@ impl Builder<'_> {
                     open.pop();
                     items.push(Item::Inline(InlineItem::Close));
                 }
-                Display::InlineBlock => {
+                Display::InlineBlock | Display::InlineFlex => {
                     items.push(Item::Inline(InlineItem::Atomic(self.container(child, style))));
                 }
-                Display::Block | Display::ListItem => {
+                Display::Block | Display::ListItem | Display::Flex => {
                     items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close)));
                     items.push(Item::Block(self.container(child, style)));
                     items.extend(open.iter().map(|(node, style)| {
@@ -204,8 +237,6 @@ fn replacement_text(element: &Element, container: bool) -> Option<String> {
     }
 }
 
-/// Wraps runs of inline content in anonymous blocks if there are any blocks
-/// beside them.
 fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
     if items.iter().all(|i| matches!(i, Item::Inline(_))) {
         let inlines = items.into_iter().filter_map(|i| match i {
@@ -214,6 +245,11 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
         });
         return BoxContent::Inlines(inlines.collect());
     }
+    BoxContent::Blocks(wrap_inlines(items, parent))
+}
+
+/// Wraps runs of inline content in anonymous blocks.
+fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<BoxNode> {
     let anonymous = Rc::new(ComputedStyle { display: Display::Block, ..ComputedStyle::inheriting(parent) });
     let mut blocks = Vec::new();
     let mut run = Vec::new();
@@ -226,6 +262,7 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
                 content: BoxContent::Inlines(run),
                 replaced: None,
                 marker: None,
+                cache: Cache::default(),
             });
         }
     };
@@ -239,7 +276,7 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
         }
     }
     flush(&mut run, &mut blocks);
-    BoxContent::Blocks(blocks)
+    blocks
 }
 
 /// Whether an item gives a run of inline content any height.

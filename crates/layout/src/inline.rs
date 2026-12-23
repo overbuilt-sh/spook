@@ -3,7 +3,7 @@
 //! Inline content becomes one string. Its line break opportunities cut it into
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
-use crate::block::{Contents, Layout};
+use crate::block::{Contents, Intrinsic, Layout};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{ComputedStyle, Edges, LineHeight, TextAlign, VerticalAlign};
@@ -230,9 +230,11 @@ impl Layout<'_> {
         chunks
     }
 
-    pub fn max_content_inline(&self, items: &[InlineItem]) -> f32 {
+    /// The width of the longest line if lines only end where they must, or
+    /// wherever they can.
+    pub fn intrinsic_inline(&self, items: &[InlineItem], intrinsic: Intrinsic) -> f32 {
         let measure = |node: &BoxNode| Atomic {
-            width: self.outer_max_content(node),
+            width: self.outer_intrinsic(node, intrinsic),
             ascent: 0.0,
             descent: 0.0,
             fragment: None,
@@ -241,7 +243,7 @@ impl Layout<'_> {
         for chunk in self.chunks(items, 0.0, &measure) {
             line += chunk.width;
             trailing = chunk.trailing;
-            if chunk.forced {
+            if chunk.forced || intrinsic == Intrinsic::Min {
                 widest = widest.max(line - trailing);
                 line = 0.0;
                 trailing = 0.0;
