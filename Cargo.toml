@@ -18,6 +18,7 @@ spook-layout = { path = "crates/layout" }
 spook-graphics = { path = "crates/graphics" }
 spook-svg = { path = "crates/svg" }
 spook-policy = { path = "crates/policy" }
+spook-crypto = { path = "crates/crypto" }
 spook-databases = { path = "crates/databases" }
 spook-net = { path = "crates/net" }
 spook-js = { path = "crates/js" }
@@ -27,7 +28,7 @@ spook-engine = { path = "crates/engine" }
 
 fixed_decimal = "0.7"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
-getrandom = "0.4"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 httparse = "1"
 brotli = "9"
 brotli-decompressor = "6"
@@ -56,7 +57,17 @@ unicode-normalization = "0.1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 png = "0.18"
+aes = "0.9"
+aes-gcm = "0.11"
+aes-kw = "0.3"
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+base64ct = { version = "1", features = ["alloc"] }
+ed25519-dalek = "3"
+pkcs1 = "0.8"
+pkcs8 = "0.11"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha1 = "0.11"
+zeroize = "1"
 sha2 = "0.11"
 percent-encoding = "2"
 tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

@@ -1,11 +1,11 @@
 //! What a page may know about the browser:
 //! <https://html.spec.whatwg.org/multipage/system-state.html#the-navigator-object>,
-//! <https://drafts.csswg.org/cssom-view/#the-screen-interface>,
-//! <https://w3c.github.io/hr-time/> and <https://w3c.github.io/webcrypto/>
+//! <https://drafts.csswg.org/cssom-view/#the-screen-interface> and
+//! <https://w3c.github.io/hr-time/>
 
 use crate::webidl::Member::{self, Get, Method};
 use crate::webidl::{Cx, Interface, interface};
-use spook_js::{JsResult, Shape, Value};
+use spook_js::{JsResult, Value};
 
 fn languages(cx: &mut Cx) -> JsResult {
     cx.cached("languages", |cx| {
@@ -96,45 +96,4 @@ pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends
     Method("getEntries", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
     Method("getEntriesByType", 1, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
     Method("getEntriesByName", 1, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
-]);
-
-fn random_bytes(cx: &mut Cx, bytes: &mut [u8]) -> JsResult<()> {
-    match getrandom::fill(bytes) {
-        Ok(()) => Ok(()),
-        Err(_) => cx.throw("OperationError", "The system has no random numbers"),
-    }
-}
-
-/// <https://www.rfc-editor.org/rfc/rfc9562#section-5.4>
-pub fn random_uuid() -> Option<String> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).ok()?;
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Some([&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-"))
-}
-
-pub const CRYPTO: Interface = interface("Crypto").everywhere().members(&[
-    Method("getRandomValues", 1, |cx| {
-        let array = cx.arg(0);
-        let is_integers = matches!(
-            array.as_object().map(|o| cx.vm.shape(o)),
-            Some(Shape::View(name, ..)) if name != "DataView" && !name.starts_with("Float")
-        );
-        let Some((memory, start, length)) = cx.vm.buffer_source_range(array).filter(|_| is_integers) else {
-            return cx.throw("TypeMismatchError", "The argument is not an array of integers");
-        };
-        if length > 65536 {
-            return cx.throw("QuotaExceededError", "That is too much at once");
-        }
-        let mut bytes = vec![0; length];
-        random_bytes(cx, &mut bytes)?;
-        memory.borrow_mut()[start..start + length].copy_from_slice(&bytes);
-        Ok(array)
-    }),
-    Method("randomUUID", 0, |cx| match random_uuid() {
-        Some(uuid) => cx.new_string(&uuid),
-        None => cx.throw("OperationError", "The system has no random numbers"),
-    }),
 ]);

@@ -542,6 +542,15 @@ impl Vm {
         matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if !b.is_shared && b.max_length.is_none())
     }
 
+    /// Whether other threads may have the memory of a buffer or a view.
+    pub fn is_shared_buffer(&self, object: ObjectId) -> bool {
+        match &self.heap[object].kind {
+            Kind::ArrayBuffer(buffer) => buffer.is_shared,
+            Kind::TypedArray(view) | Kind::DataView(view) => self.is_shared_buffer(view.buffer),
+            _ => false,
+        }
+    }
+
     /// Whether scripts can resize an `ArrayBuffer` or `SharedArrayBuffer`.
     pub fn is_resizable_buffer(&self, buffer: ObjectId) -> bool {
         matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if b.max_length.is_some())

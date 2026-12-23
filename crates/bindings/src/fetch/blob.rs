@@ -150,7 +150,7 @@ impl Blobs {
 
     /// Frames of other origins share this, so the address must be hard to guess.
     pub fn add(&self, origin: &url::Origin, policies: Policies, blob: Blob) -> Option<String> {
-        let id = crate::html::navigator::random_uuid()?;
+        let id = crate::crypto::random_uuid()?;
         let address = format!("blob:{}/{id}", origin.ascii_serialization());
         let entry = Entry { origin: origin.clone(), policies: Arc::new(policies), blob };
         self.known().insert(address.clone(), entry);

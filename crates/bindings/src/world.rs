@@ -140,6 +140,7 @@ pub struct World {
     pub reactions: Reactions,
     pub databases: crate::indexed_db::Live,
     pub sockets: crate::html::websocket::Sockets,
+    pub jobs: crate::crypto::Jobs,
     /// Objects that have to stay although no script can reach them.
     pub kept: RefCell<Vec<ObjectId>>,
 
@@ -263,6 +264,7 @@ impl World {
             reactions: Reactions::default(),
             databases: crate::indexed_db::Live::default(),
             sockets: crate::html::websocket::Sockets::default(),
+            jobs: crate::crypto::Jobs::default(),
             kept: RefCell::default(),
             post,
             commons,
@@ -289,6 +291,7 @@ impl World {
         self.close_channels(|_, _| true);
         self.databases.close(|_| true);
         self.sockets.close(|_| true);
+        self.jobs.close(None);
         self.ports.take();
         if !self.is_worker() {
             self.commons.pipes.clear();
@@ -425,6 +428,7 @@ impl World {
         self.close_channels(|_, listening| listening.realm == window.realm);
         self.databases.close(|realm| realm == window.realm);
         self.sockets.close(|realm| realm == window.realm);
+        self.jobs.close(Some(window));
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
         vm.release_realm(window.realm);
@@ -584,6 +588,7 @@ impl World {
         self.kept.borrow().iter().for_each(|o| tracer.object(*o));
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
+        self.jobs.trace(tracer);
         self.ports.borrow().values().for_each(|port| port.trace(self, tracer));
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
@@ -915,6 +920,7 @@ impl World {
             || !self.pending.borrow().is_empty()
             || !self.post.is_empty()
             || self.databases.is_busy()
+            || self.jobs.is_busy()
             || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
         if is_busy || post::sent() != sent { Rest::Never } else { rest.min(self.sockets.rest()) }
     }

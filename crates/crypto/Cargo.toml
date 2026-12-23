@@ -1,0 +1,28 @@
+[package]
+name = "spook-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The algorithms and key formats of Web Crypto, from other libraries"
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+aes-gcm.workspace = true
+aes-kw.workspace = true
+aws-lc-rs.workspace = true
+base64ct.workspace = true
+getrandom.workspace = true
+pkcs1.workspace = true
+pkcs8.workspace = true
+rsa.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

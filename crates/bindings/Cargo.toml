@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 indexmap.workspace = true
 spook-css.workspace = true
+spook-crypto.workspace = true
 spook-databases.workspace = true
 spook-dom.workspace = true
 spook-graphics.workspace = true

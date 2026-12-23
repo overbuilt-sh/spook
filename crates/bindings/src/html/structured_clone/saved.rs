@@ -5,6 +5,7 @@ use crate::cssom::geometry;
 use crate::dom::exception::{DomException, Limits};
 use crate::fetch::blob::Blob;
 use crate::html::canvas::Bitmap;
+use spook_crypto::Key;
 use spook_graphics::surface::Picture;
 
 /// Goes up when the bytes become different.
@@ -193,6 +194,10 @@ impl Writer {
                 self.count(numbers.len());
                 numbers.iter().for_each(|number| self.number(*number));
             }
+            Object::Key(key) => {
+                self.0.push(15);
+                self.bytes(&key.to_bytes().unwrap_or_default());
+            }
             // These cannot be stored.
             Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
         }
@@ -317,6 +322,7 @@ impl<'a> Reader<'a> {
                 let numbers = self.list(Self::number)?;
                 Object::Geometry(geometry::Stored::from_parts(interface, &numbers, is_flat)?)
             }
+            15 => Object::Key(Key::from_bytes(self.bytes()?)?.into()),
             _ => return None,
         })
     }

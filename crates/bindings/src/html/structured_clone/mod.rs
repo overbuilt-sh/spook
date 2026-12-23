@@ -7,6 +7,7 @@ pub use paths::{DEEPEST, Found, MOST_KEYS};
 
 use super::canvas::{self, pixels};
 use super::policy;
+use crate::crypto::CryptoKey;
 use crate::cssom::geometry;
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
@@ -14,6 +15,7 @@ use crate::wasm::ModuleState;
 use crate::webidl::Cx;
 use spook_js::{JsResult, JsString, ObjectId, Shape, Value};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// A string that may go to another thread.
 #[derive(Clone, Debug)]
@@ -77,6 +79,7 @@ enum Object {
     },
     Exception(DomException),
     Blob(Blob),
+    Key(Arc<spook_crypto::Key>),
     /// Width, height and pixels.
     Image(u32, u32, Vec<u8>),
     Bitmap(canvas::Bitmap),
@@ -220,6 +223,8 @@ impl Writer {
                     Object::Exception((*exception).clone())
                 } else if let Some(blob) = cx.state_of::<Blob>(value) {
                     Object::Blob((*blob).clone())
+                } else if let Some(key) = cx.state_of::<CryptoKey>(value) {
+                    Object::Key(key.0.clone())
                 } else if let Some((width, height, bytes)) = pixels::read(cx, value) {
                     Object::Image(width, height, bytes)
                 } else if let Some(bitmap) = canvas::bitmap_of(cx, value).filter(|bitmap| bitmap.is_clean) {
@@ -304,6 +309,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::View { .. } | Object::Open => Value::Null,
             Object::Exception(exception) => exception.clone().make(cx)?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
+            Object::Key(key) => key_object(cx, key)?,
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,
@@ -378,6 +384,14 @@ fn primitive(cx: &mut Cx, part: &Part) -> JsResult {
             cx.vm.call(make, Value::Undefined, &[digits])?
         }
     })
+}
+
+/// <https://w3c.github.io/webcrypto/#cryptokey-interface-clone>
+fn key_object(cx: &mut Cx, key: &Arc<spook_crypto::Key>) -> JsResult {
+    if !cx.window().is_secure {
+        return cx.throw("DataCloneError", "Only secure pages can have keys");
+    }
+    cx.create("CryptoKey", CryptoKey(key.clone()))
 }
 
 /// An `ArrayBuffer` with these bytes.
