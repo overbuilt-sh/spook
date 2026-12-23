@@ -3,6 +3,8 @@
 //! <https://web-platform-tests.org/writing-tests/server-features.html>
 
 use crate::list::metadata;
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use spook_engine::Url;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -16,46 +18,100 @@ use std::time::Duration;
 
 /// Says how the tests went, once they are done.
 const REPORT: &str = include_str!("report.js");
+/// Asks the runner for the input that tests want.
+const DRIVER: &str = include_str!("driver.js");
+
+/// Two for each scheme.
+#[derive(Clone, Copy)]
+struct Ports {
+    http: [u16; 2],
+    https: [u16; 2],
+}
 
 struct Site {
     root: PathBuf,
-    ports: [u16; 2],
+    ports: Ports,
     ids: AtomicUsize,
     /// The port of the server for Python handlers, if that could be started.
     python: Option<u16>,
 }
 
-/// Starts the server and returns its address.
-pub fn serve(root: PathBuf) -> Result<Url, Box<dyn Error>> {
-    let listeners = [TcpListener::bind("127.0.0.1:0")?, TcpListener::bind("127.0.0.1:0")?];
-    let mut ports = [0; 2];
-    for (port, listener) in ports.iter_mut().zip(&listeners) {
-        *port = listener.local_addr()?.port();
+/// Where the server is, and what those who ask it have to trust.
+#[derive(Clone)]
+pub struct Address {
+    pub http: Url,
+    pub https: Url,
+    /// In DER form.
+    pub certificate: Vec<u8>,
+}
+
+/// The names that tests use before that of the machine.
+const NAMES: [&str; 5] = ["www", "www1", "www2", "xn--n8j6ds53lwwkrqhv28a", "xn--lve-6lad"];
+
+/// Makes a certificate for this run, and what a server needs to use it.
+#[expect(deprecated, reason = "nobody listens in who has a quantum computer")]
+fn certify() -> Result<(Vec<u8>, Arc<ServerConfig>), Box<dyn Error>> {
+    let mut names = Vec::new();
+    for host in ["localhost", "alt.localhost"] {
+        names.push(host.to_owned());
+        for name in NAMES {
+            names.push(format!("{name}.{host}"));
+            names.extend(NAMES.map(|outer| format!("{outer}.{name}.{host}")));
+        }
     }
+    let made = rcgen::generate_simple_self_signed(names)?;
+    let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+    let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key.into())?;
+    Ok((made.cert.der().to_vec(), Arc::new(config)))
+}
+
+/// Starts the server.
+pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
+    let (certificate, config) = certify()?;
+    let bind = || TcpListener::bind("127.0.0.1:0");
+    let (plain, secure) = ([bind()?, bind()?], [bind()?, bind()?]);
+    let port = |listener: &TcpListener| listener.local_addr().map(|address| address.port());
+    let ports =
+        Ports { http: [port(&plain[0])?, port(&plain[1])?], https: [port(&secure[0])?, port(&secure[1])?] };
     let python = start_python(&root, ports);
     if python.is_none() {
         eprintln!("cannot run Python, so tests that need it will fail");
     }
     let site = Arc::new(Site { root, ports, ids: AtomicUsize::new(0), python });
-    for listener in listeners {
+    let plain = plain.into_iter().map(|listener| (listener, None));
+    for (listener, config) in plain.chain(secure.into_iter().map(|listener| (listener, Some(config.clone()))))
+    {
         let site = site.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let site = site.clone();
-                std::thread::spawn(move || site.talk(&stream));
+                let (site, config) = (site.clone(), config.clone());
+                std::thread::spawn(move || {
+                    stream.set_nodelay(true).ok()?;
+                    match config {
+                        None => site.talk(stream, "http"),
+                        Some(config) => {
+                            let connection = ServerConnection::new(config).ok()?;
+                            site.talk(StreamOwned::new(connection, stream), "https")
+                        }
+                    }
+                });
             }
         });
     }
-    Ok(Url::parse(&format!("http://localhost:{}/", ports[0]))?)
+    let url = |scheme: &str, port: u16| Url::parse(&format!("{scheme}://localhost:{port}/"));
+    Ok(Address { http: url("http", ports.http[0])?, https: url("https", ports.https[0])?, certificate })
 }
 
 /// Starts `tests/wpt/handlers.py`, which ends together with this process.
-fn start_python(root: &Path, ports: [u16; 2]) -> Option<u16> {
+fn start_python(root: &Path, ports: Ports) -> Option<u16> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/handlers.py");
     let mut process = Command::new("python3")
         .arg(script)
         .arg(root)
-        .args(ports.map(|port| port.to_string()))
+        .args(ports.http.iter().chain(&ports.https).map(u16::to_string))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -65,6 +121,26 @@ fn start_python(root: &Path, ports: [u16; 2]) -> Option<u16> {
     // Closing its input would end it.
     std::mem::forget(process.stdin.take());
     line.trim().parse().ok()
+}
+
+/// A connection, encrypted or not.
+trait Stream: Read + Write {
+    /// Says that nothing more comes.
+    fn end(&mut self);
+}
+
+impl Stream for TcpStream {
+    fn end(&mut self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+}
+
+impl Stream for StreamOwned<ServerConnection, TcpStream> {
+    fn end(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.flush();
+        self.sock.end();
+    }
 }
 
 struct Request {
@@ -96,7 +172,7 @@ impl Response {
 }
 
 /// Reads a request.
-fn receive(reader: &mut BufReader<&TcpStream>) -> Option<Request> {
+fn receive(reader: &mut BufReader<impl Stream>, scheme: &str) -> Option<Request> {
     let (mut head, mut headers, mut first) = (Vec::new(), Vec::new(), None);
     loop {
         let mut line = Vec::new();
@@ -124,18 +200,17 @@ fn receive(reader: &mut BufReader<&TcpStream>) -> Option<Request> {
     let mut words = first.split(' ');
     let method = words.next()?.to_owned();
     let host = header("host").unwrap_or("localhost");
-    let url = Url::parse(&format!("http://{host}")).ok()?.join(words.next()?).ok()?;
+    let url = Url::parse(&format!("{scheme}://{host}")).ok()?.join(words.next()?).ok()?;
     Some(Request { head, body, method, url, headers })
 }
 
 impl Site {
-    fn talk(&self, stream: &TcpStream) -> Option<()> {
-        stream.set_nodelay(true).ok()?;
+    fn talk(&self, stream: impl Stream, scheme: &str) -> Option<()> {
         let mut reader = BufReader::new(stream);
         loop {
-            let request = receive(&mut reader)?;
+            let request = receive(&mut reader, scheme)?;
             if [".py", ".asis"].iter().any(|end| request.url.path().ends_with(end)) {
-                return self.ask_python(&request, stream);
+                return self.ask_python(&request, reader.get_mut());
             }
             let response =
                 self.respond(&request).unwrap_or_else(|| Response::new(404, "text/plain", Vec::new()));
@@ -153,16 +228,17 @@ impl Site {
             if request.method != "HEAD" {
                 bytes.extend_from_slice(&response.body);
             }
-            let mut out = stream;
-            out.write_all(&bytes).ok()?;
+            let out = reader.get_mut();
+            out.write_all(&bytes).and_then(|()| out.flush()).ok()?;
             if has_length {
+                out.end();
                 return None;
             }
         }
     }
 
     /// Lets the other server answer.
-    fn ask_python(&self, request: &Request, mut stream: &TcpStream) -> Option<()> {
+    fn ask_python(&self, request: &Request, stream: &mut impl Stream) -> Option<()> {
         let Some(port) = self.python else {
             return stream
                 .write_all(b"HTTP/1.1 500 No Python\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -177,15 +253,21 @@ impl Site {
         loop {
             let count = other.read(&mut buffer).ok()?;
             if count == 0 {
-                return stream.shutdown(Shutdown::Both).ok();
+                stream.end();
+                return None;
             }
-            stream.write_all(&buffer[..count]).ok()?;
+            stream.write_all(&buffer[..count]).and_then(|()| stream.flush()).ok()?;
         }
     }
 
     fn respond(&self, request: &Request) -> Option<Response> {
-        if request.url.path() == "/resources/testharnessreport.js" {
-            return Some(Response::new(200, "text/javascript", REPORT.into()));
+        let own = match request.url.path() {
+            "/resources/testharnessreport.js" => Some(REPORT),
+            "/resources/testdriver-vendor.js" => Some(DRIVER),
+            _ => None,
+        };
+        if let Some(own) = own {
+            return Some(Response::new(200, "text/javascript", own.into()));
         }
         // Joining also resolved any "..", so nothing outside the checkout is served.
         let path = match request.url.path() {
@@ -314,16 +396,16 @@ impl Site {
             "domains" => domain(key, "localhost"),
             "hosts" => domain(second, if key == "alt" { "alt.localhost" } else { "localhost" }),
             "ports" => match (key, second) {
-                ("http", "1") => self.ports[1].to_string(),
-                ("http", _) => self.ports[0].to_string(),
+                ("http", _) => self.ports.http[usize::from(second == "1")].to_string(),
+                ("https" | "h2", _) => self.ports.https[usize::from(second == "1")].to_string(),
                 // Nothing answers there.
                 _ => "1".into(),
             },
             "location" => {
-                let (host, port) = (url.host_str()?, url.port().unwrap_or(80));
+                let (host, port) = (url.host_str()?, url.port_or_known_default()?);
                 match key {
-                    "server" => format!("http://{host}:{port}"),
-                    "scheme" => "http".into(),
+                    "server" => format!("{}://{host}:{port}", url.scheme()),
+                    "scheme" => url.scheme().into(),
                     "host" => format!("{host}:{port}"),
                     "hostname" => host.into(),
                     "port" => port.to_string(),

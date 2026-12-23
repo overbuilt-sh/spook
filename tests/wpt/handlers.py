@@ -1,6 +1,6 @@
 """Runs the Python handlers of Web Platform Tests with WPT's own server.
 
-usage: handlers.py <wpt checkout> <port> <second port>
+usage: handlers.py <wpt checkout> <port> <second port> <HTTPS port> <second HTTPS port>
 
 The ports are those of the server in front, which passes requests for handlers
 on. Prints the port of this one, and ends with the standard input.
@@ -23,6 +23,8 @@ NAMES = ["www", "www1", "www2", "天気の良い日", "élève"]
 
 
 def main():
+    ports = [int(port) for port in sys.argv[2:6]]
+    http, https = ports[:2], ports[2:]
     logger = logging.getLogger()
     logger.setLevel(logging.CRITICAL)
     settings = ConfigBuilder(
@@ -32,7 +34,7 @@ def main():
         browser_host="localhost",
         alternate_hosts={"alt": "alt.localhost"},
         doc_root=root,
-        ports={"http": [int(sys.argv[2]), int(sys.argv[3])], "https": [1, 1], "ws": [1], "wss": [1], "h2": [1]},
+        ports={"http": http, "https": https, "ws": [1], "wss": [1], "h2": https[:1]},
         check_subdomains=False,
         ssl={"type": "none"},
     )

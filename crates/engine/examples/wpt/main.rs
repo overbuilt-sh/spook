@@ -2,13 +2,14 @@
 //!
 //! Runs Web Platform Tests. Script tests pass if all of their subtests do;
 //! reference tests if a page and its reference draw the same pixels; crash
-//! tests if the page loads. Everything goes over plain HTTP. Workers are separate processes, so that a
-//! crash or a hang costs one test.
+//! tests if the page loads. Tests with ".https." in their name go over HTTPS.
+//! Workers are separate processes, so that a crash or a hang costs one test.
 
 mod list;
 mod page;
 mod server;
 
+use server::Address;
 use spook_engine::Url;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -37,7 +38,11 @@ struct Outcome {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [flag, origin] if flag == "--worker" => page::work(&Url::parse(origin)?),
+        [flag, http, https, certificate] if flag == "--worker" => {
+            let certificate: Result<_, _> = certificate.split(',').map(str::parse).collect();
+            let (http, https) = (Url::parse(http)?, Url::parse(https)?);
+            page::work(&Address { http, https, certificate: certificate? })
+        }
         [root, output, prefixes @ ..] => run(Path::new(root), Path::new(output), prefixes),
         _ => Err("usage: wpt <wpt checkout> <output dir> [path prefix]...".into()),
     }
@@ -131,9 +136,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(origin: &Url) -> Option<Self> {
+    fn start(origin: &Address) -> Option<Self> {
+        let certificate: Vec<String> = origin.certificate.iter().map(u8::to_string).collect();
         let mut process = Command::new(std::env::current_exe().ok()?)
-            .args(["--worker", origin.as_str()])
+            .args(["--worker", origin.http.as_str(), origin.https.as_str(), &certificate.join(",")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Shows why a worker crashed.
@@ -148,7 +154,7 @@ impl Worker {
     }
 
     /// Runs one test, starting a worker if there is none or the last one died.
-    fn run(worker: &mut Option<Self>, origin: &Url, path: &str) -> Outcome {
+    fn run(worker: &mut Option<Self>, origin: &Address, path: &str) -> Outcome {
         if worker.is_none() {
             *worker = Self::start(origin);
         }

@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use ureq::config::Config;
 use ureq::http;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
@@ -163,6 +164,14 @@ fn referrer(request: &Request) -> Option<String> {
     Some(from.to_string())
 }
 
+static TRUSTED: OnceLock<Vec<Certificate<'static>>> = OnceLock::new();
+
+/// Trusts only servers with this certificate (in DER form), for tests with a
+/// server of their own. Has to come before the first request of the process.
+pub fn trust_only(certificate: &[u8]) {
+    let _ = TRUSTED.set(vec![Certificate::from_der(certificate).to_owned()]);
+}
+
 /// Sends one request and reads the answer, whatever it is.
 /// <https://fetch.spec.whatwg.org/#http-network-or-cache-fetch>
 fn send(
@@ -175,12 +184,17 @@ fn send(
 ) -> Result<Response, Error> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
+        let tls = match TRUSTED.get() {
+            Some(trusted) => TlsConfig::builder().root_certs(RootCerts::new_with_certs(trusted)).build(),
+            None => TlsConfig::default(),
+        };
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false)
             .allow_non_standard_methods(true)
             .user_agent(crate::USER_AGENT)
+            .tls_config(tls)
             .build();
         ureq::Agent::with_parts(config, DefaultConnector::default(), Names::default())
     });

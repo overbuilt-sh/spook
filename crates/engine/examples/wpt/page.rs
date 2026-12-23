@@ -1,7 +1,8 @@
 //! Runs single tests, in a process that may crash.
 
+use crate::server::Address;
 use spook_dom::{Document, Element};
-use spook_engine::{Page, Url};
+use spook_engine::{Key, Modifiers, Page, Url, trust_only};
 use std::error::Error;
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,8 @@ const LONG: Duration = Duration::from_secs(60);
 /// Runs the tests that are asked for on the standard input. Each has one line
 /// of output: the status, how many of its subtests passed and how many there
 /// are, and then those that failed.
-pub fn work(origin: &Url) -> Result<(), Box<dyn Error>> {
+pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
+    trust_only(&origin.certificate);
     let first = Page::new(WIDTH as f32, HEIGHT as f32);
     for path in std::io::stdin().lines() {
         println!("{}", test(&first, origin, &path?).unwrap_or_else(|| "error\t0\t0".into()));
@@ -22,14 +24,44 @@ pub fn work(origin: &Url) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn test(first: &Page, origin: &Url, path: &str) -> Option<String> {
-    let url = origin.join(path).ok()?;
+fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
+    let is_secure = [".https.", ".h2."].iter().any(|part| path.contains(part));
+    let url = if is_secure { &origin.https } else { &origin.http }.join(path).ok()?;
     let source = fetch(&url)?;
     let document = spook_html::parse(&source);
     if source.contains("testharness.js") {
         return harness(first, url, &document);
     }
     drawing(first, &url, &source, &document).map(|status| format!("{status}\t0\t0"))
+}
+
+/// Does the next thing that a test wants of the user, if there is any. See
+/// `driver.js`.
+fn drive(page: &mut Page) -> bool {
+    let step = page.evaluate("self.__driver ? __driver.next() : ''").unwrap_or_default();
+    let mut fields = step.split('\t');
+    let kind = fields.next().unwrap_or("");
+    let held: u8 = fields.next().and_then(|field| field.parse().ok()).unwrap_or(0);
+    let modifiers =
+        Modifiers { shift: held & 1 != 0, control: held & 2 != 0, alt: held & 4 != 0, meta: held & 8 != 0 };
+    let fields: Vec<&str> = fields.collect();
+    let text = |index: usize| fields.get(index).copied().unwrap_or("");
+    let number = |index: usize| text(index).parse::<f32>().unwrap_or(0.0);
+    let [x, y] = [number(0), number(1)];
+    match kind {
+        "" => return false,
+        "keyDown" | "keyUp" => {
+            let (key, code) = (text(0).to_owned(), text(1).to_owned());
+            let key = Key { key, code, modifiers, ..Key::default() };
+            if kind == "keyUp" { page.key_released(&key) } else { _ = page.key_pressed(&key) }
+        }
+        "pointerMove" => page.mouse_moved(x, y, modifiers),
+        "pointerDown" => page.mouse_pressed(x, y, number(2) as u8, modifiers),
+        "pointerUp" => page.mouse_released(x, y, number(2) as u8, modifiers),
+        "scroll" => _ = page.wheel_turned(x, y, [number(2), number(3)], modifiers),
+        other => unreachable!("the step {other}"),
+    }
+    true
 }
 
 fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
@@ -44,6 +76,7 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
         if page.is_loading() {
             return false;
         }
+        while Instant::now() < end && drive(page) {}
         report = page.evaluate("self.__report || ''").unwrap_or_default();
         if report.is_empty() && (page.is_at_rest() || Instant::now() >= end) {
             // Without anything left to do, no result can come anymore.

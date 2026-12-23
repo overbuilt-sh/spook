@@ -39,7 +39,7 @@ pub use page::{Page, Waker};
 pub use spook_bindings::Region;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_css::MouseCursor;
-pub use spook_net::Url;
+pub use spook_net::{Url, trust_only};
 pub use view::Message;
 
 /// Turns what someone typed into an address: a URL, a path to an existing
