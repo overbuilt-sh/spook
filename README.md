@@ -37,8 +37,9 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,
 block and inline layout, flexbox, grid, tables, floats, positioning and stacking, containment, clipping to shapes, masks, opacity,
 transforms, filters, blend modes, shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
-word breaking and letter case, line clamping, text decorations, web fonts and system fonts with their features and colors, links, history and tabs.
+word breaking and letter case, line clamping, text decorations, web fonts and system fonts with their features and colors, links, history and tabs,
+scripts and modules, events, forms and text input, `fetch` with CORS, cookies, storage and 2D canvas.
 
 ## Not yet
 
-JavaScript in pages, scrolling inside boxes, form input, right-to-left text, emoji.
+Frames, workers, animations and transitions, shadow trees on screen, scrolling inside boxes, right-to-left text.
