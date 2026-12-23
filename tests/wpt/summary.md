@@ -1,6 +1,6 @@
 | Area | Passing | pass | fail | blank | script | crash | timeout | error |
 |---|---|---|---|---|---|---|---|---|
-| **All** | 20.1% | 13269 | 10989 | 221 | 41441 | 0 | 0 | 0 |
+| **All** | 20.8% | 13724 | 10532 | 223 | 41441 | 0 | 0 | 0 |
 | FileAPI | 0.0% | 0 | 0 | 0 | 78 | 0 | 0 | 0 |
 | IndexedDB | 0.0% | 0 | 0 | 0 | 233 | 0 | 0 | 0 |
 | WebCryptoAPI | 0.0% | 0 | 0 | 0 | 138 | 0 | 0 | 0 |
@@ -44,7 +44,7 @@
 | cors | 0.0% | 0 | 0 | 0 | 26 | 0 | 0 | 0 |
 | cpu-performance | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | credential-management | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| css/CSS2 | 84.6% | 5431 | 572 | 1 | 419 | 0 | 0 | 0 |
+| css/CSS2 | 86.0% | 5526 | 477 | 1 | 419 | 0 | 0 | 0 |
 | css/WOFF2 | 88.6% | 264 | 34 | 0 | 0 | 0 | 0 | 0 |
 | css/compositing | 7.1% | 6 | 49 | 0 | 29 | 0 | 0 | 0 |
 | css/css-align | 8.0% | 29 | 57 | 0 | 277 | 0 | 0 | 0 |
@@ -53,7 +53,7 @@
 | css/css-backgrounds | 63.6% | 420 | 72 | 6 | 162 | 0 | 0 | 0 |
 | css/css-borders | 16.9% | 77 | 181 | 0 | 198 | 0 | 0 | 0 |
 | css/css-box | 3.1% | 3 | 37 | 0 | 56 | 0 | 0 | 0 |
-| css/css-break | 16.9% | 239 | 1060 | 4 | 110 | 0 | 0 | 0 |
+| css/css-break | 17.0% | 240 | 1059 | 4 | 110 | 0 | 0 | 0 |
 | css/css-cascade | 13.8% | 22 | 22 | 1 | 115 | 0 | 0 | 0 |
 | css/css-color | 68.8% | 274 | 37 | 0 | 87 | 0 | 0 | 0 |
 | css/css-color-adjust | 9.5% | 4 | 14 | 0 | 24 | 0 | 0 | 0 |
@@ -63,7 +63,7 @@
 | css/css-content | 23.3% | 21 | 36 | 3 | 30 | 0 | 0 | 0 |
 | css/css-counter-styles | 81.9% | 363 | 27 | 11 | 42 | 0 | 0 | 0 |
 | css/css-device-adapt | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| css/css-display | 22.7% | 63 | 59 | 3 | 153 | 0 | 0 | 0 |
+| css/css-display | 23.4% | 65 | 57 | 3 | 153 | 0 | 0 | 0 |
 | css/css-easing | 6.7% | 1 | 0 | 0 | 14 | 0 | 0 | 0 |
 | css/css-env | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
 | css/css-exclusions | 0.0% | 0 | 4 | 0 | 8 | 0 | 0 | 0 |
@@ -88,7 +88,7 @@
 | css/css-multicol | 23.2% | 171 | 332 | 1 | 234 | 0 | 0 | 0 |
 | css/css-navigation | 7.4% | 2 | 2 | 0 | 23 | 0 | 0 | 0 |
 | css/css-nesting | 16.3% | 8 | 8 | 0 | 33 | 0 | 0 | 0 |
-| css/css-overflow | 15.1% | 165 | 454 | 11 | 463 | 0 | 0 | 0 |
+| css/css-overflow | 15.0% | 164 | 455 | 11 | 463 | 0 | 0 | 0 |
 | css/css-overscroll-behavior | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | css/css-page | 40.8% | 108 | 117 | 3 | 37 | 0 | 0 | 0 |
 | css/css-paint-api | 0.0% | 0 | 0 | 0 | 120 | 0 | 0 | 0 |
@@ -96,21 +96,21 @@
 | css/css-parser-api | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | css/css-position | 14.6% | 62 | 77 | 1 | 285 | 0 | 0 | 0 |
 | css/css-properties-values-api | 1.6% | 2 | 5 | 1 | 119 | 0 | 0 | 0 |
-| css/css-pseudo | 16.8% | 63 | 62 | 0 | 250 | 0 | 0 | 0 |
+| css/css-pseudo | 17.6% | 66 | 59 | 0 | 250 | 0 | 0 | 0 |
 | css/css-rhythm | 8.6% | 3 | 15 | 0 | 17 | 0 | 0 | 0 |
-| css/css-ruby | 21.9% | 41 | 83 | 7 | 56 | 0 | 0 | 0 |
+| css/css-ruby | 23.0% | 43 | 81 | 7 | 56 | 0 | 0 | 0 |
 | css/css-scroll-anchoring | 0.0% | 0 | 0 | 0 | 86 | 0 | 0 | 0 |
 | css/css-scroll-snap | 1.8% | 4 | 11 | 0 | 213 | 0 | 0 | 0 |
 | css/css-scrollbars | 6.9% | 4 | 5 | 3 | 46 | 0 | 0 | 0 |
 | css/css-shadow | 0.9% | 2 | 36 | 0 | 183 | 0 | 0 | 0 |
 | css/css-shapes | 4.2% | 17 | 223 | 0 | 160 | 0 | 0 | 0 |
 | css/css-size-adjust | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| css/css-sizing | 25.5% | 218 | 363 | 1 | 272 | 0 | 0 | 0 |
+| css/css-sizing | 25.6% | 219 | 362 | 1 | 272 | 0 | 0 | 0 |
 | css/css-style-attr | 100.0% | 16 | 0 | 0 | 0 | 0 | 0 | 0 |
 | css/css-syntax | 4.0% | 2 | 0 | 0 | 48 | 0 | 0 | 0 |
 | css/css-tables | 38.6% | 150 | 29 | 0 | 210 | 0 | 0 | 0 |
-| css/css-text | 24.3% | 487 | 1006 | 7 | 508 | 0 | 0 | 0 |
-| css/css-text-decor | 27.3% | 108 | 201 | 8 | 79 | 0 | 0 | 0 |
+| css/css-text | 41.9% | 841 | 650 | 9 | 508 | 0 | 0 | 0 |
+| css/css-text-decor | 27.0% | 107 | 202 | 8 | 79 | 0 | 0 | 0 |
 | css/css-transforms | 40.5% | 381 | 352 | 3 | 204 | 0 | 0 | 0 |
 | css/css-transitions | 1.9% | 3 | 0 | 0 | 153 | 0 | 0 | 0 |
 | css/css-typed-om | 0.0% | 0 | 0 | 0 | 382 | 0 | 0 | 0 |
@@ -120,7 +120,7 @@
 | css/css-view-transitions | 0.4% | 2 | 1 | 0 | 560 | 0 | 0 | 0 |
 | css/css-viewport | 10.2% | 16 | 91 | 5 | 45 | 0 | 0 | 0 |
 | css/css-will-change | 58.5% | 31 | 12 | 0 | 10 | 0 | 0 | 0 |
-| css/css-writing-modes | 17.0% | 218 | 919 | 1 | 143 | 0 | 0 | 0 |
+| css/css-writing-modes | 16.9% | 217 | 920 | 1 | 143 | 0 | 0 | 0 |
 | css/css-zoom | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
 | css/cssom | 0.0% | 0 | 0 | 0 | 310 | 0 | 0 | 0 |
 | css/cssom-view | 0.0% | 0 | 1 | 0 | 258 | 0 | 0 | 0 |
