@@ -10,7 +10,7 @@ pub use borders::Border;
 pub use structure::{Captioned, Cell, Column, Table, cells, columns, rows, table, wrap_parts};
 
 use self::columns::plain_percentage;
-use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
+use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset, spare_before};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
@@ -278,7 +278,9 @@ impl Layout<'_> {
             }
         };
         let free = (area.height - natural).max(0.0);
+        let content = cell.node.style.flex.align_content;
         let offset = match cell.node.style.vertical_align {
+            _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free),
             VerticalAlign::Top => 0.0,
             VerticalAlign::Middle => free / 2.0,
             VerticalAlign::Bottom => free,

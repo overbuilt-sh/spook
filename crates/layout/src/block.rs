@@ -8,8 +8,9 @@ use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
 use crate::{Fragment, FragmentContent, Rect};
+use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
-use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
+use spook_css::{Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
 use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -316,7 +317,13 @@ impl Layout<'_> {
         }
         let width = width - contents.removed;
         if node.is_centered && contents.height < height {
-            center(&mut contents, height);
+            // https://html.spec.whatwg.org/multipage/rendering.html#button-layout
+            let offset = (height - contents.height) / 2.0;
+            move_down(&mut contents, offset);
+        }
+        if !style.flex.align_content.is_normal() && node.is_plain() {
+            let room = height - contents.height;
+            move_down(&mut contents, spare_before(style.flex.align_content, room));
         }
 
         for fragment in &mut contents.fragments {
@@ -881,10 +888,20 @@ fn shows(block: &BoxNode) -> bool {
         && (!nothing || block.replaced.is_some() || block.style.height != Size::Auto)
 }
 
-/// Centers the content of a button:
-/// <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
-fn center(contents: &mut Contents, height: f32) {
-    let offset = (height - contents.height) / 2.0;
+/// How much of the room in a block is above its content:
+/// <https://drafts.csswg.org/css-align/#distribution-block>
+pub fn spare_before(how: Alignment, room: f32) -> f32 {
+    if room < 0.0 && how.safe != Some(false) {
+        return 0.0;
+    }
+    match how.item(Direction::default(), room) {
+        Align::Center => room / 2.0,
+        Align::End => room,
+        _ => 0.0,
+    }
+}
+
+fn move_down(contents: &mut Contents, offset: f32) {
     contents.fragments.iter_mut().for_each(|fragment| fragment.shift([0.0, offset]));
     for baseline in [&mut contents.first_baseline, &mut contents.last_baseline] {
         *baseline = baseline.map(|baseline| baseline + offset);
@@ -913,6 +930,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || node.replaced.is_some()
         || style.contains_fixed() && (style.containment(false).layout || style.containment(false).paint)
         || style.clamp.is_some()
+        || !style.flex.align_content.is_normal()
         || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
 }
 

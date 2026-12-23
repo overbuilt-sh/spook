@@ -1,6 +1,7 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::syntax::{Cursor, Token};
+use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::contain::{Containment, ContentVisibility};
@@ -473,6 +474,7 @@ impl ComputedStyle {
         units: FontUnits,
     ) -> Self {
         let mut style = Self::inheriting(parent);
+        style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
         let resolved: Vec<_>;
         let substituted: Vec<_>;
@@ -1079,14 +1081,15 @@ impl ComputedStyle {
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
             (Longhand::RowGap, _) => self.flex.row_gap = length(),
             (Longhand::ColumnGap, _) => self.flex.column_gap = length(),
-            (Longhand::JustifyContent, Value::Distribute(d)) => self.flex.justify_content = *d,
-            (Longhand::AlignContent, Value::Distribute(d)) => self.flex.align_content = *d,
+            (Longhand::JustifyContent, Value::Align(align)) => self.flex.justify_content = *align,
+            (Longhand::AlignContent, Value::Align(align)) => self.flex.align_content = *align,
             (Longhand::AlignItems, Value::Align(align)) => self.flex.align_items = *align,
-            (Longhand::AlignSelf, Value::Align(align)) => self.flex.align_self = Some(*align),
-            (Longhand::AlignSelf, Value::Auto) => self.flex.align_self = None,
-            (Longhand::JustifyItems, Value::Align(align)) => self.flex.justify_items = *align,
-            (Longhand::JustifySelf, Value::Align(align)) => self.flex.justify_self = Some(*align),
-            (Longhand::JustifySelf, Value::Auto) => self.flex.justify_self = None,
+            (Longhand::AlignSelf, Value::Align(align)) => self.flex.align_self = *align,
+            (Longhand::JustifyItems, Value::Align(align)) => {
+                let is_plain = align.legacy && align.place == Place::Normal;
+                self.flex.justify_items = if is_plain { legacy(context.parent) } else { *align };
+            }
+            (Longhand::JustifySelf, Value::Align(align)) => self.flex.justify_self = *align,
             (Longhand::GridTemplateColumns, Value::GridTemplate(template)) => {
                 self.grid_mut().columns = template.map(&|l| context.length(l, font_size));
             }
@@ -1401,4 +1404,11 @@ fn mixed(tokens: &[Token], current: Color) -> Color {
 fn grid_edge(grid: &mut GridStyle, edge: u8) -> &mut GridLine {
     let lines = if edge < 2 { &mut grid.row } else { &mut grid.column };
     &mut lines[usize::from(edge % 2)]
+}
+
+/// What `justify-items` is without a value of its own:
+/// <https://drafts.csswg.org/css-align/#valdef-justify-items-legacy>
+fn legacy(parent: &ComputedStyle) -> Alignment {
+    let around = parent.flex.justify_items;
+    if around.legacy { around } else { Alignment::NORMAL }
 }

@@ -10,6 +10,7 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
+use spook_css::align::Direction;
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
 use std::rc::Rc;
 
@@ -59,6 +60,8 @@ struct Item<'a> {
     /// Main axis border and padding, which never shrink.
     inset: f32,
     align: Align,
+    /// The same if there is not enough room.
+    tight: Align,
     /// Whether the item takes the height or width of its line.
     stretch: bool,
     baseline: Option<f32>,
@@ -105,17 +108,30 @@ fn directions(style: &ComputedStyle) -> [bool; 2] {
     if flex.column { [main, cross != style.rtl] } else { [main != style.rtl, cross] }
 }
 
+/// How alignment works along the lines of a container, and across them for an
+/// item.
+fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
+    let flex = &style.flex;
+    let (row, column) = (!flex.column, flex.column);
+    let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+    [
+        Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: row && item.rtl },
+        Direction { reversed: wrap_reverse, rtl: column && style.rtl, item_rtl: column && item.rtl },
+    ]
+}
+
 /// Where an absolutely positioned child goes if nothing else says so: as if it
 /// were the only item.
 /// <https://drafts.csswg.org/css-flexbox/#abspos-items>
 fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     let flex = &container.flex;
-    let main = match flex.justify_content {
+    let [along, across] = axes(container, &node.style);
+    let main = match flex.justify_content.content(along, 0.0) {
         Distribute::Center | Distribute::SpaceAround | Distribute::SpaceEvenly => 0.5,
         Distribute::End => 1.0,
         _ => 0.0,
     };
-    let cross = match node.style.flex.align_self.unwrap_or(flex.align_items) {
+    let cross = match flex.align_of(&node.style.flex).item(across, 0.0) {
         Align::Center => 0.5,
         Align::End => 1.0,
         _ => 0.0,
@@ -132,7 +148,7 @@ pub fn height_matters(node: &BoxNode) -> bool {
         [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
     };
     match &node.content {
-        _ if node.is_centered => true,
+        _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
         BoxContent::Inlines(items) => {
             items.iter().any(|item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(&node.style)))
         }
@@ -208,15 +224,16 @@ impl Layout<'_> {
         let content_cross = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gaps;
         let inner_cross = inner_cross.unwrap_or_else(|| clamp_height(content_cross));
         let mut free = inner_cross - content_cross;
+        let how = flex.align_content.content(axes(style, style)[1], free);
         if !container.wraps {
             lines[0].cross = inner_cross;
             free = 0.0;
-        } else if flex.align_content == Distribute::Stretch && free > 0.0 {
+        } else if how == Distribute::Stretch && free > 0.0 {
             let share = free / lines.len() as f32;
             lines.iter_mut().for_each(|line| line.cross += share);
             free = 0.0;
         }
-        let (mut line_start, between) = distribute(flex.align_content, free, lines.len());
+        let (mut line_start, between) = distribute(how, free, lines.len());
 
         let mut contents = Contents::default();
         let mut fragments = Vec::with_capacity(nodes.len());
@@ -298,7 +315,9 @@ impl Layout<'_> {
         } else {
             (vertical, &style.height, &style.min_height, &style.width)
         };
-        let align = style.flex.align_self.unwrap_or(container.style.flex.align_items);
+        let alignment = container.style.flex.align_of(&style.flex);
+        let [_, across_lines] = axes(container.style, style);
+        let align = alignment.item(across_lines, 0.0);
         let stretch = matches!(align, Align::Stretch | Align::Normal)
             && *cross_size == Size::Auto
             && cross.auto == [false; 2];
@@ -362,7 +381,8 @@ impl Layout<'_> {
             main.min = main.min.max(least);
         }
         main.size = main.clamp(base);
-        Item { index, node, main, cross, base, inset, align, stretch, baseline: None }
+        let tight = alignment.item(across_lines, -1.0);
+        Item { index, node, main, cross, base, inset, align, tight, stretch, baseline: None }
     }
 
     /// Finds the cross size an item would like, given its main size.
@@ -511,7 +531,8 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
         }
         free = free.min(0.0);
     }
-    let (mut position, between) = distribute(style.flex.justify_content, free, count);
+    let (mut position, between) =
+        distribute(style.flex.justify_content.content(axes(style, style)[0], free), free, count);
     for item in &mut line.items {
         let outer = item.main.outer();
         let start = if directions(style)[0] { inner - position - outer } else { position };
@@ -528,7 +549,7 @@ fn align_cross(item: &mut Item, line: f32, ascent: f32) {
     let offset = if item.cross.fill_margins(spare) {
         0.0
     } else {
-        match item.align {
+        match if spare < 0.0 { item.tight } else { item.align } {
             Align::Normal | Align::Stretch | Align::Start => 0.0,
             Align::Center => spare / 2.0,
             Align::End => spare,

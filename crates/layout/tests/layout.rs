@@ -304,6 +304,48 @@ fn text_flows_around_floats() {
 }
 
 #[test]
+fn alignment() {
+    let place = |css: &str, html: &str| {
+        let css = format!("#a{{width:100px;height:100px}} #t{{width:20px;height:20px}} {css}");
+        let [x, y, ..] = boxes(&css, html, "t")[0];
+        [x, y]
+    };
+    let one = "<div id=a><div id=t></div></div>";
+    // In a block all of the content moves.
+    for (value, y) in [("center", 40.0), ("end", 80.0), ("space-between", 0.0), ("space-around", 40.0)] {
+        assert_eq!(place(&format!("#a{{align-content:{value}}}"), one), [0.0, y], "{value}");
+    }
+    let tall = "#t{height:140px}";
+    assert_eq!(place(&format!("#a{{align-content:end}} {tall}"), one), [0.0, 0.0]);
+    assert_eq!(place(&format!("#a{{align-content:unsafe end}} {tall}"), one), [0.0, -40.0]);
+    // Items that are too large stay at the start if that is asked for.
+    for display in ["flex", "grid"] {
+        let css = |value: &str| {
+            format!("#a{{display:{display};grid-template-rows:100px;align-items:{value}}} {tall}")
+        };
+        assert_eq!(place(&css("center"), one), [0.0, -20.0], "{display}");
+        assert_eq!(place(&css("safe center"), one), [0.0, 0.0], "{display}");
+    }
+    // `start` is where lines start, `flex-start` where items do.
+    let row = |value: &str| {
+        place(&format!("#a{{display:flex;flex-direction:row-reverse;justify-content:{value}}}"), one)[0]
+    };
+    assert_eq!([row("start"), row("left"), row("flex-start"), row("end")], [0.0, 0.0, 80.0, 80.0]);
+    let rtl =
+        |value: &str| place(&format!("#a{{direction:rtl;display:grid;justify-content:{value}}}"), one)[0];
+    assert_eq!([rtl("start"), rtl("left"), rtl("right"), rtl("end")], [80.0, 0.0, 80.0, 0.0]);
+    let own = "#a{display:grid} #t{justify-self:self-start;direction:rtl}";
+    assert_eq!(place(own, one)[0], 80.0);
+    assert_eq!(
+        place(
+            "#a{display:grid;justify-items:legacy center} #b{display:grid}",
+            "<div id=a><div id=b style='width:100px'><div id=t></div></div></div>"
+        )[0],
+        40.0
+    );
+}
+
+#[test]
 fn text_flows_around_shapes() {
     let places = |css: &str| -> Vec<f32> {
         let css = format!("#l{{float:left;width:80px;height:80px;{css}}}");

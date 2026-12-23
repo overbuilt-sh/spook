@@ -2,6 +2,7 @@
 //! cascade only ever sees longhands.
 
 use super::MouseCursor;
+use super::align::{Alignment, Kind, Place};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::calc;
 use super::clamp::{self, Continue};
@@ -17,9 +18,8 @@ use super::shape::{self, ClipPath};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
-    Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily,
-    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, UnicodeBidi,
-    VerticalAlign, WhiteSpace,
+    AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
+    Length, LineHeight, ListStyle, Overflow, Position, TextAlign, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -246,8 +246,7 @@ pub enum Value {
         reverse: bool,
     },
     FlexWrap(FlexWrap),
-    Align(Align),
-    Distribute(Distribute),
+    Align(Alignment),
     GridTemplate(Rc<Template<Length>>),
     GridTracks(Rc<[Track<Length>]>),
     GridAreas(Rc<Areas>),
@@ -396,8 +395,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "flex-flow" => flex_flow(cursor),
         "text-wrap" => text_wrap(cursor),
         "gap" | "grid-gap" => gap(cursor),
-        "place-content" => place(cursor, &targets, distribute),
-        "place-items" | "place-self" => place(cursor, &targets, align),
+        "place-content" | "place-items" | "place-self" => placed(cursor, &targets)
+            .map(|(_, both)| targets.into_iter().zip(both.map(Value::Align)).collect()),
         "grid-row" | "grid-column" | "grid-area" => {
             let lines = grid::grid_lines(cursor, targets.len());
             lines.map(|lines| targets.into_iter().zip(lines.into_iter().map(Value::GridLine)).collect())
@@ -502,7 +501,7 @@ fn physical(name: &str) -> Cow<'_, str> {
 }
 
 /// The longhands a property name covers.
-fn longhands(name: &str) -> Option<Vec<Longhand>> {
+pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
     let all = |f: fn(u8) -> Longhand| (0..4).map(f).collect::<Vec<_>>();
     let inline = |f: fn(u8) -> Longhand| vec![f(3), f(1)];
     let block = |f: fn(u8) -> Longhand| vec![f(0), f(2)];
@@ -1080,11 +1079,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Order => integer(&mut cursor)?,
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
-        Longhand::JustifyContent | Longhand::AlignContent => distribute(&mut cursor)?,
-        Longhand::AlignItems => align(&mut cursor)?,
-        Longhand::JustifyItems => {
-            keyword(&mut cursor, &[("legacy", Value::Align(Align::Normal))]).or_else(|| align(&mut cursor))?
-        }
+        Longhand::JustifyContent
+        | Longhand::AlignContent
+        | Longhand::AlignItems
+        | Longhand::JustifyItems
+        | Longhand::AlignSelf
+        | Longhand::JustifySelf => Value::Align(alignment(&mut cursor, property)?),
         Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {
             Value::GridTemplate(grid::template(&mut cursor)?.into())
         }
@@ -1097,9 +1097,6 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Value::GridFlow { by_column, dense }
         }
         Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
-        Longhand::AlignSelf | Longhand::JustifySelf => {
-            keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| align(&mut cursor))?
-        }
     };
     if property != Longhand::Display {
         cursor.skip_whitespace();
@@ -1537,17 +1534,6 @@ fn gap(mut cursor: Cursor) -> Parsed {
     cursor.is_empty().then(|| vec![(Longhand::RowGap, row), (Longhand::ColumnGap, column)])
 }
 
-/// Two alignments, or one for both directions.
-fn place(mut cursor: Cursor, targets: &[Longhand], parse: fn(&mut Cursor) -> Option<Value>) -> Parsed {
-    let value = |cursor: &mut Cursor| keyword(cursor, &[("auto", Value::Auto)]).or_else(|| parse(cursor));
-    let first = value(&mut cursor)?;
-    cursor.skip_whitespace();
-    let second = if cursor.is_empty() { first.clone() } else { value(&mut cursor)? };
-    let takes_auto = targets[0] == Longhand::AlignSelf;
-    let valid = cursor.is_empty() && (takes_auto || (first != Value::Auto && second != Value::Auto));
-    valid.then(|| targets.iter().copied().zip([first, second]).collect())
-}
-
 fn grid_whole(whole: grid::Whole) -> Vec<(Longhand, Value)> {
     vec![
         (Longhand::GridTemplateRows, Value::GridTemplate(whole.rows.into())),
@@ -1590,59 +1576,39 @@ fn grid_shorthand(cursor: Cursor) -> Parsed {
     ])
 }
 
-/// Skips the words that refine an alignment. They are not supported, but the
-/// alignment they refine is.
-fn skip_modifier(cursor: &mut Cursor) {
-    if keyword(cursor, &["safe", "unsafe", "first"].map(|word| (word, Value::Auto))).is_some() {
-        cursor.skip_whitespace();
+/// One of the properties about alignment.
+fn alignment(cursor: &mut Cursor, property: Longhand) -> Option<Alignment> {
+    use Longhand::{AlignContent, AlignSelf, JustifyContent, JustifyItems, JustifySelf};
+    let content = matches!(property, AlignContent | JustifyContent);
+    let inline = matches!(property, JustifyContent | JustifyItems | JustifySelf);
+    if matches!(property, AlignSelf | JustifySelf) && keyword(cursor, &[("auto", ())]).is_some() {
+        return Some(Alignment::AUTO);
     }
+    let mut ahead = *cursor;
+    if property == JustifyItems
+        && let Some(legacy) = Alignment::parse_legacy(&mut ahead)
+    {
+        *cursor = ahead;
+        return Some(legacy);
+    }
+    Alignment::parse(cursor, Kind { content, inline })
 }
 
-fn align(cursor: &mut Cursor) -> Option<Value> {
-    if keyword(cursor, &[("last", Value::Auto)]).is_some() {
-        // Known gap: this only does what it falls back to.
-        cursor.skip_whitespace();
-        return keyword(cursor, &[("baseline", Value::Align(Align::End))]);
-    }
-    skip_modifier(cursor);
-    keyword(
-        cursor,
-        &[
-            ("normal", Value::Align(Align::Normal)),
-            ("stretch", Value::Align(Align::Stretch)),
-            ("start", Value::Align(Align::Start)),
-            ("self-start", Value::Align(Align::Start)),
-            ("left", Value::Align(Align::Start)),
-            ("right", Value::Align(Align::End)),
-            ("flex-start", Value::Align(Align::Start)),
-            ("center", Value::Align(Align::Center)),
-            ("end", Value::Align(Align::End)),
-            ("self-end", Value::Align(Align::End)),
-            ("flex-end", Value::Align(Align::End)),
-            ("baseline", Value::Align(Align::Baseline)),
-        ],
-    )
-}
-
-fn distribute(cursor: &mut Cursor) -> Option<Value> {
-    skip_modifier(cursor);
-    keyword(
-        cursor,
-        &[
-            ("normal", Value::Distribute(Distribute::Stretch)),
-            ("stretch", Value::Distribute(Distribute::Stretch)),
-            ("start", Value::Distribute(Distribute::Start)),
-            ("left", Value::Distribute(Distribute::Start)),
-            ("flex-start", Value::Distribute(Distribute::Start)),
-            ("center", Value::Distribute(Distribute::Center)),
-            ("end", Value::Distribute(Distribute::End)),
-            ("right", Value::Distribute(Distribute::End)),
-            ("flex-end", Value::Distribute(Distribute::End)),
-            ("space-between", Value::Distribute(Distribute::SpaceBetween)),
-            ("space-around", Value::Distribute(Distribute::SpaceAround)),
-            ("space-evenly", Value::Distribute(Distribute::SpaceEvenly)),
-        ],
-    )
+/// Tells how much of a value of `place-content` and so on is about the first
+/// direction, and what each direction gets.
+pub fn placed(mut cursor: Cursor, targets: &[Longhand]) -> Option<(usize, [Alignment; 2])> {
+    let whole = cursor.tokens().len();
+    let first = alignment(&mut cursor, targets[0])?;
+    let rest = cursor.tokens().len();
+    cursor.skip_whitespace();
+    let second = match cursor.is_empty() {
+        true if targets[1] == Longhand::JustifyContent && first.is_baseline() => {
+            Alignment::plain(Place::Start)
+        }
+        true => first,
+        false => alignment(&mut cursor, targets[1])?,
+    };
+    cursor.is_empty().then_some((whole - rest, [first, second]))
 }
 
 /// Tables are laid out as plain blocks for now.

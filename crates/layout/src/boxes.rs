@@ -76,6 +76,13 @@ pub enum InlineItem {
     Float(Rc<BoxNode>),
 }
 
+impl BoxNode {
+    /// Whether this only has text or blocks in it.
+    pub fn is_plain(&self) -> bool {
+        matches!(self.content, BoxContent::Inlines(_) | BoxContent::Blocks(_))
+    }
+}
+
 impl InlineItem {
     /// Whether blocks could hold this just as well.
     fn is_aside(&self) -> bool {

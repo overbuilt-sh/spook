@@ -1,5 +1,6 @@
 //! Specified values and the properties they belong to.
 
+pub mod align;
 pub mod background;
 mod calc;
 pub mod clamp;
@@ -19,10 +20,11 @@ pub mod text;
 pub mod transform;
 
 pub use color::Color;
-pub use property::{Declaration, Longhand, Unparsed, Value, parse_property, wide_keyword};
+pub use property::{Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, wide_keyword};
 pub use text::{TextStyle, WhiteSpace};
 
 use crate::syntax::Cursor;
+use align::Alignment;
 use calc::Calc;
 use std::rc::Rc;
 
@@ -408,15 +410,15 @@ pub struct FlexStyle {
     pub column: bool,
     pub reverse: bool,
     pub wrap: FlexWrap,
-    pub justify_content: Distribute,
-    pub align_content: Distribute,
-    pub align_items: Align,
-    pub justify_items: Align,
+    pub justify_content: Alignment,
+    pub align_content: Alignment,
+    pub align_items: Alignment,
+    pub justify_items: Alignment,
     pub row_gap: LengthPercentage,
     pub column_gap: LengthPercentage,
-    /// `None` is `auto`: the container decides.
-    pub align_self: Option<Align>,
-    pub justify_self: Option<Align>,
+    /// `auto` lets the container decide.
+    pub align_self: Alignment,
+    pub justify_self: Alignment,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Size,
@@ -429,19 +431,30 @@ impl Default for FlexStyle {
             column: false,
             reverse: false,
             wrap: FlexWrap::NoWrap,
-            justify_content: Distribute::Stretch,
-            align_content: Distribute::Stretch,
-            align_items: Align::Normal,
-            justify_items: Align::Normal,
+            justify_content: Alignment::NORMAL,
+            align_content: Alignment::NORMAL,
+            align_items: Alignment::NORMAL,
+            justify_items: Alignment::NORMAL,
             row_gap: LengthPercentage::ZERO,
             column_gap: LengthPercentage::ZERO,
-            align_self: None,
-            justify_self: None,
+            align_self: Alignment::AUTO,
+            justify_self: Alignment::AUTO,
             grow: 0.0,
             shrink: 1.0,
             basis: Size::Auto,
             order: 0,
         }
+    }
+}
+
+impl FlexStyle {
+    /// How an item of this container sits across the lines, and along them.
+    pub fn align_of(&self, item: &Self) -> Alignment {
+        if item.align_self == Alignment::AUTO { self.align_items } else { item.align_self }
+    }
+
+    pub fn justify_of(&self, item: &Self) -> Alignment {
+        if item.justify_self == Alignment::AUTO { self.justify_items } else { item.justify_self }
     }
 }
 

@@ -11,8 +11,9 @@ use crate::boxes::BoxNode;
 use crate::flex::{distribute, height_matters};
 use crate::position::{placeholder, relative_offset};
 use place::{Explicit, Place, Placement, place};
+use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
-use spook_css::{Align, ComputedStyle, Distribute, LengthPercentage, Position, Size};
+use spook_css::{Align, ComputedStyle, LengthPercentage, Position, Size};
 use std::ops::Range;
 use std::rc::Rc;
 use tracks::{Demand, Room, size_tracks};
@@ -25,10 +26,18 @@ struct Lanes {
 }
 
 impl Lanes {
-    fn new(sizes: &[f32], collapsed: &[bool], gap: f32, how: Distribute, room: Option<f32>) -> Self {
+    fn new(
+        sizes: &[f32],
+        collapsed: &[bool],
+        gap: f32,
+        (how, rtl): (Alignment, bool),
+        room: Option<f32>,
+    ) -> Self {
         let count = collapsed.iter().filter(|c| !**c).count();
         let size = sizes.iter().sum::<f32>() + gap * count.saturating_sub(1) as f32;
-        let (mut at, between) = distribute(how, room.map_or(0.0, |room| room - size), count);
+        let spare = room.map_or(0.0, |room| room - size);
+        let direction = Direction { rtl, ..Direction::default() };
+        let (mut at, between) = distribute(how.content(direction, spare), spare, count);
         let mut tracks = Vec::with_capacity(sizes.len());
         let mut started = false;
         for (size, collapsed) in sizes.iter().zip(collapsed) {
@@ -111,6 +120,8 @@ struct Item<'a> {
     justify: Align,
     /// Whether the columns count from the right.
     rtl: bool,
+    /// Whether it never starts before its area, down and across.
+    safe: [bool; 2],
 }
 
 /// Everything about a grid that does not depend on its size.
@@ -139,12 +150,15 @@ impl<'a> Grid<'a> {
             // Pictures do not stretch unless they are told to.
             let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
+            let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
+            let direction = Direction { rtl: style.rtl, item_rtl: node.style.rtl, reversed: false };
             Item {
                 index,
                 node,
                 place,
-                align: used(own.align_self.unwrap_or(style.flex.align_items), has_ratio),
-                justify: used(own.justify_self.unwrap_or(style.flex.justify_items), replaced),
+                align: used(align.item(Direction::default(), 0.0), has_ratio),
+                justify: used(justify.item(direction, 0.0), replaced),
+                safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             }
         });
@@ -202,7 +216,7 @@ impl Layout<'_> {
 
         let hidden = grid.collapsed(1);
         let sizes = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden);
-        let columns = Lanes::new(&sizes, &hidden, column_gap, flex.justify_content, Some(width));
+        let columns = Lanes::new(&sizes, &hidden, column_gap, (flex.justify_content, style.rtl), Some(width));
 
         // Rows follow from how high the items are at the width they got.
         let tracks = all_tracks(&grid.rows, &style.grid.auto_rows, before[0], count[0]);
@@ -260,7 +274,7 @@ impl Layout<'_> {
                 content.min(fixed_limit(&tracks, &spans[index], known).max(vertical + around))
             };
             let gap = flex.row_gap.resolve(known.unwrap_or(0.0));
-            let stretch = flex.align_content == Distribute::Stretch;
+            let stretch = flex.align_content.stretches();
             (size_tracks(&tracks, &hidden, room, gap, stretch, &spans, &demand), gap)
         };
         let total = |(sizes, gap): &(Vec<f32>, f32)| {
@@ -280,7 +294,7 @@ impl Layout<'_> {
             used
         });
         let (sizes, row_gap) = rows;
-        let rows = Lanes::new(&sizes, &hidden, row_gap, flex.align_content, Some(used_height));
+        let rows = Lanes::new(&sizes, &hidden, row_gap, (flex.align_content, false), Some(used_height));
 
         let mut contents = Contents { height: used_height, ..Contents::default() };
         let mut fragments = Vec::with_capacity(nodes.len());
@@ -315,8 +329,9 @@ impl Layout<'_> {
                 Align::End => 1.0,
                 _ => 0.0,
             };
-            let across = factor(own.justify_self.unwrap_or(flex.justify_items));
-            let down = factor(own.align_self.unwrap_or(flex.align_items));
+            let direction = Direction { rtl: style.rtl, item_rtl: node.style.rtl, reversed: false };
+            let across = factor(flex.justify_of(own).item(direction, 0.0));
+            let down = factor(flex.align_of(own).item(Direction::default(), 0.0));
             let align = [if style.rtl { 1.0 - across } else { across }, down];
             let mut fragment = placeholder(node, whole, align);
             let [row, column] = lines(&node.style.grid);
@@ -373,7 +388,7 @@ impl Layout<'_> {
         let hidden = grid.collapsed(1);
         let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
         let sizes = self.column_sizes(&grid, style, room, gap, &hidden);
-        Lanes::new(&sizes, &hidden, gap, Distribute::Start, None).size
+        Lanes::new(&sizes, &hidden, gap, (Alignment::START, false), None).size
     }
 
     fn column_sizes(
@@ -413,7 +428,7 @@ impl Layout<'_> {
                 }
             }
         };
-        let stretch = style.flex.justify_content == Distribute::Stretch;
+        let stretch = style.flex.justify_content.stretches();
         size_tracks(&tracks, hidden, room, gap, stretch, &spans, &demand)
     }
 
@@ -478,8 +493,9 @@ impl Layout<'_> {
             laid.fragment.rect.height = height;
         }
         let rect = &mut laid.fragment.rect;
-        let position = |[before, after]: [Option<f32>; 2], align: Align, room: f32| {
+        let position = |[before, after]: [Option<f32>; 2], align: Align, room: f32, start: Option<Align>| {
             let spare = room - before.unwrap_or(0.0) - after.unwrap_or(0.0);
+            let align = start.filter(|_| spare < 0.0).unwrap_or(align);
             match (before, after) {
                 (None, None) => spare.max(0.0) / 2.0,
                 (None, _) => spare.max(0.0),
@@ -497,8 +513,10 @@ impl Layout<'_> {
             _ if item.rtl => Align::End,
             justify => justify,
         };
-        rect.x = area.x + position([left, right], justify, area.width - rect.width);
-        rect.y = area.y + shim + position([top, bottom], item.align, area.height - rect.height);
+        let down = item.safe[0].then_some(Align::Start);
+        let start = item.safe[1].then_some(if item.rtl { Align::End } else { Align::Start });
+        rect.x = area.x + position([left, right], justify, area.width - rect.width, start);
+        rect.y = area.y + shim + position([top, bottom], item.align, area.height - rect.height, down);
         laid
     }
 }

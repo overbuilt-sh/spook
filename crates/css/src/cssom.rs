@@ -11,8 +11,9 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::shape::ShapeBox;
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::{
-    Align, BorderStyle, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, VerticalAlign, parse_property,
+    BorderStyle, Color, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage, LineHeight,
+    ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, VerticalAlign, longhands, parse_property,
+    placed,
 };
 use std::fmt::Write;
 
@@ -122,6 +123,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
+    simplify_alignment(name, &mut tokens);
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
@@ -132,6 +134,24 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     Some(write_tokens(&tokens))
+}
+
+/// `first baseline` is the same as `baseline`, and one value does for both
+/// directions if they are the same.
+fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
+    if !["align-", "justify-", "place-"].iter().any(|start| name.starts_with(start)) {
+        return;
+    }
+    if name.starts_with("place-")
+        && let Some(targets) = longhands(name)
+        && let Some((length, [first, second])) = placed(Cursor::new(tokens), &targets)
+        && first == second
+    {
+        tokens.truncate(length);
+    }
+    while let Some(at) = tokens.iter().position(|t| matches!(t, Token::Ident(word) if word == "first")) {
+        tokens.drain(at..(at + 2).min(tokens.len()));
+    }
 }
 
 /// Whether a bare zero for a property is a length.
@@ -331,29 +351,6 @@ fn border_style(style: BorderStyle) -> &'static str {
         BorderStyle::Ridge => "ridge",
         BorderStyle::Inset => "inset",
         BorderStyle::Outset => "outset",
-    }
-}
-
-fn align(align: Align) -> &'static str {
-    match align {
-        Align::Normal => "normal",
-        Align::Stretch => "stretch",
-        Align::Start => "start",
-        Align::Center => "center",
-        Align::End => "end",
-        Align::Baseline => "baseline",
-    }
-}
-
-fn distribute(distribute: Distribute) -> &'static str {
-    match distribute {
-        Distribute::Stretch => "normal",
-        Distribute::Start => "start",
-        Distribute::Center => "center",
-        Distribute::End => "end",
-        Distribute::SpaceBetween => "space-between",
-        Distribute::SpaceAround => "space-around",
-        Distribute::SpaceEvenly => "space-evenly",
     }
 }
 
@@ -749,12 +746,15 @@ impl ComputedStyle {
             "flex-shrink" => number(flex.shrink),
             "flex-basis" => size(&flex.basis, "auto"),
             "order" => flex.order.to_string(),
-            "justify-content" => word(distribute(flex.justify_content)),
-            "align-content" => word(distribute(flex.align_content)),
-            "align-items" => word(align(flex.align_items)),
-            "justify-items" => word(align(flex.justify_items)),
-            "align-self" => word(flex.align_self.map_or("auto", align)),
-            "justify-self" => word(flex.justify_self.map_or("auto", align)),
+            "justify-content" => flex.justify_content.text(),
+            "align-content" => flex.align_content.text(),
+            "align-items" => flex.align_items.text(),
+            "justify-items" => flex.justify_items.text(),
+            "align-self" => flex.align_self.text(),
+            "justify-self" => flex.justify_self.text(),
+            "place-content" => two(flex.align_content.text(), flex.justify_content.text()),
+            "place-items" => two(flex.align_items.text(), flex.justify_items.text()),
+            "place-self" => two(flex.align_self.text(), flex.justify_self.text()),
             "row-gap" => length(&flex.row_gap),
             "column-gap" => length(&flex.column_gap),
             "gap" => two(length(&flex.row_gap), length(&flex.column_gap)),
