@@ -34,11 +34,8 @@ use spook_js::{
 };
 
 /// Features that are not implemented, with the reason.
-const UNSUPPORTED: &[(&str, &str)] = &[
-    ("ShadowRealm", "not in the standard"),
-    ("decorators", "not in the standard"),
-    ("export-defer", "not in the standard"),
-];
+const UNSUPPORTED: &[(&str, &str)] =
+    &[("ShadowRealm", "not in the standard"), ("export-defer", "not in the standard")];
 
 fn main() -> ExitCode {
     let options = match Options::parse() {

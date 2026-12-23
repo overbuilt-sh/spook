@@ -291,13 +291,25 @@ impl Vm {
         function: Value,
         kind: MethodKind,
     ) -> JsResult<()> {
-        let prefix = match kind {
-            MethodKind::Method => "",
-            MethodKind::Get => "get ",
-            MethodKind::Set => "set ",
-        };
-        self.name_function(function, name, prefix)?;
+        self.name_function(function, name, kind.prefix())?;
         self.set_home_if_unset(function, object);
+        self.install_private(object, name, function, kind)
+    }
+
+    /// Gives an object a private method or a half of an accessor. A method can
+    /// also be a hidden pair of functions, for a whole accessor.
+    pub(crate) fn install_private(
+        &mut self,
+        object: Value,
+        name: Value,
+        function: Value,
+        kind: MethodKind,
+    ) -> JsResult<()> {
+        if let Value::Object(pair) = function
+            && let Kind::Accessor { .. } = self.heap[pair].kind
+        {
+            return self.add_private(object, name, function, Flags::ACCESSOR);
+        }
         let new = match kind {
             MethodKind::Method => return self.add_private(object, name, function, Flags::NONE),
             MethodKind::Get => (function, Value::Undefined),
@@ -328,6 +340,15 @@ impl Vm {
         }
     }
 
+    /// The getter and setter of an `accessor` field.
+    pub(crate) fn accessor_functions(&mut self, key: Value, storage: Value) -> JsResult<(Value, Value)> {
+        let get = self.new_closure(accessor_get, 0, vec![storage]);
+        let set = self.new_closure(accessor_set, 1, vec![storage]);
+        self.name_function(get, key, "get ")?;
+        self.name_function(set, key, "set ")?;
+        Ok((get, set))
+    }
+
     /// Defines the getter and setter of an `accessor` field.
     pub(crate) fn define_accessor_field(
         &mut self,
@@ -336,10 +357,7 @@ impl Vm {
         storage: Value,
     ) -> JsResult<()> {
         let Value::Object(object) = target else { return Ok(()) };
-        let get = self.new_closure(accessor_get, 0, vec![storage]);
-        let set = self.new_closure(accessor_set, 1, vec![storage]);
-        self.name_function(get, key, "get ")?;
-        self.name_function(set, key, "set ")?;
+        let (get, set) = self.accessor_functions(key, storage)?;
         let key = self.to_property_key(key)?;
         self.put_accessor(object, key, get, set, Flags::CONFIGURABLE);
         Ok(())

@@ -5,18 +5,15 @@ impl Parser<'_> {
     /// A statement or declaration.
     pub(super) fn statement_list_item(&mut self) -> Result<StmtId> {
         let start = self.token.start;
+        if self.at(T::At) {
+            return self.class_declaration();
+        }
         if let T::Word(name) = self.token.kind
             && !self.token.escaped
         {
             match name {
                 Name::FUNCTION => return self.function_declaration(start, false),
-                Name::CLASS => {
-                    let class = self.class(true)?;
-                    let Some(name) = self.ast[class].name else { return self.unexpected() };
-                    let end = self.previous_end;
-                    self.declare_lexical(name, BindingKind::Class, start, end)?;
-                    return Ok(self.ast.add_stmt(Stmt::Class(class), start));
-                }
+                Name::CLASS => return self.class_declaration(),
                 Name::CONST => return self.lexical_declaration(VarKind::Const),
                 Name::LET if self.at_let_declaration()? => return self.lexical_declaration(VarKind::Let),
                 Name::ASYNC => {
@@ -38,6 +35,14 @@ impl Parser<'_> {
             }
         }
         self.statement()
+    }
+
+    fn class_declaration(&mut self) -> Result<StmtId> {
+        let start = self.token.start;
+        let class = self.class(true)?;
+        let Some(name) = self.ast[class].name else { return self.unexpected() };
+        self.declare_lexical(name, BindingKind::Class, start, self.previous_end)?;
+        Ok(self.ast.add_stmt(Stmt::Class(class), start))
     }
 
     /// Whether `let` starts a declaration instead of being an identifier.
@@ -201,6 +206,7 @@ impl Parser<'_> {
         let start = self.token.start;
         let stmt = match self.token.kind {
             T::LBrace => return self.block(ScopeKind::Block),
+            T::At => return self.unexpected(),
             T::Semicolon => {
                 self.advance()?;
                 Stmt::Empty

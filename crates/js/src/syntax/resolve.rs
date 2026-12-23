@@ -272,7 +272,10 @@ impl Resolver<'_> {
             Body::Fields(fields) => {
                 for field in fields {
                     match field {
-                        FieldInit::Field { name, value, at } => {
+                        FieldInit::Field { name, value, at, decorated } => {
+                            if let Some(decorated) = decorated {
+                                self.reference(decorated.record, *at);
+                            }
                             if let FieldName::Private(name) | FieldName::Computed(name) = name {
                                 self.reference(*name, *at);
                             }
@@ -285,6 +288,7 @@ impl Resolver<'_> {
                             self.reference(*name, u32::MAX);
                             self.reference(*binding, u32::MAX);
                         }
+                        FieldInit::Added { record } => self.reference(*record, u32::MAX),
                     }
                 }
             }
@@ -316,6 +320,9 @@ impl Resolver<'_> {
     fn class(&mut self, id: ClassId) -> Result {
         let ast = self.ast;
         let class = &ast[id];
+        for decorator in &class.decorators {
+            self.expr(*decorator)?;
+        }
         self.enter(class.scope);
         if let Some(heritage) = class.heritage {
             self.expr(heritage)?;
@@ -327,7 +334,7 @@ impl Resolver<'_> {
                     self.property_name(*name, class.start)?;
                     self.function(*function)?;
                 }
-                Member::PrivateMethod { name, function, binding } => {
+                Member::PrivateMethod { name, function, binding, .. } => {
                     self.reference(*name, class.end);
                     self.reference(*binding, class.end);
                     self.function(*function)?;
@@ -340,6 +347,12 @@ impl Resolver<'_> {
                     self.property_name(*name, class.start)?;
                     self.reference(*storage, class.end);
                 }
+                Member::Decorators(decorators) => {
+                    for decorator in decorators {
+                        self.expr(*decorator)?;
+                    }
+                }
+                Member::DecoratedField { .. } => {}
             }
         }
         for init in [class.instance_init, class.static_init].into_iter().flatten() {

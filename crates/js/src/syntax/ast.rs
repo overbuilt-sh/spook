@@ -164,6 +164,17 @@ pub enum MethodKind {
     Set,
 }
 
+impl MethodKind {
+    /// What the name of the function starts with.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Method => "",
+            Self::Get => "get ",
+            Self::Set => "set ",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Property {
     /// Also `{ a }`, and `{ a = 1 }` while it may still become a pattern.
@@ -428,9 +439,33 @@ pub enum Body {
 
 #[derive(Clone, Debug)]
 pub enum FieldInit {
-    Field { name: FieldName, value: Option<ExprId>, at: u32 },
+    Field {
+        name: FieldName,
+        value: Option<ExprId>,
+        at: u32,
+        decorated: Option<DecoratedField>,
+    },
     StaticBlock(FunctionId),
-    PrivateMethod { name: Name, kind: MethodKind, binding: Name },
+    /// `is_ready` if the function has its name already, or is a pair of them.
+    PrivateMethod {
+        name: Name,
+        kind: MethodKind,
+        binding: Name,
+        is_ready: bool,
+    },
+    /// Runs what decorators of other elements gave to `addInitializer`.
+    Added {
+        record: Name,
+    },
+}
+
+/// A field with decorators.
+#[derive(Clone, Copy, Debug)]
+pub struct DecoratedField {
+    /// The class scope binding of the record that `vm/decorator.rs` works with.
+    pub record: Name,
+    /// The place of the field among the elements in the record.
+    pub element: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -487,6 +522,7 @@ pub enum Member {
     PrivateMethod {
         name: Name,
         function: FunctionId,
+        kind: MethodKind,
         binding: Name,
     },
     /// Evaluates a computed field key and keeps it in the class scope.
@@ -499,6 +535,16 @@ pub enum Member {
         name: PropertyName,
         storage: Name,
         is_static: bool,
+        /// Where the class scope keeps the functions until instances get them,
+        /// for private names.
+        binding: Option<Name>,
+    },
+    /// The decorators of the next member.
+    Decorators(Vec<ExprId>),
+    /// A field with decorators. Others are only in the function that initializes them.
+    DecoratedField {
+        name: FieldName,
+        is_static: bool,
     },
 }
 
@@ -506,6 +552,9 @@ pub enum Member {
 pub struct Class {
     pub name: Option<Name>,
     pub scope: ScopeId,
+    pub decorators: Vec<ExprId>,
+    /// The binding of the record of a class in which anything has decorators.
+    pub record: Option<Name>,
     pub heritage: Option<ExprId>,
     pub constructor: FunctionId,
     pub members: Vec<Member>,

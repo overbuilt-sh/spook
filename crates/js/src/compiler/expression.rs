@@ -475,7 +475,7 @@ impl Compiler<'_> {
     }
 
     /// Pushes a function to call and its `this`.
-    fn callee(&mut self, id: ExprId) -> Result<()> {
+    pub(super) fn callee(&mut self, id: ExprId) -> Result<()> {
         let ast = self.ast;
         let id = ast.unparenthesized(id);
         let at = ast.expr_at(id);

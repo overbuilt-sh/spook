@@ -398,6 +398,17 @@ impl Trace for Kind {
             Kind::WrappedIterator { iterator, next } | Kind::AsyncFromSyncIterator { iterator, next } => {
                 m.values(&[*iterator, *next]);
             }
+            Kind::Decorations(d) => {
+                let pairs = d.class.iter().chain(d.elements.iter().flat_map(|e| &e.decorators));
+                pairs.for_each(|(decorator, this)| m.values(&[*decorator, *this]));
+                m.value(d.class_name);
+                [&d.for_instances, &d.for_statics, &d.for_class].into_iter().for_each(|v| m.values(v));
+                for element in &d.elements {
+                    m.values(&[element.key, element.value, element.setter]);
+                    m.values(&element.initializers);
+                    m.values(&element.added);
+                }
+            }
             Kind::DisposableStack(s) => {
                 s.resources.iter().for_each(|r| m.values(&[r.value, r.method]));
             }

@@ -10,6 +10,27 @@ impl Parser<'_> {
             } else if self.at_word(Name::EXPORT) {
                 self.advance()?;
                 body.extend(self.export_declaration(start)?);
+            } else if self.at(T::At) {
+                let decorators = self.decorators()?;
+                if self.eat_word(Name::EXPORT)? {
+                    let is_default = self.eat_word(Name::DEFAULT)?;
+                    if !self.at_word(Name::CLASS) {
+                        return self.unexpected();
+                    }
+                    self.early_decorators = Some((None, decorators));
+                    body.extend(if is_default {
+                        Some(self.export_default(start)?)
+                    } else {
+                        self.export_declaration(start)?
+                    });
+                } else {
+                    // They belong to the class itself.
+                    self.early_decorators = Some((Some(start), decorators));
+                    if !self.at_word(Name::CLASS) {
+                        return self.unexpected();
+                    }
+                    body.push(self.statement_list_item()?);
+                }
             } else {
                 body.push(self.statement_list_item()?);
             }
@@ -203,6 +224,7 @@ impl Parser<'_> {
             || self.at_word(Name::CONST)
             || self.at_word(Name::FUNCTION)
             || self.at_word(Name::CLASS)
+            || self.at(T::At)
             || self.at_word(Name::ASYNC);
         if !is_declaration {
             return self.unexpected();
@@ -278,7 +300,7 @@ impl Parser<'_> {
                 self.ast[function].name = Some(Name::DEFAULT_EXPORT);
             }
             stmt
-        } else if self.at_word(Name::CLASS) {
+        } else if self.at_word(Name::CLASS) || self.at(T::At) {
             self.anonymous_class_allowed = true;
             let class = self.class(true);
             self.anonymous_class_allowed = false;

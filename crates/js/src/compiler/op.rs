@@ -1,4 +1,6 @@
+use crate::heap::ElementKind;
 use crate::syntax::ast::{BinaryOp, MethodKind, Phase};
+use crate::vm::decorator::Initializers;
 
 /// How a finished `yield` was resumed, as pushed above the value sent in.
 pub const RESUME_NEXT: f64 = 0.0;
@@ -147,6 +149,28 @@ pub enum Op {
     },
     /// `object key name -> object`: a getter and setter for a private field.
     DefineAccessorField,
+    /// `key name -> pair`: the same for an accessor with a private name.
+    AccessorPair,
+    /// `object name value -> object`, for a private method with a name or a pair.
+    InstallPrivate(MethodKind),
+    /// `(decorator receiver)... -> record`: see `vm/decorator.rs`, also for the next ones.
+    NewDecorations(u32),
+    /// `constructor prototype (decorator receiver)... key value record -> constructor prototype`
+    AddClassElement {
+        kind: ElementKind,
+        is_static: bool,
+        count: u16,
+    },
+    /// `constructor prototype record -> constructor prototype`
+    DecorateElements,
+    /// `record -> value`
+    DecoratedElement(u32),
+    /// `constructor prototype record -> class prototype`
+    DecorateClass,
+    /// `this key value record -> this key value`
+    InitializeElement(u32),
+    /// `this record -> this`
+    RunInitializers(Initializers),
     /// `object value -> object`
     SetPrototype,
     /// `object source -> object`

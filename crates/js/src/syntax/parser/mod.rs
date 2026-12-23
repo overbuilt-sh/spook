@@ -116,6 +116,9 @@ struct Parser<'s> {
     switch_case_level: usize,
     /// `export default class {}`
     anonymous_class_allowed: bool,
+    /// Decorators that were read before the class or its `export`, with the
+    /// start of the class if it includes them.
+    early_decorators: Option<(Option<u32>, Vec<ExprId>)>,
     synthetic_names: u32,
     options: ParseOptions,
 }
@@ -198,6 +201,7 @@ impl<'s> Parser<'s> {
             await_name: Cell::new(None),
             switch_case_level: 0,
             anonymous_class_allowed: false,
+            early_decorators: None,
             synthetic_names: 0,
             options,
         })

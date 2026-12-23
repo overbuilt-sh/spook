@@ -555,3 +555,25 @@ fn async_waits_end() {
     let log = vm.run_script("log.join()", "test").expect("runs");
     assert_eq!(vm.to_js_string(log).expect("is a string").to_string(), "1ok,0timed-out");
 }
+
+#[test]
+fn exported_classes_have_decorators() {
+    let modules = [
+        (
+            "a",
+            "const d = c => { c.n = 1 }; @d export class A {} export @d class B {} @d class C {} export { C }",
+        ),
+        ("b", "const d = c => { c.n = 1 }; export default @d class {}"),
+        ("c", "const d = c => { c.n = 1 }; @d export default class C {}"),
+        ("d", "const d = c => { c.n = 1 }; @d export @d class C {}"),
+        ("e", "@d export const x = 1"),
+    ];
+    let mut vm = Vm::new(Box::new(Modules(HashMap::from(modules))), Limits::default());
+    let source = "var log = [];
+        import('a').then(({ A, B, C }) => log.push(A.n + B.n + C.n)).then(() => import('b')).then(m => log.push(m.default.n, m.default.name))
+        .then(() => import('c')).then(m => log.push(m.default.n)).then(() => import('d')).catch(e => log.push(e.name))
+        .then(() => import('e')).catch(e => log.push(e.name))";
+    assert!(vm.run_script(source, "test").is_ok());
+    assert!(vm.run_jobs().is_empty());
+    assert_eq!(run_in(&mut vm, "log.join()"), "3,1,default,1,SyntaxError,SyntaxError");
+}

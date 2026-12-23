@@ -612,6 +612,10 @@ impl Parser<'_> {
             T::Word(name) => return self.word_expression(name),
             T::LParen => return Ok(self.parenthesized(false)?.0),
             T::LBracket => return self.array_literal(),
+            T::At => {
+                let class = self.class(false)?;
+                return Ok(self.expr(Expr::Class(class), at));
+            }
             T::LBrace => return self.object_literal(),
             T::Template { .. } => {
                 let (quasis, exprs) = self.template_parts(false)?;
@@ -679,6 +683,37 @@ impl Parser<'_> {
         self.check_reference(name, at)?;
         self.advance()?;
         Ok(self.expr(Expr::Ident(name), at))
+    }
+
+    /// The decorators of a class or of a member.
+    pub(super) fn decorators(&mut self) -> Result<Vec<ExprId>> {
+        let mut decorators = Vec::new();
+        while self.eat(T::At)? {
+            let at = self.token.start;
+            if self.eat(T::LParen)? {
+                let saved = self.cover_error.take();
+                decorators.push(self.with_in(Self::expression)?);
+                if let Some((at, message)) = self.cover_error.take() {
+                    return self.error(at, message);
+                }
+                self.cover_error = saved;
+                self.expect(T::RParen)?;
+                continue;
+            }
+            let T::Word(name) = self.token.kind else { return self.unexpected() };
+            self.check_reference(name, at)?;
+            self.advance()?;
+            let mut decorator = self.expr(Expr::Ident(name), at);
+            while self.eat(T::Dot)? {
+                decorator = self.member_name(decorator, false)?;
+            }
+            if self.at(T::LParen) {
+                let arguments = self.arguments()?;
+                decorator = self.expr(Expr::Call { callee: decorator, arguments, optional: false }, at);
+            }
+            decorators.push(decorator);
+        }
+        Ok(decorators)
     }
 
     fn new_expression(&mut self) -> Result<ExprId> {

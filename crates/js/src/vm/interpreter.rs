@@ -22,12 +22,12 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn peek(&self) -> Value {
+    pub(super) fn peek(&self) -> Value {
         self.stack.last().copied().unwrap_or_default()
     }
 
     #[inline(always)]
-    fn peek_at(&self, below: usize) -> Value {
+    pub(super) fn peek_at(&self, below: usize) -> Value {
         self.stack[self.stack.len() - 1 - below]
     }
 
@@ -571,6 +571,27 @@ impl Vm {
                             self.push_element(value);
                         }
                     }
+                    Op::AccessorPair => {
+                        let (key, name) = (self.peek_at(1), self.peek());
+                        let (get, set) = check!(self.accessor_functions(key, name));
+                        self.pop();
+                        self.pop();
+                        push!(self.heap.new_object(None, Kind::Accessor { get, set }).into());
+                    }
+                    Op::InstallPrivate(kind) => {
+                        let value = self.pop();
+                        let name = self.pop();
+                        check!(self.install_private(self.peek(), name, value, kind));
+                    }
+                    Op::NewDecorations(count) => self.new_decorations(count as usize),
+                    Op::AddClassElement { kind, is_static, count } => {
+                        check!(self.add_class_element(kind, is_static, count.into()));
+                    }
+                    Op::DecorateElements => check!(self.decorate_elements()),
+                    Op::DecoratedElement(index) => self.decorated_element(index),
+                    Op::DecorateClass => check!(self.decorate_class()),
+                    Op::InitializeElement(index) => check!(self.initialize_element(index)),
+                    Op::RunInitializers(which) => check!(self.run_initializers(which)),
                     Op::ToPropertyKey => {
                         let key = self.peek();
                         if !matches!(key, Value::String(_) | Value::Symbol(_)) {
@@ -1688,12 +1709,7 @@ impl Vm {
     ) -> JsResult<()> {
         let Value::Object(object) = target else { return Ok(()) };
         self.set_home(function, target);
-        let prefix = match kind {
-            MethodKind::Method => "",
-            MethodKind::Get => "get ",
-            MethodKind::Set => "set ",
-        };
-        self.name_function(function, key, prefix)?;
+        self.name_function(function, key, kind.prefix())?;
         let key = self.to_property_key(key)?;
         let flags = Flags::HIDDEN.with(Flags::ENUMERABLE, enumerable);
         let descriptor = match kind {

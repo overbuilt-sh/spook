@@ -5,9 +5,20 @@ impl Parser<'_> {
     /// Parses a class. Only a declaration's name may come from the outer code.
     pub(super) fn class(&mut self, is_declaration: bool) -> Result<ClassId> {
         self.check_depth()?;
-        let start = self.expect_word(Name::CLASS)?.start;
-        let outer_strict = std::mem::replace(&mut self.state.strict, true);
         let anonymous_allowed = std::mem::take(&mut self.anonymous_class_allowed);
+        let (early_start, mut decorators) = self.early_decorators.take().unwrap_or_default();
+        let mut start = early_start.unwrap_or(self.token.start);
+        if self.at(T::At) {
+            if !decorators.is_empty() {
+                return self.error(start, "Decorators cannot be both before and after 'export'");
+            }
+            decorators = self.decorators()?;
+        }
+        if !self.at_word(Name::CLASS) {
+            return self.unexpected();
+        }
+        start = start.min(self.advance()?.start);
+        let outer_strict = std::mem::replace(&mut self.state.strict, true);
         let mut name = None;
         if matches!(self.token.kind, T::Word(n) if n != Name::EXTENDS || self.token.escaped) {
             name = Some(self.binding_identifier()?);
@@ -26,6 +37,9 @@ impl Parser<'_> {
         self.classes.push(ClassState { declared: Vec::new(), used: Vec::new() });
         self.expect(T::LBrace)?;
         let mut body = ClassBody::default();
+        if !decorators.is_empty() {
+            self.class_record(scope, &mut body);
+        }
         while !self.at(T::RBrace) {
             if !self.eat(T::Semicolon)? {
                 self.class_member(scope, heritage.is_some(), &mut body)?;
@@ -42,10 +56,21 @@ impl Parser<'_> {
         self.ast[constructor].name = name;
         (self.ast[constructor].start, self.ast[constructor].end) = (start, end);
         let mut instance_fields = body.instance_fields;
-        if !body.private_methods.is_empty() {
-            // Instances have their private methods before any field initializer runs.
+        // Instances have their private methods before any field initializer runs.
+        let mut first = body.private_methods;
+        if let Some(record) = body.record {
+            for method in &mut first {
+                if let FieldInit::PrivateMethod { is_ready, .. } = method {
+                    *is_ready = true;
+                }
+            }
+            if body.decorates_instances {
+                first.push(FieldInit::Added { record });
+            }
+        }
+        if !first.is_empty() {
             let (id, fields, ()) = self.in_class_init(instance_fields, start, |_| Ok(()))?;
-            instance_fields = Some((id, body.private_methods.into_iter().chain(fields).collect()));
+            instance_fields = Some((id, first.into_iter().chain(fields).collect()));
         }
         let instance_init = self.class_init(instance_fields);
         let static_init = self.class_init(body.static_fields);
@@ -54,6 +79,8 @@ impl Parser<'_> {
         self.ast.classes.push(Class {
             name,
             scope,
+            decorators,
+            record: body.record,
             heritage,
             constructor,
             members: body.members,
@@ -138,12 +165,22 @@ impl Parser<'_> {
         if conflict { self.already_declared(name, at) } else { Ok(()) }
     }
 
+    /// The binding of the record that a class with decorators needs.
+    fn class_record(&mut self, scope: ScopeId, body: &mut ClassBody) -> Name {
+        *body.record.get_or_insert_with(|| {
+            let record = self.synthetic_name("decorations");
+            self.ast[scope].declare(record, BindingKind::Internal, 0);
+            record
+        })
+    }
+
     fn class_member(&mut self, scope: ScopeId, derived: bool, body: &mut ClassBody) -> Result<()> {
+        let decorators = self.decorators()?;
         let start = self.token.start;
         let mut is_static = false;
         if self.at_word(Name::STATIC) {
             let next = self.peek()?;
-            if next.kind == T::LBrace {
+            if next.kind == T::LBrace && decorators.is_empty() {
                 self.advance()?;
                 return self.static_block(start, body);
             }
@@ -177,8 +214,15 @@ impl Parser<'_> {
         if let PropertyName::Private(name) = head.name {
             self.declare_private_name(name, is_method.then_some(head.kind), is_static, at)?;
         }
+        let is_constructor = !is_static && head.name == PropertyName::Static(Name::CONSTRUCTOR);
+        if is_constructor && !decorators.is_empty() {
+            return self.error(at, "Constructors cannot have decorators");
+        }
+        let record = if decorators.is_empty() { None } else { Some(self.class_record(scope, body)) };
+        if record.is_some() {
+            body.members.push(Member::Decorators(decorators));
+        }
         if is_method && !is_accessor {
-            let is_constructor = !is_static && head.name == PropertyName::Static(Name::CONSTRUCTOR);
             if is_constructor {
                 if head.is_special() {
                     return self.error(at, "Class constructor may not be an accessor, generator or async");
@@ -194,11 +238,18 @@ impl Parser<'_> {
                 return self.error(at, "Classes may not have a static property named 'prototype'");
             }
             let function = self.method_rest(&head, FunctionKind::Method)?;
+            body.elements += 1;
+            body.decorates_instances |= record.is_some() && !is_static;
             if let (PropertyName::Private(name), false) = (head.name, is_static) {
                 let binding = self.synthetic_name("method");
                 self.ast[scope].declare(binding, BindingKind::Internal, 0);
-                body.members.push(Member::PrivateMethod { name, function, binding });
-                body.private_methods.push(FieldInit::PrivateMethod { name, kind: head.kind, binding });
+                body.members.push(Member::PrivateMethod { name, function, kind: head.kind, binding });
+                body.private_methods.push(FieldInit::PrivateMethod {
+                    name,
+                    kind: head.kind,
+                    binding,
+                    is_ready: false,
+                });
             } else {
                 body.members.push(Member::Method { name: head.name, function, kind: head.kind, is_static });
             }
@@ -214,7 +265,22 @@ impl Parser<'_> {
         let name = if is_accessor {
             let storage = self.synthetic_name("accessor");
             self.ast[scope].declare(storage, BindingKind::PrivateName, 0);
-            body.members.push(Member::Accessor { name: head.name, storage, is_static });
+            let binding = match head.name {
+                PropertyName::Private(name) if !is_static => {
+                    let binding = self.synthetic_name("accessor");
+                    self.ast[scope].declare(binding, BindingKind::Internal, 0);
+                    let kind = MethodKind::Method;
+                    body.private_methods.push(FieldInit::PrivateMethod {
+                        name,
+                        kind,
+                        binding,
+                        is_ready: true,
+                    });
+                    Some(binding)
+                }
+                _ => None,
+            };
+            body.members.push(Member::Accessor { name: head.name, storage, is_static, binding });
             FieldName::Private(storage)
         } else {
             match head.name {
@@ -228,10 +294,17 @@ impl Parser<'_> {
                 }
             }
         };
+        if record.is_some() && !is_accessor {
+            body.members.push(Member::DecoratedField { name, is_static });
+        }
+        let decorated = record.map(|record| DecoratedField { record, element: body.elements });
+        if record.is_some() || is_accessor {
+            body.elements += 1;
+        }
         let fields = if is_static { &mut body.static_fields } else { &mut body.instance_fields };
         let taken = fields.take();
         let (id, mut list, value) = self.in_class_init(taken, start, |p| p.initializer())?;
-        list.push(FieldInit::Field { name, value, at });
+        list.push(FieldInit::Field { name, value, at, decorated });
         let fields = if is_static { &mut body.static_fields } else { &mut body.instance_fields };
         *fields = Some((id, list));
         self.semicolon()
@@ -278,4 +351,9 @@ struct ClassBody {
     private_methods: Vec<FieldInit>,
     instance_fields: Option<(FunctionId, Vec<FieldInit>)>,
     static_fields: Option<(FunctionId, Vec<FieldInit>)>,
+    record: Option<Name>,
+    /// How many elements the record would have by now.
+    elements: u32,
+    /// Whether anything but a field of instances has decorators.
+    decorates_instances: bool,
 }

@@ -34,7 +34,7 @@ names! {
     empty = "", length = "length", name = "name", prototype = "prototype", constructor = "constructor",
     message = "message", stack = "stack", cause = "cause", errors = "errors", error = "error",
     suppressed = "suppressed",
-    value = "value", done = "done", next = "next", return_ = "return", throw = "throw", get = "get",
+    value = "value", done = "done", next = "next", return_ = "return", throw = "throw", get = "get", init = "init",
     set = "set", has = "has", add = "add", keys = "keys", size = "size", then = "then", resolve = "resolve",
     writable = "writable", enumerable = "enumerable", configurable = "configurable",
     to_string = "toString", value_of = "valueOf", to_json = "toJSON", join = "join", callee = "callee",

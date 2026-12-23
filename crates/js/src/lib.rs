@@ -21,9 +21,10 @@
 //! }
 //! ```
 //!
-//! Follows ES2025 and most of what was accepted since, and ECMA-402 (`Intl`)
-//! as far as it is done: see `builtins/intl`. Not supported yet: decorators.
-//! `arguments` of a function is null unless its own code mentions it.
+//! Follows ES2025 and most of what was accepted since, with decorators but not
+//! their metadata, and ECMA-402 (`Intl`) as far as it is done: see
+//! `builtins/intl`. `arguments` of a function is null unless its own code
+//! mentions it.
 
 // Operations like ToNumber keep the names of the specification.
 #![allow(clippy::wrong_self_convention)]

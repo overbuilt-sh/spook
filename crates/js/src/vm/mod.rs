@@ -4,6 +4,7 @@
 mod call;
 mod convert;
 mod coroutine;
+pub(crate) mod decorator;
 mod embed;
 mod error;
 mod eval;

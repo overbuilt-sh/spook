@@ -10,6 +10,7 @@ use crate::hash::FastMap;
 use crate::host::{HostClass, HostData};
 use crate::regexp::Program;
 use crate::string::JsString;
+use crate::syntax::ast::MethodKind;
 use crate::value::Value;
 use crate::vm::{NativeFunction, SavedFrame};
 
@@ -236,6 +237,8 @@ pub enum Kind {
         next: Value,
     },
     DisposableStack(Box<DisposableStack>),
+    /// What a class with decorators remembers. Never visible to scripts.
+    Decorations(Box<Decorations>),
     /// An object of one of the constructors on `Intl`.
     Intl(Box<crate::intl::Object>),
     /// An object of one of the constructors on `Temporal`.
@@ -451,6 +454,60 @@ pub struct View {
     /// In elements. `None` follows the length of a resizable buffer.
     pub length: Option<usize>,
     pub element: ElementType,
+}
+
+#[derive(Debug, Default)]
+pub struct Decorations {
+    /// The decorators of the class itself, with their receivers, until they ran.
+    pub class: Vec<(Value, Value)>,
+    pub class_name: Value,
+    pub elements: Vec<ClassElement>,
+    /// Functions from `addInitializer`, for all elements but fields.
+    pub for_instances: Vec<Value>,
+    pub for_statics: Vec<Value>,
+    pub for_class: Vec<Value>,
+    /// How many decorators have run.
+    pub applied: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElementKind {
+    Field,
+    Accessor,
+    Method(MethodKind),
+}
+
+#[derive(Debug)]
+pub struct ClassElement {
+    pub kind: ElementKind,
+    pub is_static: bool,
+    /// A private name too.
+    pub key: Value,
+    /// The method, the getter or setter, or the getter of an `accessor`.
+    pub value: Value,
+    /// Of an `accessor`.
+    pub setter: Value,
+    pub decorators: Vec<(Value, Value)>,
+    /// Functions that change the first value of a field.
+    pub initializers: Vec<Value>,
+    /// Functions from `addInitializer`, for a field.
+    pub added: Vec<Value>,
+}
+
+impl ClassElement {
+    pub fn new(kind: ElementKind, is_static: bool, key: Value) -> Self {
+        let nothing = Value::Undefined;
+        Self {
+            kind,
+            is_static,
+            key,
+            value: nothing,
+            setter: nothing,
+            decorators: Vec::new(),
+            initializers: Vec::new(),
+            added: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
