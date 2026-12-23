@@ -19,7 +19,7 @@ use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
-use super::writing::{Orientation, WritingMode};
+use super::writing::{Combine, Orientation, WritingMode};
 use super::{
     AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
     Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, VerticalAlign,
@@ -242,6 +242,7 @@ pub enum Value {
     TextAlign(TextAlign),
     WritingMode(WritingMode),
     Orientation(Orientation),
+    Combine(Combine),
     UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
@@ -1166,7 +1167,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::TextCombine => {
-            keyword(&mut cursor, &[("none", Value::Flag(false)), ("all", Value::Flag(true))])?
+            let words = [("none", Combine::None), ("all", Combine::All), ("digits", Combine::Digits(2))];
+            let mut value = keyword(&mut cursor, &words)?;
+            cursor.skip_whitespace();
+            if matches!(value, Combine::Digits(_)) && !cursor.is_empty() {
+                let most = number(&mut cursor)?;
+                value = Combine::Digits([2, 3, 4].into_iter().find(|n| f32::from(*n) == most)?);
+            }
+            Value::Combine(value)
         }
         Longhand::UnicodeBidi => keyword(
             &mut cursor,

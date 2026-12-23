@@ -205,7 +205,7 @@ impl Layout<'_> {
     /// `outer` has the floats around the box. It is at the parent's content
     /// area horizontally, and at the top of this box vertically.
     fn block_in(&self, node: &BoxNode, space: Space, outer: Option<&mut Flow>) -> LaidOut {
-        if let (BoxContent::Turned(..), None) = (&node.content, space.turned) {
+        if space.turned.is_none() && node.across().is_some() {
             return self.turned(node, space);
         }
         let style = &node.style;
@@ -436,10 +436,7 @@ impl Layout<'_> {
     #[inline(never)]
     fn emptied_height(&self, node: &BoxNode, width: f32, limits: (f32, f32)) -> Option<f32> {
         let style = &node.style;
-        if node.replaced.is_some()
-            || matches!(node.content, BoxContent::Turned(..))
-            || !style.containment(false).height
-        {
+        if node.replaced.is_some() || node.across().is_some() || !style.containment(false).height {
             return None;
         }
         let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
@@ -464,7 +461,15 @@ impl Layout<'_> {
             return natural.used_width(style, (Some(basis.0), basis.1), &inset, Some(available));
         }
         if let BoxContent::Turned(inner, _) = &node.content {
-            return self.turned_content(node, inner, basis, available, sizing);
+            if node.across().is_some() {
+                return self.turned_content(node, inner, basis, available, sizing);
+            }
+            if inner.node.is_some() {
+                let sizing = if style.is_item { sizing } else { Sizing::ShrinkToFit };
+                let edges = crate::block::inset(&inner.style, basis.0);
+                let horizontal = edges.left + edges.right;
+                return self.content_width(inner, basis, available - horizontal, sizing) + horizontal;
+            }
         }
         if let BoxContent::Captioned(parts) = &node.content {
             let own = self.captioned_width(parts, basis, available);
@@ -831,7 +836,7 @@ impl Layout<'_> {
                 .map(|b| self.outer_intrinsic(b, intrinsic))
                 .fold(0.0, f32::max)
         };
-        let is_turned = matches!(node.content, BoxContent::Turned(..));
+        let is_turned = node.across().is_some();
         let emptied = node.replaced.is_none() && !is_turned && node.style.containment(false).width;
         let width = match (&node.content, node.replaced) {
             _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
@@ -851,7 +856,10 @@ impl Layout<'_> {
             },
             (BoxContent::Table(table), _) => self.table_intrinsic(table, intrinsic, node.style.is_item),
             (BoxContent::Captioned(parts), _) => self.captioned_intrinsic(parts, intrinsic),
-            (BoxContent::Turned(inner, _), _) => self.turned_width(node, inner),
+            (BoxContent::Turned(inner, _), _) => match is_turned {
+                true => self.turned_width(node, inner),
+                false => self.turned_length(inner, intrinsic),
+            },
             (BoxContent::Parts(_), _) => 0.0,
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {

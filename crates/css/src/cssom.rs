@@ -12,7 +12,7 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
-use crate::values::writing::Orientation;
+use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
     LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, VerticalAlign,
@@ -605,7 +605,11 @@ impl ComputedStyle {
                 Orientation::Upright => "upright",
                 Orientation::Sideways => "sideways",
             }),
-            "text-combine-upright" => on(self.text.combines, "all", "none"),
+            "text-combine-upright" => match self.text.combines {
+                Combine::None => word("none"),
+                Combine::All => word("all"),
+                Combine::Digits(most) => format!("digits {most}"),
+            },
             "unicode-bidi" => word(match self.unicode_bidi {
                 UnicodeBidi::Normal => "normal",
                 UnicodeBidi::Embed => "embed",

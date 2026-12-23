@@ -63,6 +63,16 @@ pub enum Orientation {
     Sideways,
 }
 
+/// What is as wide as one letter in vertical lines, and written across them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Combine {
+    #[default]
+    None,
+    All,
+    /// Numbers with at most this many digits.
+    Digits(u8),
+}
+
 #[cfg(test)]
 mod tests {
     use super::WritingMode::*;

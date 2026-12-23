@@ -164,10 +164,13 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     };
     // Lines can end on both sides of boxes, even next to a no-break space.
     let atomics = events.iter().filter_map(|event| match event {
-        Event::Atomic { end, .. } => Some(*end),
+        Event::Atomic { end, node } => Some((*end, node.is_combined)),
         _ => None,
     });
     let has_atomics = atomics.clone().next().is_some();
+    // Text in the place of one letter breaks like one.
+    let letters: Vec<usize> =
+        atomics.clone().filter(|(_, is_letter)| *is_letter).map(|(end, _)| end).collect();
     // A row of spaces of any kind stays together, unless asked not to.
     let wide_space = |c| c == '\t' || (c != ' ' && hangs(c));
     let has_wide = text.contains(wide_space);
@@ -184,7 +187,7 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     let mut stand_in = String::with_capacity(text.len());
     let mut places: Vec<(usize, usize)> = Vec::new();
     let mut found = Vec::new();
-    for end in atomics {
+    for (end, _) in atomics.filter(|(_, is_letter)| !is_letter) {
         let start = end - OBJECT_REPLACEMENT.len_utf8();
         // Except for what is there to prevent that.
         let glues = |c| {
@@ -213,8 +216,10 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool) -> Vec<(usize, bool)
     let mut done = 0;
     let copy = |from: usize, to: usize, stand_in: &mut String, places: &mut Vec<(usize, usize)>| {
         for (at, c) in text[from..to].char_indices() {
-            stand_in.push(c);
-            places.push((stand_in.len(), from + at + c.len_utf8()));
+            let end = from + at + c.len_utf8();
+            let is_letter = c == OBJECT_REPLACEMENT && letters.contains(&end);
+            stand_in.push(if is_letter { 'a' } else { c });
+            places.push((stand_in.len(), end));
         }
     };
     for (range, rules) in special {

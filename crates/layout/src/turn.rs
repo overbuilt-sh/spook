@@ -9,12 +9,16 @@
 //! Known gap: `shape-outside` in vertical text.
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
-use crate::boxes::{BoxContent, BoxNode};
+use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
 use crate::replaced::Proportion;
 use crate::{Cut, Fragment, FragmentContent, Rect, Segment};
+use spook_css::transform::TransformStyle;
+use spook_css::writing::Combine;
 use spook_css::{
-    AspectRatio, ComputedStyle, Display, Edges, Float, LengthPercentage, Position, Size, WritingMode,
+    AspectRatio, ComputedStyle, Display, Edges, Float, LengthPercentage, LineHeight, Position, Size,
+    TextAlign, WritingMode,
 };
+use spook_dom::NodeId;
 use std::rc::Rc;
 
 impl Rect {
@@ -46,6 +50,11 @@ pub fn turn<T: Copy>(sides: Edges<T>, from: WritingMode, to: WritingMode) -> Edg
         sides[usize::from(same.unwrap_or(side))]
     };
     Edges { top: seen(0), right: seen(1), bottom: seen(2), left: seen(3) }
+}
+
+/// Whether the first line for one is where the last is for the other.
+fn turn_ends_block(from: WritingMode, to: WritingMode) -> bool {
+    from.side(0) == to.side(2)
 }
 
 fn turn_size([width, height]: [f32; 2], from: WritingMode, to: WritingMode) -> [f32; 2] {
@@ -93,6 +102,7 @@ pub fn outer_style(style: &ComputedStyle) -> Rc<ComputedStyle> {
     (outer.float, outer.clear) = (style.float, style.clear);
     (outer.is_item, outer.was_inline) = (style.is_item, style.was_inline);
     (outer.flex, outer.grid) = (style.flex.clone(), style.grid.clone());
+    outer.margin = style.margin.clone();
     outer.vertical_align = style.vertical_align.clone();
     outer.z_index = style.z_index;
     outer.into()
@@ -102,13 +112,24 @@ impl Layout<'_> {
     /// Lays out a box whose content is turned.
     #[inline(never)]
     pub fn turned(&self, node: &BoxNode, space: Space) -> LaidOut {
-        let BoxContent::Turned(inner, _) = &node.content else { return self.block(node, space) };
+        let Some(inner) = node.across() else { return self.block(node, space) };
         let own = content_size(&node.style.width, Some(space.width), 0.0, &node.style);
         let mut given = self.turned_space(node, inner, space);
         let is_filled = self.fills(node, space.sizing);
         given.turned =
             Some([space.exact_width.is_some() || own.is_some() || is_filled, space.exact_height.is_some()]);
-        self.block(node, given)
+        let mut laid = self.block(node, given);
+        if node.is_combined {
+            // What is too wide for one letter is squeezed.
+            let wide = self.intrinsic(inner, Intrinsic::Max);
+            let size = laid.fragment.rect.width;
+            if wide > size {
+                laid.fragment.style = change(&laid.fragment.style, |style| {
+                    style.transform = Some(TransformStyle::squeezed(size / wide, inner.style.rtl).into());
+                });
+            }
+        }
+        laid
     }
 
     /// Lays out the content of such a box, now that its size is known.
@@ -121,33 +142,50 @@ impl Layout<'_> {
         width: f32,
         height: f32,
     ) -> Contents {
+        let BoxContent::Turned(_, around) = node.content else { return Contents::default() };
+        let edges = inset(&node.style, space.width);
         let writing = inner.style.writing;
         let [is_wide, is_high] = space.turned.unwrap_or_default();
         let across = is_wide.then_some(width);
         // Cuts go through the lines in there, so there are none.
         let was_cutting = self.cutting.replace(false);
+        let mut contents = Contents { height, ..Contents::default() };
         let mut fragments = match inner.node {
+            _ if node.across().is_none() => {
+                let vertical = edges.top + edges.bottom;
+                let is_definite = space.exact_height.is_some()
+                    || content_size(&node.style.height, space.height, vertical, &node.style).is_some();
+                let mut given = inner_space(width, is_definite.then_some(height));
+                (given.isolated, given.exact_width) = (true, Some(width));
+                let laid = self.block(inner, given);
+                contents.height = laid.fragment.rect.height;
+                // Blocks can follow each other the other way.
+                let is_reversed = turn_ends_block(around, writing);
+                let from = |line: f32| if is_reversed { contents.height - line } else { line };
+                contents.first_baseline = laid.first_baseline.map(from);
+                contents.last_baseline = laid.last_baseline.map(from);
+                match inner.node {
+                    None => laid.fragment.children,
+                    Some(_) => vec![laid.fragment],
+                }
+            }
             None => self.block(inner, inner_space(height, across)).fragment.children,
             // A table is a box of its own in there.
             Some(_) => {
-                let margin = inner.style.margin.map(|m| m.resolve(height).unwrap_or(0.0));
                 let mut given = table_space(height, across);
-                given.exact_width = is_high.then_some((height - margin.left - margin.right).max(0.0));
-                given.exact_height = across.map(|across| (across - margin.top - margin.bottom).max(0.0));
-                let mut laid = self.block(inner, given);
-                laid.fragment.shift([laid.margin.left, laid.margin.top]);
-                vec![laid.fragment]
+                given.exact_width = is_high.then_some(height);
+                given.exact_height = across;
+                vec![self.block(inner, given).fragment]
             }
         };
         self.cutting.set(was_cutting);
         // The box around adds its own border and padding, but not as these see
         // them.
-        let BoxContent::Turned(_, around) = node.content else { return Contents::default() };
-        let edges = inset(&node.style, space.width);
         let seen = turn(edges, around, writing);
         let shift = [seen.left - edges.left, seen.top - edges.top];
         fragments.iter_mut().for_each(|fragment| fragment.shift(shift));
-        Contents { fragments, height, ..Contents::default() }
+        contents.fragments = fragments;
+        contents
     }
 
     /// The width of the content of such a box. `available` is what is left for
@@ -200,10 +238,14 @@ impl Layout<'_> {
         let most = content_size(&style.max_height, space.height, vertical, style);
         let room = (room - margin.top - margin.bottom - vertical).max(0.0).min(most.unwrap_or(f32::INFINITY));
         let basis = Some(space.height.unwrap_or(screen));
+        let fitting = || {
+            let longest = self.turned_length(inner, Intrinsic::Max);
+            if longest <= room { longest } else { self.turned_length(inner, Intrinsic::Min).max(room) }
+        };
         let down = |size: &Size| match size {
-            Size::MinContent => Some(self.intrinsic(inner, Intrinsic::Min)),
-            Size::MaxContent => Some(self.intrinsic(inner, Intrinsic::Max)),
-            Size::FitContent => Some(self.fit_content(inner, room)),
+            Size::MinContent => Some(self.turned_length(inner, Intrinsic::Min)),
+            Size::MaxContent => Some(self.turned_length(inner, Intrinsic::Max)),
+            Size::FitContent => Some(fitting()),
             Size::Stretch => space.height.map(|_| room),
             size => content_size(size, basis, vertical, style),
         };
@@ -219,12 +261,12 @@ impl Layout<'_> {
                 let by_ratio = proportion.zip(width).filter(|_| own.is_none());
                 let least = match (&style.min_height, by_ratio) {
                     (Size::Auto, Some(_)) if !style.overflow_y.scrolls() => {
-                        self.intrinsic(inner, Intrinsic::Min)
+                        self.turned_length(inner, Intrinsic::Min)
                     }
                     (size, _) => down(size).unwrap_or(0.0),
                 };
                 own.or(by_ratio.map(|(proportion, width)| proportion.down(width)))
-                    .unwrap_or_else(|| self.fit_content(inner, room))
+                    .unwrap_or_else(fitting)
                     .min(down(&style.max_height).unwrap_or(f32::INFINITY))
                     .max(least)
             }
@@ -258,14 +300,74 @@ impl Layout<'_> {
         self.turned_extent(inner, height)
     }
 
-    /// How much room the content takes up across its lines.
-    fn turned_extent(&self, inner: &BoxNode, height: f32) -> f32 {
-        if inner.node.is_none() {
-            return self.measure(inner, inner_space(height, None)).height;
+    /// How long the lines in there naturally are.
+    pub fn turned_length(&self, inner: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        match inner.node {
+            None => self.intrinsic(inner, intrinsic),
+            Some(_) => self.outer_intrinsic(inner, intrinsic),
         }
-        let margin = inner.style.margin.map(|m| m.resolve(height).unwrap_or(0.0));
-        self.measure(inner, table_space(height, None)).height + margin.top + margin.bottom
     }
+
+    /// How much room the content takes up across its lines.
+    pub fn turned_extent(&self, inner: &BoxNode, height: f32) -> f32 {
+        let is_table = inner.node.is_some();
+        let space = if is_table { table_space(height, None) } else { inner_space(height, None) };
+        self.measure(inner, space).height
+    }
+}
+
+/// Text of which some is written across vertical lines, in the place of one
+/// letter: <https://drafts.csswg.org/css-writing-modes/#text-combine>
+pub fn combined(text: &str, node: NodeId, style: &Rc<ComputedStyle>, around: WritingMode) -> Vec<Item> {
+    let is_digit = |c: char| c.is_ascii_digit();
+    let mut parts = Vec::new();
+    match style.text.combines {
+        Combine::Digits(most) => {
+            let mut rest = text;
+            while let Some(first) = rest.chars().next() {
+                let starts = is_digit(first);
+                let end = rest.find(|c| is_digit(c) != starts).unwrap_or(rest.len());
+                parts.push((&rest[..end], starts && end <= usize::from(most)));
+                rest = &rest[end..];
+            }
+        }
+        _ => parts.push((text, !text.bytes().all(|b| b.is_ascii_whitespace()))),
+    }
+    let mut plain = ComputedStyle::clone(style);
+    plain.text.combines = Combine::None;
+    let plain = Rc::new(plain);
+    let item = |(text, is_one): (&str, bool)| {
+        let text = text.to_owned();
+        Item::Inline(match is_one {
+            true => InlineItem::Atomic(letter(text, node, &plain, around).into()),
+            false => InlineItem::Text { text, node: Some(node), style: plain.clone() },
+        })
+    };
+    parts.into_iter().filter(|(text, _)| !text.is_empty()).map(item).collect()
+}
+
+/// A box the size of one letter with horizontal text.
+fn letter(text: String, node: NodeId, parent: &ComputedStyle, around: WritingMode) -> BoxNode {
+    let mut style = ComputedStyle::inheriting(parent);
+    style.unicode_bidi = parent.unicode_bidi;
+    let size = style.font_size;
+    style.display = Display::InlineBlock;
+    style.writing = WritingMode::HorizontalTb;
+    style.line_height = LineHeight::Px(size);
+    style.text.letter_spacing = LengthPercentage::ZERO;
+    style.text_indent = LengthPercentage::ZERO;
+    style.text_align = TextAlign::Center;
+    style.text.align_last = None;
+    style.white_space.wraps = false;
+    let length = Size::Fixed(LengthPercentage::Px(size));
+    (style.width, style.height) = (length.clone(), length);
+    let style = Rc::new(style);
+    let inner = inner_style(&style);
+    let content = InlineItem::Text { text, node: Some(node), style: inner.clone() };
+    let inner = BoxNode::new(None, inner, BoxContent::Inlines(vec![content]));
+    let mut node = BoxNode::new(None, style.turned(around), BoxContent::Turned(inner.into(), around));
+    node.is_combined = true;
+    node
 }
 
 /// What the content of a turned box is given.
@@ -276,7 +378,7 @@ pub fn inner_space(height: f32, width: Option<f32>) -> Space {
     space
 }
 
-/// The same for a table, which has margins, borders and a size of its own.
+/// The same for a table, which has borders and a size of its own.
 fn table_space(height: f32, width: Option<f32>) -> Space {
     Space::new(height, width, Sizing::ShrinkToFit, true)
 }
@@ -297,9 +399,9 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
             *cells = cells.iter().map(|cell| cell.turned(inner, inside, page)).collect();
         }
         FragmentContent::Lines(segments) => {
-            // These are relative to the table.
+            let [x, y] = [fragment.rect.x, fragment.rect.y];
             let turned = segments.iter().map(|segment| Segment {
-                rect: segment.rect.turned(size, writing, page),
+                rect: segment.rect.translate(x, y).turned(size, writing, page),
                 horizontal: segment.horizontal != writing.is_vertical(),
                 border: segment.border,
             });

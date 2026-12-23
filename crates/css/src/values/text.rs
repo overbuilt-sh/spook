@@ -1,7 +1,7 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
 use super::decoration::UnderlinePosition;
-use super::writing::Orientation;
+use super::writing::{Combine, Orientation};
 use super::{LengthPercentage, TextAlign};
 use std::rc::Rc;
 
@@ -34,8 +34,7 @@ pub struct TextStyle {
     /// Whether underlines stop around letters that they would cross.
     pub skips_ink: bool,
     pub orientation: Orientation,
-    /// Whether all of the text is as wide as one letter in vertical lines.
-    pub combines: bool,
+    pub combines: Combine,
 }
 
 impl Default for TextStyle {
@@ -57,7 +56,7 @@ impl Default for TextStyle {
             underline_position: UnderlinePosition::Auto,
             skips_ink: true,
             orientation: Orientation::Mixed,
-            combines: false,
+            combines: Combine::None,
         }
     }
 }

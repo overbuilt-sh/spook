@@ -532,7 +532,7 @@ impl ComputedStyle {
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
-        for property in [Longhand::Direction, Longhand::WritingMode] {
+        for property in [Longhand::Direction, Longhand::WritingMode, Longhand::TextOrientation] {
             if let Some(winner) = declarations.iter().rev().find(|d| d.property == property) {
                 style.apply(winner, &context);
             }
@@ -837,6 +837,10 @@ impl ComputedStyle {
                 | Longhand::UnderlineOffset
                 | Longhand::UnderlinePosition
                 | Longhand::SkipInk
+                | Longhand::Direction
+                | Longhand::WritingMode
+                | Longhand::TextOrientation
+                | Longhand::TextCombine
         ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
@@ -937,7 +941,7 @@ impl ComputedStyle {
             (Longhand::Direction, Value::Flag(rtl)) => self.rtl = *rtl,
             (Longhand::WritingMode, Value::WritingMode(writing)) => self.writing = *writing,
             (Longhand::TextOrientation, Value::Orientation(value)) => self.text.orientation = *value,
-            (Longhand::TextCombine, Value::Flag(all)) => self.text.combines = *all,
+            (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,

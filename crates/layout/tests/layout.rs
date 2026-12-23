@@ -643,7 +643,7 @@ fn lengths(css: &str, body: &str) -> Vec<usize> {
 fn generated_content() {
     assert_eq!(
         lengths("p::before{content:'abc'} p::after{content:open-quote attr(id)}", "<p id=xy>a"),
-        [3, 1, 1, 2]
+        [3, 1, 3]
     );
     let css = "p::before{content:'';display:block;width:30px;height:10px}";
     assert_eq!(texts(css, "<p>a"), [[0.0, 10.0, 10.0, 20.0]]);
@@ -939,4 +939,21 @@ fn turned_boxes_fit_their_lines() {
     let css = "#p{position:relative;height:90px;width:80px;writing-mode:vertical-rl}\
                #t{position:absolute;right:10px;top:20px;bottom:30px;width:15px;writing-mode:horizontal-tb}";
     assert_eq!(boxes(css, "<div id=p><div id=t></div></div>", "t"), [[55.0, 20.0, 15.0, 40.0]]);
+}
+
+#[test]
+fn boxes_with_parallel_lines_keep_their_axes() {
+    // Blocks go the other way in there, but lines are as long as around it.
+    let css = "#p{writing-mode:vertical-rl;height:80px} #c{writing-mode:vertical-lr} #i{margin-left:30px;width:20px}";
+    let body = "<div id=p><div id=c><div id=i></div></div></div>";
+    assert_eq!(boxes(css, body, "c"), [[0.0, 0.0, 50.0, 80.0]]);
+    assert_eq!(boxes(css, body, "i"), [[30.0, 0.0, 20.0, 80.0]]);
+}
+
+#[test]
+fn combined_text_takes_the_place_of_one_letter() {
+    let css = "#v{writing-mode:vertical-rl;width:20px} span{text-combine-upright:all}";
+    assert_eq!(boxes(css, "<div id=v>a<span>1234</span>b</div>", "v"), [[0.0, 0.0, 20.0, 40.0]]);
+    let css = "#v{writing-mode:vertical-rl;width:20px;text-combine-upright:digits 2}";
+    assert_eq!(boxes(css, "<div id=v>12</div>", "v"), [[0.0, 0.0, 20.0, 20.0]]);
 }

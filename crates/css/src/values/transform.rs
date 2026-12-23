@@ -66,6 +66,15 @@ fn translation([x, y, z]: [f32; 3]) -> Matrix {
 }
 
 impl TransformStyle {
+    /// Makes something this many times as wide, from its left or right side.
+    pub fn squeezed(by: f32, from_right: bool) -> Self {
+        let mut matrix = IDENTITY;
+        matrix[0][0] = by;
+        let side = LengthPercentage::Percent(if from_right { 100.0 } else { 0.0 });
+        let origin = Some([side, LengthPercentage::ZERO, LengthPercentage::ZERO]);
+        Self { scale: Some(Transform::Matrix(matrix.into())), origin, ..Self::default() }
+    }
+
     pub fn is_none(&self) -> bool {
         self.translate.is_none() && self.rotate.is_none() && self.scale.is_none() && self.list.is_empty()
     }

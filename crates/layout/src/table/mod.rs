@@ -142,7 +142,8 @@ impl Layout<'_> {
         };
         let space = |cell: &Cell| Space {
             exact_width: Some(cell_width(cell)),
-            ignore_height: true,
+            // This is how long the lines of a turned cell are.
+            ignore_height: cell.node.across().is_none(),
             ..Space::new((width - 2.0 * across).max(0.0), None, Sizing::ShrinkToFit, true)
         };
         let mut measured: Vec<Measured> = table
@@ -268,6 +269,9 @@ impl Layout<'_> {
         area: Rect,
         row: &Row,
     ) -> Fragment {
+        if let Some(inner) = cell.node.across() {
+            return self.finish_turned_cell(&cell.node, inner, space, area);
+        }
         let (mut fragment, natural, baseline) = match laid {
             Some(laid) => {
                 let natural = laid.fragment.rect.height;
@@ -297,6 +301,27 @@ impl Layout<'_> {
         for child in &mut fragment.children {
             child.shift([0.0, offset]);
         }
+        fragment
+    }
+
+    /// The same for a cell that is turned, where `vertical-align` goes across
+    /// its own lines.
+    #[inline(never)]
+    fn finish_turned_cell(&self, node: &BoxNode, inner: &BoxNode, space: Space, area: Rect) -> Fragment {
+        let edges = inset(&node.style, space.width);
+        let exact = Space { exact_width: Some(area.width), exact_height: Some(area.height), ..space };
+        let mut fragment = self.block(node, exact).fragment;
+        let height = (area.height - edges.top - edges.bottom).max(0.0);
+        let free = area.width - edges.left - edges.right - self.turned_extent(inner, height);
+        let content = node.style.flex.align_content;
+        let offset = match node.style.vertical_align {
+            _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free.max(0.0)),
+            VerticalAlign::Middle => free.max(0.0) / 2.0,
+            VerticalAlign::Bottom => free.max(0.0),
+            _ => 0.0,
+        };
+        fragment.rect = area;
+        fragment.children.iter_mut().for_each(|child| child.shift([0.0, offset]));
         fragment
     }
 

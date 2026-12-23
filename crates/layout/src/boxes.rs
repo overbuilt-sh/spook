@@ -5,10 +5,11 @@ use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
-use crate::turn::{change, inner_style, outer_style};
+use crate::turn::{change, combined, inner_style, outer_style};
 use crate::{Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::text::TextTransform;
+use spook_css::writing::Combine;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
     StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
@@ -31,6 +32,8 @@ pub struct BoxNode {
     pub columns: Option<u32>,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
+    /// Whether this is text in the place of one letter.
+    pub is_combined: bool,
     pub cache: Cache,
 }
 
@@ -81,6 +84,18 @@ pub enum InlineItem {
 }
 
 impl BoxNode {
+    /// The content of a box whose lines go across those around it.
+    pub fn across(&self) -> Option<&Self> {
+        match &self.content {
+            BoxContent::Turned(inner, around)
+                if inner.style.writing.is_vertical() != around.is_vertical() =>
+            {
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this only has text or blocks in it.
     pub fn is_plain(&self) -> bool {
         matches!(self.content, BoxContent::Inlines(_) | BoxContent::Blocks(_))
@@ -172,6 +187,7 @@ impl BoxNode {
             marker: None,
             columns: None,
             is_centered: false,
+            is_combined: false,
             cache: Cache::default(),
         }
     }
@@ -248,7 +264,7 @@ impl Builder<'_> {
         if style.writing == self.writing {
             return self.straight(source, style);
         }
-        if style.display.is_table_part() && style.display != Display::Cell {
+        if style.display.is_table_part() && !matches!(style.display, Display::Cell | Display::Caption) {
             let writing = self.writing;
             return self.straight(source, &change(style, |style| style.writing = writing));
         }
@@ -257,7 +273,10 @@ impl Builder<'_> {
         }
         let around = std::mem::replace(&mut self.writing, style.writing);
         if style.display.is_table() {
-            let inner = self.straight(source, &style.turned(style.writing));
+            let own = change(&style.turned(style.writing), |style| {
+                style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
+            });
+            let inner = self.straight(source, &own);
             self.writing = around;
             BoxNode::new(None, outer_style(style), BoxContent::Turned(inner.into(), around))
         } else {
@@ -334,6 +353,7 @@ impl Builder<'_> {
                 _ => None,
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
+            is_combined: false,
             cache: Cache::default(),
         }
     }
@@ -376,8 +396,14 @@ impl Builder<'_> {
         let around = self.counters.descend(style.containment(false).style);
         match source {
             Source::Element(id) => {
+                let is_adjusted = self.adjusted.iter().any(|(node, _)| *node == id);
                 let part = |pick: fn(&Parts) -> &Option<Rc<ComputedStyle>>| {
-                    style.parts.as_ref().and_then(|parts| pick(parts).clone())
+                    let part = style.parts.as_ref().and_then(|parts| pick(parts).clone())?;
+                    // What the page has from the body goes for these as well.
+                    let is_own = !is_adjusted
+                        || part.display != Display::Inline
+                        || part.writing != self.styles[&id].writing;
+                    Some(if is_own { part } else { change(&part, |part| part.writing = style.writing) })
                 };
                 if let Some(style) = part(|parts| &parts.before) {
                     self.child(Source::Generated(id), &style, open, items);
@@ -494,6 +520,10 @@ impl Builder<'_> {
             let (text, style) = (text.to_owned(), style.clone());
             (!text.is_empty()).then_some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
         };
+        if style.text.combines != Combine::None && self.writing.stacks_letters() {
+            self.letter = None;
+            return items.extend(combined(text, id, style, self.writing));
+        }
         if self.letter.is_none() || text.bytes().all(|b| b.is_ascii_whitespace()) {
             return items.extend(plain(text));
         }
@@ -517,6 +547,7 @@ impl Builder<'_> {
     /// Adds what a `content` property says.
     fn generated(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
         let Some(content) = style.generated.content.clone() else { return };
+        let mut whole = String::new();
         for item in content.iter() {
             let text = match item {
                 ContentItem::Text(text) => text.to_string(),
@@ -538,14 +569,16 @@ impl Builder<'_> {
                 }
                 ContentItem::Image(address) => {
                     if let Some(node) = self.picture(id, address, style) {
+                        self.text(&std::mem::take(&mut whole), id, style, items);
                         self.letter = None;
                         items.push(Item::Inline(InlineItem::Atomic(node.into())));
                     }
                     continue;
                 }
             };
-            self.text(&text, id, style, items);
+            whole.push_str(&text);
         }
+        self.text(&whole, id, style, items);
     }
 
     /// A box for a picture that is not an element of its own.
@@ -585,7 +618,11 @@ impl Builder<'_> {
             let text = " ".to_owned();
             content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
         } else if let Some(text) = self.counter_styles.marker(&item.list_style, self.counters.list_item()) {
-            content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+            if style.text.combines != Combine::None && self.writing.stacks_letters() {
+                content = combined(&text, id, &style, self.writing);
+            } else {
+                content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+            }
         }
         self.letter = letter;
         if content.is_empty() {
