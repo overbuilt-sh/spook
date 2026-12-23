@@ -239,7 +239,10 @@ impl Vm {
                     return Ok(true);
                 }
             }
-            (Kind::Namespace(_), PropertyKey::Atom(atom)) if self.heap[atom].kind != AtomKind::Private => {
+            (Kind::Namespace(_), _) => {
+                if self.is_private_key(key) {
+                    return Ok(false);
+                }
                 let Some(current) = self.get_own_property(object, key)? else { return Ok(false) };
                 let Slot::Data(value) = current.slot else { return Ok(false) };
                 let is_symbol = self.heap.is_symbol(key);
@@ -250,7 +253,6 @@ impl Vm {
                     && descriptor.writable.is_none_or(|w| w != is_symbol)
                     && same_value);
             }
-            (Kind::Namespace(_), _) => return Ok(false),
             (Kind::Host(Host { class: Some(class), .. }), _) => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
@@ -669,7 +671,7 @@ impl Vm {
                     return Ok(self.typed_array_get(object, index).is_none());
                 }
             }
-            Kind::Namespace(_) if !self.heap.is_symbol(key) => return Ok(!self.namespace_has(object, key)?),
+            Kind::Namespace(_) => return Ok(!self.namespace_has(object, key)?),
             Kind::Host(Host { class: Some(class), .. }) => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
@@ -709,6 +711,7 @@ impl Vm {
     pub fn own_keys(&mut self, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let mut keys = Vec::new();
         let mut names = Vec::new();
+        self.evaluate_deferred(object)?;
         match &self.heap[object].kind {
             Kind::Proxy(_) => return self.proxy_own_keys(object),
             Kind::Namespace(n) => {
@@ -1151,6 +1154,9 @@ impl Vm {
 
     fn namespace_property(&mut self, object: ObjectId, key: PropertyKey) -> JsResult<Option<Property>> {
         let PropertyKey::Atom(atom) = self.namespace_key(key) else { return Ok(None) };
+        if self.is_name_of_export(object, atom) {
+            self.evaluate_deferred(object)?;
+        }
         let Kind::Namespace(namespace) = &self.heap[object].kind else { return Ok(None) };
         let Some((_, environment, slot)) = namespace.exports.iter().find(|(name, ..)| *name == atom) else {
             return Ok(self.ordinary_own_property(object, key));
@@ -1162,6 +1168,23 @@ impl Vm {
             return self.throw_reference(&format!("Cannot access '{name}' before initialization"));
         }
         Ok(Some(Property::data(value, Flags::ENUMERABLE.with(Flags::WRITABLE, true))))
+    }
+
+    /// Runs the module of a namespace that waited for being used.
+    fn evaluate_deferred(&mut self, object: ObjectId) -> JsResult<()> {
+        match &self.heap[object].kind {
+            Kind::Namespace(namespace) if namespace.is_deferred => {
+                let module = ModuleId(namespace.module);
+                self.evaluate_now(module)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The opposite of `IsSymbolLikeNamespaceKey`. Promises look for `then`, which must not evaluate.
+    fn is_name_of_export(&self, object: ObjectId, name: crate::heap::Atom) -> bool {
+        let is_deferred = matches!(&self.heap[object].kind, Kind::Namespace(n) if n.is_deferred);
+        self.heap[name].kind == AtomKind::String && !(is_deferred && name == self.names.then)
     }
 
     /// Exports are named by strings even if they look like indices.
@@ -1176,6 +1199,11 @@ impl Vm {
 
     fn namespace_has(&mut self, object: ObjectId, key: PropertyKey) -> JsResult<bool> {
         let key = self.namespace_key(key);
+        if let PropertyKey::Atom(atom) = key
+            && self.is_name_of_export(object, atom)
+        {
+            self.evaluate_deferred(object)?;
+        }
         let Kind::Namespace(namespace) = &self.heap[object].kind else { return Ok(false) };
         if let PropertyKey::Atom(atom) = key
             && namespace.exports.iter().any(|(name, ..)| *name == atom)

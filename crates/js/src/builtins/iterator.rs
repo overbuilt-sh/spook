@@ -21,6 +21,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.methods(
         prototype,
         &[
+            ("chunks", 1, |vm, call| grouped(vm, call, HelperKind::Chunks)),
             ("drop", 1, |vm, call| limited(vm, call, HelperKind::Drop)),
             ("every", 1, |vm, call| {
                 let found = search(vm, call, false)?;
@@ -58,6 +59,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 }
                 Ok(vm.new_array(values).into())
             }),
+            ("windows", 1, |vm, call| grouped(vm, call, HelperKind::Windows)),
         ],
     );
     let names = vm.names;
@@ -262,6 +264,77 @@ fn limited(vm: &mut Vm, call: &Call, kind: HelperKind) -> JsResult {
     let helper =
         IteratorHelper { iterator: record.iterator, next: record.next, counter, ..blank_helper(kind) };
     Ok(new_helper(vm, helper))
+}
+
+/// Windows that never fill up are left out, unless this is their mode.
+const ALLOW_PARTIAL: u8 = 1;
+
+/// `chunks` and `windows`
+fn grouped(vm: &mut Vm, call: &Call, kind: HelperKind) -> JsResult {
+    let object = this_iterator(vm, call)?;
+    let (counter, mode) = match group_size(vm, call, kind) {
+        Ok(found) => found,
+        Err(error) => return vm.close_after_error(object.into(), error),
+    };
+    let record = direct(vm, object)?;
+    let helper =
+        IteratorHelper { iterator: record.iterator, next: record.next, counter, mode, ..blank_helper(kind) };
+    Ok(new_helper(vm, helper))
+}
+
+fn group_size(vm: &mut Vm, call: &Call, kind: HelperKind) -> JsResult<(f64, u8)> {
+    let size = match call.arg(vm, 0) {
+        Value::Number(size) if size.fract() == 0.0 => size,
+        _ => return vm.throw_type("The size must be an integer"),
+    };
+    if !(1.0..=f64::from(u32::MAX)).contains(&size) {
+        return vm.throw_range("The size is out of range");
+    }
+    let undersized = call.arg(vm, 1);
+    if kind == HelperKind::Chunks || undersized.is_undefined() {
+        return Ok((size, 0));
+    }
+    if let Value::String(text) = undersized {
+        let text = vm.heap.string(text);
+        if text.is("only-full") {
+            return Ok((size, 0));
+        }
+        if text.is("allow-partial") {
+            return Ok((size, ALLOW_PARTIAL));
+        }
+    }
+    vm.throw_type("The second argument must be 'only-full' or 'allow-partial'")
+}
+
+fn step_group(vm: &mut Vm, id: ObjectId, record: IteratorRecord) -> JsResult<Option<Value>> {
+    if record.iterator.is_undefined() {
+        return Ok(None);
+    }
+    loop {
+        vm.tick()?;
+        let value = vm.iterator_step(record)?;
+        let Some(state) = helper(vm, id) else { return Ok(None) };
+        let size = state.counter as usize;
+        let Some(value) = value else {
+            // The iterator is finished, even if there is something left to give.
+            state.iterator = Value::Undefined;
+            let left = std::mem::take(&mut state.rest);
+            let is_shown = match state.kind {
+                HelperKind::Chunks => !left.is_empty(),
+                _ => state.mode == ALLOW_PARTIAL && !left.is_empty() && left.len() < size,
+            };
+            return Ok(is_shown.then(|| vm.new_array(left).into()));
+        };
+        if state.rest.len() == size {
+            state.rest.remove(0);
+        }
+        state.rest.push(value);
+        if state.rest.len() == size {
+            let is_chunk = state.kind == HelperKind::Chunks;
+            let group = if is_chunk { std::mem::take(&mut state.rest) } else { state.rest.clone() };
+            return Ok(Some(vm.new_array(group).into()));
+        }
+    }
 }
 
 fn is_too_large(count: f64) -> bool {
@@ -646,6 +719,7 @@ fn step_helper(vm: &mut Vm, id: ObjectId) -> JsResult<Option<Value>> {
             }
         },
         HelperKind::Zip => step_zip(vm, id),
+        HelperKind::Chunks | HelperKind::Windows => step_group(vm, id, record),
     }
 }
 

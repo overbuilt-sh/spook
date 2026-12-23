@@ -59,7 +59,7 @@ impl Parser<'_> {
     }
 
     /// The module specifier and its attributes.
-    fn from_clause(&mut self) -> Result<u32> {
+    fn from_clause(&mut self, phase: Phase) -> Result<u32> {
         let T::String(specifier) = self.token.kind else { return self.unexpected() };
         self.advance()?;
         let mut kind = None;
@@ -90,9 +90,9 @@ impl Parser<'_> {
             self.advance()?;
         }
         let requests = &mut self.ast.module.requests;
-        let index = requests.iter().position(|r| *r == (specifier, kind));
+        let index = requests.iter().position(|r| *r == (specifier, kind, phase));
         Ok(index.unwrap_or_else(|| {
-            requests.push((specifier, kind));
+            requests.push((specifier, kind, phase));
             requests.len() - 1
         }) as u32)
     }
@@ -110,7 +110,27 @@ impl Parser<'_> {
     fn import_declaration(&mut self) -> Result<()> {
         self.advance()?;
         let mut entries = Vec::new();
-        if !matches!(self.token.kind, T::String(_)) {
+        let mut phase = Phase::Evaluation;
+        let first = self.token;
+        if self.at_word(Name::DEFER) && self.peek()?.kind == T::Star {
+            self.advance()?;
+            phase = Phase::Defer;
+        } else if self.at_word(Name::SOURCE) && matches!(self.peek()?.kind, T::Word(_)) {
+            self.advance()?;
+            // `import source from "…"` is not for the source.
+            if !self.at_word(Name::FROM) || self.peek()?.kind == T::Word(Name::FROM) {
+                phase = Phase::Source;
+            }
+            let (name, at) = match phase {
+                Phase::Source => (ImportName::Source, self.token.start),
+                _ => (ImportName::Name(Name::DEFAULT), first.start),
+            };
+            let local = if phase == Phase::Source { self.binding_identifier()? } else { Name::SOURCE };
+            entries.push((name, local, at));
+        }
+        if !entries.is_empty() {
+            self.expect_word(Name::FROM)?;
+        } else if !matches!(self.token.kind, T::String(_)) {
             let mut more = true;
             if matches!(self.token.kind, T::Word(_)) {
                 let at = self.token.start;
@@ -144,7 +164,7 @@ impl Parser<'_> {
             }
             self.expect_word(Name::FROM)?;
         }
-        let request = self.from_clause()?;
+        let request = self.from_clause(phase)?;
         self.semicolon()?;
         for (name, local, at) in entries {
             self.declare_lexical(local, BindingKind::Import, at, 0)?;
@@ -160,7 +180,7 @@ impl Parser<'_> {
                 name = Some(self.module_export_name()?.0);
             }
             self.expect_word(Name::FROM)?;
-            let request = self.from_clause()?;
+            let request = self.from_clause(Phase::Evaluation)?;
             self.semicolon()?;
             match name {
                 Some(name) => {
@@ -218,7 +238,7 @@ impl Parser<'_> {
         }
         self.advance()?;
         if self.eat_word(Name::FROM)? {
-            let request = self.from_clause()?;
+            let request = self.from_clause(Phase::Evaluation)?;
             for (name, exported, _) in list {
                 self.ast.module.indirect_exports.push((exported, request, ImportName::Name(name)));
             }

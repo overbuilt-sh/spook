@@ -147,7 +147,7 @@ impl Vm {
         Ok(Some(Property { slot, flags }))
     }
 
-    fn is_private_key(&self, key: PropertyKey) -> bool {
+    pub(crate) fn is_private_key(&self, key: PropertyKey) -> bool {
         matches!(key, PropertyKey::Atom(atom) if self.heap.is_private(atom))
     }
 

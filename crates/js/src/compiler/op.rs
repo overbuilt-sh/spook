@@ -1,4 +1,4 @@
-use crate::syntax::ast::{BinaryOp, MethodKind};
+use crate::syntax::ast::{BinaryOp, MethodKind, Phase};
 
 /// How a finished `yield` was resumed, as pushed above the value sent in.
 pub const RESUME_NEXT: f64 = 0.0;
@@ -319,7 +319,7 @@ pub enum Op {
     TemplateObject(u32),
     RegExp(u32),
     /// `specifier options -> promise`
-    ImportCall,
+    ImportCall(Phase),
     ImportMeta,
 
     NewDisposableStack,

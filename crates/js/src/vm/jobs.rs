@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::heap::{Capability, Completion, Promise, PromiseState, Reaction};
+use crate::syntax::ast::Phase;
 
 /// Work for when the running script is finished.
 #[derive(Clone, Debug)]
@@ -26,6 +27,7 @@ pub(crate) enum Job {
     /// Link and evaluate a module whose dependencies have loaded.
     Import {
         module: ModuleId,
+        phase: Phase,
         capability: Capability,
         error: Option<Value>,
     },
@@ -295,9 +297,9 @@ impl Vm {
                 self.heap.recent.extend(&arguments);
                 self.call(function, Value::Undefined, &arguments)?;
             }
-            Job::Import { module, capability, error } => {
+            Job::Import { module, phase, capability, error } => {
                 self.heap.recent.extend([capability.promise, capability.resolve, capability.reject]);
-                self.finish_import(module, capability, error)?;
+                self.finish_import(module, phase, capability, error)?;
             }
             Job::Finalize(registry) => {
                 self.keep(registry.into());

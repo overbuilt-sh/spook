@@ -742,12 +742,18 @@ impl Parser<'_> {
 
     fn import_expression(&mut self) -> Result<ExprId> {
         let start = self.advance()?.start;
+        let mut phase = Phase::Evaluation;
         if self.eat(T::Dot)? {
-            if !self.at_word(Name::META) || !self.is_module {
+            if self.eat_word(Name::DEFER)? {
+                phase = Phase::Defer;
+            } else if self.eat_word(Name::SOURCE)? {
+                phase = Phase::Source;
+            } else if !self.at_word(Name::META) || !self.is_module {
                 return self.error(start, "Cannot use 'import.meta' outside a module");
+            } else {
+                self.advance()?;
+                return Ok(self.expr(Expr::ImportMeta, start));
             }
-            self.advance()?;
-            return Ok(self.expr(Expr::ImportMeta, start));
         }
         self.expect(T::LParen)?;
         let (specifier, options) = self.with_in(|p| {
@@ -760,7 +766,7 @@ impl Parser<'_> {
             p.expect(T::RParen)?;
             Ok((specifier, options))
         })?;
-        Ok(self.expr(Expr::ImportCall { specifier, options }, start))
+        Ok(self.expr(Expr::ImportCall { phase, specifier, options }, start))
     }
 
     fn array_literal(&mut self) -> Result<ExprId> {

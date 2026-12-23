@@ -211,7 +211,7 @@ impl Compiler<'_> {
                 self.emit(Op::GetSuper);
             }
             Expr::SuperCall(arguments) => self.super_call(arguments, at)?,
-            Expr::ImportCall { specifier, options } => {
+            Expr::ImportCall { phase, specifier, options } => {
                 self.expr(*specifier)?;
                 match options {
                     Some(options) => self.expr(*options)?,
@@ -220,7 +220,7 @@ impl Compiler<'_> {
                     }
                 }
                 self.at(at);
-                self.emit(Op::ImportCall);
+                self.emit(Op::ImportCall(*phase));
             }
             Expr::OptionalChain(inner) => {
                 self.unit.chains.push(Vec::new());

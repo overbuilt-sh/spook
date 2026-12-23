@@ -616,7 +616,7 @@ impl Resolver<'_> {
                     self.internal_reference(Name::NEW_TARGET);
                     self.elements(arguments)?;
                 }
-                Expr::ImportCall { specifier, options } => {
+                Expr::ImportCall { specifier, options, .. } => {
                     if let Some(options) = options {
                         self.expr(*options)?;
                     }

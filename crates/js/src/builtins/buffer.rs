@@ -147,6 +147,16 @@ impl Vm {
     }
 
     /// An `ArrayBuffer` with these bytes.
+    /// Makes sure that the memory of a new typed array stays as it is.
+    pub(crate) fn make_buffer_immutable(&mut self, array: ObjectId) {
+        if let Kind::TypedArray(view) = &self.heap[array].kind {
+            let buffer = view.buffer;
+            if let Kind::ArrayBuffer(buffer) = &mut self.heap[buffer].kind {
+                buffer.is_immutable = true;
+            }
+        }
+    }
+
     pub fn new_array_buffer(&mut self, bytes: Vec<u8>) -> ObjectId {
         let prototype = self.intrinsics().array_buffer_prototype;
         self.heap.new_object(Some(prototype), new_buffer(bytes))

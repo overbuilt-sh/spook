@@ -13,6 +13,11 @@ pub enum ModuleSource {
     /// The text, and the address that it came from in the end. Its own imports
     /// are relative to that.
     Moved(String, String),
+    /// What an import with the type "bytes" gets.
+    Bytes(Vec<u8>),
+    /// A module that is not made of text. The object, made with
+    /// `Vm::new_module_source`, is what `import source` gives.
+    Object(ObjectId),
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,

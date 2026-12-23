@@ -10,7 +10,9 @@ pub(super) fn set_up(vm: &mut Vm) {
         promise,
         &[
             ("all", 1, |vm, call| combine(vm, call, Combinator::All)),
+            ("allKeyed", 1, |vm, call| combine_keyed(vm, call, Combinator::All)),
             ("allSettled", 1, |vm, call| combine(vm, call, Combinator::AllSettled)),
+            ("allSettledKeyed", 1, |vm, call| combine_keyed(vm, call, Combinator::AllSettled)),
             ("any", 1, |vm, call| combine(vm, call, Combinator::Any)),
             ("race", 1, |vm, call| combine(vm, call, Combinator::Race)),
             ("reject", 1, |vm, call| {
@@ -155,9 +157,52 @@ fn combine(vm: &mut Vm, call: &Call, combinator: Combinator) -> JsResult {
     vm.or_reject(&capability, result)
 }
 
-// The functions made for each element close over: the array of results, an
-// object that counts what is missing, what to call at the
-// end, the index, and whether it was called already.
+/// `Promise.allKeyed` and `Promise.allSettledKeyed`
+fn combine_keyed(vm: &mut Vm, call: &Call, combinator: Combinator) -> JsResult {
+    let capability = vm.new_capability(call.this)?;
+    let result = combine_keyed_inner(vm, call, combinator, &capability);
+    vm.or_reject(&capability, result)
+}
+
+fn combine_keyed_inner(
+    vm: &mut Vm,
+    call: &Call,
+    combinator: Combinator,
+    capability: &Capability,
+) -> JsResult {
+    let constructor = require_object(vm, call.this)?;
+    let resolve = vm.get(constructor, vm.names.resolve)?;
+    vm.require_callable(resolve)?;
+    let Value::Object(promises) = call.arg(vm, 0) else {
+        return vm.throw_type("The promises must be the properties of an object");
+    };
+    let values = vm.heap.new_object(None, Kind::Ordinary);
+    vm.keep(values.into());
+    let remaining = vm.heap.new_object(None, Kind::Number(1.0));
+    vm.keep(remaining.into());
+    for key in vm.own_keys(promises)? {
+        vm.tick()?;
+        if !vm.get_own_property(promises, key)?.is_some_and(|p| p.flags.enumerable()) {
+            continue;
+        }
+        let value = vm.get(promises, key)?;
+        vm.heap.put(values, key, Value::Undefined, Flags::ALL);
+        let promise = vm.call(resolve, call.this, &[value])?;
+        let key = vm.heap.key_value(key);
+        let handlers = handlers(vm, combinator, capability, [values.into(), remaining.into(), key]);
+        add_remaining(vm, remaining, 1.0);
+        let name = vm.names.then;
+        vm.invoke(promise, name, &handlers)?;
+    }
+    if add_remaining(vm, remaining, -1.0) == 0.0 {
+        finish_all(vm, values, capability.resolve, false)?;
+    }
+    Ok(capability.promise)
+}
+
+// The functions made for each element close over: the array or object of
+// results, an object that counts what is missing, what to call at the end, the
+// index or key, and whether it was called already.
 const VALUES: usize = 0;
 const REMAINING: usize = 1;
 const FINISH: usize = 2;
@@ -184,40 +229,46 @@ fn combine_inner(vm: &mut Vm, call: &Call, combinator: Combinator, capability: &
         if let Kind::Array { length, .. } = &mut vm.heap[values].kind {
             *length = index + 1;
         }
-        // Shared between the two functions of `allSettled`.
-        let called = vm.heap.new_object(None, Kind::Boolean(false));
-        let captures = vec![values.into(), remaining.into(), finish, Value::from(index), called.into()];
-        let (on_fulfilled, on_rejected) = match combinator {
-            Combinator::All => (
-                vm.new_closure(|vm, call| element(vm, call, |_, v| v, false), 1, captures),
-                capability.reject,
-            ),
-            Combinator::Any => (
-                capability.resolve,
-                vm.new_closure(|vm, call| element(vm, call, |_, v| v, true), 1, captures),
-            ),
-            _ => (
-                vm.new_closure(
-                    |vm, call| element(vm, call, |vm, v| settled(vm, v, true), false),
-                    1,
-                    captures.clone(),
-                ),
-                vm.new_closure(
-                    |vm, call| element(vm, call, |vm, v| settled(vm, v, false), false),
-                    1,
-                    captures,
-                ),
-            ),
-        };
+        let own = [values.into(), remaining.into(), Value::from(index)];
+        let handlers = handlers(vm, combinator, capability, own);
         add_remaining(vm, remaining, 1.0);
         index += 1;
-        vm.invoke(promise, name, &[on_fulfilled, on_rejected])?;
+        vm.invoke(promise, name, &handlers)?;
         Ok(())
     })?;
     if combinator != Combinator::Race && add_remaining(vm, remaining, -1.0) == 0.0 {
         finish_all(vm, values, finish, combinator == Combinator::Any)?;
     }
     Ok(capability.promise)
+}
+
+/// What an element calls when it is fulfilled or rejected.
+fn handlers(
+    vm: &mut Vm,
+    combinator: Combinator,
+    capability: &Capability,
+    [values, remaining, index]: [Value; 3],
+) -> [Value; 2] {
+    // Shared between the two functions of `allSettled`.
+    let called = vm.heap.new_object(None, Kind::Boolean(false));
+    let finish = if combinator == Combinator::Any { capability.reject } else { capability.resolve };
+    let captures = vec![values, remaining, finish, index, called.into()];
+    match combinator {
+        Combinator::All => {
+            [vm.new_closure(|vm, call| element(vm, call, |_, v| v, false), 1, captures), capability.reject]
+        }
+        Combinator::Any => {
+            [capability.resolve, vm.new_closure(|vm, call| element(vm, call, |_, v| v, true), 1, captures)]
+        }
+        _ => [
+            vm.new_closure(
+                |vm, call| element(vm, call, |vm, v| settled(vm, v, true), false),
+                1,
+                captures.clone(),
+            ),
+            vm.new_closure(|vm, call| element(vm, call, |vm, v| settled(vm, v, false), false), 1, captures),
+        ],
+    }
 }
 
 fn add_remaining(vm: &mut Vm, counter: ObjectId, by: f64) -> f64 {
@@ -250,8 +301,8 @@ fn element(vm: &mut Vm, call: &Call, convert: fn(&mut Vm, Value) -> Value, as_er
         return Ok(Value::Undefined);
     }
     let value = convert(vm, call.arg(vm, 0));
-    let index = index.as_number().unwrap_or(0.0) as u32;
-    vm.heap.put(values, index, value, Flags::ALL);
+    let key = vm.to_property_key(index)?;
+    vm.heap.put(values, key, value, Flags::ALL);
     if add_remaining(vm, remaining, -1.0) == 0.0 {
         finish_all(vm, values, finish, as_errors)?;
     }

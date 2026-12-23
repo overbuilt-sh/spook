@@ -5,7 +5,7 @@ use crate::compiler::{Source, compile};
 use crate::hash::FastMap;
 use crate::heap::{Atom, Capability, Completion, Namespace, PromiseState, PropertyKey, Reaction};
 use crate::host::ModuleSource;
-use crate::syntax::ast::{FunctionId, ImportName};
+use crate::syntax::ast::{FunctionId, ImportName, Phase};
 use crate::syntax::names::Name;
 use crate::syntax::scope::ScopeId;
 use crate::syntax::{Goal, ParseOptions, parse, resolve};
@@ -32,12 +32,14 @@ enum Status {
 enum ExportName {
     Name(Atom),
     Namespace,
+    Source,
 }
 
 #[derive(Debug)]
 struct Request {
     specifier: String,
     kind: Option<String>,
+    phase: Phase,
     /// Known once the graph is being loaded.
     module: Option<ModuleId>,
 }
@@ -66,6 +68,9 @@ pub(crate) struct Module {
     indirect_exports: Vec<(Atom, usize, ExportName)>,
     star_exports: Vec<usize>,
     namespace: Option<ObjectId>,
+    deferred_namespace: Option<ObjectId>,
+    /// What `import source` gives, if there is such a thing.
+    source: Option<ObjectId>,
     meta: Option<ObjectId>,
     error: Option<Value>,
     // State of the depth-first walks.
@@ -95,6 +100,8 @@ impl Module {
             indirect_exports: Vec::new(),
             star_exports: Vec::new(),
             namespace: None,
+            deferred_namespace: None,
+            source: None,
             meta: None,
             error: None,
             index: 0,
@@ -115,7 +122,7 @@ pub(crate) struct Modules {
     /// By realm, address and type.
     by_address: FastMap<(u32, ModuleKey), ModuleId>,
     /// Imports whose graph is still loading.
-    waiting: Vec<(ModuleId, Capability)>,
+    waiting: Vec<(ModuleId, Phase, Capability)>,
     async_counter: u32,
 }
 
@@ -138,15 +145,15 @@ impl Modules {
         for module in self.list.iter().filter(|module| module.realm == realm) {
             module.trace(m);
         }
-        let waiting = self.waiting.iter().filter(|(id, _)| self[*id].realm == realm);
-        waiting.for_each(|(_, c)| c.trace(m));
+        let waiting = self.waiting.iter().filter(|(id, ..)| self[*id].realm == realm);
+        waiting.for_each(|(.., c)| c.trace(m));
     }
 
     /// Lets go of the modules of a realm that is gone. Their numbers stay.
     pub fn forget(&mut self, realm: u32) {
         self.by_address.retain(|(of, _), _| *of != realm);
         let list = &self.list;
-        self.waiting.retain(|(id, _)| list[id.0 as usize].realm != realm);
+        self.waiting.retain(|(id, ..)| list[id.0 as usize].realm != realm);
         for module in self.list.iter_mut().filter(|module| module.realm == realm) {
             *module = Module::new(String::new(), u32::MAX);
         }
@@ -157,7 +164,7 @@ impl Trace for Module {
     fn trace(&self, m: &mut Marker<'_>) {
         self.code.iter().for_each(|c| m.code(c));
         self.environment.iter().for_each(|e| m.environment(*e));
-        let objects = [self.coroutine, self.namespace, self.meta];
+        let objects = [self.coroutine, self.namespace, self.deferred_namespace, self.source, self.meta];
         objects.iter().flatten().for_each(|o| m.object(*o));
         self.error.iter().for_each(|e| m.value(*e));
         self.local_exports.iter().for_each(|(name, _)| m.atom(*name));
@@ -175,9 +182,17 @@ impl Trace for Module {
 /// `ResolvedBinding`
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Resolution {
-    Found(ModuleId, Option<u32>),
+    Found(ModuleId, Binding),
     Missing,
     Ambiguous,
+}
+
+/// What an export stands for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Binding {
+    Variable(u32),
+    Namespace(Phase),
+    Source,
 }
 
 type ModuleKey = (String, Option<String>);
@@ -189,7 +204,7 @@ impl Vm {
     /// host's hooks, then evaluates it. Returns the promise of its namespace.
     pub fn import(&mut self, specifier: &str, referrer: &str) -> JsResult<ObjectId> {
         self.enter(|vm| {
-            let promise = vm.start_import(specifier, referrer, None)?;
+            let promise = vm.start_import(specifier, referrer, None, Phase::Evaluation)?;
             vm.to_object(promise)
         })
     }
@@ -203,7 +218,7 @@ impl Vm {
             let id = vm.add_module((address.to_owned(), None));
             vm.fill_module(id, None, ModuleSource::Ready(source.to_owned()));
             vm.load_requests(vec![id]);
-            vm.modules.waiting.push((id, capability));
+            vm.modules.waiting.push((id, Phase::Evaluation, capability));
             vm.settle_waiting();
             vm.to_object(capability.promise)
         })
@@ -242,14 +257,22 @@ impl Vm {
         });
     }
 
-    fn start_import(&mut self, specifier: &str, referrer: &str, kind: Option<String>) -> JsResult {
+    fn start_import(
+        &mut self,
+        specifier: &str,
+        referrer: &str,
+        kind: Option<String>,
+        phase: Phase,
+    ) -> JsResult {
         let constructor = self.intrinsics().promise.into();
         let capability = self.new_capability(constructor)?;
         match self.hooks.resolve_module(self.realm, specifier, referrer) {
             Ok(address) => {
                 let id = self.load_module((address, kind));
-                self.load_requests(vec![id]);
-                self.modules.waiting.push((id, capability));
+                if phase != Phase::Source {
+                    self.load_requests(vec![id]);
+                }
+                self.modules.waiting.push((id, phase, capability));
                 self.settle_waiting();
             }
             Err(message) => {
@@ -296,8 +319,11 @@ impl Vm {
                 match address {
                     Ok(address) => {
                         let requested = self.in_realm(realm, |vm| vm.load_module((address, kind)));
-                        self.modules[id].requests[index].module = Some(requested);
-                        pending.push(requested);
+                        let request = &mut self.modules[id].requests[index];
+                        request.module = Some(requested);
+                        if request.phase != Phase::Source {
+                            pending.push(requested);
+                        }
                     }
                     Err(message) => {
                         let error = self.new_error(ErrorKind::Type, &message);
@@ -316,6 +342,20 @@ impl Vm {
 
     fn fill_module(&mut self, id: ModuleId, kind: Option<&str>, source: ModuleSource) {
         let text = match source {
+            ModuleSource::Bytes(bytes) if kind == Some("bytes") => {
+                let array = self.new_uint8_array(bytes);
+                self.make_buffer_immutable(array);
+                return self.value_module(id, array.into());
+            }
+            ModuleSource::Bytes(_) => {
+                let error = self.new_error(ErrorKind::Type, "The module is not text");
+                return self.fail_module(id, error.into());
+            }
+            ModuleSource::Object(source) => {
+                self.modules[id].source = Some(source);
+                self.modules[id].status = Status::Unlinked;
+                return;
+            }
             ModuleSource::Pending => return,
             ModuleSource::Failed(message) => {
                 let error = self.new_error(ErrorKind::Type, &message);
@@ -329,7 +369,14 @@ impl Vm {
         };
         let result = match kind {
             None => self.parse_module(id, &text),
-            Some("json") => self.json_module(id, &text),
+            Some("json") => {
+                self.parse_json(&JsString::from(&*text)).map(|value| self.value_module(id, value))
+            }
+            Some("text") => {
+                let text = self.new_string(&text);
+                self.value_module(id, text);
+                Ok(())
+            }
             Some(kind) => self.throw_type(&format!("Unknown module type '{kind}'")),
         };
         if let Err(Error::Exception(error)) = result {
@@ -337,15 +384,14 @@ impl Vm {
         }
     }
 
-    fn json_module(&mut self, id: ModuleId, text: &str) -> JsResult<()> {
-        let value = self.parse_json(&JsString::from(text))?;
+    /// `CreateDefaultExportSyntheticModule`
+    fn value_module(&mut self, id: ModuleId, value: Value) {
         let environment = self.heap.new_environment(None, vec![value]);
         let default = self.names.default;
         let module = &mut self.modules[id];
         module.environment = Some(environment);
         module.local_exports = vec![(default, 0)];
         module.status = Status::Unlinked;
-        Ok(())
     }
 
     fn parse_module(&mut self, id: ModuleId, text: &str) -> JsResult<()> {
@@ -366,6 +412,7 @@ impl Vm {
         let mut export = |name: ImportName| match name {
             ImportName::Name(name) => ExportName::Name(atom(name)),
             ImportName::Namespace => ExportName::Namespace,
+            ImportName::Source => ExportName::Source,
         };
         let info = &ast.module;
         let text = |name: Name| ast.names.get(name).to_string();
@@ -388,7 +435,12 @@ impl Vm {
         module.requests = info
             .requests
             .iter()
-            .map(|(name, kind)| Request { specifier: text(*name), kind: kind.map(text), module: None })
+            .map(|(name, kind, phase)| Request {
+                specifier: text(*name),
+                kind: kind.map(text),
+                phase: *phase,
+                module: None,
+            })
             .collect();
         module.has_await = info.has_top_level_await;
         module.environment = Some(environment);
@@ -400,34 +452,33 @@ impl Vm {
     /// Queues the evaluation of imports that have everything they need.
     fn settle_waiting(&mut self) {
         let waiting = std::mem::take(&mut self.modules.waiting);
-        for (id, capability) in waiting {
-            match self.graph_state(id) {
-                Ok(true) => {
-                    self.jobs.push_back(Job::Import { module: id, capability, error: None });
+        for (module, phase, capability) in waiting {
+            let error = match self.graph_state(module, phase) {
+                Ok(true) => None,
+                Ok(false) => {
+                    self.modules.waiting.push((module, phase, capability));
+                    continue;
                 }
-                Ok(false) => self.modules.waiting.push((id, capability)),
-                Err(error) => {
-                    self.jobs.push_back(Job::Import { module: id, capability, error: Some(error) });
-                }
-            }
+                Err(error) => Some(error),
+            };
+            self.jobs.push_back(Job::Import { module, phase, capability, error });
         }
     }
 
     /// Whether everything reachable has loaded, or the first error.
-    fn graph_state(&self, root: ModuleId) -> Result<bool, Value> {
+    fn graph_state(&self, root: ModuleId, phase: Phase) -> Result<bool, Value> {
         let mut seen = vec![false; self.modules.list.len()];
-        let mut pending = vec![root];
+        let mut pending = vec![(root, phase)];
         let mut complete = true;
-        while let Some(id) = pending.pop() {
-            if std::mem::replace(&mut seen[id.0 as usize], true) {
-                continue;
-            }
+        while let Some((id, phase)) = pending.pop() {
             let module = &self.modules[id];
             match module.status {
                 Status::Loading => complete = false,
                 Status::Failed => return Err(module.error.unwrap_or_default()),
-                Status::Unlinked => {
-                    pending.extend(module.requests.iter().rev().filter_map(|r| r.module));
+                Status::Unlinked if phase != Phase::Source && !seen[id.0 as usize] => {
+                    seen[id.0 as usize] = true;
+                    let requests = module.requests.iter().rev();
+                    pending.extend(requests.filter_map(|r| Some((r.module?, r.phase))));
                 }
                 _ => {}
             }
@@ -439,26 +490,34 @@ impl Vm {
     pub(crate) fn finish_import(
         &mut self,
         id: ModuleId,
+        phase: Phase,
         capability: Capability,
         error: Option<Value>,
     ) -> JsResult<()> {
-        let result = match error {
-            Some(error) => Err(Error::Exception(error)),
-            None => self.link_module(id),
+        let result = match (error, phase) {
+            (Some(error), _) => Err(Error::Exception(error)),
+            (None, Phase::Source) => self.source_of(id).map(|source| Some(source.into())),
+            (None, _) => self.link_module(id).map(|()| None),
         };
         match result {
-            Ok(()) => {
-                let promise = self.evaluate_module(id)?;
-                let namespace = self.new_closure(
-                    import_finished,
-                    0,
-                    vec![Value::from(id.0), capability.resolve, capability.reject],
-                );
-                let reaction = Reaction::Then {
-                    capability: None,
-                    on_fulfilled: namespace,
-                    on_rejected: capability.reject,
+            Ok(Some(source)) => {
+                self.call(capability.resolve, Value::Undefined, &[source])?;
+            }
+            Ok(None) => {
+                let promise = match phase {
+                    Phase::Defer => self.evaluate_asynchronous(id)?,
+                    _ => Some(self.evaluate_module(id)?),
                 };
+                let is_deferred = phase == Phase::Defer;
+                let captures =
+                    vec![Value::from(id.0), capability.resolve, capability.reject, is_deferred.into()];
+                let finish = self.new_closure(import_finished, 0, captures);
+                let Some(promise) = promise else {
+                    self.call(finish, Value::Undefined, &[])?;
+                    return Ok(());
+                };
+                let reaction =
+                    Reaction::Then { capability: None, on_fulfilled: finish, on_rejected: capability.reject };
                 self.add_reaction(promise, reaction);
             }
             Err(Error::Exception(error)) => {
@@ -470,16 +529,126 @@ impl Vm {
         Ok(())
     }
 
+    /// `GetModuleSource`
+    fn source_of(&mut self, id: ModuleId) -> JsResult<ObjectId> {
+        match self.modules[id].source {
+            Some(source) => Ok(source),
+            None => {
+                let message = format!("The module '{}' has no source object", self.modules[id].address);
+                self.throw(ErrorKind::Syntax, &message)
+            }
+        }
+    }
+
+    // `import defer`.
+
+    /// `IsModuleSCCEvaluated`
+    fn is_evaluated(&self, id: ModuleId) -> bool {
+        let root = self.modules[id].cycle_root.unwrap_or(id);
+        self.modules[root].status == Status::Evaluated
+    }
+
+    /// The modules that a module needs before it can run.
+    fn dependencies(&self, id: ModuleId) -> impl DoubleEndedIterator<Item = (ModuleId, Phase)> + '_ {
+        let requests = self.modules[id].requests.iter().filter(|r| r.phase != Phase::Source);
+        requests.filter_map(|r| Some((r.module?, r.phase)))
+    }
+
+    /// `GatherAsynchronousTransitiveDependencies`: what has to run before a
+    /// deferred module so that it can run without waiting.
+    fn gather_asynchronous(&self, root: ModuleId) -> Vec<ModuleId> {
+        let mut seen = vec![false; self.modules.list.len()];
+        let mut result = Vec::new();
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut seen[id.0 as usize], true) {
+                continue;
+            }
+            let module = &self.modules[id];
+            if self.is_evaluated(id) && (!module.has_await || module.error.is_none()) {
+                continue;
+            }
+            if module.status != Status::Linked || module.has_await {
+                result.push(id);
+            } else {
+                pending.extend(self.dependencies(id).rev().map(|(id, _)| id));
+            }
+        }
+        result
+    }
+
+    /// `ReadyForSyncExecution`
+    fn can_run_now(&self, root: ModuleId) -> bool {
+        let mut seen = vec![false; self.modules.list.len()];
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut seen[id.0 as usize], true) || self.is_evaluated(id) {
+                continue;
+            }
+            let module = &self.modules[id];
+            if module.status != Status::Linked || module.has_await {
+                return false;
+            }
+            pending.extend(self.dependencies(id).map(|(id, _)| id));
+        }
+        true
+    }
+
+    /// `EvaluateModuleSync`
+    pub(crate) fn evaluate_now(&mut self, id: ModuleId) -> JsResult<()> {
+        if self.is_evaluated(id) && self.modules[id].error.is_none() {
+            return Ok(());
+        }
+        if !self.can_run_now(id) {
+            let address = self.modules[id].address.clone();
+            return self.throw_type(&format!("The module '{address}' cannot run at the moment"));
+        }
+        let promise = self.evaluate_module(id)?;
+        self.set_handled(promise);
+        match self.promise_result(promise) {
+            Some(Err(error)) => Err(Error::Exception(error)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Evaluates what a deferred module has to wait for. Returns a promise
+    /// for all of it, or `None` if there is no such thing.
+    fn evaluate_asynchronous(&mut self, id: ModuleId) -> JsResult<Option<ObjectId>> {
+        let modules = self.gather_asynchronous(id);
+        if modules.is_empty() {
+            return Ok(None);
+        }
+        let constructor = self.intrinsics().promise.into();
+        let all = self.new_capability(constructor)?;
+        let remaining = self.heap.new_object(None, Kind::Number(modules.len() as f64));
+        self.keep(all.promise);
+        self.keep(all.resolve);
+        self.keep(all.reject);
+        self.keep(remaining.into());
+        let mut promises = Vec::new();
+        for module in modules {
+            let promise = self.evaluate_module(module)?;
+            self.keep(promise.into());
+            promises.push(promise);
+        }
+        for promise in promises {
+            let on_fulfilled = self.new_closure(one_evaluated, 1, vec![remaining.into(), all.resolve]);
+            let on_rejected = all.reject;
+            self.add_reaction(promise, Reaction::Then { capability: None, on_fulfilled, on_rejected });
+        }
+        self.to_object(all.promise).map(Some)
+    }
+
     // `import()` and `import.meta`.
 
-    pub(crate) fn import_call(&mut self, specifier: Value, options: Value) -> JsResult {
+    pub(crate) fn import_call(&mut self, specifier: Value, options: Value, phase: Phase) -> JsResult {
         let referrer = self.frames.last().map_or_else(String::new, |f| f.code.source.name.clone());
         let result = self.to_js_string(specifier).and_then(|specifier| {
             let kind = self.import_attributes(options)?;
             Ok((specifier.to_string(), kind))
         });
         match result {
-            Ok((specifier, kind)) => self.start_import(&specifier, &referrer, kind),
+            Ok((specifier, kind)) => self.start_import(&specifier, &referrer, kind, phase),
             Err(Error::Exception(error)) => {
                 let promise = self.new_promise();
                 self.reject_promise(promise, error);
@@ -575,12 +744,14 @@ impl Vm {
         seen.push((id, name));
         let module = &self.modules[id];
         if let Some((_, slot)) = module.local_exports.iter().find(|(n, _)| *n == name) {
-            return Ok(Resolution::Found(id, Some(*slot)));
+            return Ok(Resolution::Found(id, Binding::Variable(*slot)));
         }
         if let Some((_, request, from)) = module.indirect_exports.iter().find(|(n, ..)| *n == name) {
+            let phase = module.requests[*request].phase;
             let (from, target) = (*from, self.requested(id, *request));
             return match from {
-                ExportName::Namespace => Ok(Resolution::Found(target, None)),
+                ExportName::Namespace => Ok(Resolution::Found(target, Binding::Namespace(phase))),
+                ExportName::Source => Ok(Resolution::Found(target, Binding::Source)),
                 ExportName::Name(name) => self.resolve_export(target, name, seen),
             };
         }
@@ -626,26 +797,35 @@ impl Vm {
     }
 
     /// `GetModuleNamespace`
-    pub(crate) fn namespace(&mut self, id: ModuleId) -> JsResult<ObjectId> {
-        if let Some(namespace) = self.modules[id].namespace {
+    fn namespace(&mut self, id: ModuleId, phase: Phase) -> JsResult<ObjectId> {
+        let is_deferred = phase == Phase::Defer;
+        let module = &self.modules[id];
+        let known = if is_deferred { module.deferred_namespace } else { module.namespace };
+        if let Some(namespace) = known {
             return Ok(namespace);
         }
         self.check_native_stack()?;
-        let kind = Kind::Namespace(Box::new(Namespace { module: id.0, exports: Vec::new() }));
+        let kind = Kind::Namespace(Box::new(Namespace { module: id.0, is_deferred, exports: Vec::new() }));
         let object = self.heap.new_object(None, kind);
-        self.modules[id].namespace = Some(object);
+        let module = &mut self.modules[id];
+        *(if is_deferred { &mut module.deferred_namespace } else { &mut module.namespace }) = Some(object);
         let mut names = self.exported_names(id);
+        names.retain(|name| !is_deferred || *name != self.names.then);
         names.sort_by_cached_key(|n| self.heap[*n].text.clone());
         names.dedup();
         let mut exports = Vec::new();
         for name in names {
             match self.resolve_export(id, name, &mut Vec::new())? {
-                Resolution::Found(target, Some(slot)) => {
+                Resolution::Found(target, Binding::Variable(slot)) => {
                     exports.extend(self.modules[target].environment.map(|e| (name, e, slot)));
                 }
-                Resolution::Found(target, None) => {
-                    let namespace = self.namespace(target)?;
-                    exports.push((name, self.heap.new_environment(None, vec![namespace.into()]), 0));
+                Resolution::Found(target, binding) => {
+                    // Without a source, using it is an error, like for a variable without a value.
+                    let value = match binding {
+                        Binding::Namespace(phase) => self.namespace(target, phase)?.into(),
+                        _ => self.modules[target].source.map_or(Value::Empty, Value::from),
+                    };
+                    exports.push((name, self.heap.new_environment(None, vec![value]), 0));
                 }
                 Resolution::Missing | Resolution::Ambiguous => {}
             }
@@ -653,7 +833,7 @@ impl Vm {
         if let Kind::Namespace(namespace) = &mut self.heap[object].kind {
             namespace.exports = exports;
         }
-        let tag = self.new_string("Module");
+        let tag = self.new_string(if is_deferred { "Deferred Module" } else { "Module" });
         self.heap.put(object, self.names.sym_to_string_tag, tag, Flags::NONE);
         self.heap[object].extensible = false;
         Ok(object)
@@ -683,8 +863,8 @@ impl Vm {
         module.ancestor = index;
         index += 1;
         stack.push(id);
-        for request in 0..self.modules[id].requests.len() {
-            let required = self.requested(id, request);
+        let dependencies: Vec<_> = self.dependencies(id).map(|(id, _)| id).collect();
+        for required in dependencies {
             index = self.link_inner(required, stack, index)?;
             if self.modules[required].status == Status::Linking {
                 let ancestor = self.modules[required].ancestor;
@@ -714,18 +894,23 @@ impl Vm {
         let Some(environment) = self.modules[id].environment else { return Ok(()) };
         for index in 0..self.modules[id].imports.len() {
             let import = &self.modules[id].imports[index];
-            let (name, slot) = (import.name, import.slot);
-            let target = self.requested(id, import.request);
+            let (name, slot, request) = (import.name, import.slot, import.request);
+            let target = self.requested(id, request);
             let value = match name {
-                ExportName::Namespace => self.namespace(target)?.into(),
+                ExportName::Namespace => {
+                    let phase = self.modules[id].requests[request].phase;
+                    self.namespace(target, phase)?.into()
+                }
+                ExportName::Source => self.source_of(target)?.into(),
                 ExportName::Name(name) => {
                     let resolution = self.resolve_export(target, name, &mut Vec::new())?;
                     match self.check_resolution(resolution, target, name)? {
-                        (module, Some(slot)) => {
+                        (module, Binding::Variable(slot)) => {
                             let environment = self.modules[module].environment.unwrap_or(environment);
                             self.heap.new_object(None, Kind::Reference { environment, slot }).into()
                         }
-                        (module, None) => self.namespace(module)?.into(),
+                        (module, Binding::Namespace(phase)) => self.namespace(module, phase)?.into(),
+                        (module, Binding::Source) => self.source_of(module)?.into(),
                     }
                 }
             };
@@ -746,7 +931,7 @@ impl Vm {
         resolution: Resolution,
         id: ModuleId,
         name: Atom,
-    ) -> JsResult<(ModuleId, Option<u32>)> {
+    ) -> JsResult<(ModuleId, Binding)> {
         let problem = match resolution {
             Resolution::Found(module, slot) => return Ok((module, slot)),
             Resolution::Missing => "does not provide an export named",
@@ -804,6 +989,10 @@ impl Vm {
             Status::Linked => {}
             _ => return Ok(index),
         }
+        if self.modules[id].code.is_none() && self.modules[id].environment.is_none() {
+            let address = self.modules[id].address.clone();
+            return self.throw_type(&format!("The module '{address}' cannot be evaluated"));
+        }
         let module = &mut self.modules[id];
         module.status = Status::Evaluating;
         module.index = index;
@@ -811,8 +1000,17 @@ impl Vm {
         module.pending_dependencies = 0;
         index += 1;
         stack.push(id);
-        for request in 0..self.modules[id].requests.len() {
-            let mut required = self.requested(id, request);
+        let mut dependencies = Vec::new();
+        for (required, phase) in self.dependencies(id) {
+            let modules =
+                if phase == Phase::Defer { self.gather_asynchronous(required) } else { vec![required] };
+            for module in modules {
+                if !dependencies.contains(&module) {
+                    dependencies.push(module);
+                }
+            }
+        }
+        for mut required in dependencies {
             index = self.evaluate_inner(required, stack, index)?;
             if self.modules[required].status == Status::Evaluating {
                 let ancestor = self.modules[required].ancestor;
@@ -964,11 +1162,24 @@ fn captured_module(vm: &Vm, call: &Call) -> ModuleId {
 
 fn import_finished(vm: &mut Vm, call: &Call) -> JsResult {
     let id = captured_module(vm, call);
-    match vm.namespace(id) {
+    let phase = if call.capture(vm, 3) == Value::TRUE { Phase::Defer } else { Phase::Evaluation };
+    match vm.namespace(id, phase) {
         Ok(namespace) => vm.call(call.capture(vm, 1), Value::Undefined, &[namespace.into()]),
         Err(Error::Exception(error)) => vm.call(call.capture(vm, 2), Value::Undefined, &[error]),
         Err(error) => Err(error),
     }
+}
+
+/// Counts the modules that a deferred import waits for.
+fn one_evaluated(vm: &mut Vm, call: &Call) -> JsResult {
+    let Value::Object(remaining) = call.capture(vm, 0) else { return Ok(Value::Undefined) };
+    if let Kind::Number(count) = &mut vm.heap[remaining].kind {
+        *count -= 1.0;
+        if *count == 0.0 {
+            vm.call(call.capture(vm, 1), Value::Undefined, &[])?;
+        }
+    }
+    Ok(Value::Undefined)
 }
 
 fn module_fulfilled(vm: &mut Vm, call: &Call) -> JsResult {

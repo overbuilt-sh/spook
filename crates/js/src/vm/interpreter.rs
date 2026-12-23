@@ -1188,10 +1188,10 @@ impl Vm {
                         let regexp = self.new_regexp(source.clone(), flags.clone(), Rc::clone(program));
                         self.stack.push(regexp.into());
                     }
-                    Op::ImportCall => {
+                    Op::ImportCall(phase) => {
                         let options = self.pop();
                         let specifier = self.pop();
-                        push!(check!(self.import_call(specifier, options)));
+                        push!(check!(self.import_call(specifier, options, phase)));
                     }
                     Op::ImportMeta => push!(check!(self.import_meta())),
                     Op::NewDisposableStack => push!(self.new_disposable_stack()),

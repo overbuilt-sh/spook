@@ -17,10 +17,12 @@
 //! that caused it. Tests for features the engine does not have are skipped.
 //! They count as not passing.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,14 +33,7 @@ use spook_js::{Error, Hooks, Limits, ModuleSource, ObjectId, Value, Vm};
 const UNSUPPORTED: &[(&str, &str)] = &[
     ("ShadowRealm", "not in the standard"),
     ("decorators", "not in the standard"),
-    ("source-phase-imports", "needs WebAssembly modules"),
-    ("source-phase-imports-module-source", "needs WebAssembly modules"),
-    ("import-defer", "not in the standard"),
     ("export-defer", "not in the standard"),
-    ("import-text", "not in the standard"),
-    ("import-bytes", "not in the standard"),
-    ("await-dictionary", "not in the standard"),
-    ("iterator-chunking", "not in the standard"),
     ("tail-call-optimization", "tail calls are not eliminated"),
     ("IsHTMLDDA", "document.all is not supported"),
 ];
@@ -438,9 +433,14 @@ fn skip_reason(metadata: &Metadata) -> Option<String> {
     needs_agents.then(|| "agents: the engine has no threads".to_owned())
 }
 
+/// The specifier of a module that has a source object.
+const MODULE_SOURCE: &str = "<module source>";
+
 /// Loads modules from files and stops tests that take too long.
 struct TestHooks {
     deadline: Instant,
+    /// What `<module source>` stands for.
+    module_source: Rc<Cell<Option<ObjectId>>>,
 }
 
 impl Hooks for TestHooks {
@@ -449,11 +449,25 @@ impl Hooks for TestHooks {
     }
 
     fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
+        if specifier == MODULE_SOURCE {
+            return Ok(specifier.to_owned());
+        }
         let directory = Path::new(referrer).parent().unwrap_or(Path::new(""));
         Ok(directory.join(specifier.trim_start_matches("./")).to_string_lossy().into_owned())
     }
 
-    fn load_module(&mut self, _: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
+    fn load_module(&mut self, _: u32, address: &str, kind: Option<&str>) -> ModuleSource {
+        if address == MODULE_SOURCE
+            && let Some(object) = self.module_source.get()
+        {
+            return ModuleSource::Object(object);
+        }
+        if kind == Some("bytes") {
+            return match std::fs::read(address) {
+                Ok(bytes) => ModuleSource::Bytes(bytes),
+                Err(error) => ModuleSource::Failed(error.to_string()),
+            };
+        }
         match std::fs::read_to_string(address) {
             Ok(text) => ModuleSource::Ready(text),
             Err(error) => ModuleSource::Failed(error.to_string()),
@@ -472,7 +486,9 @@ fn run_mode(
     metadata: &Metadata,
     strict: bool,
 ) -> Result<(), (Status, String)> {
-    let hooks = TestHooks { deadline: Instant::now() + options.timeout };
+    let module_source = Rc::new(Cell::new(None));
+    let deadline = Instant::now() + options.timeout;
+    let hooks = TestHooks { deadline, module_source: Rc::clone(&module_source) };
     let mut vm = Vm::new(
         Box::new(hooks),
         Limits {
@@ -483,6 +499,11 @@ fn run_mode(
     );
     vm.set_host_data(Box::new(Printed::default()));
     add_test_object(&mut vm);
+    let _kept = metadata.features.iter().any(|f| f == "source-phase-imports-module-source").then(|| {
+        let object = new_module_source(&mut vm);
+        module_source.set(Some(object));
+        vm.persist(object.into())
+    });
 
     let is_async = metadata.has_flag("async");
     let mut includes = Vec::new();
@@ -565,6 +586,15 @@ fn error_name(vm: &mut Vm, error: Value) -> Option<String> {
     Some(vm.to_js_string(name).ok()?.to_string())
 }
 
+/// An object like that for the source of a WebAssembly module.
+fn new_module_source(vm: &mut Vm) -> ObjectId {
+    let (constructor, key) = (vm.abstract_module_source(), vm.key("prototype"));
+    let parent = vm.get(constructor, key).ok().and_then(Value::as_object);
+    let prototype = vm.new_object();
+    vm.set_prototype(prototype, parent);
+    vm.new_module_source("Module", prototype)
+}
+
 /// Defines `print` and `$262` in the current realm. Returns `$262`.
 fn add_test_object(vm: &mut Vm) -> ObjectId {
     let global = vm.global();
@@ -594,6 +624,8 @@ fn add_test_object(vm: &mut Vm) -> ObjectId {
         vm.collect_garbage();
         Ok(Value::Undefined)
     });
+    let (name, source) = (vm.key("AbstractModuleSource"), vm.abstract_module_source());
+    vm.define_value(object, name, source.into(), spook_js::Flags::ALL);
     let name = vm.key("global");
     vm.define_value(object, name, global.into(), spook_js::Flags::ALL);
     let name = vm.key("$262");

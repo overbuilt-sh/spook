@@ -243,6 +243,37 @@ fn modules_link_and_run() {
         ),
         (&[("main", "import './missing'")], "rejects TypeError: no missing"),
         (&[("main", "await import('./a')"), ("a", "throw 1")], "rejects 1"),
+        // Deferred modules run once something looks at them, except for what they have to wait for.
+        (
+            &[
+                (
+                    "main",
+                    "import defer * as a from './a'; const { out } = globalThis; out.push('main');
+                    a.then; out.push(a.x, a[Symbol.toStringTag])",
+                ),
+                ("a", "import './b'; globalThis.out.push('a'); export const x = 1"),
+                ("b", "globalThis.out = ['b']; await 1"),
+            ],
+            "b,main,a,1,Deferred Module",
+        ),
+        (
+            &[
+                ("main", "const a = await import.defer('./a'); globalThis.out = 1; a.x"),
+                ("a", "throw out + 1"),
+            ],
+            "rejects 2",
+        ),
+        (
+            &[
+                ("main", "import source from './a' with { type: 'text' }; globalThis.out = source"),
+                ("a", "some text"),
+            ],
+            "some text",
+        ),
+        (
+            &[("main", "import source a from './a'"), ("a", "")],
+            "rejects SyntaxError: The module 'a' has no source object",
+        ),
     ];
     for (modules, expected) in cases {
         assert_eq!(import(modules).1, *expected, "{}", modules[0].1);

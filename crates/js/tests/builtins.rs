@@ -258,3 +258,22 @@ fn errors_and_globals() {
         ("new Function('a', 'b', 'return a + b')(1, 2)", "3"),
     ]);
 }
+
+#[test]
+fn iterators_come_in_groups() {
+    check(&[
+        ("JSON.stringify([...[1, 2, 3].values().chunks(2)])", "[[1,2],[3]]"),
+        ("JSON.stringify([...[1, 2, 3].values().windows(2)])", "[[1,2],[2,3]]"),
+        ("[...[1].values().windows(2)].length", "0"),
+        ("JSON.stringify([...[1].values().windows(2, 'allow-partial')])", "[[1]]"),
+    ]);
+}
+
+#[test]
+fn promises_are_combined_by_name() {
+    check(&[
+        ("Promise.allKeyed({ b: 1, a: Promise.resolve(2) }).then(JSON.stringify)", r#"{"b":1,"a":2}"#),
+        ("Promise.allKeyed({ a: Promise.reject('no') })", "rejects no"),
+        ("Promise.allSettledKeyed({ a: Promise.reject('no') }).then(r => r.a.reason)", "no"),
+    ]);
+}

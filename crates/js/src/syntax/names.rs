@@ -42,7 +42,7 @@ known_names! {
     PROTECTED = "protected", PUBLIC = "public", STATIC = "static", YIELD = "yield",
     // Special in some places.
     AWAIT = "await", ASYNC = "async", OF = "of", GET = "get", SET = "set", AS = "as", FROM = "from",
-    EVAL = "eval", ARGUMENTS = "arguments", TARGET = "target", META = "meta", CONSTRUCTOR = "constructor",
+    EVAL = "eval", ARGUMENTS = "arguments", TARGET = "target", META = "meta", DEFER = "defer", SOURCE = "source", CONSTRUCTOR = "constructor",
     PROTOTYPE = "prototype", PROTO = "__proto__", USE_STRICT = "use strict", UNDEFINED = "undefined",
     EMPTY = "", PRIVATE_CONSTRUCTOR = "#constructor",
     // Bindings that source text cannot name.

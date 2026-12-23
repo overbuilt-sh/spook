@@ -215,6 +215,8 @@ pub enum Kind {
         slot: u32,
     },
     Namespace(Box<Namespace>),
+    /// The source of a module that is not text, with the name of its class.
+    ModuleSource(&'static str),
     ArrayIterator(Box<ArrayIterator>),
     StringIterator {
         string: StringId,
@@ -465,6 +467,8 @@ pub struct MappedArguments {
 #[derive(Debug)]
 pub struct Namespace {
     pub module: u32,
+    /// Whether looking at the exports evaluates the module, as for `import defer`.
+    pub is_deferred: bool,
     /// Sorted by name.
     pub exports: Vec<(Atom, EnvironmentId, u32)>,
 }
@@ -519,6 +523,8 @@ pub enum HelperKind {
     FlatMap,
     Concat,
     Zip,
+    Chunks,
+    Windows,
 }
 
 #[derive(Debug)]
@@ -527,11 +533,12 @@ pub struct IteratorHelper {
     pub iterator: Value,
     pub next: Value,
     pub function: Value,
-    /// Calls so far, or what is left to take or drop.
+    /// Calls so far, what is left to take or drop, or the size of chunks and windows.
     pub counter: f64,
     /// The iterator `flatMap` or `concat` is inside of.
     pub inner: Option<(Value, Value)>,
-    /// What `concat` still has to visit, as iterable and method pairs, or the state of `zip`.
+    /// What `concat` still has to visit, as iterable and method pairs, the state of `zip`, or the
+    /// chunk or window so far.
     pub rest: Vec<Value>,
     pub mode: u8,
     pub started: bool,

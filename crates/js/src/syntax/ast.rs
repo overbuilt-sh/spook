@@ -253,6 +253,7 @@ pub enum Expr {
     SuperIndex(ExprId),
     SuperCall(Vec<Element>),
     ImportCall {
+        phase: Phase,
         specifier: ExprId,
         options: Option<ExprId>,
     },
@@ -518,7 +519,21 @@ pub struct Class {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportName {
     Name(Name),
+    /// All exports, or for `import defer`, a namespace that evaluates the module when it is used.
     Namespace,
+    /// The module's source, from `import source`.
+    Source,
+}
+
+/// How far an import takes a module.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// `import source` loads it, but not what it needs.
+    Source,
+    /// `import defer` also links it.
+    Defer,
+    #[default]
+    Evaluation,
 }
 
 #[derive(Clone, Debug)]
@@ -532,7 +547,7 @@ pub struct ImportEntry {
 #[derive(Clone, Debug, Default)]
 pub struct ModuleInfo {
     /// Specifiers with their `type` attribute, if any.
-    pub requests: Vec<(Name, Option<Name>)>,
+    pub requests: Vec<(Name, Option<Name>, Phase)>,
     pub imports: Vec<ImportEntry>,
     /// Exported name to local name.
     pub local_exports: Vec<(Name, Name)>,

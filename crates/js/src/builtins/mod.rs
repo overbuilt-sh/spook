@@ -14,6 +14,7 @@ mod intl;
 mod iterator;
 mod json;
 mod math;
+mod module_source;
 mod number;
 mod object;
 mod promise;
