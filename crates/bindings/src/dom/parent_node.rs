@@ -13,9 +13,8 @@ pub const CHILD_UNSCOPABLE: &[&str] = &["after", "before", "remove", "replaceWit
 pub const ELEMENT_UNSCOPABLE: &[&str] =
     &["after", "append", "before", "prepend", "remove", "replaceChildren", "replaceWith", "slot"];
 
-fn elements(document: &Document, node: NodeId) -> impl DoubleEndedIterator<Item = NodeId> {
-    let found: Vec<NodeId> = document.children(node).filter(|n| document.element(*n).is_some()).collect();
-    found.into_iter()
+fn elements(document: &Document, node: NodeId) -> impl Iterator<Item = NodeId> {
+    document.children(node).filter(|n| document.element(*n).is_some())
 }
 
 /// <https://dom.spec.whatwg.org/#interface-parentnode>
@@ -33,7 +32,13 @@ pub const PARENT_NODE: &[Member] = &[
     }),
     Get("lastElementChild", |cx| {
         let node = cx.this_node()?;
-        let child = elements(&cx.world.document.borrow(), node).next_back();
+        let child = {
+            let document = cx.world.document.borrow();
+            let last = document.last_child(node);
+            last.and_then(
+                |n| if document.element(n).is_some() { Some(n) } else { document.previous_element(n) },
+            )
+        };
         cx.wrap_opt(child)
     }),
     Get("childElementCount", |cx| {

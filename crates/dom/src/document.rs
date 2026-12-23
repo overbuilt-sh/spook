@@ -147,7 +147,15 @@ impl Document {
         self.first_child(self.root).is_none()
     }
 
-    pub fn create(&mut self, data: NodeData) -> NodeId {
+    pub fn create(&mut self, mut data: NodeData) -> NodeId {
+        // A template has its content from the start:
+        // https://html.spec.whatwg.org/multipage/scripting.html#the-template-element
+        if let NodeData::Element(element) = &mut data
+            && element.is_html("template")
+            && element.extra.as_ref().is_none_or(|extra| extra.content.is_none())
+        {
+            element.extra_mut().content = Some(self.add(NodeData::Fragment));
+        }
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(data);
         if is_shadow_root {
@@ -621,6 +629,10 @@ impl Document {
             doomed.extend(self.attached(id));
         }
         for id in doomed {
+            // What was attached may be gone already, and its place taken.
+            if !self.contains(id) {
+                continue;
+            }
             let slot = &mut self.slots[id.index as usize];
             slot.node = None;
             slot.generation = slot.generation.wrapping_add(1);

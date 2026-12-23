@@ -1106,16 +1106,8 @@ pub const TEMPLATE: Interface = html(
     "HTMLTemplateElement",
     &[
         Get("content", |cx| {
-            let node = cx.this_node()?;
-            let known = element::with(cx, |e| e.extra.as_ref().and_then(|e| e.content))?;
-            let content = known.unwrap_or_else(|| {
-                let content = mutation::create_in(cx, node, NodeData::Fragment);
-                if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
-                    element.extra_mut().content = Some(content);
-                }
-                content
-            });
-            cx.wrap(content)
+            let content = element::with(cx, |e| e.extra.as_ref().and_then(|e| e.content))?;
+            cx.wrap_opt(content)
         }),
         Reflect("shadowRootMode", "shadowrootmode", Enum(&["open", "closed"], "", "")),
         Reflect("shadowRootDelegatesFocus", "shadowrootdelegatesfocus", Bool),

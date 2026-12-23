@@ -170,3 +170,13 @@ fn ranges_follow_changes() {
         ],
     );
 }
+
+#[test]
+fn templates_made_by_scripts_have_content() {
+    let mut page = Page::new("", &[]);
+    let source = "const t = document.createElement('template'); t.innerHTML = '<p>a</p>b';
+        const c = t.cloneNode(true), n = t.cloneNode();
+        console.log(t.childNodes.length, t.content.childNodes.length, c.content.childNodes.length,
+            n.content.childNodes.length, c.innerHTML, t.content !== c.content)";
+    assert_eq!(page.run(source), "0 2 2 0 <p>a</p>b true");
+}

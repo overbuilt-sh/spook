@@ -1,4 +1,4 @@
-use spook_dom::{Attribute, Document, NodeData};
+use spook_dom::{Attribute, Document};
 
 #[test]
 fn stale_handles_do_not_resolve_after_slot_reuse() {
@@ -31,15 +31,24 @@ fn insert_moves_and_keeps_links_consistent() {
 #[test]
 fn removal_takes_what_is_attached() {
     let mut doc = Document::new();
+    let content = |doc: &Document, id| doc.element(id).unwrap().extra.as_ref().unwrap().content.unwrap();
     let template = doc.create_element("template", vec![]);
-    let content = doc.create(NodeData::Fragment);
     let inner = doc.create_text("x");
-    doc.append(content, inner);
-    doc.element_mut(template).unwrap().extra_mut().content = Some(content);
+    assert!(doc.append(content(&doc, template), inner));
     assert_eq!(doc.loose_roots().count(), 3);
     doc.remove(template);
     assert!(!doc.contains(inner));
     assert_eq!(doc.len(), 1);
+
+    // The content can go first, and something else take its place.
+    let template = doc.create_element("template", vec![]);
+    let old = content(&doc, template);
+    doc.remove(old);
+    let other = doc.create_text("y");
+    doc.remove(template);
+    assert_eq!(doc.text(other), Some("y"));
+    let [a, b] = ["a", "b"].map(|text| doc.create_text(text));
+    assert_eq!([doc.text(a), doc.text(b), doc.text(other)], [Some("a"), Some("b"), Some("y")]);
 }
 
 #[test]
