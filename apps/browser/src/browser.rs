@@ -2,7 +2,7 @@
 
 use crate::title_bar::TitleBar;
 use crate::toolbar;
-use spook_engine::{Modifiers, MouseCursor, Page, Waker, parse_address};
+use spook_engine::{Modifiers, MouseCursor, Page, Region, Waker, parse_address};
 use std::path::Path;
 use std::time::Duration;
 
@@ -80,6 +80,13 @@ pub enum Command {
     EditAddress,
 }
 
+/// The languages and time zone that the system is set to.
+fn system_region() -> Region {
+    let languages: Vec<String> = sys_locale::get_locales().collect();
+    let time_zone = iana_time_zone::get_timezone().unwrap_or_default();
+    Region::new(languages.iter().map(String::as_str), &time_zone)
+}
+
 impl Browser {
     /// Cookies and site data are kept in `profile`, or forgotten without one.
     pub fn new(waker: Waker, profile: Option<&Path>) -> Self {
@@ -93,6 +100,7 @@ impl Browser {
             None => Page::new(800.0, 600.0),
         };
         first.set_waker(waker);
+        first.set_region(system_region());
         first.load_html(&toolbar::new_tab(), None);
         Self {
             toolbar: first.sibling(),

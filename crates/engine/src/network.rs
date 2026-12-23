@@ -2,6 +2,7 @@
 
 use crate::page::Waker;
 use crate::profile::Profile;
+use spook_bindings::Region;
 use spook_net::{Cookies, Error, Mode, Request, Response, Url, fetch};
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -21,6 +22,7 @@ pub type Storage = Rc<spook_bindings::StorageArea>;
 #[derive(Default)]
 pub struct Session {
     pub cookies: Arc<Cookies>,
+    pub region: RefCell<Region>,
     /// `localStorage` by origin.
     pub storage: RefCell<HashMap<String, Storage>>,
     /// Where to keep all this after the browser is closed.
@@ -34,6 +36,7 @@ type Key = (Url, bool);
 #[derive(Clone, Default)]
 pub struct Network {
     pub cookies: Arc<Cookies>,
+    accept_language: Arc<str>,
     /// Requests that were sent before anything asked for them.
     early: Arc<Mutex<HashMap<Key, Arc<Early>>>>,
 }
@@ -45,8 +48,17 @@ struct Early {
 }
 
 impl Network {
-    pub fn new(cookies: Arc<Cookies>) -> Self {
-        Self { cookies, early: Arc::default() }
+    pub fn new(session: &Session) -> Self {
+        let accept_language = session.region.borrow().accept_language().into();
+        Self { cookies: session.cookies.clone(), accept_language, early: Arc::default() }
+    }
+
+    fn send(&self, mut request: Request) -> Result<Response, Error> {
+        let is_chosen = |(name, _): &(String, String)| name.eq_ignore_ascii_case("accept-language");
+        if !request.headers.iter().any(is_chosen) {
+            request.headers.push(("Accept-Language".to_owned(), self.accept_language.to_string()));
+        }
+        fetch(&request, &self.cookies)
     }
 
     fn key(request: &Request) -> Key {
@@ -66,7 +78,7 @@ impl Network {
                 }
             }
         }
-        fetch(request, &self.cookies)
+        self.send(request.clone())
     }
 
     /// Starts to load something that the page will ask for soon.
@@ -76,9 +88,9 @@ impl Network {
         if known.contains_key(&Self::key(&request)) {
             return;
         }
-        let (slot, cookies, key) = (early.clone(), self.cookies.clone(), Self::key(&request));
+        let (slot, network, key) = (early.clone(), self.clone(), Self::key(&request));
         let task = move || {
-            let load = || fetch(&request, &cookies);
+            let load = || network.send(request);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
             let failed = || Err(Error::Network("loading failed".to_owned()));
             *lock(&slot.result) = Some(result.unwrap_or_else(|_| failed()));

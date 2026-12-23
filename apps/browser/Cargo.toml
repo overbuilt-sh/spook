@@ -11,8 +11,10 @@ workspace = true
 
 [dependencies]
 arboard = { version = "3", default-features = false }
+iana-time-zone = "0.1"
 softbuffer.workspace = true
 spook-engine.workspace = true
+sys-locale = "0.3"
 winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -9,7 +9,9 @@ use crate::network::{Network, Session, Signal, Storage, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::web_fonts::WebFonts;
-use spook_bindings::{Embedder, Navigation, Picture as PictureState, Rect, Request, Response, SharedSurface};
+use spook_bindings::{
+    Embedder, Navigation, Picture as PictureState, Rect, Region, Request, Response, SharedSurface,
+};
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
 };
@@ -628,6 +630,10 @@ impl Embedder for View {
         children.retain(|(node, view)| view.strong_count() > 0 && (node.is_none() || *node != container));
         children.push((container, Rc::downgrade(&view)));
         view
+    }
+
+    fn region(&self) -> Region {
+        self.session.region.borrow().clone()
     }
 
     fn opens_windows(&self) -> bool {

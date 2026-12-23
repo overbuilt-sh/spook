@@ -9,7 +9,8 @@ use spook_js::{JsResult, Shape, Value};
 
 fn languages(cx: &mut Cx) -> JsResult {
     cx.cached("languages", |cx| {
-        let list = ["en-US", "en"].map(|l| cx.vm.new_string(l)).to_vec();
+        let region = cx.view().region();
+        let list = region.languages().iter().map(|l| cx.vm.new_string(l)).collect();
         let list = cx.vm.new_array(list);
         let freeze = cx.vm.builtin("Object.freeze")?;
         cx.vm.call(freeze, Value::Undefined, &[list.into()])
@@ -26,7 +27,7 @@ pub const NAVIGATOR: Interface = interface("Navigator").members(&[
     Get("userAgent", |cx| cx.new_string(spook_net::USER_AGENT)),
     Get("vendor", |cx| cx.new_string("")),
     Get("vendorSub", |cx| cx.new_string("")),
-    Get("language", |cx| cx.new_string("en-US")),
+    Get("language", |cx| cx.new_string(cx.view().region().locale())),
     Get("languages", languages),
     Get("onLine", |_| Ok(Value::TRUE)),
     Get("cookieEnabled", |_| Ok(Value::TRUE)),

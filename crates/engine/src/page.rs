@@ -3,7 +3,7 @@ use crate::network::{Network, Session, Signal, Storage};
 use crate::profile::Profile;
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
-use spook_bindings::{Embedder, Navigation as Wanted, Origin, State, World, open, shown, traversed};
+use spook_bindings::{Embedder, Navigation as Wanted, Origin, Region, State, World, open, shown, traversed};
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
@@ -149,7 +149,7 @@ impl Page {
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
         let (storage, signal) = (Rc::default(), Arc::<Signal>::default());
         let viewport = Viewport { width, height };
-        let network = Network::new(session.cookies.clone());
+        let network = Network::new(&session);
         let setup = Setup {
             fonts: fonts.clone(),
             session: session.clone(),
@@ -194,10 +194,19 @@ impl Page {
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
         let Viewport { width, height } = self.viewport;
-        let mut page = Self::with(width, height, self.fonts.clone(), Rc::default());
+        let mut session = Session::default();
+        session.region.clone_from(&self.session.region);
+        let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.set_scale(self.scale);
         page.signal.set_host(self.signal.host());
         page
+    }
+
+    /// Tells sites the user's languages and time zone, from the next document
+    /// on, for this page and its siblings. Without this they are told US
+    /// English and UTC.
+    pub fn set_region(&mut self, region: Region) {
+        *self.session.region.borrow_mut() = region;
     }
 
     /// Lets scripts open windows. Nobody sees them, so this is for hosts that
@@ -218,7 +227,7 @@ impl Page {
     /// those start with the next call of [`Self::poll`].
     pub fn load_html(&mut self, html: &str, base: Option<Url>) {
         self.loading = None;
-        let network = Network::new(self.session.cookies.clone());
+        let network = Network::new(&self.session);
         self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), None);
         self.previous = None;
     }
@@ -304,7 +313,7 @@ impl Page {
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
         let url = request.url.clone();
-        let (signal, network) = (self.signal.clone(), Network::new(self.session.cookies.clone()));
+        let (signal, network) = (self.signal.clone(), Network::new(&self.session));
         std::thread::spawn(move || {
             if sender.send(loader::load(&request, network)).is_ok() {
                 signal.wake();

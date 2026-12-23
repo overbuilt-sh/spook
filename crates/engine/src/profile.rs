@@ -227,7 +227,7 @@ fn make_directory(path: &Path) -> io::Result<()> {
 impl Session {
     pub fn with_profile(profile: Profile) -> Self {
         let cookies = Arc::new(profile.cookies());
-        Self { cookies, storage: RefCell::default(), profile: Some(profile) }
+        Self { cookies, region: RefCell::default(), storage: RefCell::default(), profile: Some(profile) }
     }
 
     /// The `localStorage` of an origin.

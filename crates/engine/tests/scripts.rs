@@ -1,6 +1,6 @@
 //! Pages with scripts, from a small server.
 
-use spook_engine::{Page, Url};
+use spook_engine::{Page, Region, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
@@ -9,7 +9,8 @@ const JS: &str = "text/javascript";
 const TEXT: &str = "text/plain";
 
 /// Serves canned responses by path, with a header that lets all origins read
-/// those below `/open`. `/echo` returns the request line and the body.
+/// those below `/open`. `/echo` returns the request line and the body, and
+/// `/language` the languages that were asked for.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -26,8 +27,13 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
             let _ = reader.by_ref().take(length.unwrap_or(0)).read_to_string(&mut sent);
             let path = request.split(' ').nth(1).unwrap_or("");
             let echo = format!("<pre>{request}|{sent}</pre>");
+            let language = headers.iter().find_map(|h| {
+                let (name, value) = h.split_once(": ")?;
+                name.eq_ignore_ascii_case("accept-language").then_some(value)
+            });
             let (kind, body) = match routes.iter().find(|(route, ..)| *route == path) {
                 Some((_, kind, body)) => (*kind, *body),
+                None if path == "/language" => (TEXT, language.unwrap_or("none")),
                 None => (HTML, if path.starts_with("/echo") { &*echo } else { "missing" }),
             };
             // Some take longer than others.
@@ -50,6 +56,26 @@ fn load(url: Url) -> Page {
     page.navigate(url);
     page.wait();
     page
+}
+
+#[test]
+fn sites_are_told_the_language_and_time_zone() {
+    const SOURCE: &str = "<body><script>const get = async init => (await fetch('language', init)).text();
+        (async () => document.body.textContent = [
+            navigator.language, navigator.languages, new Intl.NumberFormat().resolvedOptions().locale,
+            Intl.DateTimeFormat().resolvedOptions().timeZone, new Date(2026, 0, 1).getTimezoneOffset(),
+            await get(), await get({ headers: { 'accept-language': 'de' } })].join(' '))()</script>";
+    let url = serve(&[("/", HTML, SOURCE)]);
+    let mut page = load(url.clone());
+    assert_eq!(text(&mut page), "en-US en-US,en en-US UTC 0 en-US,en;q=0.9 de");
+    page.set_region(Region::new(["en-LB", "ar-LB"], "Asia/Beirut"));
+    // There is no data for English in Lebanon, so Intl takes plain English.
+    let expected = "en-LB en-LB,en,ar-LB,ar en Asia/Beirut -120 en-LB,en;q=0.9,ar-LB;q=0.8,ar;q=0.7 de";
+    for mut page in [page.private_sibling(), page.sibling()] {
+        page.navigate(url.clone());
+        page.wait();
+        assert_eq!(text(&mut page), expected);
+    }
 }
 
 fn text(page: &mut Page) -> String {

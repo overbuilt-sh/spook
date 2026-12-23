@@ -161,6 +161,11 @@ pub trait Embedder {
     /// Says that something was drawn on a surface.
     fn surface_changed(&self) {}
 
+    /// The user's languages and time zone.
+    fn region(&self) -> crate::Region {
+        crate::Region::default()
+    }
+
     // Data that outlives the document.
 
     fn cookies(&self, url: &Url) -> String;

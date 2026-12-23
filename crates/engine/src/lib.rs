@@ -36,6 +36,7 @@ mod view;
 mod web_fonts;
 
 pub use page::{Page, Waker};
+pub use spook_bindings::Region;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_css::MouseCursor;
 pub use spook_net::Url;

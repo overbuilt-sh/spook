@@ -206,9 +206,6 @@ fn send(
         };
         builder = builder.header("Accept", accept);
     }
-    if !has("accept-language") {
-        builder = builder.header("Accept-Language", "en-US,en;q=0.9");
-    }
     if !origin.is_empty() && (with_cors || !is_get) {
         builder = builder.header("Origin", origin);
     }

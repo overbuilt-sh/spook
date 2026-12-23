@@ -123,6 +123,14 @@ pub struct World {
 struct Hooks(Rc<World>);
 
 impl spook_js::Hooks for Hooks {
+    fn time_zone(&mut self) -> String {
+        self.0.embedder.region().time_zone().to_owned()
+    }
+
+    fn locale(&mut self) -> String {
+        self.0.embedder.region().locale().to_owned()
+    }
+
     fn should_interrupt(&mut self) -> bool {
         self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
     }
