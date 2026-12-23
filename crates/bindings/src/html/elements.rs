@@ -2,15 +2,16 @@
 //! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
 
 use super::overlays::{self, popover};
+use super::trusted_types::{self, Kind};
 use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, geometry, view};
-use crate::dom::{collection, element, mutation, shadow, token_list};
+use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
     Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
 };
 use crate::webidl::{self, Cx, Interface, interface};
-use spook_dom::{Document, Element, NodeData, NodeId};
+use spook_dom::{Attribute, Document, Element, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
 /// <https://html.spec.whatwg.org/multipage/indices.html#element-interfaces>
@@ -750,7 +751,17 @@ pub const IFRAME: Interface = html(
     "HTMLIFrameElement",
     &[
         Reflect("src", "src", Url),
-        Reflect("srcdoc", "srcdoc", Str),
+        Attr(
+            "srcdoc",
+            |cx| super::reflect::get(cx, "srcdoc", Str),
+            |cx| {
+                let node = cx.this_node()?;
+                let sink = "HTMLIFrameElement srcdoc";
+                let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, sink)?;
+                mutation::set_attr(cx, node, "srcdoc", &markup);
+                Ok(Value::Undefined)
+            },
+        ),
         Reflect("name", "name", Str),
         Attr(
             "sandbox",
@@ -864,26 +875,22 @@ pub const BODY: Interface = html(
 )
 .mixins(&[handlers::WINDOW_HANDLERS]);
 
-pub const TITLE: Interface = html("HTMLTitleElement", &[own_text("text")]);
+pub const TITLE: Interface = html("HTMLTitleElement", &[Attr("text", own_text, set_own_text)]);
 
 /// An attribute for the text directly inside of an element.
-const fn own_text(name: &'static str) -> Member {
-    Attr(
-        name,
-        |cx| {
-            let node = cx.this_node()?;
-            let text: String = {
-                let document = cx.world.document.borrow();
-                document.children(node).filter_map(|n| document.text(n)).collect()
-            };
-            cx.new_string(&text)
-        },
-        |cx| {
-            let (node, text) = (cx.this_node()?, cx.string(0)?);
-            mutation::set_text_content(cx, node, &text);
-            Ok(Value::Undefined)
-        },
-    )
+fn set_own_text(cx: &mut Cx) -> JsResult {
+    let (node, text) = (cx.this_node()?, cx.string(0)?);
+    mutation::set_text_content(cx, node, &text);
+    Ok(Value::Undefined)
+}
+
+fn own_text(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let text: String = {
+        let document = cx.world.document.borrow();
+        document.children(node).filter_map(|n| document.text(n)).collect()
+    };
+    cx.new_string(&text)
 }
 
 pub const BASE: Interface = html(
@@ -1069,7 +1076,17 @@ pub const SCRIPT: Interface = html(
             let kind = cx.string(0)?;
             Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
         }),
-        Reflect("src", "src", Url),
+        Attr(
+            "src",
+            |cx| super::reflect::get(cx, "src", Url),
+            |cx| {
+                let node = cx.this_node()?;
+                let sink = "HTMLScriptElement src";
+                let url = trusted_types::argument(cx, Some(node), Kind::ScriptUrl, 0, sink)?;
+                mutation::set_attr(cx, node, "src", &url);
+                Ok(Value::Undefined)
+            },
+        ),
         Reflect("type", "type", Str),
         Reflect("noModule", "nomodule", Bool),
         Attr(
@@ -1092,7 +1109,9 @@ pub const SCRIPT: Interface = html(
         ),
         Reflect("defer", "defer", Bool),
         CROSS_ORIGIN,
-        own_text("text"),
+        Attr("text", own_text, |cx| trusted_types::set_script_text(cx, "text")),
+        Attr("innerText", inner_text, |cx| trusted_types::set_script_text(cx, "innerText")),
+        Attr("textContent", node::text_content, |cx| trusted_types::set_script_text(cx, "textContent")),
         Reflect("integrity", "integrity", Str),
         REFERRER_POLICY,
         Reflect("fetchPriority", "fetchpriority", Enum(&["high", "low", "auto"], "auto", "auto")),
@@ -1626,7 +1645,7 @@ pub const TEXT_AREA: Interface = html(
         Reflect("rows", "rows", Positive(2)),
         Reflect("wrap", "wrap", Str),
         Get("type", |cx| cx.new_string("textarea")),
-        own_text("defaultValue"),
+        Attr("defaultValue", own_text, set_own_text),
         Attr("value", forms::text_value, forms::set_text_value),
         Get("textLength", |cx| {
             let node = cx.this_node()?;
@@ -1883,6 +1902,48 @@ pub const SVG_GRAPHICS: Interface =
     })]);
 
 pub const SVG_SVG: Interface = interface("SVGSVGElement").extends("SVGGraphicsElement");
+
+/// Where something in SVG links to.
+pub fn svg_address(cx: &Cx, node: NodeId) -> Option<String> {
+    mutation::attribute(cx, node, None, "href").or_else(|| mutation::attribute(cx, node, Some(XLINK), "href"))
+}
+
+const XLINK: &str = "http://www.w3.org/1999/xlink";
+
+pub const SVG_SCRIPT: Interface = interface("SVGScriptElement").extends("SVGElement").members(&[
+    Reflect("type", "type", Str),
+    CROSS_ORIGIN,
+    Get("href", |cx| {
+        let node = cx.this;
+        cx.cached("href", |cx| cx.create("SVGAnimatedString", collection::Owner(node)))
+    }),
+]);
+
+fn animated_address(cx: &mut Cx) -> JsResult {
+    let owner = cx.state::<collection::Owner>()?.0;
+    let address = cx.node_of(owner).and_then(|node| svg_address(cx, node));
+    cx.new_string(address.as_deref().unwrap_or(""))
+}
+
+/// The address of a script, as nothing else has one yet.
+pub const SVG_STRING: Interface = interface("SVGAnimatedString").members(&[
+    Attr("baseVal", animated_address, |cx| {
+        let owner = cx.state::<collection::Owner>()?.0;
+        let Some(node) = cx.node_of(owner) else { return Ok(Value::Undefined) };
+        let address = trusted_types::argument(cx, Some(node), Kind::ScriptUrl, 0, "SVGScriptElement href")?;
+        let is_old = mutation::attribute(cx, node, None, "href").is_none()
+            && mutation::attribute(cx, node, Some(XLINK), "href").is_some();
+        let attribute = match is_old {
+            true => {
+                Attribute { name: "xlink:href".to_owned(), value: address, namespace: Some(XLINK.into()) }
+            }
+            false => Attribute::new("href", address),
+        };
+        mutation::set_attribute(cx, node, attribute);
+        Ok(Value::Undefined)
+    }),
+    Get("animVal", animated_address),
+]);
 
 pub const MATHML_ELEMENT: Interface =
     interface("MathMLElement").extends("Element").mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);

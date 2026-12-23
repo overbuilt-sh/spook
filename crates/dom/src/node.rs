@@ -147,6 +147,9 @@ pub struct Extra {
     pub form: Option<NodeId>,
     /// Whether scripts will not run this `<script>` again.
     pub already_started: bool,
+    /// The text that this `<script>` may run, if a script set it or changed
+    /// what the parser is still reading.
+    pub trusted_text: Option<Box<str>>,
     /// Whether the parser made this `<script>` and so decides when it runs.
     pub parser_inserted: bool,
     /// Whether its tag had two attributes of the same name.

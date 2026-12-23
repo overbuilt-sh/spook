@@ -179,7 +179,11 @@ impl Policy {
     /// `sink` names the place, such as "Element innerHTML".
     pub fn check_sink(&self, sink: &str, text: &str) -> Option<Violation> {
         self.requires_trusted_types().then(|| {
-            let start: String = text.chars().take(40).collect();
+            // What the arguments of `Function` are put into says nothing.
+            let made = ["async function*", "async function", "function*", "function"].iter();
+            let start = made.filter(|_| sink == "Function").find_map(|start| text.strip_prefix(start));
+            let text = start.and_then(|text| text.strip_prefix(" anonymous")).unwrap_or(text);
+            let start: String = super::sample(text);
             let blocked = "trusted-types-sink".to_owned();
             let mut violation = self.violation("require-trusted-types-for", blocked, "");
             violation.sample = format!("{sink}|{start}");
@@ -193,9 +197,10 @@ impl Policy {
         let words = self.directive("trusted-types")?;
         let has = |word: &str| words.iter().any(|known| known.eq_ignore_ascii_case(word));
         let is_none = words.iter().all(|word| word.eq_ignore_ascii_case("'none'"));
+        let is_name = |c: char| c.is_ascii_alphanumeric() || "-#=_/@.%".contains(c);
         let is_allowed = !is_none
             && (!is_known || has("'allow-duplicates'"))
-            && words.iter().any(|known| known == name || known == "*");
+            && words.iter().any(|known| known == "*" || (known == name && name.chars().all(is_name)));
         (!is_allowed).then(|| self.violation("trusted-types", "trusted-types-policy".to_owned(), name))
     }
 }

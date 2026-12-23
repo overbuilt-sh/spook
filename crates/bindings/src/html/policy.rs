@@ -2,6 +2,7 @@
 //! did not allow: <https://w3c.github.io/webappsec-csp/#report-violation>
 
 use super::reporting::{self, Entry};
+use super::trusted_types::{self, Kind};
 use crate::dom::{events, mutation};
 use crate::embedder::{Policies, ReferrerPolicy, Request};
 use crate::webidl::{Cx, world_of};
@@ -25,6 +26,14 @@ pub fn cause(cx: &Cx, node: Option<NodeId>) -> Cause {
 pub fn guard_code(vm: &mut Vm, arguments: &mut [Value], from: CodeFrom) -> JsResult<()> {
     let Some(world) = world_of(vm) else { return Ok(()) };
     let mut cx = Cx::new(vm, &world);
+    let is_trusted = arguments.last().is_some_and(|body| trusted_types::script(&cx, *body).is_some())
+        && arguments.iter().all(|argument| trusted_types::script(&cx, *argument).is_some());
+    for argument in arguments.iter_mut() {
+        if let Some(text) = trusted_types::script(&cx, *argument) {
+            *argument = cx.vm.new_string(&text);
+            cx.hold(&[*argument]);
+        }
+    }
     if !world.info(cx.window().document.get()).policies().has_csp() {
         return Ok(());
     }
@@ -45,7 +54,11 @@ pub fn guard_code(vm: &mut Vm, arguments: &mut [Value], from: CodeFrom) -> JsRes
             format!("{start} anonymous({}\n) {{\n{body}\n}}", parts.join(","))
         }
     };
-    if allows_eval(&cx, &text) {
+    let sink = if from == CodeFrom::Eval { "eval" } else { "Function" };
+    let is_same = is_trusted
+        || trusted_types::check(&mut cx, None, Kind::Script, text.clone().into(), sink)
+            .is_ok_and(|checked| checked == text);
+    if is_same && allows_eval(&cx, &text) {
         Ok(())
     } else {
         cx.vm.throw_eval("The policy of this page does not allow to make code of text")
@@ -54,7 +67,7 @@ pub fn guard_code(vm: &mut Vm, arguments: &mut [Value], from: CodeFrom) -> JsRes
 
 pub fn allows_eval(cx: &Cx, text: &str) -> bool {
     let policies = cx.world.info(cx.window().document.get()).policies();
-    !policies.has_csp() || policies.allows_eval(text, false, &cause(cx, None))
+    !policies.has_csp() || policies.allows_eval(text, &cause(cx, None))
 }
 
 /// Fills a request with what an element says about it.
@@ -115,23 +128,28 @@ pub fn find_new(cx: &mut Cx, document: NodeId) {
         e.attributes.iter().any(|a| matters(&a.name))
     });
     for node in nodes {
-        let attributes = cx.world.document.borrow().element(node).map(|e| e.attributes.clone());
-        for attribute in attributes.unwrap_or_default() {
-            match attribute.name.as_str() {
-                "style" => check_style(cx, node, &attribute.value),
-                name => {
-                    if name.strip_prefix("on").is_some_and(super::handlers::is_handler) {
-                        policies.allows_inline(
-                            Inline::ScriptAttribute,
-                            "",
-                            &attribute.value,
-                            &cause(cx, Some(node)),
-                        );
-                    }
-                }
-            }
-        }
+        check_attributes(cx, node);
         hide_nonce(cx, node);
+    }
+}
+
+/// Looks at the code and style in the attributes of an element that markup
+/// made.
+pub fn check_attributes(cx: &mut Cx, node: NodeId) {
+    let policies = cx.world.info(node).policies();
+    if !policies.has_csp() {
+        return;
+    }
+    let attributes = cx.world.document.borrow().element(node).map(|e| e.attributes.clone());
+    for attribute in attributes.unwrap_or_default() {
+        match attribute.name.as_str() {
+            "style" => check_style(cx, node, &attribute.value),
+            name if name.strip_prefix("on").is_some_and(super::handlers::is_handler) => {
+                let cause = cause(cx, Some(node));
+                policies.allows_inline(Inline::ScriptAttribute, "", &attribute.value, &cause);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -194,6 +212,10 @@ fn hide_nonce(cx: &mut Cx, node: NodeId) {
 
 /// An element was put into a document by a script.
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    // So the parser does not take it for its own.
+    if let Some(window) = cx.world.window_for(node).filter(|window| window.scripts.is_parsing()) {
+        window.scripts.examined.borrow_mut().insert(node);
+    }
     match super::html_name(cx, node).as_str() {
         "meta" => meta(cx, node),
         "base" => base_changed(cx, node),

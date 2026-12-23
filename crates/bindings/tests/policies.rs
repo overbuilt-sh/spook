@@ -30,8 +30,8 @@ fn scripts_need_permission() {
         "good\nn\nscript-src-elem inline console.log('bad') s\n\
          script-src-elem inline console.log('bad') d\n\
          script-src-attr inline console.log('bad') p\n\
-         script-src-elem inline javascript:console.log('bad') \n\
-         script-src-elem inline console.log(1) i"
+         script-src-elem inline console.log(1) i\n\
+         script-src-elem inline javascript:console.log('bad') "
     );
 }
 
@@ -108,4 +108,52 @@ fn whoever_navigates_a_window_is_asked() {
     let start = "<meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\">";
     let found = output(&format!("<head>{start}{source}"), &[("child.html", "<script>1</script>")]);
     assert_eq!(found, "https://example.org/dir/page.html");
+}
+
+#[test]
+fn only_markup_is_held_to_the_policy_of_styles() {
+    let markup = "<div id=d></div><script nonce=n>
+        const p = document.createElement('p'); p.id = 'own'; p.style.color = 'red'; d.append(p);
+        d.insertAdjacentHTML('beforeend', '<p id=markup style=\"color: red\">')</script><p>";
+    assert_eq!(with_policy("style-src 'none'", markup), "style-src-attr inline  markup");
+}
+
+const TYPES: &str = "require-trusted-types-for 'script'; trusted-types own default";
+
+#[test]
+fn plain_text_does_not_go_where_code_does() {
+    let markup = "<p id=p></p><script nonce=n>
+        const attempt = f => { try { console.log(f()) } catch (e) { console.log(e.name) } };
+        const own = trustedTypes.createPolicy('own', { createHTML: x => x + '!', createScript: x => x });
+        attempt(() => p.innerHTML = 'a'); attempt(() => p.setAttribute('onclick', 'a'));
+        attempt(() => document.createElement('script').src = 'a'); attempt(() => eval('1'));
+        attempt(() => trustedTypes.createPolicy('other', {}).name);
+        attempt(() => { p.innerHTML = own.createHTML('a'); return p.innerHTML });
+        attempt(() => eval(own.createScript('1 + 1')));
+        const add = text => { const s = document.createElement('script');
+            s.append(text); document.head.append(s) };
+        add('console.log(\"bad\")');
+        trustedTypes.createPolicy('default', { createScript: x => x.replace('bad', 'good') });
+        add('console.log(\"bad\")');</script>";
+    let found = with_policy(TYPES, markup);
+    let own = "TypeError\nTypeError\nTypeError\nEvalError\nTypeError\na!\n2\ngood\n";
+    assert!(found.starts_with(own), "{found}");
+    assert!(found.contains("require-trusted-types-for trusted-types-sink Element innerHTML|a"), "{found}");
+    assert!(found.contains("trusted-types trusted-types-policy other"), "{found}");
+}
+
+#[test]
+fn pages_cannot_stand_in_for_trusted_text() {
+    let markup = "<p id=p></p><script nonce=n>
+        const own = trustedTypes.createPolicy('own', { createHTML: x => x }).createHTML('safe');
+        TrustedHTML.prototype.toString = () => 'bad'; p.innerHTML = own; console.log(p.innerHTML);
+        try { p.innerHTML = Object.create(own); } catch (e) { console.log(e.name) }</script>";
+    assert!(with_policy(TYPES, markup).starts_with("safe\nTypeError\n"));
+}
+
+#[test]
+fn scripts_in_svg_run() {
+    let markup = "<svg><script>console.log(document.currentScript instanceof SVGScriptElement)</script></svg>
+        <svg><script href=a.js></script></svg>";
+    assert_eq!(output(markup, &[("a.js", "console.log('a')")]), "true\na");
 }

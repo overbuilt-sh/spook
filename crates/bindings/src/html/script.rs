@@ -1,7 +1,7 @@
 //! Running the scripts of a document while it is parsed:
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
-use super::policy;
+use super::{policy, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::webidl::Cx;
@@ -306,6 +306,17 @@ pub fn is_javascript(kind: &str) -> bool {
     )
 }
 
+/// Whether this is a `<script>` inside of an `<svg>`, which works the same.
+pub fn is_svg(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    document.element(node).is_some_and(|e| e.name == "script" && e.namespace == Namespace::Svg)
+}
+
+/// Where the code of a script is, if not in the document.
+fn address(cx: &Cx, node: NodeId) -> Option<String> {
+    if is_svg(cx, node) { super::elements::svg_address(cx, node) } else { mutation::attr(cx, node, "src") }
+}
+
 /// <https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>
 pub fn prepare(cx: &mut Cx, node: NodeId) {
     if let Some(window) = cx.world.window_for(node).filter(|w| w.scripts_run()) {
@@ -316,15 +327,23 @@ pub fn prepare(cx: &mut Cx, node: NodeId) {
 fn prepare_here(cx: &mut Cx, node: NodeId) {
     let window = cx.window();
     let scripts = &window.scripts;
-    let attr = |name: &str| mutation::attr(cx, node, name);
     let (text, parser_inserted, started) = {
         let document = cx.world.document.borrow();
         let extra = document.element(node).and_then(|e| e.extra.as_deref());
         let text: String = document.children(node).filter_map(|n| document.text(n)).collect();
         (text, extra.is_some_and(|e| e.parser_inserted), extra.is_some_and(|e| e.already_started))
     };
-    let source = attr("src");
-    if started || !super::is_shown(cx, node) || (source.is_none() && text.is_empty()) {
+    if started || !super::is_shown(cx, node) {
+        return;
+    }
+    // If it does not run now, it is no longer the parser's.
+    if parser_inserted && let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().parser_inserted = false;
+    }
+    let Some(text) = trusted_types::script_text(cx, node, text, parser_inserted) else { return };
+    let attr = |name: &str| mutation::attr(cx, node, name);
+    let source = address(cx, node);
+    if source.is_none() && text.is_empty() {
         return;
     }
     let kind = match (attr("type"), attr("language")) {
@@ -349,7 +368,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
         let extra = element.extra_mut();
         extra.already_started = true;
-        extra.parser_inserted = false;
+        extra.trusted_text = None;
     }
     if no_module && !is_module && !is_map {
         return;

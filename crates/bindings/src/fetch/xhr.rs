@@ -5,6 +5,7 @@ use super::body::{extract, parse_json};
 use super::headers;
 use crate::dom::events;
 use crate::embedder::{Credentials, Mode, Request, Response};
+use crate::html::parsing;
 use crate::html::structured_clone::new_buffer;
 use crate::webidl::Member::{Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -454,11 +455,9 @@ fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
         return Ok(Value::Null);
     };
     cx.cached("responseDocument", |cx| {
-        let parser = cx.vm.builtin("DOMParser")?;
-        let parser = cx.vm.construct_object(parser, &[])?;
-        let parse = cx.vm.builtin("DOMParser.prototype.parseFromString")?;
-        let (text, kind) = (cx.vm.new_string(&text), cx.vm.new_string(&essence));
-        cx.vm.call(parse, parser, &[text, kind])
+        let from = cx.window().document.get();
+        let document = parsing::parse_for(cx, &text, &essence, essence == "text/html", from);
+        cx.wrap(document)
     })
 }
 

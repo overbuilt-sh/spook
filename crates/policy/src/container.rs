@@ -227,7 +227,9 @@ impl Policies {
         self.ask(|policy| policy.check_inline(kind, nonce, text)).0
     }
 
-    pub fn allows_eval(&self, text: &str, is_trusted: bool, cause: &Cause) -> bool {
+    /// Whether text may become code, after trusted types had their say.
+    pub fn allows_eval(&self, text: &str, cause: &Cause) -> bool {
+        let is_trusted = self.state().csp.iter().any(|p| !p.reports_only && p.requires_trusted_types());
         self.decide(Some(cause), |policy| policy.check_eval(text, is_trusted))
     }
 

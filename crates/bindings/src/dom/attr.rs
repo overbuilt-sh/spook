@@ -4,6 +4,7 @@
 //! for as an object becomes a node, and it stays the same one from then on.
 
 use super::mutation;
+use crate::html::trusted_types::{self, Given};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, interface, world_of};
 use spook_dom::{Attribute, NodeData, NodeId};
@@ -35,8 +36,9 @@ pub const ATTR: Interface = interface("Attr").extends("Node").members(&[
             cx.new_string(&value)
         },
         |cx| {
-            let (node, value) = (cx.this_node()?, cx.string(0)?);
-            set_value(cx, node, &value);
+            let node = cx.this_node()?;
+            let value = trusted_types::given(cx, cx.arg(0))?;
+            set_value(cx, node, value)?;
             Ok(Value::Undefined)
         },
     ),
@@ -87,9 +89,13 @@ pub const NAMED_NODE_MAP: Interface = interface("NamedNodeMap").class(|| Rc::new
 
 fn this(cx: &mut Cx) -> JsResult<Attribute> {
     let node = cx.this_node()?;
+    Ok(attribute_of(cx, node))
+}
+
+fn attribute_of(cx: &Cx, node: NodeId) -> Attribute {
     match cx.world.document.borrow().data(node) {
-        Some(NodeData::Attribute { attribute, .. }) => Ok(attribute.clone()),
-        _ => Ok(Attribute::default()),
+        Some(NodeData::Attribute { attribute, .. }) => attribute.clone(),
+        _ => Attribute::default(),
     }
 }
 
@@ -112,16 +118,25 @@ pub fn value(cx: &Cx, node: NodeId) -> Option<String> {
     }
 }
 
-pub fn set_value(cx: &mut Cx, node: NodeId, value: &str) {
+pub fn set_value(cx: &mut Cx, node: NodeId, value: Given) -> JsResult<()> {
+    let value = match owner(cx, node) {
+        Some(owner) => {
+            let attribute = attribute_of(cx, node);
+            let (space, name) = (attribute.namespace.as_deref(), attribute.local_name());
+            trusted_types::attribute(cx, owner, space, name, value)?
+        }
+        None => value.text,
+    };
     let attached = {
         let mut document = cx.world.document.borrow_mut();
-        let Some(NodeData::Attribute { owner, attribute }) = document.data_mut(node) else { return };
-        value.clone_into(&mut attribute.value);
+        let Some(NodeData::Attribute { owner, attribute }) = document.data_mut(node) else { return Ok(()) };
+        attribute.value = value;
         owner.map(|owner| (owner, attribute.clone()))
     };
     if let Some((owner, attribute)) = attached {
         mutation::set_attribute(cx, owner, attribute);
     }
+    Ok(())
 }
 
 fn is_same(document: &spook_dom::Document, node: NodeId, namespace: Option<&str>, local: &str) -> bool {
@@ -195,10 +210,15 @@ pub fn get_ns(cx: &mut Cx, element: NodeId, namespace: Option<String>, local: &s
 /// <https://dom.spec.whatwg.org/#concept-element-attributes-set>
 pub fn set(cx: &mut Cx, element: NodeId) -> JsResult {
     let node = cx.node(0)?;
-    let data = cx.world.document.borrow().data(node).cloned();
-    let Some(NodeData::Attribute { owner, attribute }) = data else {
+    if !matches!(cx.world.document.borrow().data(node), Some(NodeData::Attribute { .. })) {
         return cx.type_error("The argument is not an Attr");
-    };
+    }
+    let mut attribute = attribute_of(cx, node);
+    let given = value(cx, node).unwrap_or_default().into();
+    let (space, name) = (attribute.namespace.as_deref(), attribute.local_name());
+    // The default policy may run here, and do anything.
+    let value = trusted_types::attribute(cx, element, space, name, given)?;
+    let owner = owner(cx, node);
     if owner.is_some_and(|owner| owner != element) {
         return cx.throw("InUseAttributeError", "The attribute belongs to another element");
     }
@@ -208,8 +228,12 @@ pub fn set(cx: &mut Cx, element: NodeId) -> JsResult {
         return Ok(old);
     }
     release(cx, element, namespace, attribute.local_name());
-    if let Some(NodeData::Attribute { owner, .. }) = cx.world.document.borrow_mut().data_mut(node) {
+    attribute.value = value;
+    if let Some(NodeData::Attribute { owner, attribute: known }) =
+        cx.world.document.borrow_mut().data_mut(node)
+    {
         *owner = Some(element);
+        known.value.clone_from(&attribute.value);
     }
     if let Some(target) = cx.world.document.borrow_mut().element_mut(element) {
         target.extra_mut().attribute_nodes.push(node);

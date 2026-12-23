@@ -60,6 +60,8 @@ pub struct Timer {
     pub callback: Value,
     pub arguments: Vec<Value>,
     pub interval: Option<f64>,
+    /// Whether it lets everything else go first.
+    pub is_idle: bool,
     pub nesting: u32,
     pub realm: u32,
 }

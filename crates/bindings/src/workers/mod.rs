@@ -14,6 +14,7 @@ use crate::embedder::{Credentials, Destination, Loader, Mode, Policies, Request,
 use crate::html::messaging::{self, End, Port, pipe};
 use crate::html::policy;
 use crate::html::script::is_javascript;
+use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
 use crate::region::Region;
 use crate::webidl::Member::{Get, Handler, Method};
@@ -134,7 +135,10 @@ struct Kind {
 }
 
 fn options(cx: &mut Cx) -> JsResult<Options> {
-    let (address, options) = (cx.string(0)?, cx.arg(1));
+    let is_shared = cx.constructed_interface() == cx.world.interface_id("SharedWorker");
+    let sink = if is_shared { "SharedWorker constructor" } else { "Worker constructor" };
+    let address = trusted_types::argument(cx, None, trusted_types::Kind::ScriptUrl, 0, sink)?;
+    let options = cx.arg(1);
     let (mut is_module, mut credentials, mut name) = (false, Credentials::SameOrigin, String::new());
     let mut is_extended = false;
     if let Value::Object(_) = options {
@@ -152,7 +156,7 @@ fn options(cx: &mut Cx) -> JsResult<Options> {
             Some(_) => return cx.type_error("There is no such type of worker"),
         };
         is_extended = cx.member(options, "extendedLifetime")?.is_some_and(|value| cx.vm.to_boolean(value));
-    } else if !options.is_nullish() && cx.constructed_interface() == cx.world.interface_id("SharedWorker") {
+    } else if !options.is_nullish() && is_shared {
         name = cx.text(options)?;
     }
     match cx.world.resolve(cx.window().document.get(), &address) {

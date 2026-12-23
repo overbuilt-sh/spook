@@ -254,14 +254,14 @@ fn node_value(cx: &mut Cx) -> JsResult {
 fn set_node_value(cx: &mut Cx, node: NodeId, value: &str) -> JsResult {
     let is_attribute = matches!(cx.world.document.borrow().data(node), Some(NodeData::Attribute { .. }));
     if is_attribute {
-        super::attr::set_value(cx, node, value);
+        super::attr::set_value(cx, node, value.to_owned().into())?;
     } else {
         mutation::set_data(cx, node, value)?;
     }
     Ok(Value::Undefined)
 }
 
-fn text_content(cx: &mut Cx) -> JsResult {
+pub fn text_content(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let is_container = matches!(
         cx.world.document.borrow().data(node),

@@ -6,6 +6,7 @@ use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Policies, Request};
 use crate::html::error::{self, Report};
 use crate::html::messaging::{self, End, Port};
+use crate::html::trusted_types::{self, Kind};
 use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
@@ -233,8 +234,9 @@ fn import_scripts(cx: &mut Cx) -> JsResult {
     }
     let document = cx.window().document.get();
     let mut addresses = Vec::new();
-    for argument in cx.args() {
-        let address = cx.text(argument)?;
+    for index in 0..cx.arg_count() {
+        let sink = "WorkerGlobalScope importScripts";
+        let address = trusted_types::argument(cx, None, Kind::ScriptUrl, index, sink)?;
         match world.resolve_utf8(document, &address) {
             Some(url) => addresses.push(url),
             None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),

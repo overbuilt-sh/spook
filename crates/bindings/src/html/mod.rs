@@ -32,6 +32,7 @@ pub mod script;
 pub mod storage;
 pub mod structured_clone;
 pub mod timers;
+pub mod trusted_types;
 pub mod user_activation;
 
 use crate::dom::shadow;
@@ -45,6 +46,11 @@ pub fn html_name(cx: &Cx, node: NodeId) -> String {
     element.map(|e| e.name.clone()).unwrap_or_default()
 }
 
+/// The same, but SVG has scripts too.
+fn name_with_scripts(cx: &Cx, node: NodeId) -> String {
+    if script::is_svg(cx, node) { "script".to_owned() } else { html_name(cx, node) }
+}
+
 /// Whether a node is in the document that a window shows.
 pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
     let is_connected = cx.world.document.borrow().is_connected(node);
@@ -54,7 +60,7 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
 /// A node was inserted into a document.
 pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
-    match html_name(cx, node).as_str() {
+    match name_with_scripts(cx, node).as_str() {
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
@@ -83,10 +89,18 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
 
 /// The children of a node changed, or the text of one.
 pub fn children_changed(cx: &mut Cx, node: NodeId) {
-    match html_name(cx, node).as_str() {
+    match name_with_scripts(cx, node).as_str() {
         "script" => {
-            let connected = cx.world.document.borrow().is_connected(node);
-            if connected {
+            let is_parsing = {
+                let mut document = cx.world.document.borrow_mut();
+                let extra = document.element_mut(node).and_then(|element| element.extra.as_deref_mut());
+                extra.filter(|extra| extra.parser_inserted && !extra.already_started).is_some_and(|extra| {
+                    // It is no longer only what the parser read.
+                    extra.trusted_text.get_or_insert_default();
+                    true
+                })
+            };
+            if !is_parsing && cx.world.document.borrow().is_connected(node) {
                 script::prepare(cx, node);
             }
         }
@@ -102,9 +116,9 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         return;
     }
     policy::attribute_changed(cx, node, name, new);
-    let element = html_name(cx, node);
+    let element = name_with_scripts(cx, node);
     match (element.as_str(), name) {
-        ("script", "src") => {
+        ("script", "src" | "href") => {
             let connected = cx.world.document.borrow().is_connected(node);
             if connected && old.is_none() {
                 script::prepare(cx, node);

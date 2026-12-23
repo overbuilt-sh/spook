@@ -3,6 +3,7 @@
 
 use super::collection::{self, Owner};
 use super::{element, events, mutation, names, parent_node, range, traversal};
+use crate::html::trusted_types::{self, Kind};
 use crate::html::{focus, handlers, parsing, script};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
@@ -487,7 +488,13 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("close", 0, parsing::document_close),
         Method("write", 0, |cx| parsing::document_write(cx, false)),
         Method("writeln", 0, |cx| parsing::document_write(cx, true)),
-        Method("execCommand", 1, |_| Ok(Value::FALSE)),
+        Method("execCommand", 1, |cx| {
+            let (node, command) = (cx.this_node()?, cx.string(0)?);
+            if command.eq_ignore_ascii_case("insertHTML") && cx.has(2) {
+                trusted_types::argument(cx, Some(node), Kind::Html, 2, "Document execCommand")?;
+            }
+            Ok(Value::FALSE)
+        }),
         Method("queryCommandEnabled", 1, |_| Ok(Value::FALSE)),
         Method("queryCommandSupported", 1, |_| Ok(Value::FALSE)),
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),

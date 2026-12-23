@@ -131,12 +131,22 @@ impl Policy {
             directive,
             policy: self.text.clone(),
             reports_only: self.reports_only,
-            sample: sample.chars().take(40).collect(),
+            sample: self::sample(sample),
             report_uris: self.directive("report-uri").unwrap_or(&[]).to_vec(),
             report_to: self.directive("report-to").and_then(|values| values.first().cloned()),
             cause: Cause::default(),
         }
     }
+}
+
+/// The first 40 units of UTF-16 of a text, which is what scripts count in.
+fn sample(text: &str) -> String {
+    let mut length = 0;
+    let fits = |c: &char| {
+        length += c.len_utf16();
+        length - c.len_utf16() < 40
+    };
+    text.chars().take_while(fits).collect()
 }
 
 /// An address as reports have it:

@@ -1,5 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers>
 
+use super::trusted_types::{self, Kind};
 use crate::webidl::Cx;
 use crate::world::{Timer, World};
 use spook_js::{JsResult, Value, Vm};
@@ -17,9 +18,10 @@ fn set(cx: &mut Cx, repeat: bool) -> JsResult {
     let mut callback = cx.arg(0);
     if !cx.vm.is_function(callback) {
         // Source text to run.
-        let text = cx.vm.to_js_string(callback)?;
-        callback = cx.vm.new_js_string(text);
-        let text = cx.text(callback)?;
+        let global = if cx.world.is_worker() { "WorkerGlobalScope" } else { "Window" };
+        let sink = format!("{global} {}", if repeat { "setInterval" } else { "setTimeout" });
+        let text = trusted_types::argument(cx, None, Kind::Script, 0, &sink)?;
+        callback = cx.vm.new_string(&text);
         if !super::policy::allows_eval(cx, &text) {
             return Ok(0.0.into());
         }
@@ -35,7 +37,8 @@ pub fn start(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, re
     let delay = delay.max(0.0);
     let nesting = cx.world.timer_nesting.get() + 1;
     let realm = cx.vm.current_realm();
-    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm };
+    let timer =
+        Timer { callback, arguments, interval: repeat.then_some(delay), is_idle: false, nesting, realm };
     schedule(&cx.world, id, timer, delay);
     id
 }
@@ -65,6 +68,10 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
     let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
     let id = first.map_or(0, |(_, id)| id);
+    if timer.is_idle && !world.tasks.borrow().is_empty() {
+        schedule(world, id, timer, 1.0);
+        return true;
+    }
     world.task(vm, |cx| {
         cx.hold(&timer.arguments);
         cx.hold(&[timer.callback]);
@@ -103,7 +110,11 @@ pub fn request_idle(cx: &mut Cx) -> JsResult {
         cx.put(deadline, "timeRemaining", remaining.into());
         cx.vm.call(callback, Value::Undefined, &[deadline.into()])
     });
-    Ok(start(cx, run.into(), vec![callback], 1.0, false).into())
+    let id = start(cx, run.into(), vec![callback], 1.0, false);
+    if let Some(timer) = cx.world.timers.borrow_mut().values_mut().find(|t| t.callback == run.into()) {
+        timer.is_idle = true;
+    }
+    Ok(id.into())
 }
 
 // Animation frames.

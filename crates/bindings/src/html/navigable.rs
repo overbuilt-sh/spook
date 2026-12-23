@@ -4,7 +4,7 @@
 use super::cross_origin::new_proxy;
 use super::markup::{self, Markup};
 use super::script::{AnyParser, ReadyState};
-use super::{location, policy, script};
+use super::{location, policy, script, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Navigation, Policies, ReferrerPolicy, Request, Response};
 use crate::webidl::Cx;
@@ -455,15 +455,10 @@ pub fn navigate_with(
     let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable)) else { return };
     let info = cx.world.info(target.document.get());
     if url.scheme() == "javascript" {
-        let policies = cx.world.info(source.document.get()).policies();
-        if source.origin == target.origin
-            && target.scripts_run()
-            && (!policies.has_csp()
-                || policies.allows_inline(Inline::Navigation, "", url.as_str(), &policy::cause(cx, None)))
-        {
-            run_address(cx, navigable, &url);
+        if source.origin != target.origin || !target.scripts_run() {
+            return;
         }
-        return;
+        return run_address(cx, navigable, url);
     }
     let current = info.url.borrow().clone();
     if url.fragment().is_some() && location::is_same_document(&url, &current) {
@@ -590,17 +585,27 @@ fn may_be_inside(navigable: &Navigable, response: &Response, policies: &Policies
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-javascript:-url-special-case>
-fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: &Url) {
-    let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
+fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url) {
+    let (initiator, cause) = (cx.window(), policy::cause(cx, None));
     let Some(target) = navigable.window() else { return };
     let navigable = navigable.clone();
     cx.world.clone().queue_for(Some(&target.clone()), Vec::new(), move |cx, _| {
+        // Who asks for this has to be allowed to run it.
+        let Some(url) = trusted_types::check_address(cx, &initiator, url, &cause) else { return };
+        let policies = cx.world.info(initiator.document.get()).policies();
+        if policies.has_csp() && !policies.allows_inline(Inline::Navigation, "", url.as_str(), &cause) {
+            return;
+        }
+        let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
+        let going = navigable.navigation.get();
         let result = cx.vm.run_script(&source, "javascript:");
         // Text replaces the document.
         let Some(value @ Value::String(_)) = cx.check(result) else { return };
         let Ok(text) = cx.text(value) else { return };
         if Rc::ptr_eq(&navigable, &cx.world.main())
             || navigable.planned.get().is_some()
+            // A script such as `location = "…"` is text, but goes elsewhere.
+            || navigable.navigation.get() != going
             || navigable.window().is_none_or(|now| !Rc::ptr_eq(&now, &target))
         {
             return;

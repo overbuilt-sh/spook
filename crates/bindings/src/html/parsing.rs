@@ -1,7 +1,9 @@
 //! Turning markup into nodes and back:
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
+use super::policy;
 use super::script::{self, AnyParser};
+use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation};
 use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -17,18 +19,26 @@ impl State for MadeBy {}
 pub const DOM_PARSER: Interface = interface("DOMParser")
     .constructor(0, |cx| cx.construct(MadeBy(cx.window().document.get())))
     .members(&[Method("parseFromString", 2, |cx| {
-        let (text, kind) = (cx.string(0)?, cx.string(1)?);
+        let (given, kind) = (trusted_types::given(cx, cx.arg(0))?, cx.string(1)?);
         let is_html = match kind.as_str() {
             "text/html" => true,
             "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => false,
             _ => return cx.type_error("There is no parser for this type"),
         };
         let from = cx.state::<MadeBy>()?.0;
-        let document = parse_document(cx, &text, &kind, is_html, false, from);
-        let url = cx.world.info(from).url.borrow().clone();
-        *cx.world.info(document).url.borrow_mut() = url;
+        let sink = "DOMParser parseFromString";
+        let text = trusted_types::check(cx, Some(from), Kind::Html, given, sink)?;
+        let document = parse_for(cx, &text, &kind, is_html, from);
         cx.wrap(document)
     })]);
+
+/// A document of its own that has the address of another one.
+pub fn parse_for(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> NodeId {
+    let document = parse_document(cx, text, kind, is_html, false, from);
+    let url = cx.world.info(from).url.borrow().clone();
+    *cx.world.info(document).url.borrow_mut() = url;
+    document
+}
 
 fn parse_document(
     cx: &mut Cx,
@@ -111,6 +121,10 @@ fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool
         spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options)
     };
     settle(cx, fragment, owner);
+    if cx.world.info(owner).policies().has_csp() {
+        let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
+        nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
+    }
     Ok(fragment)
 }
 
@@ -149,7 +163,8 @@ pub const ELEMENT_MARKUP: &[Member] = &[
             cx.new_string(&html)
         },
         |cx| {
-            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            let node = cx.this_node()?;
+            let markup = trusted_types::argument_or_empty(cx, Some(node), Kind::Html, "Element innerHTML")?;
             let fragment = parse_fragment(cx, node, &markup, false)?;
             let target = inside(cx, node);
             mutation::replace_all(cx, target, Some(fragment));
@@ -164,7 +179,8 @@ pub const ELEMENT_MARKUP: &[Member] = &[
             cx.new_string(&html)
         },
         |cx| {
-            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            let node = cx.this_node()?;
+            let markup = trusted_types::argument_or_empty(cx, Some(node), Kind::Html, "Element outerHTML")?;
             let parent = cx.world.document.borrow().parent(node);
             let Some(parent) = parent else { return Ok(Value::Undefined) };
             if matches!(cx.world.document.borrow().data(parent), Some(NodeData::Document(_))) {
@@ -176,7 +192,9 @@ pub const ELEMENT_MARKUP: &[Member] = &[
         },
     ),
     Method("insertAdjacentHTML", 2, |cx| {
-        let (node, place, markup) = (cx.this_node()?, cx.string(0)?.to_ascii_lowercase(), cx.string(1)?);
+        let (node, place) = (cx.this_node()?, cx.string(0)?.to_ascii_lowercase());
+        let sink = "Element insertAdjacentHTML";
+        let markup = trusted_types::argument(cx, Some(node), Kind::Html, 1, sink)?;
         let (parent, first, next) = {
             let document = cx.world.document.borrow();
             (document.parent(node), document.first_child(node), document.next_sibling(node))
@@ -201,7 +219,8 @@ pub const ELEMENT_MARKUP: &[Member] = &[
         Ok(Value::Undefined)
     }),
     Method("setHTMLUnsafe", 1, |cx| {
-        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        let node = cx.this_node()?;
+        let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "Element setHTMLUnsafe")?;
         let fragment = parse_fragment(cx, node, &markup, true)?;
         let target = inside(cx, node);
         mutation::replace_all(cx, target, Some(fragment));
@@ -219,12 +238,15 @@ pub const SHADOW_MARKUP: &[Member] = &[
             cx.new_string(&html)
         },
         |cx| {
-            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            let node = cx.this_node()?;
+            let markup =
+                trusted_types::argument_or_empty(cx, Some(node), Kind::Html, "ShadowRoot innerHTML")?;
             set_shadow(cx, node, &markup, false)
         },
     ),
     Method("setHTMLUnsafe", 1, |cx| {
-        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        let node = cx.this_node()?;
+        let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "ShadowRoot setHTMLUnsafe")?;
         set_shadow(cx, node, &markup, true)
     }),
     Method("getHTML", 0, get_html),
@@ -275,7 +297,9 @@ fn get_html(cx: &mut Cx) -> JsResult {
 
 /// `range.createContextualFragment(markup)`. Scripts in it do run.
 pub fn contextual_fragment(cx: &mut Cx) -> JsResult {
-    let (range, markup) = (crate::dom::range::this(cx)?, cx.string(0)?);
+    let range = crate::dom::range::this(cx)?;
+    let sink = "Range createContextualFragment";
+    let markup = trusted_types::argument(cx, Some(range.start.get().0), Kind::Html, 0, sink)?;
     let start = range.start.get().0;
     let context = {
         let document = cx.world.document.borrow();
@@ -290,8 +314,11 @@ pub fn contextual_fragment(cx: &mut Cx) -> JsResult {
     let fragment = parse_fragment(cx, context, &markup, false)?;
     let mut tree = cx.world.document.borrow_mut();
     for node in tree.shadow_including_descendants(fragment) {
+        let text = tree.children(node).filter_map(|n| tree.text(n)).collect::<String>();
         if let Some(element) = tree.element_mut(node).filter(|e| e.name == "script") {
-            element.extra_mut().already_started = false;
+            let extra = element.extra_mut();
+            extra.already_started = false;
+            extra.trusted_text = Some(text.into());
         }
     }
     drop(tree);
@@ -308,7 +335,7 @@ pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
 
 /// `Document.parseHTMLUnsafe(markup)`
 pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
-    let text = cx.string(0)?;
+    let text = trusted_types::argument(cx, None, Kind::Html, 0, "Document parseHTMLUnsafe")?;
     let from = cx.window().document.get();
     let document = parse_document(cx, &text, "text/html", true, true, from);
     cx.wrap(document)
@@ -359,7 +386,16 @@ pub fn document_close(cx: &mut Cx) -> JsResult {
 
 pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
     let node = cx.this_node()?;
-    let mut text = (0..cx.arg_count()).map(|i| cx.string(i)).collect::<JsResult<Vec<_>>>()?.concat();
+    let (mut text, mut is_trusted) = (String::new(), true);
+    for argument in cx.args() {
+        let given = trusted_types::given(cx, argument)?;
+        text.push_str(&given.text);
+        is_trusted &= given.kind == Some(Kind::Html);
+    }
+    if !is_trusted {
+        let sink = if line { "Document writeln" } else { "Document write" };
+        text = trusted_types::check(cx, Some(node), Kind::Html, text.into(), sink)?;
+    }
     if line {
         text.push('\n');
     }

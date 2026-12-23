@@ -1,6 +1,7 @@
 //! <https://dom.spec.whatwg.org/#interface-element>
 
 use super::{attr, collection, mutation, names, parent_node, shadow};
+use crate::html::trusted_types;
 use crate::webidl::Member::{Attr, Get, Handler, Method, Reflect};
 use crate::webidl::Reflect::{Elements, NullableStr, Str};
 use crate::webidl::{self, Cx, Interface, interface};
@@ -58,17 +59,24 @@ pub const ELEMENT: Interface = interface("Element")
             cx.nullable(value.as_deref())
         }),
         Method("setAttribute", 2, |cx| {
-            let (node, name, value) = (cx.this_node()?, cx.string(0)?, cx.string(1)?);
+            let (node, name) = (cx.this_node()?, cx.string(0)?);
+            let value = trusted_types::given(cx, cx.arg(1))?;
             if !names::is_attribute_name(&name) {
                 return cx.throw("InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
             }
+            let name = qualified(cx, node, name);
+            let value = trusted_types::attribute(cx, node, None, &name, value)?;
             set(cx, node, &name, &value);
             Ok(Value::Undefined)
         }),
         Method("setAttributeNS", 3, |cx| {
             let (node, namespace) = (cx.this_node()?, cx.nullable_string(0)?);
-            let (name, value) = (cx.string(1)?, cx.string(2)?);
+            let name = cx.string(1)?;
+            let value = trusted_types::given(cx, cx.arg(2))?;
             let (namespace, ..) = names::extract(cx, namespace, &name, false)?;
+            let local = name.split_once(':').map_or(name.as_str(), |(_, local)| local);
+            let space = namespace.as_deref();
+            let value = trusted_types::attribute(cx, node, space, local, value)?;
             mutation::set_attribute(
                 cx,
                 node,
@@ -257,16 +265,20 @@ fn namespace(cx: &mut Cx) -> JsResult<Option<String>> {
 }
 
 /// Sets an attribute by its qualified name.
+/// The name that an attribute gets, as HTML does not know upper case.
+fn qualified(cx: &Cx, node: NodeId, name: String) -> String {
+    let is_html = {
+        let document = cx.world.document.borrow();
+        document.element(node).is_some_and(|e| e.namespace == Namespace::Html) && !document.kind(node).xml
+    };
+    if is_html { name.to_ascii_lowercase() } else { name }
+}
+
 fn set(cx: &mut Cx, node: NodeId, name: &str, value: &str) {
     match attr::find(cx, node, name) {
         Some(found) => mutation::set_attribute(cx, node, Attribute { value: value.to_owned(), ..found }),
         None => {
-            let is_html = {
-                let document = cx.world.document.borrow();
-                document.element(node).is_some_and(|e| e.namespace == Namespace::Html)
-                    && !document.kind(node).xml
-            };
-            let name = if is_html { name.to_ascii_lowercase() } else { name.to_owned() };
+            let name = qualified(cx, node, name.to_owned());
             mutation::set_attribute(cx, node, Attribute::new(name, value));
         }
     }
