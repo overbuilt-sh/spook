@@ -1,0 +1,318 @@
+//! The style sheets of a document: finding, loading and parsing them.
+
+use crate::loader::resolve;
+use crate::network::{Network, Signal};
+use spook_css::{StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet_at};
+use spook_dom::{Document, NodeId};
+use spook_net::{Request, Url};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
+
+/// Style sheets loaded per page. More are ignored.
+const MAX_STYLESHEETS: isize = 64;
+const MAX_IMPORT_DEPTH: usize = 8;
+
+pub struct StyleText {
+    pub css: String,
+    /// What addresses in there are relative to.
+    pub base: Option<Url>,
+}
+
+/// What a `<style>` or `<link>` asks for.
+#[derive(Clone, PartialEq)]
+struct Source {
+    content: Content,
+    media: String,
+    base: Option<Url>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Content {
+    Inline(String),
+    External(Url),
+}
+
+/// A sheet whose text is there, or could not be loaded.
+pub struct LoadedSheet {
+    node: NodeId,
+    source: Source,
+    texts: Option<Vec<StyleText>>,
+}
+
+/// What loading a sheet and those it imports needs.
+#[derive(Clone)]
+struct Loading {
+    network: Network,
+    client: Option<Url>,
+    /// How many more may be loaded.
+    budget: Arc<AtomicIsize>,
+}
+
+impl Source {
+    fn load(self, loading: &Loading) -> Option<Vec<StyleText>> {
+        let texts = match self.content {
+            Content::Inline(css) => with_imports(StyleText { css, base: self.base }, loading, &[]),
+            Content::External(url) => load_stylesheet(url, loading, &[])?,
+        };
+        Some(wrap(texts, &[media_rule(&self.media)]))
+    }
+}
+
+/// The style sheets a document asks for, in order.
+fn find(document: &Document, base: Option<&Url>) -> Vec<(NodeId, Source)> {
+    let mut found = Vec::new();
+    for node in document.descendants(document.root()) {
+        let Some(element) = document.element(node) else { continue };
+        let content = match element.name.as_str() {
+            "style" if is_css(element) => Some(Content::Inline(document.text_content(node))),
+            "link" if is_stylesheet(element) && is_css(element) => {
+                element.attr("href").and_then(|href| resolve(base, href)).map(Content::External)
+            }
+            _ => None,
+        };
+        if let Some(content) = content {
+            let media = element.attr("media").unwrap_or("").to_owned();
+            found.push((node, Source { content, media, base: base.cloned() }));
+        }
+    }
+    found
+}
+
+/// Loads all style sheets of a document at once.
+pub fn gather(
+    document: &Document,
+    base: Option<&Url>,
+    client: Option<&Url>,
+    network: &Network,
+) -> Vec<LoadedSheet> {
+    let loading = Loading {
+        network: network.clone(),
+        client: client.cloned(),
+        budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
+    };
+    let sources = find(document, base);
+    thread::scope(|scope| {
+        let tasks: Vec<_> = sources
+            .into_iter()
+            .map(|(node, source)| {
+                let (wanted, loading) = (source.clone(), &loading);
+                let texts = if matches!(source.content, Content::Inline(_)) {
+                    Ok(wanted.load(loading))
+                } else {
+                    Err(thread::Builder::new().spawn_scoped(scope, move || wanted.load(loading)).ok())
+                };
+                (node, source, texts)
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .map(|(node, source, texts)| {
+                let texts = texts.unwrap_or_else(|task| task?.join().ok()?);
+                LoadedSheet { node, source, texts }
+            })
+            .collect()
+    })
+}
+
+/// The addresses of external sheets, to load them ahead of time.
+pub fn addresses(document: &Document, base: Option<&Url>) -> impl Iterator<Item = Url> {
+    find(document, base).into_iter().filter_map(|(_, source)| match source.content {
+        Content::External(url) => Some(url),
+        Content::Inline(_) => None,
+    })
+}
+
+enum State {
+    Loading(Receiver<Option<Vec<StyleText>>>),
+    Ready(Rc<[Stylesheet]>),
+    Failed,
+}
+
+struct Sheet {
+    node: NodeId,
+    source: Source,
+    state: State,
+}
+
+/// The sheets of a document that is shown, which scripts may change.
+pub struct Sheets {
+    sheets: Vec<Sheet>,
+    loading: Loading,
+    signal: Arc<Signal>,
+    engine: Option<Rc<StyleEngine>>,
+    /// Counts changes to what applies.
+    pub generation: u64,
+}
+
+impl Sheets {
+    pub fn new(loaded: Vec<LoadedSheet>, client: Option<Url>, network: Network, signal: Arc<Signal>) -> Self {
+        let sheets = loaded
+            .into_iter()
+            .map(|LoadedSheet { node, source, texts }| Sheet { node, source, state: ready(texts) })
+            .collect();
+        let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
+        Self { sheets, loading: Loading { network, client, budget }, signal, engine: None, generation: 0 }
+    }
+
+    /// Finds out what the document asks for now, and starts to load what is new.
+    pub fn update(&mut self, document: &Document, base: Option<&Url>) {
+        let mut old = std::mem::take(&mut self.sheets);
+        let mut changed = false;
+        for (node, source) in find(document, base) {
+            if let Some(known) = old.iter().position(|sheet| sheet.node == node && sheet.source == source) {
+                changed |= known != 0;
+                self.sheets.push(old.remove(known));
+                continue;
+            }
+            let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
+            let state = if is_quick {
+                changed = true;
+                ready(source.clone().load(&self.loading))
+            } else {
+                let (sender, result) = channel();
+                let (source, loading, signal) = (source.clone(), self.loading.clone(), self.signal.clone());
+                let task = move || {
+                    if sender.send(source.load(&loading)).is_ok() {
+                        signal.wake();
+                    }
+                };
+                match thread::Builder::new().spawn(task) {
+                    Ok(_) => State::Loading(result),
+                    Err(_) => State::Failed,
+                }
+            };
+            self.sheets.push(Sheet { node, source, state });
+        }
+        if changed || !old.is_empty() {
+            self.changed();
+        }
+    }
+
+    fn changed(&mut self) {
+        self.engine = None;
+        self.generation += 1;
+    }
+
+    /// Takes in what has loaded.
+    pub fn poll(&mut self) {
+        let mut changed = false;
+        for sheet in &mut self.sheets {
+            if let State::Loading(result) = &sheet.state {
+                sheet.state = match result.try_recv() {
+                    Ok(texts) => ready(texts),
+                    Err(TryRecvError::Empty) => continue,
+                    Err(TryRecvError::Disconnected) => State::Failed,
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// Whether any sheet that applies is on its way.
+    pub fn is_pending(&self, viewport: Viewport) -> bool {
+        self.sheets.iter().any(|sheet| {
+            matches!(sheet.state, State::Loading(_)) && media_matches(&sheet.source.media, viewport)
+        })
+    }
+
+    pub fn state(&self, node: NodeId) -> Option<bool> {
+        match self.sheets.iter().find(|sheet| sheet.node == node).map(|sheet| &sheet.state) {
+            Some(State::Loading(_)) => None,
+            Some(State::Failed) => Some(false),
+            // Those that are of another kind have nothing to wait for.
+            Some(State::Ready(_)) | None => Some(true),
+        }
+    }
+
+    pub fn engine(&mut self) -> Rc<StyleEngine> {
+        let sheets = &self.sheets;
+        let engine = self.engine.get_or_insert_with(|| {
+            let ready = sheets.iter().filter_map(|sheet| match &sheet.state {
+                State::Ready(sheets) => Some(sheets.iter()),
+                _ => None,
+            });
+            Rc::new(StyleEngine::new(ready.flatten()))
+        });
+        engine.clone()
+    }
+}
+
+fn ready(texts: Option<Vec<StyleText>>) -> State {
+    let Some(texts) = texts else { return State::Failed };
+    let parse = |style: &StyleText| {
+        let absolute = |address: &str| Some(style.base.as_ref()?.join(address).ok()?.to_string());
+        parse_stylesheet_at(&style.css, &absolute)
+    };
+    State::Ready(texts.iter().map(parse).collect())
+}
+
+/// Loads a style sheet and those it imports. `around` has the addresses of the
+/// ones that led to it.
+fn load_stylesheet(url: Url, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
+    if around.contains(&url) || loading.budget.fetch_sub(1, Relaxed) <= 0 {
+        return None;
+    }
+    let response = loading.network.fetch(&Request::get(url.clone(), loading.client.clone())).ok()?;
+    let is_css = matches!(response.mime_type().as_str(), "" | "text/css");
+    if response.status >= 400 || !is_css {
+        return None;
+    }
+    let css = spook_html::decode(&response.body, response.charset().as_deref());
+    let around = [around, &[url]].concat();
+    Some(with_imports(StyleText { css, base: Some(response.url) }, loading, &around))
+}
+
+/// Puts the style sheets that `style` imports before it.
+fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<StyleText> {
+    let imports = if around.len() < MAX_IMPORT_DEPTH { imports(&style.css) } else { Vec::new() };
+    let mut sheets: Vec<StyleText> = thread::scope(|scope| {
+        let tasks: Vec<_> = imports
+            .iter()
+            .take(loading.budget.load(Relaxed).max(0) as usize)
+            .filter_map(|import| {
+                let target = resolve(style.base.as_ref(), &import.url)?;
+                let task = move || {
+                    wrap(load_stylesheet(target, loading, around).unwrap_or_default(), &import.wrappers)
+                };
+                thread::Builder::new().spawn_scoped(scope, task).ok()
+            })
+            .collect();
+        tasks.into_iter().flat_map(|task| task.join().unwrap_or_default()).collect()
+    });
+    sheets.push(style);
+    sheets
+}
+
+fn media_rule(media: &str) -> String {
+    let unusable = media.trim().is_empty() || media.contains(['{', '}', ';']);
+    if unusable { String::new() } else { format!("media {media}") }
+}
+
+/// Puts style sheets inside of at-rules, the first of which is the innermost.
+fn wrap(mut sheets: Vec<StyleText>, rules: &[String]) -> Vec<StyleText> {
+    for rule in rules.iter().filter(|rule| !rule.is_empty()) {
+        for StyleText { css, .. } in &mut sheets {
+            *css = format!("@{rule} {{\n{css}\n}}");
+        }
+    }
+    sheets
+}
+
+/// Whether an element's type is that of CSS, or not given.
+fn is_css(element: &spook_dom::Element) -> bool {
+    element.attr("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
+}
+
+fn is_stylesheet(element: &spook_dom::Element) -> bool {
+    let has = |word: &str| {
+        element.attr("rel").unwrap_or("").split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word))
+    };
+    has("stylesheet") && !has("alternate") && element.attr("disabled").is_none()
+}

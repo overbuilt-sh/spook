@@ -12,6 +12,7 @@ mod line;
 mod rasterizer;
 mod shadow;
 mod shapes;
+pub mod surface;
 
 pub use bitmap::Bitmap;
 pub use display_list::{
@@ -19,3 +20,4 @@ pub use display_list::{
 };
 pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;
+pub use surface::Surface;

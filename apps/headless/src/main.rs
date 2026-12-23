@@ -1,13 +1,18 @@
-//! `spook-headless <address or file> <output.png> [width] [height] [scale]`
+//! `spook-headless <address or file> <output.png> [width] [height] [scale] [step]...`
+//!
+//! Steps happen in order once the page has loaded: `click=x,y`, `type=text`,
+//! `key=name`, `scroll=pixels`, `run=script` and `wait=seconds`.
 
-use spook_engine::{Page, parse_address};
+use spook_engine::{Key, Modifiers, Page, parse_address};
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (steps, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|arg| {
+        ["click=", "type=", "key=", "scroll=", "run=", "wait="].iter().any(|step| arg.starts_with(step))
+    });
     let [address, output, sizes @ ..] = args.as_slice() else {
         return Err("usage: spook-headless <address or file> <output.png> [width] [height] [scale]".into());
     };
@@ -20,6 +25,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     page.navigate(url);
     page.wait();
     let loaded = start.elapsed();
+    for step in steps {
+        take(&mut page, &step)?;
+        page.wait();
+    }
+    for message in page.messages() {
+        eprintln!("{}: {}", message.level, message.text);
+    }
 
     let (w, h) = ((width * scale) as u32, (height * scale) as u32);
     let mut pixels = vec![0; w as usize * h as usize * 4];
@@ -33,5 +45,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&pixels)?;
+    Ok(())
+}
+
+fn take(page: &mut Page, step: &str) -> Result<(), Box<dyn Error>> {
+    let (kind, value) = step.split_once('=').unwrap_or((step, ""));
+    let press = |page: &mut Page, key: String| {
+        let key = Key { key, ..Key::default() };
+        page.key_pressed(&key);
+        page.key_released(&key);
+    };
+    match kind {
+        "click" => {
+            let (x, y) = value.split_once(',').ok_or("a click needs x and y")?;
+            let (x, y) = (x.parse()?, y.parse()?);
+            page.mouse_moved(x, y, Modifiers::default());
+            page.click(x, y);
+        }
+        "type" => value.chars().for_each(|c| press(page, c.to_string())),
+        "key" => press(page, value.to_owned()),
+        "wait" => page.run_until(Duration::from_secs_f64(value.parse()?), &mut |_| false),
+        "scroll" => _ = page.scroll_by(value.parse()?),
+        _ => match page.evaluate(value) {
+            Ok(result) => eprintln!("{result}"),
+            Err(error) => eprintln!("error: {error}"),
+        },
+    }
     Ok(())
 }

@@ -687,8 +687,9 @@ pub const CANVAS: Interface = html(
     &[
         Reflect("width", "width", ULong(300)),
         Reflect("height", "height", ULong(150)),
-        Method("getContext", 1, |_| Ok(Value::Null)),
-        Method("toDataURL", 0, |cx| cx.new_string("data:,")),
+        Method("getContext", 1, super::canvas::get_context),
+        Method("toDataURL", 0, super::canvas::to_data_url),
+        Method("toBlob", 1, super::canvas::to_blob),
     ],
 );
 

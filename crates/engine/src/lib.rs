@@ -14,22 +14,28 @@
 //! assert_eq!(page.title(), "Hi");
 //! ```
 //!
-//! A page belongs to the thread that made it. Navigation loads and parses on
-//! a background thread and hands over the result in `poll`.
+//! A page belongs to the thread that made it, and its scripts run there, during
+//! `poll` and input. Loading happens on background threads.
 //!
 //! There is no process isolation or sandbox yet. Do not use this for anything
 //! sensitive.
 
 mod backgrounds;
+mod geometry;
 mod hits;
 mod images;
 mod loader;
+mod network;
 mod page;
 mod paint;
 mod shapes;
+mod sheets;
+mod view;
 
-pub use page::{Page, Waker};
+pub use page::{Cursor, Page, Waker};
+pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_net::Url;
+pub use view::Message;
 
 /// Turns what someone typed into an address: a URL, a path to an existing
 /// file, or a host name, which gets `https` (or `http` if it is local).

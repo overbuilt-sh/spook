@@ -74,10 +74,7 @@ impl Document {
     }
 
     pub fn set_interaction(&mut self, interaction: Interaction) {
-        if self.interaction != interaction {
-            self.interaction = interaction;
-            self.version += 1;
-        }
+        self.interaction = interaction;
     }
 
     pub fn root(&self) -> NodeId {

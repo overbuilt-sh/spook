@@ -1,6 +1,6 @@
 use image::{ImageReader, Limits};
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use tiny_skia::{IntSize, Pixmap, PremultipliedColorU8};
 
 const MAX_SIDE: u32 = 16_384;
@@ -8,7 +8,7 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A decoded picture.
 pub struct Bitmap {
-    full: Pixmap,
+    pub(crate) full: Arc<Pixmap>,
     /// Each half the size of the one before, for drawing the picture small.
     halves: OnceLock<Vec<Pixmap>>,
 }
@@ -34,7 +34,7 @@ impl Bitmap {
                 }
             }
         }
-        Some(Self { full: Pixmap::from_vec(pixels, size)?, halves: OnceLock::new() })
+        Some(Self { full: Pixmap::from_vec(pixels, size)?.into(), halves: OnceLock::new() })
     }
 
     pub fn width(&self) -> f32 {

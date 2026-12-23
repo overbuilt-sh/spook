@@ -7,8 +7,6 @@ use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_js::{JsResult, Shape, Value};
 
-pub const USER_AGENT: &str = concat!("Mozilla/5.0 (compatible; Spook/", env!("CARGO_PKG_VERSION"), ")");
-
 fn languages(cx: &mut Cx) -> JsResult {
     cx.cached("languages", |cx| {
         let list = ["en-US", "en"].map(|l| cx.vm.new_string(l)).to_vec();
@@ -21,11 +19,11 @@ fn languages(cx: &mut Cx) -> JsResult {
 pub const NAVIGATOR: Interface = interface("Navigator").members(&[
     Get("appCodeName", |cx| cx.new_string("Mozilla")),
     Get("appName", |cx| cx.new_string("Netscape")),
-    Get("appVersion", |cx| cx.new_string(USER_AGENT.trim_start_matches("Mozilla/"))),
+    Get("appVersion", |cx| cx.new_string(spook_net::USER_AGENT.trim_start_matches("Mozilla/"))),
     Get("platform", |cx| cx.new_string("")),
     Get("product", |cx| cx.new_string("Gecko")),
     Get("productSub", |cx| cx.new_string("20030107")),
-    Get("userAgent", |cx| cx.new_string(USER_AGENT)),
+    Get("userAgent", |cx| cx.new_string(spook_net::USER_AGENT)),
     Get("vendor", |cx| cx.new_string("")),
     Get("vendorSub", |cx| cx.new_string("")),
     Get("language", |cx| cx.new_string("en-US")),
@@ -63,6 +61,17 @@ fn time_origin(cx: &Cx) -> f64 {
 pub const PERFORMANCE: Interface = interface("Performance").extends("EventTarget").members(&[
     Method("now", 0, |cx| Ok(cx.world.now().into())),
     Get("timeOrigin", |cx| cx.cached("timeOrigin", |cx| Ok(time_origin(cx).into()))),
+    // The old way to ask when things happened. Only the start is known.
+    Get("timing", |cx| {
+        cx.cached("timing", |cx| {
+            let (timing, start) = (cx.vm.new_object(), time_origin(cx).floor());
+            for name in ["navigationStart", "fetchStart", "domainLookupStart", "connectStart", "requestStart"]
+            {
+                cx.put(timing, name, start.into());
+            }
+            Ok(timing.into())
+        })
+    }),
     Method("toJSON", 0, |cx| {
         let object = cx.vm.new_object();
         let origin = time_origin(cx);

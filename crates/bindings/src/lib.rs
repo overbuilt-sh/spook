@@ -17,8 +17,8 @@ mod world;
 pub use embedder::{
     Credentials, Embedder, Mode, Navigation, Picture, Rect, Redirect, Request, Response, ResponseKind, State,
 };
+pub use html::canvas::SharedSurface;
 pub use html::input;
-pub use html::navigator::USER_AGENT;
 pub use html::script::ReadyState;
 pub use webidl::Cx;
 pub use window::{Origin, open, shown, traversed};
@@ -172,6 +172,12 @@ const INTERFACES: &[&Interface] = &[
     &html::elements::SVG_GRAPHICS,
     &html::elements::SVG_SVG,
     &html::elements::MATHML_ELEMENT,
+    &html::canvas::CONTEXT,
+    &html::canvas::CANVAS_GRADIENT,
+    &html::canvas::CANVAS_PATTERN,
+    &html::canvas::TEXT_METRICS,
+    &html::canvas::IMAGE_DATA,
+    &html::canvas::PATH_2D,
     &html::dataset::DOM_STRING_MAP,
     &html::forms::VALIDITY,
     &html::form_data::FORM_DATA,

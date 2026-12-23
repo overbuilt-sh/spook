@@ -49,6 +49,9 @@ impl Embedder for Host {
     }
     fn wake_after(&self, _: Duration) {}
     fn wake_for_frame(&self) {}
+    fn fonts(&self) -> Rc<spook_text::Fonts> {
+        Rc::default()
+    }
     fn sheets_changed(&self) {}
     fn has_pending_sheets(&self) -> bool {
         false

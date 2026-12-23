@@ -7,10 +7,11 @@ use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{Embedder, Response};
 use crate::fetch::blob::Blobs;
+use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
 use crate::html::input::Input;
 use crate::html::loads::Loads;
-use crate::html::script::Scripts;
+use crate::html::script::{ReadyState, Scripts};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use spook_dom::{Document, NodeData, NodeId};
@@ -92,6 +93,7 @@ pub struct World {
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub scripts: Scripts,
     pub loads: Loads,
+    pub surfaces: Surfaces,
     pub input: Input,
     pub watchers: Watchers,
     pub blobs: Blobs,
@@ -171,6 +173,7 @@ impl World {
             iterators_over: RefCell::default(),
             scripts: Scripts::default(),
             loads: Loads::default(),
+            surfaces: Surfaces::default(),
             input: Input::default(),
             watchers: Watchers::default(),
             blobs: Blobs::default(),
@@ -563,6 +566,15 @@ impl World {
     /// Whether a new frame matters to scripts even if nothing changed.
     pub fn wants_frame(&self) -> bool {
         !self.is_stopped() && !self.frames.borrow().is_empty()
+    }
+
+    pub fn is_parsing(&self) -> bool {
+        self.scripts.is_parsing()
+    }
+
+    /// Whether the page had its `load` event, or never gets it.
+    pub fn is_complete(&self) -> bool {
+        self.is_stopped() || self.info(self.document.borrow().root()).ready.get() == ReadyState::Complete
     }
 
     /// Whether anything is going on that may change the page by itself.

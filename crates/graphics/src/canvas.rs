@@ -381,6 +381,7 @@ impl<'a> Canvas<'a> {
                 DisplayItem::Rect { rect, .. }
                 | DisplayItem::Border { rect, .. }
                 | DisplayItem::Image { rect, .. }
+                | DisplayItem::Surface { rect, .. }
                 | DisplayItem::Gradient { rect, .. }
                 | DisplayItem::Drawing { rect, .. } => add(*rect, 1.0),
                 DisplayItem::Shadow { shape, edge, blur, inset, .. } => {

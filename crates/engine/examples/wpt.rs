@@ -285,8 +285,9 @@ fn test(first: &Page, origin: &Url, path: &str) -> Option<&'static str> {
 }
 
 fn fetch(url: &Url) -> Option<String> {
-    let response = spook_net::fetch(url, None).ok()?;
-    Some(spook_html::decode(&response.body, response.charset.as_deref()))
+    let request = spook_net::Request::get(url.clone(), None);
+    let response = spook_net::fetch(&request, &spook_net::Cookies::default()).ok()?;
+    Some(spook_html::decode(&response.body, response.charset().as_deref()))
 }
 
 fn draw(first: &Page, url: &Url) -> Option<Vec<u8>> {

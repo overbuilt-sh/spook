@@ -1,12 +1,16 @@
-use crate::images::{Image, Images, Pictures};
-use crate::loader::{self, Loaded};
-use crate::paint::{self, Painting};
-use spook_css::{StyleEngine, Viewport, parse_stylesheet_at};
-use spook_dom::{Document, NodeId};
+use crate::loader::{self, Content, Loaded};
+use crate::network::{Network, Session, Signal, Storage};
+use crate::view::{Frame, Message, Setup, View};
+use spook_bindings::input::{self, Key, Modifiers, Mouse};
+use spook_bindings::{Embedder, Navigation as Wanted, Origin, State, World, open, shown, traversed};
+use spook_css::Viewport;
+use spook_dom::{Document, Interaction, NodeId};
 use spook_graphics::Rasterizer;
-use spook_layout::{Fragment, LayoutTree, Picture, layout};
-use spook_net::Url;
-use spook_text::{Fonts, TextShaper};
+use spook_js::{Error, Limits, Vm};
+use spook_net::{Mode, Request, Url};
+use spook_text::Fonts;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -14,18 +18,30 @@ use std::time::{Duration, Instant};
 
 /// Documents kept for going back and forward without loading them again.
 const MAX_KEPT: usize = 8;
+/// Time between two frames of an animation.
+const FRAME: Duration = Duration::from_millis(16);
+/// How long scripts may go on before the host gets its turn.
+const TURN: Duration = Duration::from_millis(10);
+/// How long the previous page stays while the new one has nothing to show.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Called from any thread when [`Page::poll`] has something to do.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Page {
     fonts: Rc<Fonts>,
+    session: Rc<Session>,
+    storage: Rc<RefCell<HashMap<String, Storage>>>,
+    signal: Arc<Signal>,
     rasterizer: Rasterizer,
     viewport: Viewport,
-    waker: Option<Waker>,
+    scale: f32,
 
     shown: Shown,
-    scroll: f32,
+    /// What to draw until the new document has something to show.
+    previous: Option<(Rc<Frame>, f32)>,
+    /// The state of the page that was drawn last.
+    drawn: Option<Stamp>,
 
     history: Vec<Entry>,
     /// Documents that history entries refer to, oldest first.
@@ -35,30 +51,47 @@ pub struct Page {
     loading: Option<Navigation>,
 }
 
-/// A document and everything derived from it.
+type Stamp = (u64, crate::view::Stamp);
+
+/// A document and what runs in it.
 struct Shown {
     id: u64,
-    document: Document,
-    styles: StyleEngine,
+    view: Rc<View>,
     url: Option<Url>,
-    base: Option<Url>,
+    /// Pages without scripts only get this once the user does something.
+    scripts: Option<Scripts>,
+    /// The version of the document that the title is from.
+    titled: u64,
     title: String,
-    images: Images,
-    /// `None` when something changed since the last layout.
-    frame: Option<Frame>,
+    started: Instant,
+    /// Where to scroll to as soon as the page is long enough.
+    goal: Option<Goal>,
+    last_frame: Option<(Instant, Stamp)>,
 }
 
-struct Frame {
-    tree: LayoutTree,
-    painting: Painting,
+struct Scripts {
+    vm: Vm,
+    world: Rc<World>,
+}
+
+impl Drop for Scripts {
+    fn drop(&mut self) {
+        self.world.close();
+    }
+}
+
+enum Goal {
+    Fragment(String),
+    Position(f32),
 }
 
 struct Entry {
     url: Url,
     /// The [`Shown::id`] it was last shown with. Entries that only differ in
-    /// their fragment share one.
+    /// their fragment or state share one.
     document: u64,
     scroll: f32,
+    state: Option<State>,
 }
 
 struct Navigation {
@@ -71,24 +104,49 @@ struct Navigation {
 #[derive(Clone, Copy)]
 enum NavigationKind {
     New,
+    Replace,
     /// To an existing history entry.
     Traverse(usize),
+}
+
+/// What the mouse should look like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
 }
 
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
     pub fn new(width: f32, height: f32) -> Self {
-        Self::with_fonts(width, height, Rc::new(Fonts::new()))
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::default())
     }
 
-    fn with_fonts(width: f32, height: f32, fonts: Rc<Fonts>) -> Self {
+    fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
+        let (storage, signal) = (Rc::default(), Arc::<Signal>::default());
+        let viewport = Viewport { width, height };
+        let network = Network::new(session.cookies.clone());
+        let setup = Setup {
+            fonts: fonts.clone(),
+            session: session.clone(),
+            storage: Rc::clone(&storage),
+            signal: signal.clone(),
+            viewport,
+            scale: 1.0,
+        };
+        let view = View::new(setup, spook_html::parse(""), Vec::new(), None, network);
         Self {
             fonts,
+            session,
+            storage,
+            signal,
             rasterizer: Rasterizer::default(),
-            viewport: Viewport { width, height },
-            waker: None,
-            shown: Shown::new(0, loader::parse("", None)),
-            scroll: 0.0,
+            viewport,
+            scale: 1.0,
+            shown: Shown::new(0, view, None),
+            previous: None,
+            drawn: None,
             history: Vec::new(),
             kept: Vec::new(),
             next_id: 1,
@@ -97,36 +155,40 @@ impl Page {
         }
     }
 
-    /// Creates another page that shares this one's font caches.
+    /// Creates another page that shares this one's font caches, cookies and
+    /// stored data.
     pub fn sibling(&self) -> Self {
-        let mut page = Self::with_fonts(self.viewport.width, self.viewport.height, self.fonts.clone());
-        page.waker.clone_from(&self.waker);
+        let Viewport { width, height } = self.viewport;
+        let page = Self::with(width, height, self.fonts.clone(), self.session.clone());
+        page.signal.set_host(self.signal.host());
         page
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.signal.set_host(Some(waker));
     }
 
     // Loading.
 
     /// Shows `html` right away. Relative links resolve against `base`. External
-    /// style sheets load before this returns.
+    /// style sheets load before this returns, unless the page has scripts:
+    /// those start with the next call of [`Self::poll`].
     pub fn load_html(&mut self, html: &str, base: Option<Url>) {
         self.loading = None;
-        self.show(loader::parse(html, base));
-        self.scroll = 0.0;
+        let network = Network::new(self.session.cookies.clone());
+        self.show(loader::parse(html.to_owned(), base, network), None);
+        self.previous = None;
     }
 
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
     pub fn navigate(&mut self, url: Url) {
-        self.start(url, None, NavigationKind::New);
+        self.start(navigation_to(url), NavigationKind::New);
     }
 
     pub fn reload(&mut self) {
         if let Some(entry) = self.history.get(self.current) {
-            self.start(entry.url.clone(), None, NavigationKind::Traverse(self.current));
+            self.start(navigation_to(entry.url.clone()), NavigationKind::Traverse(self.current));
         }
     }
 
@@ -151,7 +213,7 @@ impl Page {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.previous.is_some()
     }
 
     /// Where the navigation in progress is going, and for how long it has been.
@@ -162,97 +224,214 @@ impl Page {
     /// Abandons the navigation in progress.
     pub fn stop(&mut self) {
         self.loading = None;
+        self.previous = None;
     }
 
     fn traverse(&mut self, index: usize) {
-        let Entry { url, document, scroll } = &self.history[index];
-        let (document, scroll) = (*document, *scroll);
+        let Entry { url, document, scroll, state } = &self.history[index];
+        let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
         let kept = self.kept.iter().position(|shown| shown.id == document);
-        if document == self.shown.id || kept.is_some() {
-            let url = url.clone();
-            self.loading = None;
-            self.save_scroll();
-            if let Some(kept) = kept {
-                let shown = self.kept.remove(kept);
-                self.replace(shown);
-            }
-            self.shown.url = Some(url);
-            self.current = index;
-            self.scroll_to(scroll);
-            return;
+        if document != self.shown.id && kept.is_none() {
+            return self.start(navigation_to(url), NavigationKind::Traverse(index));
         }
-        self.start(self.history[index].url.clone(), None, NavigationKind::Traverse(index));
+        self.loading = None;
+        self.save_scroll();
+        self.current = index;
+        if let Some(kept) = kept {
+            let shown = self.kept.remove(kept);
+            self.replace(shown);
+            self.shown.view.viewport.set(self.viewport);
+            self.shown.view.scale.set(self.scale);
+            self.previous = None;
+        }
+        self.update_history();
+        *self.shown.view.url.borrow_mut() = Some(url.clone());
+        self.shown.update();
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            if kept.is_some() {
+                shown(vm, world, true);
+            }
+            traversed(vm, world, url, state);
+        }
+        self.shown.view.set_scroll(scroll);
+        self.signal.wake();
     }
 
-    fn start(&mut self, url: Url, initiator: Option<Url>, kind: NavigationKind) {
+    fn start(&mut self, request: Request, kind: NavigationKind) {
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
-        let (target, waker) = (url.clone(), self.waker.clone());
+        let url = request.url.clone();
+        let (signal, network) = (self.signal.clone(), Network::new(self.session.cookies.clone()));
         std::thread::spawn(move || {
-            let loaded = loader::load(&target, initiator.as_ref());
-            if sender.send(loaded).is_ok()
-                && let Some(waker) = waker
-            {
-                waker();
+            if sender.send(loader::load(&request, network)).is_ok() {
+                signal.wake();
             }
         });
         self.loading = Some(Navigation { url, kind, started: Instant::now(), result });
     }
 
-    /// Takes in finished background work. Returns true if the page changed and
-    /// should be drawn again.
+    /// Lets the page go on: takes in finished background work and runs
+    /// scripts. Returns true if the page should be drawn again.
     pub fn poll(&mut self) -> bool {
-        let changed = self.shown.images.poll();
-        if changed {
-            self.shown.frame = None;
-        }
-        let Some(navigation) = &self.loading else { return changed };
-        let loaded = match navigation.result.try_recv() {
-            Ok(loaded) => loaded,
-            Err(TryRecvError::Empty) => return changed,
-            Err(TryRecvError::Disconnected) => {
-                self.loading = None;
-                return true;
+        self.signal.clear();
+        self.shown.view.woken();
+        if let Some(navigation) = &self.loading {
+            match navigation.result.try_recv() {
+                Ok(loaded) => self.finish(loaded),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.loading = None,
             }
-        };
-        self.finish(loaded);
-        true
+        }
+        self.shown.view.receive();
+        self.turn();
+        self.follow();
+        self.settle();
+        self.needs_drawing()
     }
 
-    /// Waits for the navigation in progress and for pictures, for hosts without an event loop.
-    pub fn wait(&mut self) {
-        if let Some(navigation) = &self.loading {
-            match navigation.result.recv() {
-                Ok(loaded) => self.finish(loaded),
-                Err(_) => self.loading = None,
+    /// Whether anything changed since the page was last drawn.
+    pub fn needs_drawing(&self) -> bool {
+        self.previous.is_none() && self.drawn != Some(self.shown.stamp())
+    }
+
+    /// Runs what scripts have to do now.
+    fn turn(&mut self) {
+        let stamp = self.shown.stamp();
+        let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
+        let Some(Scripts { vm, world }) = scripts else { return };
+        while let Some((id, result)) = view.answer() {
+            world.respond(vm, id, result);
+        }
+        match world.run(vm, TURN) {
+            Some(Duration::ZERO) => self.signal.wake(),
+            Some(delay) => view.wake_at(Instant::now() + delay),
+            None => {}
+        }
+        view.is_parsing.set(world.is_parsing());
+        let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
+        if view.wants_frame.get() || world.wants_frame() || is_new {
+            let now = Instant::now();
+            let next = last_frame.as_ref().map_or(now, |(time, _)| *time + FRAME);
+            if next > now {
+                view.wake_at(next);
+                return;
+            }
+            view.wants_frame.set(false);
+            world.run_frame(vm);
+            *last_frame = Some((now, (*id, view.stamp())));
+            if world.wants_frame() {
+                view.wake_at(now + FRAME);
             }
         }
-        // Pictures are only asked for by a layout that needs them.
-        self.frame();
-        while self.shown.images.wait() {
-            self.shown.frame = None;
-            self.frame();
+    }
+
+    /// Goes where scripts want to go.
+    fn follow(&mut self) {
+        for wanted in self.shown.view.navigations() {
+            match wanted {
+                Wanted::To { request, replace } => {
+                    // Pages may not make up others that look as if they had an address.
+                    if matches!(request.url.scheme(), "http" | "https" | "file" | "about") {
+                        let kind = if replace { NavigationKind::Replace } else { NavigationKind::New };
+                        self.start(request, kind);
+                    }
+                }
+                Wanted::Reload => self.reload(),
+                Wanted::Traverse(by) => {
+                    let target = isize::try_from(by).ok().and_then(|by| self.current.checked_add_signed(by));
+                    if let Some(target) = target.filter(|target| *target < self.history.len()) {
+                        self.traverse(target);
+                    }
+                }
+                Wanted::SameDocument { url, replace, state } => {
+                    let fragment = state.is_none().then(|| url.fragment().unwrap_or("").to_owned());
+                    self.save_scroll();
+                    if replace && let Some(entry) = self.history.get_mut(self.current) {
+                        (entry.url, entry.state) = (url, state);
+                    } else {
+                        self.push_history(url, state);
+                    }
+                    self.update_history();
+                    self.shown.goal = fragment.map(Goal::Fragment);
+                }
+            }
         }
+    }
+
+    /// Brings what depends on the document up to date after it changed.
+    fn settle(&mut self) {
+        self.shown.update();
+        let is_complete = self.shown.is_complete();
+        if self.previous.is_some() {
+            let has_content = !self.shown.view.has_pending_sheets()
+                && !self.shown.view.frame().painting.list.items.is_empty();
+            let waited = self.shown.started.elapsed();
+            if has_content || is_complete || waited > PATIENCE {
+                self.previous = None;
+            } else {
+                self.shown.view.wake_at(self.shown.started + PATIENCE);
+            }
+        }
+        let is_there = match &self.shown.goal {
+            Some(Goal::Fragment(name)) => self.shown.view.show_fragment(name),
+            Some(Goal::Position(position)) => {
+                self.shown.view.set_scroll(*position);
+                self.shown.view.scroll.get() >= *position
+            }
+            None => return,
+        };
+        if is_there || is_complete {
+            self.shown.goal = None;
+        }
+    }
+
+    /// Runs the page until `is_done` or the time is over, for hosts without an
+    /// event loop.
+    pub fn run_until(&mut self, limit: Duration, is_done: &mut dyn FnMut(&mut Self) -> bool) {
+        let end = Instant::now() + limit;
+        loop {
+            self.poll();
+            if is_done(self) || Instant::now() >= end {
+                return;
+            }
+            let due = self.shown.view.due().map_or(end, |due| due.min(end));
+            self.signal.wait(due.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    /// Waits until the page is loaded and nothing more happens for a while.
+    /// Those that never rest get a few seconds.
+    pub fn wait(&mut self) {
+        let mut loaded = None;
+        self.run_until(Duration::from_secs(60), &mut |page| {
+            // Pictures are only asked for by a layout that needs them.
+            page.shown.view.frame();
+            if page.loading.is_some() || !page.shown.is_complete() || page.shown.view.is_loading() {
+                return false;
+            }
+            let loaded: &mut Instant = loaded.get_or_insert_with(Instant::now);
+            let is_busy = page.shown.scripts.as_ref().is_some_and(|s| s.world.is_busy());
+            let soon = Instant::now() + Duration::from_millis(300);
+            let is_quiet = !is_busy && page.shown.view.due().is_none_or(|due| due > soon);
+            is_quiet || loaded.elapsed() > Duration::from_secs(3)
+        });
     }
 
     fn finish(&mut self, mut loaded: Loaded) {
         let Some(navigation) = self.loading.take() else { return };
-        // Redirects drop the fragment that was asked for.
-        if let Some(url) = &mut loaded.url
-            && url.fragment().is_none()
-        {
-            url.set_fragment(navigation.url.fragment());
+        if loaded.url.is_none() {
+            loaded.url = Some(navigation.url);
         }
-        let url = loaded.url.clone().unwrap_or(navigation.url);
+        let Some(url) = loaded.url.clone() else { return };
         self.save_scroll();
-        self.show(loaded);
-        match navigation.kind {
-            NavigationKind::New => {
-                self.push_history(url);
-                self.scroll = 0.0;
-                self.scroll_to_fragment();
-            }
-            NavigationKind::Traverse(index) => {
+        let traversed = match navigation.kind {
+            NavigationKind::Traverse(index) => Some(index).filter(|index| *index < self.history.len()),
+            _ => None,
+        };
+        let state = traversed.and_then(|index| self.history[index].state.clone());
+        self.show(loaded, state);
+        match (navigation.kind, traversed) {
+            (_, Some(index)) => {
                 // Entries for other parts of this document now mean the new one.
                 let old = self.history[index].document;
                 for entry in self.history.iter_mut().filter(|e| e.document == old) {
@@ -260,33 +439,84 @@ impl Page {
                 }
                 self.kept.retain(|shown| shown.id != old);
                 self.current = index;
-                let scroll = self.history[index].scroll;
-                self.scroll_to(scroll);
+                self.shown.goal = Some(Goal::Position(self.history[index].scroll));
             }
+            (NavigationKind::Replace, _) if !self.history.is_empty() => {
+                let document = self.shown.id;
+                self.history[self.current] = Entry { url, document, scroll: 0.0, state: None };
+                self.forget_unused();
+            }
+            _ => self.push_history(url, None),
         }
+        self.update_history();
     }
 
-    fn push_history(&mut self, url: Url) {
+    fn push_history(&mut self, url: Url, state: Option<State>) {
         self.history.truncate(self.current + 1);
-        self.history.push(Entry { url, document: self.shown.id, scroll: 0.0 });
+        self.history.push(Entry { url, document: self.shown.id, scroll: 0.0, state });
         self.current = self.history.len() - 1;
+        self.forget_unused();
+    }
+
+    fn forget_unused(&mut self) {
+        let history = &self.history;
+        self.kept.retain(|shown| history.iter().any(|entry| entry.document == shown.id));
+    }
+
+    fn update_history(&self) {
+        self.shown.view.history.set((self.history.len().max(1), self.current));
     }
 
     fn save_scroll(&mut self) {
         if let Some(entry) = self.history.get_mut(self.current) {
-            entry.scroll = self.scroll;
+            entry.scroll = self.shown.view.scroll.get();
         }
     }
 
-    fn show(&mut self, loaded: Loaded) {
-        let shown = Shown::new(self.next_id, loaded);
+    fn show(&mut self, loaded: Loaded, state: Option<State>) {
+        let Loaded { url, content, content_type, referrer, last_modified, network } = loaded;
+        let setup = Setup {
+            fonts: self.fonts.clone(),
+            session: self.session.clone(),
+            storage: self.storage.clone(),
+            signal: self.signal.clone(),
+            viewport: self.viewport,
+            scale: self.scale,
+        };
+        let id = self.next_id;
         self.next_id += 1;
+        let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
+        let shown = match content {
+            Content::Static(document, sheets) => {
+                Shown::new(id, View::new(setup, document, sheets, url, network), goal)
+            }
+            Content::Scripted(markup) => {
+                let origin = Origin { referrer, content_type, last_modified, state, ..origin(url.as_ref()) };
+                let view = View::new(setup, Document::new(), Vec::new(), url, network);
+                view.is_parsing.set(true);
+                let mut shown = Shown::new(id, view, goal);
+                shown.start_scripts(origin, Some(&markup));
+                // It is blank at first.
+                let frame = self.previous.take();
+                self.previous =
+                    frame.or_else(|| Some((self.shown.view.frame(), self.shown.view.scroll.get())));
+                shown
+            }
+        };
+        if shown.scripts.is_none() {
+            self.previous = None;
+        }
         self.replace(shown);
+        self.signal.wake();
     }
 
     /// Shows a document, keeping the previous one if history may return to it.
-    fn replace(&mut self, shown: Shown) {
-        let old = std::mem::replace(&mut self.shown, shown);
+    fn replace(&mut self, new: Shown) {
+        let mut old = std::mem::replace(&mut self.shown, new);
+        if let Some(Scripts { vm, world }) = &mut old.scripts {
+            shown(vm, world, false);
+            old.view.navigations();
+        }
         if self.history.iter().any(|entry| entry.document == old.id) {
             if self.kept.len() == MAX_KEPT {
                 self.kept.remove(0);
@@ -306,15 +536,35 @@ impl Page {
         &self.shown.title
     }
 
+    /// Takes what the page wrote to the console since the last call.
+    pub fn messages(&self) -> Vec<Message> {
+        self.shown.view.messages()
+    }
+
+    /// Runs a script in the page, as if it was typed into the console, and
+    /// returns the result as text.
+    pub fn evaluate(&mut self, source: &str) -> Result<String, String> {
+        let Scripts { vm, world } = self.shown.scripts();
+        let result = world.clone().task(vm, |cx| {
+            let result = cx.vm.run_script(source, "console").and_then(|value| cx.text(value));
+            result.map_err(|error| match error {
+                Error::Exception(value) => cx.text(value).unwrap_or_default(),
+                _ => "the script was stopped".to_owned(),
+            })
+        });
+        self.after_scripts();
+        result
+    }
+
     // Geometry. All in CSS pixels.
 
     pub fn resize(&mut self, width: f32, height: f32) {
         let viewport = Viewport { width, height };
         if viewport != self.viewport {
             self.viewport = viewport;
-            self.shown.frame = None;
-            self.kept.iter_mut().for_each(|shown| shown.frame = None);
-            self.scroll_by(0.0);
+            self.shown.view.viewport.set(viewport);
+            self.shown.view.scroll_by(0.0);
+            self.signal.wake();
         }
     }
 
@@ -323,87 +573,153 @@ impl Page {
     }
 
     pub fn scroll(&self) -> f32 {
-        self.scroll
+        self.shown.view.scroll.get()
     }
 
     /// Returns true if this moved the page.
     pub fn scroll_by(&mut self, delta: f32) -> bool {
-        self.scroll_to(self.scroll + delta)
+        self.scroll_to(self.scroll() + delta)
     }
 
     pub fn scroll_to(&mut self, position: f32) -> bool {
-        let limit = (self.content_height() - self.viewport.height).max(0.0);
-        let position = position.clamp(0.0, limit);
-        std::mem::replace(&mut self.scroll, position) != position
+        self.shown.goal = None;
+        let moved = self.shown.view.set_scroll(position);
+        if moved && self.shown.scripts.is_some() {
+            self.signal.wake();
+        }
+        moved
     }
 
     pub fn content_height(&mut self) -> f32 {
-        self.frame().tree.height
-    }
-
-    fn scroll_to_fragment(&mut self) {
-        let Some(name) = self.shown.url.as_ref().and_then(|u| u.fragment()).map(str::to_owned) else {
-            return;
-        };
-        let document = &self.shown.document;
-        let target = document.descendants(document.root()).find(|n| {
-            document.element(*n).is_some_and(|e| {
-                e.attr("id") == Some(&name) || (e.name == "a" && e.attr("name") == Some(&name))
-            })
-        });
-        let top = target.and_then(|target| find_top(self.frame().tree.root.as_ref()?, target, 0.0));
-        if let Some(top) = top {
-            self.scroll_to(top);
-        } else if name.is_empty() || name == "top" {
-            self.scroll_to(0.0);
-        }
+        self.shown.view.frame().tree.height
     }
 
     // Input. Points are relative to the viewport.
 
     /// The `id` attribute of the innermost element with one at a point.
     pub fn element_id_at(&mut self, x: f32, y: f32) -> Option<String> {
-        let hit = self.hit(x, y)?;
-        let document = &self.shown.document;
-        std::iter::once(hit)
-            .chain(document.ancestors(hit))
-            .find_map(|n| document.element(n)?.attr("id").map(str::to_owned))
+        self.around(x, y, |element| element.attr("id").map(str::to_owned))
     }
 
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
-        let hit = self.hit(x, y)?;
-        let document = &self.shown.document;
-        let href = std::iter::once(hit)
-            .chain(document.ancestors(hit))
-            .find_map(|n| document.element(n).filter(|e| e.name == "a")?.attr("href"))?;
-        loader::resolve(self.shown.base.as_ref(), href)
+        let href = self.around(x, y, |e| e.attr("href").filter(|_| e.name == "a").map(str::to_owned))?;
+        loader::resolve(self.shown.view.base().as_ref(), &href)
     }
 
-    /// Follows the link at a point, if any. Returns whether there was one.
-    pub fn click(&mut self, x: f32, y: f32) -> bool {
-        let Some(target) = self.link_at(x, y) else { return false };
-        let without_fragment = |url: &Url| {
-            let mut url = url.clone();
-            url.set_fragment(None);
-            url
-        };
-        let same_page =
-            self.shown.url.as_ref().is_some_and(|u| without_fragment(u) == without_fragment(&target));
-        if same_page && target.fragment().is_some() {
-            self.save_scroll();
-            self.shown.url = Some(target.clone());
-            self.push_history(target);
-            self.scroll_to_fragment();
-        } else if matches!(target.scheme(), "http" | "https" | "file") {
-            self.start(target, self.shown.url.clone(), NavigationKind::New);
+    /// The first answer for the element at a point or one around it.
+    fn around<T>(&self, x: f32, y: f32, find: impl Fn(&spook_dom::Element) -> Option<T>) -> Option<T> {
+        let hit = self.shown.view.hit(x, y)?;
+        let document = self.shown.view.document.borrow();
+        std::iter::once(hit).chain(document.ancestors(hit)).find_map(|n| find(document.element(n)?))
+    }
+
+    pub fn cursor_at(&mut self, x: f32, y: f32) -> Cursor {
+        if self.link_at(x, y).is_some() {
+            return Cursor::Pointer;
         }
-        true
+        let is_text = self.around(x, y, |element| Some(element.is_text_control()));
+        if is_text == Some(true) { Cursor::Text } else { Cursor::Default }
     }
 
-    fn hit(&mut self, x: f32, y: f32) -> Option<NodeId> {
-        let scroll = self.scroll;
-        self.frame().painting.hits.find([x, y], scroll)
+    /// Presses and releases the mouse, and follows the link at a point, if
+    /// any. Returns whether there was one.
+    pub fn click(&mut self, x: f32, y: f32) -> bool {
+        let is_link = self.link_at(x, y).is_some();
+        self.mouse_pressed(x, y, 0, Modifiers::default());
+        self.mouse_released(x, y, 0, Modifiers::default());
+        is_link
+    }
+
+    pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
+        if self.shown.scripts.is_some() {
+            let mouse = mouse(x, y, 0, modifiers);
+            let Scripts { vm, world } = self.shown.scripts();
+            input::mouse_moved(vm, world, mouse);
+            return self.after_scripts();
+        }
+        let hovered = self.shown.view.hit(x, y);
+        self.hover(hovered);
+    }
+
+    pub fn mouse_left(&mut self) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::mouse_left(vm, world);
+            return self.after_scripts();
+        }
+        self.hover(None);
+    }
+
+    fn hover(&mut self, hovered: Option<NodeId>) {
+        let mut document = self.shown.view.document.borrow_mut();
+        let now = document.interaction();
+        document.set_interaction(Interaction { hovered, ..now });
+    }
+
+    /// `button` is 0 for the main button, 1 for the middle one and 2 for the
+    /// other.
+    pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        let Scripts { vm, world } = self.shown.scripts();
+        input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), None);
+        self.after_scripts();
+    }
+
+    pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        let Scripts { vm, world } = self.shown.scripts();
+        input::mouse_released(vm, world, mouse(x, y, button, modifiers));
+        self.after_scripts();
+    }
+
+    /// Turns the mouse wheel, which scrolls unless the page does something
+    /// else. Returns true if this moved the page.
+    pub fn wheel_turned(&mut self, x: f32, y: f32, by: [f32; 2], modifiers: Modifiers) -> bool {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            let mouse = mouse(x, y, 0, modifiers);
+            let goes_on = input::wheel_turned(vm, world, mouse, by[0].into(), by[1].into());
+            self.after_scripts();
+            if !goes_on {
+                return false;
+            }
+        }
+        self.scroll_by(by[1])
+    }
+
+    /// Returns whether the host may still use the key, as nothing here did.
+    pub fn key_pressed(&mut self, key: &Key) -> bool {
+        let needs_scripts = key.key == "Tab" && !key.modifiers.control && !key.modifiers.meta;
+        if self.shown.scripts.is_none() && !needs_scripts {
+            return true;
+        }
+        let Scripts { vm, world } = self.shown.scripts();
+        let is_free = input::key_pressed(vm, world, key);
+        self.after_scripts();
+        is_free
+    }
+
+    pub fn key_released(&mut self, key: &Key) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::key_released(vm, world, key);
+            self.after_scripts();
+        }
+    }
+
+    /// Puts text where the caret is, as pasting does.
+    pub fn insert_text(&mut self, text: &str) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::insert_text(vm, world, text);
+            self.after_scripts();
+        }
+    }
+
+    /// The selected text in the control with the focus.
+    pub fn selected_text(&self) -> Option<String> {
+        input::selected_text(&self.shown.scripts.as_ref()?.world)
+    }
+
+    fn after_scripts(&mut self) {
+        self.follow();
+        self.settle();
+        self.signal.wake();
     }
 
     // Drawing.
@@ -413,77 +729,99 @@ impl Page {
     /// the number of them per CSS pixel. Returns false, drawing nothing, if the
     /// buffer is not exactly that size.
     pub fn render(&mut self, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
-        self.frame();
-        let Some(frame) = &self.shown.frame else { return false };
-        self.rasterizer.draw(
-            &frame.painting.list,
-            &self.fonts,
-            frame.painting.background,
-            pixels,
-            width,
-            height,
-            scale,
-            [0.0, self.scroll],
-        )
-    }
-
-    fn frame(&mut self) -> &Frame {
-        let Shown { document, styles, frame, images, url, base, .. } = &mut self.shown;
-        frame.get_or_insert_with(|| {
-            let counter_styles = styles.counter_styles(self.viewport);
-            let styles = styles.style(document, self.viewport, &|font, unit| self.fonts.unit(font, unit));
-            let pictures = Pictures::new(document, images, |images, address| {
-                let target = loader::resolve(base.as_ref(), address)?;
-                images.get(&target, url.as_ref(), self.waker.as_ref())
-            });
-            let sizes = |picture: Picture| pictures.get(picture).as_ref().map(Image::natural_size);
-            let tree = layout(document, &styles, &counter_styles, self.viewport, &*self.fonts, &sizes);
-            let painting = paint::paint(document, &tree, self.viewport, &|picture| pictures.get(picture));
-            Frame { tree, painting }
-        })
+        if self.scale != scale {
+            self.scale = scale;
+            self.shown.view.scale.set(scale);
+        }
+        let (frame, scroll) = match &self.previous {
+            Some((frame, scroll)) => (frame.clone(), *scroll),
+            None => {
+                self.drawn = Some(self.shown.stamp());
+                (self.shown.view.frame(), self.scroll())
+            }
+        };
+        let painting = &frame.painting;
+        let offset = [0.0, scroll];
+        let (list, background) = (&painting.list, painting.background);
+        self.rasterizer.draw(list, &self.fonts, background, pixels, width, height, scale, offset)
     }
 }
 
 impl Shown {
-    fn new(id: u64, loaded: Loaded) -> Self {
-        let Loaded { url, document, stylesheets } = loaded;
-        let sheets: Vec<_> = stylesheets
-            .iter()
-            .map(|style| {
-                let absolute = |address: &str| Some(style.base.as_ref()?.join(address).ok()?.to_string());
-                parse_stylesheet_at(&style.css, &absolute)
-            })
-            .collect();
-        let find = |name: &str| {
-            document
-                .descendants(document.root())
-                .find(|n| document.element(*n).is_some_and(|e| e.name == name))
-        };
-        let title = find("title")
-            .map(|n| document.text_content(n))
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
-        let base = find("base")
-            .and_then(|n| document.element(n)?.attr("href"))
-            .and_then(|href| loader::resolve(url.as_ref(), href))
-            .or_else(|| url.clone());
-        Self {
+    fn new(id: u64, view: View, goal: Option<Goal>) -> Self {
+        let mut shown = Self {
             id,
-            document,
-            styles: StyleEngine::new(&sheets),
-            url,
-            base,
-            title,
-            images: Images::default(),
-            frame: None,
+            url: None,
+            view: Rc::new(view),
+            scripts: None,
+            titled: u64::MAX,
+            title: String::new(),
+            started: Instant::now(),
+            goal,
+            last_frame: None,
+        };
+        shown.update();
+        shown
+    }
+
+    fn stamp(&self) -> Stamp {
+        (self.id, self.view.stamp())
+    }
+
+    fn start_scripts(&mut self, origin: Origin, markup: Option<&str>) -> &mut Scripts {
+        let document = self.view.document.clone();
+        let (mut vm, world) = World::new(document, self.view.clone(), Limits::default());
+        open(&mut vm, &world, origin, markup);
+        self.scripts.insert(Scripts { vm, world })
+    }
+
+    fn scripts(&mut self) -> &mut Scripts {
+        if self.scripts.is_none() {
+            let origin = origin(self.view.url.borrow().as_ref());
+            self.start_scripts(origin, None);
         }
+        match &mut self.scripts {
+            Some(scripts) => scripts,
+            None => unreachable!("they were just started"),
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.scripts.as_ref().is_none_or(|scripts| scripts.world.is_complete())
+    }
+
+    /// Notes the address and the title, for the host.
+    fn update(&mut self) {
+        self.url.clone_from(&self.view.url.borrow());
+        let document = self.view.document.borrow();
+        if self.titled == document.version() {
+            return;
+        }
+        self.titled = document.version();
+        let mut nodes = document.descendants(document.root());
+        let title = nodes.find(|n| document.element(*n).is_some_and(|e| e.is_html("title")));
+        let text = title.map(|n| document.text_content(n)).unwrap_or_default();
+        self.title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
 }
 
-fn find_top(fragment: &Fragment, target: NodeId, offset: f32) -> Option<f32> {
-    let top = offset + fragment.rect.y;
-    if fragment.node == Some(target) {
-        return Some(top);
+fn origin(url: Option<&Url>) -> Origin {
+    let blank = || Url::parse("about:blank").expect("this is a valid address");
+    Origin {
+        url: url.cloned().unwrap_or_else(blank),
+        referrer: String::new(),
+        content_type: "text/html".to_owned(),
+        encoding: "UTF-8".to_owned(),
+        last_modified: None,
+        state: None,
     }
-    fragment.children.iter().find_map(|child| find_top(child, target, top))
+}
+
+/// A request by the user.
+fn navigation_to(url: Url) -> Request {
+    Request { mode: Mode::Navigate, ..Request::get(url, None) }
+}
+
+fn mouse(x: f32, y: f32, button: u8, modifiers: Modifiers) -> Mouse {
+    Mouse { x: x.into(), y: y.into(), button, modifiers }
 }

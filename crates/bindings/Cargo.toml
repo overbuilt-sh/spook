@@ -12,7 +12,11 @@ workspace = true
 [dependencies]
 spook-css.workspace = true
 spook-dom.workspace = true
+spook-graphics.workspace = true
 spook-html.workspace = true
 spook-js.workspace = true
+spook-net.workspace = true
+spook-svg.workspace = true
+spook-text.workspace = true
 getrandom.workspace = true
 url.workspace = true

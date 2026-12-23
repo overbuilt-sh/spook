@@ -1,8 +1,8 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
-use crate::cascade::{ComputedStyle, Viewport};
-use crate::syntax::{Cursor, MediaQueryList, Token, tokenize};
+use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
+use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
@@ -75,6 +75,23 @@ pub fn value_text(name: &str, value: &str) -> Option<String> {
     let mut all = Cursor::new(&tokens);
     all.take_until(is_outside);
     if all.is_empty() { checked(name, Cursor::new(&tokens)) } else { None }
+}
+
+/// The style of text that a `font` value asks for, or `None` if it is not
+/// valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
+pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
+    value_text("font", font)?;
+    let is_keyword = ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&font.trim());
+    if is_keyword || crate::cascade::has_references(&tokenize(font)) {
+        return None;
+    }
+    let declarations = parse_declarations(&format!("font: {font}"));
+    let mut parent = ComputedStyle::default();
+    parent.font_size = 10.0;
+    let viewport = Viewport { width: 0.0, height: 0.0 };
+    let all: Vec<_> = declarations.iter().collect();
+    let none = Substitutions::default();
+    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units))
 }
 
 fn checked(name: &str, mut value: Cursor) -> Option<String> {

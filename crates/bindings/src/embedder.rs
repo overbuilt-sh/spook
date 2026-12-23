@@ -1,6 +1,7 @@
 //! What the engine around the document provides.
 
 use spook_dom::NodeId;
+pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
 use std::time::Duration;
 use url::Url;
 
@@ -11,98 +12,6 @@ pub struct Rect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-/// <https://fetch.spec.whatwg.org/#concept-request-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    #[default]
-    NoCors,
-    Cors,
-    SameOrigin,
-    Navigate,
-}
-
-/// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Credentials {
-    Omit,
-    SameOrigin,
-    #[default]
-    Include,
-}
-
-/// <https://fetch.spec.whatwg.org/#concept-request-redirect-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Redirect {
-    #[default]
-    Follow,
-    Error,
-    Manual,
-}
-
-/// <https://fetch.spec.whatwg.org/#concept-request>
-#[derive(Clone, Debug)]
-pub struct Request {
-    pub url: Url,
-    pub method: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
-    pub mode: Mode,
-    pub credentials: Credentials,
-    pub redirect: Redirect,
-    /// The document that asks.
-    pub client: Url,
-    /// What to send as the referrer, if anything.
-    pub referrer: Option<Url>,
-}
-
-impl Request {
-    pub fn get(url: Url, client: Url) -> Self {
-        Self {
-            url,
-            method: "GET".to_owned(),
-            headers: Vec::new(),
-            body: None,
-            mode: Mode::NoCors,
-            credentials: Credentials::Include,
-            redirect: Redirect::Follow,
-            referrer: Some(client.clone()),
-            client,
-        }
-    }
-}
-
-/// How much a page may know about a response:
-/// <https://fetch.spec.whatwg.org/#concept-response-type>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ResponseKind {
-    #[default]
-    Basic,
-    Cors,
-    Opaque,
-    OpaqueRedirect,
-}
-
-#[derive(Clone, Debug)]
-pub struct Response {
-    pub url: Url,
-    pub redirected: bool,
-    pub status: u16,
-    pub status_text: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-    pub kind: ResponseKind,
-}
-
-impl Response {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
-    }
-
-    pub fn is_ok(&self) -> bool {
-        (200..300).contains(&self.status)
-    }
 }
 
 /// Values that a script stored with a history entry.
@@ -212,6 +121,21 @@ pub trait Embedder {
     fn matches_media(&self, query: &str) -> bool;
 
     fn picture(&self, url: &Url) -> Picture;
+
+    // Canvases.
+
+    fn fonts(&self) -> std::rc::Rc<spook_text::Fonts>;
+
+    /// The pixels of a picture that has loaded.
+    fn pixels(&self, _url: &Url) -> Option<spook_graphics::surface::Picture> {
+        None
+    }
+
+    /// Says what a `<canvas>` shows from now on.
+    fn show_surface(&self, _node: NodeId, _surface: &crate::SharedSurface) {}
+
+    /// Says that something was drawn on a surface.
+    fn surface_changed(&self) {}
 
     // Data that outlives the document.
 

@@ -40,6 +40,7 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 png = "0.18"
 softbuffer = "0.4"
+psl = "2.1"
 ureq = "3.6"
 url = "2.5"
 winit = "0.30"

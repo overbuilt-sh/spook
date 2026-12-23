@@ -1,11 +1,11 @@
-use crate::{Bitmap, Gradient};
+use crate::{Bitmap, Gradient, Surface};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineCap {
@@ -97,6 +97,11 @@ pub enum DisplayItem {
         style: LineStyle,
         color: Color,
         skip: Option<TextRun>,
+    },
+    /// Whatever is on a surface at the time of drawing.
+    Surface {
+        surface: Arc<Mutex<Surface>>,
+        rect: [f32; 4],
     },
     /// The shadow of `shape`, which shows only outside of `edge`. An inset one
     /// is around `shape` instead and shows only inside of `edge`.

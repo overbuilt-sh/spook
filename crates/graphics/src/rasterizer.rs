@@ -12,6 +12,7 @@ use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
     Transform,
@@ -76,6 +77,14 @@ impl Rasterizer {
                         let [width, height] = place.size;
                         let scale = (width / bitmap.width()).max(height / bitmap.height());
                         place.fill(canvas, bitmap.level(scale));
+                    }
+                }
+                DisplayItem::Surface { surface, rect } => {
+                    let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(place) = Placement::new(canvas, *rect, &Tiling::once(*rect))
+                        && let Some(pixels) = surface.pixels()
+                    {
+                        place.fill(canvas, pixels);
                     }
                 }
                 DisplayItem::Gradient { gradient, rect, tiling } => {
@@ -344,7 +353,7 @@ impl Rasterizer {
     }
 }
 
-fn path(outline: &[OutlineCommand]) -> Option<Path> {
+pub fn path(outline: &[OutlineCommand]) -> Option<Path> {
     let mut builder = PathBuilder::new();
     for command in outline {
         match *command {

@@ -1,38 +1,40 @@
 //! Pictures: loading them in the background, and finding the one for an
 //! element.
 
-use crate::page::Waker;
+use crate::network::{Network, Signal, Workers};
+use spook_bindings::SharedSurface;
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture, svg_size};
-use spook_net::{Url, fetch};
+use spook_net::{Request, Url};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 /// Pictures loaded per page. More are left out.
 const MAX_IMAGES: usize = 1024;
-const MAX_WORKERS: usize = 8;
 
 #[derive(Clone)]
 pub enum Image {
     Bitmap(Arc<Bitmap>),
     /// An SVG document and its root element.
     Vector(Arc<Document>, NodeId),
+    /// What a `<canvas>` shows.
+    Surface(SharedSurface),
 }
 
 impl Image {
-    fn load(url: &Url, initiator: Option<&Url>) -> Option<Self> {
-        let response = fetch(url, initiator).ok()?;
+    fn load(request: &Request, network: &Network) -> Option<Self> {
+        let response = network.fetch(request).ok()?;
         if response.status >= 400 {
             return None;
         }
-        if response.mime_type != "image/svg+xml" && !url.path().ends_with(".svg") {
+        if response.mime_type() != "image/svg+xml" && !request.url.path().ends_with(".svg") {
             return Bitmap::decode(&response.body).map(|bitmap| Self::Bitmap(bitmap.into()));
         }
-        let text = spook_html::decode(&response.body, response.charset.as_deref());
+        let text = spook_html::decode(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;
@@ -43,6 +45,10 @@ impl Image {
         match self {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(document, root) => document.element(*root).map(svg_size).unwrap_or_default(),
+            Self::Surface(surface) => {
+                let surface = surface.lock().unwrap_or_else(PoisonError::into_inner);
+                Natural::exact(surface.width() as f32, surface.height() as f32)
+            }
         }
     }
 
@@ -55,6 +61,9 @@ impl Image {
                     rect: area,
                     tiling: Tiling::once(area),
                 });
+            }
+            Self::Surface(surface) => {
+                items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
             }
             Self::Vector(document, root) => {
                 items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
@@ -70,13 +79,13 @@ impl Image {
 pub struct Pictures<'a> {
     document: &'a Document,
     images: RefCell<&'a mut Images>,
-    request: Request<'a>,
+    request: Lookup<'a>,
     /// Those from style sheets, by the address given there.
     addresses: RefCell<HashMap<Rc<str>, Option<Image>>>,
 }
 
 /// Looks up an address, and starts to load it if it is new.
-type Request<'a> = Box<dyn Fn(&mut Images, &str) -> Option<Image> + 'a>;
+type Lookup<'a> = Box<dyn Fn(&mut Images, &str) -> Option<Image> + 'a>;
 
 impl<'a> Pictures<'a> {
     pub fn new(
@@ -121,107 +130,83 @@ fn source(element: &Element) -> Option<&str> {
     element.attr(attribute).filter(|address| !address.trim().is_empty())
 }
 
-#[derive(Default)]
-struct Work {
-    queue: VecDeque<Url>,
-    workers: usize,
+/// How a picture is doing.
+#[derive(Clone)]
+pub enum Status {
+    Loading,
+    Failed,
+    Loaded(Image),
 }
-
-type Finished = (Url, Option<Image>);
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
-    /// `None` while loading, and after failing.
-    known: HashMap<Url, Option<Image>>,
+    known: HashMap<Url, Status>,
     pending: usize,
-    work: Arc<Mutex<Work>>,
-    sender: Sender<Finished>,
-    finished: Receiver<Finished>,
-}
-
-impl Default for Images {
-    fn default() -> Self {
-        let (sender, finished) = channel();
-        Self { known: HashMap::new(), pending: 0, work: Arc::default(), sender, finished }
-    }
+    network: Network,
+    signal: Arc<Signal>,
+    client: Option<Url>,
+    workers: Workers,
+    sender: Sender<(Url, Option<Image>)>,
+    finished: Receiver<(Url, Option<Image>)>,
+    /// Counts pictures that can be shown.
+    pub generation: u64,
 }
 
 impl Drop for Images {
     fn drop(&mut self) {
-        lock(&self.work).queue.clear();
+        self.workers.clear();
     }
-}
-
-fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
-    work.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Images {
-    /// Returns a picture if it is there, and starts loading it if it is new.
-    pub fn get(&mut self, url: &Url, initiator: Option<&Url>, waker: Option<&Waker>) -> Option<Image> {
-        if let Some(image) = self.known.get(url) {
-            return image.clone();
+    pub fn new(client: Option<Url>, network: Network, signal: Arc<Signal>) -> Self {
+        let (sender, finished) = channel();
+        Self {
+            known: HashMap::new(),
+            pending: 0,
+            network,
+            signal,
+            client,
+            workers: Workers::default(),
+            sender,
+            finished,
+            generation: 0,
         }
-        if self.known.len() < MAX_IMAGES {
-            self.known.insert(url.clone(), None);
-            self.pending += 1;
-            let mut work = lock(&self.work);
-            work.queue.push_back(url.clone());
-            if work.workers < MAX_WORKERS {
-                work.workers += 1;
-                self.start(initiator.cloned(), waker.cloned());
-            }
-        }
-        None
     }
 
-    fn start(&self, initiator: Option<Url>, waker: Option<Waker>) {
-        let (work, sender) = (self.work.clone(), self.sender.clone());
-        std::thread::spawn(move || {
-            loop {
-                let next = {
-                    let mut work = lock(&work);
-                    let next = work.queue.pop_front();
-                    work.workers -= usize::from(next.is_none());
-                    next
-                };
-                let Some(url) = next else { return };
-                // A broken picture must not take the worker down with it.
-                let load = || Image::load(&url, initiator.as_ref());
-                let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
-                if sender.send((url, image)).is_err() {
-                    return;
-                }
-                if let Some(waker) = &waker {
-                    waker();
-                }
+    /// Looks up a picture, and starts loading it if it is new.
+    pub fn get(&mut self, url: &Url) -> Status {
+        if let Some(status) = self.known.get(url) {
+            return status.clone();
+        }
+        if self.known.len() >= MAX_IMAGES {
+            return Status::Failed;
+        }
+        self.known.insert(url.clone(), Status::Loading);
+        self.pending += 1;
+        let request = Request::get(url.clone(), self.client.clone());
+        let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
+        self.workers.run(move || {
+            // A broken picture must not take the worker down with it.
+            let load = || Image::load(&request, &network);
+            let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
+            if sender.send((request.url, image)).is_ok() {
+                signal.wake();
             }
         });
+        Status::Loading
     }
 
-    fn receive(&mut self, (url, image): Finished) -> bool {
-        self.pending -= 1;
-        let changed = image.is_some();
-        self.known.insert(url, image);
-        changed
+    pub fn is_pending(&self) -> bool {
+        self.pending > 0
     }
 
-    /// Takes in what has loaded. Returns whether anything new can be shown.
-    pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        while let Ok(finished) = self.finished.try_recv() {
-            changed |= self.receive(finished);
+    /// Takes in what has loaded.
+    pub fn poll(&mut self) {
+        while let Ok((url, image)) = self.finished.try_recv() {
+            self.pending -= 1;
+            self.generation += u64::from(image.is_some());
+            self.known.insert(url, image.map_or(Status::Failed, Status::Loaded));
         }
-        changed
-    }
-
-    /// Like [`Self::poll`], but waits for everything to load.
-    pub fn wait(&mut self) -> bool {
-        let mut changed = false;
-        while self.pending > 0 {
-            let Ok(finished) = self.finished.recv() else { break };
-            changed |= self.receive(finished);
-        }
-        changed
     }
 }

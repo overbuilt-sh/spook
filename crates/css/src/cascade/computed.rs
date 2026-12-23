@@ -434,7 +434,7 @@ impl ComputedStyle {
 
     /// `declarations` must be in ascending order of precedence.
     /// `root` is `None` when computing the root element itself.
-    pub(super) fn compute(
+    pub(crate) fn compute(
         declarations: &[&Declaration],
         parent: &Self,
         root: Option<&Self>,

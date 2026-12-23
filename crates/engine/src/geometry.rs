@@ -1,0 +1,112 @@
+//! Where elements are, for scripts and for the engine itself.
+
+use spook_bindings::Rect;
+use spook_css::{Edges, Position};
+use spook_dom::NodeId;
+use spook_layout::{Fragment, FragmentContent};
+use std::collections::HashMap;
+
+/// A piece of an element's box.
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    /// The border box as it is drawn, relative to the page.
+    pub rect: Rect,
+    pub border: Edges<f32>,
+    /// The size of the border box before any transform.
+    pub size: [f32; 2],
+    /// The width of the box around it, which percentages refer to.
+    pub around: f32,
+    /// Whether it stays where it is when the page scrolls.
+    pub is_fixed: bool,
+}
+
+pub type Places = HashMap<NodeId, Vec<Placed>>;
+
+#[derive(Clone, Copy)]
+struct Around {
+    /// The way from here to the page.
+    matrix: [f32; 6],
+    is_fixed: bool,
+    holds_fixed: bool,
+    width: f32,
+}
+
+/// Finds the boxes of all elements.
+pub fn places(root: &Fragment) -> Places {
+    let mut places = Places::new();
+    let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let around = Around { matrix, is_fixed: false, holds_fixed: false, width: root.rect.width };
+    walk(root, around, &mut places);
+    places
+}
+
+fn walk(fragment: &Fragment, mut around: Around, places: &mut Places) {
+    let rect = fragment.rect;
+    let [a, b, c, d, e, f] = around.matrix;
+    // From now on, the origin is the corner of this box.
+    around.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
+    around.is_fixed |= fragment.style.position == Position::Fixed && !around.holds_fixed;
+    if let Some(transform) = fragment.transform() {
+        around.matrix = then(transform, around.matrix);
+    }
+    let is_text = matches!(fragment.content, FragmentContent::Text { .. });
+    if let Some(node) = fragment.node.filter(|_| !is_text) {
+        places.entry(node).or_default().push(Placed {
+            rect: bounds(around.matrix, rect.width, rect.height),
+            border: fragment.border,
+            size: [rect.width, rect.height],
+            around: around.width,
+            is_fixed: around.is_fixed,
+        });
+    }
+    around.holds_fixed |= fragment.is_box() && fragment.style.contains_fixed();
+    around.width = rect.width - fragment.border.left - fragment.border.right;
+    for child in &fragment.children {
+        walk(child, around, places);
+    }
+}
+
+/// One transform after another.
+fn then([a, b, c, d, e, f]: [f32; 6], [g, h, i, j, k, l]: [f32; 6]) -> [f32; 6] {
+    [g * a + i * b, h * a + j * b, g * c + i * d, h * c + j * d, g * e + i * f + k, h * e + j * f + l]
+}
+
+/// The smallest upright rectangle around a transformed box.
+fn bounds([a, b, c, d, e, f]: [f32; 6], width: f32, height: f32) -> Rect {
+    let points = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]];
+    let points = points.map(|[x, y]| [a * x + c * y + e, b * x + d * y + f]);
+    let least = |axis: usize| points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+    let most = |axis: usize| points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
+    let (x, y) = (least(0), least(1));
+    Rect { x: x.into(), y: y.into(), width: (most(0) - x).into(), height: (most(1) - y).into() }
+}
+
+pub fn find(fragment: &Fragment, node: NodeId) -> Option<&Fragment> {
+    if fragment.node == Some(node) && !matches!(fragment.content, FragmentContent::Text { .. }) {
+        return Some(fragment);
+    }
+    fragment.children.iter().find_map(|child| find(child, node))
+}
+
+/// The size of everything in a box, at least that of its padding box.
+pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
+    let border = fragment.border;
+    let mut size =
+        [fragment.rect.width - border.left - border.right, fragment.rect.height - border.top - border.bottom];
+    for child in &fragment.children {
+        reach(child, -border.left, -border.top, &mut size);
+    }
+    size
+}
+
+fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
+    if fragment.style.position == Position::Fixed {
+        return;
+    }
+    let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
+    size[0] = size[0].max(x + fragment.rect.width);
+    size[1] = size[1].max(y + fragment.rect.height);
+    if fragment.clip().is_none() {
+        fragment.children.iter().for_each(|child| reach(child, x, y, size));
+    }
+}

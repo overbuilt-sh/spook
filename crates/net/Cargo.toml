@@ -10,5 +10,6 @@ description = "Resource loading over HTTP, HTTPS and files"
 workspace = true
 
 [dependencies]
+psl.workspace = true
 ureq.workspace = true
 url.workspace = true

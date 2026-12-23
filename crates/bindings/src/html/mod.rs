@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
 pub mod activation;
+pub mod canvas;
 pub mod console;
 pub mod custom_elements;
 pub mod dataset;
@@ -94,6 +95,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("link", "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media" | "type") => loads::style_changed(cx, node),
         ("img", "src" | "srcset") => loads::image_changed(cx, node),
+        ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         _ => {}
     }

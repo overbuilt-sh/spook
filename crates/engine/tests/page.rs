@@ -286,29 +286,51 @@ fn history_does_not_load_documents_again() {
     assert!(page.title() == "Two" && page.scroll() > 800.0 && !page.is_loading());
 }
 
+const JS: &str = "200 OK\r\nContent-Type: text/javascript";
+
 #[test]
-fn explains_pages_that_only_scripts_can_fill() {
+fn scripts_fill_and_change_pages() {
     let url = serve(&[
         (
             "/",
             HTML,
-            "<title>App</title><body><noscript>Turn it on</noscript><div id=root></div><script src=a.js></script>",
+            "<title>App</title><link rel=stylesheet href=s.css><noscript>Turn it on</noscript><div id=root></div>\
+             <script type=module src=a.js></script>",
         ),
-        ("/text", HTML, "<title>Text</title><p>Hello<script>1</script>"),
+        (
+            "/s.css",
+            CSS,
+            "body{margin:0} button{display:block;width:100px;height:50px;padding:0;border:0;background:red}",
+        ),
+        (
+            "/a.js",
+            JS,
+            "import { name } from './b.js'; const b = document.createElement('button'); b.id = name; root.append(b);\
+             b.onclick = async () => { const text = await (await fetch('/data')).text();\
+             b.style.background = 'lime'; document.title = text; history.pushState({ n: 1 }, '', '/state') };\
+             onpopstate = e => { document.title = 'state ' + JSON.stringify(e.state) }",
+        ),
+        ("/b.js", JS, "export const name = 'made'"),
+        ("/data", "200 OK\r\nContent-Type: text/plain", "Data"),
     ]);
-    let mut page = Page::new(200.0, 400.0);
-    let ink = |page: &mut Page| {
-        let mut pixels = vec![0; 200 * 400 * 4];
-        page.render(&mut pixels, 200, 400, 1.0);
-        pixels.chunks(4).filter(|p| p[0] < 200).count()
-    };
+    let mut page = Page::new(200.0, 100.0);
     page.navigate(url.clone());
     page.wait();
     assert_eq!(page.title(), "App");
-    let explained = ink(&mut page);
-    page.navigate(url.join("text").unwrap());
+    assert_eq!(pixel(&mut page, 50, 25), [255, 0, 0, 255]);
+    assert_eq!(page.element_id_at(50.0, 25.0).as_deref(), Some("made"));
+    page.click(50.0, 25.0);
     page.wait();
-    assert!(explained > 3 * ink(&mut page));
+    assert_eq!(page.title(), "Data");
+    assert_eq!(pixel(&mut page, 50, 25), [0, 255, 0, 255]);
+    assert_eq!(page.url(), url.join("state").ok().as_ref());
+    assert!(page.can_go_back());
+    page.go_back();
+    page.wait();
+    assert_eq!((page.title(), page.url()), ("state null", Some(&url)));
+    assert_eq!(page.evaluate("getComputedStyle(made).width + made.offsetHeight").as_deref(), Ok("100px50"));
+    assert_eq!(page.evaluate("history.length").as_deref(), Ok("2"));
+    assert!(page.messages().is_empty());
 }
 
 #[test]
@@ -541,4 +563,25 @@ fn nested_filters_are_not_exponential() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(&html, None);
     pixel(&mut page, 1, 1);
+}
+
+#[test]
+fn canvases_show_what_scripts_draw() {
+    let html = "<body style='margin:0'><canvas id=c width=100 height=50 style='display:block'></canvas><script>\
+        const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(0, 0, 50, 50); g.save();\
+        g.translate(75, 25); g.beginPath(); g.arc(0, 0, 20, 0, 7); g.fillStyle = '#00f8'; g.fill();\
+        document.title = g.fillStyle; g.restore(); document.title += g.fillStyle + [...g.getImageData(10, 10, 1, 1).data]\
+        </script>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.title(), "rgba(0, 0, 255, 0.533)#ff0000255,0,0,255");
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 75, 25), [119, 119, 255, 255]);
+    assert_eq!(pixel(&mut page, 98, 2), [255; 4]);
+    page.evaluate("g.fillRect(0, 0, 100, 100)").unwrap();
+    assert!(page.needs_drawing());
+    assert_eq!(pixel(&mut page, 98, 2), [255, 0, 0, 255]);
+    page.evaluate("c.width = 60").unwrap();
+    assert_eq!(pixel(&mut page, 10, 10), [255; 4]);
 }

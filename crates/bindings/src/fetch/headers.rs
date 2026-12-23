@@ -87,30 +87,10 @@ fn is_forbidden(name: &str, value: &str) -> bool {
         || (is_method && value.split(',').any(|m| is_forbidden_method(trim(m))))
 }
 
+pub use spook_net::is_simple;
+
 pub fn is_forbidden_method(method: &str) -> bool {
     ["CONNECT", "TRACE", "TRACK"].iter().any(|m| m.eq_ignore_ascii_case(method))
-}
-
-/// Headers that need no permission from another origin:
-/// <https://fetch.spec.whatwg.org/#cors-safelisted-request-header>
-pub fn is_simple(name: &str, value: &str) -> bool {
-    let is_unsafe = |b: u8| (b < 0x20 && b != b'\t') || b"\"():<>?@[\\]{}\x7f".contains(&b);
-    value.len() <= 128
-        && match name.to_ascii_lowercase().as_str() {
-            "accept" => !value.bytes().any(is_unsafe),
-            "accept-language" | "content-language" => {
-                value.bytes().all(|b| b.is_ascii_alphanumeric() || b" *,-.;=".contains(&b))
-            }
-            "content-type" => {
-                let essence = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-                !value.bytes().any(is_unsafe)
-                    && matches!(
-                        essence.as_str(),
-                        "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
-                    )
-            }
-            _ => false,
-        }
 }
 
 impl Headers {
