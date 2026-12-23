@@ -190,7 +190,8 @@ impl Reader<'_, '_> {
             && let Some(length) = scene.length(element, style, "textLength", self.viewport[0])
             && length >= 0.0
         {
-            let stretches = element.attr("lengthAdjust").is_some_and(|value| value == "spacingAndGlyphs");
+            let stretches =
+                element.shown_attr("lengthAdjust").is_some_and(|value| value == "spacingAndGlyphs");
             self.fitted.push(Fitted { letters: start..end, length, stretches });
         }
     }
@@ -231,7 +232,7 @@ impl Reader<'_, '_> {
         let scene = self.scene;
         let [width, height] = self.viewport;
         let list = |name: &str, basis: f32| -> Vec<f32> {
-            let list = element.attr(name).unwrap_or("");
+            let list = element.shown_attr(name).unwrap_or("");
             let parts = list.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|p| !p.is_empty());
             parts.map_while(|part| scene.parse_length(part, style, basis)).collect()
         };
@@ -258,7 +259,7 @@ impl Reader<'_, '_> {
 
     fn line(&self, element: &Element, style: &ComputedStyle) -> Option<Line> {
         let scene = self.scene;
-        let (path, stretch) = match element.attr("path").filter(|data| !data.trim().is_empty()) {
+        let (path, stretch) = match element.shown_attr("path").filter(|data| !data.trim().is_empty()) {
             Some(data) => (parse_path(data), 1.0),
             None => {
                 let target = scene.target(href(element)?)?;
@@ -272,9 +273,9 @@ impl Reader<'_, '_> {
                 (path, stretch)
             }
         };
-        let path = if element.attr("side") == Some("right") { reversed(&path) } else { path };
+        let path = if element.shown_attr("side") == Some("right") { reversed(&path) } else { path };
         let track = Track::new(&path);
-        let offset = element.attr("startOffset").unwrap_or("0");
+        let offset = element.shown_attr("startOffset").unwrap_or("0");
         let factor = if offset.trim_end().ends_with('%') { 1.0 } else { stretch };
         let start = scene.parse_length(offset, style, track.length()).unwrap_or(0.0) * factor;
         Some(Line { track, start, letters: 0..0 })

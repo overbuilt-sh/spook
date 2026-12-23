@@ -375,6 +375,7 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
+            instead: None,
         };
         let top = self.top.and_then(|top| self.map.get(&top));
         let mut open = vec![(node, parent.clone())];
@@ -387,6 +388,41 @@ impl Styles {
             styles.insert(Entry { node: id, style, matches });
         }
         styles
+    }
+
+    /// The style of an element without what animates it, or with a value for
+    /// an attribute that is a property. `None` if that has no such value.
+    pub fn unanimated(
+        &self,
+        document: &Document,
+        node: NodeId,
+        value: Option<(&str, &str)>,
+        units: FontUnits,
+    ) -> Option<Rc<ComputedStyle>> {
+        let mut instead = Vec::new();
+        if let Some((name, value)) = value {
+            super::presentation::property(name, value, &mut instead);
+            if instead.is_empty() {
+                return None;
+            }
+        }
+        let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
+        let entry = self.map.entry(node)?;
+        let initial = Rc::default();
+        let parent = document.flat_parent(node).and_then(|parent| self.map.get(&parent)).unwrap_or(&initial);
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: None,
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+            instead: Some(&instead),
+        };
+        let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
+        Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)))
     }
 
     // What is known about elements.
@@ -773,6 +809,10 @@ impl Styles {
         let mut features = Vec::new();
         let (mut has_state, mut shows) = (false, new.namespace != Namespace::Html);
         let shows_attributes = self.map.get(&id).is_some_and(|style| style.shows_attributes());
+        let shown_class = |element: &Element| element.shown_attr("class").map(str::to_owned);
+        if !names.contains(&"class") && shown_class(old) != shown_class(new) {
+            names.push("class");
+        }
         for name in &names {
             features.extend(engine.names.attribute(name).map(Feature::Name));
             match *name {
@@ -842,6 +882,7 @@ impl Styles {
             }
             before.value.clone_from(&after.value);
             before.selection = after.selection;
+            before.animated.clone_from(&after.animated);
             has_state |= before != after;
             events.tasks.push((id, Task::Style));
             shows = true;
@@ -1104,6 +1145,7 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
+            instead: None,
         };
         let initial = Rc::new(ComputedStyle::default());
         self.top = document.children(root).find(|id| document.element(*id).is_some());

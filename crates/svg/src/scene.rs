@@ -58,6 +58,14 @@ pub fn diagonal([width, height]: [f32; 2]) -> f32 {
     width.hypot(height) / std::f32::consts::SQRT_2
 }
 
+/// What lengths are relative to if they are percentages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Width,
+    Height,
+    Both,
+}
+
 /// Where an element that has a viewport of its own puts its content.
 pub struct Viewport {
     pub matrix: Matrix,
@@ -104,7 +112,7 @@ impl<'a> Scene<'a> {
 
     /// A length from an attribute that is not a property.
     pub fn length(&self, element: &Element, style: &ComputedStyle, name: &str, basis: f32) -> Option<f32> {
-        self.parse_length(element.attr(name)?, style, basis)
+        self.parse_length(element.shown_attr(name)?, style, basis)
     }
 
     pub fn parse_length(&self, text: &str, style: &ComputedStyle, basis: f32) -> Option<f32> {
@@ -159,7 +167,7 @@ impl<'a> Scene<'a> {
         if across == 0.0 || down == 0.0 {
             return None;
         }
-        let ratio = element.attr("preserveAspectRatio").unwrap_or("");
+        let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         let fit = fit(ratio, [left, top, across, down], [x, y, width, height]);
         let [sx, _, _, sy, dx, dy] = fit;
         let area = [(x - dx) / sx, (y - dy) / sy, width / sx, height / sy];
@@ -169,7 +177,7 @@ impl<'a> Scene<'a> {
 
 /// `None` if it is missing or wrong.
 pub fn view_box(element: &Element) -> Option<Area> {
-    let numbers: Area = numbers(element.attr("viewBox")?)?.try_into().ok()?;
+    let numbers: Area = numbers(element.shown_attr("viewBox")?)?.try_into().ok()?;
     (numbers[2] >= 0.0 && numbers[3] >= 0.0).then_some(numbers)
 }
 
@@ -201,7 +209,7 @@ pub fn of_box([x, y, width, height]: Area) -> Matrix {
 
 /// Whether the units that an attribute names are those of a box.
 pub fn by_box(element: &Element, name: &str, default: bool) -> bool {
-    match element.attr(name).map(str::trim) {
+    match element.shown_attr(name).map(str::trim) {
         Some("objectBoundingBox") => true,
         Some("userSpaceOnUse") => false,
         _ => default,
@@ -209,6 +217,12 @@ pub fn by_box(element: &Element, name: &str, default: bool) -> bool {
 }
 
 pub fn href(element: &Element) -> Option<&str> {
+    let is_animated = |(name, _): &&(String, String)| name == "href";
+    if let Some(animated) = element.animated()
+        && let Some((_, address)) = animated.attributes.iter().find(is_animated)
+    {
+        return Some(address);
+    }
     let own = |space: Option<&str>| {
         let is_it = |a: &&Attribute| a.namespace.as_deref() == space && a.local_name() == "href";
         element.attributes.iter().find(is_it).map(|attribute| attribute.value.as_str())
@@ -219,7 +233,7 @@ pub fn href(element: &Element) -> Option<&str> {
 /// Whether the conditions of an element are met:
 /// <https://svgwg.org/svg2-draft/struct.html#ConditionalProcessing>
 pub fn is_wanted(element: &Element) -> bool {
-    let extensions = element.attr("requiredExtensions").is_none_or(|list| {
+    let extensions = element.shown_attr("requiredExtensions").is_none_or(|list| {
         let known = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"];
         !list.trim().is_empty() && list.split_ascii_whitespace().all(|one| known.contains(&one))
     });
@@ -227,7 +241,7 @@ pub fn is_wanted(element: &Element) -> bool {
         let tag = tag.trim().to_ascii_lowercase();
         tag == "en" || tag.starts_with("en-us") || "en-us".starts_with(&format!("{tag}-"))
     };
-    extensions && element.attr("systemLanguage").is_none_or(|list| list.split(',').any(speaks))
+    extensions && element.shown_attr("systemLanguage").is_none_or(|list| list.split(',').any(speaks))
 }
 
 impl Default for Viewport {

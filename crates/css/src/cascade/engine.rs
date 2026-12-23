@@ -45,6 +45,8 @@ pub(super) struct Context<'a> {
     pub substitutions: &'a Substitutions,
     pub units: FontUnits<'a>,
     pub shared: &'a Shared,
+    /// What counts instead of what animates an element.
+    pub instead: Option<&'a [Declaration]>,
 }
 
 /// Styles by all that most of them depend on: the address of the style of the
@@ -497,8 +499,16 @@ impl StyleEngine {
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
         let is_on_top = document.top_layer().contains(&id);
         // The first element is what others are relative to.
-        let is_shared =
-            hints.is_empty() && element.style_attribute().is_none() && root.is_some() && !is_on_top;
+        let animated = match context.instead {
+            Some(instead) => instead.to_vec(),
+            None if element.extra.is_some() => super::presentation::animated(element),
+            None => Vec::new(),
+        };
+        let is_shared = animated.is_empty()
+            && hints.is_empty()
+            && element.style_attribute().is_none()
+            && root.is_some()
+            && !is_on_top;
         let source = (Rc::as_ptr(parent), matches.clone());
         if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
             return style.clone();
@@ -508,6 +518,9 @@ impl StyleEngine {
         let depth = if inline.is_empty() { 0 } else { depth(document, document.root_of(id)) };
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
+        // Animations come after everything but what is important.
+        let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), usize::MAX);
+        matched.extend(animated.iter().map(|d| (last, d)));
         let compute =
             |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root: Option<&ComputedStyle>| {
                 ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)

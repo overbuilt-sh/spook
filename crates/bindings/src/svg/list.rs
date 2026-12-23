@@ -31,7 +31,7 @@ pub struct List {
     items: RefCell<Vec<Value>>,
     /// The document's version and the attribute when the items were made.
     seen: RefCell<Option<Option<String>>>,
-    version: Cell<Option<u64>>,
+    version: Cell<Option<(u64, u64)>>,
 }
 
 impl State for List {
@@ -133,7 +133,10 @@ pub fn member(
 /// <https://svgwg.org/svg2-draft/types.html#TermSynchronizeList>
 pub fn sync(cx: &mut Cx, object: Value) -> JsResult<Rc<List>> {
     let Some(list) = cx.state_of::<List>(object) else { return cx.type_error("Illegal invocation") };
-    let version = cx.world.document.borrow().version();
+    let version = {
+        let document = cx.world.document.borrow();
+        (document.version(), document.animation_version())
+    };
     if list.version.replace(Some(version)) == Some(version) {
         return Ok(list);
     }

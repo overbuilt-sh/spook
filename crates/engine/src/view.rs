@@ -29,7 +29,7 @@ use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Place, Url};
-use spook_svg::Scene;
+use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -106,6 +106,8 @@ pub struct View {
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
     pub wants_frame: Cell<bool>,
+    /// Counts styles that need another layout.
+    boxes: Cell<u64>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
 }
@@ -114,6 +116,7 @@ pub struct View {
 #[derive(Clone, Copy, PartialEq)]
 struct Basis {
     document: u64,
+    animated: u64,
     interaction: Interaction,
     sheets: u64,
     /// Lengths can depend on the size of letters.
@@ -123,7 +126,12 @@ struct Basis {
 
 pub struct Frame {
     looks: u64,
+    boxes: u64,
+    /// The version of what animations do.
+    animated: u64,
     images: u64,
+    /// How often pictures had moved.
+    moves: u64,
     focused: Option<NodeId>,
     pub tree: LayoutTree,
     pub painting: Painting,
@@ -211,6 +219,7 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            boxes: Cell::new(0),
             history: Cell::new((1, 0)),
         }
     }
@@ -443,6 +452,7 @@ impl View {
     pub fn stamp(&self) -> Stamp {
         let document = self.document.borrow();
         let (sheets, images) = (self.sheets.borrow().generation, self.images.borrow().generation);
+        let images = images + self.images.borrow().moves;
         let loaded = [images, self.web_fonts.borrow().generation];
         let (viewport, scroll) = (self.current_viewport(), self.scroll.get());
         let mut inside = DefaultHasher::new();
@@ -452,7 +462,8 @@ impl View {
         }
         let drawings = self.drawings.get();
         let interaction = document.interaction();
-        (document.version(), sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
+        let version = document.version() + document.animation_version();
+        (version, sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
     }
 
     /// Brings the styles up to date. Returns the number of what a frame shows.
@@ -464,6 +475,7 @@ impl View {
         let mut web_fonts = self.web_fonts.borrow_mut();
         let basis = Basis {
             document: document.version(),
+            animated: document.animation_version(),
             interaction: document.interaction(),
             sheets: sheets.generation,
             fonts: web_fonts.generation,
@@ -478,6 +490,7 @@ impl View {
             web_fonts.select(&engine, viewport);
             *self.counter_styles.borrow_mut() = engine.counter_styles(viewport);
             self.looks.set(self.looks.get() + 1);
+            self.boxes.set(self.looks.get());
         }
         web_fonts.activate();
         let input = StyleInput {
@@ -500,6 +513,19 @@ impl View {
         self.instances.clear();
         if changes.shows(styles.map()) || before.is_none_or(|before| before.fonts != basis.fonts) {
             self.looks.set(self.looks.get() + 1);
+            let is_drawing = before.is_some_and(|before| {
+                let nodes = document.animated_since(before.animated).unwrap_or_default();
+                let is_inside = |node: &NodeId| {
+                    let outer = outermost(&document, *node);
+                    outer != *node && document.element(outer).is_some_and(|element| element.name == "svg")
+                };
+                Basis { animated: basis.animated, ..before } == basis
+                    && !nodes.is_empty()
+                    && nodes.iter().all(is_inside)
+            });
+            if !is_drawing {
+                self.boxes.set(self.looks.get());
+            }
         }
         self.looks.get()
     }
@@ -509,21 +535,88 @@ impl View {
         self.styles.borrow().map().get(&node).cloned()
     }
 
+    /// The last frame with other drawings in its SVG elements, if nothing else
+    /// is different.
+    fn redrawn(&self, old: Rc<Frame>, looks: u64) -> Option<Rc<Frame>> {
+        let document = &*self.document.borrow();
+        let nodes = document.animated_since(old.animated)?;
+        // What others can refer to may show in any of them.
+        let mut own = Some(Vec::new());
+        for node in nodes {
+            let outer = outermost(document, node);
+            let mut next = Some(node);
+            while let Some(node) = next.filter(|node| *node != outer) {
+                let element = document.element(node)?;
+                // Boxes of the page can use these too.
+                if matches!(element.name.as_str(), "filter" | "mask" | "clipPath") {
+                    return None;
+                }
+                if element.attr("id").is_some() {
+                    own = None;
+                }
+                next = document.parent(node);
+            }
+            own.iter_mut().for_each(|own| own.push(outer));
+        }
+        let mut frame = Rc::try_unwrap(old).ok()?;
+        (frame.looks, frame.animated) = (looks, document.animation_version());
+        let is_done = self.with_scene(document, |scene, _| frame.painting.redraw(scene, own.as_deref()));
+        is_done.then(|| Rc::new(frame))
+    }
+
+    /// Moves what is animated in pictures.
+    pub fn advance_pictures(&self) {
+        for child in self.children() {
+            child.advance_pictures();
+        }
+        let due = self.images.borrow_mut().advance();
+        if let Some(due) = due {
+            self.wake_at(due);
+        }
+    }
+
     pub fn frame(&self) -> Rc<Frame> {
         let looks = self.update_styles();
-        let generation = self.images.borrow().generation;
+        let (generation, moves) = {
+            let images = self.images.borrow();
+            (images.generation, images.moves)
+        };
         let focused = self.document.borrow().interaction().focused;
         if let Some(frame) = &*self.frame.borrow()
             && frame.looks == looks
             && frame.images == generation
+            && frame.moves == moves
             && frame.focused == focused
         {
             return frame.clone();
         }
-        // The new one can have its memory.
-        self.frame.take();
-        let document = &*self.document.borrow();
+        let old = self.frame.take().filter(|old| {
+            old.boxes == self.boxes.get() && old.images == generation && old.focused == focused
+        });
         let viewport = self.current_viewport();
+        if let Some(old) = old {
+            let new = if old.moves == moves {
+                self.redrawn(old, looks)
+            } else if old.looks == looks
+                && let Ok(old) = Rc::try_unwrap(old)
+            {
+                // Pictures that move keep their size.
+                self.images.borrow_mut().forget_shown();
+                let document = &*self.document.borrow();
+                let painting = self.with_scene(document, |scene, find| {
+                    paint::paint(document, &old.tree, viewport, find, &self.fonts, scene)
+                });
+                Some(Rc::new(Frame { moves, painting, ..old }))
+            } else {
+                None
+            };
+            if let Some(frame) = new {
+                *self.frame.borrow_mut() = Some(frame.clone());
+                return frame;
+            }
+        }
+        self.images.borrow_mut().forget_shown();
+        let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
         let (tree, painting) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
@@ -534,7 +627,17 @@ impl View {
         });
         self.web_fonts.borrow_mut().start();
         let places = OnceCell::new();
-        let frame = Rc::new(Frame { looks, images: generation, focused, tree, painting, places });
+        let frame = Rc::new(Frame {
+            looks,
+            boxes: self.boxes.get(),
+            animated: document.animation_version(),
+            images: generation,
+            moves,
+            focused,
+            tree,
+            painting,
+            places,
+        });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -1089,6 +1192,14 @@ impl Embedder for View {
             return part.value_text(property);
         }
         self.used_value(node, style, property).or_else(|| style.value_text(property))
+    }
+
+    fn unanimated_value(&self, node: NodeId, property: &str, value: Option<&str>) -> Option<String> {
+        self.update_styles();
+        let document = self.document.borrow();
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let value = value.map(|value| (property, value));
+        self.styles.borrow().unanimated(&document, node, value, &units)?.value_text(property)
     }
 
     fn custom_properties(&self, node: NodeId) -> Vec<String> {

@@ -75,7 +75,7 @@ impl Painter<'_, '_> {
             let Some(element) = self.scene.svg(child) else { continue };
             let Some(style) = self.scene.styles.get(&child) else { continue };
             let previous = names.len().checked_sub(1).map_or(Input::Source, Input::Step);
-            let input = |name: &str| match element.attr(name).map(str::trim) {
+            let input = |name: &str| match element.shown_attr(name).map(str::trim) {
                 Some("SourceGraphic") => Input::Source,
                 Some("SourceAlpha") => Input::SourceAlpha,
                 Some(name) if !name.is_empty() => {
@@ -89,7 +89,7 @@ impl Painter<'_, '_> {
                 "feMerge" => {
                     let nodes = self.scene.document.children(child).filter_map(|n| self.scene.svg(n));
                     let inputs = nodes.filter(|node| node.name == "feMergeNode").map(|node| {
-                        let name = node.attr("in").map(str::trim);
+                        let name = node.shown_attr("in").map(str::trim);
                         match name {
                             Some("SourceGraphic") => Input::Source,
                             Some("SourceAlpha") => Input::SourceAlpha,
@@ -127,7 +127,7 @@ impl Painter<'_, '_> {
             }
             tainted.push(is_tainted);
             effects.steps.push(Step { effect, inputs, region, linear });
-            names.push(element.attr("result").map(str::trim).filter(|name| !name.is_empty()));
+            names.push(element.shown_attr("result").map(str::trim).filter(|name| !name.is_empty()));
             if names.len() >= MAX_STEPS {
                 break;
             }
@@ -148,7 +148,7 @@ impl Painter<'_, '_> {
         const NOTHING: Effect = Effect::Flood(Color::TRANSPARENT);
         /// Shows what comes in.
         const SAME: Effect = Effect::Offset([0.0; 2]);
-        let list = |name: &str| element.attr(name).and_then(numbers);
+        let list = |name: &str| element.shown_attr(name).and_then(numbers);
         let number = |name: &str, default: f32| match list(name).as_deref() {
             Some([number]) => *number,
             _ => default,
@@ -158,7 +158,7 @@ impl Painter<'_, '_> {
             Some([x, y]) => [*x, *y],
             _ => [default; 2],
         };
-        let word = |name: &str| element.attr(name).map_or("", str::trim);
+        let word = |name: &str| element.shown_attr(name).map_or("", str::trim);
         let flood = || {
             let color = style.svg.color(P::FloodColor, style.color);
             faded(color, style.svg.number(P::FloodOpacity).unwrap_or(1.0))
@@ -169,7 +169,9 @@ impl Painter<'_, '_> {
         };
         Some(match element.name.as_str() {
             "feBlend" => Effect::Blend(blend_mode(word("mode"))),
-            "feColorMatrix" => color_matrix(word("type"), element.attr("values")).map_or(SAME, Effect::Color),
+            "feColorMatrix" => {
+                color_matrix(word("type"), element.shown_attr("values")).map_or(SAME, Effect::Color)
+            }
             "feComponentTransfer" => {
                 let mut functions = [const { Transfer::Identity }; 4];
                 for child in self.scene.document.children(node).filter_map(|child| self.scene.svg(child)) {
@@ -256,7 +258,7 @@ impl Painter<'_, '_> {
     fn light(&self, node: NodeId, units: &Units) -> Option<Light> {
         let mut children = self.scene.document.children(node).filter_map(|child| self.scene.svg(child));
         children.find_map(|element| {
-            let own = |name: &str| match element.attr(name).and_then(numbers).as_deref() {
+            let own = |name: &str| match element.shown_attr(name).and_then(numbers).as_deref() {
                 Some([number]) => Some(*number),
                 _ => None,
             };
@@ -310,7 +312,7 @@ impl Painter<'_, '_> {
         if width <= 0.0 || height <= 0.0 || region[2] <= 0.0 || region[3] <= 0.0 {
             return None;
         }
-        let ratio = element.attr("preserveAspectRatio").unwrap_or("");
+        let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         // Pictures keep their own proportions, so they are not asked to stretch.
         let mut items = vec![DisplayItem::PushTransform(fit(ratio, [0.0, 0.0, width, height], region))];
         self.scene.host.draw_picture(node, [0.0, 0.0, width, height], &mut items);
@@ -418,9 +420,9 @@ fn color_matrix(kind: &str, values: Option<&str>) -> Option<ColorMatrix> {
 }
 
 fn transfer(element: &Element) -> Transfer {
-    let list = |name: &str| element.attr(name).and_then(numbers).unwrap_or_default();
+    let list = |name: &str| element.shown_attr(name).and_then(numbers).unwrap_or_default();
     let number = |name: &str, default: f32| list(name).first().copied().unwrap_or(default);
-    match element.attr("type").map_or("", str::trim) {
+    match element.shown_attr("type").map_or("", str::trim) {
         "table" => Transfer::Table(list("tableValues")),
         "discrete" => Transfer::Discrete(list("tableValues")),
         "linear" => Transfer::Linear(number("slope", 1.0), number("intercept", 0.0)),
@@ -431,7 +433,7 @@ fn transfer(element: &Element) -> Transfer {
 
 /// `None` if something about it is wrong.
 fn convolution(element: &Element) -> Option<Convolution> {
-    let list = |name: &str| element.attr(name).map(|text| numbers(text).unwrap_or_default());
+    let list = |name: &str| element.shown_attr(name).map(|text| numbers(text).unwrap_or_default());
     let whole = |n: f32| (n >= 0.0 && n.fract() == 0.0).then_some(n as usize);
     let size = match list("order").as_deref() {
         None => [3, 3],
@@ -455,12 +457,12 @@ fn convolution(element: &Element) -> Option<Convolution> {
         divisor: one("divisor").filter(|n| *n != 0.0).unwrap_or(usual),
         bias: one("bias").unwrap_or(0.0),
         target: [target("targetX", size[0])?, target("targetY", size[1])?],
-        edges: match element.attr("edgeMode").map_or("", str::trim) {
+        edges: match element.shown_attr("edgeMode").map_or("", str::trim) {
             "none" => Edges::Nothing,
             "wrap" => Edges::Wrap,
             _ => Edges::Duplicate,
         },
-        keeps_alpha: element.attr("preserveAlpha").is_some_and(|value| value.trim() == "true"),
+        keeps_alpha: element.shown_attr("preserveAlpha").is_some_and(|value| value.trim() == "true"),
         kernel,
     })
 }

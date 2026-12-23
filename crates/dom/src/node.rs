@@ -127,6 +127,24 @@ pub fn is_custom_element_name(name: &str) -> bool {
         )
 }
 
+/// What animation elements make of an element:
+/// <https://svgwg.org/specs/animations/>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Animated {
+    /// What attributes are for now, without changing them.
+    pub attributes: Vec<(String, String)>,
+    /// Properties, over those from style sheets.
+    pub properties: Vec<(String, String)>,
+    /// The transform that `<animateMotion>` adds.
+    pub motion: Option<[f32; 6]>,
+}
+
+impl Animated {
+    pub fn has(&self, attribute: &str) -> bool {
+        self.attributes.iter().any(|(name, _)| name == attribute)
+    }
+}
+
 /// State of an element that its attributes do not show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
@@ -146,6 +164,7 @@ pub struct Extra {
     /// How much larger a script made what is in an `<svg>`, and how far it
     /// moved it.
     pub zoom: Option<[f32; 3]>,
+    pub animated: Option<Animated>,
     /// Whether the policy of the page forbids what is in its `style` attribute.
     pub has_blocked_style: bool,
     /// Whether this custom element has its class.
@@ -180,6 +199,17 @@ impl Element {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
     }
 
+    pub fn animated(&self) -> Option<&Animated> {
+        self.extra.as_ref()?.animated.as_ref()
+    }
+
+    /// An attribute as it is for now, if something animates it.
+    pub fn shown_attr(&self, name: &str) -> Option<&str> {
+        let is_it = |(known, _): &&(String, String)| known == name;
+        let animated = self.animated().and_then(|animated| animated.attributes.iter().find(is_it));
+        animated.map(|(_, value)| value.as_str()).or_else(|| self.attr(name))
+    }
+
     /// What identifies it to the policy of its page. Once that was read from the
     /// attribute, the attribute may be hidden.
     pub fn nonce(&self) -> &str {
@@ -198,11 +228,17 @@ impl Element {
     }
 
     pub fn classes(&self) -> impl Iterator<Item = &str> {
-        self.attr("class").unwrap_or("").split_ascii_whitespace()
+        self.shown_attr("class").unwrap_or("").split_ascii_whitespace()
     }
 
     pub fn is_html(&self, name: &str) -> bool {
         self.namespace == Namespace::Html && self.name == name
+    }
+
+    /// Whether this animates another element.
+    pub fn is_animation(&self) -> bool {
+        self.namespace == Namespace::Svg
+            && matches!(self.name.as_str(), "animate" | "animateMotion" | "animateTransform" | "set")
     }
 
     pub fn qualified_name(&self) -> String {

@@ -143,15 +143,12 @@ impl Names {
         names.extend(self.tags.get(&*lower(&element.name)));
         for attribute in &element.attributes {
             names.extend(self.attributes.get(&*lower(&attribute.name)));
-            match attribute.name.as_str() {
-                "id" => names.extend(self.ids.get(attribute.value.as_str())),
-                "class" => {
-                    let classes = attribute.value.split_ascii_whitespace();
-                    names.extend(classes.filter_map(|class| self.classes.get(class)));
-                }
-                _ => {}
+            if attribute.name == "id" {
+                names.extend(self.ids.get(attribute.value.as_str()));
             }
         }
+        // Something may animate these, so attributes do not have them all.
+        names.extend(element.classes().filter_map(|class| self.classes.get(class)));
         names.into()
     }
 }

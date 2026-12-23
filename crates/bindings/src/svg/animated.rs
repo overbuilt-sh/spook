@@ -3,14 +3,14 @@
 
 use super::list::{self, ListKind};
 use super::values::{self, pair, plain};
-use super::{Data, Home, Side, float, make};
+use super::{Data, Home, Side, float, make, smil};
 use crate::dom::mutation;
 use crate::embedder::Rect;
 use crate::html::trusted_types::{self, Kind::ScriptUrl};
 use crate::webidl::Member::{Attr, Get};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::svg::numbers;
-use spook_dom::{Attribute, Namespace, NodeId};
+use spook_dom::{Attribute, Element, Namespace, NodeId};
 use spook_js::{JsResult, Tracer, Value};
 
 /// The type of an attribute.
@@ -82,8 +82,16 @@ impl State for Animated {
     }
 }
 
-/// What an attribute says, which later may be what animates it.
-pub fn attribute_text(cx: &Cx, element: NodeId, attribute: &str, _animated: bool) -> Option<String> {
+/// What an attribute says, or what something that animates it says.
+pub fn attribute_text(cx: &Cx, element: NodeId, attribute: &str, animated: bool) -> Option<String> {
+    if animated {
+        smil::refresh(&cx.world);
+        let document = cx.world.document.borrow();
+        let animated = document.element(element).filter(|element| element.animated().is_some());
+        if let Some(element) = animated {
+            return element.shown_attr(attribute).map(str::to_owned);
+        }
+    }
     mutation::attr(cx, element, attribute)
 }
 
@@ -122,14 +130,17 @@ impl Animated {
     fn text(&self, cx: &Cx, fixed: bool) -> Option<String> {
         let element = cx.node_of(self.element)?;
         if matches!(self.kind, Kind::Href) {
-            return address(cx, element);
+            let is_animated = |e: &Element| e.animated().is_some_and(|animated| animated.has("href"));
+            if !fixed || !cx.world.document.borrow().element(element).is_some_and(is_animated) {
+                return address(cx, element);
+            }
         }
         attribute_text(cx, element, self.attribute, fixed)
     }
 
     /// What the attribute as a whole says, for those that are an object.
-    pub fn data(&self, cx: &Cx) -> Data {
-        let text = self.text(cx, false);
+    pub fn data(&self, cx: &Cx, fixed: bool) -> Data {
+        let text = self.text(cx, fixed);
         let text = text.as_deref();
         match self.kind {
             Kind::Length { initial, signed, .. } => text
@@ -207,7 +218,7 @@ impl Animated {
             .into(),
             Kind::Length { .. } | Kind::Angle | Kind::Rect | Kind::Ratio => {
                 return cx.cached(if fixed { "animVal" } else { "baseVal" }, |cx| {
-                    let data = self.data(cx);
+                    let data = self.data(cx, fixed);
                     make(cx, data, Home { owner: cx.this, fixed })
                 });
             }

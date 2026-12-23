@@ -9,12 +9,14 @@ use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
 use spook_net::policies::Cause;
 use spook_net::{Mode, Request, Response, ResponseKind, Url};
+use spook_svg::smil::Next;
 use spook_text::Fonts;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Pictures loaded per page. More are left out.
 const MAX_IMAGES: usize = 1024;
@@ -171,6 +173,12 @@ pub struct Images {
     finished: Receiver<Answer>,
     /// Counts pictures that can be shown.
     pub generation: u64,
+    /// Counts how often some of them moved.
+    pub moves: u64,
+    /// Those that have animations.
+    animated: Vec<Rc<Vector>>,
+    /// When they move again.
+    due: Option<Instant>,
 }
 
 impl Drop for Images {
@@ -193,6 +201,9 @@ impl Images {
             sender,
             finished,
             generation: 0,
+            moves: 0,
+            animated: Vec::new(),
+            due: None,
         }
     }
 
@@ -246,6 +257,38 @@ impl Images {
         Status::Loading
     }
 
+    /// Moves what is animated in the pictures of the last frame. Returns when
+    /// to do it again.
+    pub fn advance(&mut self) -> Option<Instant> {
+        const FRAME: Duration = Duration::from_millis(16);
+        if self.animated.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if self.due.is_some_and(|due| due > now) {
+            return self.due;
+        }
+        let mut next: Option<Duration> = None;
+        for vector in self.animated.iter().filter(|vector| vector.is_shown.get()) {
+            let (is_new, after) = vector.advance();
+            self.moves += u64::from(is_new);
+            let after = match after {
+                Next::Never => continue,
+                Next::Always => FRAME,
+                Next::After(seconds) => Duration::from_secs_f64(seconds.clamp(0.016, 1e6)),
+            };
+            next = Some(next.map_or(after, |next| next.min(after)));
+        }
+        self.due = next.map(|next| now + next);
+        self.due
+    }
+
+    /// Before a new frame says which pictures it has.
+    pub fn forget_shown(&mut self) {
+        self.animated.iter().for_each(|vector| vector.is_shown.set(false));
+        self.due = None;
+    }
+
     pub fn is_pending(&self) -> bool {
         self.pending > 0
     }
@@ -260,7 +303,11 @@ impl Images {
                     Loaded::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
                     Loaded::Vector(document, root) => {
                         let fragment = source.url.fragment().unwrap_or("");
-                        Image::Vector(Vector::new(*document, root, fragment, self.fonts.clone()).into())
+                        let is_animated = document.has_animations();
+                        let vector = Rc::new(Vector::new(*document, root, fragment, self.fonts.clone()));
+                        self.animated.extend(is_animated.then(|| vector.clone()));
+                        self.due = self.due.filter(|_| !is_animated);
+                        Image::Vector(vector)
                     }
                 };
                 Status::Loaded(image, is_shared)

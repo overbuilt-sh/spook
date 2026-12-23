@@ -1,7 +1,8 @@
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
-use crate::{Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
+use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
@@ -48,6 +49,11 @@ pub struct Document {
     /// The document that new nodes belong to.
     current: NodeId,
     pub(crate) version: u64,
+    /// The elements that were animated last, and how many there were before.
+    animated: VecDeque<NodeId>,
+    animated_before: u64,
+    /// The elements that animate others, wherever they are.
+    animations: Vec<NodeId>,
     interaction: Interaction,
     top_layer: Vec<NodeId>,
     pub(crate) shadow_roots: Vec<NodeId>,
@@ -72,6 +78,9 @@ impl Document {
             root: NodeId { index: 0, generation: 0 },
             current: NodeId { index: 0, generation: 0 },
             version: 0,
+            animated: VecDeque::new(),
+            animated_before: 0,
+            animations: Vec::new(),
             interaction: Interaction::default(),
             top_layer: Vec::new(),
             shadow_roots: Vec::new(),
@@ -86,6 +95,52 @@ impl Document {
     /// Changes whenever anything in here does.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Whether there may be elements that animate others.
+    pub fn has_animations(&self) -> bool {
+        !self.animations.is_empty()
+    }
+
+    /// The elements that animate others, wherever they are.
+    pub fn animations(&self) -> impl Iterator<Item = NodeId> {
+        self.animations.iter().copied().filter(|node| self.element(*node).is_some())
+    }
+
+    /// Changes whenever an animation does something. That does not change the
+    /// document, so that not everything that depends on it is made again.
+    pub fn animation_version(&self) -> u64 {
+        self.animated_before + self.animated.len() as u64
+    }
+
+    /// The elements that were animated after a version. `None` if there were
+    /// too many.
+    pub fn animated_since(&self, version: u64) -> Option<Vec<NodeId>> {
+        let first = version.checked_sub(self.animated_before)? as usize;
+        let mut nodes: Vec<NodeId> = self.animated.range(first.min(self.animated.len())..).copied().collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        Some(nodes)
+    }
+
+    /// Changes what animations make of an element.
+    pub fn set_animated(&mut self, id: NodeId, animated: Option<Animated>) {
+        const MAX_KNOWN: usize = 10_000;
+        if self.element(id).is_none_or(|element| element.animated() == animated.as_ref()) {
+            return;
+        }
+        let version = self.version;
+        let Some(element) = self.element_mut(id) else { return };
+        let class = element.shown_attr("class").map(str::to_owned);
+        element.extra_mut().animated = animated;
+        // Which rules match other elements can depend on classes.
+        let is_deep = element.shown_attr("class") != class.as_deref();
+        self.version = version + u64::from(is_deep);
+        if self.animated.len() >= MAX_KNOWN {
+            self.animated.pop_front();
+            self.animated_before += 1;
+        }
+        self.animated.push_back(id);
     }
 
     pub fn interaction(&self) -> Interaction {
@@ -161,8 +216,12 @@ impl Document {
         {
             element.extra_mut().content = Some(self.add(NodeData::Fragment));
         }
+        let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(data);
+        if is_animation {
+            self.animations.push(id);
+        }
         if is_shadow_root {
             self.shadow_roots.push(id);
         }

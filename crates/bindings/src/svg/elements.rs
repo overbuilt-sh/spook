@@ -3,7 +3,7 @@
 use super::Side::{self, Both, Height, Width};
 use super::animated::{self, Kind};
 use super::list::{self, ListKind};
-use super::{path, queries, values};
+use super::{path, queries, smil, values};
 use crate::html::elements::{COMMON, CROSS_ORIGIN, LINK_PARTS, REFERRER_POLICY, REL_LIST};
 use crate::html::handlers;
 use crate::webidl::Member::{self, Animated, Attr, Const, Get, Method, Reflect};
@@ -68,6 +68,11 @@ pub fn interface_name(name: &str) -> &'static str {
         "feTile" => "SVGFETileElement",
         "feTurbulence" => "SVGFETurbulenceElement",
         "svg" => "SVGSVGElement",
+        "animate" => "SVGAnimateElement",
+        "animateMotion" => "SVGAnimateMotionElement",
+        "animateTransform" => "SVGAnimateTransformElement",
+        "set" => "SVGSetElement",
+        "mpath" => "SVGMPathElement",
         "a" => "SVGAElement",
         "style" => "SVGStyleElement",
         "script" => "SVGScriptElement",
@@ -160,6 +165,11 @@ pub const SVG: Interface = interface("SVGSVGElement")
             queries::create(cx, transform)
         }),
         Method("getElementById", 1, queries::by_id),
+        Method("pauseAnimations", 0, |cx| smil::pause(cx, true)),
+        Method("unpauseAnimations", 0, |cx| smil::pause(cx, false)),
+        Method("animationsPaused", 0, smil::is_paused),
+        Method("getCurrentTime", 0, smil::current_time),
+        Method("setCurrentTime", 1, smil::set_current_time),
         // These do nothing: <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__suspendRedraw>
         Method("suspendRedraw", 1, |cx| {
             cx.ulong(0)?;
@@ -173,6 +183,18 @@ pub const SVG: Interface = interface("SVGSVGElement")
         Method("forceRedraw", 0, |_| Ok(Value::Undefined)),
     ])
     .mixins(&[FIT, handlers::WINDOW_HANDLERS]);
+
+pub const ANIMATION: Interface = interface("SVGAnimationElement")
+    .extends("SVGElement")
+    .members(smil::MEMBERS)
+    .mixins(&[TESTS, smil::HANDLERS]);
+
+pub const ANIMATE: Interface = interface("SVGAnimateElement").extends("SVGAnimationElement");
+pub const SET: Interface = interface("SVGSetElement").extends("SVGAnimationElement");
+pub const ANIMATE_MOTION: Interface = interface("SVGAnimateMotionElement").extends("SVGAnimationElement");
+pub const ANIMATE_TRANSFORM: Interface =
+    interface("SVGAnimateTransformElement").extends("SVGAnimationElement");
+pub const MOTION_PATH: Interface = interface("SVGMPathElement").extends("SVGElement").mixins(&[HREF]);
 
 pub const A: Interface = interface("SVGAElement")
     .extends("SVGGraphicsElement")
@@ -434,6 +456,13 @@ pub const ALL: &[&Interface] = &[
     &GRAPHICS,
     &GEOMETRY,
     &SVG,
+    &smil::TIME_EVENT,
+    &ANIMATION,
+    &ANIMATE,
+    &SET,
+    &ANIMATE_MOTION,
+    &ANIMATE_TRANSFORM,
+    &MOTION_PATH,
     &A,
     &STYLE,
     &SCRIPT,

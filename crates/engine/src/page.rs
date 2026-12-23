@@ -411,6 +411,7 @@ impl Page {
 
     /// Runs what scripts have to do now.
     fn turn(&mut self) {
+        self.shown.view.advance_pictures();
         let stamp = self.shown.stamp();
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
         let Some(Scripts { vm, world }) = scripts else { return };

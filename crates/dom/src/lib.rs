@@ -16,6 +16,6 @@ pub use changes::Change;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};
 pub use flat::FlatChildren;
 pub use node::{
-    Attribute, DocumentKind, Element, Extra, Mode, Namespace, NodeData, NodeId, ShadowOptions,
+    Animated, Attribute, DocumentKind, Element, Extra, Mode, Namespace, NodeData, NodeId, ShadowOptions,
     is_custom_element_name,
 };

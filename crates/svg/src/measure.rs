@@ -2,6 +2,7 @@
 
 use crate::matrix::{Matrix, place};
 use spook_text::OutlineCommand;
+use std::f32::consts::PI;
 
 /// `[x, y, width, height]`.
 pub type Area = [f32; 4];
@@ -37,6 +38,13 @@ fn mix(from: Point, to: Point, t: f32) -> Point {
 pub fn cubic([a, b, c, d]: [Point; 4], t: f32) -> Point {
     let (ab, bc, cd) = (mix(a, b, t), mix(b, c, t), mix(c, d, t));
     mix(mix(ab, bc, t), mix(bc, cd, t), t)
+}
+
+/// Which way a curve goes at one of its points.
+fn slope([a, b, c, d]: [Point; 4], t: f32) -> Point {
+    let (ab, bc, cd) = (mix(a, b, t), mix(b, c, t), mix(c, d, t));
+    let (from, to) = (mix(ab, bc, t), mix(bc, cd, t));
+    [to[0] - from[0], to[1] - from[1]]
 }
 
 /// The same curve with another control point.
@@ -109,38 +117,46 @@ fn turns([p0, p1, p2, p3]: [f32; 4]) -> [Option<f32>; 2] {
 pub struct Track {
     /// Points, and how far along they are. A jump does not add to that.
     points: Vec<(Point, f64)>,
+    /// The directions at both ends of the piece before each point, in radians.
+    angles: Vec<[f32; 2]>,
 }
 
 impl Track {
     pub fn new(path: &[OutlineCommand]) -> Self {
         const STEPS: u8 = 64;
         let mut points: Vec<(Point, f64)> = Vec::new();
+        let mut angles: Vec<[f32; 2]> = Vec::new();
         let (mut at, mut start, mut length) = ([0.0; 2], [0.0; 2], 0.0);
-        let mut go = |at: &mut Point, to: Point| {
+        let mut go = |at: &mut Point, to: Point, curve: Option<([Point; 4], u8)>| {
             length += f64::from(to[0] - at[0]).hypot(f64::from(to[1] - at[1]));
             points.push((to, length));
+            let straight = (to[1] - at[1]).atan2(to[0] - at[0]);
+            let angle = |curve: [Point; 4], step: u8| {
+                let [x, y] = slope(curve, f32::from(step) / f32::from(STEPS));
+                if x == 0.0 && y == 0.0 { straight } else { y.atan2(x) }
+            };
+            angles.push(curve.map_or([straight; 2], |(curve, n)| [angle(curve, n - 1), angle(curve, n)]));
             *at = to;
         };
         for command in path {
-            let from = at;
-            match *command {
+            let (curve, to) = match *command {
                 OutlineCommand::Move(to) => {
                     (at, start) = (to, to);
-                    go(&mut at, to);
+                    (None, to)
                 }
-                OutlineCommand::Line(to) => go(&mut at, to),
-                OutlineCommand::Quad(control, to) => {
-                    let curve = raise(from, control, to);
-                    (1..=STEPS).for_each(|n| go(&mut at, cubic(curve, f32::from(n) / f32::from(STEPS))));
-                }
-                OutlineCommand::Cubic(a, b, to) => {
-                    let curve = [from, a, b, to];
-                    (1..=STEPS).for_each(|n| go(&mut at, cubic(curve, f32::from(n) / f32::from(STEPS))));
-                }
-                OutlineCommand::Close => go(&mut at, start),
+                OutlineCommand::Line(to) => (None, to),
+                OutlineCommand::Quad(control, to) => (Some(raise(at, control, to)), to),
+                OutlineCommand::Cubic(a, b, to) => (Some([at, a, b, to]), to),
+                OutlineCommand::Close => (None, start),
+            };
+            match curve {
+                Some(curve) => (1..=STEPS).for_each(|n| {
+                    go(&mut at, cubic(curve, f32::from(n) / f32::from(STEPS)), Some((curve, n)));
+                }),
+                None => go(&mut at, to, None),
             }
         }
-        Self { points }
+        Self { points, angles }
     }
 
     pub fn length(&self) -> f32 {
@@ -181,7 +197,10 @@ impl Track {
         let Some(end) = end else { return self.points.first().map(|(point, _)| (*point, 0.0)) };
         let ((from, start), (to, stop)) = (self.points[end - 1], self.points[end]);
         let share = ((distance - start) / (stop - start)).clamp(0.0, 1.0) as f32;
-        Some((mix(from, to, share), (to[1] - from[1]).atan2(to[0] - from[0])))
+        let [first, last] = self.angles[end];
+        // The shorter way around.
+        let turn = (last - first + PI).rem_euclid(2.0 * PI) - PI;
+        Some((mix(from, to, share), first + turn * share))
     }
 }
 

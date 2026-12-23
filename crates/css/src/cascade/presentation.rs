@@ -60,17 +60,48 @@ fn applies(tag: &str, name: &str) -> bool {
     }
 }
 
+/// Whether an attribute only sets the property with its name.
+pub fn is_attribute(tag: &str, name: &str) -> bool {
+    applies(tag, name)
+}
+
+/// What animations make of properties.
+pub fn animated(element: &Element) -> Vec<Declaration> {
+    let mut parsed = Vec::new();
+    for (name, value) in element.animated().into_iter().flat_map(|animated| &animated.properties) {
+        property(name, value, &mut parsed);
+    }
+    parsed
+}
+
+/// Reads the value that an attribute has for the property with its name.
+pub fn property(name: &str, value: &str, out: &mut Vec<Declaration>) {
+    let mut tokens = tokenize(value);
+    if takes_plain_numbers(name) {
+        for token in &mut tokens {
+            if let Token::Number(n) = token {
+                *token = Token::Dimension(*n, "px".to_owned());
+            }
+        }
+    }
+    parse_property(name, Cursor::new(&tokens), false, out);
+}
+
 pub fn attributes(element: &Element) -> Vec<Declaration> {
     let mut out = Vec::new();
     let tag = element.name.as_str();
     let mut push =
         |property, value| out.push(Declaration { property, value, important: false, logical: false });
     let mut parsed = Vec::new();
-    for attribute in &element.attributes {
-        let (name, value) = (attribute.name.as_str(), attribute.value.as_str());
+    let added = element.animated().into_iter().flat_map(|animated| &animated.attributes);
+    let added = added.filter(|(name, _)| name.to_ascii_lowercase().ends_with("transform"));
+    let added = added.filter(|(name, _)| element.attr(name).is_none());
+    let all = element.attributes.iter().map(|attribute| (attribute.name.as_str(), attribute.value.as_str()));
+    for (name, value) in all.chain(added.map(|(name, value)| (name.as_str(), value.as_str()))) {
         match name {
             "id" | "class" | "style" => {}
             "transform" | "gradientTransform" | "patternTransform" => {
+                let value = element.shown_attr(name).unwrap_or(value);
                 let applies = match tag {
                     "linearGradient" | "radialGradient" => name == "gradientTransform",
                     "pattern" => name == "patternTransform",
@@ -87,15 +118,7 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
                 parse_property("white-space", Cursor::new(&tokenize("pre")), false, &mut parsed);
             }
             _ if applies(tag, name) => {
-                let mut tokens = tokenize(value);
-                if takes_plain_numbers(name) {
-                    for token in &mut tokens {
-                        if let Token::Number(n) = token {
-                            *token = Token::Dimension(*n, "px".to_owned());
-                        }
-                    }
-                }
-                parse_property(name, Cursor::new(&tokens), false, &mut parsed);
+                property(name, value, &mut parsed);
             }
             _ => {}
         }

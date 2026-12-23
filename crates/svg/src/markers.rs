@@ -127,7 +127,7 @@ impl Painter<'_, '_> {
         let size = |name, basis| scene.length(element, style, name, basis).unwrap_or(3.0);
         let area = [size("markerWidth", view.viewport[0]), size("markerHeight", view.viewport[1])];
         let Some(viewport) = scene.fitted(element, [0.0, 0.0, area[0], area[1]]) else { return };
-        let turn = match element.attr("orient").map(str::trim) {
+        let turn = match element.shown_attr("orient").map(str::trim) {
             Some("auto-start-reverse") if is_start => vertex.angle() + std::f32::consts::PI,
             Some("auto" | "auto-start-reverse") => vertex.angle(),
             Some(angle) => angle_of(angle).unwrap_or(0.0),
@@ -137,7 +137,7 @@ impl Painter<'_, '_> {
         // Words are for parts of the view box.
         let place = |name: &str, words: [&str; 3], axis: usize| {
             let (start, length) = framed.map_or((0.0, area[axis]), |own| (own[axis], own[axis + 2]));
-            match element.attr(name).map(str::trim) {
+            match element.shown_attr(name).map(str::trim) {
                 Some(word) if word == words[0] => start,
                 Some(word) if word == words[1] => start + length / 2.0,
                 Some(word) if word == words[2] => start + length,
@@ -146,7 +146,7 @@ impl Painter<'_, '_> {
         };
         let reference =
             [place("refX", ["left", "center", "right"], 0), place("refY", ["top", "center", "bottom"], 1)];
-        let scale = if element.attr("markerUnits") == Some("userSpaceOnUse") { 1.0 } else { width };
+        let scale = if element.shown_attr("markerUnits") == Some("userSpaceOnUse") { 1.0 } else { width };
         let own = multiply(multiply(translation(vertex.at[0], vertex.at[1]), rotation(turn)), unit(scale));
         // The reference point goes onto the corner.
         let [a, _, _, d, ..] = viewport.matrix;

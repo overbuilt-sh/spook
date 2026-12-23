@@ -83,6 +83,15 @@ impl<'a> Scene<'a> {
 
     /// The transform of an element. `None` if there is none.
     pub fn transform(&self, node: NodeId, style: &ComputedStyle, view: View) -> Option<Matrix> {
+        let motion = self.document.element(node).and_then(|element| element.animated()?.motion);
+        let own = self.own_transform(node, style, view);
+        match (motion, own) {
+            (Some(motion), Some(own)) => Some(multiply(motion, own)),
+            (motion, own) => motion.or(own),
+        }
+    }
+
+    fn own_transform(&self, node: NodeId, style: &ComputedStyle, view: View) -> Option<Matrix> {
         let transform = style.transform.as_ref().filter(|transform| !transform.is_none())?;
         let [width, height] = view.viewport;
         let area = match style.svg.word(P::TransformBox) {
@@ -346,7 +355,7 @@ impl<'a, 's> Painter<'a, 's> {
         if area[2] <= 0.0 || area[3] <= 0.0 || natural[0] <= 0.0 || natural[1] <= 0.0 {
             return;
         }
-        let ratio = element.attr("preserveAspectRatio").unwrap_or("");
+        let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         let [sx, _, _, sy, x, y] = fit(ratio, [0.0, 0.0, natural[0], natural[1]], area);
         let placed = [x, y, natural[0] * sx, natural[1] * sy];
         let stretches = (sx - sy).abs() > 1e-3 * sx;

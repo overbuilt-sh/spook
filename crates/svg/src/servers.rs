@@ -37,11 +37,11 @@ impl<'a> Chain<'a> {
 
     /// The first element that has an attribute.
     fn with(&self, name: &str) -> Option<(&'a Element, &'a Rc<ComputedStyle>)> {
-        self.0.iter().find(|link| link.1.attr(name).is_some()).map(|link| (link.1, link.2))
+        self.0.iter().find(|link| link.1.shown_attr(name).is_some()).map(|link| (link.1, link.2))
     }
 
     fn attr(&self, name: &str) -> Option<&'a str> {
-        self.with(name)?.0.attr(name)
+        self.with(name)?.0.shown_attr(name)
     }
 
     fn length(&self, scene: &Scene, name: &str, basis: f32) -> Option<f32> {
@@ -134,7 +134,7 @@ fn stops(scene: &Scene, gradient: NodeId) -> Vec<(f32, Color)> {
     for child in scene.document.children(gradient) {
         let Some(element) = scene.svg(child).filter(|element| element.name == "stop") else { continue };
         let Some(style) = scene.styles.get(&child) else { continue };
-        let offset = element.attr("offset").and_then(|offset| scene.parse_length(offset, style, 1.0));
+        let offset = element.shown_attr("offset").and_then(|offset| scene.parse_length(offset, style, 1.0));
         // They never go back.
         let last = stops.last().map_or(0.0, |stop| stop.0);
         let offset = offset.unwrap_or(0.0).clamp(0.0, 1.0).max(last);

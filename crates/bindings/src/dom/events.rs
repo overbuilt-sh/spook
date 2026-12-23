@@ -1,5 +1,6 @@
 //! <https://dom.spec.whatwg.org/#events>
 
+use crate::svg::smil;
 use crate::webidl::Member::{self, Attr, Const, Get, Method};
 use crate::webidl::{Constructor, Cx, Field, Interface, Listener, State, interface};
 use spook_dom::{NodeData, NodeId};
@@ -487,7 +488,17 @@ pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document
                 candidates.find(|(n, _)| crate::html::activation::has_behavior(cx, *n)).map(|(n, _)| n);
         }
         let undo = activation.and_then(|node| crate::html::activation::before(cx, node));
+        // Animations can begin and end with events.
+        let heard = target_node.filter(|_| smil::listens(&cx.world)).map(|_| {
+            let steps = event.path.borrow();
+            let steps = steps.iter().filter(|step| event.bubbles.get() || step.target.is_some());
+            let nodes: Vec<NodeId> = steps.filter_map(|step| step.node).collect();
+            (event.kind.borrow().clone(), nodes)
+        });
         run_path(cx, &event, object);
+        if let Some((kind, nodes)) = heard {
+            smil::hear(&cx.world, &kind, &nodes);
+        }
         event.phase.set(0);
         event.current_target.set(Value::Null);
         event.stopped.set(false);

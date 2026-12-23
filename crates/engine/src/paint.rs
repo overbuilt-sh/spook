@@ -19,6 +19,7 @@ use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment
 use spook_svg::Scene;
 use spook_text::Fonts;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// Finds a picture, if it has loaded.
@@ -31,6 +32,45 @@ pub struct Painting {
     pub is_clear: bool,
     pub list: DisplayList,
     pub hits: HitMap,
+    drawings: Vec<Drawing>,
+}
+
+/// Where the drawing of an outermost `<svg>` is in the list.
+struct Drawing {
+    node: NodeId,
+    area: [f32; 4],
+    items: Range<usize>,
+}
+
+/// Whether something in there blends with what is below.
+fn blends(items: &[DisplayItem]) -> bool {
+    items.iter().any(|item| matches!(item, DisplayItem::PushBlend(mode) if *mode != BlendMode::Normal))
+}
+
+impl Painting {
+    /// Draws some `<svg>` elements again, or all. Returns whether that could be
+    /// done without the rest of the page.
+    pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>) -> bool {
+        let mut moved = 0;
+        for drawing in &mut self.drawings {
+            let old =
+                drawing.items.start.wrapping_add_signed(moved)..drawing.items.end.wrapping_add_signed(moved);
+            drawing.items = old.clone();
+            if nodes.is_some_and(|nodes| !nodes.contains(&drawing.node)) {
+                continue;
+            }
+            let mut items = Vec::with_capacity(old.len());
+            spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
+            if blends(&items) != blends(&self.list.items[old.clone()]) {
+                return false;
+            }
+            moved += items.len() as isize - old.len() as isize;
+            drawing.items = old.start..old.start + items.len();
+            self.list.items.splice(old, items);
+        }
+        self.list.finish();
+        true
+    }
 }
 
 pub fn paint(
@@ -43,7 +83,13 @@ pub fn paint(
 ) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
-        return Painting { background: Color::WHITE, is_clear: true, list, hits: HitMap::default() };
+        return Painting {
+            background: Color::WHITE,
+            is_clear: true,
+            list,
+            hits: HitMap::default(),
+            drawings: Vec::new(),
+        };
     };
     // The canvas takes its background from <html>, or else from <body>.
     // https://drafts.csswg.org/css-backgrounds/#body-background
@@ -71,6 +117,7 @@ pub fn paint(
         backdrops: false,
         page_color: source.map_or(Color::WHITE, |source| source.style.background_color),
         outlines: Vec::new(),
+        drawings: Vec::new(),
         editing: controls::editing(document, root, fonts),
         root,
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
@@ -83,9 +130,9 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top);
     }
-    let Painter { mut list, hits, page_color, .. } = painter;
+    let Painter { mut list, hits, page_color, drawings, .. } = painter;
     list.finish();
-    Painting { background: page_color, is_clear: source.is_none(), list, hits }
+    Painting { background: page_color, is_clear: source.is_none(), list, hits, drawings }
 }
 
 /// Behind selected text.
@@ -194,6 +241,7 @@ struct Painter<'a, 's> {
     page_color: Color,
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
+    drawings: Vec<Drawing>,
     editing: Option<Editing>,
     /// These are painted on their own, after the page.
     tops: Vec<*const Fragment>,
@@ -303,6 +351,7 @@ impl<'a> Painter<'a, '_> {
             let transform = [a, b, c, d, e + x - a * x - c * y, f + y - b * x - d * y];
             let Some(inverse) = invert(transform) else {
                 self.list.items.truncate(start);
+                self.drawings.retain(|drawing| drawing.items.end <= start);
                 self.space = space;
                 return;
             };
@@ -391,7 +440,14 @@ impl<'a> Painter<'a, '_> {
         if isolates {
             let color = (is_page && groups == 0).then(|| self.fill_page()).flatten();
             let push = std::iter::once(DisplayItem::PushBlend(BlendMode::Normal));
+            let before = self.list.items.len();
             self.list.items.splice(inside..inside, push.chain(color));
+            let added = self.list.items.len() - before;
+            for Drawing { items, .. } in
+                self.drawings.iter_mut().rev().take_while(|d| d.items.start >= inside)
+            {
+                *items = items.start + added..items.end + added;
+            }
             self.list.items.push(DisplayItem::Pop);
         }
         self.space = space;
@@ -662,9 +718,8 @@ impl<'a> Painter<'a, '_> {
             let start = items.len();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.
-            self.blends |= items[start..]
-                .iter()
-                .any(|item| matches!(item, DisplayItem::PushBlend(mode) if *mode != BlendMode::Normal));
+            self.blends |= blends(&items[start..]);
+            self.drawings.push(Drawing { node, area, items: start..items.len() });
             items.extend((0..clips).map(|_| DisplayItem::Pop));
         }
     }

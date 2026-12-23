@@ -10,9 +10,11 @@ pub mod filters;
 pub mod list;
 pub mod path;
 pub mod queries;
+pub mod smil;
 pub mod values;
 
 pub use animated::Animated;
+pub use spook_svg::Side;
 
 use crate::cssom::geometry;
 use crate::embedder::Rect;
@@ -22,14 +24,6 @@ use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Rc;
 use values::{Item, Transform};
-
-/// What lengths are relative to if they are percentages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Width,
-    Height,
-    Both,
-}
 
 /// What an object is part of: a list, an attribute as a whole or, for a
 /// matrix, a transform.
@@ -103,12 +97,12 @@ fn put(cx: &Cx, object: Value, data: Data) {
 
 /// What an object says now.
 pub fn read(cx: &mut Cx, object: Value) -> JsResult<Data> {
-    let owner = home(cx, object).unwrap_or_default().owner;
+    let Home { owner, fixed: is_fixed } = home(cx, object).unwrap_or_default();
     if cx.state_of::<List>(owner).is_some() {
         // This may take it out, or give it another value.
         list::sync(cx, owner)?;
     } else if let Some(animated) = cx.state_of::<Animated>(owner) {
-        let data = animated.data(cx);
+        let data = animated.data(cx, is_fixed);
         put(cx, object, data);
     } else if let Some(node) = cx.node_of(owner) {
         put(cx, object, queries::moved(cx, node));

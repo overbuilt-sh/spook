@@ -939,7 +939,9 @@ fn finish(cx: &mut Cx) {
     if blocked || window.is_closed.get() {
         return;
     }
+    svg_loaded(cx, document);
     set_ready(cx, document, ReadyState::Complete);
+    crate::svg::smil::start(&cx.world, document);
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
     let values = [("persisted", Value::FALSE)];
@@ -947,6 +949,29 @@ fn finish(cx: &mut Cx) {
     events::dispatch_as(cx, window.this.into(), show, true);
     super::refresh::start(cx, document);
     super::navigable::loaded(cx, &window.navigable);
+}
+
+/// <https://svgwg.org/svg2-draft/interact.html#EventLoad>
+fn svg_loaded(cx: &mut Cx, document: NodeId) {
+    let found: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_outermost = |node: &NodeId| {
+            tree.element(*node).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "svg")
+                && !tree
+                    .parent(*node)
+                    .and_then(|n| tree.element(n))
+                    .is_some_and(|e| e.namespace == Namespace::Svg)
+        };
+        // Nothing can listen to the others.
+        let matters = |node: &NodeId| {
+            cx.world.wrapper(*node).is_some()
+                || tree.element(*node).is_some_and(|e| e.attr("onload").is_some())
+        };
+        tree.descendants(document).filter(is_outermost).filter(matters).collect()
+    };
+    for node in found {
+        events::fire_at(cx, node, "load", false, false);
+    }
 }
 
 /// Pictures and style sheets from the markup send events too, and handlers of

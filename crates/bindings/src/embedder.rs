@@ -363,6 +363,12 @@ pub trait Embedder {
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
 
+    /// The value of a property without what animates that element, or what a
+    /// value for it would become. `None` if it has no such value.
+    fn unanimated_value(&self, _node: NodeId, _property: &str, _value: Option<&str>) -> Option<String> {
+        None
+    }
+
     /// The names of the custom properties an element has.
     fn custom_properties(&self, node: NodeId) -> Vec<String>;
 

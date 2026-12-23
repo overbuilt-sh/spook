@@ -4,6 +4,7 @@
 use crate::matrix::Matrix;
 use crate::measure::Area;
 use crate::scene::view_box;
+use crate::smil::{Time, clock_value};
 use spook_css::svg::{numbers, transform_attribute};
 use spook_dom::{Document, NodeId};
 
@@ -16,6 +17,8 @@ pub struct Fragment {
     pub transform: Option<Matrix>,
     /// Part of the picture, and whether it is given in percent.
     pub region: Option<(Area, bool)>,
+    /// How far its animations are at first, in seconds.
+    pub time: f64,
 }
 
 impl Fragment {
@@ -26,8 +29,9 @@ impl Fragment {
         if let Some(rest) = text.strip_prefix("svgView(") {
             return Self::view(rest).unwrap_or_default();
         }
-        if let Some(region) = region(fragment) {
-            return Self { region: Some(region), ..Self::default() };
+        let (region, time) = (region(fragment), time(fragment));
+        if region.is_some() || time.is_some() {
+            return Self { region, time: time.unwrap_or(0.0), ..Self::default() };
         }
         let Some(target) = document.element_by_id(document.root(), &text) else { return Self::default() };
         let element = document.element(target).filter(|element| element.name == "view");
@@ -100,6 +104,19 @@ fn region(fragment: &str) -> Option<(Area, bool)> {
         }
     }
     found
+}
+
+/// The start of the last time range:
+/// <https://www.w3.org/TR/media-frags/#naming-time>
+fn time(fragment: &str) -> Option<f64> {
+    let mut parts = fragment.split('&').filter_map(|part| part.split_once('='));
+    let value = percent_decode(parts.rfind(|(name, _)| percent_decode(name) == "t")?.1);
+    let value = value.strip_prefix("npt:").unwrap_or(&value);
+    let (start, end) = value.split_once(',').unwrap_or((value, ""));
+    let read = |text: &str| clock_value(text).map(Time::seconds);
+    let start = if start.is_empty() && !end.is_empty() { 0.0 } else { read(start)? };
+    let is_right = end.is_empty() || read(end).is_some_and(|end| end > start);
+    is_right.then_some(start)
 }
 
 /// Bytes that are written with a percent sign.

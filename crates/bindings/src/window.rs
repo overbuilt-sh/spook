@@ -155,6 +155,8 @@ impl Window {
 pub struct DocumentInfo {
     /// The realm of the window that shows it.
     pub realm: Cell<Option<u32>>,
+    /// When it had loaded, in milliseconds.
+    pub loaded: Cell<f64>,
     pub url: RefCell<Url>,
     /// Who it acts for when it has no address of its own.
     pub creator: RefCell<Option<Url>>,
@@ -174,6 +176,7 @@ pub struct DocumentInfo {
 impl Default for DocumentInfo {
     fn default() -> Self {
         Self {
+            loaded: Cell::new(0.0),
             realm: Cell::new(None),
             url: RefCell::new(Url::parse("about:blank").expect("this is a valid address")),
             creator: RefCell::default(),

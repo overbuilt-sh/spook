@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-attributes>
 
 use crate::dom::events::Event;
+use crate::svg::smil;
 use crate::webidl::Member::{self, Handler};
 use crate::webidl::{Cx, Listener, Platform};
 use crate::world::World;
@@ -133,7 +134,7 @@ pub const WINDOW_HANDLERS: &[Member] = &[
 ];
 
 pub fn is_handler(kind: &str) -> bool {
-    is_known(kind, GLOBAL_HANDLERS) || is_known(kind, WINDOW_HANDLERS)
+    is_known(kind, GLOBAL_HANDLERS) || is_known(kind, WINDOW_HANDLERS) || is_known(kind, smil::HANDLERS)
 }
 
 fn is_known(kind: &str, list: &[Member]) -> bool {
@@ -197,6 +198,7 @@ fn target(cx: &Cx, kind: &str) -> Option<Rc<Platform>> {
 
 pub fn get(cx: &mut Cx, kind: &str) -> JsResult {
     let Some(platform) = target(cx, kind) else { return Ok(Value::Null) };
+    let kind = smil::event_of(kind);
     let listener = platform.listeners.borrow().iter().find(|l| l.handler && *l.kind == *kind).cloned();
     let Some(listener) = listener else { return Ok(Value::Null) };
     Ok(callback(cx, &listener, cx.this))
@@ -206,7 +208,7 @@ pub fn set(cx: &mut Cx, kind: &str) -> JsResult {
     let value = cx.arg(0);
     let callback = if value.is_object() { value } else { Value::Null };
     if let Some(platform) = target(cx, kind) {
-        install(&platform, kind, callback, None);
+        install(&platform, smil::event_of(kind), callback, None);
     }
     Ok(Value::Undefined)
 }
@@ -235,8 +237,8 @@ pub fn add_from_attributes(world: &Rc<World>, vm: &mut Vm, node: NodeId, object:
 fn set_source(cx: &Cx, kind: &str, source: Option<&str>) {
     if let Some(platform) = target(cx, kind) {
         let is_window = platform.node.is_none();
-        if is_window || is_known(kind, GLOBAL_HANDLERS) {
-            install(&platform, kind, Value::Null, source);
+        if is_window || is_known(kind, GLOBAL_HANDLERS) || is_known(kind, smil::HANDLERS) {
+            install(&platform, smil::event_of(kind), Value::Null, source);
         }
     }
 }

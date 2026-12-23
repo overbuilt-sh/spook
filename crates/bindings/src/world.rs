@@ -16,6 +16,7 @@ use crate::html::overlays::Overlays;
 use crate::html::reflect::Linked;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
+use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
@@ -138,6 +139,7 @@ pub struct World {
     pub input: Input,
     pub overlays: Overlays,
     pub linked: Linked,
+    pub smil: Smil,
     pub watchers: Watchers,
     pub reactions: Reactions,
     pub databases: crate::indexed_db::Live,
@@ -263,6 +265,7 @@ impl World {
             input: Input::default(),
             overlays: Overlays::default(),
             linked: Linked::default(),
+            smil: Smil::default(),
             watchers: Watchers::default(),
             reactions: Reactions::default(),
             databases: crate::indexed_db::Live::default(),
@@ -891,6 +894,9 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
             }
         }
+        if self.document.borrow().has_animations() {
+            crate::svg::smil::update(self);
+        }
         if !self.frames.borrow().is_empty() {
             self.task(vm, crate::html::timers::run_frames);
         }
@@ -904,7 +910,7 @@ impl World {
 
     /// Whether a new frame matters to scripts even if nothing changed.
     pub fn wants_frame(&self) -> bool {
-        !self.is_stopped() && !self.frames.borrow().is_empty()
+        !self.is_stopped() && (!self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now()))
     }
 
     pub fn is_parsing(&self) -> bool {

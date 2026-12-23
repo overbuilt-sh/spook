@@ -592,6 +592,8 @@ pub fn transform_attribute(value: &str) -> Option<[f32; 6]> {
 }
 
 /// The name of a function, its arguments and what it does.
+pub use crate::cascade::is_attribute;
+
 pub type TransformFunction<'a> = (&'a str, Vec<f32>, [f32; 6]);
 
 /// The single functions of a `transform` attribute. `None` if one is wrong.

@@ -55,7 +55,7 @@ pub fn outline(
                 OutlineCommand::Line([length("x2", width), length("y2", height)]),
             ]
         }
-        name @ ("polyline" | "polygon") => polygon(element.attr("points")?, name == "polygon"),
+        name @ ("polyline" | "polygon") => polygon(element.shown_attr("points")?, name == "polygon"),
         _ => return None,
     };
     (!path.is_empty()).then_some(path)
@@ -119,7 +119,7 @@ impl Scene<'_> {
     /// How much longer a path is than its `pathLength` says, which counts for
     /// distances along it.
     pub fn stretch_of(&self, element: &Element, length: impl Fn() -> f32) -> f32 {
-        let named = element.attr("pathLength").and_then(|value| value.trim().parse::<f32>().ok());
+        let named = element.shown_attr("pathLength").and_then(|value| value.trim().parse::<f32>().ok());
         named.filter(|named| *named > 0.0).map_or(1.0, |named| length() / named)
     }
 }

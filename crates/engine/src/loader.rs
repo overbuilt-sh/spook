@@ -112,15 +112,17 @@ pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url>
     href.and_then(|href| resolve(url, href)).or_else(|| url.cloned())
 }
 
-/// Whether anything in a document could run a script without the user, goes
-/// elsewhere after a while, or shows other documents, which may.
+/// Whether anything in a document could run a script without the user, moves,
+/// goes elsewhere after a while, or shows other documents, which may.
 fn has_scripts(document: &Document) -> bool {
-    document.descendants(document.root()).filter_map(|n| document.element(n)).any(|element| {
-        (element.name == "script" && is_script(element))
-            || matches!(element.name.as_str(), "iframe" | "frame")
-            || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
-            || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
-    })
+    let mut elements = document.descendants(document.root()).filter_map(|n| document.element(n));
+    document.has_animations()
+        || elements.any(|element| {
+            (element.name == "script" && is_script(element))
+                || matches!(element.name.as_str(), "iframe" | "frame")
+                || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
+                || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
+        })
 }
 
 /// Whether this is a script and not data for one.
