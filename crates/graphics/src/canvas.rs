@@ -4,12 +4,13 @@
 //! of drawing knows that a layer may cover less than that.
 
 use crate::shapes::rounded;
+use crate::trim;
 use crate::{DisplayItem, Radii, filter};
 use spook_css::Color;
 use spook_css::filter::BlendMode;
 use tiny_skia::{
-    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect,
-    Shader, Stroke, Transform,
+    FillRule, Mask, Paint, Path, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint,
+    PremultipliedColorU8, Rect, Shader, Stroke, Transform,
 };
 
 /// The most pixels of a layer with filters, which can be larger than what shows.
@@ -525,21 +526,24 @@ impl<'a> Canvas<'a> {
         let bounds = self.device_bounds(transform, [left, top, right - left, bottom - top]);
         let paint = Paint { shader, anti_alias: !transform.is_identity(), ..Paint::default() };
         let path = PathBuilder::from_rect(rect);
+        if self.is_large(&path, transform, 0.0) {
+            return self.fill_large(path.transform(transform), &paint, FillRule::Winding, transform);
+        }
         self.draw(bounds, |target, [x, y], mask| {
             target.fill_path(&path, &paint, FillRule::Winding, transform.post_translate(-x, -y), mask);
         });
     }
 
     pub fn fill_path(&mut self, path: &Path, paint: &Paint, rule: FillRule, transform: Transform) {
-        let b = path.bounds();
-        let rect = [b.left(), b.top(), b.width(), b.height()];
-        if self.device_bounds(transform, rect).iter().any(|n| n.is_nan() || n.abs() > 1e7) {
-            return;
+        if self.is_large(path, transform, 0.0) {
+            return self.fill_large(path.clone().transform(transform), paint, rule, transform);
         }
         // Without clips, tiny-skia skips what is outside by itself.
         let bounds = if self.clips.is_empty() {
             self.whole()
         } else {
+            let b = path.bounds();
+            let rect = [b.left(), b.top(), b.width(), b.height()];
             // Edges may touch the pixels around them.
             let [left, top, right, bottom] = self.device_bounds(transform, rect);
             [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0]
@@ -551,8 +555,36 @@ impl<'a> Canvas<'a> {
 
     pub fn stroke_path(&mut self, path: &Path, paint: &Paint, stroke: &Stroke, transform: Transform) {
         // Strokes reach outside their path by an amount that depends on joins.
+        if self.is_large(path, transform, stroke.width * stroke.miter_limit.max(1.0)) {
+            let scale = PathStroker::compute_resolution_scale(&transform);
+            // Dashes are as long as the line is wide, or longer.
+            let dash = stroke.dash.as_ref().map(|dash| (dash, stroke.width));
+            let outline = trim::stroked(path, stroke, dash, scale);
+            let outline = outline.and_then(|outline| outline.transform(transform));
+            return self.fill_large(outline, paint, FillRule::Winding, transform);
+        }
         self.draw(self.whole(), |target, [x, y], mask| {
             target.stroke_path(path, paint, stroke, transform.post_translate(-x, -y), mask);
+        });
+    }
+
+    /// Whether a path, with this much around it, has to be cut.
+    fn is_large(&self, path: &Path, transform: Transform, around: f32) -> bool {
+        let b = path.bounds();
+        let size = [b.width() + 2.0 * around, b.height() + 2.0 * around];
+        let bounds = self.device_bounds(transform, [b.left() - around, b.top() - around, size[0], size[1]]);
+        !bounds.iter().all(|n| n.abs() <= trim::LIMIT)
+    }
+
+    /// Fills an outline in device pixels. `transform` is for the paint.
+    fn fill_large(&mut self, outline: Option<Path>, paint: &Paint, rule: FillRule, transform: Transform) {
+        let [_, _, width, height] = self.whole();
+        let Some(outline) = outline else { return };
+        let Some(outline) = trim::trimmed(&outline, width as u32, height as u32) else { return };
+        let mut paint = paint.clone();
+        paint.shader.transform(transform);
+        self.draw(self.whole(), |target, [x, y], mask| {
+            target.fill_path(&outline, &paint, rule, Transform::from_translate(-x, -y), mask);
         });
     }
 
@@ -601,7 +633,11 @@ impl<'a> Canvas<'a> {
         };
         for clip in &self.clips[start.map_or(0, |index| index + 1)..] {
             if let Some((shape, rule)) = &clip.shape {
-                mask.intersect_path(shape, *rule, true, shift);
+                let [_, _, right, bottom] = self.whole();
+                match trim::trimmed(shape, right as u32, bottom as u32) {
+                    Some(shape) => mask.intersect_path(&shape, *rule, true, shift),
+                    None => mask.data_mut().fill(0),
+                }
             }
         }
         if let Some(rect) = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]) {

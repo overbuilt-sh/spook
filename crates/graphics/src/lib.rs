@@ -13,6 +13,7 @@ mod rasterizer;
 mod shadow;
 mod shapes;
 pub mod surface;
+mod trim;
 
 pub use bitmap::Bitmap;
 pub use display_list::{

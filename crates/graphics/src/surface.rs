@@ -2,9 +2,11 @@
 
 use crate::rasterizer::path;
 use crate::shadow::blurred;
+use crate::trim::{stroked, trimmed};
 use crate::{LineCap, LineJoin};
 use spook_css::Color;
 use spook_text::OutlineCommand;
+use std::borrow::Cow;
 use std::sync::Arc;
 pub use tiny_skia::Path;
 use tiny_skia::{
@@ -186,10 +188,8 @@ pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> O
     let transform = matrix(transform);
     let path = path(commands)?.transform(transform.invert()?)?;
     let scale = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt().clamp(1e-3, 1e3);
-    let path = match StrokeDash::new(line.dash.clone(), line.dash_offset) {
-        Some(dash) => path.dash(&dash, scale)?,
-        None => path,
-    };
+    let dash = StrokeDash::new(line.dash.clone(), line.dash_offset);
+    let dash = dash.as_ref().map(|dash| (dash, line.dash.iter().sum()));
     let stroke = tiny_skia::Stroke {
         width: line.width,
         miter_limit: line.miter,
@@ -205,7 +205,7 @@ pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> O
         },
         dash: None,
     };
-    path.stroke(&stroke, scale)?.transform(transform)
+    stroked(&path, &stroke, dash, scale)?.transform(transform)
 }
 
 /// Whether a point is inside of a path.
@@ -216,6 +216,7 @@ pub fn contains(path: &Path, even_odd: bool, [x, y]: [f32; 2]) -> bool {
     let half = SIDE as f32 / 2.0;
     let place = Transform::from_translate(-x, -y).post_scale(1e3, 1e3).post_translate(half, half);
     let Some(path) = path.clone().transform(place) else { return false };
+    let Some(path) = trimmed(&path, SIDE, SIDE) else { return false };
     mask.fill_path(&path, rule(even_odd), false, Transform::identity());
     mask.data()[(SIDE * (SIDE / 2) + SIDE / 2) as usize] > 0
 }
@@ -234,8 +235,8 @@ impl Clip {
     ) -> Option<Self> {
         let pixels = surface.pixels.as_ref()?;
         let mut mask = Mask::new(pixels.width(), pixels.height())?;
-        if let Some(path) = path {
-            mask.fill_path(path, rule(even_odd), true, Transform::identity());
+        if let Some(path) = path.and_then(|path| trimmed(path, surface.width, surface.height)) {
+            mask.fill_path(&path, rule(even_odd), true, Transform::identity());
         }
         if let Some(around) = around {
             for (value, limit) in mask.data_mut().iter_mut().zip(around.0.data()) {
@@ -288,9 +289,10 @@ impl Surface {
     /// Makes a path transparent.
     pub fn erase(&mut self, path: &Path, clip: Option<&Clip>) {
         if let Some(pixels) = &mut self.pixels {
+            let Some(path) = trimmed(path, self.width, self.height) else { return };
             let paint = Paint { blend_mode: BlendMode::Clear, anti_alias: true, ..Paint::default() };
             let clip = clip.map(|clip| &*clip.0);
-            pixels.fill_path(path, &paint, FillRule::Winding, Transform::identity(), clip);
+            pixels.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), clip);
         }
     }
 
@@ -300,6 +302,7 @@ impl Surface {
         if let Some(shadow) = pen.shadow.filter(|shadow| shadow.color.a > 0) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
+        let Some(path) = trimmed(path, self.width, self.height) else { return };
         let copies;
         let ink = match pen.ink {
             Ink::Pattern { picture, repeats, transform } if *repeats != [true, true] => {
@@ -315,13 +318,13 @@ impl Surface {
         if pen.blend.is_global() {
             let Some(mut layer) = Pixmap::new(pixels.width(), pixels.height()) else { return };
             let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            layer.fill_path(path, &paint, rule(even_odd), Transform::identity(), None);
+            layer.fill_path(&path, &paint, rule(even_odd), Transform::identity(), None);
             let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
             pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), clip);
             return;
         }
         let paint = Paint { shader, anti_alias: true, blend_mode: pen.blend.0, ..Paint::default() };
-        pixels.fill_path(path, &paint, rule(even_odd), Transform::identity(), clip);
+        pixels.fill_path(&path, &paint, rule(even_odd), Transform::identity(), clip);
     }
 
     /// Draws a part of a picture into a rectangle. The pen's ink does not
@@ -451,6 +454,7 @@ fn draw_shadow(pixels: &mut Pixmap, path: &Path, even_odd: bool, pen: &Pen, shad
         return;
     }
     let region = [left, top, right - left, bottom - top];
+    let Some(path) = trimmed(&path, pixels.width(), pixels.height()).map(Cow::into_owned) else { return };
     let mask = if deviation > 0.0 {
         blurred(&[(path, Transform::identity())], deviation, region)
     } else {

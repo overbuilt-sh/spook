@@ -708,3 +708,26 @@ fn shadows_have_one_color() {
     let odd = (0..40).map(|x| pixel(&mut page, x, 20)).find(|[r, _, b, _]| r != b);
     assert_eq!(odd, None);
 }
+
+#[test]
+fn absurd_drawings_do_no_harm() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div style='border:9e9px dashed red'>a</div><div style='border-left:892534784ch dashed rgba(9,9,9,.5)'>b</div>\
+         <div style='outline:5e8px dotted;border-radius:9e9px'>c</div><canvas id=c width=200 height=100></canvas>",
+        None,
+    );
+    let source = "const x = c.getContext('2d'), n = [0, -0, 1e-30, .3, 7, 150, 33000, -4e4, 1e6, -1e7, 3e8, -9e9, 1e20, -1e38];\
+        let s = 7; const r = () => n[(s = s * 48271 % 2147483647) % n.length];\
+        for (let i = 0; i < 1500; i++) {\
+          x.save(); x.beginPath(); x.lineWidth = Math.abs(r()) || 1; x.lineJoin = ['miter', 'round', 'bevel'][i % 3];\
+          x.globalAlpha = .5; if (i % 5 == 0) x.setLineDash([Math.abs(r()), Math.abs(r())]);\
+          if (i % 4 == 0) x.transform(r(), r(), r(), r(), r(), r());\
+          x.moveTo(r(), r()); x.lineTo(r(), r()); x.quadraticCurveTo(r(), r(), r(), r());\
+          x.bezierCurveTo(r(), r(), r(), r(), r(), r()); x.rect(r(), r(), r(), r());\
+          x.arc(r(), r(), Math.abs(r()), r(), r()); x.fill(); x.stroke(); if (i % 7 == 0) x.clip();\
+          x.fillRect(r(), r(), r(), r()); x.strokeRect(r(), r(), r(), r()); x.clearRect(r(), r(), r(), r());\
+          if (i % 9 == 0) x.drawImage(c, r(), r(), r(), r()); x.restore(); } 'done'";
+    assert_eq!(page.evaluate(source).as_deref(), Ok("done"));
+    pixel(&mut page, 5, 5);
+}
