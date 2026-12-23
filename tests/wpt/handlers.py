@@ -3,7 +3,9 @@
 usage: handlers.py <wpt checkout> <port> <second port> <HTTPS port> <second HTTPS port>
 
 The ports are those of the server in front, which passes requests for handlers
-on. Prints the port of this one, and ends with the standard input.
+on. It also does the encryption, so this has one port for what came over HTTP
+and one for HTTPS, for handlers to see the scheme. Prints both, and ends with the
+standard input.
 """
 
 import logging
@@ -40,9 +42,13 @@ def main():
     )
     routes = [("*", "*.py", handlers.python_script_handler), ("GET", "*.asis", handlers.as_is_handler)]
     with settings as config, stash.StashServer():
-        server = WebTestHttpd(port=0, doc_root=root, routes=routes, config=config)
-        server.start()
-        print(server.port, flush=True)
+        # Left out above, as the settings know of no certificate.
+        config.ports.update(https=https, wss=[1])
+        servers = [WebTestHttpd(port=0, doc_root=root, routes=routes, config=config) for _ in range(2)]
+        servers[1].httpd.scheme = "https"
+        for server in servers:
+            server.start()
+        print(*(server.port for server in servers), flush=True)
         sys.stdin.read()
     # Threads may still wait for clients. The stash has processes of its own,
     # which have ended by now.

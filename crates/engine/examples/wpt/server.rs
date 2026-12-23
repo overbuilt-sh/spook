@@ -32,8 +32,9 @@ struct Site {
     root: PathBuf,
     ports: Ports,
     ids: AtomicUsize,
-    /// The port of the server for Python handlers, if that could be started.
-    python: Option<u16>,
+    /// The ports of the server for Python handlers, if that could be started:
+    /// for what came over HTTP, and over HTTPS.
+    python: Option<[u16; 2]>,
 }
 
 /// Where the server is, and what those who ask it have to trust.
@@ -106,7 +107,7 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
 }
 
 /// Starts `tests/wpt/handlers.py`, which ends together with this process.
-fn start_python(root: &Path, ports: Ports) -> Option<u16> {
+fn start_python(root: &Path, ports: Ports) -> Option<[u16; 2]> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/handlers.py");
     let mut process = Command::new("python3")
         .arg(script)
@@ -120,7 +121,8 @@ fn start_python(root: &Path, ports: Ports) -> Option<u16> {
     BufReader::new(process.stdout.take()?).read_line(&mut line).ok()?;
     // Closing its input would end it.
     std::mem::forget(process.stdin.take());
-    line.trim().parse().ok()
+    let (http, https) = line.trim().split_once(' ')?;
+    Some([http.parse().ok()?, https.parse().ok()?])
 }
 
 /// A connection, encrypted or not.
@@ -239,11 +241,12 @@ impl Site {
 
     /// Lets the other server answer.
     fn ask_python(&self, request: &Request, stream: &mut impl Stream) -> Option<()> {
-        let Some(port) = self.python else {
+        let Some(ports) = self.python else {
             return stream
                 .write_all(b"HTTP/1.1 500 No Python\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .ok();
         };
+        let port = ports[usize::from(request.url.scheme() == "https")];
         let mut other = TcpStream::connect(("127.0.0.1", port)).ok()?;
         other.write_all(&request.head).ok()?;
         other.write_all(b"Connection: close\r\n\r\n").ok()?;
