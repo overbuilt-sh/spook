@@ -8,12 +8,14 @@ mod tracks;
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
+use crate::breaks::{Groups, Row};
 use crate::flex::{distribute, height_matters};
 use crate::position::{placeholder, relative_offset};
 use place::{Explicit, Place, Placement, place};
 use spook_css::align::{Alignment, Direction};
 use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
 use spook_css::{Align, ComputedStyle, LengthPercentage, Position, Size};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use tracks::{Demand, Room, size_tracks};
@@ -298,6 +300,7 @@ impl Layout<'_> {
 
         let mut contents = Contents { height: used_height, ..Contents::default() };
         let mut fragments = Vec::with_capacity(nodes.len());
+        let mut groups: BTreeMap<usize, Row> = BTreeMap::new();
         let first_row = spans.iter().map(|span| span.start).min();
         let mut first: Option<(bool, f32)> = None;
         for (index, item) in grid.items.iter().enumerate() {
@@ -305,6 +308,12 @@ impl Layout<'_> {
             let x = if style.rtl { width - right } else { left };
             let area = Rect { x, y: top, width: right - left, height: bottom - top };
             let laid = self.grid_item(item, spaces[index], area, shims[index]);
+            if self.cutting.get() {
+                let start = item.place[0].start;
+                let [_, end] = rows.span(&(start..start + 1));
+                let row = || Row { children: Vec::new(), top, bottom: end, is_spanned: true };
+                groups.entry(start).or_insert_with(row).children.push(item.index);
+            }
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
                 let aligned = item.align == Align::Baseline;
@@ -375,6 +384,7 @@ impl Layout<'_> {
         // Painting follows the order of the items.
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
+        contents.groups = Groups::Rows(groups.into_values().collect());
         contents
     }
 

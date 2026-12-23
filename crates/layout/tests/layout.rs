@@ -349,9 +349,25 @@ fn absurd_columns_do_no_harm() {
         ".a{column-width:0;column-gap:1e30px} p{margin:-1e30px;column-span:all}",
         ".a{columns:2;column-height:0;display:block} p{float:left;height:1e30px}",
     ] {
-        boxes(css, &deep, "t");
-        boxes(css, &wide, "t");
+        assert_eq!(texts(css, &deep).len(), 100, "{css}");
+        for body in [&deep, &wide] {
+            let count = fragments(css, body);
+            assert!(count < 500_000, "{count} fragments for {css}");
+        }
     }
+    // Content is no longer cut once there are too many pieces of it.
+    let css = ".a{columns:1000 1px;height:1px} p{height:1e9px}";
+    let many = "<div class=a><p></p></div>".repeat(3000);
+    let count = fragments(css, &many);
+    assert!(count > 100_000 && count < 1_000_000, "{count}");
+}
+
+/// How many fragments a page has.
+fn fragments(css: &str, body: &str) -> usize {
+    fn count(fragment: &Fragment) -> usize {
+        1 + fragment.children.iter().map(count).sum::<usize>()
+    }
+    count(run(css, body).1.root.as_ref().unwrap())
 }
 
 #[test]
@@ -989,4 +1005,19 @@ fn pieces_of_boxes() {
         boxes(css, "<div id=a><div id=t></div></div>", "t"),
         [[0.0, 30.0, 100.0, 100.0], [100.0, 30.0, 100.0, 50.0]]
     );
+}
+
+#[test]
+fn flex_containers_break_between_lines() {
+    let css = "#a{columns:2;column-gap:0;width:200px;height:100px;column-fill:auto} p{margin:0;height:70px}
+               #f{display:flex;flex-wrap:wrap} #f>*{width:50px;height:20px} #t{break-inside:avoid;height:40px}";
+    // An item that does not fit takes its whole line along.
+    let body = "<div id=a><p></p><div id=f><div id=u></div><div id=t></div></div></div>";
+    assert_eq!(boxes(css, body, "t"), [[150.0, 0.0, 50.0, 40.0]]);
+    assert_eq!(boxes(css, body, "u"), [[100.0, 0.0, 50.0, 20.0]]);
+    // The lanes of a column break on their own.
+    let css = format!("{css} #f{{flex-direction:column;height:60px}}");
+    let body = "<div id=a><p></p><div id=f><p></p><div id=t></div><div id=u></div></div></div>";
+    assert_eq!(boxes(&css, body, "u")[0][..2], [50.0, 70.0]);
+    assert_eq!(boxes(&css, body, "t")[0][..2], [100.0, 0.0]);
 }

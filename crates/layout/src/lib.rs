@@ -77,6 +77,7 @@ pub fn layout(
         room: Cell::new(f32::INFINITY),
         retries: Default::default(),
         cutting: Default::default(),
+        added: Default::default(),
         fills: Default::default(),
         placed: Default::default(),
     };

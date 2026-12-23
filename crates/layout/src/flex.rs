@@ -5,11 +5,12 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
-use crate::Rect;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
+use crate::breaks::{Groups, Row};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
+use crate::{Fragment, Rect};
 use spook_css::align::Direction;
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
 use std::rc::Rc;
@@ -237,7 +238,9 @@ impl Layout<'_> {
 
         let mut contents = Contents::default();
         let mut fragments = Vec::with_capacity(nodes.len());
+        let mut groups = Vec::new();
         for line in &mut lines {
+            let mut own = Row { top: line_start, ..Row::default() };
             place_main(line, inner_main, main_gap, style);
             for item in &mut line.items {
                 align_cross(item, line.cross, line.ascent);
@@ -247,6 +250,7 @@ impl Layout<'_> {
                     let before = item.cross.position - item.cross.margin[0];
                     item.cross.position = line.cross - before - item.cross.outer() + item.cross.margin[0];
                     start = inner_cross - line_start - line.cross;
+                    own.top = start;
                 }
                 item.cross.position += start;
 
@@ -262,8 +266,11 @@ impl Layout<'_> {
                 if contents.first_baseline.is_none() {
                     contents.first_baseline = laid.first_baseline.map(|b| b + y);
                 }
+                own.children.push(item.index);
                 fragments.push((item.index, fragment));
             }
+            own.bottom = own.top + line.cross;
+            groups.push(own);
             line_start += line.cross + cross_gap + between;
         }
         contents.last_baseline = contents.first_baseline;
@@ -275,6 +282,9 @@ impl Layout<'_> {
         // Lines may be in reverse, but painting follows the order of the items.
         fragments.sort_by_key(|(index, _)| *index);
         contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
+        if self.cutting.get() {
+            contents.groups = grouped(groups, &contents.fragments, row);
+        }
         contents
     }
 
@@ -451,6 +461,19 @@ impl Layout<'_> {
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         if flex.shrink == 0.0 { own.max(basis) } else { own }
     }
+}
+
+/// Tells how a container can be cut in pieces, given its lines.
+fn grouped(mut lines: Vec<Row>, fragments: &[Fragment], row: bool) -> Groups {
+    if row {
+        lines.sort_by(|a, b| a.top.total_cmp(&b.top));
+        return Groups::Rows(lines);
+    }
+    let top = |index: &usize| fragments[*index].rect.y;
+    for line in &mut lines {
+        line.children.sort_by(|a, b| top(a).total_cmp(&top(b)));
+    }
+    Groups::Lanes(lines.into_iter().map(|line| line.children).collect())
 }
 
 fn row_space(item: &Item, container: &Container) -> Space {

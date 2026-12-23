@@ -1,7 +1,7 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
-use crate::breaks::{Breaking, LineSpan};
+use crate::breaks::{Breaking, Groups, LineSpan};
 use crate::clamp::Clamp;
 use crate::columns::{Strips, columns_of};
 use crate::floats::Flow;
@@ -161,6 +161,8 @@ pub struct Layout<'a> {
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
+    /// How many fragments columns have added or copied.
+    pub added: Cell<usize>,
     /// How often columns in others can still be filled.
     pub fills: Cell<u32>,
     /// How many absolutely positioned boxes have found their place.
@@ -177,6 +179,8 @@ pub struct Contents {
     pub last_baseline: Option<f32>,
     /// Where the lines are, if someone needs to know.
     pub lines: Vec<LineSpan>,
+    /// What is side by side, if this can be cut.
+    pub groups: Groups,
     /// Columns that do not know their place yet.
     pub columns: Option<Box<Strips>>,
     /// How much narrower the box gets without columns that were removed.
@@ -366,6 +370,10 @@ impl Layout<'_> {
         let breaking = self.cutting.get().then(|| Breaking {
             lines: std::mem::take(&mut contents.lines),
             stacks: node.is_plain(),
+            groups: {
+                contents.groups.move_down(inset.top);
+                std::mem::take(&mut contents.groups)
+            },
             grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
             solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()

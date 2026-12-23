@@ -28,9 +28,14 @@ const MAX_COLUMNS: usize = 1000;
 const MAX_TRIES: [u32; MAX_DEPTH as usize + 1] = [40, 10, 3, 1, 1];
 /// Columns this deep in others are not cut.
 const MAX_DEPTH: u32 = 4;
+/// How many fragments columns can add to a page, or copy to find their place.
+/// After that, content is no longer put in columns.
+const MAX_FRAGMENTS: usize = 1_000_000;
+/// Rows of columns in others can make each level many times as tall.
+const MAX_HEIGHT: f32 = 33_554_432.0;
 /// How often columns in others are filled, for one box and while measuring.
-const MAX_FILLS: u32 = 1000;
-const MAX_MEASURES: u32 = 20;
+const MAX_FILLS: u32 = 500;
+const MAX_MEASURES: u32 = 8;
 
 /// Takes boxes that go across all columns out of the strip, each with where it
 /// starts and ends there, margins included.
@@ -81,7 +86,49 @@ enum Strip {
     },
 }
 
+impl Strip {
+    fn height(&self) -> f32 {
+        match self {
+            Strip::Flow(strip) => strip.rect.height,
+            Strip::Across { margins: [above, below], height, .. } => above + height + below,
+        }
+    }
+
+    /// How many fragments there are in this.
+    fn size(&self) -> usize {
+        match self {
+            Strip::Flow(fragment) | Strip::Across { fragment, .. } => size(fragment),
+        }
+    }
+}
+
+fn size(fragment: &Fragment) -> usize {
+    let strips = fragment.breaking.as_ref().and_then(|breaking| breaking.columns.as_ref());
+    let waiting: usize = strips.map_or(0, |strips| strips.parts.iter().map(Strip::size).sum());
+    1 + waiting + fragment.children.iter().map(size).sum::<usize>()
+}
+
 impl Strips {
+    fn height(&self) -> f32 {
+        self.parts.iter().map(Strip::height).sum()
+    }
+
+    /// All of the content below each other, as if there were no columns.
+    fn in_one_piece(self) -> Filled {
+        let mut filled = Filled::default();
+        for part in self.parts {
+            let height = part.height();
+            let (mut fragment, above) = match part {
+                Strip::Flow(strip) => (strip, 0.0),
+                Strip::Across { fragment, margins, .. } => (fragment, margins[0]),
+            };
+            fragment.rect.y = filled.height + above;
+            filled.height += height;
+            filled.children.push(fragment);
+        }
+        filled
+    }
+
     /// What comes first.
     pub fn first(&self) -> Option<&Fragment> {
         self.parts.first().map(|part| match part {
@@ -225,7 +272,7 @@ impl Layout<'_> {
             if spanners.is_empty() {
                 parts.push((0, strip));
             } else {
-                Cutter::new(starts).cut(strip, 0.0, None, &mut parts);
+                self.cut_strip(starts, strip, &mut parts);
             }
         }
         let mut parts = parts.into_iter().peekable();
@@ -246,18 +293,37 @@ impl Layout<'_> {
                 strips.parts.push(Strip::Across { fragment, margins, height });
             }
         }
-        self.fills.set(if was_cutting { MAX_MEASURES } else { MAX_FILLS });
-        let filled = self.fill_strips(&strips, None);
         self.cutting.set(was_cutting);
-        contents.height = filled.height;
+        self.fills.set(if was_cutting { MAX_MEASURES } else { MAX_FILLS });
+        let can_fill = self.can_fill(0);
         if was_cutting {
-            strips.natural = filled.height;
+            let height = if can_fill { self.fill_strips(&strips, None).height } else { strips.height() };
+            contents.height = height.min(MAX_HEIGHT);
+            strips.natural = contents.height;
             contents.columns = Some(Box::new(strips));
         } else {
+            let filled = if can_fill { self.fill_strips(&strips, None) } else { strips.in_one_piece() };
+            contents.height = filled.height.min(MAX_HEIGHT);
             filled.put([0.0; 2], &mut contents.fragments, &mut Vec::new());
             contents.fragments.iter_mut().for_each(|child| self.finish(child));
         }
         contents
+    }
+
+    /// Whether there can be more columns, which are in this many others.
+    pub fn can_fill(&self, depth: u32) -> bool {
+        self.added.get() < MAX_FRAGMENTS && depth <= MAX_DEPTH && (depth == 0 || self.fills.get() > 0)
+    }
+
+    /// Counts fragments that columns add to the page.
+    fn add(&self, count: usize) {
+        self.added.set(self.added.get().saturating_add(count));
+    }
+
+    fn cut_strip(&self, starts: Vec<f32>, strip: Fragment, pieces: &mut Vec<(usize, Fragment)>) {
+        let mut cutter = Cutter::new(starts, MAX_FRAGMENTS.saturating_sub(self.added.get()));
+        cutter.cut(strip, 0.0, None, pieces);
+        self.add(cutter.pieces);
     }
 
     /// Moves relatively positioned boxes, now that nothing is cut any more, and
@@ -266,8 +332,10 @@ impl Layout<'_> {
         if let Some(breaking) = &mut fragment.breaking {
             if let Some(strips) = breaking.columns.take() {
                 self.fills.set(MAX_MEASURES);
-                let filled = self.fill_strips(&strips, None);
-                filled.put(strips.origin, &mut fragment.children, &mut breaking.lines);
+                let origin = strips.origin;
+                let filled =
+                    if self.can_fill(0) { self.fill_strips(&strips, None) } else { strips.in_one_piece() };
+                filled.put(origin, &mut fragment.children, &mut breaking.lines);
             }
             let moved = std::mem::take(&mut breaking.moved);
             fragment.shift(moved);
@@ -281,6 +349,7 @@ impl Layout<'_> {
         let mut filled = Filled::default();
         let count = strips.parts.len();
         for (index, part) in strips.parts.iter().enumerate() {
+            self.add(part.size());
             match part {
                 Strip::Flow(strip) => {
                     let is_last = index + 1 == count;
@@ -335,14 +404,7 @@ impl Layout<'_> {
         // Whether there can be more rows, each as tall as the last.
         let mut repeats = false;
         let depth = outer.as_ref().map_or(0, |(planner, _)| planner.depth + 1);
-        let left = self.fills.get();
-        self.fills.set(left.saturating_sub(1));
-        if depth > MAX_DEPTH || (depth > 0 && left == 0) {
-            strip.rect.y = filled.height;
-            filled.height += tall;
-            filled.children.push(strip);
-            return;
-        }
+        self.fills.set(self.fills.get().saturating_sub(1));
         if let Some((planner, top)) = outer.as_mut().filter(|_| is_nested) {
             let mut y = *top + filled.height;
             if planner.end(y) - y < 1.0 {
@@ -413,7 +475,7 @@ impl Layout<'_> {
         }
         let mut pieces = Vec::new();
         let starts = cuts.starts(reach(&planner).max(lowest(&strip, 0.0)));
-        Cutter::new(starts).cut(strip, 0.0, None, &mut pieces);
+        self.cut_strip(starts, strip, &mut pieces);
 
         let wraps = own.wraps() && !is_nested && pieces.len() > columns.count;
         let row_gap =
@@ -426,6 +488,7 @@ impl Layout<'_> {
             }
         };
         let last_row = pieces.iter().map(|(index, _)| place(*index).0).max().unwrap_or(0);
+        self.add(last_row + pieces.len());
         let mut pieces = pieces.into_iter().peekable();
         for row in 0..=last_row {
             let first = filled.children.len();
@@ -537,7 +600,7 @@ fn balanced<'a>(
     let count = cuts.per_row as f32;
     let before = cuts.last_row();
     let with = |height: f32| cuts.with_last(cuts.len() - 1, height);
-    let whole = tall.max(1.0);
+    let whole = lowest(strip, 0.0).max(tall).max(1.0);
     let round = |height: f32| (height * 64.0).ceil() / 64.0;
     // As tall as all the content, only forced breaks matter.
     let (planner, _) = plan(strip, &with(whole));

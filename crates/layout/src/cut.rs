@@ -1,25 +1,26 @@
 //! Cuts boxes in pieces that go where a plan has made room for them.
 
-use crate::breaks::{LineSpan, SLACK, is_solid};
+use crate::breaks::{Clones, LineSpan, SLACK, is_solid};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
 use spook_css::Overflow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-/// Boxes are no longer cut once there are this many pieces.
-const MAX_PIECES: usize = 200_000;
-
 /// Cuts boxes in pieces.
 pub struct Cutter {
     /// Where each piece starts.
     starts: Vec<f32>,
-    pieces: usize,
+    /// What boxes around the current one keep of each piece.
+    clones: Clones,
+    /// How many more pieces there can be. After that, boxes stay whole.
+    room: usize,
+    pub pieces: usize,
 }
 
 impl Cutter {
-    pub fn new(starts: Vec<f32>) -> Self {
-        Self { starts, pieces: 0 }
+    pub fn new(starts: Vec<f32>, room: usize) -> Self {
+        Self { starts, clones: Clones::default(), room, pieces: 0 }
     }
 
     fn index(&self, y: f32) -> usize {
@@ -40,7 +41,7 @@ impl Cutter {
         let first = self.index(line.unwrap_or(start));
         // Columns that were too deep to be filled can only stay together.
         let is_waiting = fragment.breaking.as_ref().is_some_and(|breaking| breaking.columns.is_some());
-        if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces > MAX_PIECES {
+        if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces >= self.room {
             fragment.rect.y = start - self.starts[first];
             out.push((first, fragment));
             return;
@@ -52,6 +53,9 @@ impl Cutter {
         let clips = fragment.style.overflow_y != Overflow::Visible;
         let holds_absolute = fragment.style.contains_absolute();
         let clones = fragment.breaking.as_ref().is_some_and(|breaking| breaking.clones);
+        if let Some(breaking) = fragment.breaking.as_ref().filter(|breaking| breaking.clones) {
+            self.clones.push(breaking.edges, end);
+        }
         let mut found = Vec::new();
         for (index, child) in std::mem::take(&mut fragment.children).into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
@@ -74,6 +78,10 @@ impl Cutter {
                 }
             }
         }
+        if clones {
+            self.clones.pop();
+        }
+        let mut kept = 0.0;
         let is_whole = first == last && parts.keys().all(|at| *at == first);
         let cells = match &fragment.content {
             FragmentContent::Track(cells) => Some(cells.clone()),
@@ -91,24 +99,28 @@ impl Cutter {
                 (Some(Rc::new(whole)), 0.0)
             }
         };
-        self.pieces += most - least + 1;
+        self.pieces += (most - least + 1) * (1 + cells.as_ref().map_or(0, |cells| cells.len()));
         for index in least..=most {
             let from = self.starts[index];
+            let [kept_above, below] = self.clones.at(from);
+            if index > first {
+                kept += kept_above + below;
+            }
             let (mut children, mut spans) = parts.remove(&index).unwrap_or_default();
             let is_outside = !(first..=last).contains(&index);
             if is_outside && children.is_empty() {
                 continue;
             }
-            let y = if index == first { start - from } else { 0.0 };
+            let y = if index == first { start - from } else { kept_above };
             let until = match self.starts.get(index + 1) {
-                Some(next) if index < last => next - from,
+                Some(next) if index < last => next - from - self.clones.at(*next)[1],
                 _ => end - from,
             };
             children.iter_mut().for_each(|child| child.rect.y -= y);
             for span in &mut spans {
                 (span.top, span.bottom) = (span.top - y, span.bottom - y);
             }
-            let above = (from + y - start).max(0.0);
+            let above = (from + y - start - kept).max(0.0);
             let mut piece = Fragment {
                 rect: Rect {
                     y,
