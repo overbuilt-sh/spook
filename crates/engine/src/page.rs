@@ -1,5 +1,6 @@
 use crate::loader::{self, Content, Loaded};
 use crate::network::{Network, Session, Signal, Storage};
+use crate::profile::Profile;
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Embedder, Navigation as Wanted, Origin, State, World, open, shown, traversed};
@@ -11,6 +12,7 @@ use spook_net::{Mode, Request, Url};
 use spook_text::Fonts;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -111,10 +113,35 @@ enum NavigationKind {
     Traverse(usize),
 }
 
+/// How much memory the scripts of a page may use.
+const MAX_HEAP: usize = 1 << 30;
+
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
     pub fn new(width: f32, height: f32) -> Self {
         Self::with(width, height, Rc::new(Fonts::new()), Rc::default())
+    }
+
+    /// Creates a page that keeps cookies and stored data in a directory. Pages
+    /// made any other way forget them, except for siblings of this one.
+    pub fn with_profile(width: f32, height: f32, directory: &Path) -> std::io::Result<Self> {
+        let session = Session::with_profile(Profile::open(directory)?);
+        Ok(Self::with(width, height, Rc::new(Fonts::new()), Rc::new(session)))
+    }
+
+    /// Whether what sites store now will be there after a restart. It will not
+    /// if another process uses the directory.
+    pub fn keeps_data(&self) -> bool {
+        self.session.profile.as_ref().is_some_and(Profile::is_kept)
+    }
+
+    /// Writes cookies and stored data to disk, and waits for that. Otherwise it
+    /// happens on its own, a second after a change at most.
+    pub fn save(&self) {
+        self.session.save(true);
+        if let Some(profile) = &self.session.profile {
+            profile.finish();
+        }
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
@@ -366,6 +393,9 @@ impl Page {
     /// Brings what depends on the document up to date after it changed.
     fn settle(&mut self) {
         self.shown.update();
+        if let Some(later) = self.session.save(false) {
+            self.shown.view.wake_at(later);
+        }
         let is_complete = self.shown.is_complete();
         if self.previous.is_some() {
             let has_content = !self.shown.view.has_pending_sheets()
@@ -807,7 +837,8 @@ impl Shown {
 
     fn start_scripts(&mut self, origin: Origin, markup: Option<&str>) -> &mut Scripts {
         let document = self.view.document.clone();
-        let (mut vm, world) = World::new(document, self.view.clone(), Limits::default());
+        let (mut vm, world) =
+            World::new(document, self.view.clone(), Limits { heap_bytes: MAX_HEAP, ..Limits::default() });
         open(&mut vm, &world, origin, markup);
         self.scripts.insert(Scripts { vm, world })
     }

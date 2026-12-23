@@ -144,7 +144,7 @@ pub trait Embedder {
     fn set_cookie(&self, url: &Url, cookie: &str);
 
     /// The storage area of an origin, for all pages or only this one.
-    fn storage(&self, origin: &str, session: bool) -> std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+    fn storage(&self, origin: &str, session: bool) -> std::rc::Rc<crate::StorageArea>;
 
     /// How many entries the history has.
     fn history_length(&self) -> usize;

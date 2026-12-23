@@ -648,8 +648,10 @@ impl Embedder for View {
         if origin == "null" {
             return Storage::default();
         }
-        let areas = if session { &*self.storage } else { &self.session.storage };
-        areas.borrow_mut().entry(origin.to_owned()).or_default().clone()
+        if !session {
+            return self.session.storage(origin);
+        }
+        self.storage.borrow_mut().entry(origin.to_owned()).or_default().clone()
     }
 
     fn history_length(&self) -> usize {

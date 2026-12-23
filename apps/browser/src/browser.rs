@@ -3,6 +3,7 @@
 use crate::title_bar::TitleBar;
 use crate::toolbar;
 use spook_engine::{Modifiers, MouseCursor, Page, Waker, parse_address};
+use std::path::Path;
 use std::time::Duration;
 
 /// Space around the pane that holds the page, and the radius of its corners.
@@ -80,8 +81,17 @@ pub enum Command {
 }
 
 impl Browser {
-    pub fn new(waker: Waker) -> Self {
-        let mut first = Page::new(800.0, 600.0);
+    /// Cookies and site data are kept in `profile`, or forgotten without one.
+    pub fn new(waker: Waker, profile: Option<&Path>) -> Self {
+        let profile = profile.map(|path| Page::with_profile(800.0, 600.0, path));
+        let mut first = match profile {
+            Some(Ok(page)) => page,
+            Some(Err(error)) => {
+                eprintln!("cannot open the profile: {error}");
+                Page::new(800.0, 600.0)
+            }
+            None => Page::new(800.0, 600.0),
+        };
         first.set_waker(waker);
         first.load_html(&toolbar::new_tab(), None);
         Self {
@@ -99,6 +109,11 @@ impl Browser {
             is_over_page: false,
             held: 0,
         }
+    }
+
+    /// Writes everything to disk that should outlive the browser.
+    pub fn save(&self) {
+        self.toolbar.save();
     }
 
     pub fn page(&mut self) -> &mut Page {
@@ -398,7 +413,7 @@ mod tests {
     use std::sync::Arc;
 
     fn browser() -> Browser {
-        let mut browser = Browser::new(Arc::new(|| {}));
+        let mut browser = Browser::new(Arc::new(|| {}), None);
         browser.resize(900.0, 600.0, TitleBar { height: 44.0, inset: 90.0 });
         browser.draw(&mut vec![0; 900 * 600 * 4], 900, 600, 1.0);
         browser

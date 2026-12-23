@@ -20,6 +20,7 @@ pub use embedder::{
 pub use html::canvas::SharedSurface;
 pub use html::input;
 pub use html::script::ReadyState;
+pub use html::storage::StorageArea;
 pub use webidl::Cx;
 pub use window::{Origin, open, shown, traversed};
 pub use world::World;

@@ -32,6 +32,9 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 
 `apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.
 
+The browser keeps cookies and site data in the system's directory for application data, such as
+`~/Library/Application Support/Spook` on macOS. `SPOOK_PROFILE` names another directory.
+
 ## Works today
 
 HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,

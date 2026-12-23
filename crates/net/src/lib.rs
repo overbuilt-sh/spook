@@ -15,6 +15,7 @@ mod data;
 mod file;
 mod http;
 mod message;
+pub mod record;
 
 pub use cookies::Cookies;
 pub use cors::is_simple;

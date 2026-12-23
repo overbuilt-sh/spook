@@ -129,3 +129,45 @@ fn origins_are_kept_apart() {
     second.wait();
     assert_eq!(second.evaluate("[localStorage.length, sessionStorage.length].join()").as_deref(), Ok("0,0"));
 }
+
+#[test]
+fn profiles_outlive_the_browser() {
+    let url = serve(&[("/", HTML, "page")]);
+    let directory = std::env::temp_dir().join(format!("spook-profile-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let run = |script: &str| {
+        let mut page = Page::with_profile(200.0, 100.0, &directory).unwrap();
+        page.navigate(url.clone());
+        page.wait();
+        (page.evaluate(script), page)
+    };
+    let (result, first) = run("document.cookie = 'kept=1; Max-Age=1000'; document.cookie = 'session=1';\
+        localStorage.a = '\\t\\n\\\\1'; localStorage.b = 2; delete localStorage.b; sessionStorage.c = 3; document.cookie");
+    assert_eq!(result.as_deref(), Ok("kept=1; session=1"));
+    assert!(first.keeps_data());
+    first.save();
+    // Another process, or here another page, does not get in the way.
+    let (result, second) = run("localStorage.a = 'other'; document.cookie");
+    assert_eq!((result.as_deref(), second.keeps_data()), (Ok("kept=1"), false));
+    drop(second);
+    drop(first);
+    let (result, third) = run("JSON.stringify([document.cookie, localStorage, sessionStorage.length])");
+    assert_eq!(result.as_deref(), Ok(r#"["kept=1",{"a":"\t\n\\1"},0]"#));
+
+    let everything = |directory: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect()
+    };
+    let mut files = everything(&directory);
+    files.extend(everything(&directory.join("storage")));
+    assert_eq!(files.len(), 4);
+    #[cfg(unix)]
+    for file in files {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
+        assert_eq!(mode & 0o077, 0, "{}", file.display());
+    }
+    // Nothing is left of an origin that deletes everything.
+    drop(third);
+    drop(run("localStorage.clear()"));
+    assert!(everything(&directory.join("storage")).is_empty());
+    std::fs::remove_dir_all(&directory).unwrap();
+}

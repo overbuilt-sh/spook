@@ -1,7 +1,7 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, World, open,
+    Embedder, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, StorageArea, World, open,
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use url::Url;
 
-type Storage = Rc<RefCell<Vec<(String, String)>>>;
+type Storage = Rc<StorageArea>;
 
 thread_local! {
     /// How often pages of this test collect garbage; see `Limits::stress_gc`.

@@ -1,6 +1,7 @@
 //! `spook-browser [address or file]`
 
 mod browser;
+mod data;
 mod keys;
 mod title_bar;
 mod toolbar;
@@ -46,10 +47,16 @@ struct View {
 fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let proxy = event_loop.create_proxy();
-    let mut browser = Browser::new(Arc::new(move || {
-        // This only fails once the event loop is gone.
-        let _ = proxy.send_event(());
-    }));
+    let mut browser = Browser::new(
+        Arc::new(move || {
+            // This only fails once the event loop is gone.
+            let _ = proxy.send_event(());
+        }),
+        data::profile().as_deref(),
+    );
+    if !browser.page().keeps_data() {
+        eprintln!("cookies and site data of this window will be forgotten");
+    }
     match std::env::args().nth(1) {
         Some(address) => {
             let url = parse_address(&address).ok_or("that is not an address or a file")?;
@@ -286,6 +293,11 @@ impl ApplicationHandler for App {
             self.next_frame = None;
             self.redraw();
         }
+    }
+
+    /// Some systems end the process right after this.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.browser.save();
     }
 
     /// Keeps the progress line moving, and otherwise sleeps.

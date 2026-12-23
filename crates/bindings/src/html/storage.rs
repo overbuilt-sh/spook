@@ -4,13 +4,32 @@ use crate::dom::collection::is_inherited;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// How much one origin may store, in bytes.
 const QUOTA: usize = 5 * 1024 * 1024;
 
-type Pairs = Rc<RefCell<Vec<(String, String)>>>;
+/// The names and values that one origin stored.
+#[derive(Default)]
+pub struct StorageArea {
+    pub pairs: RefCell<Vec<(String, String)>>,
+    /// Goes up with every change.
+    pub version: Cell<u64>,
+}
+
+impl StorageArea {
+    pub fn new(pairs: Vec<(String, String)>) -> Self {
+        Self { pairs: RefCell::new(pairs), version: Cell::new(0) }
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut Vec<(String, String)>) -> T) -> T {
+        self.version.set(self.version.get() + 1);
+        change(&mut self.pairs.borrow_mut())
+    }
+}
+
+type Pairs = Rc<StorageArea>;
 
 struct Area(Pairs);
 impl State for Area {}
@@ -33,27 +52,28 @@ fn pairs(cx: &mut Cx) -> JsResult<Pairs> {
 }
 
 fn get(pairs: &Pairs, key: &str) -> Option<String> {
-    pairs.borrow().iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    pairs.pairs.borrow().iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
 }
 
 fn set(cx: &mut Cx, pairs: &Pairs, key: String, value: String) -> JsResult<()> {
-    let mut list = pairs.borrow_mut();
+    let list = pairs.pairs.borrow();
     let others = list.iter().filter(|(k, _)| *k != key).map(|(k, v)| k.len() + v.len()).sum::<usize>();
     if others + key.len() + value.len() > QUOTA {
         return cx.throw("QuotaExceededError", "The storage is full");
     }
-    match list.iter_mut().find(|(k, _)| *k == key) {
+    drop(list);
+    pairs.change(|list| match list.iter_mut().find(|(k, _)| *k == key) {
         Some((_, known)) => *known = value,
         None => list.push((key, value)),
-    }
+    });
     Ok(())
 }
 
 pub const STORAGE: Interface = interface("Storage").class(|| Rc::new(Names)).members(&[
-    Get("length", |cx| Ok(pairs(cx)?.borrow().len().into())),
+    Get("length", |cx| Ok(pairs(cx)?.pairs.borrow().len().into())),
     Method("key", 1, |cx| {
         let (index, pairs) = (cx.ulong(0)?, pairs(cx)?);
-        let key = pairs.borrow().get(index as usize).map(|(key, _)| key.clone());
+        let key = pairs.pairs.borrow().get(index as usize).map(|(key, _)| key.clone());
         cx.nullable(key.as_deref())
     }),
     Method("getItem", 1, |cx| {
@@ -67,11 +87,11 @@ pub const STORAGE: Interface = interface("Storage").class(|| Rc::new(Names)).mem
     }),
     Method("removeItem", 1, |cx| {
         let (key, pairs) = (cx.string(0)?, pairs(cx)?);
-        pairs.borrow_mut().retain(|(k, _)| *k != key);
+        pairs.change(|list| list.retain(|(k, _)| *k != key));
         Ok(Value::Undefined)
     }),
     Method("clear", 0, |cx| {
-        pairs(cx)?.borrow_mut().clear();
+        pairs(cx)?.change(Vec::clear);
         Ok(Value::Undefined)
     }),
 ]);
@@ -110,7 +130,7 @@ impl HostClass for Names {
         if get(&pairs, &name).is_none() {
             return Ok(None);
         }
-        pairs.borrow_mut().retain(|(k, _)| *k != name);
+        pairs.change(|list| list.retain(|(k, _)| *k != name));
         Ok(Some(true))
     }
 
@@ -118,7 +138,7 @@ impl HostClass for Names {
         let Some(world) = world_of(vm) else { return Ok(Vec::new()) };
         let cx = Cx::new(vm, &world);
         let Some(area) = cx.state_of::<Area>(object.into()) else { return Ok(Vec::new()) };
-        let names: Vec<String> = area.0.borrow().iter().map(|(key, _)| key.clone()).collect();
+        let names: Vec<String> = area.0.pairs.borrow().iter().map(|(key, _)| key.clone()).collect();
         Ok(names.iter().map(|name| cx.vm.key(name)).collect())
     }
 }

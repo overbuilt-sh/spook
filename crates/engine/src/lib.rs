@@ -29,6 +29,7 @@ mod loader;
 mod network;
 mod page;
 mod paint;
+mod profile;
 mod shapes;
 mod sheets;
 mod view;

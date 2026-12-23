@@ -1,5 +1,6 @@
-//! Cookies, kept in memory: <https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html>
+//! Cookies: <https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html>
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 use url::{Host, Url};
@@ -32,7 +33,10 @@ struct Cookie {
 
 /// The cookies of a session. All pages of a browser share them.
 #[derive(Default)]
-pub struct Cookies(Mutex<Vec<Cookie>>);
+pub struct Cookies {
+    list: Mutex<Vec<Cookie>>,
+    version: AtomicU64,
+}
 
 /// Who wants to see or set cookies.
 #[derive(Clone, Copy)]
@@ -48,7 +52,71 @@ pub enum Access<'a> {
 
 impl Cookies {
     fn lock(&self) -> MutexGuard<'_, Vec<Cookie>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Goes up with every change.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Relaxed)
+    }
+
+    /// The cookies that outlive the session, as text for [`Cookies::restore`].
+    pub fn to_text(&self) -> String {
+        let now = SystemTime::now();
+        let mut text = String::new();
+        for cookie in self.lock().iter() {
+            let Some(expires) = cookie.expires.filter(|time| *time > now) else { continue };
+            let seconds = expires.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+            let same_site = match cookie.same_site {
+                SameSite::None => "none",
+                SameSite::Lax => "lax",
+                SameSite::Strict => "strict",
+            };
+            let flag = |on: bool, name: &'static str| if on { name } else { "" };
+            text += &crate::record::write(&[
+                &cookie.name,
+                &cookie.value,
+                &cookie.domain,
+                &cookie.path,
+                &seconds.to_string(),
+                same_site,
+                flag(cookie.host_only, "host-only"),
+                flag(cookie.secure, "secure"),
+                flag(cookie.http_only, "http-only"),
+            ]);
+        }
+        text
+    }
+
+    /// Adds saved cookies, except for those that expired since. Lines that
+    /// make no sense are left out.
+    pub fn restore(&self, text: &str) {
+        let now = SystemTime::now();
+        let read = |line: &str| {
+            let fields = crate::record::read(line);
+            let [name, value, domain, path, seconds, same_site, host_only, secure, http_only] = &fields[..]
+            else {
+                return None;
+            };
+            let expires = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))?;
+            Some(Cookie {
+                name: name.clone(),
+                value: value.clone(),
+                domain: domain.clone(),
+                host_only: !host_only.is_empty(),
+                path: path.clone(),
+                expires: Some(expires.min(now + MAX_AGE)).filter(|time| *time > now),
+                secure: !secure.is_empty(),
+                http_only: !http_only.is_empty(),
+                same_site: match same_site.as_str() {
+                    "none" => SameSite::None,
+                    "lax" => SameSite::Lax,
+                    _ => SameSite::Strict,
+                },
+            })
+            .filter(|cookie| cookie.expires.is_some())
+        };
+        self.lock().extend(text.lines().filter_map(read).take(MAX_COOKIES));
     }
 
     /// What `document.cookie` is.
@@ -89,6 +157,7 @@ impl Cookies {
     pub(crate) fn set(&self, url: &Url, text: &str, access: Access) {
         let Some(cookie) = parse(url, text, access) else { return };
         let mut cookies = self.lock();
+        self.version.fetch_add(1, Ordering::Relaxed);
         let same = cookies
             .iter()
             .position(|c| c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path);
@@ -334,6 +403,25 @@ mod tests {
         assert_eq!(from(&other, false), "none=1");
         assert_eq!(from(&other, true), "lax=1; none=1");
         assert_eq!(from(&url("https://a.example.org/"), false), "lax=1; strict=1; none=1");
+    }
+
+    #[test]
+    fn lasting_cookies_can_be_saved() {
+        let jar = Cookies::default();
+        let page = url("https://a.example.org/dir/page");
+        jar.set(&page, "session=1", USER);
+        jar.set(&page, "a=1\t%0A; Max-Age=1000; HttpOnly; SameSite=Strict", USER);
+        jar.set(&page, "b=2; Max-Age=1000; Domain=example.org; Path=/; Secure", USER);
+        let text = jar.to_text();
+        let restored = Cookies::default();
+        restored.restore(&format!(
+            "{text}nonsense\nx\ty\tz\n{}",
+            text.replace("a\t", "old\t").replace(text.split('\t').nth(4).unwrap(), "1000")
+        ));
+        assert_eq!(restored.get(&page, USER), "a=1\t%0A; b=2");
+        assert_eq!(restored.for_script(&page), "b=2");
+        assert_eq!(restored.get(&url("https://b.example.org/"), USER), "b=2");
+        assert_eq!(restored.to_text(), text);
     }
 
     #[test]

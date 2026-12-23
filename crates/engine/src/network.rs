@@ -1,6 +1,7 @@
 //! What background threads share with the page: loading, and waking it up.
 
 use crate::page::Waker;
+use crate::profile::Profile;
 use spook_net::{Cookies, Error, Mode, Request, Response, Url, fetch};
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -14,7 +15,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The names and values that an origin stored.
-pub type Storage = Rc<RefCell<Vec<(String, String)>>>;
+pub type Storage = Rc<spook_bindings::StorageArea>;
 
 /// What all pages of a browser share.
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub struct Session {
     pub cookies: Arc<Cookies>,
     /// `localStorage` by origin.
     pub storage: RefCell<HashMap<String, Storage>>,
+    /// Where to keep all this after the browser is closed.
+    pub profile: Option<Profile>,
 }
 
 /// An address, and whether it is asked for with CORS.
