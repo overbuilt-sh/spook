@@ -1,0 +1,131 @@
+//! Pages with scripts, from a small server.
+
+use spook_engine::{Page, Url};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+const HTML: &str = "text/html; charset=utf-8";
+const JS: &str = "text/javascript";
+const TEXT: &str = "text/plain";
+
+/// Serves canned responses by path, with a header that lets all origins read
+/// those below `/open`. `/echo` returns the request line and the body.
+fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut lines = reader.by_ref().lines().map_while(Result::ok);
+            let Some(request) = lines.next() else { continue };
+            let headers: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let length = headers
+                .iter()
+                .find_map(|h| h.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+            let mut sent = String::new();
+            let _ = reader.by_ref().take(length.unwrap_or(0)).read_to_string(&mut sent);
+            let path = request.split(' ').nth(1).unwrap_or("");
+            let echo = format!("<pre>{request}|{sent}</pre>");
+            let (kind, body) = match routes.iter().find(|(route, ..)| *route == path) {
+                Some((_, kind, body)) => (*kind, *body),
+                None => (HTML, if path.starts_with("/echo") { &*echo } else { "missing" }),
+            };
+            // Some take longer than others.
+            if path.contains("slow") {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            let cors = if path.starts_with("/open") { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{cors}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Url::parse(&format!("http://{address}/")).unwrap()
+}
+
+fn load(url: Url) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    page
+}
+
+fn text(page: &mut Page) -> String {
+    page.evaluate("document.body.textContent").unwrap()
+}
+
+#[test]
+fn scripts_run_in_order() {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<script>log = []; addEventListener('load', () => log.push('load'));\
+             document.addEventListener('DOMContentLoaded', () => log.push('ready'))</script>\
+             <script type=module>log.push('module ' + (document.currentScript === null))</script>\
+             <script defer src=slow.js></script><script defer src=b.js></script>\
+             <script src=slow-c.js></script>\
+             <script>log.push('inline ' + !!document.querySelector('p'))</script><p>",
+        ),
+        ("/slow.js", JS, "log.push('a ' + !!document.querySelector('p'))"),
+        ("/b.js", JS, "log.push('b')"),
+        ("/slow-c.js", JS, "log.push('c ' + document.currentScript.getAttribute('src'))"),
+    ]);
+    let log = load(url).evaluate("log.join()").unwrap();
+    assert_eq!(log, "c slow-c.js,inline false,module true,a true,b,ready,load");
+}
+
+#[test]
+fn forms_are_sent() {
+    let url = serve(&[(
+        "/",
+        HTML,
+        "<form action=/echo><input name=q value='a b&c'><input type=checkbox name=on checked>\
+         <input type=checkbox name=off><input disabled name=no value=1><button name=go value=1>Go</button></form>\
+         <form id=post method=post action=/echo><textarea name=t>x\ny</textarea></form>",
+    )]);
+    let mut page = load(url.clone());
+    page.evaluate("document.querySelector('button').click()").unwrap();
+    page.wait();
+    assert_eq!(text(&mut page), "GET /echo?q=a+b%26c&on=on&go=1 HTTP/1.1|");
+    page.go_back();
+    page.wait();
+    // Handlers can stop it.
+    page.evaluate("post.onsubmit = () => false; post.requestSubmit()").unwrap();
+    page.wait();
+    assert_eq!(page.url(), Some(&url));
+    page.evaluate("post.onsubmit = null; post.requestSubmit()").unwrap();
+    page.wait();
+    assert_eq!(text(&mut page), "POST /echo HTTP/1.1|t=x%0D%0Ay");
+}
+
+#[test]
+fn origins_are_kept_apart() {
+    let other = serve(&[("/secret", TEXT, "secret"), ("/open", TEXT, "open"), ("/", HTML, "other")]);
+    let url = serve(&[("/", HTML, "own"), ("/own", TEXT, "own")]);
+    let mut page = load(url.clone());
+    let read = |page: &mut Page, address: &str| {
+        let get =
+            "answer = null; fetch(address).then(r => r.text()).then(t => answer = t, e => answer = e.name)";
+        page.evaluate(&format!("var address = '{address}'; {get}")).unwrap();
+        page.wait();
+        page.evaluate("answer").unwrap()
+    };
+    assert_eq!(read(&mut page, "/own"), "own");
+    assert_eq!(read(&mut page, other.join("open").unwrap().as_str()), "open");
+    assert_eq!(read(&mut page, other.join("secret").unwrap().as_str()), "TypeError");
+    assert_eq!(read(&mut page, "file:///etc/hosts"), "TypeError");
+
+    page.evaluate("localStorage.a = 1; sessionStorage.b = 2; location = 'file:///etc/hosts'").unwrap();
+    page.wait();
+    assert!(text(&mut page).ends_with("a web page may not open local files"));
+    let mut second = page.sibling();
+    second.navigate(url);
+    second.wait();
+    assert_eq!(second.evaluate("localStorage.a + sessionStorage.b").as_deref(), Ok("1undefined"));
+    second.navigate(other);
+    second.wait();
+    assert_eq!(second.evaluate("[localStorage.length, sessionStorage.length].join()").as_deref(), Ok("0,0"));
+}
