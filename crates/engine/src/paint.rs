@@ -73,7 +73,8 @@ pub fn paint(
         painter.canvas_background();
     }
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
-    let Painter { list, hits, page_color, .. } = painter;
+    let Painter { mut list, hits, page_color, .. } = painter;
+    list.finish();
     Painting { background: page_color, list, hits }
 }
 

@@ -261,7 +261,8 @@ impl View {
     /// Everything to draw, with the documents inside in their places.
     pub fn drawing(&self) -> DisplayList {
         let frame = self.frame();
-        let mut items = Vec::new();
+        let mut drawing = DisplayList::default();
+        let items = &mut drawing.items;
         for item in &frame.painting.list.items {
             let &DisplayItem::Embedded(node, [x, y, width, height]) = item else {
                 items.push(item.clone());
@@ -279,7 +280,8 @@ impl View {
             }));
             items.push(DisplayItem::Pop);
         }
-        DisplayList { items }
+        drawing.finish();
+        drawing
     }
 
     pub fn base(&self) -> Option<Url> {

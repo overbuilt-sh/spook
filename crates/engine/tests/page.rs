@@ -139,6 +139,25 @@ fn fixed_boxes_stay_when_scrolling() {
 }
 
 #[test]
+fn far_boxes_are_only_skipped_out_of_view() {
+    let mut page = Page::new(200.0, 100.0);
+    let row = |n: i32| format!("<div style='height:10px;background:rgb(0,{},{})'></div>", n / 256, n % 256);
+    let rows: String = (0..2000).map(row).collect();
+    page.load_html(&format!("<body style='margin:0'>{rows}"), None);
+    for first in [0, 1, 31, 32, 33, 700, 1990] {
+        page.scroll_to(first as f32 * 10.0);
+        for (y, n) in [(0, first), (9, first), (99, first + 9)] {
+            assert_eq!(pixel(&mut page, 5, y), [0, (n / 256) as u8, (n % 256) as u8, 255]);
+        }
+    }
+    // These move what is drawn, wherever it is in the page.
+    let far = "<div style='height:9px;background:red;transform:translateY(-19000px)'></div>";
+    page.load_html(&format!("<body style='margin:0'><div style='height:19000px'></div>{far}{rows}"), None);
+    page.scroll_to(0.0);
+    assert_eq!(pixel(&mut page, 5, 5), [255, 0, 0, 255]);
+}
+
+#[test]
 fn only_containing_blocks_clip_absolute_boxes() {
     let mut page = Page::new(200.0, 100.0);
     let mut shown = |css: &str| {

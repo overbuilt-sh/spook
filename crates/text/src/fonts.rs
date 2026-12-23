@@ -6,7 +6,7 @@ use crate::{
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use skrifa::raw::types::Matrix;
-use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
+use skrifa::{DrawMemory, Font, GlyphId, HintOptions, PathSink, RasterTarget, ScalerFont};
 use spook_css::font::{
     BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Synthesis,
 };
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Words kept before the cache starts over.
+const MAX_FITTED: usize = 64;
 const MAX_CACHED_WORDS: usize = 50_000;
 
 /// How large the capitals are that stand in for small ones.
@@ -59,6 +60,8 @@ struct Cache {
     /// Those that are no longer needed are `None`.
     faces: Vec<Option<Face>>,
     face_ids: HashMap<FaceKey, Option<FaceId>>,
+    /// Those that fit glyphs to pixels, by face and size.
+    fitted: HashMap<(FaceId, u32), ScalerFont>,
     lists: HashMap<ListKey, usize>,
     /// The last few selections, which nearly every request repeats.
     recent: [Option<(ListKey, usize)>; 4],
@@ -85,6 +88,7 @@ struct Face {
     is_bold: bool,
     is_slanted: bool,
     has_small_caps: [bool; 2],
+    substitutes: bool,
     rule: Option<Rc<FontFace>>,
     /// The palette, if there are glyphs with colors.
     colors: Option<Vec<Color>>,
@@ -123,12 +127,40 @@ impl Fonts {
 
     /// The outline of a glyph, or `None` if it has nothing to draw.
     pub fn outline(&self, face: FaceId, glyph: u32) -> Option<Vec<OutlineCommand>> {
-        let cache = self.cache.borrow();
-        let face = cache.faces.get(face.0 as usize)?.as_ref()?;
+        self.outline_for(face, glyph, None)
+    }
+
+    /// The same, still in ems, but with its horizontal edges moved to whole
+    /// pixels if there are this many of them in an em.
+    pub fn outline_for(&self, id: FaceId, glyph: u32, pixels: Option<f32>) -> Option<Vec<OutlineCommand>> {
+        let mut cache = self.cache.borrow_mut();
+        let cache = &mut *cache;
+        let face = cache.faces.get(id.0 as usize)?.as_ref()?;
         let slant = if face.is_slanted { SLANT } else { 0.0 };
         let lean = Matrix { xy: slant, ..Matrix::default() };
-        let scale = 1.0 / f32::from(face.font.units_per_em());
-        let commands = outline(&face.scaler, GlyphId::new(glyph), scale, lean)?;
+        let commands = match pixels {
+            None => {
+                let scale = 1.0 / f32::from(face.font.units_per_em());
+                outline(&face.scaler, GlyphId::new(glyph), scale, lean)?
+            }
+            Some(pixels) => {
+                if cache.fitted.len() >= MAX_FITTED {
+                    cache.fitted.clear();
+                }
+                let scaler = cache.fitted.entry((id, pixels.to_bits())).or_insert_with(|| {
+                    // Without instructions in the font, the shapes decide. That
+                    // only suits glyphs that stand for a letter.
+                    let options = if face.substitutes {
+                        HintOptions::interpreter()
+                    } else {
+                        HintOptions::auto_fallback()
+                    };
+                    let options = options.with_target(RasterTarget::Light);
+                    ScalerFont::hinted(face.font.clone(), pixels, options.with_preserve_linear_metrics(true))
+                });
+                outline(scaler, GlyphId::new(glyph), 1.0 / pixels, lean)?
+            }
+        };
         if face.is_bold {
             // Two copies next to each other have wider strokes.
             let moved = |by: f32| commands.iter().map(move |command| command.moved(by));
@@ -521,6 +553,7 @@ fn load(
         font,
         is_bold,
         is_slanted: leans,
+        substitutes: data.substitutes(),
         has_small_caps: [*b"smcp", *b"c2sc"].map(|name| data.has_feature(name)),
         rule,
         colors,

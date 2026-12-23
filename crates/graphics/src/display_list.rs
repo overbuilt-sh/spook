@@ -180,6 +180,27 @@ pub enum DisplayItem {
 
 impl DisplayItem {
     /// Whether this goes with a [`Self::Pop`].
+    /// Nothing is drawn above and below these, except for rounding. `None` if
+    /// that is not known, or if this changes how others are drawn.
+    fn reach(&self) -> Option<[f32; 2]> {
+        let ([_, y, _, height], around) = match self {
+            Self::Rect { rect, .. }
+            | Self::Border { rect, .. }
+            | Self::Image { rect, .. }
+            | Self::Gradient { rect, .. }
+            | Self::Drawing { rect, .. }
+            | Self::Surface { rect, .. } => (*rect, 0.0),
+            // Waves are higher than the line is thick.
+            Self::Line { rect, .. } => (*rect, 4.0 * rect[3]),
+            Self::Text { origin, size, blur, .. } => {
+                ([0.0, origin[1], 0.0, 0.0], text_reach(*size, blur.unwrap_or(0.0)))
+            }
+            _ => return None,
+        };
+        let reach = [y.min(y + height) - around, y.max(y + height) + around];
+        reach.iter().all(|y| y.is_finite()).then_some(reach)
+    }
+
     pub fn is_push(&self) -> bool {
         matches!(
             self,
@@ -196,7 +217,35 @@ impl DisplayItem {
     }
 }
 
+/// How far text reaches from its baseline. Glyphs do by a couple of ems at most.
+pub(crate) fn text_reach(size: f32, blur: f32) -> f32 {
+    2.0 * size + 1.5 * blur
+}
+
 #[derive(Clone, Default)]
 pub struct DisplayList {
     pub items: Vec<DisplayItem>,
+    reaches: Vec<Option<[f32; 2]>>,
+}
+
+impl DisplayList {
+    /// How many items are skipped at once if they are not in view.
+    pub(crate) const STEP: usize = 32;
+
+    /// Works out what can be skipped, once all items are there.
+    pub fn finish(&mut self) {
+        let reach = |items: &[DisplayItem]| {
+            items.iter().try_fold([f32::INFINITY, f32::NEG_INFINITY], |[top, bottom], item| {
+                let [start, end] = item.reach()?;
+                Some([top.min(start), bottom.max(end)])
+            })
+        };
+        self.reaches = self.items.chunks(Self::STEP).map(reach).collect();
+    }
+
+    /// The top and bottom of each [`Self::STEP`] items, if all of them only
+    /// draw something.
+    pub(crate) fn reaches(&self) -> &[Option<[f32; 2]>] {
+        if self.reaches.len() == self.items.len().div_ceil(Self::STEP) { &self.reaches } else { &[] }
+    }
 }

@@ -29,6 +29,12 @@ impl FontData {
         Font::new(self.data.clone(), self.index)
     }
 
+    /// Whether some letters can have other glyphs than their usual ones.
+    pub fn substitutes(&self) -> bool {
+        FontRef::from_index((*self.data).as_ref(), self.index)
+            .is_ok_and(|font| font.gsub().is_ok() || font.table_data(Tag::new(b"morx")).is_some())
+    }
+
     /// Whether the font can change letters in this way.
     pub fn has_feature(&self, name: [u8; 4]) -> bool {
         let find = || {

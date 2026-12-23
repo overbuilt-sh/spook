@@ -1,4 +1,5 @@
 use crate::canvas::{Bounds, Canvas, intersect};
+use crate::display_list::text_reach;
 use crate::filter::{self, Edge};
 use crate::line;
 use crate::shadow::blurred;
@@ -19,6 +20,8 @@ use tiny_skia::{
     Transform,
 };
 
+/// The size up to which glyphs are fitted to pixels.
+const MAX_FITTED: f32 = 100.0;
 const MAX_CACHED_GLYPHS: usize = 20_000;
 /// How deep filters can be nested.
 const MAX_DEPTH: usize = 16;
@@ -32,7 +35,8 @@ const MAX_DEVIATION: f32 = 500.0;
 /// Draws display lists on the CPU. Keeps glyph outlines between frames.
 #[derive(Default)]
 pub struct Rasterizer {
-    glyphs: HashMap<(FaceId, u32), Option<Path>>,
+    /// By face, glyph, and the size that they are for if it matters.
+    glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
     colored: HashMap<(FaceId, u32), Option<Rc<Colored>>>,
 }
@@ -66,13 +70,31 @@ impl Rasterizer {
         let mut canvas = Canvas::new(target, scale, scroll);
         let paint = canvas.paint(background, false);
         canvas.fill_rect(canvas.whole(), &paint);
-        self.items(&mut canvas, fonts, &list.items);
+        self.items(&mut canvas, fonts, &list.items, list.reaches());
         true
     }
 
-    fn items(&mut self, canvas: &mut Canvas, fonts: &Fonts, items: &[DisplayItem]) {
+    /// `reaches` are those of the list, if known.
+    fn items(
+        &mut self,
+        canvas: &mut Canvas,
+        fonts: &Fonts,
+        items: &[DisplayItem],
+        reaches: &[Option<[f32; 2]>],
+    ) {
         let mut index = 0;
         while let Some(item) = items.get(index) {
+            if index % DisplayList::STEP == 0
+                && let Some(Some([top, bottom])) = reaches.get(index / DisplayList::STEP)
+                && canvas.is_upright()
+            {
+                let [_, above, _, below] = canvas.visible();
+                // Edges move to whole pixels.
+                if canvas.device(0.0, *bottom)[1] + 2.0 < above || canvas.device(0.0, *top)[1] - 2.0 > below {
+                    index += DisplayList::STEP;
+                    continue;
+                }
+            }
             index += 1;
             match item {
                 DisplayItem::Rect { rect, radii, color } => draw_rect(canvas, *rect, *radii, *color),
@@ -185,7 +207,7 @@ impl Rasterizer {
             }
             items = rest;
         }
-        self.items(&mut inner, fonts, items);
+        self.items(&mut inner, fonts, items, &[]);
         let picture = filter::apply(picture, filters, transform, Edge::Nothing);
         canvas.draw_pixmap(&picture, [left as i32, top as i32]);
     }
@@ -204,7 +226,7 @@ impl Rasterizer {
         let Some(mut pixmap) = Pixmap::new(width as u32, height as u32) else { return };
         let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
         inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
-        self.items(&mut inner, fonts, items);
+        self.items(&mut inner, fonts, items, &[]);
         place.fill(canvas, &pixmap);
     }
 
@@ -223,7 +245,7 @@ impl Rasterizer {
             let mut pixmap = Pixmap::new(width, height)?;
             let mut canvas = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
             canvas.transform = transform.post_translate(-left as f32, -top as f32);
-            self.items(&mut canvas, fonts, &layer.items);
+            self.items(&mut canvas, fonts, &layer.items, &[]);
             let mut mask = Mask::new(width, height)?;
             for (value, pixel) in mask.data_mut().iter_mut().zip(pixmap.pixels()) {
                 let [red, green, blue] = [pixel.red(), pixel.green(), pixel.blue()].map(f32::from);
@@ -263,7 +285,7 @@ impl Rasterizer {
                     let y = if canvas.is_upright() { y.round() } else { y };
                     let outline = self
                         .glyphs
-                        .entry((run.face, glyph.id))
+                        .entry((run.face, glyph.id, None))
                         .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
                     let place = Transform { tx: x, ty: y, ..em };
                     if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
@@ -300,7 +322,7 @@ impl Rasterizer {
             for glyph in &run.glyphs {
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id))
+                    .entry((run.face, glyph.id, None))
                     .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
                 let Some(outline) = outline else { continue };
                 let [left, baseline] = [origin[0] + glyph.x, origin[1] + glyph.y];
@@ -332,9 +354,8 @@ impl Rasterizer {
         }
         let upright = canvas.is_upright();
         if upright {
-            // Glyphs reach at most a couple of ems from their baseline.
             let [_, baseline] = canvas.device(origin[0], origin[1]);
-            let reach = (2.0 * size + 1.5 * blur) * canvas.transform.sy;
+            let reach = text_reach(size, blur) * canvas.transform.sy;
             let [_, top, _, bottom] = canvas.visible();
             if baseline + reach < top || baseline - reach > bottom {
                 return;
@@ -346,6 +367,9 @@ impl Rasterizer {
         for run in &shaped.runs {
             let size = size * run.scale;
             let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
+            // Large glyphs have no use for it.
+            let pixels = (size * t.sy).abs();
+            let pixels = (upright && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
             let has_colors = fonts.has_colors(run.face);
             for glyph in &run.glyphs {
                 if has_colors && let Some(colored) = self.colored(fonts, run.face, glyph.id) {
@@ -363,8 +387,8 @@ impl Rasterizer {
                 }
                 let outline = self
                     .glyphs
-                    .entry((run.face, glyph.id))
-                    .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
+                    .entry((run.face, glyph.id, pixels.map(f32::to_bits)))
+                    .or_insert_with(|| path(&fonts.outline_for(run.face, glyph.id, pixels)?));
                 let Some(outline) = outline else { continue };
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                 // Whole-pixel baselines keep a line of text evenly sharp.
