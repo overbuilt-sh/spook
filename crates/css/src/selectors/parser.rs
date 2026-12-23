@@ -1,0 +1,197 @@
+use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList};
+use crate::syntax::{Cursor, Token, tokenize};
+
+const MAX_NESTING: usize = 8;
+
+/// Parses a selector list. One invalid selector invalidates the whole list.
+pub fn parse_selector_list(css: &str) -> Option<SelectorList> {
+    parse_selectors(Cursor::new(&tokenize(css)))
+}
+
+pub fn parse_selectors(cursor: Cursor) -> Option<SelectorList> {
+    parse_nested(cursor, 0)
+}
+
+fn parse_nested(cursor: Cursor, depth: usize) -> Option<SelectorList> {
+    if depth > MAX_NESTING {
+        return None;
+    }
+    cursor
+        .split_commas()
+        .into_iter()
+        .map(|c| parse_selector(c, depth))
+        .collect::<Option<Vec<_>>>()
+        .map(SelectorList)
+}
+
+fn parse_selector(mut cursor: Cursor, depth: usize) -> Option<Selector> {
+    cursor.skip_whitespace();
+    let mut subject = parse_compound(&mut cursor, depth)?;
+    let mut ancestry = Vec::new();
+    loop {
+        let spaced = cursor.skip_whitespace();
+        let combinator = match cursor.peek() {
+            None => break,
+            Some(Token::Delim('>')) => Combinator::Child,
+            Some(Token::Delim('+')) => Combinator::NextSibling,
+            Some(Token::Delim('~')) => Combinator::SubsequentSibling,
+            Some(_) if spaced => Combinator::Descendant,
+            Some(_) => return None,
+        };
+        if combinator != Combinator::Descendant {
+            cursor.next();
+            cursor.skip_whitespace();
+        }
+        let next = parse_compound(&mut cursor, depth)?;
+        ancestry.push((combinator, std::mem::replace(&mut subject, next)));
+    }
+    ancestry.reverse();
+    let specificity = ancestry.iter().fold(subject.specificity(), |sum, (_, c)| sum.plus(c.specificity()));
+    Some(Selector { subject, ancestry, specificity })
+}
+
+fn parse_compound(cursor: &mut Cursor, depth: usize) -> Option<Compound> {
+    let mut compound = Compound::default();
+    let mut any = true;
+    match cursor.peek() {
+        Some(Token::Ident(name)) => compound.tag = Some(name.to_ascii_lowercase()),
+        Some(Token::Delim('*')) => {}
+        _ => any = false,
+    }
+    if any {
+        cursor.next();
+    }
+    loop {
+        match cursor.peek() {
+            Some(Token::Hash(id)) => {
+                compound.ids.push(id.clone());
+                cursor.next();
+            }
+            Some(Token::Delim('.')) => {
+                cursor.next();
+                let Some(Token::Ident(class)) = cursor.next() else { return None };
+                compound.classes.push(class.clone());
+            }
+            Some(Token::OpenSquare) => {
+                cursor.next();
+                compound.attributes.push(parse_attribute(cursor.block(&Token::CloseSquare))?);
+            }
+            Some(Token::Colon) => {
+                cursor.next();
+                compound.pseudo_classes.push(parse_pseudo(cursor, depth)?);
+            }
+            _ => return any.then_some(compound),
+        }
+        any = true;
+    }
+}
+
+fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
+    cursor.skip_whitespace();
+    let Some(Token::Ident(name)) = cursor.next() else { return None };
+    let mut selector = AttributeSelector {
+        name: name.to_ascii_lowercase(),
+        operator: AttributeMatch::Exists,
+        value: String::new(),
+        ignore_case: false,
+    };
+    cursor.skip_whitespace();
+    let Some(token) = cursor.next() else { return Some(selector) };
+    selector.operator = match token {
+        Token::Delim('=') => AttributeMatch::Equals,
+        Token::Delim('~') => AttributeMatch::Includes,
+        Token::Delim('|') => AttributeMatch::DashMatch,
+        Token::Delim('^') => AttributeMatch::Prefix,
+        Token::Delim('$') => AttributeMatch::Suffix,
+        Token::Delim('*') => AttributeMatch::Substring,
+        _ => return None,
+    };
+    if selector.operator != AttributeMatch::Equals && !cursor.eat(&Token::Delim('=')) {
+        return None;
+    }
+    cursor.skip_whitespace();
+    let (Token::Ident(value) | Token::String(value)) = cursor.next()? else { return None };
+    selector.value.clone_from(value);
+    cursor.skip_whitespace();
+    match cursor.next() {
+        None => {}
+        Some(Token::Ident(flag)) if flag.eq_ignore_ascii_case("i") => selector.ignore_case = true,
+        Some(Token::Ident(flag)) if flag.eq_ignore_ascii_case("s") => {}
+        Some(_) => return None,
+    }
+    Some(selector)
+}
+
+fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
+    let element = cursor.eat(&Token::Colon);
+    match cursor.next()? {
+        Token::Ident(name) => {
+            let name = name.to_ascii_lowercase();
+            if element {
+                return Some(PseudoClass::Never);
+            }
+            let nth = |a, b, from_end, of_type| PseudoClass::Nth { a, b, from_end, of_type };
+            Some(match name.as_str() {
+                "root" => PseudoClass::Root,
+                "empty" => PseudoClass::Empty,
+                "link" | "any-link" => PseudoClass::Link,
+                "first-child" => nth(0, 1, false, false),
+                "last-child" => nth(0, 1, true, false),
+                "first-of-type" => nth(0, 1, false, true),
+                "last-of-type" => nth(0, 1, true, true),
+                "only-child" => PseudoClass::OnlyChild,
+                "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target"
+                | "checked" | "disabled" | "before" | "after" | "first-line" | "first-letter" => {
+                    PseudoClass::Never
+                }
+                _ => return None,
+            })
+        }
+        Token::Function(name) => {
+            let body = cursor.block(&Token::CloseParen);
+            Some(match name.as_str() {
+                "not" => PseudoClass::Not(parse_nested(body, depth + 1)?),
+                "is" => PseudoClass::Is(parse_nested(body, depth + 1)?),
+                "where" => PseudoClass::Where(parse_nested(body, depth + 1)?),
+                "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                    let (a, b) = parse_nth(body)?;
+                    PseudoClass::Nth { a, b, from_end: name.contains("last"), of_type: name.contains("type") }
+                }
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// <https://drafts.csswg.org/css-syntax/#anb-microsyntax>
+///
+/// The tokenizer splits `2n+1` and `2n-1` differently, so the tokens are
+/// written back out as text and read from that.
+fn parse_nth(mut cursor: Cursor) -> Option<(i32, i32)> {
+    let mut text = String::new();
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Whitespace => {}
+            Token::Ident(name) => text.push_str(&name.to_ascii_lowercase()),
+            Token::Number(n) if text.ends_with('n') && *n >= 0.0 => text.push_str(&format!("+{n}")),
+            Token::Number(n) => text.push_str(&n.to_string()),
+            Token::Dimension(n, unit) => text.push_str(&format!("{n}{unit}")),
+            Token::Delim(c @ ('+' | '-')) => text.push(*c),
+            _ => return None,
+        }
+    }
+    match text.as_str() {
+        "even" => return Some((2, 0)),
+        "odd" => return Some((2, 1)),
+        _ => {}
+    }
+    let Some((a, b)) = text.split_once('n') else { return Some((0, text.parse().ok()?)) };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => a.parse().ok()?,
+    };
+    let b = if b.is_empty() { 0 } else { b.trim_start_matches('+').parse().ok()? };
+    Some((a, b))
+}

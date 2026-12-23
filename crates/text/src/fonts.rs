@@ -1,0 +1,234 @@
+use crate::database::FontDatabase;
+use crate::{FaceId, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper};
+use harfrust::{Buffer, ShapeOptions, ShaperFont, shape};
+use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
+use spook_css::{FontFamily, FontStyle};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Words kept before the cache starts over.
+const MAX_CACHED_WORDS: usize = 50_000;
+
+type FaceKey = (usize, u16);
+
+/// The system's fonts, with caches for one thread.
+pub struct Fonts {
+    database: &'static FontDatabase,
+    cache: RefCell<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    faces: Vec<Face>,
+    face_ids: HashMap<FaceKey, Option<FaceId>>,
+    lists: HashMap<(Rc<[FontFamily]>, u16, FontStyle), usize>,
+    selections: Vec<Selection>,
+    /// Shaped words by selection and size.
+    words: HashMap<(usize, u32), HashMap<Box<str>, Rc<ShapedText>>>,
+    word_count: usize,
+}
+
+struct Face {
+    font: Font,
+    scaler: ScalerFont,
+}
+
+/// The faces one kind of request resolves to.
+struct Selection {
+    weight: u16,
+    style: FontStyle,
+    faces: Vec<FaceId>,
+    fallbacks: HashMap<char, Option<FaceId>>,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fonts {
+    pub fn new() -> Self {
+        Self { database: FontDatabase::global(), cache: RefCell::default() }
+    }
+
+    /// The outline of a glyph, or `None` if it has nothing to draw.
+    pub fn outline(&self, face: FaceId, glyph: u32) -> Option<Vec<OutlineCommand>> {
+        let cache = self.cache.borrow();
+        let face = cache.faces.get(face.0 as usize)?;
+        let mut sink = Sink { scale: 1.0 / f32::from(face.font.units_per_em()), commands: Vec::new() };
+        face.scaler.outline(GlyphId::new(glyph))?.draw(DrawMemory::Scratch, &mut sink).ok()?;
+        (!sink.commands.is_empty()).then_some(sink.commands)
+    }
+}
+
+impl Cache {
+    fn face(&mut self, database: &FontDatabase, key: FaceKey) -> Option<FaceId> {
+        if let Some(id) = self.face_ids.get(&key) {
+            return *id;
+        }
+        let id = database.font(key.0, key.1).map(|font| {
+            let scaler = ScalerFont::unhinted(font.clone(), None);
+            self.faces.push(Face { font, scaler });
+            FaceId(self.faces.len() as u32 - 1)
+        });
+        self.face_ids.insert(key, id);
+        id
+    }
+
+    fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
+        let key = (request.families.clone(), request.weight, request.style);
+        if let Some(index) = self.lists.get(&key) {
+            return *index;
+        }
+        let faces = database
+            .select(&request.families, request.weight, request.style)
+            .into_iter()
+            .filter_map(|face| self.face(database, (face, request.weight)))
+            .collect();
+        self.selections.push(Selection {
+            weight: request.weight,
+            style: request.style,
+            faces,
+            fallbacks: HashMap::new(),
+        });
+        self.lists.insert(key, self.selections.len() - 1);
+        self.selections.len() - 1
+    }
+
+    fn covers(&self, face: FaceId, c: char) -> bool {
+        self.faces[face.0 as usize].font.charmap().map_unicode(c).is_some()
+    }
+
+    /// The first face with a glyph for `c`.
+    fn face_for(&mut self, database: &FontDatabase, selection: usize, c: char) -> Option<FaceId> {
+        let chosen = &self.selections[selection];
+        if let Some(face) = chosen.faces.iter().find(|f| self.covers(**f, c)) {
+            return Some(*face);
+        }
+        if let Some(face) = chosen.fallbacks.get(&c) {
+            return *face;
+        }
+        let (weight, style) = (chosen.weight, chosen.style);
+        let found = database
+            .fallbacks(weight, style)
+            .find_map(|face| self.face(database, (face, weight)).filter(|id| self.covers(*id, c)));
+        self.selections[selection].fallbacks.insert(c, found);
+        found
+    }
+
+    fn shape(&mut self, database: &FontDatabase, selection: usize, size: f32, text: &str) -> ShapedText {
+        let Some(primary) = self.selections[selection].faces.first().copied() else {
+            return ShapedText::default();
+        };
+        // Split where the face changes. Marks and joiners stay with their base.
+        let mut runs: Vec<(FaceId, usize)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            let joins = c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}');
+            let face = match runs.last() {
+                Some((face, _)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
+                _ => self.face_for(database, selection, c).unwrap_or(primary),
+            };
+            if runs.last().is_none_or(|(last, _)| *last != face) {
+                runs.push((face, at));
+            }
+        }
+        let mut shaped = ShapedText::default();
+        for (index, (face, start)) in runs.iter().enumerate() {
+            let end = runs.get(index + 1).map_or(text.len(), |r| r.1);
+            let font = &self.faces[face.0 as usize].font;
+            let mut buffer = Buffer::new();
+            buffer.push_str(&text[*start..end]);
+            buffer.guess_segment_properties();
+            if shape(&ShaperFont::new(font), &mut buffer, ShapeOptions::new()).is_err() {
+                continue;
+            }
+            let scale = size / f32::from(font.units_per_em());
+            let mut glyphs = Vec::with_capacity(buffer.len());
+            for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                glyphs.push(Glyph {
+                    id: info.glyph_id,
+                    x: shaped.width + position.x_offset as f32 * scale,
+                    y: -position.y_offset as f32 * scale,
+                });
+                shaped.width += position.x_advance as f32 * scale;
+            }
+            shaped.runs.push(GlyphRun { face: *face, glyphs });
+        }
+        shaped
+    }
+}
+
+fn is_mark(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}'
+        | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+impl TextShaper for Fonts {
+    fn metrics(&self, request: &FontRequest) -> FontMetrics {
+        let mut cache = self.cache.borrow_mut();
+        let selection = cache.selection(self.database, request);
+        let Some(face) = cache.selections[selection].faces.first() else {
+            return FontMetrics { ascent: request.size * 0.8, descent: request.size * 0.2, line_gap: 0.0 };
+        };
+        let font = &cache.faces[face.0 as usize].font;
+        let metrics = font.metrics();
+        let line = metrics.h_line().unwrap_or_default();
+        let scale = request.size / f32::from(font.units_per_em());
+        FontMetrics {
+            ascent: line.ascender.to_f32() * scale,
+            descent: -line.descender.to_f32() * scale,
+            line_gap: line.line_gap.to_f32().max(0.0) * scale,
+        }
+    }
+
+    fn shape(&self, request: &FontRequest, text: &str) -> Rc<ShapedText> {
+        let mut cache = self.cache.borrow_mut();
+        let selection = cache.selection(self.database, request);
+        let key = (selection, request.size.to_bits());
+        if let Some(shaped) = cache.words.get(&key).and_then(|words| words.get(text)) {
+            return shaped.clone();
+        }
+        let shaped = Rc::new(cache.shape(self.database, selection, request.size, text));
+        if cache.word_count >= MAX_CACHED_WORDS {
+            cache.words.clear();
+            cache.word_count = 0;
+        }
+        cache.words.entry(key).or_default().insert(text.into(), shaped.clone());
+        cache.word_count += 1;
+        shaped
+    }
+}
+
+/// Converts font units with y up to ems with y down.
+struct Sink {
+    scale: f32,
+    commands: Vec<OutlineCommand>,
+}
+
+impl Sink {
+    fn point(&self, x: f32, y: f32) -> [f32; 2] {
+        [x * self.scale, -y * self.scale]
+    }
+}
+
+impl PathSink for Sink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.commands.push(OutlineCommand::Move(self.point(x, y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.commands.push(OutlineCommand::Line(self.point(x, y)));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.commands.push(OutlineCommand::Quad(self.point(cx, cy), self.point(x, y)));
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let command = OutlineCommand::Cubic(self.point(cx0, cy0), self.point(cx1, cy1), self.point(x, y));
+        self.commands.push(command);
+    }
+    fn close(&mut self) {
+        self.commands.push(OutlineCommand::Close);
+    }
+}

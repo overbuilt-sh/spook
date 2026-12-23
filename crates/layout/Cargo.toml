@@ -1,0 +1,19 @@
+[package]
+name = "spook-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Box generation, block and inline layout"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-css.workspace = true
+spook-dom.workspace = true
+spook-text.workspace = true
+unicode-linebreak.workspace = true
+
+[dev-dependencies]
+spook-html.workspace = true

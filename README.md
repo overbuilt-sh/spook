@@ -1,0 +1,40 @@
+# spook
+
+A web engine written from scratch in Rust, and a small browser on top of it.
+
+```sh
+cargo run --release -p spook-browser -- example.com
+cargo run --release -p spook-headless -- example.com page.png
+cargo test
+cargo run --release -p spook-engine --example bench
+```
+
+In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, `R` to reload,
+`[` and `]` for history, and `1` to `9` to switch tabs.
+
+**Not safe for sensitive use.** There is no sandbox or process isolation yet.
+
+## How it fits together
+
+| Crate | Job | Uses |
+|---|---|---|
+| `dom` | Document tree with generational node handles | |
+| `html` | Decoding, tokenizing, tree building | `dom` |
+| `css` | Syntax, selectors, cascade, computed values | `dom` |
+| `text` | Font matching, shaping, glyph outlines | `css` |
+| `layout` | Box generation, block and inline layout | `dom`, `css`, `text` |
+| `graphics` | Display lists and rasterization | `css`, `text` |
+| `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
+| `net` | HTTP, HTTPS and file loading | |
+| `engine` | Pages, navigation, input, rendering: the public API | all of the above |
+
+`apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.
+
+## Works today
+
+HTML parsing with error recovery, most selectors, media queries, block and inline layout, inline-blocks,
+lists, borders and rounded corners, system fonts with fallback, links, history and tabs.
+
+## Not yet
+
+JavaScript, images, flexbox, grid, tables, floats, positioning, form input, right-to-left text, emoji.

@@ -1,0 +1,255 @@
+//! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
+
+use spook_css::{ComputedStyle, Display, ListStyle, StyleMap};
+use spook_dom::{Document, Element, NodeId};
+use std::rc::Rc;
+
+pub struct BoxNode {
+    pub node: Option<NodeId>,
+    pub style: Rc<ComputedStyle>,
+    pub content: BoxContent,
+    /// The natural size of an element drawn as a picture.
+    pub replaced: Option<(f32, f32)>,
+    /// List item marker text.
+    pub marker: Option<String>,
+}
+
+/// A block container holds either blocks or inline content, never both.
+pub enum BoxContent {
+    Blocks(Vec<BoxNode>),
+    Inlines(Vec<InlineItem>),
+}
+
+pub enum InlineItem {
+    Text { text: String, node: Option<NodeId>, style: Rc<ComputedStyle> },
+    LineBreak { style: Rc<ComputedStyle> },
+    Open { node: NodeId, style: Rc<ComputedStyle> },
+    Close,
+    Atomic(BoxNode),
+}
+
+enum Item {
+    Inline(InlineItem),
+    Block(BoxNode),
+}
+
+pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
+    let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
+    let style = styles.get(&root)?;
+    let builder = Builder { document, styles };
+    (style.display != Display::None).then(|| builder.container(root, style))
+}
+
+struct Builder<'a> {
+    document: &'a Document,
+    styles: &'a StyleMap,
+}
+
+impl Builder<'_> {
+    fn container(&self, id: NodeId, style: &Rc<ComputedStyle>) -> BoxNode {
+        let mut items = Vec::new();
+        let replaced = self.document.element(id).filter(|e| e.name == "svg").map(svg_size);
+        if replaced.is_some() {
+        } else if let Some(text) = self.document.element(id).and_then(|e| replacement_text(e, true)) {
+            items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone() }));
+        } else {
+            self.children(id, style, &mut Vec::new(), &mut items);
+        }
+        let marker = (style.display == Display::ListItem).then(|| self.marker(id, style)).flatten();
+        BoxNode { node: Some(id), style: style.clone(), content: contents(items, style), replaced, marker }
+    }
+
+    /// Adds the boxes of `id`'s children. `open` holds the inline elements
+    /// around them, so that a block inside can split those in two.
+    fn children(
+        &self,
+        id: NodeId,
+        style: &Rc<ComputedStyle>,
+        open: &mut Vec<(NodeId, Rc<ComputedStyle>)>,
+        items: &mut Vec<Item>,
+    ) {
+        for child in self.document.children(id) {
+            if let Some(text) = self.document.text(child) {
+                items.push(Item::Inline(InlineItem::Text {
+                    text: text.to_owned(),
+                    node: Some(id),
+                    style: style.clone(),
+                }));
+                continue;
+            }
+            let (Some(element), Some(style)) = (self.document.element(child), self.styles.get(&child)) else {
+                continue;
+            };
+            match style.display {
+                Display::None => {}
+                _ if element.name == "br" => {
+                    items.push(Item::Inline(InlineItem::LineBreak { style: style.clone() }));
+                }
+                Display::Contents => self.children(child, style, open, items),
+                Display::Inline => {
+                    items.push(Item::Inline(InlineItem::Open { node: child, style: style.clone() }));
+                    open.push((child, style.clone()));
+                    match replacement_text(element, false) {
+                        Some(text) => items.push(Item::Inline(InlineItem::Text {
+                            text,
+                            node: Some(child),
+                            style: style.clone(),
+                        })),
+                        None => self.children(child, style, open, items),
+                    }
+                    open.pop();
+                    items.push(Item::Inline(InlineItem::Close));
+                }
+                Display::InlineBlock => {
+                    items.push(Item::Inline(InlineItem::Atomic(self.container(child, style))));
+                }
+                Display::Block | Display::ListItem => {
+                    items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close)));
+                    items.push(Item::Block(self.container(child, style)));
+                    items.extend(open.iter().map(|(node, style)| {
+                        Item::Inline(InlineItem::Open { node: *node, style: style.clone() })
+                    }));
+                }
+            }
+        }
+    }
+
+    fn marker(&self, id: NodeId, style: &ComputedStyle) -> Option<String> {
+        let bullet = match style.list_style {
+            ListStyle::None => return None,
+            ListStyle::Disc => "•",
+            ListStyle::Circle => "◦",
+            ListStyle::Square => "▪",
+            _ => "",
+        };
+        if !bullet.is_empty() {
+            return Some(bullet.to_owned());
+        }
+        let number =
+            |id: NodeId, name: &str| self.document.element(id)?.attr(name)?.trim().parse::<i32>().ok();
+        let start = self.document.parent(id).and_then(|p| number(p, "start")).unwrap_or(1);
+        // Count back to the start of the list or the last explicit value.
+        let mut before = 0;
+        let mut current = Some(id);
+        let mut base = start;
+        while let Some(item) = current {
+            if self.document.element(item).is_some_and(|e| e.name == "li") {
+                if let Some(value) = number(item, "value") {
+                    base = value;
+                    break;
+                }
+                before += 1;
+            }
+            current = self.document.previous_element(item);
+        }
+        let explicit = current.is_some();
+        let index = base.saturating_add(before - i32::from(!explicit));
+        Some(match style.list_style {
+            ListStyle::LowerAlpha => format!("{}.", alphabetic(index, b'a')),
+            ListStyle::UpperAlpha => format!("{}.", alphabetic(index, b'A')),
+            _ => format!("{index}."),
+        })
+    }
+}
+
+fn alphabetic(index: i32, first: u8) -> String {
+    if index < 1 {
+        return index.to_string();
+    }
+    let mut digits = Vec::new();
+    let mut n = index as u32;
+    while n > 0 {
+        n -= 1;
+        digits.push((first + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    digits.iter().rev().collect()
+}
+
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+fn svg_size(element: &Element) -> (f32, f32) {
+    let length = |name: &str| {
+        let value = element.attr(name)?.trim();
+        value.strip_suffix("px").unwrap_or(value).parse::<f32>().ok().filter(|n| *n >= 0.0 && n.is_finite())
+    };
+    let ratio = element.attr("viewbox").and_then(|v| {
+        let mut size = v.split([' ', ',']).filter(|n| !n.is_empty()).skip(2).map(str::parse::<f32>);
+        let (width, height) = (size.next()?.ok()?, size.next()?.ok()?);
+        (width > 0.0 && height > 0.0).then_some(width / height)
+    });
+    match (length("width"), length("height"), ratio) {
+        (Some(width), Some(height), _) => (width, height),
+        (Some(width), None, Some(ratio)) => (width, width / ratio),
+        (None, Some(height), Some(ratio)) => (height * ratio, height),
+        (width, height, _) => (width.unwrap_or(300.0), height.unwrap_or(150.0)),
+    }
+}
+
+/// Stand-in text for elements that are not drawn from their children.
+fn replacement_text(element: &Element, container: bool) -> Option<String> {
+    let attr = |name| element.attr(name).filter(|v| !v.is_empty()).map(str::to_owned);
+    match element.name.as_str() {
+        "img" => Some(attr("alt").unwrap_or_default()),
+        "input" if container => {
+            let kind = element.attr("type").unwrap_or("text").to_ascii_lowercase();
+            let label = match kind.as_str() {
+                "submit" => Some("Submit".to_owned()),
+                "reset" => Some("Reset".to_owned()),
+                "checkbox" | "radio" | "password" => return Some(String::new()),
+                _ => attr("placeholder"),
+            };
+            Some(attr("value").or(label).unwrap_or_default())
+        }
+        _ => None,
+    }
+}
+
+/// Wraps runs of inline content in anonymous blocks if there are any blocks
+/// beside them.
+fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
+    if items.iter().all(|i| matches!(i, Item::Inline(_))) {
+        let inlines = items.into_iter().filter_map(|i| match i {
+            Item::Inline(item) => Some(item),
+            Item::Block(_) => None,
+        });
+        return BoxContent::Inlines(inlines.collect());
+    }
+    let anonymous = Rc::new(ComputedStyle { display: Display::Block, ..ComputedStyle::inheriting(parent) });
+    let mut blocks = Vec::new();
+    let mut run = Vec::new();
+    let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<BoxNode>| {
+        let run = std::mem::take(run);
+        if run.iter().any(is_visible) {
+            blocks.push(BoxNode {
+                node: None,
+                style: anonymous.clone(),
+                content: BoxContent::Inlines(run),
+                replaced: None,
+                marker: None,
+            });
+        }
+    };
+    for item in items {
+        match item {
+            Item::Inline(item) => run.push(item),
+            Item::Block(block) => {
+                flush(&mut run, &mut blocks);
+                blocks.push(block);
+            }
+        }
+    }
+    flush(&mut run, &mut blocks);
+    BoxContent::Blocks(blocks)
+}
+
+/// Whether an item gives a run of inline content any height.
+fn is_visible(item: &InlineItem) -> bool {
+    match item {
+        InlineItem::Text { text, style, .. } => {
+            !text.is_empty()
+                && (!style.white_space.collapses_spaces() || !text.bytes().all(|b| b.is_ascii_whitespace()))
+        }
+        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) => true,
+        InlineItem::Open { .. } | InlineItem::Close => false,
+    }
+}

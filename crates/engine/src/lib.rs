@@ -1,0 +1,54 @@
+//! Spook's embedding API.
+//!
+//! A [`Page`] loads a document, lays it out and draws it into a pixel buffer
+//! that the host owns. It opens no windows and runs no event loop: the host
+//! forwards input, calls [`Page::poll`] when woken, and draws when it likes.
+//!
+//! ```
+//! use spook_engine::Page;
+//!
+//! let mut page = Page::new(320.0, 200.0);
+//! page.load_html("<title>Hi</title><h1>Hello", None);
+//! let mut pixels = vec![0; 320 * 200 * 4];
+//! assert!(page.render(&mut pixels, 320, 200, 1.0));
+//! assert_eq!(page.title(), "Hi");
+//! ```
+//!
+//! A page belongs to the thread that made it. Navigation loads and parses on
+//! a background thread and hands over the result in `poll`.
+//!
+//! There is no process isolation or sandbox yet. Do not use this for anything
+//! sensitive.
+
+mod loader;
+mod page;
+mod paint;
+
+pub use page::{Page, Waker};
+pub use spook_net::Url;
+
+/// Turns what someone typed into an address: a URL, a path to an existing
+/// file, or a host name, which gets `https` (or `http` if it is local).
+pub fn parse_address(input: &str) -> Option<Url> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    if let Ok(path) = std::fs::canonicalize(input)
+        && let Ok(url) = Url::from_file_path(path)
+    {
+        return Some(url);
+    }
+    // "localhost:80" parses as a URL with the scheme "localhost".
+    if let Ok(url) = Url::parse(input)
+        && (input.contains("://") || matches!(url.scheme(), "about" | "data" | "mailto"))
+    {
+        return Some(url);
+    }
+    let host = input.split(['/', ':', '?']).next().unwrap_or(input);
+    let local = host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok();
+    if host.contains(char::is_whitespace) || !(local || host.contains('.')) {
+        return None;
+    }
+    Url::parse(&format!("{}://{input}", if local { "http" } else { "https" })).ok()
+}

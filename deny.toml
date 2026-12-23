@@ -1,0 +1,28 @@
+# Dependency policy, checked in CI. See docs/decisions/0001-dependencies.md.
+
+[graph]
+all-features = true
+
+[licenses]
+# Open source only.
+allow = [
+  "0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0",
+  "CDLA-Permissive-2.0", "ISC", "MIT", "MIT-0", "Unicode-3.0", "Unlicense", "Zlib",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Parts of existing browser engines, and their JavaScript engines.
+deny = [
+  "cssparser", "encoding_rs", "html5ever", "markup5ever", "mozjs", "mozjs_sys", "rquickjs", "rusty_v8",
+  "selectors", "servo", "stylo", "v8", "webkit2gtk", "webview2-com", "wry", "xml5ever",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

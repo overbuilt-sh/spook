@@ -1,0 +1,618 @@
+//! Property grammars. Shorthands expand to longhands while parsing, so the
+//! cascade only ever sees longhands.
+
+use super::{
+    BorderStyle, Color, Display, FontFamily, FontStyle, Length, LineHeight, ListStyle, TextAlign,
+    VerticalAlign, WhiteSpace,
+};
+use crate::syntax::{Cursor, Token};
+use std::rc::Rc;
+
+/// Box sides are indexed top, right, bottom, left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Longhand {
+    Display,
+    Color,
+    BackgroundColor,
+    FontSize,
+    FontWeight,
+    FontStyle,
+    FontFamily,
+    LineHeight,
+    TextAlign,
+    TextDecoration,
+    VerticalAlign,
+    WhiteSpace,
+    ListStyle,
+    Margin(u8),
+    Padding(u8),
+    BorderWidth(u8),
+    BorderStyle(u8),
+    BorderColor(u8),
+    BorderRadius,
+    Width,
+    Height,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    BoxSizing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Inherit,
+    Initial,
+    Unset,
+    Auto,
+    Length(Length),
+    Color(Color),
+    CurrentColor,
+    Display(Display),
+    BorderStyle(BorderStyle),
+    FontStyle(FontStyle),
+    FontWeight(u16),
+    Bolder,
+    Lighter,
+    Smaller,
+    Larger,
+    FontFamily(Rc<[FontFamily]>),
+    LineHeight(LineHeight),
+    TextAlign(TextAlign),
+    TextDecoration { underline: bool, line_through: bool },
+    VerticalAlign(VerticalAlign),
+    WhiteSpace(WhiteSpace),
+    ListStyle(ListStyle),
+    BorderBox(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub property: Longhand,
+    pub value: Value,
+    pub important: bool,
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// Parses one declaration, adding the longhands it sets to `out`. An unknown
+/// property or invalid value adds nothing.
+pub fn parse_property(name: &str, cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
+    // One cursor position per whitespace-separated component is easier to read.
+    let mut cursor = cursor;
+    cursor.skip_whitespace();
+    let Some(targets) = longhands(name) else { return };
+    let mut push = |property, value| out.push(Declaration { property, value, important });
+
+    let mut ahead = cursor;
+    if let Some(Token::Ident(word)) = ahead.next() {
+        let wide = match word.to_ascii_lowercase().as_str() {
+            "inherit" => Some(Value::Inherit),
+            "initial" => Some(Value::Initial),
+            "unset" | "revert" | "revert-layer" => Some(Value::Unset),
+            _ => None,
+        };
+        ahead.skip_whitespace();
+        if let Some(value) = wide {
+            if ahead.is_empty() {
+                targets.into_iter().for_each(|t| push(t, value.clone()));
+            }
+            return;
+        }
+    }
+
+    let parsed = match name {
+        "margin" => sides(cursor, Longhand::Margin, length_or_auto),
+        "padding" => sides(cursor, Longhand::Padding, non_negative),
+        "border-width" => sides(cursor, Longhand::BorderWidth, border_width),
+        "border-style" => sides(cursor, Longhand::BorderStyle, border_style),
+        "border-color" => sides(cursor, Longhand::BorderColor, color),
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            border(cursor, &targets)
+        }
+        "background" => background(cursor),
+        "font" => font(cursor),
+        "list-style" => list_style_shorthand(cursor),
+        _ => single(cursor, targets[0]).map(|value| vec![(targets[0], value)]),
+    };
+    for (property, value) in parsed.into_iter().flatten() {
+        push(property, value);
+    }
+}
+
+/// The longhands a property name covers.
+fn longhands(name: &str) -> Option<Vec<Longhand>> {
+    let all = |f: fn(u8) -> Longhand| (0..4).map(f).collect::<Vec<_>>();
+    let line = |side: u8| {
+        vec![Longhand::BorderWidth(side), Longhand::BorderStyle(side), Longhand::BorderColor(side)]
+    };
+    Some(match name {
+        "display" => vec![Longhand::Display],
+        "color" => vec![Longhand::Color],
+        "background" | "background-color" => vec![Longhand::BackgroundColor],
+        "font-size" => vec![Longhand::FontSize],
+        "font-weight" => vec![Longhand::FontWeight],
+        "font-style" => vec![Longhand::FontStyle],
+        "font-family" => vec![Longhand::FontFamily],
+        "line-height" => vec![Longhand::LineHeight],
+        "font" => vec![
+            Longhand::FontStyle,
+            Longhand::FontWeight,
+            Longhand::FontSize,
+            Longhand::LineHeight,
+            Longhand::FontFamily,
+        ],
+        "text-align" => vec![Longhand::TextAlign],
+        "text-decoration" | "text-decoration-line" => vec![Longhand::TextDecoration],
+        "vertical-align" => vec![Longhand::VerticalAlign],
+        "white-space" => vec![Longhand::WhiteSpace],
+        "list-style" | "list-style-type" => vec![Longhand::ListStyle],
+        "border-radius" => vec![Longhand::BorderRadius],
+        "width" => vec![Longhand::Width],
+        "height" => vec![Longhand::Height],
+        "min-width" => vec![Longhand::MinWidth],
+        "min-height" => vec![Longhand::MinHeight],
+        "max-width" => vec![Longhand::MaxWidth],
+        "max-height" => vec![Longhand::MaxHeight],
+        "box-sizing" => vec![Longhand::BoxSizing],
+        "margin" => all(Longhand::Margin),
+        "padding" => all(Longhand::Padding),
+        "border-width" => all(Longhand::BorderWidth),
+        "border-style" => all(Longhand::BorderStyle),
+        "border-color" => all(Longhand::BorderColor),
+        "border" => (0..4).flat_map(line).collect(),
+        // In left-to-right text, inline-start is left and block-start is top.
+        "margin-inline" => vec![Longhand::Margin(3), Longhand::Margin(1)],
+        "margin-block" => vec![Longhand::Margin(0), Longhand::Margin(2)],
+        "padding-inline" => vec![Longhand::Padding(3), Longhand::Padding(1)],
+        "padding-block" => vec![Longhand::Padding(0), Longhand::Padding(2)],
+        _ => {
+            let (group, rest) = name.split_once('-')?;
+            let (side, detail) = rest.split_once('-').unwrap_or((rest, ""));
+            let side = SIDES.iter().position(|s| *s == side)? as u8;
+            match (group, detail) {
+                ("margin", "") => vec![Longhand::Margin(side)],
+                ("padding", "") => vec![Longhand::Padding(side)],
+                ("border", "") => line(side),
+                ("border", "width") => vec![Longhand::BorderWidth(side)],
+                ("border", "style") => vec![Longhand::BorderStyle(side)],
+                ("border", "color") => vec![Longhand::BorderColor(side)],
+                _ => return None,
+            }
+        }
+    })
+}
+
+type Parsed = Option<Vec<(Longhand, Value)>>;
+
+/// Parses a value that must use up the whole declaration.
+fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
+    let value = match property {
+        Longhand::Display => display(cursor)?,
+        Longhand::FontFamily => return font_family(cursor),
+        Longhand::TextDecoration => return text_decoration(cursor),
+        Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
+        Longhand::FontSize => font_size(&mut cursor)?,
+        Longhand::FontWeight => font_weight(&mut cursor)?,
+        Longhand::FontStyle => font_style(&mut cursor)?,
+        Longhand::LineHeight => line_height(&mut cursor)?,
+        Longhand::Margin(_) => length_or_auto(&mut cursor)?,
+        Longhand::Padding(_) => non_negative(&mut cursor)?,
+        Longhand::BorderRadius => {
+            // Only one radius for all corners is supported; the first wins.
+            let value = non_negative(&mut cursor)?;
+            cursor = Cursor::new(&[]);
+            value
+        }
+        Longhand::BorderWidth(_) => border_width(&mut cursor)?,
+        Longhand::BorderStyle(_) => border_style(&mut cursor)?,
+        Longhand::Width | Longhand::Height | Longhand::MinWidth | Longhand::MinHeight => {
+            if let Some(value) = non_negative(&mut cursor) {
+                value
+            } else {
+                keyword(&mut cursor, &[("auto", Value::Auto)])?
+            }
+        }
+        Longhand::MaxWidth | Longhand::MaxHeight => {
+            if let Some(value) = non_negative(&mut cursor) {
+                value
+            } else {
+                keyword(&mut cursor, &[("none", Value::Auto)])?
+            }
+        }
+        Longhand::TextAlign => keyword(
+            &mut cursor,
+            &[
+                ("left", Value::TextAlign(TextAlign::Start)),
+                ("start", Value::TextAlign(TextAlign::Start)),
+                ("justify", Value::TextAlign(TextAlign::Start)),
+                ("center", Value::TextAlign(TextAlign::Center)),
+                ("-webkit-center", Value::TextAlign(TextAlign::Center)),
+                ("right", Value::TextAlign(TextAlign::End)),
+                ("end", Value::TextAlign(TextAlign::End)),
+            ],
+        )?,
+        Longhand::VerticalAlign => keyword(
+            &mut cursor,
+            &[
+                ("baseline", Value::VerticalAlign(VerticalAlign::Baseline)),
+                ("middle", Value::VerticalAlign(VerticalAlign::Middle)),
+            ],
+        )?,
+        Longhand::WhiteSpace => keyword(
+            &mut cursor,
+            &[
+                ("normal", Value::WhiteSpace(WhiteSpace::Normal)),
+                ("nowrap", Value::WhiteSpace(WhiteSpace::NoWrap)),
+                ("pre", Value::WhiteSpace(WhiteSpace::Pre)),
+                ("pre-wrap", Value::WhiteSpace(WhiteSpace::PreWrap)),
+                ("break-spaces", Value::WhiteSpace(WhiteSpace::PreWrap)),
+                ("pre-line", Value::WhiteSpace(WhiteSpace::PreLine)),
+            ],
+        )?,
+        Longhand::ListStyle => list_style(&mut cursor)?,
+        Longhand::BoxSizing => keyword(
+            &mut cursor,
+            &[("border-box", Value::BorderBox(true)), ("content-box", Value::BorderBox(false))],
+        )?,
+    };
+    if property != Longhand::Display {
+        cursor.skip_whitespace();
+        if !cursor.is_empty() {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+fn keyword(cursor: &mut Cursor, options: &[(&str, Value)]) -> Option<Value> {
+    let Some(Token::Ident(word)) = cursor.peek() else { return None };
+    let (_, value) = options.iter().find(|(k, _)| k.eq_ignore_ascii_case(word))?;
+    cursor.next();
+    Some(value.clone())
+}
+
+/// One to four values, expanded to the four sides.
+fn sides(
+    mut cursor: Cursor,
+    property: fn(u8) -> Longhand,
+    parse: fn(&mut Cursor) -> Option<Value>,
+) -> Parsed {
+    let mut values = Vec::new();
+    while !cursor.is_empty() {
+        values.push(parse(&mut cursor)?);
+        cursor.skip_whitespace();
+    }
+    let order = match values.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        4 => [0, 1, 2, 3],
+        _ => return None,
+    };
+    Some((0..4).map(|side| (property(side), values[order[side as usize]].clone())).collect())
+}
+
+fn length(cursor: &mut Cursor) -> Option<Length> {
+    let length = match cursor.peek()? {
+        Token::Number(n) if *n == 0.0 => Length::Px(0.0),
+        Token::Percentage(p) => Length::Percent(*p),
+        Token::Dimension(n, unit) => match unit.as_str() {
+            "px" => Length::Px(*n),
+            "em" => Length::Em(*n),
+            "rem" => Length::Rem(*n),
+            "ex" | "ch" => Length::Ex(*n),
+            "vw" | "svw" | "lvw" | "dvw" => Length::Vw(*n),
+            "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
+            "vmin" => Length::Vmin(*n),
+            "vmax" => Length::Vmax(*n),
+            "in" => Length::Px(n * 96.0),
+            "cm" => Length::Px(n * 96.0 / 2.54),
+            "mm" => Length::Px(n * 96.0 / 25.4),
+            "pt" => Length::Px(n * 96.0 / 72.0),
+            "pc" => Length::Px(n * 16.0),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    cursor.next();
+    Some(length)
+}
+
+fn non_negative(cursor: &mut Cursor) -> Option<Value> {
+    let mut ahead = *cursor;
+    let length = length(&mut ahead)?;
+    let (Length::Px(n)
+    | Length::Em(n)
+    | Length::Rem(n)
+    | Length::Ex(n)
+    | Length::Vw(n)
+    | Length::Vh(n)
+    | Length::Vmin(n)
+    | Length::Vmax(n)
+    | Length::Percent(n)) = length;
+    if n < 0.0 {
+        return None;
+    }
+    *cursor = ahead;
+    Some(Value::Length(length))
+}
+
+fn length_or_auto(cursor: &mut Cursor) -> Option<Value> {
+    length(cursor).map(Value::Length).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
+}
+
+fn color(cursor: &mut Cursor) -> Option<Value> {
+    Color::parse(cursor)
+        .map(Value::Color)
+        .or_else(|| keyword(cursor, &[("currentcolor", Value::CurrentColor)]))
+}
+
+/// Flex, grid and table containers are laid out as plain blocks for now.
+fn display(mut cursor: Cursor) -> Option<Value> {
+    let mut words = Vec::new();
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Ident(word) => words.push(word.to_ascii_lowercase()),
+            Token::Whitespace => {}
+            _ => return None,
+        }
+    }
+    Some(Value::Display(match words.join(" ").as_str() {
+        "none" => Display::None,
+        "contents" => Display::Contents,
+        "inline" => Display::Inline,
+        "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
+        "list-item" => Display::ListItem,
+        "block" | "flow-root" | "flex" | "grid" | "table" | "table-row" | "table-cell"
+        | "table-row-group" | "table-header-group" | "table-footer-group" | "table-caption"
+        | "block flex" | "block grid" | "block flow" => Display::Block,
+        "table-column" | "table-column-group" => Display::None,
+        _ => return None,
+    }))
+}
+
+fn border_width(cursor: &mut Cursor) -> Option<Value> {
+    let px = |n| Value::Length(Length::Px(n));
+    if matches!(cursor.peek(), Some(Token::Percentage(_))) {
+        return None;
+    }
+    non_negative(cursor)
+        .or_else(|| keyword(cursor, &[("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))]))
+}
+
+fn border_style(cursor: &mut Cursor) -> Option<Value> {
+    let style = Value::BorderStyle;
+    keyword(
+        cursor,
+        &[
+            ("none", style(BorderStyle::None)),
+            ("hidden", style(BorderStyle::None)),
+            ("solid", style(BorderStyle::Solid)),
+            ("dashed", style(BorderStyle::Dashed)),
+            ("dotted", style(BorderStyle::Dotted)),
+            ("double", style(BorderStyle::Double)),
+            ("groove", style(BorderStyle::Solid)),
+            ("ridge", style(BorderStyle::Solid)),
+            ("inset", style(BorderStyle::Solid)),
+            ("outset", style(BorderStyle::Solid)),
+        ],
+    )
+}
+
+/// `border` and its per-side forms: a width, style and color in any order.
+fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let (mut width, mut style, mut line_color) = (None, None, None);
+    if cursor.is_empty() {
+        return None;
+    }
+    while !cursor.is_empty() {
+        if width.is_none()
+            && let Some(value) = border_width(&mut cursor)
+        {
+            width = Some(value);
+        } else if style.is_none()
+            && let Some(value) = border_style(&mut cursor)
+        {
+            style = Some(value);
+        } else if line_color.is_none()
+            && let Some(value) = color(&mut cursor)
+        {
+            line_color = Some(value);
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    let pick = |target: &Longhand| match target {
+        Longhand::BorderWidth(_) => width.clone(),
+        Longhand::BorderStyle(_) => style.clone(),
+        _ => line_color.clone(),
+    };
+    Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
+}
+
+/// Only the color is kept; images, positions and repeats are skipped.
+fn background(mut cursor: Cursor) -> Parsed {
+    let mut found = Value::Initial;
+    while !cursor.is_empty() {
+        if let Some(value) = color(&mut cursor) {
+            found = value;
+        } else if let Some(Token::Function(_)) = cursor.next() {
+            cursor.block(&Token::CloseParen);
+        }
+    }
+    Some(vec![(Longhand::BackgroundColor, found)])
+}
+
+fn font(mut cursor: Cursor) -> Parsed {
+    let (mut style, mut weight) = (Value::Initial, Value::Initial);
+    let size = loop {
+        cursor.skip_whitespace();
+        if keyword(&mut cursor, &[("normal", Value::Initial)]).is_some() {
+        } else if let Some(value) = font_style(&mut cursor) {
+            style = value;
+        } else if let Some(value) = font_weight(&mut cursor) {
+            weight = value;
+        } else {
+            break font_size(&mut cursor)?;
+        }
+    };
+    cursor.skip_whitespace();
+    let height = if cursor.eat(&Token::Delim('/')) {
+        cursor.skip_whitespace();
+        line_height(&mut cursor)?
+    } else {
+        Value::Initial
+    };
+    Some(vec![
+        (Longhand::FontStyle, style),
+        (Longhand::FontWeight, weight),
+        (Longhand::FontSize, size),
+        (Longhand::LineHeight, height),
+        (Longhand::FontFamily, font_family(cursor)?),
+    ])
+}
+
+fn font_size(cursor: &mut Cursor) -> Option<Value> {
+    let px = |n| Value::Length(Length::Px(n));
+    non_negative(cursor).or_else(|| {
+        keyword(
+            cursor,
+            &[
+                ("xx-small", px(9.0)),
+                ("x-small", px(10.0)),
+                ("small", px(13.0)),
+                ("medium", px(16.0)),
+                ("large", px(18.0)),
+                ("x-large", px(24.0)),
+                ("xx-large", px(32.0)),
+                ("xxx-large", px(48.0)),
+                ("smaller", Value::Smaller),
+                ("larger", Value::Larger),
+            ],
+        )
+    })
+}
+
+fn font_weight(cursor: &mut Cursor) -> Option<Value> {
+    if let Some(Token::Number(n)) = cursor.peek() {
+        if !(1.0..=1000.0).contains(n) {
+            return None;
+        }
+        cursor.next();
+        return Some(Value::FontWeight(*n as u16));
+    }
+    keyword(
+        cursor,
+        &[
+            ("normal", Value::FontWeight(400)),
+            ("bold", Value::FontWeight(700)),
+            ("bolder", Value::Bolder),
+            ("lighter", Value::Lighter),
+        ],
+    )
+}
+
+fn font_style(cursor: &mut Cursor) -> Option<Value> {
+    keyword(
+        cursor,
+        &[
+            ("normal", Value::FontStyle(FontStyle::Normal)),
+            ("italic", Value::FontStyle(FontStyle::Italic)),
+            ("oblique", Value::FontStyle(FontStyle::Italic)),
+        ],
+    )
+}
+
+fn line_height(cursor: &mut Cursor) -> Option<Value> {
+    if let Some(Token::Number(n)) = cursor.peek() {
+        if *n < 0.0 {
+            return None;
+        }
+        cursor.next();
+        return Some(Value::LineHeight(LineHeight::Number(*n)));
+    }
+    non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::LineHeight(LineHeight::Normal))]))
+}
+
+fn font_family(cursor: Cursor) -> Option<Value> {
+    let mut families = Vec::new();
+    for mut part in cursor.split_commas() {
+        part.skip_whitespace();
+        let mut words = Vec::new();
+        let mut quoted = false;
+        while let Some(token) = part.next() {
+            match token {
+                Token::String(name) if words.is_empty() => {
+                    quoted = true;
+                    words.push(name.as_str());
+                }
+                Token::Ident(word) if !quoted => words.push(word),
+                Token::Whitespace => {}
+                _ => return None,
+            }
+        }
+        if words.is_empty() {
+            return None;
+        }
+        let name = words.join(" ");
+        families.push(match name.to_ascii_lowercase().as_str() {
+            _ if quoted => FontFamily::Named(name),
+            "serif" | "ui-serif" => FontFamily::Serif,
+            "sans-serif" | "ui-sans-serif" => FontFamily::SansSerif,
+            "monospace" | "ui-monospace" => FontFamily::Monospace,
+            "cursive" => FontFamily::Cursive,
+            "fantasy" => FontFamily::Fantasy,
+            "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
+            _ => FontFamily::Named(name),
+        });
+    }
+    Some(Value::FontFamily(families.into()))
+}
+
+fn text_decoration(mut cursor: Cursor) -> Option<Value> {
+    let (mut underline, mut line_through) = (false, false);
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Ident(word) if word.eq_ignore_ascii_case("underline") => underline = true,
+            Token::Ident(word) if word.eq_ignore_ascii_case("line-through") => line_through = true,
+            Token::Function(_) => {
+                cursor.block(&Token::CloseParen);
+            }
+            _ => {}
+        }
+    }
+    Some(Value::TextDecoration { underline, line_through })
+}
+
+fn list_style(cursor: &mut Cursor) -> Option<Value> {
+    let style = Value::ListStyle;
+    keyword(
+        cursor,
+        &[
+            ("none", style(ListStyle::None)),
+            ("disc", style(ListStyle::Disc)),
+            ("circle", style(ListStyle::Circle)),
+            ("square", style(ListStyle::Square)),
+            ("decimal", style(ListStyle::Decimal)),
+            ("lower-alpha", style(ListStyle::LowerAlpha)),
+            ("lower-latin", style(ListStyle::LowerAlpha)),
+            ("upper-alpha", style(ListStyle::UpperAlpha)),
+            ("upper-latin", style(ListStyle::UpperAlpha)),
+        ],
+    )
+}
+
+fn list_style_shorthand(mut cursor: Cursor) -> Parsed {
+    let mut found = Value::Initial;
+    while !cursor.is_empty() {
+        match list_style(&mut cursor) {
+            Some(value) => found = value,
+            None => {
+                cursor.next();
+            }
+        }
+    }
+    Some(vec![(Longhand::ListStyle, found)])
+}

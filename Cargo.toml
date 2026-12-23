@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+spook-dom = { path = "crates/dom" }
+spook-html = { path = "crates/html" }
+spook-css = { path = "crates/css" }
+spook-text = { path = "crates/text" }
+spook-layout = { path = "crates/layout" }
+spook-graphics = { path = "crates/graphics" }
+spook-svg = { path = "crates/svg" }
+spook-net = { path = "crates/net" }
+spook-engine = { path = "crates/engine" }
+
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
+harfrust = "0.16"
+skrifa = "0.50"
+tiny-skia = "0.12"
+unicode-linebreak = "0.1"
+png = "0.18"
+softbuffer = "0.4"
+ureq = "3.6"
+url = "2.5"
+winit = "0.30"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

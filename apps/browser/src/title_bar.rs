@@ -1,0 +1,90 @@
+//! The strip along the top of the window that holds the tabs.
+
+use winit::window::{Window, WindowAttributes};
+
+/// Where the toolbar can draw, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleBar {
+    pub height: f32,
+    /// Space on the left taken by the system's window buttons.
+    pub inset: f32,
+}
+
+impl Default for TitleBar {
+    fn default() -> Self {
+        Self { height: 46.0, inset: 12.0 }
+    }
+}
+
+/// On macOS the toolbar is drawn in the title bar itself. Elsewhere the window
+/// keeps the system's title bar, and the toolbar goes under it.
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use super::{TitleBar, Window, WindowAttributes};
+
+    pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+        attributes
+    }
+
+    pub fn install(_: &Window) {}
+
+    pub fn measure(_: &Window) -> TitleBar {
+        TitleBar::default()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use super::{TitleBar, Window, WindowAttributes};
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
+    use winit::platform::macos::WindowAttributesExtMacOS;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+        attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+    }
+
+    #[allow(unsafe_code)]
+    fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+        // AppKit objects may only be touched on the main thread.
+        MainThreadMarker::new()?;
+        let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
+        // SAFETY: winit documents this as a pointer to its live NSView, which
+        // `window` keeps alive for the duration of this call.
+        let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+        view.window()
+    }
+
+    /// An empty toolbar makes the title bar taller and centers the window
+    /// buttons in it.
+    pub fn install(window: &Window) {
+        if let (Some(window), Some(main)) = (ns_window(window), MainThreadMarker::new()) {
+            window.setToolbar(Some(&NSToolbar::init(NSToolbar::alloc(main))));
+            window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        }
+    }
+
+    pub fn measure(window: &Window) -> TitleBar {
+        let fallback = TitleBar::default();
+        // The buttons are hidden with the title bar in full screen.
+        if window.fullscreen().is_some() {
+            return fallback;
+        }
+        let button = ns_window(window).and_then(|w| {
+            let button = w.standardWindowButton(NSWindowButton::ZoomButton)?;
+            let frame = button.convertRect_toView(button.bounds(), None);
+            Some((frame, w.frame().size.height))
+        });
+        let Some((frame, window_height)) = button else { return fallback };
+        // Window coordinates start at the bottom left.
+        let center = window_height - (frame.origin.y + frame.size.height / 2.0);
+        TitleBar {
+            height: (center as f32 * 2.0).clamp(36.0, 60.0),
+            inset: (frame.origin.x + frame.size.width) as f32 + 18.0,
+        }
+    }
+}
+
+pub use system::{attributes, install, measure};

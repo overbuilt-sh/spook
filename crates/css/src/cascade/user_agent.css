@@ -1,0 +1,59 @@
+/* https://html.spec.whatwg.org/multipage/rendering.html */
+
+html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
+fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend,
+main, menu, nav, ol, p, pre, search, section, summary, ul, optgroup, option,
+table, caption, thead, tbody, tfoot, tr, td, th { display: block }
+
+area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
+source, track, audio, video, canvas, iframe, object, embed, colgroup, col, dialog,
+select > :not(:first-child), [hidden], input[type="hidden" i] { display: none }
+
+body { margin: 8px }
+p, blockquote, figure, dl, ul, ol, menu, pre { margin: 1em 0 }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+dd { margin-left: 40px }
+ul, ol, menu { padding-left: 40px }
+ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
+li { display: list-item }
+ul, menu { list-style-type: disc }
+ol { list-style-type: decimal }
+ul ul, ol ul { list-style-type: circle }
+ul ul ul, ol ol ul, ul ol ul, ol ul ul { list-style-type: square }
+
+h1 { font-size: 2em; margin: .67em 0 }
+h2 { font-size: 1.5em; margin: .83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: .83em; margin: 1.67em 0 }
+h6 { font-size: .67em; margin: 2.33em 0 }
+h1, h2, h3, h4, h5, h6, b, strong, th { font-weight: bold }
+
+i, em, cite, var, dfn, address { font-style: italic }
+u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
+a:link { color: #0000ee; text-decoration: underline }
+code, kbd, samp, tt, pre, textarea { font-family: monospace }
+code, kbd, samp, tt, pre { font-size: 13px }
+pre code { font-size: 1em }
+pre, textarea { white-space: pre }
+small { font-size: smaller }
+big { font-size: larger }
+sub, sup { font-size: smaller }
+mark { background-color: yellow; color: black }
+center, caption, th { text-align: center }
+svg { display: inline-block }
+nobr { white-space: nowrap }
+hr { border: 1px solid gray; margin: .5em 0; color: gray }
+
+button, input, select, textarea {
+  display: inline-block; font-size: 13.333px; font-family: system-ui; color: black;
+  border: 1px solid #767676; border-radius: 4px; padding: 2px 6px; background-color: white;
+  text-align: left; min-height: 1.3em
+}
+button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
+  background-color: #efefef; text-align: center
+}
+input { min-width: 140px }
+input[type="submit" i], input[type="button" i], input[type="reset" i],
+input[type="checkbox" i], input[type="radio" i] { min-width: 13px }

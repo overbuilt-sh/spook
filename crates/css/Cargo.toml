@@ -1,0 +1,16 @@
+[package]
+name = "spook-css"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "CSS syntax, selectors, cascade and computed values"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-dom.workspace = true
+
+[dev-dependencies]
+spook-html.workspace = true

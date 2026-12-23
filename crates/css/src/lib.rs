@@ -1,0 +1,21 @@
+//! CSS: syntax, selectors, the cascade and computed values.
+//!
+//! References: <https://drafts.csswg.org/css-syntax/>,
+//! <https://drafts.csswg.org/selectors/>, <https://drafts.csswg.org/css-cascade/>
+//!
+//! Known gaps: custom properties, `calc()`, layers, containers, `:has()`,
+//! dynamic pseudo-classes and pseudo-element boxes. Declarations and rules that
+//! use them are dropped, as the specs require for anything unsupported.
+
+mod cascade;
+mod selectors;
+mod syntax;
+mod values;
+
+pub use cascade::{ComputedStyle, Edges, StyleEngine, StyleMap, Viewport};
+pub use selectors::{SelectorList, Specificity, parse_selector_list};
+pub use syntax::{Stylesheet, parse_stylesheet};
+pub use values::{
+    BorderStyle, Color, Display, FontFamily, FontStyle, LengthPercentage, LineHeight, ListStyle, Size,
+    TextAlign, VerticalAlign, WhiteSpace,
+};

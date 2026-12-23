@@ -1,0 +1,16 @@
+[package]
+name = "spook-svg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Draws SVG elements"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-css.workspace = true
+spook-dom.workspace = true
+spook-graphics.workspace = true
+spook-text.workspace = true

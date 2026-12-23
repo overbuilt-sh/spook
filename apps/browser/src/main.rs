@@ -1,0 +1,246 @@
+//! `spook-browser [address or file]`
+
+mod browser;
+mod title_bar;
+mod toolbar;
+
+use browser::{Browser, Command};
+use spook_engine::parse_address;
+use std::error::Error;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, OwnedDisplayHandle};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Window, WindowId};
+
+/// How far one arrow key press or wheel notch scrolls.
+const LINE: f32 = 40.0;
+
+struct App {
+    context: softbuffer::Context<OwnedDisplayHandle>,
+    view: Option<View>,
+    browser: Browser,
+    modifiers: ModifiersState,
+    cursor: (f32, f32),
+    /// When the title bar was last pressed.
+    grabbed: Option<Instant>,
+    pixels: Vec<u8>,
+    error: Option<Box<dyn Error>>,
+}
+
+struct View {
+    window: Rc<Window>,
+    surface: softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let event_loop = EventLoop::new()?;
+    let proxy = event_loop.create_proxy();
+    let mut browser = Browser::new(Arc::new(move || {
+        // This only fails once the event loop is gone.
+        let _ = proxy.send_event(());
+    }));
+    match std::env::args().nth(1) {
+        Some(address) => {
+            let url = parse_address(&address).ok_or("that is not an address or a file")?;
+            browser.page().navigate(url);
+        }
+        None => browser.editing = Some(String::new()),
+    }
+    let mut app = App {
+        context: softbuffer::Context::new(event_loop.owned_display_handle())?,
+        view: None,
+        browser,
+        modifiers: ModifiersState::empty(),
+        cursor: (0.0, 0.0),
+        grabbed: None,
+        pixels: Vec::new(),
+        error: None,
+    };
+    event_loop.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
+}
+
+impl App {
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
+        let attributes = title_bar::attributes(Window::default_attributes())
+            .with_title("Spook")
+            .with_inner_size(LogicalSize::new(1100.0, 780.0));
+        let window = Rc::new(event_loop.create_window(attributes)?);
+        title_bar::install(&window);
+        let surface = softbuffer::Surface::new(&self.context, window.clone())?;
+        self.view = Some(View { window, surface });
+        self.resize();
+        Ok(())
+    }
+
+    fn resize(&mut self) {
+        if let Some(view) = &self.view {
+            let size = view.window.inner_size().to_logical::<f32>(view.window.scale_factor());
+            self.browser.resize(size.width, size.height, title_bar::measure(&view.window));
+        }
+        self.redraw();
+    }
+
+    fn redraw(&mut self) {
+        if let Some(view) = &self.view {
+            let title = self.browser.page().title();
+            view.window.set_title(if title.is_empty() { "Spook" } else { title });
+            view.window.request_redraw();
+        }
+    }
+
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some(view) = &mut self.view else { return Ok(()) };
+        let size = view.window.inner_size();
+        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return Ok(());
+        };
+        self.pixels.resize(size.width as usize * size.height as usize * 4, 0);
+        let scale = view.window.scale_factor() as f32;
+        self.browser.draw(&mut self.pixels, size.width, size.height, scale);
+
+        view.surface.resize(width, height)?;
+        let mut buffer = view.surface.buffer_mut()?;
+        for (to, [r, g, b, _]) in buffer.iter_mut().zip(self.pixels.as_chunks::<4>().0) {
+            *to = u32::from_be_bytes([0, *r, *g, *b]);
+        }
+        view.window.pre_present_notify();
+        buffer.present()?;
+        Ok(())
+    }
+
+    /// Moves the window, or zooms it on a double click.
+    fn grab(&mut self) {
+        let Some(view) = &self.view else { return };
+        let now = Instant::now();
+        let double = self.grabbed.is_some_and(|before| now - before < Duration::from_millis(400));
+        self.grabbed = (!double).then_some(now);
+        if double {
+            view.window.set_maximized(!view.window.is_maximized());
+        } else if let Err(error) = view.window.drag_window() {
+            eprintln!("could not move the window: {error}");
+        }
+    }
+
+    fn run(&mut self, command: Command, event_loop: &ActiveEventLoop) {
+        if self.browser.run(command) {
+            event_loop.exit();
+        }
+        self.redraw();
+    }
+
+    fn scroll(&mut self, delta: f32) {
+        if self.browser.page().scroll_by(delta) {
+            self.redraw();
+        }
+    }
+
+    fn key(&mut self, key: &Key, text: Option<&str>, event_loop: &ActiveEventLoop) {
+        let shortcut =
+            if cfg!(target_os = "macos") { self.modifiers.super_key() } else { self.modifiers.control_key() };
+        if shortcut {
+            let Key::Character(key) = key else { return };
+            let command = match key.as_str() {
+                "t" => Command::NewTab,
+                "w" => Command::CloseTab(self.browser.active),
+                "l" => Command::EditAddress,
+                "r" => Command::Reload,
+                "[" => Command::Back,
+                "]" => Command::Forward,
+                digit => match digit.parse::<usize>() {
+                    Ok(number @ 1..=9) => Command::SelectTab(number - 1),
+                    _ => return,
+                },
+            };
+            return self.run(command, event_loop);
+        }
+        if let Some(address) = &mut self.browser.editing {
+            match key {
+                Key::Named(NamedKey::Enter) => self.browser.submit_address(),
+                Key::Named(NamedKey::Escape) => self.browser.editing = None,
+                Key::Named(NamedKey::Backspace) => {
+                    address.pop();
+                }
+                _ => address.extend(text.unwrap_or("").chars().filter(|c| !c.is_control())),
+            }
+            return self.redraw();
+        }
+        let page = self.browser.page().viewport_height() * 0.9;
+        match key {
+            Key::Named(NamedKey::ArrowDown) => self.scroll(LINE),
+            Key::Named(NamedKey::ArrowUp) => self.scroll(-LINE),
+            Key::Named(NamedKey::Space) if self.modifiers.shift_key() => self.scroll(-page),
+            Key::Named(NamedKey::PageDown | NamedKey::Space) => self.scroll(page),
+            Key::Named(NamedKey::PageUp) => self.scroll(-page),
+            Key::Named(NamedKey::Home) => self.scroll(f32::MIN),
+            Key::Named(NamedKey::End) => self.scroll(f32::MAX),
+            _ => {}
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.view.is_none()
+            && let Err(error) = self.open(event_loop)
+        {
+            self.error = Some(error);
+            event_loop.exit();
+        }
+    }
+
+    /// Woken by a page that finished loading.
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+        if self.browser.poll() {
+            self.redraw();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.draw() {
+                    self.error = Some(error);
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(view) = &self.view else { return };
+                let position = position.to_logical::<f32>(view.window.scale_factor());
+                self.cursor = (position.x, position.y);
+                let clickable = self.browser.is_clickable(position.x, position.y);
+                view.window.set_cursor(if clickable { CursorIcon::Pointer } else { CursorIcon::Default });
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                let (x, y) = self.cursor;
+                if self.browser.is_handle(x, y) {
+                    return self.grab();
+                }
+                match self.browser.click(x, y) {
+                    Some(command) => self.run(command, event_loop),
+                    None => self.redraw(),
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self.view.as_ref().map_or(1.0, |v| v.window.scale_factor());
+                self.scroll(match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => -lines * LINE,
+                    MouseScrollDelta::PixelDelta(position) => -position.to_logical::<f32>(scale).y,
+                });
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(&event.logical_key, event.text.as_deref(), event_loop);
+            }
+            _ => {}
+        }
+    }
+}

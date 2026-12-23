@@ -1,0 +1,13 @@
+//! The document tree.
+//!
+//! Nodes live in an arena and are addressed by [`NodeId`], a slot index plus a
+//! generation. A handle to a removed node goes stale instead of dangling or
+//! silently pointing at whatever reused the slot.
+//!
+//! Reference: <https://dom.spec.whatwg.org/>
+
+mod document;
+mod node;
+
+pub use document::{Ancestors, Children, Descendants, Document};
+pub use node::{Attribute, Element, NodeData, NodeId};

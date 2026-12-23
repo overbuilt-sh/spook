@@ -1,0 +1,20 @@
+[package]
+name = "spook-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The public embedding API: pages, navigation and rendering"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-css.workspace = true
+spook-dom.workspace = true
+spook-graphics.workspace = true
+spook-html.workspace = true
+spook-layout.workspace = true
+spook-net.workspace = true
+spook-svg.workspace = true
+spook-text.workspace = true

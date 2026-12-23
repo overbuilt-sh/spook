@@ -1,0 +1,171 @@
+use spook_css::{StyleEngine, Viewport, parse_stylesheet};
+use spook_dom::{Document, NodeId};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, layout};
+use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
+use std::rc::Rc;
+
+/// Every character is half an em wide; lines are exactly one em tall.
+struct FixedFont;
+
+impl TextShaper for FixedFont {
+    fn metrics(&self, font: &FontRequest) -> FontMetrics {
+        FontMetrics { ascent: font.size * 0.75, descent: font.size * 0.25, line_gap: 0.0 }
+    }
+    fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
+        Rc::new(ShapedText { width: text.chars().count() as f32 * font.size / 2.0, runs: vec![] })
+    }
+}
+
+const RESET: &str = "body,p,ul,div{margin:0;padding:0} body{font-size:20px}";
+
+fn run(css: &str, body: &str) -> (Document, LayoutTree) {
+    let doc = spook_html::parse(body);
+    let viewport = Viewport { width: 200.0, height: 100.0 };
+    let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
+    let styles = StyleEngine::new(&sheets).style(&doc, viewport);
+    let tree = layout(&doc, &styles, viewport, &FixedFont);
+    (doc, tree)
+}
+
+/// Absolute [x, y, width, height] of every fragment that `pick` accepts.
+fn collect(fragment: &Fragment, x: f32, y: f32, pick: &dyn Fn(&Fragment) -> bool, out: &mut Vec<[f32; 4]>) {
+    let rect = fragment.rect.translate(x, y);
+    if pick(fragment) {
+        out.push([rect.x, rect.y, rect.width, rect.height].map(|n| (n * 100.0).round() / 100.0));
+    }
+    for child in &fragment.children {
+        collect(child, rect.x, rect.y, pick, out);
+    }
+}
+
+fn boxes(css: &str, body: &str, id: &str) -> Vec<[f32; 4]> {
+    let (doc, tree) = run(css, body);
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some(id));
+    let mut out = Vec::new();
+    let pick = |f: &Fragment| f.node.is_some_and(is) && matches!(f.content, FragmentContent::Box);
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut out);
+    out
+}
+
+fn texts(css: &str, body: &str) -> Vec<[f32; 4]> {
+    let (_, tree) = run(css, body);
+    let mut out = Vec::new();
+    let pick = |f: &Fragment| matches!(f.content, FragmentContent::Text { .. }) && f.rect.width > 0.0;
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut out);
+    out
+}
+
+#[test]
+fn widths_and_auto_margins() {
+    assert_eq!(boxes("", "<div id=t>a", "t"), [[0.0, 0.0, 200.0, 20.0]]);
+    let css = "#t{width:100px;margin:0 auto;padding:5px;border:1px solid}";
+    assert_eq!(boxes(css, "<div id=t>a", "t"), [[44.0, 0.0, 112.0, 32.0]]);
+    let css = "#t{width:50%;box-sizing:border-box;padding:5px;margin-left:auto}";
+    assert_eq!(boxes(css, "<div id=t>a", "t"), [[100.0, 0.0, 100.0, 30.0]]);
+    let css = "#t{max-width:50px;min-height:40px}";
+    assert_eq!(boxes(css, "<div id=t>a", "t"), [[0.0, 0.0, 50.0, 40.0]]);
+}
+
+#[test]
+fn sibling_margins_collapse() {
+    let html = "<div>a</div><div id=t>b</div>";
+    assert_eq!(boxes("div{margin:10px 0 30px}", html, "t")[0][1], 60.0);
+    assert_eq!(boxes("div{margin-bottom:30px} #t{margin-top:-10px}", html, "t")[0][1], 40.0);
+}
+
+#[test]
+fn margins_collapse_through_parents_and_empty_boxes() {
+    let html = "<div>a</div><div class=o><div class=e></div><div id=t>b</div></div><div id=u>c</div>";
+    let css = ".o{margin:10px 0} .e{margin:15px 0} #t{margin:25px 0}";
+    assert_eq!(boxes(css, html, "t")[0][1], 45.0);
+    assert_eq!(boxes(css, html, "u")[0][1], 90.0);
+    // Padding on the parent keeps the margin inside.
+    assert_eq!(boxes(&format!("{css} .o{{padding:1px}}"), html, "t")[0][1], 56.0);
+}
+
+#[test]
+fn text_wraps_at_words() {
+    // 10px per character, 200px lines: "aaaa bbbb cccc dddd " is exactly 20.
+    let lines = texts("", "<p>aaaa bbbb cccc dddd eeee");
+    assert_eq!(lines.last(), Some(&[0.0, 20.0, 40.0, 20.0]));
+    assert_eq!(lines.iter().filter(|l| l[1] == 0.0).count(), 4);
+    assert!(texts("p{white-space:nowrap}", "<p>aaaa bbbb cccc dddd eeee").iter().all(|l| l[1] == 0.0));
+}
+
+#[test]
+fn white_space_collapses_across_elements() {
+    let words = texts("", "<p>  a <b> b </b> c  ");
+    assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
+    assert_eq!(words[2][2], 10.0);
+    assert_eq!(texts("", "<pre style='font-size:20px'>a  b\n\nc</pre>").last().unwrap()[1], 60.0);
+}
+
+#[test]
+fn alignment_and_line_breaks() {
+    assert_eq!(
+        texts("p{text-align:center}", "<p>aa bb "),
+        [[75.0, 0.0, 30.0, 20.0], [105.0, 0.0, 20.0, 20.0]]
+    );
+    assert_eq!(texts("p{text-align:right}", "<p>aa<br><br>bb").last(), Some(&[180.0, 40.0, 20.0, 20.0]));
+}
+
+#[test]
+fn inline_boxes_split_across_lines() {
+    let css = "#t{padding:0 10px;border:solid 0;border-width:0 5px}";
+    let html = "<p>aaaaaaaa <span id=t>bbbbbb cccccc</span>";
+    assert_eq!(boxes(css, html, "t"), [[90.0, 0.0, 75.0, 20.0], [0.0, 20.0, 75.0, 20.0]]);
+}
+
+#[test]
+fn blocks_inside_inlines() {
+    let html = "<div>a<span>b<div id=t>c</div>d</span>e</div>";
+    assert_eq!(boxes("", html, "t"), [[0.0, 20.0, 200.0, 20.0]]);
+    assert_eq!(texts("", html).last(), Some(&[10.0, 40.0, 10.0, 20.0]));
+}
+
+#[test]
+fn inline_blocks_shrink_to_fit_and_share_the_baseline() {
+    let css = "#t{display:inline-block;padding:10px}";
+    assert_eq!(boxes(css, "<p>aa <span id=t>bb cc</span>", "t"), [[30.0, 0.0, 70.0, 40.0]]);
+    assert_eq!(texts(css, "<p>aa <span id=t>bb cc</span>")[0], [0.0, 10.0, 30.0, 20.0]);
+}
+
+#[test]
+fn line_height_centers_text() {
+    assert_eq!(texts("p{line-height:2}", "<p>a"), [[0.0, 10.0, 10.0, 20.0]]);
+    assert_eq!(boxes("p{line-height:30px}", "<p id=t>a", "t")[0][3], 30.0);
+}
+
+#[test]
+fn list_markers_hang_left() {
+    let markers = texts("ol{margin:0}", "<ol start=9><li>a<li>b</ol>");
+    assert_eq!(markers.iter().map(|m| m[0]).collect::<Vec<_>>(), [40.0, 10.0, 40.0, 0.0]);
+}
+
+#[test]
+fn pictures_keep_their_proportions() {
+    let svg = "<p><svg id=t viewBox='0 0 20 10' width=40></svg>";
+    assert_eq!(boxes("", svg, "t"), [[0.0, 0.0, 40.0, 20.0]]);
+    assert_eq!(boxes("#t{height:50px}", svg, "t")[0][2..], [100.0, 50.0]);
+    assert_eq!(boxes("#t{width:10px}", svg, "t")[0][2..], [10.0, 5.0]);
+}
+
+#[test]
+fn vertical_align_middle_centers_tall_boxes() {
+    let css = "#t{display:inline-block;vertical-align:middle;width:9px;height:40px}";
+    // The box's middle is a quarter em above the baseline.
+    assert_eq!(boxes(css, "<p>a<span id=t></span>", "t"), [[10.0, 0.0, 9.0, 40.0]]);
+    assert_eq!(texts(css, "<p>a<span id=t></span>")[0][1], 10.0);
+}
+
+#[test]
+fn page_height() {
+    assert_eq!(run("", "a").1.height, 100.0);
+    assert_eq!(run("div{height:300px;margin-bottom:7px}", "<div>").1.height, 307.0);
+}
+
+#[test]
+fn deep_nesting_is_not_exponential() {
+    let html = "<span style='display:inline-block'>".repeat(300) + "x";
+    assert_eq!(texts("", &html).len(), 1);
+}

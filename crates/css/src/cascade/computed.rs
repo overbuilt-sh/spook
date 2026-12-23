@@ -1,0 +1,337 @@
+use super::Viewport;
+use crate::values::{
+    BorderStyle, Color, Declaration, Display, FontFamily, FontStyle, Length, LengthPercentage, LineHeight,
+    ListStyle, Longhand, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
+};
+use std::rc::Rc;
+
+/// One value per side of a box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges<T> {
+    pub top: T,
+    pub right: T,
+    pub bottom: T,
+    pub left: T,
+}
+
+impl<T: Copy> Edges<T> {
+    pub fn all(value: T) -> Self {
+        Self { top: value, right: value, bottom: value, left: value }
+    }
+
+    pub fn map<U>(self, f: impl Fn(T) -> U) -> Edges<U> {
+        Edges { top: f(self.top), right: f(self.right), bottom: f(self.bottom), left: f(self.left) }
+    }
+
+    fn side(&mut self, side: u8) -> &mut T {
+        match side {
+            0 => &mut self.top,
+            1 => &mut self.right,
+            2 => &mut self.bottom,
+            _ => &mut self.left,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedStyle {
+    // Inherited.
+    pub color: Color,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub font_style: FontStyle,
+    pub font_family: Rc<[FontFamily]>,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub white_space: WhiteSpace,
+    pub list_style: ListStyle,
+    // Decorations are not inherited in the spec, but they do apply to
+    // descendants, which comes to the same thing for inline content.
+    pub underline: bool,
+    pub line_through: bool,
+    // Not inherited.
+    pub display: Display,
+    pub vertical_align: VerticalAlign,
+    pub background_color: Color,
+    pub margin: Edges<Size>,
+    pub padding: Edges<LengthPercentage>,
+    /// Zero wherever the border style is `none`.
+    pub border_width: Edges<f32>,
+    pub border_style: Edges<BorderStyle>,
+    pub border_color: Edges<Color>,
+    pub border_radius: LengthPercentage,
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Size,
+    pub min_height: Size,
+    pub max_width: Size,
+    pub max_height: Size,
+    pub border_box: bool,
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self {
+            color: Color::BLACK,
+            font_size: 16.0,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            font_family: Rc::new([FontFamily::Serif]),
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            white_space: WhiteSpace::Normal,
+            list_style: ListStyle::Disc,
+            underline: false,
+            line_through: false,
+            display: Display::Inline,
+            vertical_align: VerticalAlign::Baseline,
+            background_color: Color::TRANSPARENT,
+            margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
+            padding: Edges::all(LengthPercentage::ZERO),
+            border_width: Edges::all(0.0),
+            border_style: Edges::all(BorderStyle::None),
+            border_color: Edges::all(Color::BLACK),
+            border_radius: LengthPercentage::ZERO,
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::Auto,
+            max_height: Size::Auto,
+            border_box: false,
+        }
+    }
+}
+
+/// `border-width: medium`, the initial value. It only shows once a border
+/// style other than `none` is set.
+const MEDIUM_BORDER: f32 = 3.0;
+
+struct Context<'a> {
+    parent: &'a ComputedStyle,
+    root_font_size: f32,
+    viewport: Viewport,
+}
+
+impl Context<'_> {
+    /// Resolves everything but percentages.
+    fn length(&self, length: Length, font_size: f32) -> LengthPercentage {
+        let Viewport { width, height } = self.viewport;
+        LengthPercentage::Px(match length {
+            Length::Px(n) => n,
+            Length::Em(n) => n * font_size,
+            Length::Rem(n) => n * self.root_font_size,
+            Length::Ex(n) => n * font_size * 0.5,
+            Length::Vw(n) => n * width / 100.0,
+            Length::Vh(n) => n * height / 100.0,
+            Length::Vmin(n) => n * width.min(height) / 100.0,
+            Length::Vmax(n) => n * width.max(height) / 100.0,
+            Length::Percent(n) => return LengthPercentage::Percent(n),
+        })
+    }
+}
+
+impl ComputedStyle {
+    /// A style with `parent`'s inherited properties and initial values for the
+    /// rest. Also the style of anonymous boxes.
+    pub fn inheriting(parent: &Self) -> Self {
+        Self {
+            color: parent.color,
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            font_style: parent.font_style,
+            font_family: parent.font_family.clone(),
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            white_space: parent.white_space,
+            list_style: parent.list_style,
+            underline: parent.underline,
+            line_through: parent.line_through,
+            ..Self::default()
+        }
+    }
+
+    /// `declarations` must be in ascending order of precedence.
+    /// `root_font_size` is `None` when computing the root element itself.
+    pub(super) fn compute(
+        declarations: &[&Declaration],
+        parent: &Self,
+        root_font_size: Option<f32>,
+        viewport: Viewport,
+    ) -> Self {
+        let mut style = Self::inheriting(parent);
+        let mut context = Context { parent, root_font_size: root_font_size.unwrap_or(16.0), viewport };
+        // Font size first, as `em` lengths depend on it, then color for
+        // `currentcolor`, then everything else.
+        for pass in [Longhand::FontSize, Longhand::Color] {
+            if let Some(winner) = declarations.iter().rev().find(|d| d.property == pass) {
+                style.apply(winner, &context);
+            }
+            if root_font_size.is_none() {
+                context.root_font_size = style.font_size;
+            }
+        }
+        // Border colors follow `color` until something sets them.
+        style.border_color = Edges::all(style.color);
+        style.border_width = Edges::all(MEDIUM_BORDER);
+        for declaration in declarations {
+            if !matches!(declaration.property, Longhand::FontSize | Longhand::Color) {
+                style.apply(declaration, &context);
+            }
+        }
+        for side in 0..4 {
+            if *style.border_style.side(side) == BorderStyle::None {
+                *style.border_width.side(side) = 0.0;
+            }
+        }
+        style
+    }
+
+    fn apply(&mut self, declaration: &Declaration, context: &Context) {
+        let property = declaration.property;
+        let inherited = matches!(
+            property,
+            Longhand::Color
+                | Longhand::FontSize
+                | Longhand::FontWeight
+                | Longhand::FontStyle
+                | Longhand::FontFamily
+                | Longhand::LineHeight
+                | Longhand::TextAlign
+                | Longhand::WhiteSpace
+                | Longhand::ListStyle
+        );
+        match &declaration.value {
+            Value::Inherit => self.copy(property, context.parent),
+            Value::Unset if inherited => self.copy(property, context.parent),
+            Value::Initial | Value::Unset => {
+                let initial = Self {
+                    border_color: Edges::all(self.color),
+                    border_width: Edges::all(MEDIUM_BORDER),
+                    ..Self::default()
+                };
+                self.copy(property, &initial);
+            }
+            value => self.set(property, value, context),
+        }
+    }
+
+    fn set(&mut self, property: Longhand, value: &Value, context: &Context) {
+        let font_size = self.font_size;
+        let size = || match value {
+            Value::Length(length) => Size::Fixed(context.length(*length, font_size)),
+            _ => Size::Auto,
+        };
+        let length = || match value {
+            Value::Length(length) => context.length(*length, font_size),
+            _ => LengthPercentage::ZERO,
+        };
+        let color = || match value {
+            Value::Color(color) => *color,
+            _ => self.color,
+        };
+        match (property, value) {
+            (Longhand::Color, Value::Color(color)) => self.color = *color,
+            (Longhand::Color, _) => self.color = context.parent.color,
+            (Longhand::BackgroundColor, _) => self.background_color = color(),
+            (Longhand::BorderColor(side), _) => *self.border_color.side(side) = color(),
+            (Longhand::FontSize, _) => {
+                let parent = context.parent.font_size;
+                self.font_size = match value {
+                    Value::Length(l) => context.length(*l, parent).resolve(parent),
+                    Value::Smaller => parent / 1.2,
+                    Value::Larger => parent * 1.2,
+                    _ => parent,
+                }
+                .clamp(0.0, 10_000.0);
+            }
+            (Longhand::FontWeight, Value::FontWeight(weight)) => self.font_weight = *weight,
+            (Longhand::FontWeight, Value::Bolder) => {
+                self.font_weight = match context.parent.font_weight {
+                    0..350 => 400,
+                    350..550 => 700,
+                    weight => weight.max(900),
+                };
+            }
+            (Longhand::FontWeight, Value::Lighter) => {
+                self.font_weight = match context.parent.font_weight {
+                    weight @ 0..100 => weight,
+                    100..550 => 100,
+                    550..750 => 400,
+                    _ => 700,
+                };
+            }
+            (Longhand::FontStyle, Value::FontStyle(style)) => self.font_style = *style,
+            (Longhand::FontFamily, Value::FontFamily(families)) => self.font_family = families.clone(),
+            (Longhand::LineHeight, Value::LineHeight(height)) => self.line_height = *height,
+            (Longhand::LineHeight, _) => self.line_height = LineHeight::Px(length().resolve(font_size)),
+            (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
+            (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
+            (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = *style,
+            (Longhand::TextDecoration, Value::TextDecoration { underline, line_through }) => {
+                self.underline = *underline;
+                self.line_through = *line_through;
+            }
+            (Longhand::Display, Value::Display(display)) => self.display = *display,
+            (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = *align,
+            (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
+            (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
+            (Longhand::BorderWidth(side), _) => {
+                *self.border_width.side(side) = length().resolve(0.0);
+            }
+            (Longhand::BorderStyle(side), Value::BorderStyle(style)) => {
+                *self.border_style.side(side) = *style;
+            }
+            (Longhand::BorderRadius, _) => self.border_radius = length(),
+            (Longhand::Width, _) => self.width = size(),
+            (Longhand::Height, _) => self.height = size(),
+            (Longhand::MinWidth, _) => self.min_width = size(),
+            (Longhand::MinHeight, _) => self.min_height = size(),
+            (Longhand::MaxWidth, _) => self.max_width = size(),
+            (Longhand::MaxHeight, _) => self.max_height = size(),
+            (Longhand::BoxSizing, Value::BorderBox(border_box)) => self.border_box = *border_box,
+            // The parser never pairs a property with another property's value.
+            _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
+        }
+    }
+
+    fn copy(&mut self, property: Longhand, from: &Self) {
+        match property {
+            Longhand::Display => self.display = from.display,
+            Longhand::Color => self.color = from.color,
+            Longhand::BackgroundColor => self.background_color = from.background_color,
+            Longhand::FontSize => self.font_size = from.font_size,
+            Longhand::FontWeight => self.font_weight = from.font_weight,
+            Longhand::FontStyle => self.font_style = from.font_style,
+            Longhand::FontFamily => self.font_family = from.font_family.clone(),
+            Longhand::LineHeight => self.line_height = from.line_height,
+            Longhand::TextAlign => self.text_align = from.text_align,
+            Longhand::TextDecoration => {
+                self.underline = from.underline;
+                self.line_through = from.line_through;
+            }
+            Longhand::VerticalAlign => self.vertical_align = from.vertical_align,
+            Longhand::WhiteSpace => self.white_space = from.white_space,
+            Longhand::ListStyle => self.list_style = from.list_style,
+            Longhand::Margin(side) => *self.margin.side(side) = *from.margin.clone().side(side),
+            Longhand::Padding(side) => *self.padding.side(side) = *from.padding.clone().side(side),
+            Longhand::BorderWidth(side) => {
+                *self.border_width.side(side) = *from.border_width.clone().side(side);
+            }
+            Longhand::BorderStyle(side) => {
+                *self.border_style.side(side) = *from.border_style.clone().side(side);
+            }
+            Longhand::BorderColor(side) => {
+                *self.border_color.side(side) = *from.border_color.clone().side(side);
+            }
+            Longhand::BorderRadius => self.border_radius = from.border_radius,
+            Longhand::Width => self.width = from.width,
+            Longhand::Height => self.height = from.height,
+            Longhand::MinWidth => self.min_width = from.min_width,
+            Longhand::MinHeight => self.min_height = from.min_height,
+            Longhand::MaxWidth => self.max_width = from.max_width,
+            Longhand::MaxHeight => self.max_height = from.max_height,
+            Longhand::BoxSizing => self.border_box = from.border_box,
+        }
+    }
+}
