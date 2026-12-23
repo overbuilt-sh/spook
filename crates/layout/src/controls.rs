@@ -14,6 +14,14 @@ pub struct ControlText {
     pub is_placeholder: bool,
 }
 
+/// The width of a text control without any style, in letters.
+pub fn columns(document: &Document, node: NodeId) -> Option<u32> {
+    let element = document.element(node).filter(|element| element.is_text_control())?;
+    let name = if element.is_html("textarea") { "cols" } else { "size" };
+    let given = element.attr(name).and_then(|count| count.trim().parse().ok());
+    Some(given.filter(|count| *count > 0).unwrap_or(20))
+}
+
 /// The text that a control shows, or `None` for what is no control or draws
 /// its children.
 pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {

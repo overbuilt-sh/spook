@@ -110,13 +110,8 @@ pub fn hints(document: &Document, id: NodeId, element: &Element) -> Vec<Declarat
                 let style = bullet.unwrap_or(style);
                 write!(css, "list-style-type:{style};")
             }
-            "size" if tag == "input" && element.is_text_control() => match value.parse::<u32>() {
-                Ok(size) if size > 0 => write!(css, "width:{size}ch;"),
-                _ => Ok(()),
-            },
-            "cols" | "rows" if tag == "textarea" => match (value.parse::<u32>(), attribute.name.as_str()) {
-                (Ok(cols), "cols") if cols > 0 => write!(css, "width:{cols}ch;"),
-                (Ok(rows), "rows") if rows > 0 => write!(css, "height:{rows}lh;"),
+            "rows" if tag == "textarea" => match value.parse::<u32>() {
+                Ok(rows) if rows > 0 => write!(css, "height:{rows}lh;"),
                 _ => Ok(()),
             },
             "nowrap" if is_cell => write!(css, "white-space:nowrap;"),

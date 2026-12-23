@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, control_text};
+use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
@@ -25,6 +25,9 @@ pub struct BoxNode {
     pub picture: Option<Rc<str>>,
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
+    /// How many letters a text control has room for by itself, whatever is in
+    /// it.
+    pub columns: Option<u32>,
     /// Whether the content is centered vertically.
     pub is_centered: bool,
     pub cache: Cache,
@@ -136,6 +139,7 @@ impl BoxNode {
             replaced: None,
             picture: None,
             marker: None,
+            columns: None,
             is_centered: false,
             cache: Cache::default(),
         }
@@ -239,6 +243,10 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
+            columns: match source {
+                Source::Element(id) => columns(self.document, id),
+                _ => None,
+            },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             cache: Cache::default(),
         }

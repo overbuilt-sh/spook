@@ -9,7 +9,7 @@ use crate::replaced::{Proportion, stretched, transferred};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::clamp::LineClamp;
 use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
-use spook_text::TextShaper;
+use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -417,7 +417,12 @@ impl Layout<'_> {
         }
         let specified = |size: &Size| match size {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
-            Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
+            Size::MaxContent => Some(match &node.content {
+                BoxContent::Inlines(items) if node.columns.is_some() => {
+                    self.intrinsic_inline(items, style, Intrinsic::Max)
+                }
+                _ => self.intrinsic(node, Intrinsic::Max),
+            }),
             Size::FitContent => Some(self.fit_content(node, available)),
             Size::Stretch => Some(available),
             size => content_size(size, Some(basis.0), inset.left + inset.right, style),
@@ -438,9 +443,10 @@ impl Layout<'_> {
             }
             (least, most) = (least.max(transferred.min), most.min(transferred.max));
         }
+        // Tables only stretch as items, and text controls also between insets.
+        let is_wide = !style.display.is_table() && (node.columns.is_none() || style.position.leaves_flow());
         let width = own.or(by_height).unwrap_or_else(|| match sizing {
-            // Tables only stretch as items.
-            Sizing::Stretch if !style.display.is_table() || style.is_item => available,
+            Sizing::Stretch if is_wide || style.is_item => available,
             _ => self.fit_content(node, available),
         });
         width.min(most).max(least).max(self.least_width(node))
@@ -764,6 +770,9 @@ impl Layout<'_> {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),
+            _ if let Some(columns) = node.columns => {
+                columns as f32 * self.shaper.unit(&node.style.font(), FontUnit::Zero)
+            }
             (_, Some(natural)) => {
                 natural.used_width(&node.style, (None, None), &inset(&node.style, 0.0), None)
             }

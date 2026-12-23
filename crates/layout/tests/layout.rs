@@ -772,3 +772,17 @@ fn controls_with_one_line_center_their_text() {
     assert_eq!(top("<select><option>a</select>"), 10.0);
     assert_eq!(top("<textarea>a</textarea>"), 0.0);
 }
+
+#[test]
+fn text_controls_stretch_as_items() {
+    let css = "body{margin:0} input{border:0;padding:0;font:20px sans-serif}";
+    let width = |parent: &str, own: &str| {
+        let body = format!("<div style='{parent}'><input id=a size=5 style='{own}'></div>");
+        boxes(css, &body, "a")[0][2]
+    };
+    let natural = width("", "");
+    assert_eq!(width("", "display:block"), natural);
+    assert_eq!(width("display:flex", ""), natural);
+    assert!(width("display:flex;flex-direction:column", "") > natural);
+    assert!(width("display:grid", "") > natural);
+}
