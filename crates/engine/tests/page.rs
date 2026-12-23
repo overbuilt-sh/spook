@@ -417,7 +417,8 @@ fn draws_collapsed_borders_and_row_backgrounds() {
 
 #[test]
 fn absurd_tables_do_no_harm() {
-    let nested = "<table style='height:100%'><tr><td style='height:100%'>".repeat(100);
+    // Unoptimized builds need much more stack for each.
+    let nested = "<table style='height:100%'><tr><td style='height:100%'>".repeat(60);
     let spans = "<tr>".to_owned() + &"<td colspan=1000 rowspan=65534>x".repeat(300);
     let collapse = "<table style='border-collapse:collapse' border=1>";
     let many = "<table><tr>".to_owned() + &"<td>".repeat(20_000);
