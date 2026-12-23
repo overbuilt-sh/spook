@@ -322,7 +322,7 @@ impl View {
         let rect = self.boxes(node).first().copied()?;
         let fragment = geometry::find(frame.tree.root.as_ref()?, node)?;
         let point = [x - rect.x as f32, y - rect.y as f32];
-        controls::offset_at(&self.document.borrow(), fragment, &self.fonts, point)
+        controls::offset_at(&self.document.borrow(), fragment, &self.fonts(), point)
     }
 
     /// What the mouse pointer should look like over a point.
