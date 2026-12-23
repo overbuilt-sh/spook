@@ -6,7 +6,7 @@ use spook_dom::{Document, NodeId};
 use spook_graphics::Rasterizer;
 use spook_layout::{Fragment, LayoutTree, layout};
 use spook_net::Url;
-use spook_text::Fonts;
+use spook_text::{Fonts, TextShaper};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -431,7 +431,7 @@ impl Page {
     fn frame(&mut self) -> &Frame {
         let Shown { document, styles, frame, images, url, base, .. } = &mut self.shown;
         frame.get_or_insert_with(|| {
-            let styles = styles.style(document, self.viewport);
+            let styles = styles.style(document, self.viewport, &|font| self.fonts.units(font));
             let mut pictures: HashMap<NodeId, Image> = HashMap::new();
             for (node, style) in &styles {
                 let source = document.element(*node).and_then(images::source);

@@ -1,17 +1,17 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
-use crate::boxes::{BoxContent, BoxNode};
-use crate::inline::font_request;
+use crate::boxes::{BoxContent, BoxNode, InlineItem, makes_line};
+use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Display, Edges, FlexWrap, Size, Viewport};
+use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, Viewport};
 use spook_text::TextShaper;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A set of adjoining margins. They collapse to the largest positive one plus
 /// the most negative one.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MarginStrut {
     positive: f32,
     negative: f32,
@@ -88,11 +88,37 @@ pub struct Measured {
     pub baseline: Option<f32>,
 }
 
+/// What the margins of a box depend on.
+#[derive(Clone, Copy, PartialEq)]
+struct Situation {
+    /// The size of the containing block.
+    width: f32,
+    height: Option<f32>,
+    /// The margins just before the box.
+    before: MarginStrut,
+    /// How far the left and right floats reach down from there.
+    floats: [f32; 2],
+}
+
+const NO_FLOATS: [f32; 2] = [f32::NEG_INFINITY; 2];
+
+/// The margins of a box, joined with those that they touch.
+#[derive(Clone, Copy)]
+struct Margins {
+    top: MarginStrut,
+    bottom: MarginStrut,
+    /// Whether the box is so empty that its margins touch each other.
+    through: bool,
+    /// [`Situation::floats`] after the box, if it is empty.
+    floats: [f32; 2],
+}
+
 /// Measurements of a box. Flex containers measure their items before they
 /// place them, so without this the work would double with each nested one.
 #[derive(Default)]
 pub struct Cache {
     intrinsic: [Cell<Option<f32>>; 2],
+    margins: Cell<Option<(Situation, Margins)>>,
     pub measured: RefCell<Vec<(Space, Measured)>>,
 }
 
@@ -100,17 +126,16 @@ pub struct Cache {
 pub struct LaidOut {
     pub fragment: Fragment,
     pub margin: Edges<f32>,
-    /// `margin.top` joined with those of any children it collapses through to.
-    top: MarginStrut,
+    /// `margin.bottom` joined with those of the last children.
     bottom: MarginStrut,
-    /// Has no height or content, so its own margins collapse together.
-    empty: bool,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
 }
 
 pub struct Layout<'a> {
     pub shaper: &'a dyn TextShaper,
+    /// How many boxes around the current one may be laid out again.
+    pub retries: Cell<u32>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -126,19 +151,30 @@ pub struct Contents {
 impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, viewport: Viewport) -> (Fragment, f32) {
-        let mut laid =
-            self.block(node, Space::new(viewport.width, Some(viewport.height), Sizing::Stretch, true));
-        laid.fragment.rect.x = laid.margin.left;
+        let float = node.style.float;
+        let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
+        let mut laid = self.block(node, Space::new(viewport.width, Some(viewport.height), sizing, true));
+        laid.fragment.rect.x = match float {
+            Float::Right => viewport.width - laid.margin.right - laid.fragment.rect.width,
+            _ => laid.margin.left,
+        };
         laid.fragment.rect.y = laid.margin.top;
         let bottom = laid.margin.top + laid.fragment.rect.height + laid.margin.bottom;
         (laid.fragment, bottom)
     }
 
-    pub fn inline_block(&self, node: &BoxNode, available: f32) -> LaidOut {
-        self.block(node, Space::new(available, None, Sizing::ShrinkToFit, true))
+    pub fn inline_block(&self, node: &BoxNode, available: f32, height: Option<f32>) -> LaidOut {
+        self.block(node, Space::new(available, height, Sizing::ShrinkToFit, true))
     }
 
+    /// Lays out a box that establishes a formatting context.
     pub fn block(&self, node: &BoxNode, space: Space) -> LaidOut {
+        self.block_in(node, space, None)
+    }
+
+    /// `outer` has the floats around the box. It is at the parent's content
+    /// area horizontally, and at the top of this box vertically.
+    fn block_in(&self, node: &BoxNode, space: Space, outer: Option<&mut Flow>) -> LaidOut {
         let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
         let style = &node.style;
         let border = style.border_width;
@@ -176,23 +212,27 @@ impl Layout<'_> {
                 .map(|height| height.min(max_height).max(min_height)),
         };
 
-        let mut top = MarginStrut::new(margin.top);
+        let mut own = Flow::default();
+        let flow = outer.unwrap_or(&mut own);
+        let before = flow.enter(margin.left + inset.left, inset.top);
         let mut bottom = MarginStrut::new(margin.bottom);
+        // Anonymous boxes are transparent to percentages.
+        let height_basis = if node.node.is_none() { containing_height } else { fixed_height };
         let mut contents = match &node.content {
-            BoxContent::Inlines(items) => self.inline(items, width, fixed_height, style),
+            BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
-                self.stack(
-                    blocks,
-                    width,
-                    fixed_height,
-                    open_top.then_some(&mut top),
-                    open_bottom.then_some(&mut bottom),
-                )
+                self.stack(blocks, width, height_basis, open_top, open_bottom.then_some(&mut bottom), flow)
             }
         };
+        if isolated {
+            // Floats only count for the box that keeps them all inside.
+            let all = Clear { left: true, right: true };
+            contents.height = contents.height.max(flow.end(all).unwrap_or(0.0));
+        }
+        flow.leave(before);
         let height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
 
         for fragment in &mut contents.fragments {
@@ -203,7 +243,6 @@ impl Layout<'_> {
             contents.fragments.push(self.marker(marker, style, inset.left, first_baseline));
         }
         LaidOut {
-            empty: !isolated && height == 0.0 && vertical == 0.0 && contents.first_baseline.is_none(),
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
@@ -217,7 +256,6 @@ impl Layout<'_> {
                 children: contents.fragments,
             },
             margin,
-            top,
             bottom,
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
@@ -253,58 +291,226 @@ impl Layout<'_> {
             .max(specified(&style.min_width).unwrap_or(0.0))
     }
 
-    /// Stacks blocks, collapsing margins between them. Margins at either end
-    /// join `outer_top` and `outer_bottom` if the parent lets them out.
+    /// The margins that end up at the top of a box, those of its first children
+    /// included: <https://drafts.csswg.org/css2/box.html#collapsing-margins>
+    ///
+    /// Knowing them before laying out the box gives its content its final
+    /// place among the floats.
+    fn margins(&self, node: &BoxNode, mut situation: Situation) -> Margins {
+        if situation.floats == NO_FLOATS {
+            situation.before = MarginStrut::default();
+        }
+        if let Some((known, margins)) = node.cache.margins.get()
+            && known == situation
+        {
+            return margins;
+        }
+        let Situation { width, height, before, mut floats } = situation;
+        let style = &node.style;
+        let margin = |size: &Size| MarginStrut::new(size.resolve(width).unwrap_or(0.0));
+        let mut top = margin(&style.margin.top);
+        let bottom = margin(&style.margin.bottom);
+        let inset = inset(style, width);
+        let isolated = establishes_context(node);
+        let nothing = |size: &Size| content_size(size, height, 0.0, style).is_none_or(|size| size == 0.0);
+        let mut through = !isolated
+            && inset.top + inset.bottom == 0.0
+            && nothing(&style.height)
+            && nothing(&style.min_height);
+        match &node.content {
+            BoxContent::Blocks(blocks) if !isolated && inset.top == 0.0 => {
+                let available = (width - inset.left - inset.right).max(0.0);
+                let inner = self.content_width(node, (width, None), available, Sizing::Stretch);
+                let inner_height = content_size(&style.height, height, 0.0, style);
+                for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
+                    if block.style.float != Float::None {
+                        // How tall it is remains to be seen.
+                        floats[usize::from(block.style.float == Float::Right)] = f32::INFINITY;
+                        continue;
+                    }
+                    // Moving below a float separates the margins.
+                    let before = before.join(top);
+                    let margins =
+                        self.margins(block, Situation { width: inner, height: inner_height, before, floats });
+                    let clear = block.style.clear;
+                    let place = before.join(margins.top).resolve();
+                    if (clear.left && floats[0] > place) || (clear.right && floats[1] > place) {
+                        through = false;
+                        break;
+                    }
+                    top = top.join(margins.top);
+                    if !margins.through {
+                        through = false;
+                        break;
+                    }
+                    top = top.join(margins.bottom);
+                    floats = margins.floats;
+                }
+            }
+            BoxContent::Blocks(_) => {}
+            BoxContent::Inlines(items) => {
+                through = through && !makes_line(items);
+                for item in items {
+                    if let InlineItem::Float(node) = item {
+                        floats[usize::from(node.style.float == Float::Right)] = f32::INFINITY;
+                    }
+                }
+            }
+            BoxContent::Flex(_) => through = false,
+        }
+        let margins = Margins { top, bottom, through, floats };
+        node.cache.margins.set(Some((situation, margins)));
+        margins
+    }
+
+    /// Stacks blocks, collapsing margins between them. `open_top` is whether
+    /// margins at the start are already part of the parent's. Those at the end
+    /// join `outer_bottom` if the parent lets them out.
     fn stack(
         &self,
         blocks: &[Rc<BoxNode>],
         width: f32,
         height: Option<f32>,
-        mut outer_top: Option<&mut MarginStrut>,
+        open_top: bool,
         outer_bottom: Option<&mut MarginStrut>,
+        flow: &mut Flow,
     ) -> Contents {
         let mut contents = Contents::default();
         let mut y = 0.0;
         let mut pending = MarginStrut::default();
-        // Whether anything so far separates `pending` from the parent's top.
-        let mut at_top = true;
+        // Whether nothing so far separates `pending` from the parent's top.
+        let mut at_top = open_top;
         for block in blocks {
-            if block.style.position.leaves_flow() {
-                let offset = if at_top && outer_top.is_some() { 0.0 } else { pending.resolve() };
-                let place = Rect { x: 0.0, y: y + offset, width, height: 0.0 };
+            let style = &block.style;
+            let here = if at_top { y } else { y + pending.resolve() };
+            if style.position.leaves_flow() {
+                let place = Rect { x: 0.0, y: here, width, height: 0.0 };
                 contents.fragments.push(placeholder(block, place, [0.0; 2]));
                 continue;
             }
-            let isolated = establishes_context(&block.style);
-            let mut laid = self.block(block, Space::new(width, height, Sizing::Stretch, isolated));
-            pending = pending.join(laid.top);
-            let offset = if at_top && outer_top.is_some() { 0.0 } else { pending.resolve() };
-            laid.fragment.rect.x = laid.margin.left;
-            laid.fragment.rect.y = y + offset;
-            if laid.empty {
-                pending = pending.join(laid.bottom);
+            if style.float != Float::None {
+                contents.fragments.push(self.float(block, here, width, height, flow));
+                continue;
+            }
+            let before = if at_top { MarginStrut::default() } else { pending };
+            let margins = self.margins(block, Situation { width, height, before, floats: flow.ends(y) });
+            pending = pending.join(margins.top);
+            let mut top = if at_top { y } else { y + pending.resolve() };
+            if let Some(end) = flow.end(style.clear).filter(|end| *end > top) {
+                (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
+            }
+            let mut laid;
+            if establishes_context(block) {
+                laid = self.beside_floats(block, &mut top, width, height, flow);
             } else {
-                if at_top && let Some(outer) = outer_top.take() {
-                    *outer = outer.join(pending);
-                }
+                let before = flow.enter(0.0, top);
+                laid = self.block_in(block, Space::new(width, height, Sizing::Stretch, false), Some(flow));
+                flow.leave(before);
+                laid.fragment.rect.x = laid.margin.left;
+            }
+            laid.fragment.rect.y = top;
+            if margins.through {
+                pending = pending.join(margins.bottom);
+            } else {
                 at_top = false;
-                let top = y + offset;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
                 contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;
                 pending = laid.bottom;
             }
-            laid.fragment.shift(relative_offset(&block.style, width, height));
+            laid.fragment.shift(relative_offset(style, width, height));
             contents.fragments.push(laid.fragment);
         }
-        match (outer_top, outer_bottom) {
+        match outer_bottom {
             // Everything was empty: the margins all pass through the parent.
-            (Some(top), _) if at_top => *top = top.join(pending),
-            (_, Some(bottom)) => *bottom = bottom.join(pending),
-            _ => y += pending.resolve(),
+            _ if at_top => {}
+            Some(bottom) => *bottom = bottom.join(pending),
+            None => y += pending.resolve(),
         }
         contents.height = y.max(0.0);
         contents
+    }
+
+    /// Lays out a block that no float may overlap, and moves it down if there
+    /// is no room next to them.
+    fn beside_floats(
+        &self,
+        block: &BoxNode,
+        top: &mut f32,
+        width: f32,
+        height: Option<f32>,
+        flow: &Flow,
+    ) -> LaidOut {
+        let mut space = Space::new(width, height, Sizing::Stretch, true);
+        let style = &block.style;
+        if flow.ends(*top).iter().all(|end| *end <= 0.0) {
+            let mut laid = self.block(block, space);
+            laid.fragment.rect.x = laid.margin.left;
+            return laid;
+        }
+        let margin = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
+        let inset = inset(style, width);
+        let horizontal = inset.left + inset.right;
+        let stretches = style.width == Size::Auto && block.replaced.is_none();
+        let needed = match stretches {
+            true => self.intrinsic(block, Intrinsic::Min),
+            false => self.content_width(block, (width, height), width, Sizing::Stretch),
+        };
+        // The floats further down only matter once the height is known. Trying
+        // again is limited, as every box inside may want to do the same.
+        let depth = self.retries.get();
+        let mut tries = if depth < 2 { 3 } else { 1 };
+        let mut known: Option<LaidOut> = None;
+        loop {
+            let tall = known.as_ref().map_or(0.0, |laid| laid.fragment.rect.height);
+            let (y, left, right) = flow.fit(*top, [needed + horizontal, tall], width);
+            // Margins may lie under a float.
+            let start = left.max(margin[0]);
+            let end = right.min(width - margin[1]);
+            if end - start < needed + horizontal - 0.01
+                && (left, right) != (0.0, width)
+                && let Some(next) = flow.next(y).filter(|next| *next > y)
+            {
+                *top = next;
+                continue;
+            }
+            let available = Some(end - start + margin[0] + margin[1]);
+            if let Some(mut laid) =
+                known.take_if(|_| tries == 0 || !stretches || space.available == available)
+            {
+                *top = y;
+                let auto = style.margin.left == Size::Auto;
+                laid.fragment.rect.x = if auto { left + laid.margin.left } else { start };
+                return laid;
+            }
+            space.available = available;
+            tries -= 1;
+            self.retries.set(depth + 1);
+            known = Some(self.block(block, space));
+            self.retries.set(depth);
+        }
+    }
+
+    /// Lays out a float and finds a place for it at or below `y`.
+    pub fn float(
+        &self,
+        node: &BoxNode,
+        y: f32,
+        width: f32,
+        height: Option<f32>,
+        flow: &mut Flow,
+    ) -> Fragment {
+        let LaidOut { mut fragment, margin, .. } =
+            self.block(node, Space::new(width, height, Sizing::ShrinkToFit, true));
+        let size = [
+            margin.left + fragment.rect.width + margin.right,
+            margin.top + fragment.rect.height + margin.bottom,
+        ];
+        let y = flow.end(node.style.clear).map_or(y, |end| end.max(y));
+        let [x, y] = flow.place(y, size, width, node.style.float == Float::Left);
+        (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
+        fragment.shift(relative_offset(&node.style, width, height));
+        fragment
     }
 
     /// Hangs a list marker to the left of the first line.
@@ -315,7 +521,7 @@ impl Layout<'_> {
         inset: f32,
         baseline: Option<f32>,
     ) -> Fragment {
-        let request = font_request(style);
+        let request = style.font();
         let metrics = self.shaper.metrics(&request);
         let shaped = self.shaper.shape(&request, text);
         let gap = style.font_size * 0.5;
@@ -361,7 +567,10 @@ impl Layout<'_> {
             (BoxContent::Inlines(items), _) => {
                 self.intrinsic_inline(items, node.style.text_indent.resolve(0.0), intrinsic)
             }
-            (BoxContent::Blocks(blocks), _) => widest(blocks),
+            (BoxContent::Blocks(blocks), _) => match intrinsic {
+                Intrinsic::Min => widest(blocks),
+                Intrinsic::Max => self.widest_with_floats(blocks),
+            },
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
                 if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
@@ -375,6 +584,26 @@ impl Layout<'_> {
         };
         cached.set(Some(width));
         width
+    }
+
+    /// The natural width of blocks if no float has to move below another.
+    fn widest_with_floats(&self, blocks: &[Rc<BoxNode>]) -> f32 {
+        let (mut widest, mut floats) = (0.0f32, 0.0);
+        for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
+            if block.style.clear != Clear::default() {
+                floats = 0.0;
+            }
+            let own = self.outer_intrinsic(block, Intrinsic::Max);
+            if block.style.float != Float::None {
+                floats += own;
+                widest = widest.max(floats);
+            } else {
+                let beside = if establishes_context(block) { floats } else { 0.0 };
+                widest = widest.max(own + beside);
+                floats = 0.0;
+            }
+        }
+        widest
     }
 
     /// [`Self::intrinsic`] including margins, borders and padding.
@@ -395,7 +624,11 @@ impl Layout<'_> {
         let padding = style.padding.map(|p| p.resolve(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
-        let specified = |size: &Size| content_size(size, None, inset, style);
+        let specified = |size: &Size| match size {
+            Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
+            Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
+            size => content_size(size, None, inset, style),
+        };
         let width = content(inset)
             .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
             .max(specified(&style.min_width).unwrap_or(0.0));
@@ -417,10 +650,13 @@ pub fn inset(style: &ComputedStyle, basis: f32) -> Edges<f32> {
 
 /// Whether a box keeps its children's margins inside it:
 /// <https://drafts.csswg.org/css-display/#block-formatting-context>
-fn establishes_context(style: &ComputedStyle) -> bool {
+fn establishes_context(node: &BoxNode) -> bool {
+    let style = &node.style;
     !matches!(style.display, Display::Block | Display::ListItem | Display::Inline)
         || style.overflow_x.scrolls()
         || style.overflow_y.scrolls()
+        || node.replaced.is_some()
+        || matches!(node.content, BoxContent::Flex(_))
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a

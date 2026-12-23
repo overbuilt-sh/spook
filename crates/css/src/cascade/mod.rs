@@ -5,6 +5,6 @@ mod custom;
 mod engine;
 mod hints;
 
-pub use computed::{ComputedStyle, Edges};
+pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits};
 pub use custom::{has_references, is_valid};
 pub use engine::{StyleEngine, StyleMap, Viewport};

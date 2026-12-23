@@ -13,7 +13,7 @@ mod selectors;
 mod syntax;
 mod values;
 
-pub use cascade::{ComputedStyle, Edges, StyleEngine, StyleMap, Viewport};
+pub use cascade::{ComputedStyle, Edges, FontRequest, FontUnits, StyleEngine, StyleMap, Viewport};
 pub use selectors::{SelectorList, Specificity, parse_selector_list};
 pub use syntax::{Stylesheet, parse_stylesheet};
 pub use values::{

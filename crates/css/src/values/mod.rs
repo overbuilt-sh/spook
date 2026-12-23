@@ -17,8 +17,10 @@ pub enum Length {
     Px(f32),
     Em(f32),
     Rem(f32),
-    /// Half an em until real glyph metrics are available to the cascade.
+    /// The height of an `x`.
     Ex(f32),
+    /// The width of a `0`.
+    Ch(f32),
     Vw(f32),
     Vh(f32),
     Vmin(f32),
@@ -33,7 +35,7 @@ pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
     let absolute = |length: &Length| match *length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => n * 16.0,
-        Length::Ex(n) => n * 8.0,
+        Length::Ex(n) | Length::Ch(n) => n * 8.0,
         _ => 0.0,
     };
     Some(match property::length(cursor)? {

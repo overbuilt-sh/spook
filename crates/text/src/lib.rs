@@ -10,18 +10,8 @@ mod database;
 mod fonts;
 
 pub use fonts::Fonts;
-use spook_css::{FontFamily, FontStyle};
+pub use spook_css::FontRequest;
 use std::rc::Rc;
-
-/// What a piece of text asks for, in CSS terms.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FontRequest {
-    pub families: Rc<[FontFamily]>,
-    pub weight: u16,
-    pub style: FontStyle,
-    /// Pixels per em.
-    pub size: f32,
-}
 
 /// Distances from the baseline in pixels, all positive.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +50,11 @@ pub struct ShapedText {
 pub trait TextShaper {
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText>;
+
+    /// The sizes of `1ex` and `1ch`.
+    fn units(&self, font: &FontRequest) -> [f32; 2] {
+        [self.metrics(font).x_height, self.shape(font, "0").width]
+    }
 }
 
 /// One step of a glyph outline, in ems with y pointing down.

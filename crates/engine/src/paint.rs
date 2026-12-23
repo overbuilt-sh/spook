@@ -6,7 +6,7 @@
 
 use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
-use spook_css::{Color, Display, Position};
+use spook_css::{Color, Display, Float, Position};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
@@ -40,6 +40,7 @@ pub fn paint(document: &Document, tree: &LayoutTree, pictures: &HashMap<NodeId, 
         pushed: Vec::new(),
         kept: 0,
         space: None,
+        has_floats: false,
     };
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
     let Painter { list, hits, .. } = painter;
@@ -72,6 +73,8 @@ enum Kind {
     Inline,
     /// Painted as a unit, at the time of the text around it.
     Atomic,
+    /// The same, but before any text.
+    Float,
     /// Painted after everything else, or before it.
     Layer,
 }
@@ -82,6 +85,7 @@ fn kind(fragment: &Fragment) -> Kind {
         (FragmentContent::Text { .. }, _) => Kind::Inline,
         _ if style.position != Position::Static || style.is_stacking_context() => Kind::Layer,
         _ if style.is_item => Kind::Atomic,
+        _ if style.float != Float::None => Kind::Float,
         (_, Display::Inline) => Kind::Inline,
         (_, Display::InlineBlock | Display::InlineFlex) => Kind::Atomic,
         _ => Kind::Block,
@@ -102,6 +106,8 @@ struct Painter<'a> {
     pushed: Vec<u32>,
     kept: usize,
     space: Option<u32>,
+    /// Whether any float was found so far.
+    has_floats: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -164,7 +170,9 @@ impl<'a> Painter<'a> {
     /// Everything positioned that belongs to the stacking context of `placed`.
     fn layers(&mut self, placed: Placed<'a>, out: &mut Vec<Placed<'a>>) {
         for mut child in self.children(placed) {
-            let layer = kind(child.fragment) == Kind::Layer;
+            let kind = kind(child.fragment);
+            let layer = kind == Kind::Layer;
+            self.has_floats |= kind == Kind::Float;
             if layer {
                 self.position(&mut child);
                 out.push(child);
@@ -200,6 +208,7 @@ impl<'a> Painter<'a> {
         self.decorate(placed);
         self.paint_layers(&layers[..below]);
         self.blocks(placed);
+        self.floats(placed);
         self.inlines(placed);
         self.paint_layers(&layers[below..]);
 
@@ -224,6 +233,7 @@ impl<'a> Painter<'a> {
     fn unit(&mut self, placed: Placed<'a>) {
         self.decorate(placed);
         self.blocks(placed);
+        self.floats(placed);
         self.inlines(placed);
     }
 
@@ -233,6 +243,19 @@ impl<'a> Painter<'a> {
             if kind(child.fragment) == Kind::Block {
                 self.decorate(child);
                 self.blocks(child);
+            }
+        }
+    }
+
+    fn floats(&mut self, parent: Placed<'a>) {
+        if !self.has_floats {
+            return;
+        }
+        for child in self.children(parent) {
+            match kind(child.fragment) {
+                Kind::Block => self.floats(child),
+                Kind::Float => self.unit(child),
+                _ => {}
             }
         }
     }
@@ -247,7 +270,7 @@ impl<'a> Painter<'a> {
                     self.inlines(child);
                 }
                 Kind::Atomic => self.unit(child),
-                Kind::Layer => {}
+                Kind::Float | Kind::Layer => {}
             }
         }
     }

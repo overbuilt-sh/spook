@@ -5,6 +5,7 @@ use crate::values::{
     LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, Value,
     VerticalAlign, WhiteSpace,
 };
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// One value per side of a box.
@@ -171,13 +172,34 @@ impl Default for ComputedStyle {
 /// style other than `none` is set.
 const MEDIUM_BORDER: f32 = 3.0;
 
+/// What a piece of text asks for, in CSS terms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontRequest {
+    pub families: Rc<[FontFamily]>,
+    pub weight: u16,
+    pub style: FontStyle,
+    /// Pixels per em.
+    pub size: f32,
+}
+
+/// Measures `1ex` and `1ch` in a font, in pixels.
+pub type FontUnits<'a> = &'a dyn Fn(&FontRequest) -> [f32; 2];
+
 struct Context<'a> {
     parent: &'a ComputedStyle,
+    /// The font that `ex` and `ch` are measured in, and the result.
+    font: FontRequest,
+    measured: OnceCell<[f32; 2]>,
+    units: FontUnits<'a>,
     root_font_size: f32,
     viewport: Viewport,
 }
 
 impl Context<'_> {
+    fn font_units(&self) -> [f32; 2] {
+        *self.measured.get_or_init(|| (self.units)(&self.font))
+    }
+
     /// Resolves everything but percentages.
     fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
         let Viewport { width, height } = self.viewport;
@@ -185,7 +207,8 @@ impl Context<'_> {
             Length::Px(n) => n,
             Length::Em(n) => n * font_size,
             Length::Rem(n) => n * self.root_font_size,
-            Length::Ex(n) => n * font_size * 0.5,
+            Length::Ex(n) => n * self.font_units()[0],
+            Length::Ch(n) => n * self.font_units()[1],
             Length::Vw(n) => n * width / 100.0,
             Length::Vh(n) => n * height / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
@@ -236,6 +259,7 @@ impl ComputedStyle {
         root_font_size: Option<f32>,
         viewport: Viewport,
         substitutions: &Substitutions,
+        units: FontUnits,
     ) -> Self {
         let mut style = Self::inheriting(parent);
         style.custom = custom::compute(declarations, &parent.custom);
@@ -247,7 +271,14 @@ impl ComputedStyle {
             substituted = resolved.iter().map(|d| &**d).collect();
             declarations = &substituted;
         }
-        let mut context = Context { parent, root_font_size: root_font_size.unwrap_or(16.0), viewport };
+        let mut context = Context {
+            parent,
+            font: parent.font(),
+            measured: OnceCell::new(),
+            units,
+            root_font_size: root_font_size.unwrap_or(16.0),
+            viewport,
+        };
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
         for pass in [Longhand::FontSize, Longhand::Color] {
@@ -258,11 +289,19 @@ impl ComputedStyle {
                 context.root_font_size = style.font_size;
             }
         }
+        let is_font =
+            |p: Longhand| matches!(p, Longhand::FontFamily | Longhand::FontWeight | Longhand::FontStyle);
+        for declaration in declarations.iter().filter(|d| is_font(d.property)) {
+            style.apply(declaration, &context);
+        }
+        context.font = style.font();
+        context.measured = OnceCell::new();
         // Border colors follow `color` until something sets them.
         style.border_color = Edges::all(style.color);
         style.border_width = Edges::all(MEDIUM_BORDER);
         for declaration in declarations {
-            if !matches!(declaration.property, Longhand::FontSize | Longhand::Color) {
+            let property = declaration.property;
+            if !matches!(property, Longhand::FontSize | Longhand::Color) && !is_font(property) {
                 style.apply(declaration, &context);
             }
         }
@@ -271,10 +310,10 @@ impl ComputedStyle {
                 *style.border_width.side(side) = 0.0;
             }
         }
-        if style.position.leaves_flow() || root_font_size.is_none() {
+        style.is_item = parent.blockifies;
+        if style.is_item || style.position.leaves_flow() {
             style.float = Float::None;
         }
-        style.is_item = parent.blockifies;
         if style.is_item
             || style.position.leaves_flow()
             || style.float != Float::None
@@ -302,6 +341,15 @@ impl ComputedStyle {
             }
         }
         style
+    }
+
+    pub fn font(&self) -> FontRequest {
+        FontRequest {
+            families: self.font_family.clone(),
+            weight: self.font_weight,
+            style: self.font_style,
+            size: self.font_size,
+        }
     }
 
     /// The radii of a border box of this size, as `[horizontal, vertical]`

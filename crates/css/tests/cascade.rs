@@ -13,7 +13,9 @@ fn find(doc: &Document, id: &str) -> NodeId {
 /// Styles `html` with `css` and returns the style of `#t`.
 fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
-    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, VIEWPORT)[&find(&doc, "t")].clone()
+    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, VIEWPORT, &|font| [font.size / 2.0; 2])
+        [&find(&doc, "t")]
+        .clone()
 }
 
 const RED: Color = Color::rgb(255, 0, 0);

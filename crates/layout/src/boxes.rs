@@ -4,7 +4,7 @@ use crate::Pictures;
 use crate::block::Cache;
 use crate::replaced::{Natural, embedded_size};
 use spook_css::{
-    ComputedStyle, Display, Edges, LengthPercentage, ListStyle, Overflow, Position, Size, StyleMap,
+    ComputedStyle, Display, Edges, Float, LengthPercentage, ListStyle, Overflow, Position, Size, StyleMap,
 };
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
@@ -49,6 +49,14 @@ pub enum InlineItem {
     Atomic(Rc<BoxNode>),
     /// Absolutely positioned. Its place here only matters if it has no other.
     OutOfFlow(Rc<BoxNode>),
+    Float(Rc<BoxNode>),
+}
+
+impl InlineItem {
+    /// Whether blocks could hold this just as well.
+    fn is_aside(&self) -> bool {
+        matches!(self, Self::OutOfFlow(_) | Self::Float(_))
+    }
 }
 
 enum Item {
@@ -172,6 +180,9 @@ impl Builder<'_> {
                 Display::Contents => self.children(child, style, open, items),
                 _ if style.position.leaves_flow() => {
                     items.push(Item::Inline(InlineItem::OutOfFlow(self.container(child, style).into())));
+                }
+                _ if style.float != Float::None => {
+                    items.push(Item::Inline(InlineItem::Float(self.container(child, style).into())));
                 }
                 Display::Inline if self.replaced(child).is_some() => {
                     // Laid out as a unit, like an inline-block.
@@ -300,7 +311,7 @@ fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
 
 fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
     let visible = |item: &Item| match item {
-        Item::Inline(item) => !matches!(item, InlineItem::OutOfFlow(_)) && matters(item),
+        Item::Inline(item) => !item.is_aside() && matters(item),
         Item::Block(_) => false,
     };
     if items.iter().all(|i| matches!(i, Item::Inline(_))) && items.iter().any(visible) {
@@ -323,9 +334,9 @@ fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>
     let mut run = Vec::new();
     let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>| {
         let run = std::mem::take(run);
-        if !run.iter().any(|item| !matches!(item, InlineItem::OutOfFlow(_)) && matters(item)) {
+        if !run.iter().any(|item| !item.is_aside() && matters(item)) {
             blocks.extend(run.into_iter().filter_map(|item| match item {
-                InlineItem::OutOfFlow(block) => Some(block),
+                InlineItem::OutOfFlow(block) | InlineItem::Float(block) => Some(block),
                 _ => None,
             }));
         } else {
@@ -348,11 +359,9 @@ fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>
 /// Whether an item keeps a run of inline content from being dropped.
 fn matters(item: &InlineItem) -> bool {
     match item {
-        InlineItem::Text { text, style, .. } => {
-            !text.is_empty()
-                && (!style.white_space.collapses_spaces() || !text.bytes().all(|b| b.is_ascii_whitespace()))
-        }
-        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) | InlineItem::OutOfFlow(_) => true,
+        InlineItem::Text { text, style, .. } => is_solid(text, style),
+        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) => true,
+        InlineItem::OutOfFlow(_) | InlineItem::Float(_) => true,
         // An empty one can still have a border, or place something else.
         InlineItem::Open { style, .. } => style.position != Position::Static || has_edges(style),
         InlineItem::Close { .. } => false,
@@ -368,4 +377,21 @@ fn has_edges(style: &ComputedStyle) -> bool {
         || style.border_width.right != 0.0
         || style.padding.left != LengthPercentage::ZERO
         || style.padding.right != LengthPercentage::ZERO
+}
+
+/// Whether text is more than spaces that collapse.
+fn is_solid(text: &str, style: &ComputedStyle) -> bool {
+    !text.is_empty()
+        && (!style.white_space.collapses_spaces() || !text.bytes().all(|b| b.is_ascii_whitespace()))
+}
+
+/// Whether inline content has any line with a height:
+/// <https://drafts.csswg.org/css2/visuren.html#phantom-line-box>
+pub fn makes_line(items: &[InlineItem]) -> bool {
+    items.iter().any(|item| match item {
+        InlineItem::Text { text, style, .. } => is_solid(text, style),
+        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) => true,
+        InlineItem::Open { style, .. } => has_edges(style),
+        InlineItem::Close { .. } | InlineItem::OutOfFlow(_) | InlineItem::Float(_) => false,
+    })
 }

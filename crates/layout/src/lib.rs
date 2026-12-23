@@ -4,12 +4,13 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: floats, grid, table layout, scrolling inside boxes,
+//! Known gaps: grid, table layout, scrolling inside boxes,
 //! and right-to-left text.
 
 mod block;
 mod boxes;
 mod flex;
+mod floats;
 mod fragment;
 mod inline;
 mod position;
@@ -42,7 +43,7 @@ pub fn layout(
     let Some(root) = boxes::build(document, styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
-    let layout = block::Layout { shaper };
+    let layout = block::Layout { shaper, retries: Default::default() };
     let (mut root, bottom) = layout.root(&root, viewport);
     let end = layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(viewport));
     LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height) }

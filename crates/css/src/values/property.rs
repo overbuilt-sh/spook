@@ -663,7 +663,8 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "px" => Length::Px(*n),
             "em" => Length::Em(*n),
             "rem" => Length::Rem(*n),
-            "ex" | "ch" => Length::Ex(*n),
+            "ex" => Length::Ex(*n),
+            "ch" => Length::Ch(*n),
             "vw" | "svw" | "lvw" | "dvw" => Length::Vw(*n),
             "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
             "vmin" => Length::Vmin(*n),
@@ -689,6 +690,7 @@ fn non_negative(cursor: &mut Cursor) -> Option<Value> {
     | Length::Em(n)
     | Length::Rem(n)
     | Length::Ex(n)
+    | Length::Ch(n)
     | Length::Vw(n)
     | Length::Vh(n)
     | Length::Vmin(n)

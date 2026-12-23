@@ -1,0 +1,146 @@
+//! Floats: <https://drafts.csswg.org/css2/visuren.html#floats>
+
+use spook_css::Clear;
+
+struct FloatBox {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    /// Which side it sits on.
+    on_left: bool,
+}
+
+/// The floats of one block formatting context, as seen from a box inside it.
+/// Coordinates are relative to that box's content area.
+pub struct Flow {
+    boxes: Vec<FloatBox>,
+    /// Where the content area is in the formatting context.
+    origin: [f32; 2],
+    /// Floats never go above earlier ones.
+    last_top: f32,
+    /// This many floats end above `last_top`.
+    settled: usize,
+    /// The lowest edges of the floats on the left and right.
+    bottoms: [f32; 2],
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            boxes: Vec::new(),
+            origin: [0.0; 2],
+            last_top: f32::NEG_INFINITY,
+            settled: 0,
+            bottoms: [f32::NEG_INFINITY; 2],
+        }
+    }
+}
+
+impl Flow {
+    /// Moves to a content area at this offset. The result undoes that.
+    pub fn enter(&mut self, x: f32, y: f32) -> [f32; 2] {
+        let before = self.origin;
+        self.origin = [before[0] + x, before[1] + y];
+        before
+    }
+
+    pub fn leave(&mut self, before: [f32; 2]) {
+        self.origin = before;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    /// Floats that may reach below `y`, in the coordinates of the context.
+    fn near(&self, y: f32) -> impl Iterator<Item = &FloatBox> {
+        let skipped = if y >= self.last_top { self.settled } else { 0 };
+        self.boxes[skipped..].iter().filter(move |b| b.bottom > y)
+    }
+
+    /// The nearest edges of floats on the left and right between `y` and
+    /// `y + height`, infinitely far if there are none.
+    fn edges(&self, y: f32, height: f32) -> (f32, f32) {
+        let [x, dy] = self.origin;
+        let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
+        let y = y + dy;
+        for float in self.near(y).filter(|b| b.top < y + height.max(0.01)) {
+            if float.on_left {
+                left = left.max(float.right - x);
+            } else {
+                right = right.min(float.left - x);
+            }
+        }
+        (left, right)
+    }
+
+    /// The left and right edge of what is free in a content area of `width`.
+    pub fn free(&self, y: f32, height: f32, width: f32) -> (f32, f32) {
+        let (left, right) = self.edges(y, height);
+        (left.max(0.0), right.min(width))
+    }
+
+    /// The next place below `y` where there may be more room.
+    pub fn next(&self, y: f32) -> Option<f32> {
+        let dy = self.origin[1];
+        self.near(y + dy).map(|b| b.bottom - dy).min_by(f32::total_cmp)
+    }
+
+    /// The highest place at or below `y` with room for a box of `needed`.
+    pub fn fit(&self, mut y: f32, [needed, height]: [f32; 2], width: f32) -> (f32, f32, f32) {
+        loop {
+            let (left, right) = self.edges(y, height);
+            // A box may stick out of the content area if no float is there.
+            let open = left <= 0.0 && right >= needed;
+            let (left, right) = (left.max(0.0), right.min(width));
+            if open || right - left >= needed - 0.01 {
+                return (y, left, right);
+            }
+            match self.next(y) {
+                Some(next) if next > y => y = next,
+                _ => return (y, left, right),
+            }
+        }
+    }
+
+    /// Finds a place for a new float at or below `y`, and returns the top left
+    /// corner of its margin box. `width` is that of the content area.
+    pub fn place(&mut self, y: f32, size: [f32; 2], width: f32, on_left: bool) -> [f32; 2] {
+        let [dx, dy] = self.origin;
+        let y = y.max(self.last_top - dy);
+        let (y, left, right) = self.fit(y, [size[0], 0.0], width);
+        let x = if on_left { left } else { right - size[0] };
+        self.last_top = y + dy;
+        let bottom = &mut self.bottoms[usize::from(!on_left)];
+        *bottom = bottom.max(y + dy + size[1]);
+        // One without any height is in nobody's way.
+        if size[1] > 0.0 {
+            let (left, top) = (x + dx, y + dy);
+            self.boxes.push(FloatBox { left, top, right: left + size[0], bottom: top + size[1], on_left });
+        }
+        while self.boxes.get(self.settled).is_some_and(|b| b.bottom <= self.last_top) {
+            self.settled += 1;
+        }
+        [x, y]
+    }
+
+    /// How far the floats on the left and right reach below `y`. Negative
+    /// infinity if none does.
+    pub fn ends(&self, y: f32) -> [f32; 2] {
+        let y = y + self.origin[1];
+        self.bottoms.map(|bottom| if bottom > y { bottom - y } else { f32::NEG_INFINITY })
+    }
+
+    /// Where the floats that a box has to clear end.
+    pub fn end(&self, clear: Clear) -> Option<f32> {
+        let [left, right] = self.bottoms;
+        let bottom = match (clear.left, clear.right) {
+            (true, true) => left.max(right),
+            (true, false) => left,
+            (false, true) => right,
+            (false, false) => return None,
+        };
+        (bottom > f32::NEG_INFINITY).then_some(bottom - self.origin[1])
+    }
+}

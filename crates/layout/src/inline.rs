@@ -3,28 +3,20 @@
 //! Inline content becomes one string. Its line break opportunities cut it into
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
-use crate::block::{Contents, Intrinsic, Layout};
+use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
+use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
-use spook_text::{FontMetrics, FontRequest, ShapedText};
+use spook_text::{FontMetrics, ShapedText};
 use std::ops::Range;
 use std::rc::Rc;
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 /// Stands in for an inline-block in the text given to the line breaker.
 const OBJECT_REPLACEMENT: char = '\u{fffc}';
-
-pub fn font_request(style: &ComputedStyle) -> FontRequest {
-    FontRequest {
-        families: style.font_family.clone(),
-        weight: style.font_weight,
-        style: style.font_style,
-        size: style.font_size,
-    }
-}
 
 type Style = Rc<ComputedStyle>;
 
@@ -34,6 +26,7 @@ enum Event<'a> {
     Close { end: bool },
     Atomic { node: &'a BoxNode, end: usize },
     OutOfFlow(&'a Rc<BoxNode>),
+    Float(&'a Rc<BoxNode>),
 }
 
 /// Something on a line. `Open` and `Close` mark the edges of inline boxes.
@@ -65,6 +58,8 @@ struct Chunk {
     forced: bool,
     /// Whether this is enough to make a line exist.
     solid: bool,
+    /// Floats to place before this goes on a line.
+    floats: Vec<Rc<BoxNode>>,
 }
 
 /// An inline box that is being filled.
@@ -151,6 +146,7 @@ fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
             }
             InlineItem::Close { end } => events.push(Event::Close { end: *end }),
             InlineItem::OutOfFlow(node) => events.push(Event::OutOfFlow(node)),
+            InlineItem::Float(node) => events.push(Event::Float(node)),
             InlineItem::Atomic(node) => {
                 text.push(OBJECT_REPLACEMENT);
                 after_space = false;
@@ -188,7 +184,7 @@ impl Layout<'_> {
             }
             match event {
                 Event::Text { range, node, style } => {
-                    let request = font_request(&style);
+                    let request = style.font();
                     let mut start = range.start;
                     while start < range.end {
                         if broken {
@@ -250,6 +246,7 @@ impl Layout<'_> {
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
                 Event::OutOfFlow(node) => chunk.pieces.push(Piece::OutOfFlow(node.clone())),
+                Event::Float(node) => chunk.floats.push(node.clone()),
             }
         }
         chunks.push(chunk);
@@ -268,6 +265,13 @@ impl Layout<'_> {
         };
         let (mut widest, mut line, mut trailing) = (0.0f32, indent, 0.0);
         for chunk in self.chunks(items, 0.0, &measure) {
+            for float in &chunk.floats {
+                let width = self.outer_intrinsic(float, intrinsic);
+                match intrinsic {
+                    Intrinsic::Min => widest = widest.max(width),
+                    Intrinsic::Max => line += width,
+                }
+            }
             line += chunk.width;
             trailing = chunk.trailing;
             if chunk.forced || intrinsic == Intrinsic::Min {
@@ -279,9 +283,16 @@ impl Layout<'_> {
         widest.max(line - trailing).max(0.0)
     }
 
-    pub fn inline(&self, items: &[InlineItem], width: f32, height: Option<f32>, block: &Style) -> Contents {
+    pub fn inline(
+        &self,
+        items: &[InlineItem],
+        width: f32,
+        height: Option<f32>,
+        block: &Style,
+        flow: &mut Flow,
+    ) -> Contents {
         let atomic = |node: &BoxNode| {
-            let mut laid = self.inline_block(node, width);
+            let mut laid = self.inline_block(node, width, height);
             let margin = laid.margin;
             laid.fragment.rect.x = margin.left;
             laid.fragment.rect.y = margin.top;
@@ -301,37 +312,103 @@ impl Layout<'_> {
         let strut = self.extent(block);
         let indent = block.text_indent.resolve(width);
         let contents = Contents::default();
-        let mut lines =
-            Lines { layout: self, block, strut, width, height, indent, contents, open: Vec::new() };
+        let line_height = strut.above + strut.below;
+        let mut lines = Lines {
+            layout: self,
+            block,
+            strut,
+            width,
+            height,
+            edges: flow.free(0.0, line_height, width),
+            indent,
+            contents,
+            open: Vec::new(),
+        };
         let mut line: Vec<Chunk> = Vec::new();
+        // Floats that did not fit beside the current line.
+        let mut waiting: Vec<Rc<BoxNode>> = Vec::new();
         let mut used = indent;
+        let mut trailing = 0.0;
+        let mut tall = line_height;
         let mut solid = false;
-        for chunk in self.chunks(items, width, &atomic) {
-            if solid && used + chunk.width - chunk.trailing > width + 0.01 {
+        for mut chunk in self.chunks(items, width, &atomic) {
+            for float in std::mem::take(&mut chunk.floats) {
+                let room = lines.edges.1 - lines.edges.0 - (used - trailing);
+                if !waiting.is_empty() || (solid && self.float_width(&float, width, height) > room + 0.01) {
+                    waiting.push(float);
+                    continue;
+                }
+                let top = lines.contents.height;
+                lines.contents.fragments.push(self.float(&float, top, width, height, flow));
+                lines.edges = flow.free(top, tall, width);
+            }
+            let needed = chunk.width - chunk.trailing;
+            if !flow.is_empty() {
+                let height = self.chunk_height(&chunk);
+                if solid && height > tall {
+                    lines.edges = flow.free(lines.contents.height, height, width);
+                }
+                tall = tall.max(height);
+            }
+            if solid && used + needed > lines.edges.1 - lines.edges.0 + 0.01 {
                 lines.finish(std::mem::take(&mut line), false);
+                lines.next(&mut waiting, line_height, flow);
                 used = 0.0;
+                tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
                 solid = false;
             }
+            if !solid && chunk.solid && !flow.is_empty() {
+                // Without room for even one word, go below the next float.
+                let (top, left, right) = flow.fit(lines.contents.height, [used + needed, tall], width);
+                lines.contents.height = top;
+                lines.edges = (left, right);
+            }
             used += chunk.width;
+            trailing = chunk.trailing;
             solid |= chunk.solid;
             let forced = chunk.forced;
             line.push(chunk);
             if forced {
                 lines.finish(std::mem::take(&mut line), true);
-                used = 0.0;
+                lines.next(&mut waiting, line_height, flow);
+                (used, trailing, tall) = (0.0, 0.0, line_height);
                 solid = false;
             }
         }
         if !line.is_empty() {
             lines.finish(line, true);
         }
+        lines.next(&mut waiting, line_height, flow);
         lines.contents
+    }
+
+    /// How tall a chunk makes a line, leaving out any vertical alignment.
+    fn chunk_height(&self, chunk: &Chunk) -> f32 {
+        let heights = chunk.pieces.iter().map(|piece| match piece {
+            Piece::Text { style, .. } => {
+                let extent = self.extent(style);
+                extent.above + extent.below
+            }
+            Piece::Atomic(atomic) => atomic.height,
+            _ => 0.0,
+        });
+        heights.fold(0.0, f32::max)
+    }
+
+    /// The width of a float's margin box.
+    fn float_width(&self, node: &BoxNode, width: f32, height: Option<f32>) -> f32 {
+        let margin = [&node.style.margin.left, &node.style.margin.right];
+        let margin: f32 = margin.iter().filter_map(|m| m.resolve(width)).sum();
+        let inset = inset(&node.style, width);
+        let horizontal = inset.left + inset.right + margin;
+        let available = (width - horizontal).max(0.0);
+        self.content_width(node, (width, height), available, Sizing::ShrinkToFit) + horizontal
     }
 
     /// Font metrics, and how far a line holding this text extends above and
     /// below the baseline once `line-height` is applied.
     fn extent(&self, style: &ComputedStyle) -> Extent {
-        let metrics = self.shaper.metrics(&font_request(style));
+        let metrics = self.shaper.metrics(&style.font());
         let content = metrics.ascent + metrics.descent;
         let height = match style.line_height {
             LineHeight::Normal => content + metrics.line_gap,
@@ -384,6 +461,8 @@ struct Lines<'a> {
     width: f32,
     /// The block's height if it does not depend on the content.
     height: Option<f32>,
+    /// Where the current line starts and ends between the floats.
+    edges: (f32, f32),
     /// Space before the next line, which only the first one has.
     indent: f32,
     contents: Contents,
@@ -482,6 +561,16 @@ impl Lines<'_> {
         (groups, levels, height)
     }
 
+    /// Starts another line, after placing the floats that waited for it.
+    fn next(&mut self, waiting: &mut Vec<Rc<BoxNode>>, line_height: f32, flow: &mut Flow) {
+        let top = self.contents.height;
+        for float in waiting.drain(..) {
+            let fragment = self.layout.float(&float, top, self.width, self.height, flow);
+            self.contents.fragments.push(fragment);
+        }
+        self.edges = flow.free(top, line_height, self.width);
+    }
+
     /// Places a line. `last` lines are not justified.
     fn finish(&mut self, chunks: Vec<Chunk>, last: bool) {
         let solid = chunks.iter().any(|chunk| chunk.solid);
@@ -496,10 +585,12 @@ impl Lines<'_> {
         // The first line of a box that is only there to hold others has no height.
         let bottom = if solid { top + height } else { top };
 
+        let (left, right) = self.edges;
         let indent = std::mem::take(&mut self.indent);
         let used: f32 = indent + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>();
-        let spare = (self.width - used).max(0.0);
-        let mut x = indent;
+        let spare = (right - left - used).max(0.0);
+        let start = left + indent;
+        let mut x = start;
         let mut gap = 0.0;
         match self.block.text_align {
             TextAlign::Start => {}
@@ -538,7 +629,7 @@ impl Lines<'_> {
                     let metrics = if Rc::ptr_eq(&own, &style) {
                         metrics
                     } else {
-                        self.layout.shaper.metrics(&font_request(&style))
+                        self.layout.shaper.metrics(&style.font())
                     };
                     let width = shaped.width;
                     siblings.push(Fragment {
@@ -571,7 +662,7 @@ impl Lines<'_> {
                     // A block would have started a line of its own.
                     let (x, y) = match node.style.was_inline {
                         true => (x, top),
-                        false if x > indent => (0.0, bottom),
+                        false if x > start => (0.0, bottom),
                         false => (0.0, top),
                     };
                     let width = if node.style.was_inline { 0.0 } else { self.width };
@@ -622,12 +713,13 @@ impl Lines<'_> {
     /// <https://drafts.csswg.org/css-overflow/#text-overflow>
     fn truncate(&self, pieces: &mut Vec<Piece>) {
         let shaper = self.layout.shaper;
+        let width = self.edges.1 - self.edges.0;
         let mut used = self.indent;
-        if used + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>() <= self.width + 0.01 {
+        if used + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>() <= width + 0.01 {
             return;
         }
-        let ellipsis = shaper.shape(&font_request(self.block), "…");
-        let limit = self.width - ellipsis.width;
+        let ellipsis = shaper.shape(&self.block.font(), "…");
+        let limit = width - ellipsis.width;
         // The first letter or box stays, however little room there is.
         let mut first = true;
         let mut cut = pieces.len();
@@ -635,7 +727,7 @@ impl Lines<'_> {
             let end = used + self.advance(piece);
             match piece {
                 Piece::Text { text, shaped, style, .. } if end > limit => {
-                    let request = font_request(style);
+                    let request = style.font();
                     let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
                     let fit =
                         ends.partition_point(|at| used + shaper.shape(&request, &text[..*at]).width <= limit);
@@ -687,7 +779,7 @@ impl Lines<'_> {
                 Piece::Text { text, shaped, style, .. } => {
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
                         text.truncate(text.trim_end_matches(' ').len());
-                        *shaped = self.layout.shaper.shape(&font_request(style), text);
+                        *shaped = self.layout.shaper.shape(&style.font(), text);
                     }
                     return;
                 }

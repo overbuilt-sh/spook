@@ -23,7 +23,7 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let doc = spook_html::parse(body);
     let viewport = Viewport { width: 200.0, height: 100.0 };
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
-    let styles = StyleEngine::new(&sheets).style(&doc, viewport);
+    let styles = StyleEngine::new(&sheets).style(&doc, viewport, &|font| FixedFont.units(font));
     // Every image is 40 by 20.
     let picture = |n| doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0));
     let tree = layout(&doc, &styles, viewport, &FixedFont, &picture);
@@ -267,6 +267,58 @@ fn image_sizes() {
     assert_eq!(boxes("", "<p><img id=t width=80>", "t")[0][2..], [80.0, 40.0]);
     assert_eq!(boxes("img{width:20px}", "<p><img id=t width=80>", "t")[0][2..], [20.0, 10.0]);
     assert_eq!(boxes("", "<p><iframe id=t>", "t")[0][2..], [304.0, 154.0]);
+}
+
+const FLOATS: &str = "#l{float:left;width:50px;height:30px} #r{float:right;width:50px;height:30px}";
+
+#[test]
+fn text_flows_around_floats() {
+    let html = "<div id=l></div><div id=r></div><p>aaaa bbbb cccc dddd";
+    let words = texts(FLOATS, html);
+    // Two lines fit beside the floats, the rest goes below.
+    assert_eq!(words[0], [50.0, 0.0, 50.0, 20.0]);
+    assert_eq!(words[1], [100.0, 0.0, 40.0, 20.0]);
+    assert_eq!(words[2][..2], [50.0, 20.0]);
+    assert_eq!(texts(FLOATS, &format!("{html} eeee"))[4], [0.0, 40.0, 40.0, 20.0]);
+    assert_eq!(boxes(FLOATS, html, "r")[0], [150.0, 0.0, 50.0, 30.0]);
+    // The block itself ignores them, and they take no room.
+    assert_eq!(boxes(FLOATS, "<div id=t><div id=l></div></div>", "t")[0][3], 0.0);
+    assert_eq!(
+        boxes(&format!("{FLOATS} #t{{overflow:hidden}}"), "<div id=t><div id=l></div></div>", "t")[0][3],
+        30.0
+    );
+}
+
+#[test]
+fn floats_stack_and_wrap() {
+    let css = "i{float:left;width:80px;height:20px}";
+    let html = "<i></i><i></i><i id=t></i>";
+    assert_eq!(boxes(css, html, "t")[0], [0.0, 20.0, 80.0, 20.0]);
+    // A float in the middle of a line stays on it if there is room.
+    let html = "<p>aaaa <i id=t></i>bbbb";
+    assert_eq!(boxes(css, html, "t")[0], [0.0, 0.0, 80.0, 20.0]);
+    assert_eq!(texts(css, html)[0][0], 80.0);
+    let html = "<p>aaaaaaaa bbbbb <i id=t></i>c";
+    assert_eq!(boxes(css, html, "t")[0], [0.0, 20.0, 80.0, 20.0]);
+    assert_eq!(texts(css, html).last().unwrap()[..2], [150.0, 0.0]);
+    assert_eq!(boxes("i{float:left} b{float:left}", "<b id=t>aa<i>bbb</i></b>", "t")[0][2], 50.0);
+}
+
+#[test]
+fn clearance_and_new_contexts() {
+    let html = "<div id=l></div><div id=t>a</div>";
+    let place = |css: &str| boxes(&format!("{FLOATS} #t{{{css}}}"), html, "t")[0];
+    assert_eq!(place(""), [0.0, 0.0, 200.0, 20.0]);
+    assert_eq!(place("clear:both;margin-top:10px"), [0.0, 30.0, 200.0, 20.0]);
+    assert_eq!(place("clear:right"), [0.0, 0.0, 200.0, 20.0]);
+    assert_eq!(place("overflow:hidden"), [50.0, 0.0, 150.0, 20.0]);
+    assert_eq!(place("overflow:hidden;margin:0 10px 0 60px"), [60.0, 0.0, 130.0, 20.0]);
+    assert_eq!(place("display:flex;width:180px"), [0.0, 30.0, 180.0, 20.0]);
+    // Margins of children move their parent and the floats in it.
+    let html = "<div id=c><div id=l></div><p>a</p></div>";
+    let css = format!("{FLOATS} p{{margin-top:15px}}");
+    assert_eq!(boxes(&css, html, "l")[0][1], 15.0);
+    assert_eq!(texts(&css, html)[0][..2], [50.0, 15.0]);
 }
 
 #[test]

@@ -1,6 +1,6 @@
-use super::ComputedStyle;
 use super::custom::Substitutions;
 use super::hints::hints;
+use super::{ComputedStyle, FontUnits};
 
 use crate::selectors::{Selector, Specificity, matches};
 use crate::syntax::{MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
@@ -32,6 +32,7 @@ struct Context<'a> {
     /// Whether each rule's media queries match.
     active: Vec<bool>,
     substitutions: Substitutions,
+    units: FontUnits<'a>,
 }
 
 struct IndexedRule {
@@ -95,10 +96,10 @@ impl StyleEngine {
     }
 
     /// Computes the style of every element in `document`.
-    pub fn style(&self, document: &Document, viewport: Viewport) -> StyleMap {
+    pub fn style(&self, document: &Document, viewport: Viewport, units: FontUnits) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
-        let context = Context { document, viewport, active, substitutions: Substitutions::default() };
+        let context = Context { document, viewport, active, substitutions: Substitutions::default(), units };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
         let mut root_font_size = None;
@@ -122,7 +123,7 @@ impl StyleEngine {
         parent: &ComputedStyle,
         root_font_size: Option<f32>,
     ) -> ComputedStyle {
-        let Context { document, viewport, ref active, ref substitutions } = *context;
+        let Context { document, viewport, ref active, ref substitutions, units } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
         let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
         let by_class = element.classes().filter_map(|c| self.by_class.get(c));
@@ -171,6 +172,6 @@ impl StyleEngine {
             reverted.map_or(*declaration, |(_, d)| *d)
         });
         let ordered: Vec<&Declaration> = ordered.collect();
-        ComputedStyle::compute(&ordered, parent, root_font_size, viewport, substitutions)
+        ComputedStyle::compute(&ordered, parent, root_font_size, viewport, substitutions, units)
     }
 }
