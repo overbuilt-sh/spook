@@ -19,6 +19,7 @@ spook-graphics = { path = "crates/graphics" }
 spook-svg = { path = "crates/svg" }
 spook-net = { path = "crates/net" }
 spook-js = { path = "crates/js" }
+spook-wasm = { path = "crates/wasm" }
 spook-bindings = { path = "crates/bindings" }
 spook-engine = { path = "crates/engine" }
 
@@ -57,6 +58,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = "3.6"
 url = "2.5"
+wast = "264"
 winit = "0.30"
 
 [workspace.lints.rust]

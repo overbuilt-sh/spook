@@ -17,10 +17,11 @@ ignore = true
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
-# Parts of existing browser engines, and their JavaScript engines.
+# Parts of existing browser engines, and engines for JavaScript and WebAssembly.
 deny = [
   "cssparser", "encoding_rs", "html5ever", "markup5ever", "mozjs", "mozjs_sys", "rquickjs", "rusty_v8",
-  "selectors", "servo", "stylo", "v8", "webkit2gtk", "webview2-com", "wry", "xml5ever",
+  "selectors", "servo", "stylo", "tinywasm", "v8", "wain-exec", "wasm3", "wasmer", "wasmi", "wasmtime",
+  "webkit2gtk", "webview2-com", "wry", "xml5ever",
 ]
 
 [sources]

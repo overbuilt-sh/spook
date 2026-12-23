@@ -1,0 +1,13 @@
+[package]
+name = "spook-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "WebAssembly: decoder, validator, compiler to an internal code, and its interpreter"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wast.workspace = true
