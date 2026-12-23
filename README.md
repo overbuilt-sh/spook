@@ -26,6 +26,7 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
 | `net` | HTTP, HTTPS and file loading | |
+| `js` | JavaScript engine; not connected to pages yet | |
 | `engine` | Pages, navigation, input, rendering: the public API | all of the above |
 
 `apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.
@@ -39,4 +40,4 @@ fallback, links, history and tabs.
 
 ## Not yet
 
-JavaScript, tables, scrolling inside boxes, form input, right-to-left text, emoji.
+JavaScript in pages, tables, scrolling inside boxes, form input, right-to-left text, emoji.
