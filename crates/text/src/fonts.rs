@@ -65,7 +65,10 @@ struct Cache {
     next_recent: usize,
     selections: Vec<Selection>,
     /// Shaped words by selection, size, spacing and direction.
-    words: HashMap<WordKey, HashMap<Box<str>, Rc<ShapedText>>>,
+    words: Vec<HashMap<Box<str>, Rc<ShapedText>>>,
+    word_lists: HashMap<WordKey, usize>,
+    /// The last one used, which text nearly always stays with.
+    recent_words: Option<(WordKey, usize)>,
     word_count: usize,
 
     /// Those of the current page, and how many of them have loaded.
@@ -178,8 +181,7 @@ impl Fonts {
             cache.lists.clear();
             cache.recent = Default::default();
             cache.selections.clear();
-            cache.words.clear();
-            cache.word_count = 0;
+            cache.forget_words();
         }
     }
 
@@ -233,6 +235,26 @@ impl Cache {
             let is_slanted = rule.style != FontStyle::Normal;
             load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()), palettes)
         })
+    }
+
+    /// Where the words of this kind are.
+    fn word_list(&mut self, key: WordKey) -> usize {
+        if let Some((_, list)) = self.recent_words.filter(|(recent, _)| *recent == key) {
+            return list;
+        }
+        let list = *self.word_lists.entry(key).or_insert(self.words.len());
+        if list == self.words.len() {
+            self.words.push(HashMap::new());
+        }
+        self.recent_words = Some((key, list));
+        list
+    }
+
+    fn forget_words(&mut self) {
+        self.words.clear();
+        self.word_lists.clear();
+        self.recent_words = None;
+        self.word_count = 0;
     }
 
     fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
@@ -651,15 +673,16 @@ impl TextShaper for Fonts {
         let selection = cache.selection(self.database, request);
         let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
         let key = (selection, spacing, rtl);
-        if let Some(shaped) = cache.words.get(&key).and_then(|words| words.get(text)) {
+        let list = cache.word_list(key);
+        if let Some(shaped) = cache.words[list].get(text) {
             return shaped.clone();
         }
         let shaped = Rc::new(cache.shape(self.database, selection, request, text, rtl));
         if cache.word_count >= MAX_CACHED_WORDS {
-            cache.words.clear();
-            cache.word_count = 0;
+            cache.forget_words();
         }
-        cache.words.entry(key).or_default().insert(text.into(), shaped.clone());
+        let list = cache.word_list(key);
+        cache.words[list].insert(text.into(), shaped.clone());
         cache.word_count += 1;
         shaped
     }

@@ -12,6 +12,7 @@ use crate::syntax::{
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Declaration, Longhand, Value};
 use spook_dom::{Document, Element, NodeId};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -39,7 +40,13 @@ struct Context<'a> {
     active: Vec<bool>,
     substitutions: Substitutions,
     units: FontUnits<'a>,
+    shared: RefCell<HashMap<Source, Rc<ComputedStyle>>>,
 }
+
+/// All that the style of most elements depends on: the address of the style of
+/// their parent, which exists as long as this does, and the rules that match
+/// them and their pseudo-elements. Those that have it in common share a style.
+type Source = (*const ComputedStyle, Vec<usize>, Vec<usize>);
 
 struct IndexedRule {
     selector: Selector,
@@ -221,6 +228,7 @@ impl StyleEngine {
             active,
             substitutions: Substitutions::default(),
             units,
+            shared: RefCell::default(),
         };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
@@ -231,7 +239,7 @@ impl StyleEngine {
                 continue;
             }
             let parent = document.parent(id).and_then(|p| styles.get(&p)).unwrap_or(&initial);
-            let style = Rc::new(self.style_element(&context, id, parent, top.as_deref()));
+            let style = self.style_element(&context, id, parent, top.as_deref());
             top.get_or_insert_with(|| style.clone());
             styles.insert(id, style);
         }
@@ -242,21 +250,29 @@ impl StyleEngine {
         &self,
         context: &Context,
         id: NodeId,
-        parent: &ComputedStyle,
+        parent: &Rc<ComputedStyle>,
         root: Option<&ComputedStyle>,
-    ) -> ComputedStyle {
-        let Context { document, viewport, ref active, ref substitutions, units } = *context;
-        let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
+    ) -> Rc<ComputedStyle> {
+        let Context { document, viewport, ref active, ref substitutions, units, ref shared } = *context;
+        let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent).into() };
+        let matching = |buckets: &Buckets| -> Vec<usize> {
+            let applies =
+                |index: &usize| active[*index] && matches(&self.rules[*index].selector, document, id);
+            buckets.candidates(element).filter(applies).collect()
+        };
+        let source = (Rc::as_ptr(parent), matching(&self.elements), matching(&self.pseudo_elements));
+        let (_, rules, part_rules) = &source;
         let hints = hints(document, id, element);
         let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
-        for index in self.elements.candidates(element) {
-            if active[index] && matches(&self.rules[index].selector, document, id) {
-                self.declarations(index, &mut matched);
-            }
+        // The first element is what others are relative to.
+        let is_shared = hints.is_empty() && element.attr("style").is_none() && root.is_some();
+        if is_shared && let Some(style) = shared.borrow().get(&source) {
+            return style.clone();
         }
+        rules.iter().for_each(|index| self.declarations(*index, &mut matched));
         let own = |d| key(Origin::Author, d, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
         let compute =
@@ -266,14 +282,10 @@ impl StyleEngine {
         let mut style = compute(&mut matched, parent, root);
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
-        for index in self.pseudo_elements.candidates(element) {
-            let subject = &self.rules[index].selector.subject;
-            let part = PARTS.iter().position(|part| subject.pseudo_element == Some(*part));
-            if let Some(part) = part
-                && active[index]
-                && matches(&self.rules[index].selector, document, id)
-            {
-                self.declarations(index, &mut parts[part]);
+        for index in part_rules {
+            let subject = &self.rules[*index].selector.subject;
+            if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
+                self.declarations(*index, &mut parts[part]);
             }
         }
         if parts.iter().any(|part| !part.is_empty()) {
@@ -295,6 +307,10 @@ impl StyleEngine {
                 placeholder: next(),
             };
             style.parts = (parts != Parts::default()).then(|| parts.into());
+        }
+        let style = Rc::new(style);
+        if is_shared {
+            shared.borrow_mut().insert(source, style.clone());
         }
         style
     }

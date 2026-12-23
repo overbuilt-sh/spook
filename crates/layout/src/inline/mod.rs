@@ -65,7 +65,8 @@ enum Piece {
         end: bool,
         level: Option<u8>,
     },
-    Atomic(Atomic),
+    /// In a box of its own as it is large, and nearly all pieces are text.
+    Atomic(Box<Atomic>),
     /// `after` is whether it follows anything on its line.
     OutOfFlow {
         node: Rc<BoxNode>,
@@ -251,7 +252,7 @@ impl Layout<'_> {
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
                     chunk.solid = true;
-                    chunk.pieces.push(Piece::Atomic(atomic));
+                    chunk.pieces.push(Piece::Atomic(Box::new(atomic)));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
@@ -320,7 +321,7 @@ impl Layout<'_> {
                 () if content.is_empty() => chunk.trailing,
                 () if !hangs || trimmed.len() == content.len() => 0.0,
                 () if trimmed.is_empty() => chunk.trailing + shaped.width,
-                () => shaped.width - shape(trimmed).width,
+                () => shaped.width - self.kept_width(&shaped, || shape(trimmed)),
             };
             let style = style.clone();
             chunk.pieces.push(Piece::Text { text: content.to_owned(), shaped, node, style, level });
@@ -354,6 +355,15 @@ impl Layout<'_> {
         } else {
             add(text);
         }
+    }
+
+    /// The width without spaces that hang, which is measured only once.
+    fn kept_width(&self, shaped: &ShapedText, shape: impl FnOnce() -> Rc<ShapedText>) -> f32 {
+        shaped.kept.get().unwrap_or_else(|| {
+            let width = shape().width;
+            shaped.kept.set(Some(width));
+            width
+        })
     }
 
     /// Stretches the tabs of a chunk that starts at `x` to the next tab stop:
@@ -1314,7 +1324,11 @@ impl Lines<'_> {
                         if kept.len() == text.len() {
                             width -= shaped.width;
                         } else {
-                            width -= self.layout.shape(style, kept, *level).width;
+                            let shape = || self.layout.shape(style, kept, *level);
+                            width -= match kept.len() == text.trim_end_matches(text::hangs).len() {
+                                true => self.layout.kept_width(shaped, shape),
+                                false => shape().width,
+                            };
                         }
                         return (width, pieces.len() - index);
                     }

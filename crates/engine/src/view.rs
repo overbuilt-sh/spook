@@ -406,6 +406,8 @@ impl View {
         {
             return frame.clone();
         }
+        // The new one can have its memory.
+        self.frame.take();
         let document = &*self.document.borrow();
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();

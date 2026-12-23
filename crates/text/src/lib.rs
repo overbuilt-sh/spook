@@ -13,6 +13,7 @@ pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
 pub use fonts::Fonts;
 pub use spook_css::{FontRequest, FontUnit};
+use std::cell::Cell;
 use std::rc::Rc;
 pub use web::WebFace;
 
@@ -57,6 +58,8 @@ pub struct ShapedText {
     /// below the baseline.
     pub fallback: [f32; 2],
     pub runs: Vec<GlyphRun>,
+    /// The width without the spaces at the end, for layout to remember.
+    pub kept: Cell<Option<f32>>,
 }
 
 pub trait TextShaper {
