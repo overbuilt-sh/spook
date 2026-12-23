@@ -4,13 +4,16 @@
 //! of drawing knows that a layer may cover less than that.
 
 use crate::shapes::rounded;
-use crate::{DisplayItem, Radii};
+use crate::{DisplayItem, Radii, filter};
 use spook_css::Color;
+use spook_css::filter::BlendMode;
 use tiny_skia::{
     FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect,
     Shader, Stroke, Transform,
 };
 
+/// The most pixels of a layer with filters, which can be larger than what shows.
+const MAX_AREA: f32 = 5e7;
 /// Groups nested deeper than this lose some accuracy instead of memory.
 const MAX_LAYERS: usize = 16;
 
@@ -50,12 +53,15 @@ struct Layer {
     left: i32,
     top: i32,
     effect: Effect,
+    /// What applies to the layer as a whole.
+    alpha: f32,
 }
 
 /// What happens to a layer when it is done.
 enum Effect {
     Opacity(f32),
     Mask(Mask),
+    Blend(BlendMode),
 }
 
 enum Undo {
@@ -75,6 +81,8 @@ pub struct Canvas<'a> {
     /// The same, for what does not scroll.
     unscrolled: Transform,
     alpha: f32,
+    /// How many other canvases this one is for.
+    pub depth: usize,
 }
 
 impl<'a> Canvas<'a> {
@@ -88,6 +96,7 @@ impl<'a> Canvas<'a> {
             transform: unscrolled.pre_translate(-scroll[0], -scroll[1]),
             unscrolled,
             alpha: 1.0,
+            depth: 0,
         }
     }
 
@@ -271,6 +280,56 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub fn push_blend(&mut self, mode: BlendMode, items: &[DisplayItem]) {
+        let (bounds, _) = self.group(items);
+        if !self.push_layer(bounds, Effect::Blend(mode)) {
+            self.push_clip_all();
+        }
+    }
+
+    /// A copy of what is within `bounds` below the last `own` pushes, and where
+    /// it is.
+    pub fn backdrop(&self, bounds: Bounds, own: usize) -> Option<(Pixmap, [i32; 2])> {
+        let own = self.undo.iter().rev().take(own).filter(|undo| matches!(undo, Undo::Layer)).count();
+        let index = self.layers.len() - own;
+        let (picture, x, y) = match index.checked_sub(1).and_then(|index| self.layers.get(index)) {
+            Some(layer) => (layer.pixmap.as_ref(), layer.left, layer.top),
+            None => (self.base.as_ref(), 0, 0),
+        };
+        let whole =
+            [x as f32, y as f32, (x + picture.width() as i32) as f32, (y + picture.height() as i32) as f32];
+        let [left, top, right, bottom] = intersect(bounds, whole);
+        if is_empty([left, top, right, bottom]) {
+            return None;
+        }
+        let (left, top) = (left.floor() as i32, top.floor() as i32);
+        let mut copy = Pixmap::new((right.ceil() as i32 - left) as u32, (bottom.ceil() as i32 - top) as u32)?;
+        let paint = PixmapPaint::default();
+        copy.draw_pixmap(x - left, y - top, picture, &paint, Transform::identity(), None);
+        Some((copy, [left, top]))
+    }
+
+    /// Where a group draws, with room around it, as far as that can show from
+    /// `reach` pixels away.
+    pub fn group_region(&self, items: &[DisplayItem], reach: f32) -> Option<Bounds> {
+        let grow = |[left, top, right, bottom]: Bounds| {
+            [(left - reach).floor(), (top - reach).floor(), (right + reach).ceil(), (bottom + reach).ceil()]
+        };
+        let region = intersect(grow(self.group(items).0), grow(self.visible()));
+        let area = (region[2] - region[0]) * (region[3] - region[1]);
+        (!is_empty(region) && area < MAX_AREA).then_some(region)
+    }
+
+    /// A canvas for a group that is drawn by itself. Its corner is a point of
+    /// this one.
+    pub fn apart<'b>(&self, base: PixmapMut<'b>, [left, top]: [f32; 2]) -> Canvas<'b> {
+        let mut canvas = Canvas::new(base, 1.0, [0.0; 2]);
+        canvas.transform = self.transform.post_translate(-left, -top);
+        canvas.unscrolled = self.unscrolled.post_translate(-left, -top);
+        canvas.depth = self.depth + 1;
+        canvas
+    }
+
     /// Shows what follows only as much as a mask says. `draw` makes the mask
     /// for an area of the canvas.
     pub fn push_mask(
@@ -298,7 +357,8 @@ impl<'a> Canvas<'a> {
         let (left, top) = (left.floor(), top.floor());
         let size = ((right.ceil() - left) as u32, (bottom.ceil() - top) as u32);
         let Some(pixmap) = Pixmap::new(size.0, size.1) else { return false };
-        self.layers.push(Layer { pixmap, left: left as i32, top: top as i32, effect });
+        let alpha = std::mem::replace(&mut self.alpha, 1.0);
+        self.layers.push(Layer { pixmap, left: left as i32, top: top as i32, effect, alpha });
         self.undo.push(Undo::Layer);
         true
     }
@@ -307,6 +367,7 @@ impl<'a> Canvas<'a> {
     fn group(&self, items: &[DisplayItem]) -> (Bounds, usize) {
         let nothing = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         let (mut bounds, mut count) = (nothing, 0);
+        let mut reach = 0.0;
         let mut transforms = vec![self.transform];
         for item in items {
             let transform = transforms.last().copied().unwrap_or_default();
@@ -346,7 +407,18 @@ impl<'a> Canvas<'a> {
                 | DisplayItem::PushClipText(_)
                 | DisplayItem::PushClipPath { .. }
                 | DisplayItem::PushMask(_)
+                | DisplayItem::PushBlend(_)
                 | DisplayItem::PushOpacity(_) => transforms.push(transform),
+                DisplayItem::PushFilters(filters) => {
+                    reach += filter::reach(filters, transform.sx.hypot(transform.ky));
+                    // Even one thing looks different with its shadow.
+                    count += 2;
+                    transforms.push(transform);
+                }
+                DisplayItem::Backdrop { rect, .. } => {
+                    add(*rect, 1.0);
+                    count += 1;
+                }
                 DisplayItem::Pop => {
                     transforms.pop();
                     if transforms.is_empty() {
@@ -355,7 +427,8 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
-        (bounds, count)
+        let [left, top, right, bottom] = bounds;
+        ([left - reach, top - reach, right + reach, bottom + reach], count)
     }
 
     pub fn pop(&mut self) {
@@ -365,9 +438,11 @@ impl<'a> Canvas<'a> {
             Some(Undo::Alpha(alpha)) => self.alpha = alpha,
             Some(Undo::Layer) => {
                 let Some(mut layer) = self.layers.pop() else { return };
-                let mut paint = PixmapPaint::default();
+                self.alpha = layer.alpha;
+                let mut paint = PixmapPaint { opacity: layer.alpha, ..PixmapPaint::default() };
                 match &layer.effect {
-                    Effect::Opacity(opacity) => paint.opacity = *opacity,
+                    Effect::Opacity(opacity) => paint.opacity *= opacity,
+                    Effect::Blend(mode) => paint.blend_mode = blend_mode(*mode),
                     Effect::Mask(mask) => layer.pixmap.apply_mask(mask),
                 }
                 let picture = layer.pixmap.as_ref();
@@ -406,7 +481,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draws a picture whose top left corner is at a device pixel.
-    pub fn draw_pixmap(&mut self, pixmap: &Pixmap, [left, top]: [u32; 2]) {
+    pub fn draw_pixmap(&mut self, pixmap: &Pixmap, [left, top]: [i32; 2]) {
         let (x, y) = (left as f32, top as f32);
         let paint = PixmapPaint { opacity: self.alpha, ..PixmapPaint::default() };
         let bounds = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
@@ -425,7 +500,7 @@ impl<'a> Canvas<'a> {
             let [r, g, b] = [color.r, color.g, color.b].map(|channel| part(channel, alpha));
             *pixel = PremultipliedColorU8::from_rgba(r, g, b, alpha as u8).unwrap_or(*pixel);
         }
-        self.draw_pixmap(&pixmap, at);
+        self.draw_pixmap(&pixmap, at.map(|n| n as i32));
     }
 
     /// Fills an area with what `shader` makes for a mapping from the shader's
@@ -526,5 +601,28 @@ impl<'a> Canvas<'a> {
         if let Some(last) = self.clips.last_mut() {
             last.mask = Some((layer, mask));
         }
+    }
+}
+
+fn blend_mode(mode: BlendMode) -> tiny_skia::BlendMode {
+    use tiny_skia::BlendMode as Skia;
+    match mode {
+        BlendMode::Normal => Skia::SourceOver,
+        BlendMode::Multiply => Skia::Multiply,
+        BlendMode::Screen => Skia::Screen,
+        BlendMode::Overlay => Skia::Overlay,
+        BlendMode::Darken => Skia::Darken,
+        BlendMode::Lighten => Skia::Lighten,
+        BlendMode::ColorDodge => Skia::ColorDodge,
+        BlendMode::ColorBurn => Skia::ColorBurn,
+        BlendMode::HardLight => Skia::HardLight,
+        BlendMode::SoftLight => Skia::SoftLight,
+        BlendMode::Difference => Skia::Difference,
+        BlendMode::Exclusion => Skia::Exclusion,
+        BlendMode::Hue => Skia::Hue,
+        BlendMode::Saturation => Skia::Saturation,
+        BlendMode::Color => Skia::Color,
+        BlendMode::Luminosity => Skia::Luminosity,
+        BlendMode::PlusLighter => Skia::Plus,
     }
 }

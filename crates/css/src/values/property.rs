@@ -8,6 +8,7 @@ use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
+use super::filter::{self, BlendMode, Filter};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::shape::{self, ClipPath};
@@ -136,6 +137,9 @@ pub enum Longhand {
     Scale,
     BackfaceVisibility,
     Isolation,
+    Filter,
+    BackdropFilter,
+    MixBlendMode,
     MaxLines,
     BlockEllipsis,
     Continue,
@@ -248,6 +252,8 @@ pub enum Value {
     ObjectPosition(Rc<[Length; 2]>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
+    Filters(Rc<[Filter<Length>]>),
+    BlendMode(BlendMode),
     MaxLines(Option<u32>),
     BlockEllipsis(Option<Rc<str>>),
     Continue(Continue),
@@ -263,6 +269,7 @@ pub enum Value {
         stacks: bool,
         contains: bool,
         z_index: bool,
+        isolates: bool,
     },
 }
 
@@ -593,6 +600,10 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "line-clamp" | "-webkit-line-clamp" => {
             vec![Longhand::MaxLines, Longhand::BlockEllipsis, Longhand::Continue]
         }
+        "filter" | "-webkit-filter" => vec![Longhand::Filter],
+        "backdrop-filter" | "-webkit-backdrop-filter" => vec![Longhand::BackdropFilter],
+        "mix-blend-mode" => vec![Longhand::MixBlendMode],
+        "background-blend-mode" => vec![Longhand::Background(LayerPart::Blend)],
         "max-lines" => vec![Longhand::MaxLines],
         "block-ellipsis" => vec![Longhand::BlockEllipsis],
         "continue" => vec![Longhand::Continue],
@@ -718,6 +729,10 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::WillChange => return will_change(cursor),
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
         Longhand::Contain => return contain::contain(cursor),
+        Longhand::Filter | Longhand::BackdropFilter => {
+            return filter::filters(cursor).map(|list| Value::Filters(list.into()));
+        }
+        Longhand::MixBlendMode => filter::blend_mode(&mut cursor).map(Value::BlendMode)?,
         Longhand::MaxLines => clamp::max_lines(&mut cursor)?,
         Longhand::BlockEllipsis => clamp::block_ellipsis(&mut cursor)?,
         Longhand::Continue => clamp::continues(&mut cursor)?,
@@ -1623,14 +1638,19 @@ fn outline_style(cursor: &mut Cursor) -> Option<Value> {
 
 /// <https://drafts.csswg.org/css-will-change/>
 fn will_change(cursor: Cursor) -> Option<Value> {
-    let (mut stacks, mut contains, mut z_index) = (false, false, false);
+    let (mut stacks, mut contains, mut z_index, mut isolates) = (false, false, false, false);
     for mut part in cursor.split_commas() {
         part.trim();
         let Some(Token::Ident(word)) = part.next() else { return None };
         if !part.is_empty() {
             return None;
         }
-        match word.to_ascii_lowercase().as_str() {
+        let word = word.to_ascii_lowercase();
+        isolates |= matches!(
+            &*word,
+            "filter" | "backdrop-filter" | "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image"
+        );
+        match &*word {
             "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective" => {
                 (stacks, contains) = (true, true);
             }
@@ -1643,7 +1663,7 @@ fn will_change(cursor: Cursor) -> Option<Value> {
             _ => {}
         }
     }
-    Some(Value::WillChange { stacks, contains, z_index })
+    Some(Value::WillChange { stacks, contains, z_index, isolates })
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.

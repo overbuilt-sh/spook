@@ -6,6 +6,7 @@ use crate::values::clamp::{Continue, LineClamp};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
+use crate::values::filter::{BlendMode, Filter};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::shape::ClipPath;
@@ -123,6 +124,10 @@ pub struct ComputedStyle {
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
     pub mask: Option<Rc<BackgroundStyle>>,
     pub(crate) decoration: Option<Rc<TextDecoration>>,
+    pub filters: Option<Rc<[Filter<f32>]>>,
+    /// The same for what is behind the box.
+    pub backdrop_filters: Option<Rc<[Filter<f32>]>>,
+    pub blend_mode: BlendMode,
     pub clamp: Option<Rc<LineClamp>>,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
     legacy_box: bool,
@@ -209,6 +214,8 @@ pub struct WillChange {
     pub contains: bool,
     /// Like any `z-index` other than `auto`.
     pub z_index: bool,
+    /// Whether filters inside do not see what is behind it.
+    pub isolates: bool,
 }
 
 /// Parts of the initial style that would otherwise be allocated for every
@@ -258,6 +265,9 @@ impl Default for ComputedStyle {
             pointer_events: true,
             decorations: None,
             decoration: None,
+            filters: None,
+            backdrop_filters: None,
+            blend_mode: BlendMode::Normal,
             text_shadows: None,
             custom,
             display: Display::Inline,
@@ -590,10 +600,27 @@ impl ComputedStyle {
             || self.clip_path.is_some()
             || self.mask.as_ref().is_some_and(|mask| mask.is_visible())
             || self.will_change.stacks
+            || self.blend_mode != BlendMode::Normal
+            || self.is_filtered()
             || self.contains_fixed()
             || matches!(self.position, Position::Fixed | Position::Sticky)
             || ((self.z_index.is_some() || self.will_change.z_index)
                 && (self.position != Position::Static || self.is_item))
+    }
+
+    fn is_filtered(&self) -> bool {
+        self.filters.is_some() || self.backdrop_filters.is_some()
+    }
+
+    /// Whether this is all that backdrop filters inside see:
+    /// <https://drafts.fxtf.org/filter-effects-2/#BackdropRoot>
+    pub fn is_backdrop_root(&self) -> bool {
+        self.opacity < 1.0
+            || self.clip_path.is_some()
+            || self.mask.as_ref().is_some_and(|mask| mask.is_visible())
+            || self.blend_mode != BlendMode::Normal
+            || self.will_change.isolates
+            || self.is_filtered()
     }
 
     /// Whether absolutely positioned descendants are placed relative to this.
@@ -606,6 +633,7 @@ impl ComputedStyle {
         let contained = self.containment(false);
         contained.layout
             || contained.paint
+            || self.is_filtered()
             || ((self.is_transformed() || self.will_change.contains) && self.display != Display::Inline)
     }
 
@@ -813,6 +841,16 @@ impl ComputedStyle {
                 self.display = if *inline { Display::InlineFlex } else { Display::Flex };
                 self.legacy_box = true;
             }
+            (Longhand::Filter | Longhand::BackdropFilter, Value::Filters(list)) => {
+                let pixels = |length: &Length| context.length(length, font_size).resolve(0.0);
+                let map = || list.iter().map(|filter| filter.map(self.color, pixels)).collect();
+                let filters = (!list.is_empty()).then(map);
+                match property {
+                    Longhand::Filter => self.filters = filters,
+                    _ => self.backdrop_filters = filters,
+                }
+            }
+            (Longhand::MixBlendMode, Value::BlendMode(mode)) => self.blend_mode = *mode,
             (Longhand::BoxOrient, Value::Flag(vertical)) => self.vertical_box = *vertical,
             (Longhand::MaxLines, Value::MaxLines(lines)) => self.clamp_mut().lines = *lines,
             (Longhand::BlockEllipsis, Value::BlockEllipsis(ellipsis)) => {
@@ -925,8 +963,13 @@ impl ComputedStyle {
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
-            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index }) => {
-                self.will_change = WillChange { stacks: *stacks, contains: *contains, z_index: *z_index };
+            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates }) => {
+                self.will_change = WillChange {
+                    stacks: *stacks,
+                    contains: *contains,
+                    z_index: *z_index,
+                    isolates: *isolates,
+                };
             }
             (Longhand::PointerEvents, Value::Flag(on)) => self.pointer_events = *on,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
@@ -1058,6 +1101,9 @@ impl ComputedStyle {
     fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
             Longhand::Display => (self.display, self.legacy_box) = (from.display, from.legacy_box),
+            Longhand::Filter => self.filters = from.filters.clone(),
+            Longhand::BackdropFilter => self.backdrop_filters = from.backdrop_filters.clone(),
+            Longhand::MixBlendMode => self.blend_mode = from.blend_mode,
             Longhand::BoxOrient => self.vertical_box = from.vertical_box,
             Longhand::MaxLines => {
                 self.clamp_mut().lines = from.clamp.as_ref().and_then(|clamp| clamp.lines);

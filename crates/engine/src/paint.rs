@@ -9,12 +9,14 @@ use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
 use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
+use spook_css::filter::{BlendMode, Filter};
 use spook_css::image;
 use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Finds a picture, if it has loaded.
 pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Image>;
@@ -51,29 +53,19 @@ pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, picture
         kept: 0,
         space: None,
         has_floats: false,
+        blends: false,
+        backdrops: false,
+        page_color: source.map_or(Color::WHITE, |source| source.style.background_color),
         outlines: Vec::new(),
+        root,
     };
-    let mut background = source.map_or(Color::WHITE, |f| f.style.background_color);
-    // What clips the root also clips the background it has for the page.
-    let areas = Areas { fragment: root, border_box: root.rect };
-    let clip = root.style.clip_path.as_ref().and_then(|clip| shapes::clip(document, clip, &areas));
-    let is_clipped = clip.is_some();
-    if let Some((item, _)) = clip {
-        let color = std::mem::replace(&mut background, Color::WHITE);
-        painter.list.items.push(item);
-        painter.list.items.push(DisplayItem::Rect {
-            rect: sides(EVERYTHING),
-            radii: Default::default(),
-            color,
-        });
+    if root.style.is_transformed() {
+        // Transforms do not move the background of the page.
+        painter.canvas_background();
     }
-    if let Some(source) = source {
-        painter.canvas_background(root, source);
-    }
-    painter.list.items.extend(is_clipped.then_some(DisplayItem::Pop));
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
-    let Painter { list, hits, .. } = painter;
-    Painting { background, list, hits }
+    let Painter { list, hits, page_color, .. } = painter;
+    Painting { background: page_color, list, hits }
 }
 
 /// Larger than any window.
@@ -130,6 +122,7 @@ fn kind(fragment: &Fragment) -> Kind {
 struct Painter<'a> {
     document: &'a Document,
     pictures: Pictures<'a>,
+    root: &'a Fragment,
     /// The element whose background covers the whole canvas instead.
     canvas: Option<&'a Fragment>,
     viewport: Viewport,
@@ -144,6 +137,12 @@ struct Painter<'a> {
     space: Option<u32>,
     /// Whether any float was found so far.
     has_floats: bool,
+    /// Whether anything in the current group blends with it, or shows what is
+    /// behind it with a filter.
+    blends: bool,
+    backdrops: bool,
+    /// What the page is filled with at first.
+    page_color: Color,
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
 }
@@ -226,10 +225,16 @@ impl<'a> Painter<'a> {
         self.use_clip(placed.around.flow);
         let start = self.list.items.len();
         let space = self.space;
+        let mut backdrop = None;
         if style.position == Position::Fixed && !placed.around.holds_fixed {
             self.hits.spaces.push(Space::Fixed);
             self.space = Some(self.hits.spaces.len() as u32 - 1);
             self.list.items.push(DisplayItem::PushFixed);
+        }
+        // This one is part of the group around it.
+        if style.blend_mode != BlendMode::Normal {
+            self.blends = true;
+            self.list.items.push(DisplayItem::PushBlend(style.blend_mode));
         }
         if style.opacity < 1.0 {
             self.list.items.push(DisplayItem::PushOpacity(style.opacity));
@@ -263,7 +268,38 @@ impl<'a> Painter<'a> {
             let layers = self.masks(mask, placed);
             self.list.items.push(DisplayItem::PushMask(layers.into()));
         }
+        let usable = |filters: &Rc<[Filter<f32>]>| {
+            // One that is missing disables all of them.
+            !filters.iter().any(|filter| matches!(filter, Filter::Reference(_)))
+        };
+        if let Some(filters) = style.backdrop_filters.as_ref().filter(|filters| usable(filters))
+            && style.visible
+            && !std::ptr::eq(placed.fragment, self.root)
+        {
+            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
+            let radii = Areas { fragment: placed.fragment, border_box }.radii(BoxArea::Border);
+            self.backdrops = true;
+            let own = self.list.items.len() - start;
+            let (rect, filters) = (sides(border_box), filters.clone());
+            backdrop = Some(DisplayItem::Backdrop { rect, radii, filters, own });
+        }
         let groups = self.list.items.len() - start;
+        let filtered = style.filters.as_ref().filter(|filters| usable(filters));
+        self.list.items.extend(filtered.map(|filters| DisplayItem::PushFilters(filters.clone())));
+        self.list.items.extend(backdrop);
+        let groups = groups + usize::from(filtered.is_some());
+        let inside = self.list.items.len();
+        let blends = std::mem::take(&mut self.blends);
+        let backdrops = std::mem::take(&mut self.backdrops);
+        // Whatever happens to the page happens to its background too.
+        let is_page = std::ptr::eq(placed.fragment, self.root) && !style.is_transformed();
+        if is_page {
+            if groups > 0 {
+                let color = self.fill_page();
+                self.list.items.extend(color);
+            }
+            self.canvas_background();
+        }
         let outlines = std::mem::take(&mut self.outlines);
         let kept = std::mem::replace(&mut self.kept, self.pushed.len());
 
@@ -284,6 +320,19 @@ impl<'a> Painter<'a> {
 
         self.pop_clips(self.kept);
         self.kept = kept;
+        // Blending only sees what is in the same group.
+        let mut isolates = std::mem::replace(&mut self.blends, blends);
+        if style.is_backdrop_root() {
+            isolates |= std::mem::replace(&mut self.backdrops, backdrops);
+        } else {
+            self.backdrops |= backdrops;
+        }
+        if isolates {
+            let color = (is_page && groups == 0).then(|| self.fill_page()).flatten();
+            let push = std::iter::once(DisplayItem::PushBlend(BlendMode::Normal));
+            self.list.items.splice(inside..inside, push.chain(color));
+            self.list.items.push(DisplayItem::Pop);
+        }
         self.space = space;
         self.list.items.extend((0..groups).map(|_| DisplayItem::Pop));
     }
@@ -353,9 +402,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Fills the page with its color, if it has one, as part of what is drawn.
+    fn fill_page(&mut self) -> Option<DisplayItem> {
+        self.canvas?;
+        let color = std::mem::replace(&mut self.page_color, Color::WHITE);
+        Some(DisplayItem::Rect { rect: sides(EVERYTHING), radii: Radii::default(), color })
+    }
+
     /// The background of the whole page, which is placed in the root's box.
-    fn canvas_background(&mut self, root: &'a Fragment, source: &'a Fragment) {
-        let areas = Areas { fragment: root, border_box: root.rect };
+    fn canvas_background(&mut self) {
+        let Some(source) = self.canvas else { return };
+        let areas = Areas { fragment: self.root, border_box: self.root.rect };
         // Text only clips the box that it is in.
         let source = Placed { fragment: source, x: 0.0, y: 0.0, around: Around::default() };
         self.layers_of(source, &areas, Some(EVERYTHING));
@@ -372,6 +429,8 @@ impl<'a> Painter<'a> {
         self.use_clip(around.flow);
         let areas = Areas { fragment, border_box: rect };
         let clip = style.background.color_clip();
+        let blends = visible && style.background.blends.iter().any(|mode| *mode != BlendMode::Normal);
+        self.list.items.extend(blends.then_some(DisplayItem::PushBlend(BlendMode::Normal)));
         if color.a > 0 {
             let text = clip == BoxArea::Text;
             if text {
@@ -385,6 +444,7 @@ impl<'a> Painter<'a> {
         if visible {
             self.layers_of(placed, &areas, None);
         }
+        self.list.items.extend(blends.then_some(DisplayItem::Pop));
     }
 
     /// Shows what follows only through the letters inside a box.
@@ -405,6 +465,8 @@ impl<'a> Painter<'a> {
                 layer.clip = BoxArea::Border;
             }
             let items = &mut self.list.items;
+            let blend = Some(layer.blend).filter(|mode| *mode != BlendMode::Normal);
+            items.extend(blend.map(DisplayItem::PushBlend));
             let mut clip = whole.unwrap_or_else(|| areas.rect(layer.clip));
             let radii = if whole.is_some() { Radii::default() } else { areas.radii(layer.clip) };
             let clipped = layer.fixed || radii != Radii::default();
@@ -420,7 +482,10 @@ impl<'a> Painter<'a> {
             }
             backgrounds::layer(&layer, origin, clip, self.pictures, items);
             items.extend(
-                (0..usize::from(clipped) + usize::from(layer.fixed) + usize::from(text))
+                (0..usize::from(clipped)
+                    + usize::from(layer.fixed)
+                    + usize::from(text)
+                    + usize::from(blend.is_some()))
                     .map(|_| DisplayItem::Pop),
             );
         }

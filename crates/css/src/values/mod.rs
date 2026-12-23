@@ -9,6 +9,7 @@ pub mod contain;
 pub mod content;
 pub mod counter_style;
 pub mod decoration;
+pub mod filter;
 pub mod grid;
 pub mod image;
 mod property;

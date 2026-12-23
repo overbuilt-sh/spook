@@ -1,4 +1,5 @@
 use crate::canvas::{Bounds, Canvas, intersect};
+use crate::filter::{self, Edge};
 use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
@@ -7,6 +8,7 @@ use crate::{
 };
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
+use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
@@ -16,6 +18,8 @@ use tiny_skia::{
 };
 
 const MAX_CACHED_GLYPHS: usize = 20_000;
+/// How deep filters can be nested.
+const MAX_DEPTH: usize = 16;
 /// The most copies of a picture that are drawn one by one.
 const MAX_COPIES: usize = 100_000;
 /// The longest side of a repeated drawing, in device pixels.
@@ -56,7 +60,9 @@ impl Rasterizer {
     }
 
     fn items(&mut self, canvas: &mut Canvas, fonts: &Fonts, items: &[DisplayItem]) {
-        for (index, item) in items.iter().enumerate() {
+        let mut index = 0;
+        while let Some(item) = items.get(index) {
+            index += 1;
             match item {
                 DisplayItem::Rect { rect, radii, color } => draw_rect(canvas, *rect, *radii, *color),
                 DisplayItem::Border { rect, radii, widths, colors, styles } => {
@@ -101,13 +107,26 @@ impl Rasterizer {
                 }
                 DisplayItem::PushClipText(runs) => self.clip_text(canvas, fonts, runs),
                 DisplayItem::PushOpacity(opacity) => {
-                    canvas.push_opacity(*opacity, &items[index + 1..]);
+                    canvas.push_opacity(*opacity, &items[index..]);
                 }
                 DisplayItem::PushMask(layers) => {
                     let transform = canvas.transform;
-                    canvas.push_mask(&items[index + 1..], |corner, size| {
+                    canvas.push_mask(&items[index..], |corner, size| {
                         self.mask(fonts, layers, transform, corner, size)
                     });
+                }
+                DisplayItem::PushBlend(mode) => canvas.push_blend(*mode, &items[index..]),
+                DisplayItem::PushFilters(filters) => {
+                    let length = group(&items[index..]);
+                    self.filtered(canvas, fonts, &items[index..index + length], filters);
+                    index += length + 1;
+                }
+                DisplayItem::Backdrop { rect, radii, filters, own } => {
+                    if let Some((picture, at)) = backdrop(canvas, *rect, filters, *own) {
+                        canvas.push_clip(*rect, *radii);
+                        canvas.draw_pixmap(&picture, at);
+                        canvas.pop();
+                    }
                 }
                 DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
                 DisplayItem::PushFixed => canvas.push_fixed(),
@@ -117,6 +136,38 @@ impl Rasterizer {
                 }
             }
         }
+    }
+
+    /// Draws a group by itself, applies filters, and adds the result.
+    fn filtered(
+        &mut self,
+        canvas: &mut Canvas,
+        fonts: &Fonts,
+        items: &[DisplayItem],
+        filters: &[Filter<f32>],
+    ) {
+        if canvas.depth >= MAX_DEPTH {
+            return;
+        }
+        let transform = canvas.transform;
+        let reach = filter::reach(filters, device_scale(canvas));
+        let Some([left, top, right, bottom]) = canvas.group_region(items, reach) else { return };
+        let Some(mut picture) = Pixmap::new((right - left) as u32, (bottom - top) as u32) else { return };
+        let mut inner = canvas.apart(picture.as_mut(), [left, top]);
+        let mut items = items;
+        if let [DisplayItem::Backdrop { rect, radii, filters, own }, rest @ ..] = items {
+            // That is behind this group, but the filters apply to it as well.
+            if let Some((backdrop, [x, y])) = backdrop(canvas, *rect, filters, *own) {
+                let at = [x - left as i32, y - top as i32];
+                inner.push_clip(*rect, *radii);
+                inner.draw_pixmap(&backdrop, at);
+                inner.pop();
+            }
+            items = rest;
+        }
+        self.items(&mut inner, fonts, items);
+        let picture = filter::apply(picture, filters, transform, Edge::Nothing);
+        canvas.draw_pixmap(&picture, [left as i32, top as i32]);
     }
 
     /// Draws a small drawing once and copies the result.
@@ -307,6 +358,34 @@ fn path(outline: &[OutlineCommand]) -> Option<Path> {
     builder.finish()
 }
 
+/// How many items there are before the end of a group.
+fn group(items: &[DisplayItem]) -> usize {
+    let mut depth = 0;
+    let end = items.iter().position(|item| {
+        match item {
+            DisplayItem::Pop if depth == 0 => return true,
+            DisplayItem::Pop => depth -= 1,
+            _ if item.is_push() => depth += 1,
+            _ => {}
+        }
+        false
+    });
+    end.unwrap_or(items.len())
+}
+
+/// What is behind a rectangle, with filters, and where that is:
+/// <https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty>
+fn backdrop(
+    canvas: &Canvas,
+    rect: [f32; 4],
+    filters: &[Filter<f32>],
+    own: usize,
+) -> Option<(Pixmap, [i32; 2])> {
+    let b = canvas.outline(rect, Radii::default())?.bounds();
+    let (picture, at) = canvas.backdrop([b.left(), b.top(), b.right(), b.bottom()], own)?;
+    Some((filter::apply(picture, filters, canvas.transform, Edge::Mirror), at))
+}
+
 fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {
     let mut builder = PathBuilder::new();
     if canvas.is_upright() {
@@ -433,7 +512,7 @@ fn draw_gradient(canvas: &mut Canvas, gradient: &Gradient, rect: [f32; 4], tilin
     let period = [0, 1].map(|axis| (!once(axis)).then(|| tile[axis + 2] + gap[axis]));
     gradient.fill(&mut pixmap, [left as f32, top as f32], inverse, tile, period);
     if canvas.is_upright() {
-        canvas.draw_pixmap(&pixmap, [left, top]);
+        canvas.draw_pixmap(&pixmap, [left as i32, top as i32]);
         return;
     }
     let place = Transform::from_translate(left as f32, top as f32);

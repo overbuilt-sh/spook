@@ -1,6 +1,7 @@
 //! Backgrounds and shadows: <https://drafts.csswg.org/css-backgrounds/>, and
 //! masks: <https://drafts.fxtf.org/css-masking/#masks>
 
+use super::filter::{BlendMode, blend_mode};
 use super::image::{Image, image, offset, position};
 use super::property::{Longhand, Value, color, keyword, length, non_negative_length};
 use super::{Color, Length, LengthPercentage};
@@ -58,6 +59,7 @@ pub enum LayerPart {
     Clip,
     Mode,
     Composite,
+    Blend,
 }
 
 impl LayerPart {
@@ -96,6 +98,7 @@ pub enum LayerValues {
     Areas(Vec<BoxArea>),
     Modes(Vec<MaskMode>),
     Composites(Vec<Composite>),
+    Blends(Vec<BlendMode>),
 }
 
 /// Layers are front to back. There is one for each picture; other lists repeat
@@ -113,6 +116,8 @@ pub struct BackgroundStyle {
     /// Only for masks, like `composites`.
     pub modes: Vec<MaskMode>,
     pub composites: Vec<Composite>,
+    /// Only for backgrounds.
+    pub blends: Vec<BlendMode>,
 }
 
 impl Default for BackgroundStyle {
@@ -128,6 +133,7 @@ impl Default for BackgroundStyle {
             clips: vec![BoxArea::Border],
             modes: vec![MaskMode::MatchSource],
             composites: vec![Composite::Add],
+            blends: vec![BlendMode::Normal],
         }
     }
 }
@@ -142,6 +148,7 @@ pub struct Layer<'a> {
     pub clip: BoxArea,
     pub mode: MaskMode,
     pub composite: Composite,
+    pub blend: BlendMode,
 }
 
 impl BackgroundStyle {
@@ -163,6 +170,7 @@ impl BackgroundStyle {
             LayerPart::Clip => self.clips.clone_from(&from.clips),
             LayerPart::Mode => self.modes.clone_from(&from.modes),
             LayerPart::Composite => self.composites.clone_from(&from.composites),
+            LayerPart::Blend => self.blends.clone_from(&from.blends),
         }
     }
 
@@ -199,6 +207,7 @@ impl BackgroundStyle {
             }
             LayerValues::Modes(list) => self.modes.clone_from(list),
             LayerValues::Composites(list) => self.composites.clone_from(list),
+            LayerValues::Blends(list) => self.blends.clone_from(list),
         }
     }
 
@@ -216,6 +225,7 @@ impl BackgroundStyle {
             clip: *pick(&self.clips, index)?,
             mode: *pick(&self.modes, index)?,
             composite: *pick(&self.composites, index)?,
+            blend: *pick(&self.blends, index)?,
         })
     }
 
@@ -351,6 +361,7 @@ pub fn longhand(cursor: Cursor, part: LayerPart, is_mask: bool) -> Option<Value>
         LayerPart::Clip => LayerValues::Areas(list(cursor, if is_mask { mask_clip } else { clip })?),
         LayerPart::Mode => LayerValues::Modes(list(cursor, mode)?),
         LayerPart::Composite => LayerValues::Composites(list(cursor, composite)?),
+        LayerPart::Blend => LayerValues::Blends(list(cursor, blend_mode)?),
     };
     Some(Value::Layers(values.into()))
 }

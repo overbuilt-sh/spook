@@ -1,0 +1,254 @@
+//! Filters: <https://drafts.fxtf.org/filter-effects/>, and blend modes:
+//! <https://drafts.fxtf.org/compositing/>
+//!
+//! Known gap: filters made of SVG elements.
+
+use super::property::{Value, color, keyword, length, non_negative_length, number};
+use super::{Color, Length, calc};
+use crate::syntax::{Cursor, Token};
+use std::rc::Rc;
+
+/// What each channel of a pixel is made of: shares of red, green, blue and
+/// alpha, and a constant.
+pub type ColorMatrix = [[f32; 5]; 4];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter<L> {
+    Color(ColorMatrix),
+    /// The standard deviation.
+    Blur(L),
+    Shadow {
+        offset: [L; 2],
+        deviation: L,
+        /// `None` is the color of the text.
+        color: Option<Color>,
+    },
+    /// An SVG filter.
+    Reference(Rc<str>),
+}
+
+impl Filter<Length> {
+    pub fn map(&self, current: Color, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
+        match self {
+            Self::Color(matrix) => Filter::Color(*matrix),
+            Self::Blur(deviation) => Filter::Blur(pixels(deviation)),
+            Self::Shadow { offset, deviation, color } => Filter::Shadow {
+                offset: offset.each_ref().map(&pixels),
+                deviation: pixels(deviation),
+                color: Some(color.unwrap_or(current)),
+            },
+            Self::Reference(address) => Filter::Reference(address.clone()),
+        }
+    }
+}
+
+pub fn filters(mut cursor: Cursor) -> Option<Vec<Filter<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then(Vec::new);
+    }
+    let mut list = Vec::new();
+    while !cursor.is_empty() {
+        list.push(match cursor.next()? {
+            Token::Url(address) => Filter::Reference(address.as_str().into()),
+            Token::Function(name) => {
+                let mut body = cursor.block(&Token::CloseParen);
+                body.trim();
+                function(&name.to_ascii_lowercase(), body)?
+            }
+            _ => return None,
+        });
+        cursor.skip_whitespace();
+    }
+    (!list.is_empty()).then_some(list)
+}
+
+fn function(name: &str, mut body: Cursor) -> Option<Filter<Length>> {
+    let filter = match name {
+        "url" => match body.next()? {
+            Token::String(address) => Filter::Reference(address.as_str().into()),
+            _ => return None,
+        },
+        "blur" if body.is_empty() => Filter::Blur(Length::Px(0.0)),
+        "blur" => Filter::Blur(absolute(non_negative_length(&mut body)?)?),
+        "drop-shadow" => return shadow(body),
+        "hue-rotate" => Filter::Color(hue_rotation(angle(&mut body)?)),
+        _ => {
+            let amount = if body.is_empty() { 1.0 } else { amount(&mut body)? };
+            Filter::Color(color_matrix(name, amount)?)
+        }
+    };
+    body.is_empty().then_some(filter)
+}
+
+fn absolute(length: Length) -> Option<Length> {
+    (!matches!(length, Length::Percent(_))).then_some(length)
+}
+
+fn shadow(mut body: Cursor) -> Option<Filter<Length>> {
+    let mut shade = None;
+    let mut lengths = None;
+    while !body.is_empty() {
+        if shade.is_none()
+            && let Some(value) = color(&mut body)
+        {
+            shade = Some(value);
+        } else if lengths.is_none() {
+            let x = absolute(length(&mut body)?)?;
+            body.skip_whitespace();
+            let y = absolute(length(&mut body)?)?;
+            body.skip_whitespace();
+            let deviation = non_negative_length(&mut body).unwrap_or(Length::Px(0.0));
+            lengths = Some(([x, y], absolute(deviation)?));
+        } else {
+            return None;
+        }
+        body.skip_whitespace();
+    }
+    let (offset, deviation) = lengths?;
+    let color = if let Some(Value::Color(color)) = shade { Some(color) } else { None };
+    Some(Filter::Shadow { offset, deviation, color })
+}
+
+fn amount(cursor: &mut Cursor) -> Option<f32> {
+    if let Some(Token::Percentage(n)) = cursor.peek() {
+        cursor.next();
+        return (*n >= 0.0).then_some(n / 100.0);
+    }
+    number(cursor).filter(|n| *n >= 0.0)
+}
+
+fn angle(cursor: &mut Cursor) -> Option<f32> {
+    match cursor.next() {
+        None => Some(0.0),
+        Some(Token::Dimension(n, unit)) => calc::angle(*n, unit),
+        Some(Token::Number(n)) if *n == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
+/// How bright each channel looks.
+const RED: f32 = 0.213;
+const GREEN: f32 = 0.715;
+const BLUE: f32 = 0.072;
+
+const UNCHANGED: [f32; 5] = [0.0, 0.0, 0.0, 1.0, 0.0];
+
+fn of_colors(rows: [[f32; 3]; 3]) -> ColorMatrix {
+    let [red, green, blue] = rows.map(|[r, g, b]| [r, g, b, 0.0, 0.0]);
+    [red, green, blue, UNCHANGED]
+}
+
+/// The same linear change for each color.
+fn linear(factor: f32, constant: f32) -> ColorMatrix {
+    let mut matrix = of_colors([[factor, 0.0, 0.0], [0.0, factor, 0.0], [0.0, 0.0, factor]]);
+    matrix[..3].iter_mut().for_each(|row| row[4] = constant);
+    matrix
+}
+
+pub fn saturation(s: f32) -> ColorMatrix {
+    let own = |weight: f32| weight + (1.0 - weight) * s;
+    let other = |weight: f32| weight - weight * s;
+    of_colors([
+        [own(RED), other(GREEN), other(BLUE)],
+        [other(RED), own(GREEN), other(BLUE)],
+        [other(RED), other(GREEN), own(BLUE)],
+    ])
+}
+
+/// <https://drafts.fxtf.org/filter-effects/#attr-valuedef-type-huerotate>
+pub fn hue_rotation(angle: f32) -> ColorMatrix {
+    let (sin, cos) = angle.sin_cos();
+    let mix = |weight: f32, own: bool, by_sin: f32| {
+        weight + cos * (if own { 1.0 - weight } else { -weight }) + sin * by_sin
+    };
+    of_colors([
+        [mix(RED, true, -RED), mix(GREEN, false, -GREEN), mix(BLUE, false, 1.0 - BLUE)],
+        [mix(RED, false, 0.143), mix(GREEN, true, 0.140), mix(BLUE, false, -0.283)],
+        [mix(RED, false, RED - 1.0), mix(GREEN, false, GREEN), mix(BLUE, true, BLUE)],
+    ])
+}
+
+/// <https://drafts.fxtf.org/filter-effects/#ShorthandEquivalents>
+fn color_matrix(name: &str, amount: f32) -> Option<ColorMatrix> {
+    let part = amount.min(1.0);
+    Some(match name {
+        "brightness" => linear(amount, 0.0),
+        "contrast" => linear(amount, 0.5 - 0.5 * amount),
+        "invert" => linear(1.0 - 2.0 * part, part),
+        "saturate" => saturation(amount),
+        "grayscale" => {
+            let (rest, red, green, blue) = (1.0 - part, 0.2126, 0.7152, 0.0722);
+            let row = |own: usize| {
+                let weights: [f32; 3] = [red, green, blue];
+                std::array::from_fn(|i| {
+                    if i == own {
+                        weights[i] + (1.0 - weights[i]) * rest
+                    } else {
+                        weights[i] - weights[i] * rest
+                    }
+                })
+            };
+            of_colors([row(0), row(1), row(2)])
+        }
+        "sepia" => {
+            let rest = 1.0 - part;
+            of_colors([
+                [0.393 + 0.607 * rest, 0.769 - 0.769 * rest, 0.189 - 0.189 * rest],
+                [0.349 - 0.349 * rest, 0.686 + 0.314 * rest, 0.168 - 0.168 * rest],
+                [0.272 - 0.272 * rest, 0.534 - 0.534 * rest, 0.131 + 0.869 * rest],
+            ])
+        }
+        "opacity" => {
+            let mut matrix = linear(1.0, 0.0);
+            matrix[3][3] = part;
+            matrix
+        }
+        _ => return None,
+    })
+}
+
+/// How a picture goes together with what is below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    PlusLighter,
+}
+
+pub fn blend_mode(cursor: &mut Cursor) -> Option<BlendMode> {
+    let words = [
+        ("normal", BlendMode::Normal),
+        ("multiply", BlendMode::Multiply),
+        ("screen", BlendMode::Screen),
+        ("overlay", BlendMode::Overlay),
+        ("darken", BlendMode::Darken),
+        ("lighten", BlendMode::Lighten),
+        ("color-dodge", BlendMode::ColorDodge),
+        ("color-burn", BlendMode::ColorBurn),
+        ("hard-light", BlendMode::HardLight),
+        ("soft-light", BlendMode::SoftLight),
+        ("difference", BlendMode::Difference),
+        ("exclusion", BlendMode::Exclusion),
+        ("hue", BlendMode::Hue),
+        ("saturation", BlendMode::Saturation),
+        ("color", BlendMode::Color),
+        ("luminosity", BlendMode::Luminosity),
+        ("plus-lighter", BlendMode::PlusLighter),
+    ];
+    keyword(cursor, &words)
+}

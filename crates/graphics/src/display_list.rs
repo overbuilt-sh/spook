@@ -1,6 +1,7 @@
 use crate::{Bitmap, Gradient};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
+use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
@@ -148,11 +149,43 @@ pub enum DisplayItem {
     },
     /// Draws what follows as one picture that is then made see-through.
     PushOpacity(f32),
+    /// Draws what follows as one picture that then goes together with what is
+    /// below. Such things only see what was drawn since the last push of a
+    /// layer, of which one that is `Normal` is just that.
+    PushBlend(BlendMode),
+    /// Draws what follows as one picture that is then changed.
+    PushFilters(Rc<[Filter<f32>]>),
+    /// Changes what is behind a rectangle. The last `own` pushes belong to the
+    /// same box, so that is below them.
+    Backdrop {
+        rect: [f32; 4],
+        radii: Radii,
+        filters: Rc<[Filter<f32>]>,
+        own: usize,
+    },
     /// Applies a transform to the coordinates that follow.
     PushTransform([f32; 6]),
     /// Stops scrolling what follows with the page.
     PushFixed,
     Pop,
+}
+
+impl DisplayItem {
+    /// Whether this goes with a [`Self::Pop`].
+    pub fn is_push(&self) -> bool {
+        matches!(
+            self,
+            Self::PushClip { .. }
+                | Self::PushClipText(_)
+                | Self::PushClipPath { .. }
+                | Self::PushMask(_)
+                | Self::PushOpacity(_)
+                | Self::PushBlend(_)
+                | Self::PushFilters(_)
+                | Self::PushTransform(_)
+                | Self::PushFixed
+        )
+    }
 }
 
 #[derive(Clone, Default)]

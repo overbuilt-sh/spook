@@ -526,6 +526,8 @@ fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
     style.inset = inline.inset.clone();
     style.z_index = inline.z_index;
     style.opacity = inline.opacity;
+    style.filters = inline.filters.clone();
+    style.blend_mode = inline.blend_mode;
     BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block.into()]))
 }
 

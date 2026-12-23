@@ -64,7 +64,7 @@ pub fn blurred(
 }
 
 /// The radii of three averages that come closest to a Gaussian.
-fn box_radii(deviation: f32) -> [usize; 3] {
+pub fn box_radii(deviation: f32) -> [usize; 3] {
     let ideal = (12.0 * deviation * deviation / 3.0 + 1.0).sqrt();
     let mut low = ideal.floor() as usize;
     low -= usize::from(low.is_multiple_of(2));
@@ -74,7 +74,7 @@ fn box_radii(deviation: f32) -> [usize; 3] {
 }
 
 /// Replaces each value by the average of those up to `radius` away.
-fn average(values: &mut [f32], copy: &mut [f32], radius: usize) {
+pub fn average(values: &mut [f32], copy: &mut [f32], radius: usize) {
     if radius == 0 {
         return;
     }

@@ -504,3 +504,41 @@ fn masks_hide_parts() {
     // A picture that is missing hides everything.
     assert_eq!(masked("mask-image:url(missing.png)"), (0, 0));
 }
+
+#[test]
+fn filters_and_blend_modes_change_colors() {
+    let drawn = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<style>body{{margin:0;background:#ff0}} div{{width:50px;height:50px}} {css}</style>\
+                 <div id=a><div id=b></div></div>"
+            ),
+            None,
+        );
+        let [r, g, b, _] = pixel(&mut page, 25, 25);
+        [r, g, b]
+    };
+    assert_eq!(drawn("#a{background:#f00;filter:invert(1)}"), [0, 255, 255]);
+    assert_eq!(drawn("#a{background:#f00;filter:brightness(0) opacity(0)}"), [255, 255, 0]);
+    assert_eq!(drawn("#a{height:20px;background:#f00;filter:drop-shadow(0 20px #00f)}"), [0, 0, 255]);
+    // One bad function makes all of it invalid.
+    assert_eq!(drawn("#a{background:#f00;filter:invert(1) blur(-1px)}"), [255, 0, 0]);
+    assert_eq!(drawn("#a{backdrop-filter:invert(1)}"), [0, 0, 255]);
+    assert_eq!(drawn("#a{opacity:.999} #b{backdrop-filter:invert(1)}"), [255, 255, 0]);
+    assert_eq!(drawn("#a{background:#0ff;mix-blend-mode:multiply}"), [0, 255, 0]);
+    // Blending stays within its group.
+    assert_eq!(drawn("#a{isolation:isolate} #b{background:#0ff;mix-blend-mode:multiply}"), [0, 255, 255]);
+    assert_eq!(
+        drawn("#a{background:linear-gradient(#f0f,#f0f) #0ff;background-blend-mode:multiply}"),
+        [0, 0, 255]
+    );
+}
+
+#[test]
+fn nested_filters_are_not_exponential() {
+    let html = "<div style='filter:blur(200px);opacity:.9;backdrop-filter:blur(200px)'>".repeat(30) + "a";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&html, None);
+    pixel(&mut page, 1, 1);
+}
