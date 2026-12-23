@@ -14,7 +14,7 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    /// Decodes PNG, JPEG, GIF, WebP or BMP, going by the content. Of an
+    /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO, going by the content. Of an
     /// animation, only the first frame is kept.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
@@ -35,6 +35,19 @@ impl Bitmap {
             }
         }
         Some(Self { full: Pixmap::from_vec(pixels, size)?.into(), halves: OnceLock::new() })
+    }
+
+    pub(crate) fn of(picture: Pixmap) -> Self {
+        Self { full: picture.into(), halves: OnceLock::new() }
+    }
+
+    /// The size, and the pixels as RGBA that is not multiplied by the alpha.
+    pub fn pixels(&self) -> (u32, u32, Vec<u8>) {
+        let color = |p: &PremultipliedColorU8| {
+            let p = p.demultiply();
+            [p.red(), p.green(), p.blue(), p.alpha()]
+        };
+        (self.full.width(), self.full.height(), self.full.pixels().iter().flat_map(color).collect())
     }
 
     pub fn width(&self) -> f32 {

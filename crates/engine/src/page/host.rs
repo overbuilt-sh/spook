@@ -1,0 +1,321 @@
+//! What browsers want to know of a page besides how it looks.
+
+use super::{Entry, NavigationKind, Page, Shown, navigation_to};
+use crate::images::Image;
+use crate::loader;
+use crate::network::Network;
+use crate::vector::Vector;
+use spook_css::{ComputedStyle, FontFamily};
+use spook_dom::Document;
+use spook_graphics::{Bitmap, DisplayList};
+use spook_net::policies::Destination;
+use spook_net::{Error, Mode, Request, Response, Url};
+use spook_text::{FontRequest, Fonts, TextShaper};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// The size that icons are drawn at, which is enough for twice their usual one.
+const ICON_SIZE: u32 = 64;
+
+/// A small picture, such as the icon of a site. It can go to other threads.
+#[derive(Clone)]
+pub struct Picture(pub(crate) Arc<Bitmap>);
+
+impl Picture {
+    /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        Some(Self(Bitmap::decode(bytes)?.into()))
+    }
+
+    /// Its size, and its pixels as RGBA that is not multiplied by the alpha.
+    pub fn pixels(&self) -> (u32, u32, Vec<u8>) {
+        self.0.pixels()
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}x{})", self.0.width(), self.0.height())
+    }
+}
+
+/// A place in the history of a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub url: Url,
+    pub title: String,
+    pub scroll: f32,
+}
+
+/// Why a page could not be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// There is no host of that name, or no connection to ask for it.
+    NotFound,
+    /// The server does not accept connections.
+    Refused,
+    /// The connection was closed in the middle.
+    Closed,
+    TimedOut,
+    /// Whether this really is the site cannot be known.
+    Insecure,
+    TooLarge,
+    /// There is no such file, or it may not be read.
+    File,
+    /// Nothing here knows what to do with such an address.
+    Unsupported,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub url: Url,
+    /// For people who know about these things.
+    pub detail: String,
+}
+
+impl Failure {
+    pub(crate) fn new(url: Url, error: &Error) -> Self {
+        let detail = error.to_string();
+        let text = detail.to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+        let kind = match error {
+            Error::UnsupportedScheme(_) => FailureKind::Unsupported,
+            Error::File(_) => FailureKind::File,
+            Error::TooLarge => FailureKind::TooLarge,
+            // The libraries below only say these in words.
+            _ if has(&["host not found", "resolve", "lookup", "no such host", "dns"]) => {
+                FailureKind::NotFound
+            }
+            _ if has(&["certificate", "tls", "handshake"]) => FailureKind::Insecure,
+            _ if has(&["timeout", "timed out"]) => FailureKind::TimedOut,
+            _ if has(&["refused", "unreachable", "connection failed"]) => FailureKind::Refused,
+            _ if has(&["reset", "closed", "aborted", "eof", "broken pipe"]) => FailureKind::Closed,
+            _ => FailureKind::Other,
+        };
+        Self { kind, url, detail }
+    }
+}
+
+/// Where the icon of a document is.
+#[derive(Default)]
+pub(super) enum Icon {
+    #[default]
+    Unknown,
+    Loading(Receiver<Option<Found>>),
+    Known(Option<Picture>),
+}
+
+/// Vectors are drawn on the thread of the page, as that has the fonts.
+pub(super) enum Found {
+    Bitmap(Bitmap),
+    Vector(Box<Document>),
+}
+
+impl Page {
+    /// Asks for the icons of sites, which are not loaded otherwise.
+    pub fn set_wants_icons(&mut self, wants_icons: bool) {
+        self.wants_icons = wants_icons;
+    }
+
+    /// The icon of the document, once it is known.
+    pub fn icon(&self) -> Option<&Picture> {
+        match &self.shown.icon {
+            Icon::Known(icon) => icon.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Why there is an error instead of the page.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.shown.failure.as_ref()
+    }
+
+    /// Lets the documents of this page and its siblings show a picture, at the
+    /// address `picture:name`. This is for hosts that draw their interface with
+    /// pages, and not for pages from anywhere else.
+    pub fn set_picture(&self, name: &str, picture: Option<Picture>) {
+        let mut pictures = self.session.pictures.borrow_mut();
+        match picture {
+            Some(picture) => _ = pictures.insert(name.to_owned(), picture.0),
+            None => _ = pictures.remove(name),
+        }
+    }
+
+    /// How wide a line of text is in the font of the system.
+    pub fn text_width(&self, text: &str, size: f32, weight: u16) -> f32 {
+        let families = Rc::new([FontFamily::SystemUi]);
+        let font = FontRequest { families, size, weight, ..ComputedStyle::default().font() };
+        self.fonts.shape(&font, text).width
+    }
+
+    /// The history of this page, and which one of it is shown.
+    pub fn visits(&self) -> (Vec<Visit>, usize) {
+        let visit = |entry: &Entry| {
+            let known = || self.kept.iter().find(|shown| shown.id == entry.document);
+            let (title, scroll) = match () {
+                () if entry.document == self.shown.id => (&self.shown.title, entry.scroll),
+                () => (known().map_or(&entry.title, |shown| &shown.title), entry.scroll),
+            };
+            Visit { url: entry.url.clone(), title: title.clone(), scroll }
+        };
+        let mut visits: Vec<_> = self.history.iter().map(visit).collect();
+        if let Some(current) = self.history.get(self.current).filter(|e| e.document == self.shown.id) {
+            visits[self.current] = Visit { scroll: self.scroll(), ..visit(current) };
+        }
+        (visits, self.current)
+    }
+
+    /// Gives a new page the history of an old one. Nothing is loaded until
+    /// [`Page::reload`] or a move in the history.
+    pub fn restore(&mut self, visits: Vec<Visit>, current: usize) {
+        self.history = Vec::new();
+        for Visit { url, title, scroll } in visits {
+            self.history.push(Entry { url, document: self.next_id, scroll, state: None, title });
+            self.next_id += 1;
+        }
+        self.current = current.min(self.history.len().saturating_sub(1));
+    }
+
+    /// Goes to an address without leaving a way back to the current one.
+    pub fn navigate_instead(&mut self, url: Url) {
+        self.start(navigation_to(url), NavigationKind::Replace);
+    }
+
+    /// Notes what a document that is let go was called.
+    pub(super) fn remember_title(&mut self, shown: &Shown) {
+        for entry in self.history.iter_mut().filter(|entry| entry.document == shown.id) {
+            entry.title.clone_from(&shown.title);
+        }
+    }
+
+    /// Finds the icon of the document once that is complete.
+    pub(super) fn look_for_icon(&mut self) {
+        if !self.wants_icons {
+            return;
+        }
+        match &self.shown.icon {
+            Icon::Loading(result) => match result.try_recv() {
+                Ok(found) => {
+                    self.shown.icon = Icon::Known(found.and_then(|found| self.draw_picture(found, ICON_SIZE)))
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.shown.icon = Icon::Known(None),
+            },
+            Icon::Unknown if self.shown.is_complete() => {
+                let addresses = self.icon_addresses();
+                let (sender, result) = channel();
+                let signal = self.signal.clone();
+                let network = Network::new(&self.session);
+                network.set_client(self.shown.url.clone());
+                std::thread::spawn(move || {
+                    let found = addresses.into_iter().find_map(|url| load_icon(url, &network));
+                    if sender.send(found).is_ok() {
+                        signal.wake();
+                    }
+                });
+                self.shown.icon = Icon::Loading(result);
+            }
+            _ => {}
+        }
+    }
+
+    /// Best first: <https://html.spec.whatwg.org/multipage/links.html#rel-icon>
+    fn icon_addresses(&self) -> Vec<Url> {
+        let Some(url) = self.shown.url.as_ref().filter(|_| self.shown.failure.is_none()) else {
+            return Vec::new();
+        };
+        let base = self.shown.view.base();
+        let document = self.shown.view.document.borrow();
+        let mut icons: Vec<(u32, Url)> = Vec::new();
+        for element in document.descendants(document.root()).filter_map(|n| document.element(n)) {
+            let rel = element.attr("rel").filter(|_| element.is_html("link")).unwrap_or("");
+            let has = |word: &str| rel.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word));
+            if !(has("icon") || has("apple-touch-icon")) {
+                continue;
+            }
+            let Some(url) = element.attr("href").and_then(|href| loader::resolve(base.as_ref(), href)) else {
+                continue;
+            };
+            let is_vector =
+                element.attr("type").is_some_and(|t| t.contains("svg")) || url.path().ends_with(".svg");
+            let size = element.attr("sizes").and_then(|s| s.split(['x', 'X', ' ']).next()?.parse().ok());
+            icons.push((worth(is_vector, size, has("icon")), url));
+        }
+        icons.sort_by_key(|(worth, _)| std::cmp::Reverse(*worth));
+        let mut addresses: Vec<Url> = icons.into_iter().map(|(_, url)| url).take(4).collect();
+        if matches!(url.scheme(), "http" | "https") {
+            addresses.extend(url.join("/favicon.ico"));
+        }
+        addresses
+    }
+
+    /// Draws an SVG document as a square picture, with nothing behind it.
+    pub fn draw_svg(&mut self, svg: &str, size: u32) -> Option<Picture> {
+        self.draw_picture(Found::Vector(spook_html::parse_xml(svg).into()), size)
+    }
+
+    fn draw_picture(&mut self, found: Found, pixels: u32) -> Option<Picture> {
+        let image = match found {
+            Found::Bitmap(bitmap) => Image::Bitmap(bitmap.into()),
+            Found::Vector(document) => {
+                let root = root_of(&document)?;
+                Image::Vector(Vector::new(*document, root, "", self.fonts.clone()).into())
+            }
+        };
+        let size = pixels as f32;
+        let area = match &image {
+            // Those that are not square stay in shape.
+            Image::Bitmap(bitmap) => {
+                let scale = size / bitmap.width().max(bitmap.height());
+                let [width, height] = [bitmap.width() * scale, bitmap.height() * scale];
+                [(size - width) / 2.0, (size - height) / 2.0, width, height]
+            }
+            _ => [0.0, 0.0, size, size],
+        };
+        let mut list = DisplayList::default();
+        image.draw(area, &mut list.items);
+        list.finish();
+        let fonts: &Fonts = &self.fonts;
+        Some(Picture(self.rasterizer.picture(&list, fonts, pixels, pixels)?.into()))
+    }
+}
+
+fn worth(is_vector: bool, size: Option<u32>, is_icon: bool) -> u32 {
+    let of_size = match size {
+        _ if is_vector => 60,
+        // Large enough for sharp displays, and no larger than needed.
+        Some(size @ 32..) => 50 - (size / 32).min(20),
+        Some(_) => 20,
+        None => 25,
+    };
+    of_size + if is_icon { 10 } else { 0 }
+}
+
+fn root_of(document: &Document) -> Option<spook_dom::NodeId> {
+    document.children(document.root()).find(|n| document.element(*n).is_some_and(|e| e.name == "svg"))
+}
+
+fn load_icon(url: Url, network: &Network) -> Option<Found> {
+    let is_named_vector = url.path().ends_with(".svg");
+    let request = Request { mode: Mode::NoCors, destination: Destination::Image, ..network.request(url) };
+    let response: Response = network.fetch(&request).ok()?;
+    if response.status >= 400 {
+        return None;
+    }
+    if response.mime_type() != "image/svg+xml" && !is_named_vector {
+        return Some(Found::Bitmap(Bitmap::decode(&response.body)?));
+    }
+    let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
+    let document = spook_html::parse_xml(&text);
+    root_of(&document)?;
+    Some(Found::Vector(document.into()))
+}

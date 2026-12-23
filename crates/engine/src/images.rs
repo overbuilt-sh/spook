@@ -1,7 +1,7 @@
 //! Pictures: loading them in the background, and finding the one for an
 //! element.
 
-use crate::network::{Network, Signal, Workers};
+use crate::network::{GivenPictures, Network, Signal, Workers};
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
@@ -163,6 +163,7 @@ pub struct Images {
     known: HashMap<PictureSource, Status>,
     pending: usize,
     network: Network,
+    given: GivenPictures,
     signal: Arc<Signal>,
     fonts: Rc<Fonts>,
     workers: Workers,
@@ -179,12 +180,13 @@ impl Drop for Images {
 }
 
 impl Images {
-    pub fn new(network: Network, signal: Arc<Signal>, fonts: Rc<Fonts>) -> Self {
+    pub fn new(network: Network, given: GivenPictures, signal: Arc<Signal>, fonts: Rc<Fonts>) -> Self {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
             pending: 0,
             network,
+            given,
             signal,
             fonts,
             workers: Workers::default(),
@@ -202,6 +204,10 @@ impl Images {
     pub fn get_for(&mut self, source: &PictureSource, cause: Cause) -> Status {
         if let Some(status) = self.known.get(source) {
             return status.clone();
+        }
+        if source.url.scheme() == "picture" {
+            let given = self.given.borrow().get(source.url.path()).cloned();
+            return given.map_or(Status::Failed, |bitmap| Status::Loaded(Image::Bitmap(bitmap), false));
         }
         if self.known.len() >= MAX_IMAGES {
             return Status::Failed;

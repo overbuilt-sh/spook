@@ -1,6 +1,7 @@
 //! Loading a document, off the page's thread.
 
 use crate::network::Network;
+use crate::page::Failure;
 use crate::sheets::{self, LoadedSheet};
 use spook_bindings::{Markup, escape, read_markup};
 use spook_dom::{Document, Element, NodeId};
@@ -19,6 +20,8 @@ pub struct Loaded {
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
     pub network: Network,
+    /// Why this is an error instead of the document.
+    pub failure: Option<Failure>,
 }
 
 pub enum Content {
@@ -53,7 +56,8 @@ pub fn load(request: &Request, network: Network) -> Loaded {
                 escape(host),
                 escape(&error.to_string()),
             );
-            parse(page, Some(url.clone()), Encoding::Utf8, network)
+            let failure = Some(Failure::new(url.clone(), &error));
+            Loaded { failure, ..parse(page, Some(url.clone()), Encoding::Utf8, network) }
         }
     }
 }
@@ -90,7 +94,7 @@ fn parse_as(
         Content::Static(document.into(), sheets)
     };
     let (referrer, last_modified) = (String::new(), None);
-    Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network }
+    Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network, failure: None }
 }
 
 /// Takes in the policies that the head of a document names.

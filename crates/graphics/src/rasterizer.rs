@@ -75,6 +75,13 @@ impl Rasterizer {
         true
     }
 
+    /// Draws `list` over nothing, as a picture of its own.
+    pub fn picture(&mut self, list: &DisplayList, fonts: &Fonts, width: u32, height: u32) -> Option<Bitmap> {
+        let mut picture = Pixmap::new(width, height)?;
+        self.items(&mut Canvas::new(picture.as_mut(), 1.0, [0.0; 2]), fonts, &list.items, list.reaches());
+        Some(Bitmap::of(picture))
+    }
+
     /// `reaches` are those of the list, if known.
     fn items(
         &mut self,

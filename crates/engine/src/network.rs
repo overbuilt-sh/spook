@@ -4,6 +4,7 @@ use crate::page::Waker;
 use crate::profile::Profile;
 use spook_bindings::{BlobLoader, Post, Region, SessionAreas, StorageArea};
 use spook_databases::Databases;
+use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
 use std::cell::RefCell;
@@ -17,6 +18,8 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub type GivenPictures = Rc<RefCell<HashMap<String, Arc<Bitmap>>>>;
+
 /// What all pages of a browser share.
 #[derive(Default)]
 pub struct Session {
@@ -26,6 +29,8 @@ pub struct Session {
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
     /// What `indexedDB` has.
     pub databases: Arc<Databases>,
+    /// What the host lets its own pages show, by name.
+    pub pictures: GivenPictures,
     /// The `sessionStorage` of every page.
     pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
     /// Where to reach the pages.

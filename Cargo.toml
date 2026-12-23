@@ -54,7 +54,7 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1.12"
 unicode-normalization = "0.1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
-image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 png = "0.18"
 sha1 = "0.11"
 sha2 = "0.11"

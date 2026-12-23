@@ -167,6 +167,7 @@ impl View {
     ) -> Self {
         let Setup { fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
+        let given = session.pictures.clone();
         network.set_client(url.clone());
         Self {
             document,
@@ -182,7 +183,7 @@ impl View {
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),
-            images: RefCell::new(Images::new(network.clone(), signal.clone(), fonts.clone())),
+            images: RefCell::new(Images::new(network.clone(), given, signal.clone(), fonts.clone())),
             signal,
             network,
             url: RefCell::new(url),

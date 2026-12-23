@@ -1,3 +1,7 @@
+mod host;
+
+pub use host::{Failure, FailureKind, Picture, Visit};
+
 use crate::loader::{self, Content, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
@@ -43,6 +47,7 @@ pub struct Page {
     viewport: Viewport,
     scale: f32,
     opens_windows: bool,
+    wants_icons: bool,
 
     shown: Shown,
     /// What to draw until the new document has something to show.
@@ -72,6 +77,8 @@ struct Shown {
     /// The version of the document that the title is from.
     titled: u64,
     title: String,
+    failure: Option<Failure>,
+    icon: host::Icon,
     started: Instant,
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
@@ -101,6 +108,8 @@ struct Entry {
     document: u64,
     scroll: f32,
     state: Option<State>,
+    /// Of the document, once that is gone.
+    title: String,
 }
 
 struct Navigation {
@@ -173,6 +182,7 @@ impl Page {
             viewport,
             scale: 1.0,
             opens_windows: false,
+            wants_icons: false,
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,
@@ -308,7 +318,7 @@ impl Page {
     }
 
     fn traverse(&mut self, index: usize) {
-        let Entry { url, document, scroll, state } = &self.history[index];
+        let Entry { url, document, scroll, state, .. } = &self.history[index];
         let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
         let kept = self.kept.iter().position(|shown| shown.id == document);
         if document != self.shown.id && kept.is_none() {
@@ -451,6 +461,7 @@ impl Page {
     /// Brings what depends on the document up to date after it changed.
     fn settle(&mut self) {
         self.shown.update();
+        self.look_for_icon();
         if let Some(later) = self.session.save(false) {
             self.shown.view.wake_at(later);
         }
@@ -542,7 +553,8 @@ impl Page {
             }
             (NavigationKind::Replace, _) if !self.history.is_empty() => {
                 let document = self.shown.id;
-                self.history[self.current] = Entry { url, document, scroll: 0.0, state: None };
+                self.history[self.current] =
+                    Entry { url, document, scroll: 0.0, state: None, title: String::new() };
                 self.forget_unused();
             }
             _ => self.push_history(url, None),
@@ -552,7 +564,8 @@ impl Page {
 
     fn push_history(&mut self, url: Url, state: Option<State>) {
         self.history.truncate(self.current + 1);
-        self.history.push(Entry { url, document: self.shown.id, scroll: 0.0, state });
+        let (document, title) = (self.shown.id, String::new());
+        self.history.push(Entry { url, document, scroll: 0.0, state, title });
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
@@ -573,8 +586,17 @@ impl Page {
     }
 
     fn show(&mut self, loaded: Loaded, state: Option<State>) {
-        let Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network } =
-            loaded;
+        let Loaded {
+            url,
+            content,
+            content_type,
+            encoding,
+            referrer,
+            last_modified,
+            refresh,
+            network,
+            failure,
+        } = loaded;
         let setup = Setup {
             fonts: self.fonts.clone(),
             session: self.session.clone(),
@@ -587,7 +609,7 @@ impl Page {
         let id = self.next_id;
         self.next_id += 1;
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
-        let shown = match content {
+        let mut shown = match content {
             Content::Static(document, sheets) => {
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
             }
@@ -614,6 +636,7 @@ impl Page {
                 shown
             }
         };
+        shown.failure = failure;
         if shown.scripts.is_none() {
             self.previous = None;
         }
@@ -631,7 +654,8 @@ impl Page {
         }
         if self.history.iter().any(|entry| entry.document == old.id) {
             if self.kept.len() == MAX_KEPT {
-                self.kept.remove(0);
+                let forgotten = self.kept.remove(0);
+                self.remember_title(&forgotten);
             }
             self.kept.push(old);
         }
@@ -921,6 +945,8 @@ impl Shown {
             scripts: None,
             titled: u64::MAX,
             title: String::new(),
+            failure: None,
+            icon: host::Icon::default(),
             started: Instant::now(),
             goal,
             last_frame: None,
