@@ -719,7 +719,7 @@ fn absurd_drawings_do_no_harm() {
     );
     let source = "const x = c.getContext('2d'), n = [0, -0, 1e-30, .3, 7, 150, 33000, -4e4, 1e6, -1e7, 3e8, -9e9, 1e20, -1e38];\
         let s = 7; const r = () => n[(s = s * 48271 % 2147483647) % n.length];\
-        for (let i = 0; i < 1500; i++) {\
+        let i = 0; const draw = () => { for (const end = i + 100; i < end; i++) {\
           x.save(); x.beginPath(); x.lineWidth = Math.abs(r()) || 1; x.lineJoin = ['miter', 'round', 'bevel'][i % 3];\
           x.globalAlpha = .5; if (i % 5 == 0) x.setLineDash([Math.abs(r()), Math.abs(r())]);\
           if (i % 4 == 0) x.transform(r(), r(), r(), r(), r(), r());\
@@ -727,7 +727,11 @@ fn absurd_drawings_do_no_harm() {
           x.bezierCurveTo(r(), r(), r(), r(), r(), r()); x.rect(r(), r(), r(), r());\
           x.arc(r(), r(), Math.abs(r()), r(), r()); x.fill(); x.stroke(); if (i % 7 == 0) x.clip();\
           x.fillRect(r(), r(), r(), r()); x.strokeRect(r(), r(), r(), r()); x.clearRect(r(), r(), r(), r());\
-          if (i % 9 == 0) x.drawImage(c, r(), r(), r(), r()); x.restore(); } 'done'";
-    assert_eq!(page.evaluate(source).as_deref(), Ok("done"));
+          if (i % 9 == 0) x.drawImage(c, r(), r(), r(), r()); x.restore(); } }; 'ready'";
+    assert_eq!(page.evaluate(source).as_deref(), Ok("ready"));
+    // Not all at once, as scripts are stopped after a while.
+    for _ in 0..15 {
+        assert_eq!(page.evaluate("draw(), 'done'").as_deref(), Ok("done"));
+    }
     pixel(&mut page, 5, 5);
 }
