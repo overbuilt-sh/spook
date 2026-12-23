@@ -8,14 +8,14 @@ use spook_engine::{Page, Waker, parse_address};
 pub const MARGIN: f32 = 8.0;
 pub const RADIUS: f32 = 11.0;
 /// The strip at the top of the pane with the address and controls.
-pub const HEADER_HEIGHT: f32 = 38.0;
+pub const HEADER_HEIGHT: f32 = 42.0;
 const BORDER: f32 = 1.0;
 
 pub struct Browser {
     pub tabs: Vec<Page>,
     pub active: usize,
-    /// The text being typed in the address bar, while it has focus.
-    pub editing: Option<String>,
+    /// What is in the address bar, while it has focus.
+    pub editing: Option<Edit>,
     /// Everything but the page, as HTML and as the pixels it was last drawn to.
     toolbar: Page,
     toolbar_html: String,
@@ -24,6 +24,40 @@ pub struct Browser {
     title_bar: TitleBar,
     size: (f32, f32),
     page_pixels: Vec<u8>,
+}
+
+/// Text being edited, with the caret always at the end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Edit {
+    pub text: String,
+    /// All of it is selected, so typing replaces it.
+    pub selected: bool,
+}
+
+impl From<&str> for Edit {
+    fn from(text: &str) -> Self {
+        Self { text: text.to_owned(), selected: false }
+    }
+}
+
+impl Edit {
+    pub fn insert(&mut self, text: &str) {
+        self.replace_selection();
+        self.text.extend(text.chars().filter(|c| !c.is_control()));
+    }
+
+    pub fn backspace(&mut self) {
+        if !self.replace_selection() {
+            self.text.pop();
+        }
+    }
+
+    fn replace_selection(&mut self) -> bool {
+        if self.selected {
+            self.text.clear();
+        }
+        std::mem::take(&mut self.selected)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +144,7 @@ impl Browser {
                 page.load_html(&toolbar::new_tab(), None);
                 self.tabs.push(page);
                 self.active = self.tabs.len() - 1;
-                self.editing = Some(String::new());
+                self.editing = Some(Edit::default());
             }
             Command::CloseTab(index) if index < self.tabs.len() => {
                 if self.tabs.len() == 1 {
@@ -126,14 +160,17 @@ impl Browser {
             Command::Back => self.page().go_back(),
             Command::Forward => self.page().go_forward(),
             Command::Reload => self.page().reload(),
-            Command::EditAddress => self.editing = Some(String::new()),
+            Command::EditAddress => {
+                let text = self.page().url().map(ToString::to_string).unwrap_or_default();
+                self.editing = Some(Edit { selected: !text.is_empty(), text });
+            }
         }
         false
     }
 
     /// Goes to what was typed in the address bar.
     pub fn submit_address(&mut self) {
-        if let Some(url) = self.editing.as_deref().and_then(parse_address) {
+        if let Some(url) = self.editing.as_ref().and_then(|edit| parse_address(&edit.text)) {
             self.editing = None;
             self.page().navigate(url);
         }
@@ -284,7 +321,7 @@ mod tests {
         let mut browser = browser();
         click_on(&mut browser, Command::NewTab);
         assert_eq!((browser.tabs.len(), browser.active), (2, 1));
-        assert_eq!(browser.editing.as_deref(), Some(""));
+        assert_eq!(browser.editing, Some(Edit::default()));
         click_on(&mut browser, Command::SelectTab(0));
         assert_eq!(browser.active, 0);
         click_on(&mut browser, Command::CloseTab(0));
@@ -312,6 +349,9 @@ mod tests {
         browser.page().wait();
         browser.run(Command::NewTab);
         browser.run(Command::SelectTab(if std::env::var("SPOOK_NEW").is_ok() { 3 } else { 2 }));
+        if std::env::var("SPOOK_EDIT").is_ok() {
+            browser.run(Command::EditAddress);
+        }
         let mut pixels = vec![0; 1800 * 1200 * 4];
         browser.draw(&mut pixels, 1800, 1200, 2.0);
         std::fs::write(std::env::var("SPOOK_WINDOW").unwrap(), pixels).unwrap();
@@ -327,5 +367,13 @@ mod tests {
         browser.submit_address();
         browser.page().wait();
         assert_eq!(browser.page().title(), "Hello from Spook");
+
+        // Focusing the field selects the address, so typing replaces it.
+        click_on(&mut browser, Command::EditAddress);
+        let edit = browser.editing.as_mut().unwrap();
+        assert!(edit.selected && edit.text.ends_with("welcome.html"));
+        edit.insert("ab\n");
+        edit.backspace();
+        assert_eq!(*edit, "a".into());
     }
 }

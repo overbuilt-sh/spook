@@ -22,7 +22,7 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 | `html` | Decoding, tokenizing, tree building | `dom` |
 | `css` | Syntax, selectors, cascade, computed values | `dom` |
 | `text` | Font matching, shaping, glyph outlines | `css` |
-| `layout` | Box generation, block and inline layout | `dom`, `css`, `text` |
+| `layout` | Box generation; block, inline and flex layout | `dom`, `css`, `text` |
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
 | `net` | HTTP, HTTPS and file loading | |
@@ -33,8 +33,8 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 ## Works today
 
 HTML parsing with error recovery, most selectors, media queries, block and inline layout, inline-blocks,
-lists, borders and rounded corners, system fonts with fallback, links, history and tabs.
+flexbox, SVG shapes, lists, borders and rounded corners, system fonts with fallback, links, history and tabs.
 
 ## Not yet
 
-JavaScript, images, flexbox, grid, tables, floats, positioning, form input, right-to-left text, emoji.
+JavaScript, images, clipped overflow, grid, tables, floats, positioning, form input, right-to-left text, emoji.

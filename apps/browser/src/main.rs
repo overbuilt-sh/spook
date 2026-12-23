@@ -4,7 +4,7 @@ mod browser;
 mod title_bar;
 mod toolbar;
 
-use browser::{Browser, Command};
+use browser::{Browser, Command, Edit};
 use spook_engine::parse_address;
 use std::error::Error;
 use std::num::NonZeroU32;
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let url = parse_address(&address).ok_or("that is not an address or a file")?;
             browser.page().navigate(url);
         }
-        None => browser.editing = Some(String::new()),
+        None => browser.editing = Some(Edit::default()),
     }
     let mut app = App {
         context: softbuffer::Context::new(event_loop.owned_display_handle())?,
@@ -146,6 +146,24 @@ impl App {
             if cfg!(target_os = "macos") { self.modifiers.super_key() } else { self.modifiers.control_key() };
         if shortcut {
             let Key::Character(key) = key else { return };
+            if let Some(edit) = &mut self.browser.editing {
+                match key.as_str() {
+                    "v" => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                        Ok(text) => edit.insert(text.trim()),
+                        Err(error) => eprintln!("could not paste: {error}"),
+                    },
+                    "c" if edit.selected => {
+                        let copied =
+                            arboard::Clipboard::new().and_then(|mut c| c.set_text(edit.text.as_str()));
+                        if let Err(error) = copied {
+                            eprintln!("could not copy: {error}");
+                        }
+                    }
+                    "a" => edit.selected = !edit.text.is_empty(),
+                    _ => {}
+                }
+                self.redraw();
+            }
             let command = match key.as_str() {
                 "t" => Command::NewTab,
                 "w" => Command::CloseTab(self.browser.active),
@@ -164,10 +182,15 @@ impl App {
             match key {
                 Key::Named(NamedKey::Enter) => self.browser.submit_address(),
                 Key::Named(NamedKey::Escape) => self.browser.editing = None,
-                Key::Named(NamedKey::Backspace) => {
-                    address.pop();
+                Key::Named(NamedKey::Backspace) => address.backspace(),
+                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::End) => {
+                    address.selected = false
                 }
-                _ => address.extend(text.unwrap_or("").chars().filter(|c| !c.is_control())),
+                _ => {
+                    if let Some(text) = text.filter(|t| !t.chars().all(char::is_control)) {
+                        address.insert(text);
+                    }
+                }
             }
             return self.redraw();
         }

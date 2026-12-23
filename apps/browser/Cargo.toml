@@ -10,6 +10,7 @@ description = "A small browser built on the public engine API"
 workspace = true
 
 [dependencies]
+arboard = { version = "3", default-features = false }
 softbuffer.workspace = true
 spook-engine.workspace = true
 winit.workspace = true
