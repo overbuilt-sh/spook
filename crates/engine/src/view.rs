@@ -18,6 +18,7 @@ use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
     media_matches,
 };
+use spook_databases::Databases;
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
@@ -1005,6 +1006,10 @@ impl Embedder for View {
 
     fn cookies(&self) -> Arc<Cookies> {
         self.session.cookies.clone()
+    }
+
+    fn databases(&self) -> Arc<Databases> {
+        self.session.databases.clone()
     }
 
     fn local_storage(&self, key: &str) -> Rc<StorageArea> {

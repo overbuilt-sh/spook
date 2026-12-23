@@ -5,14 +5,16 @@ use crate::{
     Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, is_same_site,
     policy, read_bounded,
 };
+use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use ureq::AsSendBody;
 use ureq::config::Config;
 use ureq::http;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
 use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,7 +34,9 @@ impl Resolver for Names {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let is_ours = |host: &str| {
             host.ends_with(".localhost")
-                || SERVER.get().is_some_and(|server| server.names.iter().any(|name| name == host))
+                || SERVER
+                    .get()
+                    .is_some_and(|server| server.names.iter().any(|name| name == host.trim_end_matches('.')))
         };
         if !uri.host().is_some_and(is_ours) {
             return self.0.resolve(uri, config, timeout);
@@ -41,6 +45,28 @@ impl Resolver for Names {
         let mut found = self.empty();
         found.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         Ok(found)
+    }
+}
+
+thread_local! {
+    /// Whether the last request of this thread needed a new connection.
+    static IS_NEW: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Remembers that a connection is new, and not one that was kept.
+#[derive(Debug, Default)]
+struct Noticed(DefaultConnector);
+
+impl Connector for Noticed {
+    type Out = <DefaultConnector as Connector>::Out;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        IS_NEW.set(true);
+        self.0.connect(details, chained)
     }
 }
 
@@ -199,7 +225,7 @@ fn send(
             .user_agent(crate::USER_AGENT)
             .tls_config(tls)
             .build();
-        ureq::Agent::with_parts(config, DefaultConnector::default(), Names::default())
+        ureq::Agent::with_parts(config, Noticed::default(), Names::default())
     });
     let network = |e: ureq::Error| Error::Network(e.to_string());
     let url = &request.url;
@@ -232,34 +258,14 @@ fn send(
             builder = builder.header("Cookie", cookies.into_bytes());
         }
     }
-    let timeout = Some(end.saturating_duration_since(Instant::now()));
     let invalid = |e: http::Error| Error::Network(e.to_string());
     let answer = match (&request.body, is_get) {
-        (Some(body), false) => {
-            let message = builder.body(body.as_slice()).map_err(invalid)?;
-            agent.run(agent.configure_request(message).timeout_global(timeout).build())
-        }
+        (Some(body), false) => ask(agent, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
         // Without a body, these say that it is empty.
         (None, false) if matches!(request.method.as_str(), "POST" | "PUT") => {
-            let message = builder.body(&[] as &[u8]).map_err(invalid)?;
-            agent.run(agent.configure_request(message).timeout_global(timeout).build())
+            ask(agent, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, end)
         }
-        _ => {
-            let message = builder.body(()).map_err(invalid)?;
-            let run = || agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build());
-            // The server may just have closed the connections it had. Asking
-            // again does no harm: <https://httpwg.org/specs/rfc9110.html#idempotent.methods>
-            let is_over = |answer: &Result<_, _>| {
-                is_get && answer.as_ref().is_err_and(was_closed) && Instant::now() < end
-            };
-            let mut answer = run();
-            for _ in 0..MAX_RETRIES {
-                if is_over(&answer) {
-                    answer = run();
-                }
-            }
-            answer
-        }
+        _ => ask(agent, builder.body(()).map_err(invalid)?, is_get, end),
     };
     let (parts, body) = answer.map_err(network)?.into_parts();
     let headers: Vec<(String, String)> = parts
@@ -285,6 +291,33 @@ fn send(
         kind: ResponseKind::Basic,
         referrer: None,
     })
+}
+
+/// Asks a server, more than once if it only closed the connection.
+fn ask<B: AsSendBody + Clone>(
+    agent: &ureq::Agent,
+    message: http::Request<B>,
+    is_get: bool,
+    end: Instant,
+) -> Result<http::Response<ureq::Body>, ureq::Error> {
+    let run = || {
+        IS_NEW.set(false);
+        let timeout = Some(end.saturating_duration_since(Instant::now()));
+        agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build())
+    };
+    let mut answer = run();
+    for _ in 0..MAX_RETRIES {
+        // Some methods do no harm if they come twice:
+        // <https://httpwg.org/specs/rfc9110.html#idempotent.methods>
+        // Others may only go again if this was a connection from before, which
+        // the server was about to close anyway.
+        let may_repeat = is_get || !IS_NEW.get();
+        if !may_repeat || !answer.as_ref().is_err_and(was_closed) || Instant::now() >= end {
+            break;
+        }
+        answer = run();
+    }
+    answer
 }
 
 /// Whether a server closed the connection instead of answering.
@@ -313,4 +346,32 @@ fn sendable(url: &Url) -> String {
         return text.collect();
     }
     url.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn kept_connections_may_be_over() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            // Each connection answers once, though it seems to stay.
+            for body in ["one", "two"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}").unwrap();
+            }
+        });
+        let cookies = Cookies::default();
+        let mut request = Request::get(url, None);
+        assert_eq!(fetch(&request, &cookies).unwrap().body, b"one");
+        request.method = "POST".to_owned();
+        request.body = Some(b"data".to_vec());
+        assert_eq!(fetch(&request, &cookies).unwrap().body, b"two");
+        server.join().unwrap();
+    }
 }

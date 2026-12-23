@@ -526,6 +526,17 @@ impl Vm {
         Ok(new)
     }
 
+    /// Whether the memory of an `ArrayBuffer`, or of what shows one, was taken away.
+    pub fn is_detached(&self, value: Value) -> bool {
+        let kind = |object: ObjectId| &self.heap[object].kind;
+        let kind = match value.as_object().map(kind) {
+            Some(Kind::TypedArray(view) | Kind::DataView(view)) => &self.heap[view.buffer].kind,
+            Some(kind) => kind,
+            None => return false,
+        };
+        matches!(kind, Kind::ArrayBuffer(buffer) if buffer.bytes.is_none())
+    }
+
     /// Whether this is an `ArrayBuffer` that is neither shared nor resizable.
     pub fn is_plain_buffer(&self, buffer: ObjectId) -> bool {
         matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if !b.is_shared && b.max_length.is_none())

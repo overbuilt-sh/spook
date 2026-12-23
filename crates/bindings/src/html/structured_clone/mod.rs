@@ -1,5 +1,10 @@
 //! <https://html.spec.whatwg.org/multipage/structured-data.html>
 
+mod paths;
+mod saved;
+
+pub use paths::{DEEPEST, Found, MOST_KEYS};
+
 use super::canvas::{self, pixels};
 use super::policy;
 use crate::cssom::geometry;

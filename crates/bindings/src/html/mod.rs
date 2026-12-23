@@ -32,6 +32,7 @@ pub mod refresh;
 pub mod reporting;
 pub mod script;
 pub mod storage;
+pub mod storage_manager;
 pub mod structured_clone;
 pub mod timers;
 pub mod trusted_types;

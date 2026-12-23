@@ -3,6 +3,7 @@
 use crate::page::Waker;
 use crate::profile::Profile;
 use spook_bindings::{Post, Region, SessionAreas, StorageArea};
+use spook_databases::Databases;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
 use std::cell::RefCell;
@@ -23,6 +24,8 @@ pub struct Session {
     pub region: RefCell<Region>,
     /// `localStorage` by storage key.
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
+    /// What `indexedDB` has.
+    pub databases: Arc<Databases>,
     /// The `sessionStorage` of every page.
     pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
     /// Where to reach the pages.

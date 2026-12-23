@@ -21,6 +21,7 @@ use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use crate::world::World;
+use spook_databases::Databases;
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Limits, ObjectId, Tracer, Value};
 use spook_net::Place;
@@ -52,6 +53,7 @@ struct Plan {
     creator_policies: Arc<Policies>,
     is_secure: bool,
     place: Place,
+    databases: Arc<Databases>,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
     post: Arc<Post>,
@@ -214,6 +216,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         creator_policies,
         is_secure: window.is_secure,
         place: window.view.place(),
+        databases: window.view.databases(),
         end,
         post: post.clone(),
         parent: world.post.clone(),

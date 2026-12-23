@@ -187,6 +187,19 @@ impl Picture {
     pub fn size(&self) -> [u32; 2] {
         [self.0.width(), self.0.height()]
     }
+
+    /// The colors, multiplied with their alpha.
+    pub fn bytes(&self) -> &[u8] {
+        self.0.data()
+    }
+
+    /// Makes a picture from what [`Self::bytes`] gave.
+    pub fn from_bytes([width, height]: [u32; 2], bytes: &[u8]) -> Option<Self> {
+        let is_right = |pixel: &[u8; 4]| pixel[..3].iter().all(|channel| *channel <= pixel[3]);
+        let is_right = bytes.as_chunks().0.iter().all(is_right);
+        let size = IntSize::from_wh(width, height).filter(|_| is_right)?;
+        Some(Self(Arc::new(Pixmap::from_vec(bytes.to_vec(), size)?)))
+    }
 }
 
 /// The outline of a line along a path. The path is in pixels, and the line is

@@ -2,6 +2,7 @@
 
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
+use spook_databases::Databases;
 use spook_dom::{Element, NodeId};
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Place};
@@ -253,6 +254,9 @@ pub trait Embedder {
 
     /// What `localStorage` has, by the key of [`Place::storage_key`].
     fn local_storage(&self, key: &str) -> Rc<StorageArea>;
+
+    /// What `indexedDB` has, for all origins.
+    fn databases(&self) -> Arc<Databases>;
 
     /// What the page itself has as `sessionStorage`.
     fn session_storage(&self) -> Rc<SessionAreas>;

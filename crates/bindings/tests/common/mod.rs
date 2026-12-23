@@ -4,6 +4,7 @@ use spook_bindings::{
     Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, SessionAreas,
     StorageArea, World, open,
 };
+use spook_databases::Databases;
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
 use spook_net::{Cookies, Place};
@@ -43,6 +44,7 @@ pub struct Host {
     local: SessionAreas,
     session: Rc<SessionAreas>,
     cookies: Arc<Cookies>,
+    databases: Arc<Databases>,
 }
 
 impl Embedder for Host {
@@ -143,6 +145,9 @@ impl Embedder for Host {
     }
     fn cookies(&self) -> Arc<Cookies> {
         self.cookies.clone()
+    }
+    fn databases(&self) -> Arc<Databases> {
+        self.databases.clone()
     }
     fn local_storage(&self, key: &str) -> Rc<StorageArea> {
         self.local.get(key)

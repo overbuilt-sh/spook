@@ -528,6 +528,7 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
 pub const SHARED: &[Member] = &[
     replaceable!("performance", |cx| cx.cached("performance", |cx| cx.create("Performance", ()))),
     Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
+    Get("indexedDB", crate::indexed_db::factory),
     replaceable!("origin", |cx| {
         let origin = cx.window().origin.ascii_serialization();
         cx.new_string(&origin)

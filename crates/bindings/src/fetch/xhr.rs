@@ -288,8 +288,12 @@ fn send(cx: &mut Cx) -> JsResult {
     request.credentials = if xhr.credentials.get() { Credentials::Include } else { Credentials::SameOrigin };
     let data = cx.arg(0);
     if !data.is_nullish() && !matches!(request.method.as_str(), "GET" | "HEAD") {
-        let is_document = cx.is(data, "Document");
-        let (bytes, kind) = if is_document {
+        let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
+        let is_html = document.is_some_and(|document| !cx.world.document.borrow().kind(document).xml);
+        let (bytes, kind) = if let Some(document) = document.filter(|_| is_html) {
+            let text = parsing::serialize_children(cx, document)?;
+            (text.into_bytes(), Some("text/html;charset=UTF-8".to_owned()))
+        } else if document.is_some() {
             let markup = cx.vm.builtin("XMLSerializer")?;
             let serializer = cx.vm.construct_object(markup, &[])?;
             let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
