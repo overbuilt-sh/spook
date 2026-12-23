@@ -13,7 +13,7 @@ use spook_css::image;
 use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
 use std::collections::HashMap;
 
 /// Finds a picture, if it has loaded.
@@ -585,10 +585,19 @@ impl<'a> Painter<'a> {
                     self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
-            FragmentContent::Text { shaped, metrics } => {
+            FragmentContent::Text { shaped, metrics, lines } => {
                 self.use_clip(around.flow);
                 let baseline = rect.y + metrics.ascent;
+                let run =
+                    TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
+                let across = [rect.x, rect.width];
+                let (below, above) = match lines.as_deref() {
+                    Some(lines) => (&*lines.below, &*lines.above),
+                    None => Default::default(),
+                };
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
+                    self.text_lines(below, across, &run, Some(shadow));
+                    self.text_lines(above, across, &run, Some(shadow));
                     self.list.items.push(DisplayItem::Text {
                         shaped: shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
@@ -597,18 +606,7 @@ impl<'a> Painter<'a> {
                         blur: shadow.blur,
                     });
                 }
-                let thickness = (style.font_size / 16.0).max(1.0);
-                let mut line = |y: f32| {
-                    let rect = [rect.x, y, rect.width, thickness];
-                    let radii = Default::default();
-                    self.list.items.push(DisplayItem::Rect { rect, radii, color: style.color });
-                };
-                if style.underline {
-                    line(baseline + style.font_size * 0.1);
-                }
-                if style.line_through {
-                    line(baseline - style.font_size * 0.28);
-                }
+                self.text_lines(below, across, &run, None);
                 self.list.items.push(DisplayItem::Text {
                     shaped: shaped.clone(),
                     origin: [rect.x, baseline],
@@ -616,6 +614,7 @@ impl<'a> Painter<'a> {
                     color: style.color,
                     blur: 0.0,
                 });
+                self.text_lines(above, across, &run, None);
             }
             FragmentContent::Track(cells) => {
                 let visible = style.background.is_visible();
@@ -656,12 +655,44 @@ impl<'a> Painter<'a> {
             FragmentContent::OutOfFlow(_) => {}
         }
     }
+
+    /// Draws underlines and the like, or their shadow.
+    fn text_lines(
+        &mut self,
+        lines: &[TextLine],
+        [x, width]: [f32; 2],
+        run: &TextRun,
+        shadow: Option<&Shadow>,
+    ) {
+        for line in lines {
+            let mut rect = [x, run.origin[1] + line.y, width, line.thickness];
+            let Some(shadow) = shadow else {
+                let skip = line.skips_ink.then(|| run.clone());
+                let (style, color) = (line.style, line.color);
+                self.list.items.push(DisplayItem::Line { rect, style, color, skip });
+                continue;
+            };
+            rect[0] += shadow.offset[0];
+            rect[1] += shadow.offset[1];
+            let color = shadow.color.unwrap_or(line.color);
+            self.list.items.push(match shadow.blur > 0.0 {
+                true => DisplayItem::Shadow {
+                    shape: (rect, Radii::default()),
+                    edge: ([0.0; 4], Radii::default()),
+                    color,
+                    blur: shadow.blur,
+                    inset: false,
+                },
+                false => DisplayItem::Line { rect, style: line.style, color, skip: None },
+            });
+        }
+    }
 }
 
 /// All text in a box, other than that of positioned boxes in it.
 fn gather_text(fragment: &Fragment, x: f32, y: f32, out: &mut Vec<TextRun>) {
     let Rect { x, y, .. } = fragment.rect.translate(x, y);
-    if let FragmentContent::Text { shaped, metrics } = &fragment.content
+    if let FragmentContent::Text { shaped, metrics, .. } = &fragment.content
         && fragment.style.visible
     {
         let origin = [x, y + metrics.ascent];

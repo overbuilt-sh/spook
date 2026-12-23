@@ -1,0 +1,159 @@
+//! Lines on text: <https://drafts.csswg.org/css-text-decor-4/>
+
+use super::property::{Longhand, Value, color, keyword, length};
+use super::{Color, LengthPercentage};
+use crate::FontRequest;
+use crate::syntax::Cursor;
+
+/// Where lines go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub under: bool,
+    pub over: bool,
+    pub through: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Thickness {
+    #[default]
+    Auto,
+    FromFont,
+    /// Percentages are of the font size.
+    Length(LengthPercentage),
+}
+
+/// Where underlines go if there is no offset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderlinePosition {
+    #[default]
+    Auto,
+    FromFont,
+    /// Below all letters.
+    Under,
+}
+
+/// The lines that an element asks for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextDecoration {
+    pub lines: Lines,
+    pub style: LineStyle,
+    pub color: Option<Color>,
+    pub thickness: Thickness,
+}
+
+/// The same with all that they need to know about the element, for the text in
+/// it: <https://drafts.csswg.org/css-text-decor/#decorating-box>
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedDecoration {
+    pub lines: Lines,
+    pub style: LineStyle,
+    pub color: Color,
+    pub thickness: Thickness,
+    /// How far underlines are below the baseline.
+    pub offset: Option<LengthPercentage>,
+    pub position: UnderlinePosition,
+    /// Whether lines stop around letters that they would cross.
+    pub skips_ink: bool,
+    pub font: FontRequest,
+}
+
+pub fn lines(cursor: &mut Cursor) -> Option<Value> {
+    let words = [("none", ()), ("spelling-error", ()), ("grammar-error", ())];
+    if keyword(cursor, &words).is_some() {
+        return Some(Value::DecorationLines(Lines::default()));
+    }
+    let mut lines = Lines::default();
+    let (mut blink, mut any) = (false, false);
+    let words = [("underline", 0), ("overline", 1), ("line-through", 2), ("blink", 3)];
+    while let Some(word) = keyword(cursor, &words) {
+        let line = match word {
+            0 => &mut lines.under,
+            1 => &mut lines.over,
+            2 => &mut lines.through,
+            _ => &mut blink,
+        };
+        if std::mem::replace(line, true) {
+            return None;
+        }
+        any = true;
+        cursor.skip_whitespace();
+    }
+    any.then_some(Value::DecorationLines(lines))
+}
+
+pub fn style(cursor: &mut Cursor) -> Option<Value> {
+    let words = [
+        ("solid", LineStyle::Solid),
+        ("double", LineStyle::Double),
+        ("dotted", LineStyle::Dotted),
+        ("dashed", LineStyle::Dashed),
+        ("wavy", LineStyle::Wavy),
+    ];
+    keyword(cursor, &words).map(Value::DecorationStyle)
+}
+
+/// A thickness or an offset.
+pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
+    let words = [("auto", Value::Auto), ("from-font", Value::FromFont)];
+    keyword(cursor, &words).or_else(|| length(cursor).map(Value::Length))
+}
+
+pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
+    let mut position = None;
+    let mut side = false;
+    while !cursor.is_empty() {
+        let words = [
+            ("auto", UnderlinePosition::Auto),
+            ("from-font", UnderlinePosition::FromFont),
+            ("under", UnderlinePosition::Under),
+        ];
+        if let Some(found) = keyword(cursor, &words) {
+            if position.replace(found).is_some() {
+                return None;
+            }
+        } else if side || keyword(cursor, &[("left", ()), ("right", ())]).is_none() {
+            // The sides are for vertical text.
+            return None;
+        } else {
+            side = true;
+        }
+        cursor.skip_whitespace();
+    }
+    Some(Value::UnderlinePosition(position.unwrap_or_default()))
+}
+
+/// The `text-decoration` shorthand.
+pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
+    let mut parts: [Option<Value>; 4] = Default::default();
+    while !cursor.is_empty() {
+        let readers = [lines, style, color, thickness];
+        let (index, value) = readers.iter().enumerate().find_map(|(index, read)| {
+            let mut ahead = cursor;
+            let value = parts[index].is_none().then(|| read(&mut ahead)).flatten()?;
+            cursor = ahead;
+            Some((index, value))
+        })?;
+        parts[index] = Some(value);
+        cursor.skip_whitespace();
+    }
+    let targets = [
+        Longhand::DecorationLine,
+        Longhand::DecorationStyle,
+        Longhand::DecorationColor,
+        Longhand::DecorationThickness,
+    ];
+    if parts.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(targets.into_iter().zip(parts.map(|part| part.unwrap_or(Value::Initial))).collect())
+}

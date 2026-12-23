@@ -1,5 +1,6 @@
 use crate::{Bitmap, Gradient};
 use spook_css::background::Composite;
+use spook_css::decoration::LineStyle;
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
@@ -88,6 +89,13 @@ pub enum DisplayItem {
         color: Color,
         /// How soft the edges are, as for shadows.
         blur: f32,
+    },
+    /// A line on text. It goes around the letters of `skip`.
+    Line {
+        rect: [f32; 4],
+        style: LineStyle,
+        color: Color,
+        skip: Option<TextRun>,
     },
     /// The shadow of `shape`, which shows only outside of `edge`. An inset one
     /// is around `shape` instead and shows only inside of `edge`.

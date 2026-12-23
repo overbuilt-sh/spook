@@ -3,6 +3,7 @@
 //! Inline content becomes one string. Its line break opportunities cut it into
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
+mod decoration;
 mod text;
 mod transform;
 
@@ -966,6 +967,12 @@ impl Lines<'_> {
                         self.layout.shaper.metrics(&style.font())
                     };
                     let width = shaped.width;
+                    let lines = style.decorations.as_ref().map(|list| {
+                        let block = (&**self.block, own_baseline);
+                        let text = (baseline, &metrics);
+                        Rc::new(decoration::lines(list, &open, block, text, self.layout.shaper))
+                    });
+                    let siblings = open.last_mut().map_or(&mut fragments, |open| &mut open.children);
                     siblings.push(Fragment {
                         node,
                         style,
@@ -978,7 +985,7 @@ impl Lines<'_> {
                         },
                         border: Edges::default(),
                         ends: [true; 2],
-                        content: FragmentContent::Text { shaped, metrics },
+                        content: FragmentContent::Text { shaped, metrics, lines },
                         children: Vec::new(),
                     });
                     x += width + gap;

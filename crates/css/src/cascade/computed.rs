@@ -5,6 +5,7 @@ use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
+use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::shape::ClipPath;
@@ -85,10 +86,9 @@ pub struct ComputedStyle {
     pub table: TableStyle,
     /// Whether the mouse can hit this.
     pub pointer_events: bool,
-    // Decorations are not inherited in the spec, but they do apply to
-    // descendants, which comes to the same thing for inline content.
-    pub underline: bool,
-    pub line_through: bool,
+    /// The lines on the text in this box, those of outer elements first. They
+    /// are not inherited but apply to nearly all descendants.
+    pub decorations: Option<Rc<[AppliedDecoration]>>,
     pub text_shadows: Option<Rc<[Shadow]>>,
     pub(crate) custom: CustomProperties,
     // Not inherited.
@@ -122,6 +122,7 @@ pub struct ComputedStyle {
     pub isolated: bool,
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
     pub mask: Option<Rc<BackgroundStyle>>,
+    decoration: Option<Rc<TextDecoration>>,
     pub clamp: Option<Rc<LineClamp>>,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
     legacy_box: bool,
@@ -255,8 +256,8 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: true,
-            underline: false,
-            line_through: false,
+            decorations: None,
+            decoration: None,
             text_shadows: None,
             custom,
             display: Display::Inline,
@@ -316,6 +317,8 @@ impl Default for ComputedStyle {
 
 /// `border-width: medium`, the initial value. It only shows once a border
 /// style other than `none` is set.
+/// The most elements whose lines a text can have.
+const MAX_DECORATIONS: usize = 32;
 const MEDIUM_BORDER: f32 = 3.0;
 
 /// What a piece of text asks for, in CSS terms.
@@ -412,8 +415,7 @@ impl ComputedStyle {
             text_indent: parent.text_indent.clone(),
             table: parent.table,
             pointer_events: parent.pointer_events,
-            underline: parent.underline,
-            line_through: parent.line_through,
+            decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
             custom: parent.custom.clone(),
             ..Self::default()
@@ -515,6 +517,7 @@ impl ComputedStyle {
             Display::Contents => parent.blockifies,
             _ => false,
         };
+        style.decorate();
         // It takes both properties, and the lines may be in an anonymous block.
         style.ellipsis &= style.overflow_x != Overflow::Visible;
         // Scrolling in one direction rules out plain overflow in the other.
@@ -653,6 +656,9 @@ impl ComputedStyle {
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
                 | Longhand::TextShadow
+                | Longhand::UnderlineOffset
+                | Longhand::UnderlinePosition
+                | Longhand::SkipInk
         );
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
@@ -780,10 +786,26 @@ impl ComputedStyle {
                 self.generated_mut().increment = Some(list.clone());
             }
             (Longhand::CounterSet, Value::Counters(list)) => self.generated_mut().set = Some(list.clone()),
-            (Longhand::TextDecoration, Value::TextDecoration { underline, line_through }) => {
-                self.underline = *underline;
-                self.line_through = *line_through;
+            (Longhand::DecorationLine, Value::DecorationLines(lines)) => self.decoration_mut().lines = *lines,
+            (Longhand::DecorationStyle, Value::DecorationStyle(style)) => {
+                self.decoration_mut().style = *style
             }
+            (Longhand::DecorationColor, Value::Color(color)) => self.decoration_mut().color = Some(*color),
+            (Longhand::DecorationColor, _) => self.decoration_mut().color = None,
+            (Longhand::DecorationThickness, value) => {
+                self.decoration_mut().thickness = match value {
+                    Value::Length(_) => Thickness::Length(length()),
+                    Value::FromFont => Thickness::FromFont,
+                    _ => Thickness::Auto,
+                };
+            }
+            (Longhand::UnderlineOffset, value) => {
+                self.text.underline_offset = matches!(value, Value::Length(_)).then(length);
+            }
+            (Longhand::UnderlinePosition, Value::UnderlinePosition(position)) => {
+                self.text.underline_position = *position;
+            }
+            (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
             }
@@ -969,6 +991,36 @@ impl ComputedStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
     }
 
+    fn decoration_mut(&mut self) -> &mut TextDecoration {
+        Rc::make_mut(self.decoration.get_or_insert_default())
+    }
+
+    /// <https://drafts.csswg.org/css-text-decor/#line-decoration>
+    fn decorate(&mut self) {
+        let is_apart = match self.display {
+            Display::Contents => return,
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable => true,
+            _ => self.float != Float::None || self.position.leaves_flow(),
+        };
+        if is_apart {
+            self.decorations = None;
+        }
+        let Some(own) = self.decoration.as_ref().filter(|own| own.lines != Lines::default()) else { return };
+        let own = AppliedDecoration {
+            lines: own.lines,
+            style: own.style,
+            color: own.color.unwrap_or(self.color),
+            thickness: own.thickness.clone(),
+            offset: self.text.underline_offset.clone(),
+            position: self.text.underline_position,
+            skips_ink: self.text.skips_ink,
+            font: self.font(),
+        };
+        let outer = self.decorations.iter().flat_map(|list| list.iter().cloned());
+        // Elements can be nested very deep, all of them with lines.
+        self.decorations = Some(outer.take(MAX_DECORATIONS).chain([own]).collect());
+    }
+
     fn clamp_mut(&mut self) -> &mut LineClamp {
         Rc::make_mut(self.clamp.get_or_insert_default())
     }
@@ -1027,10 +1079,22 @@ impl ComputedStyle {
             Longhand::FontFamily => self.font_family = from.font_family.clone(),
             Longhand::LineHeight => self.line_height = from.line_height,
             Longhand::TextAlign => self.text_align = from.text_align,
-            Longhand::TextDecoration => {
-                self.underline = from.underline;
-                self.line_through = from.line_through;
+            Longhand::DecorationLine
+            | Longhand::DecorationStyle
+            | Longhand::DecorationColor
+            | Longhand::DecorationThickness => {
+                let from = from.decoration.as_deref().cloned().unwrap_or_default();
+                let own = self.decoration_mut();
+                match property {
+                    Longhand::DecorationLine => own.lines = from.lines,
+                    Longhand::DecorationStyle => own.style = from.style,
+                    Longhand::DecorationColor => own.color = from.color,
+                    _ => own.thickness = from.thickness,
+                }
             }
+            Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
+            Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
+            Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
             Longhand::VerticalAlign => self.vertical_align = from.vertical_align.clone(),
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,

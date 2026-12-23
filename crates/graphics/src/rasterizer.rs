@@ -1,10 +1,12 @@
 use crate::canvas::{Bounds, Canvas, intersect};
+use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::{
     DisplayItem, DisplayList, Gradient, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
 };
 use spook_css::background::Composite;
+use spook_css::decoration::LineStyle;
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
@@ -75,6 +77,16 @@ impl Rasterizer {
                 }
                 DisplayItem::Drawing { items, rect, tiling } => {
                     self.drawing(canvas, fonts, items, *rect, tiling);
+                }
+                DisplayItem::Line { rect, style, color, skip } => {
+                    let gaps = skip.as_ref().map(|skip| self.crossings(fonts, skip, *rect));
+                    for part in line::parts(*rect, &gaps.unwrap_or_default()) {
+                        if *style == LineStyle::Solid {
+                            draw_rect(canvas, part, Radii::default(), *color);
+                        } else {
+                            line::draw(canvas, part, *style, *color);
+                        }
+                    }
                 }
                 DisplayItem::Shadow { shape, edge, color, blur, inset } => {
                     draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
@@ -192,6 +204,28 @@ impl Rasterizer {
             Some(path) => canvas.push_clip_path(path, FillRule::Winding),
             None => canvas.push_clip_all(),
         }
+    }
+
+    /// Where letters cross a line.
+    fn crossings(&mut self, fonts: &Fonts, text: &TextRun, [_, y, _, thickness]: [f32; 4]) -> Vec<[f32; 2]> {
+        let TextRun { shaped, origin, size } = text;
+        let mut found = Vec::new();
+        for run in &shaped.runs {
+            for glyph in &run.glyphs {
+                let outline = self
+                    .glyphs
+                    .entry((run.face, glyph.id))
+                    .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
+                let Some(outline) = outline else { continue };
+                let [left, baseline] = [origin[0] + glyph.x, origin[1] + glyph.y];
+                let band = [y - baseline, y + thickness - baseline].map(|y| y / size);
+                if let Some([start, end]) = line::crossing(outline, band) {
+                    let room = thickness.clamp(1.0, 13.0);
+                    found.push([left + start * size - room, left + end * size + room]);
+                }
+            }
+        }
+        found
     }
 
     #[allow(clippy::too_many_arguments)]

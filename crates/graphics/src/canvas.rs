@@ -329,6 +329,7 @@ impl<'a> Canvas<'a> {
                         add(shape.0, 1.5 * blur + 1.0)
                     }
                 }
+                DisplayItem::Line { rect, .. } => add(*rect, 2.0 * rect[3] + 4.0),
                 DisplayItem::Text { shaped, origin: [x, y], size, blur, .. } => {
                     add([*x, *y, shaped.width, 0.0], 2.0 * size + 1.5 * blur);
                 }

@@ -20,7 +20,7 @@ mod position;
 mod replaced;
 mod table;
 
-pub use fragment::{Clip, Fragment, FragmentContent, Rect};
+pub use fragment::{Clip, Fragment, FragmentContent, Rect, TextLine, TextLines};
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 

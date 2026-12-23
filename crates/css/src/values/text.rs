@@ -1,5 +1,6 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
+use super::decoration::UnderlinePosition;
 use super::{LengthPercentage, TextAlign};
 use std::rc::Rc;
 
@@ -26,6 +27,11 @@ pub struct TextStyle {
     pub justifies: bool,
     /// Whether lines should be about equally long.
     pub balance: bool,
+    /// How far underlines are below the baseline. `None` is `auto`.
+    pub underline_offset: Option<LengthPercentage>,
+    pub underline_position: UnderlinePosition,
+    /// Whether underlines stop around letters that they would cross.
+    pub skips_ink: bool,
 }
 
 impl Default for TextStyle {
@@ -43,6 +49,9 @@ impl Default for TextStyle {
             align_last: None,
             justifies: true,
             balance: false,
+            underline_offset: None,
+            underline_position: UnderlinePosition::Auto,
+            skips_ink: true,
         }
     }
 }

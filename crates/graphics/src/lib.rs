@@ -7,6 +7,7 @@ mod bitmap;
 mod canvas;
 mod display_list;
 mod gradient;
+mod line;
 mod rasterizer;
 mod shadow;
 mod shapes;

@@ -1,8 +1,9 @@
 //! Finding the place where a box with `line-clamp` ends:
 //! <https://drafts.csswg.org/css-overflow-4/#line-clamp>
 //!
-//! Known gaps: floats are not clipped where the box ends. Positioned boxes that are deep inside of what is hidden never
-//! show, even if they are placed relative to something that does.
+//! Known gaps: floats are not clipped where the box ends. Positioned boxes that
+//! are deep inside of what is hidden never show, even if they are placed
+//! relative to something that does.
 
 use std::rc::Rc;
 

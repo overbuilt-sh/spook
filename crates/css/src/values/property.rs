@@ -7,6 +7,7 @@ use super::clamp::{self, Continue};
 use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
+use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::shape::{self, ClipPath};
@@ -39,7 +40,13 @@ pub enum Longhand {
     FontFamily,
     LineHeight,
     TextAlign,
-    TextDecoration,
+    DecorationLine,
+    DecorationStyle,
+    DecorationColor,
+    DecorationThickness,
+    UnderlineOffset,
+    UnderlinePosition,
+    SkipInk,
     VerticalAlign,
     WhiteSpace,
     WhiteSpaceCollapse,
@@ -190,10 +197,10 @@ pub enum Value {
     FontFamily(Rc<[FontFamily]>),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
-    TextDecoration {
-        underline: bool,
-        line_through: bool,
-    },
+    DecorationLines(Lines),
+    DecorationStyle(LineStyle),
+    UnderlinePosition(UnderlinePosition),
+    FromFont,
     VerticalAlign(VerticalAlign),
     /// Raises an inline box by a length.
     Raise(Length),
@@ -328,6 +335,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
+        "text-decoration" => decoration::text_decoration(cursor),
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
@@ -470,7 +478,19 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::FontFamily,
         ],
         "text-align" => vec![Longhand::TextAlign],
-        "text-decoration" | "text-decoration-line" => vec![Longhand::TextDecoration],
+        "text-decoration" => vec![
+            Longhand::DecorationLine,
+            Longhand::DecorationStyle,
+            Longhand::DecorationColor,
+            Longhand::DecorationThickness,
+        ],
+        "text-decoration-line" => vec![Longhand::DecorationLine],
+        "text-decoration-style" => vec![Longhand::DecorationStyle],
+        "text-decoration-color" => vec![Longhand::DecorationColor],
+        "text-decoration-thickness" => vec![Longhand::DecorationThickness],
+        "text-underline-offset" => vec![Longhand::UnderlineOffset],
+        "text-underline-position" => vec![Longhand::UnderlinePosition],
+        "text-decoration-skip-ink" => vec![Longhand::SkipInk],
         "vertical-align" => vec![Longhand::VerticalAlign],
         "white-space" => vec![Longhand::WhiteSpace],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
@@ -640,7 +660,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
     let value = match property {
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
-        Longhand::TextDecoration => return text_decoration(cursor),
+        Longhand::DecorationLine => decoration::lines(&mut cursor)?,
+        Longhand::DecorationStyle => decoration::style(&mut cursor)?,
+        Longhand::DecorationColor => color(&mut cursor)?,
+        Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
+        Longhand::SkipInk => {
+            keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?
+        }
         Longhand::Content => return content::content(cursor).map(Value::Content),
         Longhand::Quotes => return content::quotes(cursor).map(Value::Quotes),
         Longhand::CounterReset => return content::counter_resets(cursor).map(Value::CounterResets),
@@ -1778,21 +1805,6 @@ fn font_family(cursor: Cursor) -> Option<Value> {
         });
     }
     Some(Value::FontFamily(families.into()))
-}
-
-fn text_decoration(mut cursor: Cursor) -> Option<Value> {
-    let (mut underline, mut line_through) = (false, false);
-    while let Some(token) = cursor.next() {
-        match token {
-            Token::Ident(word) if word.eq_ignore_ascii_case("underline") => underline = true,
-            Token::Ident(word) if word.eq_ignore_ascii_case("line-through") => line_through = true,
-            Token::Function(_) => {
-                cursor.block(&Token::CloseParen);
-            }
-            _ => {}
-        }
-    }
-    Some(Value::TextDecoration { underline, line_through })
 }
 
 pub(super) fn list_style(cursor: &mut Cursor) -> Option<ListStyle> {

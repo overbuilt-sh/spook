@@ -1,6 +1,7 @@
 use crate::boxes::BoxNode;
 use crate::table::Segment;
-use spook_css::{ComputedStyle, Display, Edges, Overflow};
+use spook_css::decoration::LineStyle;
+use spook_css::{Color, ComputedStyle, Display, Edges, Overflow};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
@@ -23,6 +24,25 @@ impl Rect {
     }
 }
 
+/// Underlines and the like.
+#[derive(Clone, Debug, Default)]
+pub struct TextLines {
+    pub below: Vec<TextLine>,
+    /// Those that go on top of the text.
+    pub above: Vec<TextLine>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TextLine {
+    /// Where its top is, from the baseline of the text.
+    pub y: f32,
+    pub thickness: f32,
+    pub style: LineStyle,
+    pub color: Color,
+    /// Whether it stops around letters that it would cross.
+    pub skips_ink: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     Box,
@@ -35,6 +55,7 @@ pub enum FragmentContent {
     Text {
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
+        lines: Option<Rc<TextLines>>,
     },
     /// Part of a table that is only seen in these places, those of its cells.
     Track(Rc<[Rect]>),

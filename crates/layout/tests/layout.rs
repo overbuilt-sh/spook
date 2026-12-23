@@ -16,6 +16,7 @@ impl TextShaper for FixedFont {
             line_gap: 0.0,
             x_height: size / 2.0,
             cap_height: size * 0.75,
+            underline: [size * 0.1, 1.0],
         }
     }
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {

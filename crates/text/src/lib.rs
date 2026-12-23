@@ -22,6 +22,9 @@ pub struct FontMetrics {
     /// The height of a lowercase letter.
     pub x_height: f32,
     pub cap_height: f32,
+    /// How far the top of an underline is below the baseline, and how thick it
+    /// is.
+    pub underline: [f32; 2],
 }
 
 /// A font face as known to the [`TextShaper`] that returned it.

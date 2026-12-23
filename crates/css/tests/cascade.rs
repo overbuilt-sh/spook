@@ -417,3 +417,23 @@ fn positions_among_siblings() {
     assert_eq!(color("p:nth-child(3):nth-last-child(4):nth-of-type(2):nth-last-of-type(3){color:red}"), RED);
     assert_eq!(color("p:nth-child(2){color:red}"), Color::BLACK);
 }
+
+#[test]
+fn text_decorations_apply_to_descendants() {
+    let lines = |css: &str| {
+        let style = style_of(css, "<p id=p><b><i id=t>");
+        let colors = |list: &Rc<[decoration::AppliedDecoration]>| {
+            list.iter().map(|line| line.color.r).collect::<Vec<_>>()
+        };
+        style.decorations.as_ref().map(colors).unwrap_or_default()
+    };
+    let outer = "#p{text-decoration:underline #010000}";
+    assert_eq!(lines(outer), [1]);
+    assert_eq!(lines(&format!("{outer} b{{text-decoration:none}}")), [1]);
+    assert_eq!(lines(&format!("{outer} b{{text-decoration:2px overline wavy;color:#020000}}")), [1, 2]);
+    assert_eq!(lines(&format!("{outer} b{{display:inline-block}}")), []);
+    assert_eq!(lines("b{text-decoration:underline;display:contents}"), []);
+    // Everything has to make sense.
+    assert_eq!(lines("b{text-decoration:underline underline}"), []);
+    assert_eq!(lines("b{text-decoration:underline 1px 2px}"), []);
+}
