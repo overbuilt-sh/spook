@@ -50,6 +50,8 @@ fn drive(page: &mut Page) -> bool {
     let [x, y] = [number(0), number(1)];
     match kind {
         "" => return false,
+        "again" => {}
+        "useActivation" => _ = page.use_up_activation(),
         "keyDown" | "keyUp" => {
             let (key, code) = (text(0).to_owned(), text(1).to_owned());
             let key = Key { key, code, modifiers, ..Key::default() };

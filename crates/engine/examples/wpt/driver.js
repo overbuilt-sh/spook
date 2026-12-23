@@ -21,9 +21,11 @@
       add: step => new Promise((resolve, reject) => waiting.push({ step, resolve, reject })),
       /** The runner did the last step and wants the next one. */
       next() {
-        current?.resolve();
+        const last = current;
+        last?.resolve();
         current = waiting.shift();
-        if (!current) return "";
+        // What waited for the last step may still add another one.
+        if (!current) return last ? "again" : "";
         try {
           return current.step().join("\t");
         } catch (error) {
@@ -146,6 +148,13 @@
       await shared.add(() => moveTo(placeOf({ x, y }, view)));
       await shared.add(() => button("pointerDown"));
       await shared.add(() => button("pointerUp"));
+    },
+
+    async consume_user_activation(context) {
+      const { userActivation } = (context ?? window).navigator;
+      let wasActive;
+      await shared.add(() => (wasActive = userActivation.isActive, ["useActivation", 0]));
+      return wasActive;
     },
 
     async send_keys(element, keys) {
