@@ -1021,3 +1021,22 @@ fn flex_containers_break_between_lines() {
     assert_eq!(boxes(&css, body, "u")[0][..2], [50.0, 70.0]);
     assert_eq!(boxes(&css, body, "t")[0][..2], [100.0, 0.0]);
 }
+
+#[test]
+fn rows_of_columns() {
+    // Boxes that go across are in the rows of the others.
+    let css = "#a{columns:2;column-gap:0;width:200px;column-height:20px;row-gap:10px} p{margin:0;height:50px}
+               #t{column-span:all;height:10px} #u{height:70px}";
+    let body = "<div id=a><p></p><div id=t></div><div id=u></div></div>";
+    assert_eq!(boxes(css, body, "t"), [[0.0, 35.0, 200.0, 10.0]]);
+    let tops: Vec<f32> = boxes(css, body, "u").iter().map(|rect| rect[1]).collect();
+    assert_eq!(tops, [45.0, 45.0, 60.0, 60.0, 90.0, 90.0]);
+}
+
+#[test]
+fn positioned_boxes_in_lines_are_cut() {
+    let css = "#a{columns:2;column-gap:0;width:200px;height:100px;column-fill:auto} span{position:relative}
+               #t{position:absolute;top:0;left:0;width:10px;height:150px}";
+    let body = "<div id=a><span>x<b id=t></b></span></div>";
+    assert_eq!(boxes(css, body, "t"), [[0.0, 0.0, 10.0, 100.0], [100.0, 0.0, 10.0, 50.0]]);
+}

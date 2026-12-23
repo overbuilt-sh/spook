@@ -41,6 +41,8 @@ pub struct Breaking {
     pub spans: Option<[f32; 2]>,
     /// How far to move the pieces from where they would be.
     pub moved: [f32; 2],
+    /// Whether this is positioned and only just got its place.
+    pub is_fresh: bool,
     /// Content in columns, until there is a place for them.
     pub columns: Option<Box<Strips>>,
 }
@@ -214,8 +216,8 @@ pub struct Planner<'a> {
     pub tallest: f32,
     /// How far down anything goes.
     pub bottom: f32,
-    /// Whether anything went to another column because it had to.
-    pub is_forced: bool,
+    /// How often anything went to another column because it had to.
+    pub forced: usize,
     /// How many columns this is in.
     pub depth: u32,
 }
@@ -300,7 +302,7 @@ impl<'a> Planner<'a> {
             shortage,
             tallest: 0.0,
             bottom: 0.0,
-            is_forced: false,
+            forced: 0,
             depth,
         }
     }
@@ -368,7 +370,7 @@ impl<'a> Planner<'a> {
             return breaking.lines[first - 1].bottom;
         }
         let first = fragment.children.iter().position(|child| !is_aside(child));
-        let Some(first) = first else { return 0.0 };
+        let Some(first) = first else { return breaking.edges[0] };
         let children = &fragment.children;
         if breaking.stacks {
             let order: Vec<usize> = (first..children.len()).collect();
@@ -504,10 +506,16 @@ impl<'a> Planner<'a> {
                 let children = fragment.children.iter().enumerate();
                 let aside = children.filter(|(_, child)| is_aside(child)).map(|(index, _)| index).collect();
                 let mut reach = (0.0f32, 0.0f32);
+                // Lanes go on next to each other, so their breaks do not add up.
+                let before = self.forced;
+                let mut forced = before;
                 for lane in lanes.iter().chain([&aside]) {
+                    self.forced = before;
                     let own = self.stack(fragment, lane, top, &mut plan);
+                    forced = forced.max(self.forced);
                     reach = (reach.0.max(own.0), reach.1.max(own.1));
                 }
+                self.forced = forced;
                 reach
             }
             _ => self.rows(fragment, top, &mut plan),
@@ -624,7 +632,7 @@ impl<'a> Planner<'a> {
             if let Some(before) = before.filter(|_| is_forced && !is_float) {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
                 y = self.after(before) + margin.max(0.0);
-                self.is_forced = true;
+                self.forced += 1;
             } else {
                 let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
                 if let Some(before) = before.filter(|_| !stacks) {
@@ -673,7 +681,7 @@ impl<'a> Planner<'a> {
                     || last.children.iter().any(|index| is_forced_after(&children[*index]));
                 if is_forced {
                     y = self.after(before);
-                    self.is_forced = true;
+                    self.forced += 1;
                 } else {
                     if y > before.bottom + SLACK && y > self.after(before) - SLACK {
                         // Gaps end with the column, but margins do not.
@@ -685,13 +693,17 @@ impl<'a> Planner<'a> {
                 }
             }
             let mut end = y + row.bottom - row.top;
+            let before = self.forced;
+            let mut forced = before;
             for index in row.children.iter().copied() {
                 let child = &children[index];
                 let mut own = y + child.rect.y - row.top;
                 if child.rect.y > row.start(children) + SLACK {
                     own = self.fitted(self.lead(child), own, Some(Before { top: y, bottom: own }));
                 }
+                self.forced = before;
                 let inner = self.inside(child, own);
+                forced = forced.max(self.forced);
                 let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
                 let old = child.rect.y + child.rect.height;
                 let new = own + child.rect.height + growth;
@@ -703,6 +715,7 @@ impl<'a> Planner<'a> {
                 }
                 plan.moves[index] = (own - top - child.rect.y, inner);
             }
+            self.forced = forced;
             ends.add(row.bottom, end - top);
             last = Some(row);
         }
@@ -819,6 +832,49 @@ impl Ends {
             inner.growth = inner.growth.max(lowest - old - *dy);
         }
     }
+}
+
+/// Takes boxes that just got their place out of what stays in one piece, or was
+/// cut already, so that they can be cut on their own. Returns those that have
+/// to go further up.
+pub fn hoist(fragment: &mut Fragment, is_whole: bool) -> Vec<Fragment> {
+    let is_inline = fragment.style.display == Display::Inline && !fragment.style.is_item;
+    if is_solid(fragment) && !is_inline && fragment.style.contains_absolute() {
+        return Vec::new();
+    }
+    let is_whole = is_whole || is_solid(fragment);
+    let lines = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.lines));
+    let mut lines = lines.unwrap_or_default();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < fragment.children.len() {
+        let is_whole = is_whole || lines.iter().any(|line| line.children.contains(&index));
+        let child = &mut fragment.children[index];
+        for mut inner in hoist(child, is_whole) {
+            inner.rect = inner.rect.translate(child.rect.x, child.rect.y);
+            found.push(inner);
+        }
+        if let Some(breaking) = child.breaking.as_mut().filter(|breaking| breaking.is_fresh) {
+            breaking.is_fresh = false;
+            if is_whole {
+                found.push(fragment.children.remove(index));
+                for line in &mut lines {
+                    line.children.start -= usize::from(line.children.start > index);
+                    line.children.end -= usize::from(line.children.end > index);
+                }
+                continue;
+            }
+        }
+        index += 1;
+    }
+    if let Some(breaking) = &mut fragment.breaking {
+        lines.retain(|line| !line.children.is_empty());
+        breaking.lines = lines;
+    }
+    if !is_whole {
+        fragment.children.append(&mut found);
+    }
+    found
 }
 
 /// Whether a box has a place of its own, which does not depend on the flow.

@@ -205,6 +205,9 @@ impl Layout<'_> {
             }
             let mut laid = self.absolute(node, (containing, ends), place, *align);
             laid.shift([-x, -y]);
+            if let Some(breaking) = &mut laid.breaking {
+                breaking.is_fresh = true;
+            }
             *fragment = laid;
             self.placed.set(self.placed.get() + 1);
         }

@@ -11,7 +11,7 @@
 
 use crate::block::{Contents, Intrinsic, Layout};
 use crate::boxes::{BoxContent, BoxNode};
-use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, is_solid};
+use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, hoist, is_solid};
 use crate::cut::Cutter;
 use crate::floats::Flow;
 use crate::fragment::FragmentContent;
@@ -38,24 +38,38 @@ const MAX_FILLS: u32 = 500;
 const MAX_MEASURES: u32 = 8;
 
 /// Takes boxes that go across all columns out of the strip, each with where it
-/// starts and ends there, margins included.
-fn lift(fragment: &mut Fragment, top: f32, out: &mut Vec<(f32, f32, Fragment)>) {
+/// starts and ends there, margins included. Returns how much taller the box got
+/// because its height does not count them.
+fn lift(fragment: &mut Fragment, [left, top]: [f32; 2], out: &mut Vec<(f32, f32, Fragment)>) -> f32 {
     if is_solid(fragment) {
-        return;
+        return 0.0;
     }
-    let top = top + fragment.rect.y;
+    let [left, top] = [left + fragment.rect.x, top + fragment.rect.y];
+    let height = fragment.rect.height;
+    let is_fixed = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.grows);
     let mut index = 0;
+    let mut more = 0.0;
     while index < fragment.children.len() {
         let child = &mut fragment.children[index];
         if let Some([above, below]) = child.breaking.as_ref().and_then(|breaking| breaking.spans) {
             let start = top + child.rect.y - above;
-            let end = top + child.rect.y + child.rect.height + below;
-            out.push((start, end.max(start), fragment.children.remove(index)));
+            let end = (top + child.rect.y + child.rect.height + below).max(start);
+            if start < top + height + SLACK {
+                more += end - start;
+            }
+            let mut child = fragment.children.remove(index);
+            child.rect.x += left;
+            out.push((start, end, child));
             continue;
         }
-        lift(child, top, out);
+        more += lift(child, [left, top], out);
         index += 1;
     }
+    if !is_fixed {
+        return 0.0;
+    }
+    fragment.rect.height += more;
+    more
 }
 
 /// Content that is yet to be cut into columns.
@@ -201,6 +215,54 @@ pub fn columns_of(node: &BoxNode) -> Option<&ColumnStyle> {
     node.style.columns.as_deref().filter(|columns| columns.makes_columns() && node.is_plain())
 }
 
+/// The room that a box with columns has, from the top of its content.
+struct Room<'a, 'b> {
+    /// What plans the columns that the box is in, and where it starts there.
+    outer: Option<(&'b mut Planner<'a>, f32)>,
+    /// The height of each row and the gap after it, if columns wrap.
+    rows: Option<[f32; 2]>,
+    /// Where the current row starts.
+    start: f32,
+}
+
+impl Room<'_, '_> {
+    /// How much room there is until the end of the row.
+    fn rest(&self, y: f32) -> f32 {
+        let own = self.rows.map_or(f32::INFINITY, |[height, _]| self.start + height - y);
+        own.min(self.outer.as_ref().map_or(f32::INFINITY, |(planner, top)| planner.end(top + y) - top - y))
+    }
+
+    fn is_start(&self, y: f32) -> bool {
+        (self.rows.is_none() || y <= self.start + SLACK)
+            && self.outer.as_ref().is_none_or(|(planner, top)| planner.is_start(top + y))
+    }
+
+    /// Where the row after that starts.
+    fn next(&mut self, y: f32) -> f32 {
+        let outer = self.outer.as_ref();
+        let after = |y: f32| outer.map_or(y, |(planner, top)| planner.next(top + y) - top);
+        let Some([height, gap]) = self.rows else { return after(y) };
+        // Boxes that go across can be taller than rows.
+        let whole = (height + gap).max(1.0);
+        let rows = ((y - self.start) / whole).floor().max(0.0) + 1.0;
+        self.start += rows * whole;
+        let fits = |(planner, top): &(&mut Planner, f32)| {
+            let at = top + self.start;
+            at + height <= planner.end(at) + SLACK || planner.is_start(at)
+        };
+        if !outer.is_none_or(fits) {
+            self.start = after(self.start);
+        }
+        self.start
+    }
+
+    /// How tall rows get at most.
+    fn most(&self) -> f32 {
+        let own = self.rows.map_or(f32::INFINITY, |[height, _]| height);
+        own.min(self.outer.as_ref().map_or(f32::INFINITY, |(planner, _)| planner.most()))
+    }
+}
+
 impl Layout<'_> {
     /// Lays out the content of a box in columns. `limit` is how high it can get.
     #[inline(never)]
@@ -251,8 +313,9 @@ impl Layout<'_> {
             self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
         }
 
+        hoist(&mut strip, false);
         let mut spanners = Vec::new();
-        lift(&mut strip, 0.0, &mut spanners);
+        lift(&mut strip, [0.0; 2], &mut spanners);
         let mut strips = Strips {
             parts: Vec::new(),
             style: style.clone(),
@@ -345,31 +408,41 @@ impl Layout<'_> {
 
     /// Puts strips in columns. If the box is in columns itself, `outer` is what
     /// plans those, and where the content starts there.
-    pub fn fill_strips(&self, strips: &Strips, mut outer: Option<(&mut Planner, f32)>) -> Filled {
+    pub fn fill_strips(&self, strips: &Strips, outer: Option<(&mut Planner, f32)>) -> Filled {
         let mut filled = Filled::default();
+        let style = &strips.style;
+        let own = style.columns.as_deref().filter(|own| own.wraps());
+        let gap = if style.flex.normal_gap[0] { style.font_size } else { style.flex.row_gap.resolve(0.0) };
+        let rows = own.and_then(|own| own.height.or(strips.height)).map(|height| [height, gap]);
+        let mut room = Room { outer, rows, start: 0.0 };
         let count = strips.parts.len();
         for (index, part) in strips.parts.iter().enumerate() {
             self.add(part.size());
             match part {
                 Strip::Flow(strip) => {
                     let is_last = index + 1 == count;
-                    self.fill_columns(strip.clone(), strips, is_last, &mut outer, &mut filled);
+                    self.fill_columns(strip.clone(), strips, is_last, &mut room, &mut filled);
                 }
                 Strip::Across { fragment, margins: [above, below], height } => {
                     let mut fragment = fragment.clone();
                     let mut y = filled.height + above;
                     let mut height = *height;
-                    if let Some((planner, top)) = &mut outer {
-                        let lead = planner.lead(&fragment);
-                        if *top + y + lead > planner.end(*top + y) + SLACK && !planner.is_start(*top + y) {
+                    let lead = match &room.outer {
+                        Some((planner, _)) => planner.lead(&fragment),
+                        None => height,
+                    };
+                    if lead > room.rest(y) + SLACK && !room.is_start(y) {
+                        if let Some((planner, top)) = &mut room.outer {
                             planner.shortage = planner.shortage.min(*top + y + lead - planner.end(*top + y));
-                            y = planner.next(*top + y) - *top;
                         }
-                        if !is_solid(&fragment) {
-                            let plan = planner.plan(&fragment, *top + y);
-                            height += plan.growth;
-                            apply(&mut fragment, plan);
-                        }
+                        y = room.next(y);
+                    }
+                    if let Some((planner, top)) = &mut room.outer
+                        && !is_solid(&fragment)
+                    {
+                        let plan = planner.plan(&fragment, *top + y);
+                        height += plan.growth;
+                        apply(&mut fragment, plan);
                     }
                     fragment.rect.y = y;
                     filled.height = y + height + below;
@@ -386,7 +459,7 @@ impl Layout<'_> {
         mut strip: Fragment,
         strips: &Strips,
         is_last: bool,
-        outer: &mut Option<(&mut Planner, f32)>,
+        place: &mut Room,
         filled: &mut Filled,
     ) {
         let Strips { style, columns, width, height, limit, .. } = strips;
@@ -394,27 +467,30 @@ impl Layout<'_> {
         let tall = strip.rect.height;
         let mut room = (height.unwrap_or(*limit).min(*limit) - filled.height).max(0.0);
         let least = (tall / MAX_COLUMNS as f32).max(1.0);
-        let is_nested = outer.is_some() && own.height.is_none();
+        let is_nested = place.rows.is_some() || (place.outer.is_some() && own.height.is_none());
         let fills = own.fill == ColumnFill::Auto
             && is_last
             && (height.is_some() || own.height.is_some() || is_nested);
+        if place.rows.is_some() {
+            room = f32::INFINITY;
+        }
         let mut cuts = Cuts::new(own.height.unwrap_or(room).max(least), columns.count);
-        // Where the rows after the first one start.
-        let mut tops = vec![filled.height];
+        // Where each row starts, and the one of the lattice it is in.
+        let mut tops = vec![[filled.height, place.start]];
         // Whether there can be more rows, each as tall as the last.
         let mut repeats = false;
-        let depth = outer.as_ref().map_or(0, |(planner, _)| planner.depth + 1);
+        let depth = place.outer.as_ref().map_or(0, |(planner, _)| planner.depth + 1);
         self.fills.set(self.fills.get().saturating_sub(1));
-        if let Some((planner, top)) = outer.as_mut().filter(|_| is_nested) {
-            let mut y = *top + filled.height;
-            if planner.end(y) - y < 1.0 {
-                y = planner.next(y);
-                tops[0] = y - *top;
+        if is_nested {
+            let mut y = filled.height;
+            if place.rest(y) < 1.0 && !place.is_start(y) {
+                y = place.next(y);
+                tops[0] = [y, place.start];
             }
             let mut is_first = true;
             loop {
-                let row = planner.end(y) - y;
-                repeats = room.is_infinite() && row >= planner.most() - SLACK;
+                let row = place.rest(y);
+                repeats = room.is_infinite() && row >= place.most() - SLACK;
                 let own = row.min(room).max(least);
                 match std::mem::take(&mut is_first) {
                     true => cuts = Cuts::new(own, columns.count),
@@ -424,8 +500,8 @@ impl Layout<'_> {
                 if repeats || room <= SLACK || cuts.len() >= MAX_COLUMNS {
                     break;
                 }
-                y = planner.next(y);
-                tops.push(y - *top);
+                y = place.next(y);
+                tops.push([y, place.start]);
             }
         }
         let plan = |strip: &Fragment, cuts: &Cuts| {
@@ -444,12 +520,12 @@ impl Layout<'_> {
             }
             while cuts.len() <= row {
                 cuts.push(cuts.height(row));
-                if let Some((planner, top)) = outer {
-                    tops.push(planner.next(*top + tops[tops.len() - 1]) - *top);
-                }
+                let [y, _] = tops[tops.len() - 1];
+                tops.push([place.next(y), place.start]);
             }
             cuts = cuts.with_last(row, cuts.height(row));
-            if let Some((outer, _)) = outer {
+            place.start = tops[row][1];
+            if let Some((outer, _)) = &mut place.outer {
                 if row > 0 {
                     outer.shortage = outer.shortage.min(planner.shortage);
                 }
@@ -469,6 +545,7 @@ impl Layout<'_> {
         }
         if self.placed.get() != placed {
             // Boxes in the columns of others have their place only now.
+            hoist(&mut strip, false);
             let (again, second) = plan(&strip, &cuts);
             planner = again;
             apply(&mut strip, second);
@@ -477,30 +554,27 @@ impl Layout<'_> {
         let starts = cuts.starts(reach(&planner).max(lowest(&strip, 0.0)));
         self.cut_strip(starts, strip, &mut pieces);
 
-        let wraps = own.wraps() && !is_nested && pieces.len() > columns.count;
-        let row_gap =
-            if style.flex.normal_gap[0] { style.font_size } else { style.flex.row_gap.resolve(0.0) };
-        let place = |index: usize| match wraps {
-            true => (index / columns.count, index % columns.count),
-            false => {
-                let row = (index / columns.count).min(row);
-                (row, index - row * columns.count)
-            }
+        let place_of = |index: usize| {
+            let row = (index / columns.count).min(row);
+            (row, index - row * columns.count)
         };
-        let last_row = pieces.iter().map(|(index, _)| place(*index).0).max().unwrap_or(0);
+        let last_row = pieces.iter().map(|(index, _)| place_of(*index).0).max().unwrap_or(0);
         self.add(last_row + pieces.len());
         let mut pieces = pieces.into_iter().peekable();
         for row in 0..=last_row {
             let first = filled.children.len();
             let mut own_pieces = Vec::new();
-            while let Some((index, piece)) = pieces.next_if(|(index, _)| place(*index).0 == row) {
-                own_pieces.push((place(index).1, piece));
+            while let Some((index, piece)) = pieces.next_if(|(index, _)| place_of(*index).0 == row) {
+                own_pieces.push((place_of(index).1, piece));
             }
-            let top = tops.get(row).copied().filter(|_| !wraps).unwrap_or(filled.height);
+            let top = tops.get(row).map_or(filled.height, |[y, _]| *y);
             let whole = cuts.height(row);
             let used = own_pieces.iter().map(|(_, piece)| lowest(piece, 0.0)).fold(0.0, f32::max);
             let row_height = match own.height {
-                Some(height) => height,
+                Some(_) if place.rows.is_some() && !is_last && row == last_row => used.min(whole),
+                Some(height) => {
+                    height - (top - tops[row][1]).max(0.0) * f32::from(u8::from(place.rows.is_some()))
+                }
                 None if row < last_row || (fills && height.is_some()) => whole,
                 None => used.min(whole),
             };
@@ -520,7 +594,7 @@ impl Layout<'_> {
             }
             let bottom = top + row_height;
             filled.rows.push(LineSpan { children: first..filled.children.len(), top, bottom });
-            filled.height = bottom + if wraps && row < last_row { row_gap } else { 0.0 };
+            filled.height = bottom;
         }
     }
 
@@ -604,7 +678,9 @@ fn balanced<'a>(
     let round = |height: f32| (height * 64.0).ceil() / 64.0;
     // As tall as all the content, only forced breaks matter.
     let (planner, _) = plan(strip, &with(whole));
-    let is_forced = planner.is_forced;
+    let is_forced = planner.forced > 0;
+    // Breaks that are forced can make more columns, but not higher ones.
+    let count = count.max((planner.forced + 1) as f32);
     let whole = if is_forced || before > 0.0 { whole } else { whole.max(planner.bottom) };
     let tallest = planner.tallest.min(whole);
     let even = if is_forced { 0.0 } else { (planner.bottom - before) / count };
