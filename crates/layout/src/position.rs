@@ -6,9 +6,10 @@
 //!
 //! Known gap: `sticky` boxes scroll with the page.
 
-use crate::block::{Layout, Sizing, Space, content_size, inset};
+use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
+use crate::replaced::Proportion;
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{ComputedStyle, Edges, Position, Size, Viewport};
 use spook_dom::NodeId;
@@ -168,16 +169,43 @@ impl Layout<'_> {
         };
         let given = width - taken - margin.left - margin.right - horizontal;
         let sizing = if left.is_some() && right.is_some() { Sizing::Stretch } else { Sizing::ShrinkToFit };
-        let content = self.content_width(node, (width, Some(height)), given.max(0.0), sizing);
+        let mut content = self.content_width(node, (width, Some(height)), given.max(0.0), sizing);
+        let size = |size: &Size| match size {
+            Size::Stretch => Some(height).map(|height| {
+                let ends = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
+                (height - ends - margin.top - margin.bottom - vertical).max(0.0)
+            }),
+            size => content_size(size, Some(height), vertical, style),
+        };
+        let clamp = |content: f32| {
+            let content = content.min(size(&style.max_height).unwrap_or(f32::INFINITY));
+            content.max(size(&style.min_height).unwrap_or(0.0))
+        };
+        let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
+        let mut filled = match (top, bottom, &style.height, node.replaced) {
+            (.., Size::Stretch, _) => size(&Size::Stretch).map(clamp),
+            (Some(_), Some(_), Size::Auto, None) => size(&Size::Stretch).map(clamp),
+            _ => None,
+        };
+        if let Some(proportion) = proportion
+            && let Some(height) = filled
+        {
+            if style.width == Size::Auto && sizing == Sizing::ShrinkToFit {
+                let across = |size: &Size| content_size(size, Some(width), horizontal, style);
+                let least = across(&style.min_width).unwrap_or_else(|| match style.overflow_x.scrolls() {
+                    true => 0.0,
+                    false => self.intrinsic(node, Intrinsic::Min),
+                });
+                let most = across(&style.max_width).unwrap_or(f32::INFINITY);
+                content = proportion.across(height).min(most).max(least);
+            } else if style.height == Size::Auto {
+                // The width is known, so the ratio decides.
+                filled = None;
+            }
+        }
         let mut space = Space::new(width, Some(height), Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
-        if let (Some(top), Some(bottom), Size::Auto, None) = (top, bottom, &style.height, node.replaced) {
-            let size = |size| content_size(size, Some(height), vertical, style);
-            let filled = (height - top - bottom - margin.top - margin.bottom - vertical).max(0.0);
-            let filled = filled.min(size(&style.max_height).unwrap_or(f32::INFINITY));
-            let filled = filled.max(size(&style.min_height).unwrap_or(0.0));
-            space.exact_height = Some(filled + vertical);
-        }
+        space.exact_height = filled.map(|filled| filled + vertical);
         let mut fragment = self.block(node, space).fragment;
 
         let x = Line {

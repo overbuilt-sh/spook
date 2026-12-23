@@ -114,6 +114,13 @@ pub fn hints(document: &Document, id: NodeId, element: &Element) -> Vec<Declarat
             _ => Ok(()),
         };
     }
+    if matches!(tag, "img" | "video" | "canvas") || (is_image && tag == "input") {
+        // Keeps room for the picture until it has loaded.
+        let number = |name| element.attr(name)?.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        if let (Some(width), Some(height)) = (number("width"), number("height")) {
+            let _ = write!(css, "aspect-ratio:auto {width}/{height};");
+        }
+    }
     if css.is_empty() { Vec::new() } else { parse_declarations(&css) }
 }
 

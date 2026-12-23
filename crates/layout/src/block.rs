@@ -4,6 +4,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
+use crate::replaced::{Proportion, stretched, transferred};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
 use spook_text::TextShaper;
@@ -207,8 +208,15 @@ impl Layout<'_> {
         }
 
         let vertical = inset.top + inset.bottom;
-        let specified = |size: &Size| content_size(size, containing_height, vertical, style);
-        let natural_height = node.replaced.map(|natural| natural.height_for(width));
+        let specified = |size: &Size| match (size, containing_height) {
+            (Size::Stretch, Some(height)) => Some(stretched(style, containing_width, height, &inset)),
+            _ => content_size(size, containing_height, vertical, style),
+        };
+        let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
+        let natural_height = match &node.replaced {
+            Some(natural) => Some(natural.height_for(width, proportion)),
+            None => proportion.filter(|_| !space.ignore_height).map(|proportion| proportion.down(width)),
+        };
         let min_height = specified(&style.min_height).unwrap_or(0.0);
         let max_height = specified(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
@@ -217,6 +225,19 @@ impl Layout<'_> {
                 .filter(|_| !space.ignore_height)
                 .or(natural_height)
                 .map(|height| height.min(max_height).max(min_height)),
+        };
+
+        // Content still makes a box higher than its ratio says.
+        let grows = proportion.is_some()
+            && node.replaced.is_none()
+            && space.exact_height.is_none()
+            && specified(&style.height).is_none()
+            && style.min_height == Size::Auto
+            && !style.overflow_y.scrolls();
+        // The same for contents that only take a definite height or limits.
+        let (item_height, limits) = match fixed_height {
+            Some(height) if grows => (None, (height, max_height)),
+            _ => (fixed_height, (min_height, max_height)),
         };
 
         let mut own = Flow::default();
@@ -228,8 +249,8 @@ impl Layout<'_> {
         let height_basis = if transparent { containing_height } else { fixed_height };
         let mut contents = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
-            BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
-            BoxContent::Grid(items) => self.grid(items, style, width, fixed_height, (min_height, max_height)),
+            BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
+            BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
@@ -254,6 +275,9 @@ impl Layout<'_> {
             contents.first_baseline = Some(above);
         }
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
+        if grows {
+            height = height.max(contents.height.min(max_height));
+        }
         if matches!(node.content, BoxContent::Table(_)) {
             // Rows are never cut off.
             height = height.max(contents.height);
@@ -317,17 +341,31 @@ impl Layout<'_> {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
             Size::FitContent => Some(self.fit_content(node, available)),
+            Size::Stretch => Some(available),
             size => content_size(size, Some(basis.0), inset.left + inset.right, style),
         };
-        let width = specified(&style.width).unwrap_or_else(|| match sizing {
+        let proportion = Proportion::new(style, None, &inset);
+        let mut least = specified(&style.min_width).unwrap_or(0.0);
+        let mut most = specified(&style.max_width).unwrap_or(f32::INFINITY);
+        // The natural widths of a box with a ratio follow from its height too.
+        let is_natural = matches!(style.width, Size::MinContent | Size::MaxContent | Size::FitContent);
+        let mut own = specified(&style.width);
+        let mut by_height = None;
+        if proportion.is_some() && (own.is_none() || is_natural) {
+            let transferred = transferred(style, proportion, (Some(basis.0), basis.1), &inset);
+            by_height = transferred.width;
+            own = own.filter(|_| by_height.is_none());
+            if by_height.is_some() && style.min_width == Size::Auto && !style.overflow_x.scrolls() {
+                least = self.intrinsic(node, Intrinsic::Min).min(most);
+            }
+            (least, most) = (least.max(transferred.min), most.min(transferred.max));
+        }
+        let width = own.or(by_height).unwrap_or_else(|| match sizing {
             // Tables only stretch as items.
             Sizing::Stretch if !style.display.is_table() || style.is_item => available,
             _ => self.fit_content(node, available),
         });
-        width
-            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(&style.min_width).unwrap_or(0.0))
-            .max(self.least_width(node))
+        width.min(most).max(least).max(self.least_width(node))
     }
 
     /// What a box never gets narrower than, whatever its style says.
@@ -363,6 +401,7 @@ impl Layout<'_> {
         let mut through = !isolated
             && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
+            && style.aspect_ratio.ratio.is_none()
             && nothing(&style.height)
             && nothing(&style.min_height);
         match &node.content {
@@ -510,7 +549,11 @@ impl Layout<'_> {
         let margin = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
         let inset = inset(style, width);
         let horizontal = inset.left + inset.right;
-        let stretches = style.width == Size::Auto && block.replaced.is_none();
+        let stretches = match style.width {
+            Size::Auto => block.replaced.is_none(),
+            Size::Stretch => true,
+            _ => false,
+        };
         let needed = match stretches {
             true => self.intrinsic(block, Intrinsic::Min),
             false => self.content_width(block, (width, height), width, Sizing::Stretch),
@@ -666,11 +709,31 @@ impl Layout<'_> {
 
     /// [`Self::intrinsic`] including margins, borders and padding.
     pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
-        self.outer_width(node, |inset| match &node.style.width {
-            Size::MinContent => self.intrinsic(node, Intrinsic::Min),
-            Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
-            size => content_size(size, None, inset, &node.style)
-                .unwrap_or_else(|| self.intrinsic(node, intrinsic)),
+        let style = &node.style;
+        self.outer_width(node, |horizontal| match &style.width {
+            Size::Fixed(length) if !length.has_percentage() => {
+                content_size(&style.width, None, horizontal, style).unwrap_or(0.0)
+            }
+            size => {
+                let own = match size {
+                    Size::MinContent => self.intrinsic(node, Intrinsic::Min),
+                    Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
+                    _ => self.intrinsic(node, intrinsic),
+                };
+                if style.aspect_ratio.ratio.is_none() || node.replaced.is_some() {
+                    return own;
+                }
+                let inset = inset(style, 0.0);
+                let transferred =
+                    transferred(style, Proportion::new(style, None, &inset), (None, None), &inset);
+                let grows = style.min_width == Size::Auto && !style.overflow_x.scrolls();
+                let least = if grows { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
+                transferred
+                    .width
+                    .map_or(own, |width| width.max(least))
+                    .min(transferred.max)
+                    .max(transferred.min)
+            }
         })
     }
 

@@ -96,7 +96,22 @@ pub enum Size {
     MaxContent,
     /// As wide as the content, up to the space there is.
     FitContent,
+    /// All the space there is, margins included.
+    Stretch,
     Fixed(LengthPercentage),
+}
+
+/// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AspectRatio {
+    /// Whether the ratio of a picture goes before `ratio`.
+    pub auto: bool,
+    /// Width over height.
+    pub ratio: Option<f32>,
+}
+
+impl AspectRatio {
+    pub const AUTO: Self = Self { auto: true, ratio: None };
 }
 
 impl Size {

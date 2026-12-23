@@ -10,8 +10,8 @@ use super::image::{self, ObjectFit};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
-    Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
-    LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
+    Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily,
+    FontStyle, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -89,6 +89,7 @@ pub enum Longhand {
     MaxWidth,
     MaxHeight,
     BoxSizing,
+    AspectRatio,
     FlexDirection,
     FlexWrap,
     FlexGrow,
@@ -151,6 +152,8 @@ pub enum Value {
     Unparsed(Rc<Unparsed>),
     Auto,
     MinContent,
+    Stretch,
+    AspectRatio(AspectRatio),
     MaxContent,
     FitContent,
     Length(Length),
@@ -487,6 +490,7 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "min-height" => vec![Longhand::MinHeight],
         "max-width" => vec![Longhand::MaxWidth],
         "max-height" => vec![Longhand::MaxHeight],
+        "aspect-ratio" => vec![Longhand::AspectRatio],
         "box-sizing" => vec![Longhand::BoxSizing],
         "flex-direction" => vec![Longhand::FlexDirection],
         "flex-wrap" => vec![Longhand::FlexWrap],
@@ -738,6 +742,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             Some(length) => Value::Length(length),
             None => keyword(&mut cursor, &[("normal", Value::Length(Length::Px(0.0)))])?,
         },
+        Longhand::AspectRatio => return aspect_ratio(cursor),
         Longhand::TextTransform => return text_transform(cursor),
         Longhand::TabSize => match number(&mut cursor) {
             Some(number) => (number >= 0.0).then_some(Value::Number(number))?,
@@ -895,6 +900,9 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
             ("min-content", Value::MinContent),
             ("max-content", Value::MaxContent),
             ("fit-content", Value::FitContent),
+            ("stretch", Value::Stretch),
+            ("-webkit-fill-available", Value::Stretch),
+            ("-moz-available", Value::Stretch),
             ("-webkit-fit-content", Value::FitContent),
             ("-moz-fit-content", Value::FitContent),
         ],
@@ -1241,6 +1249,37 @@ fn flex(mut cursor: Cursor) -> Parsed {
 
 fn gap_length(cursor: &mut Cursor) -> Option<Value> {
     non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::Length(Length::Px(0.0)))]))
+}
+
+fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
+    let mut value = AspectRatio { auto: false, ratio: None };
+    let mut count = 0;
+    cursor.skip_whitespace();
+    while !cursor.is_empty() {
+        count += 1;
+        if keyword(&mut cursor, &[("auto", Value::Auto)]).is_some() {
+            if std::mem::replace(&mut value.auto, true) {
+                return None;
+            }
+        } else {
+            let width = number(&mut cursor).filter(|n| *n >= 0.0 && value.ratio.is_none() && count < 3)?;
+            cursor.skip_whitespace();
+            let mut height = 1.0;
+            if matches!(cursor.peek(), Some(Token::Delim('/'))) {
+                cursor.next();
+                cursor.skip_whitespace();
+                height = number(&mut cursor).filter(|n| *n >= 0.0)?;
+            }
+            value.ratio = Some(width / height);
+        }
+        cursor.skip_whitespace();
+    }
+    // A ratio with a zero in it is none.
+    let is_real = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
+    if value.ratio.is_some_and(|ratio| !is_real(&ratio)) {
+        value = AspectRatio::AUTO;
+    }
+    (count > 0).then_some(Value::AspectRatio(value))
 }
 
 fn text_wrap(cursor: Cursor) -> Parsed {

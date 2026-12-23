@@ -135,13 +135,14 @@ impl<'a> Grid<'a> {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
             // Pictures do not stretch unless they are told to.
-            let used = |align| if align == Align::Normal && replaced { Align::Start } else { align };
+            let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
+            let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             Item {
                 index,
                 node,
                 place,
-                align: used(own.align_self.unwrap_or(style.flex.align_items)),
-                justify: used(own.justify_self.unwrap_or(style.flex.justify_items)),
+                align: used(own.align_self.unwrap_or(style.flex.align_items), has_ratio),
+                justify: used(own.justify_self.unwrap_or(style.flex.justify_items), replaced),
             }
         });
         Self { items: items.collect(), rows, columns, placement }
@@ -420,7 +421,13 @@ impl Layout<'_> {
             && margins.iter().all(|margin| **margin != Size::Auto);
         let sizing = if stretch { Sizing::Stretch } else { Sizing::ShrinkToFit };
         let available = (width - taken - horizontal).max(0.0);
-        let content = self.content_width(item.node, (width, None), available, sizing);
+        // Being told to stretch goes before a ratio.
+        let content = match item.justify == Align::Stretch && stretch && style.width == Size::Auto {
+            true => available
+                .min(content_size(&style.max_width, Some(width), horizontal, style).unwrap_or(f32::INFINITY))
+                .max(content_size(&style.min_width, Some(width), horizontal, style).unwrap_or(0.0)),
+            false => self.content_width(item.node, (width, None), available, sizing),
+        };
         let mut space = Space::new(width, None, Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
         space
@@ -436,20 +443,25 @@ impl Layout<'_> {
         let [left, right, top, bottom] = sides.map(|m| m.resolve(area.width));
         let mut stretched = None;
         if matches!(item.align, Align::Stretch | Align::Normal)
-            && style.height == Size::Auto
+            && matches!(style.height, Size::Auto | Size::Stretch)
             && top.is_some()
             && bottom.is_some()
             && item.node.replaced.is_none()
         {
-            let limit = |size: &Size| content_size(size, Some(area.height), vertical, style);
             let room = area.height - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - vertical;
+            let limit = |size: &Size| match size {
+                Size::Stretch => Some(room),
+                size => content_size(size, Some(area.height), vertical, style),
+            };
             let height = room
                 .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
                 .max(limit(&style.min_height).unwrap_or(0.0));
             stretched = Some(height + vertical);
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
-        if height_matters(item.node) || relative.iter().any(|size| size.has_percentage()) {
+        if height_matters(item.node)
+            || relative.iter().any(|size| size.has_percentage() || **size == Size::Stretch)
+        {
             space.height = Some(area.height);
             space.exact_height = stretched;
         }

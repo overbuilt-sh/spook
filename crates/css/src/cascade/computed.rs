@@ -8,9 +8,9 @@ use crate::values::image::ObjectFit;
 use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
-    BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
-    LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, TextStyle, Value,
-    VerticalAlign, WhiteSpace,
+    AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
+    Length, LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign,
+    TextStyle, Value, VerticalAlign, WhiteSpace,
 };
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -132,6 +132,7 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub border_box: bool,
+    pub aspect_ratio: AspectRatio,
     /// Whether only the first row decides how wide the columns are.
     pub fixed_table: bool,
     /// `top`, `right`, `bottom` and `left`.
@@ -276,6 +277,7 @@ impl Default for ComputedStyle {
             max_width: Size::Auto,
             max_height: Size::Auto,
             border_box: false,
+            aspect_ratio: AspectRatio::AUTO,
             fixed_table: false,
             inset: Edges::all(Size::Auto),
             flex: FlexStyle::default(),
@@ -601,6 +603,7 @@ impl ComputedStyle {
             Value::MinContent => Size::MinContent,
             Value::MaxContent => Size::MaxContent,
             Value::FitContent => Size::FitContent,
+            Value::Stretch => Size::Stretch,
             _ => Size::Auto,
         };
         let length = || match value {
@@ -847,6 +850,7 @@ impl ComputedStyle {
             (Longhand::MinHeight, _) => self.min_height = size(),
             (Longhand::MaxWidth, _) => self.max_width = size(),
             (Longhand::MaxHeight, _) => self.max_height = size(),
+            (Longhand::AspectRatio, Value::AspectRatio(ratio)) => self.aspect_ratio = *ratio,
             (Longhand::BoxSizing, Value::BorderBox(border_box)) => self.border_box = *border_box,
             (Longhand::FlexDirection, Value::FlexDirection { column, reverse }) => {
                 (self.flex.column, self.flex.reverse) = (*column, *reverse);
@@ -1038,6 +1042,7 @@ impl ComputedStyle {
             Longhand::MinHeight => self.min_height = from.min_height.clone(),
             Longhand::MaxWidth => self.max_width = from.max_width.clone(),
             Longhand::MaxHeight => self.max_height = from.max_height.clone(),
+            Longhand::AspectRatio => self.aspect_ratio = from.aspect_ratio,
             Longhand::BoxSizing => self.border_box = from.border_box,
             Longhand::FlexDirection => {
                 (self.flex.column, self.flex.reverse) = (from.flex.column, from.flex.reverse);

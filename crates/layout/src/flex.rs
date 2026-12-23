@@ -6,9 +6,10 @@
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
 use crate::Rect;
-use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size};
+use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::position::{placeholder, relative_offset};
+use crate::replaced::{Proportion, stretched};
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
 use std::rc::Rc;
 
@@ -253,30 +254,38 @@ impl Layout<'_> {
     fn flex_item<'a>(&self, index: usize, node: &'a BoxNode, container: &Container) -> Item<'a> {
         let style = &node.style;
         let Container { width, height, row, .. } = *container;
-        let padding = style.padding.map(|p| p.resolve(width).max(0.0));
-        let border = style.border_width;
-        let horizontal = border.left + border.right + padding.left + padding.right;
-        let vertical = border.top + border.bottom + padding.top + padding.bottom;
-
-        let axis = |min: &Size, max: &Size, basis, inset, before: &Size, after: &Size| {
-            let size = |size| content_size(size, basis, inset, style).map(|size| size + inset);
+        let edges = inset(style, width);
+        let (horizontal, vertical) = (edges.left + edges.right, edges.top + edges.bottom);
+        let margins = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
+        // The size of the border box that a property asks for.
+        let across = |size: &Size| match size {
+            Size::Stretch => Some((width - margins[0] - margins[1]).max(horizontal)),
+            size => content_size(size, Some(width), horizontal, style).map(|size| size + horizontal),
+        };
+        let down = |size: &Size| match (size, height) {
+            (Size::Stretch, Some(height)) => Some(stretched(style, width, height, &edges) + vertical),
+            _ => content_size(size, height, vertical, style).map(|size| size + vertical),
+        };
+        let border_size = |size: &Size, row: bool| if row { across(size) } else { down(size) };
+        let axis = |min: &Size, max: &Size, row: bool, before: &Size, after: &Size| {
+            let inset = if row { horizontal } else { vertical };
             Axis {
                 size: 0.0,
-                min: size(min).unwrap_or(0.0).max(inset),
-                max: size(max).unwrap_or(f32::INFINITY),
+                min: border_size(min, row).unwrap_or(0.0).max(inset),
+                max: border_size(max, row).unwrap_or(f32::INFINITY),
                 margin: [before, after].map(|m| m.resolve(width).unwrap_or(0.0)),
                 auto: [before, after].map(|m| *m == Size::Auto),
                 position: 0.0,
             }
         };
         let Edges { top, right, bottom, left } = &style.margin;
-        let across = axis(&style.min_width, &style.max_width, Some(width), horizontal, left, right);
-        let down = axis(&style.min_height, &style.max_height, height, vertical, top, bottom);
-        let (mut main, mut cross) = if row { (across, down) } else { (down, across) };
-        let (inset, basis, size, min_size, cross_size) = if row {
-            (horizontal, Some(width), &style.width, &style.min_width, &style.height)
+        let sides = axis(&style.min_width, &style.max_width, true, left, right);
+        let ends = axis(&style.min_height, &style.max_height, false, top, bottom);
+        let (mut main, mut cross) = if row { (sides, ends) } else { (ends, sides) };
+        let (inset, size, min_size, cross_size) = if row {
+            (horizontal, &style.width, &style.min_width, &style.height)
         } else {
-            (vertical, height, &style.height, &style.min_height, &style.width)
+            (vertical, &style.height, &style.min_height, &style.width)
         };
         let align = style.flex.align_self.unwrap_or(container.style.flex.align_items);
         let stretch = matches!(align, Align::Stretch | Align::Normal)
@@ -286,14 +295,26 @@ impl Layout<'_> {
         if !row {
             // Heights depend on the width, so that comes first.
             let available = (width - cross.margins() - horizontal).max(0.0);
-            let fixed = content_size(&style.width, Some(width), horizontal, style);
-            let content = match fixed {
-                Some(width) => width,
+            let content = match across(&style.width) {
+                Some(width) => width - horizontal,
                 None if stretch && !container.wraps => available,
                 None => self.fit_content(node, available),
             };
             cross.size = cross.clamp(content + horizontal);
         }
+        // What a known cross size makes of the main size.
+        let proportion = Proportion::new(style, node.replaced.as_ref(), &edges);
+        let filled = height.filter(|_| stretch && !container.wraps);
+        let known = match row {
+            true => down(&style.height)
+                .or(filled.map(|height| height - cross.margins()))
+                .map(|size| cross.clamp(size)),
+            false => Some(cross.size),
+        };
+        let by_ratio = proportion.zip(known).map(|(proportion, cross)| match row {
+            true => proportion.across(cross - vertical) + horizontal,
+            false => proportion.down(cross - horizontal) + vertical,
+        });
         let content = |intrinsic| {
             if row {
                 self.intrinsic(node, intrinsic) + inset
@@ -306,17 +327,27 @@ impl Layout<'_> {
                 self.measure(node, space).height
             }
         };
-        let border_size = |size| content_size(size, basis, inset, style).map(|size| size + inset);
-        let own_size = border_size(size);
+        let own_size = border_size(size, row);
         let base = match &style.flex.basis {
             Size::Auto => own_size,
-            fixed => border_size(fixed),
+            fixed => border_size(fixed, row),
         };
-        let base = base.unwrap_or_else(|| content(Intrinsic::Max));
+        let base = base.or(by_ratio).unwrap_or_else(|| content(Intrinsic::Max));
         let overflow = if row { style.overflow_x } else { style.overflow_y };
         if *min_size == Size::Auto && !overflow.scrolls() {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
-            let least = content(Intrinsic::Min).min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
+            let mut least = content(Intrinsic::Min);
+            if let Some(proportion) = proportion {
+                let bound = |cross: f32| match row {
+                    true => proportion.across(cross - vertical) + horizontal,
+                    false => proportion.down(cross - horizontal) + vertical,
+                };
+                least = least.min(bound(cross.max)).max(if cross.min > 0.0 { bound(cross.min) } else { 0.0 });
+                if let Some(size) = by_ratio {
+                    least = if node.replaced.is_some() { least.min(size) } else { least.max(size) };
+                }
+            }
+            let least = least.min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
             main.min = main.min.max(least);
         }
         main.size = main.clamp(base);
@@ -329,6 +360,17 @@ impl Layout<'_> {
             let measured = self.measure(item.node, row_space(item, container));
             item.cross.size = measured.height;
             item.baseline = measured.baseline;
+            return;
+        }
+        let style = &item.node.style;
+        let edges = inset(style, container.width);
+        let proportion = Proportion::new(style, item.node.replaced.as_ref(), &edges);
+        if let Some(proportion) = proportion.filter(|_| style.width == Size::Auto)
+            && (container.wraps || !item.stretch)
+        {
+            // The width follows the height that the item ended up with.
+            let width = proportion.across(item.main.size - edges.top - edges.bottom);
+            item.cross.size = item.cross.clamp(width + edges.left + edges.right);
         }
     }
 

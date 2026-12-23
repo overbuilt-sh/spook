@@ -659,3 +659,37 @@ fn balanced_lines_are_about_equally_long() {
     let first = |css: &str| words(css, html).iter().filter(|word| word[1] == 0.0).count();
     assert_eq!((first("p{}"), first("p{text-wrap:balance}")), (4, 3));
 }
+
+#[test]
+fn ratios_give_the_missing_size() {
+    let size = |css: &str, html: &str| {
+        let [_, _, width, height] = boxes(css, html, "t")[0];
+        (width, height)
+    };
+    let html = "<div class=o><div id=t></div></div>";
+    assert_eq!(size("#t{aspect-ratio:2/1}", html), (200.0, 100.0));
+    assert_eq!(size("#t{aspect-ratio:2;height:30px}", html), (60.0, 30.0));
+    assert_eq!(size("#t{aspect-ratio:2;max-height:30px}", html), (60.0, 30.0));
+    assert_eq!(size("#t{aspect-ratio:0/1;height:30px}", html), (200.0, 30.0));
+    // The ratio is of the box that `box-sizing` names.
+    let padded = "#t{aspect-ratio:1;width:60px;padding:0 10px;box-sizing:";
+    assert_eq!(size(&format!("{padded}border-box}}"), html), (60.0, 60.0));
+    assert_eq!(size(&format!("{padded}content-box}}"), html), (80.0, 60.0));
+    // Content still fits.
+    let tall = "<div id=t><div style=height:90px></div></div>";
+    assert_eq!(size("#t{aspect-ratio:4}", tall), (200.0, 90.0));
+    assert_eq!(size("#t{aspect-ratio:4;min-height:0}", tall), (200.0, 50.0));
+    // In flex containers and between insets.
+    assert_eq!(size(".o{display:flex;height:40px} #t{aspect-ratio:2}", html), (80.0, 40.0));
+    let absolute = ".o{position:relative;height:50px} #t{position:absolute;aspect-ratio:2;top:0;bottom:10px}";
+    assert_eq!(size(absolute, html), (80.0, 40.0));
+    // Pictures use their own ratio unless told otherwise.
+    assert_eq!(size("img{height:10px;aspect-ratio:auto 5}", "<img id=t>"), (20.0, 10.0));
+    assert_eq!(size("img{height:10px;aspect-ratio:5}", "<img id=t>"), (50.0, 10.0));
+}
+
+#[test]
+fn boxes_stretch_when_told_to() {
+    let css = "div{height:50px} #t{float:left;width:stretch;height:stretch;margin:5px;border:1px solid}";
+    assert_eq!(boxes(css, "<div><p id=t></div>", "t"), [[5.0, 5.0, 190.0, 40.0]]);
+}

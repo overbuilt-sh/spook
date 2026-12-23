@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css2/visudet.html#inline-replaced-width>
 
 use crate::block::content_size;
-use spook_css::{ComputedStyle, Edges, Size};
+use spook_css::{AspectRatio, ComputedStyle, Edges, Size};
 use spook_dom::Element;
 
 /// What a picture says about its own size.
@@ -28,36 +28,99 @@ impl Natural {
         inset: &Edges<f32>,
         available: Option<f32>,
     ) -> f32 {
-        let across = |size: &Size| content_size(size, basis.0, inset.left + inset.right, style);
-        let down = |size: &Size| content_size(size, basis.1, inset.top + inset.bottom, style);
-        let mut least = across(&style.min_width).unwrap_or(0.0);
-        let mut most = across(&style.max_width).unwrap_or(f32::INFINITY);
-        let width = match (across(&style.width), down(&style.height), self.ratio) {
-            (Some(width), ..) => width,
-            (None, Some(height), Some(ratio)) => {
-                let height = height.min(down(&style.max_height).unwrap_or(f32::INFINITY));
-                height.max(down(&style.min_height).unwrap_or(0.0)) * ratio
-            }
-            (None, None, Some(ratio)) => {
-                // Limits on the height hold back the width as well.
-                let (low, high) = (down(&style.min_height), down(&style.max_height));
-                let floor = low.map_or(0.0, |low| low * ratio).min(most);
-                let ceiling = high.map_or(f32::INFINITY, |high| high * ratio).max(least);
-                (least, most) = (least.max(floor), most.min(ceiling));
-                self.width.or(self.height.map(|h| h * ratio)).or(available).unwrap_or(300.0)
-            }
-            _ => self.width.unwrap_or(300.0),
+        let proportion = Proportion::new(style, Some(self), inset);
+        let across = |size: &Size| match size {
+            Size::Stretch => available,
+            size => content_size(size, basis.0, inset.left + inset.right, style),
         };
-        width.min(most).max(least)
+        let transferred = transferred(style, proportion, basis, inset);
+        let width = across(&style.width).or(transferred.width).unwrap_or_else(|| {
+            let natural = self.width.or(self.height.zip(proportion).map(|(h, p)| p.across(h)));
+            let natural = natural.or(available.filter(|_| proportion.is_some())).unwrap_or(300.0);
+            natural.min(transferred.max).max(transferred.min)
+        });
+        width
+            .min(across(&style.max_width).unwrap_or(f32::INFINITY))
+            .max(across(&style.min_width).unwrap_or(0.0))
     }
 
     /// The height of the content area if no property sets it.
-    pub fn height_for(&self, width: f32) -> f32 {
-        match self.ratio {
-            Some(ratio) => width / ratio,
-            None => self.height.unwrap_or(150.0),
-        }
+    pub fn height_for(&self, width: f32, proportion: Option<Proportion>) -> f32 {
+        proportion.map_or(self.height.unwrap_or(150.0), |proportion| proportion.down(width))
     }
+}
+
+/// The ratio between the width and the height of a box:
+/// <https://drafts.csswg.org/css-sizing-4/#preferred-aspect-ratio>
+#[derive(Clone, Copy, Debug)]
+pub struct Proportion {
+    ratio: f32,
+    /// The part of the width and of the height that is not content, if the
+    /// ratio counts it.
+    around: [f32; 2],
+}
+
+impl Proportion {
+    pub fn new(style: &ComputedStyle, natural: Option<&Natural>, inset: &Edges<f32>) -> Option<Self> {
+        let AspectRatio { auto, ratio } = style.aspect_ratio;
+        let own = natural.and_then(|natural| natural.ratio).filter(|_| auto);
+        if own.is_none() && (style.display.is_table() || style.display.is_table_part()) {
+            return None;
+        }
+        let around = match style.border_box && !auto {
+            true => [inset.left + inset.right, inset.top + inset.bottom],
+            false => [0.0; 2],
+        };
+        Some(Self { ratio: own.or(ratio)?, around })
+    }
+
+    /// The width of the content that goes with a height.
+    pub fn across(&self, height: f32) -> f32 {
+        ((height + self.around[1]) * self.ratio - self.around[0]).max(0.0)
+    }
+
+    /// The height of the content that goes with a width.
+    pub fn down(&self, width: f32) -> f32 {
+        ((width + self.around[0]) / self.ratio - self.around[1]).max(0.0)
+    }
+}
+
+/// What the height of a box says about its width.
+pub struct Transferred {
+    pub width: Option<f32>,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers>
+pub fn transferred(
+    style: &ComputedStyle,
+    proportion: Option<Proportion>,
+    basis: (Option<f32>, Option<f32>),
+    inset: &Edges<f32>,
+) -> Transferred {
+    let none = Transferred { width: None, min: 0.0, max: f32::INFINITY };
+    let Some(proportion) = proportion else { return none };
+    let down = |size: &Size| match (size, basis.1) {
+        (Size::Stretch, Some(height)) => Some(stretched(style, basis.0.unwrap_or(0.0), height, inset)),
+        _ => content_size(size, basis.1, inset.top + inset.bottom, style),
+    };
+    let min = down(&style.min_height).unwrap_or(0.0);
+    let max = down(&style.max_height).unwrap_or(f32::INFINITY);
+    // A limit that the property for the width itself sets goes first.
+    let limit = |size: &Size| content_size(size, basis.0, inset.left + inset.right, style);
+    let most = limit(&style.max_width).unwrap_or(f32::INFINITY);
+    let least = limit(&style.min_width).unwrap_or(0.0);
+    let floor = if min > 0.0 { proportion.across(min).min(most) } else { 0.0 };
+    let ceiling = if max.is_finite() { proportion.across(max).max(least) } else { max };
+    let width = down(&style.height).map(|height| proportion.across(height.min(max).max(min)));
+    Transferred { width, min: floor, max: ceiling }
+}
+
+/// The height of the content of a box whose margin box fills `height`.
+pub fn stretched(style: &ComputedStyle, width: f32, height: f32, inset: &Edges<f32>) -> f32 {
+    let margin = [&style.margin.top, &style.margin.bottom].map(|m| m.resolve(width).unwrap_or(0.0));
+    (height - margin[0] - margin[1] - inset.top - inset.bottom).max(0.0)
 }
 
 /// The natural size of an `<svg>` element:
