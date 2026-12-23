@@ -180,3 +180,12 @@ fn templates_made_by_scripts_have_content() {
             n.content.childNodes.length, c.innerHTML, t.content !== c.content)";
     assert_eq!(page.run(source), "0 2 2 0 <p>a</p>b true");
 }
+
+#[test]
+fn document_all_acts_as_if_it_were_undefined() {
+    let mut page = Page::new("<p id=a></p><a name=b></a><a name=b></a>", &[]);
+    let source = "const all = document.all;
+        console.log(typeof all, !all, all == null, all === undefined, (all ?? 1) === all, all.a.id, all('b').length,
+            all('none'), all[0].localName, all instanceof HTMLAllCollection)";
+    assert_eq!(page.run(source), "undefined true true false true a 2 null html true");
+}

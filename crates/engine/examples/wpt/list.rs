@@ -14,22 +14,18 @@ pub fn find_tests(root: &Path) -> std::io::Result<Vec<String>> {
 }
 
 fn find_files(root: &Path, directory: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
-    // Not tests, or tests of the test tools.
-    const SKIPPED: [&str; 8] = [
-        "support",
-        "resources",
-        "tools",
-        "common",
-        "infrastructure",
-        "reference",
-        "docs",
-        "conformance-checkers",
-    ];
+    // Not tests, or tests of the test tools. Some are so only at the top.
+    const SKIPPED: [&str; 4] = ["support", "resources", "tools", "reference"];
+    const SKIPPED_AT_TOP: [&str; 4] = ["common", "infrastructure", "docs", "conformance-checkers"];
+    let is_top = root == directory;
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type()?;
-        if kind.is_dir() && !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
+        let is_skipped = SKIPPED.contains(&name.as_str())
+            || (is_top && SKIPPED_AT_TOP.contains(&name.as_str()))
+            || name.starts_with('.');
+        if kind.is_dir() && !is_skipped {
             find_files(root, &entry.path(), out)?;
         } else if kind.is_file()
             && let Ok(path) = entry.path().strip_prefix(root)
