@@ -3,8 +3,8 @@
 
 use super::calc;
 use super::{
-    Align, BorderStyle, Color, Display, Distribute, FlexWrap, FontFamily, FontStyle, Length, LineHeight,
-    ListStyle, Overflow, TextAlign, VerticalAlign, WhiteSpace,
+    Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
+    LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -58,6 +58,14 @@ pub enum Longhand {
     ColumnGap,
     Order,
     Inset(u8),
+    Position,
+    ZIndex,
+    Clip,
+    Opacity,
+    PointerEvents,
+    Float,
+    Clear,
+    TextIndent,
     /// Any custom property. The value holds its name.
     Custom,
 }
@@ -74,6 +82,9 @@ pub enum Value {
     /// Has a `var()`, so only an element can tell what it means.
     Unparsed(Rc<Unparsed>),
     Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
     Length(Length),
     Color(Color),
     CurrentColor,
@@ -82,6 +93,11 @@ pub enum Value {
     /// Horizontal and vertical.
     Radius(Length, Length),
     Overflow(Overflow),
+    Position(Position),
+    Float(Float),
+    Clear(Clear),
+    /// The edges of `clip: rect()`, where `None` is `auto`.
+    Clip(Rc<[Option<Length>; 4]>),
     /// Any property that is either on or off.
     Flag(bool),
     FontStyle(FontStyle),
@@ -98,6 +114,8 @@ pub enum Value {
         line_through: bool,
     },
     VerticalAlign(VerticalAlign),
+    /// Raises an inline box by a length.
+    Raise(Length),
     WhiteSpace(WhiteSpace),
     ListStyle(ListStyle),
     BorderBox(bool),
@@ -310,6 +328,14 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "row-gap" | "grid-row-gap" => vec![Longhand::RowGap],
         "column-gap" | "grid-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
+        "position" => vec![Longhand::Position],
+        "clip" => vec![Longhand::Clip],
+        "z-index" => vec![Longhand::ZIndex],
+        "opacity" => vec![Longhand::Opacity],
+        "pointer-events" => vec![Longhand::PointerEvents],
+        "float" => vec![Longhand::Float],
+        "clear" => vec![Longhand::Clear],
+        "text-indent" => vec![Longhand::TextIndent],
         "flex" => vec![Longhand::FlexGrow, Longhand::FlexShrink, Longhand::FlexBasis],
         "flex-flow" => vec![Longhand::FlexDirection, Longhand::FlexWrap],
         "gap" | "grid-gap" => vec![Longhand::RowGap, Longhand::ColumnGap],
@@ -370,6 +396,33 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
         Longhand::Custom => return None,
+        Longhand::Position => position(&mut cursor)?,
+        Longhand::ZIndex => {
+            keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| integer(&mut cursor))?
+        }
+        Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
+        Longhand::Opacity => match cursor.peek()? {
+            Token::Percentage(percent) => {
+                cursor.next();
+                Value::Number(percent / 100.0)
+            }
+            _ => Value::Number(number(&mut cursor)?),
+        },
+        Longhand::PointerEvents => {
+            keyword(&mut cursor, &[("auto", Value::Flag(true)), ("none", Value::Flag(false))])?
+        }
+        Longhand::Float => keyword(
+            &mut cursor,
+            &[
+                ("none", Value::Float(Float::None)),
+                ("left", Value::Float(Float::Left)),
+                ("inline-start", Value::Float(Float::Left)),
+                ("right", Value::Float(Float::Right)),
+                ("inline-end", Value::Float(Float::Right)),
+            ],
+        )?,
+        Longhand::Clear => clear(&mut cursor)?,
+        Longhand::TextIndent => Value::Length(length(&mut cursor)?),
         Longhand::Padding(_) => non_negative(&mut cursor)?,
         Longhand::BorderRadius(_) => {
             let horizontal = radius(&mut cursor)?;
@@ -395,14 +448,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             if let Some(value) = non_negative(&mut cursor) {
                 value
             } else {
-                keyword(&mut cursor, &[("auto", Value::Auto)])?
+                size_keyword(&mut cursor, "auto")?
             }
         }
         Longhand::MaxWidth | Longhand::MaxHeight => {
             if let Some(value) = non_negative(&mut cursor) {
                 value
             } else {
-                keyword(&mut cursor, &[("none", Value::Auto)])?
+                size_keyword(&mut cursor, "none")?
             }
         }
         Longhand::TextAlign => keyword(
@@ -410,20 +463,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             &[
                 ("left", Value::TextAlign(TextAlign::Start)),
                 ("start", Value::TextAlign(TextAlign::Start)),
-                ("justify", Value::TextAlign(TextAlign::Start)),
+                ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("center", Value::TextAlign(TextAlign::Center)),
                 ("-webkit-center", Value::TextAlign(TextAlign::Center)),
                 ("right", Value::TextAlign(TextAlign::End)),
                 ("end", Value::TextAlign(TextAlign::End)),
             ],
         )?,
-        Longhand::VerticalAlign => keyword(
-            &mut cursor,
-            &[
-                ("baseline", Value::VerticalAlign(VerticalAlign::Baseline)),
-                ("middle", Value::VerticalAlign(VerticalAlign::Middle)),
-            ],
-        )?,
+        Longhand::VerticalAlign => vertical_align(&mut cursor)?,
         Longhand::WhiteSpace => keyword(
             &mut cursor,
             &[
@@ -445,7 +492,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FlexGrow | Longhand::FlexShrink => {
             number(&mut cursor).filter(|n| *n >= 0.0).map(Value::Number)?
         }
-        Longhand::Order => number(&mut cursor).filter(|n| n.fract() == 0.0).map(Value::Number)?,
+        Longhand::Order => integer(&mut cursor)?,
         Longhand::FlexBasis => flex_basis(&mut cursor)?,
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
         Longhand::JustifyContent | Longhand::AlignContent => distribute(&mut cursor)?,
@@ -461,6 +508,100 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
     }
     Some(value)
+}
+
+/// `none` is what the property calls having no size of its own.
+fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
+    keyword(
+        cursor,
+        &[
+            (none, Value::Auto),
+            ("min-content", Value::MinContent),
+            ("max-content", Value::MaxContent),
+            ("fit-content", Value::FitContent),
+            ("-webkit-fit-content", Value::FitContent),
+            ("-moz-fit-content", Value::FitContent),
+        ],
+    )
+}
+
+fn integer(cursor: &mut Cursor) -> Option<Value> {
+    number(cursor).filter(|n| n.fract() == 0.0).map(Value::Number)
+}
+
+fn position(cursor: &mut Cursor) -> Option<Value> {
+    let position = Value::Position;
+    keyword(
+        cursor,
+        &[
+            ("static", position(Position::Static)),
+            ("relative", position(Position::Relative)),
+            ("absolute", position(Position::Absolute)),
+            ("fixed", position(Position::Fixed)),
+            ("sticky", position(Position::Sticky)),
+            ("-webkit-sticky", position(Position::Sticky)),
+        ],
+    )
+}
+
+/// `rect()`, with commas between all edges or none.
+fn clip(cursor: &mut Cursor) -> Option<Value> {
+    let Some(Token::Function(name)) = cursor.next() else { return None };
+    if !name.eq_ignore_ascii_case("rect") {
+        return None;
+    }
+    let mut inner = cursor.block(&Token::CloseParen);
+    let mut edges = [const { None }; 4];
+    let mut commas = 0;
+    for (index, edge) in edges.iter_mut().enumerate() {
+        inner.skip_whitespace();
+        if index > 0 && inner.eat(&Token::Comma) {
+            commas += 1;
+            inner.skip_whitespace();
+        }
+        *edge = match length_or_auto(&mut inner)? {
+            Value::Length(Length::Percent(_)) => return None,
+            Value::Length(length) => Some(length),
+            _ => None,
+        };
+    }
+    inner.skip_whitespace();
+    (inner.is_empty() && matches!(commas, 0 | 3)).then(|| Value::Clip(edges.into()))
+}
+
+fn clear(cursor: &mut Cursor) -> Option<Value> {
+    let clear = |left, right| Value::Clear(Clear { left, right });
+    keyword(
+        cursor,
+        &[
+            ("none", clear(false, false)),
+            ("left", clear(true, false)),
+            ("inline-start", clear(true, false)),
+            ("right", clear(false, true)),
+            ("inline-end", clear(false, true)),
+            ("both", clear(true, true)),
+        ],
+    )
+}
+
+fn vertical_align(cursor: &mut Cursor) -> Option<Value> {
+    if let Some(raise) = length(cursor) {
+        return Some(Value::Raise(raise));
+    }
+    let align = Value::VerticalAlign;
+    keyword(
+        cursor,
+        &[
+            ("baseline", align(VerticalAlign::Baseline)),
+            ("sub", align(VerticalAlign::Sub)),
+            ("super", align(VerticalAlign::Super)),
+            ("text-top", align(VerticalAlign::TextTop)),
+            ("text-bottom", align(VerticalAlign::TextBottom)),
+            ("middle", align(VerticalAlign::Middle)),
+            ("top", align(VerticalAlign::Top)),
+            ("bottom", align(VerticalAlign::Bottom)),
+        ],
+    )
 }
 
 fn keyword(cursor: &mut Cursor, options: &[(&str, Value)]) -> Option<Value> {
@@ -665,7 +806,9 @@ fn flex_flow(mut cursor: Cursor) -> Parsed {
 }
 
 fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
-    non_negative(cursor).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
+    non_negative(cursor).or_else(|| {
+        keyword(cursor, &[("content", Value::MaxContent)]).or_else(|| size_keyword(cursor, "auto"))
+    })
 }
 
 /// <https://drafts.csswg.org/css-flexbox/#flex-property>

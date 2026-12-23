@@ -85,6 +85,75 @@ fn clicks_miss_what_is_clipped() {
     assert!(page.link_at(60.0, 60.0).is_some());
 }
 
+/// Overlapping boxes with the ids r, g and b, in those colors.
+fn stack(r: &str, g: &str, b: &str) -> String {
+    format!(
+        "<body style='margin:0'><style>div{{position:absolute;top:0;left:0;width:50px;height:50px}}\
+         #r{{background:red}} #g{{background:lime}} #b{{background:blue}}</style>\
+         <div id=r style='{r}'><div id=g style='{g}'></div></div><div id=b style='{b}'></div>"
+    )
+}
+
+#[test]
+fn stacking_order_decides_drawing_and_hits() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut top = |r: &str, g: &str, b: &str| {
+        page.load_html(&stack(r, g, b), None);
+        let [red, green, _, _] = pixel(&mut page, 20, 20);
+        let drawn = if red > 0 {
+            "r"
+        } else if green > 0 {
+            "g"
+        } else {
+            "b"
+        };
+        assert_eq!(page.element_id_at(20.0, 20.0).as_deref(), Some(drawn));
+        drawn
+    };
+    assert_eq!(top("", "", ""), "b");
+    assert_eq!(top("z-index:1", "", ""), "g");
+    // Without a context around it, a box competes with those further out.
+    assert_eq!(top("", "z-index:1", ""), "g");
+    assert_eq!(top("z-index:0", "z-index:1", ""), "b");
+    assert_eq!(top("", "z-index:-1", "z-index:-2"), "r");
+    assert_eq!(top("z-index:1", "z-index:-1", ""), "g");
+    assert_eq!(top("", "", "position:static"), "g");
+}
+
+#[test]
+fn opacity_applies_to_a_group() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&stack("opacity:.5", "", "display:none"), None);
+    // The red behind the green does not shine through.
+    assert_eq!(pixel(&mut page, 20, 20), [128, 255, 128, 255]);
+}
+
+#[test]
+fn fixed_boxes_stay_when_scrolling() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("{}<p style='height:900px'>", stack("position:fixed", "top:90px", "")), None);
+    page.scroll_to(200.0);
+    assert_eq!(pixel(&mut page, 20, 20), [255, 0, 0, 255]);
+    assert_eq!(page.element_id_at(20.0, 20.0).as_deref(), Some("r"));
+    assert_eq!(page.element_id_at(20.0, 95.0).as_deref(), Some("g"));
+}
+
+#[test]
+fn only_containing_blocks_clip_absolute_boxes() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut shown = |css: &str| {
+        let html = "<div style='overflow:hidden;width:30px;height:30px;STYLE'><i id=t style='position:absolute;\
+                    left:0;top:0;width:60px;height:60px;background:red'></i></div>";
+        page.load_html(&format!("<body style='margin:0'>{}", html.replace("STYLE", css)), None);
+        assert_eq!(page.element_id_at(50.0, 50.0).is_some(), pixel(&mut page, 50, 50) == [255, 0, 0, 255]);
+        page.element_id_at(50.0, 50.0).is_some()
+    };
+    assert!(shown(""));
+    assert!(!shown("position:relative"));
+    assert!(!shown("position:absolute;clip:rect(0, 40px, auto, 0);overflow:visible"));
+    assert!(shown("position:absolute;clip:rect(0 60px 60px 0);overflow:visible"));
+}
+
 #[test]
 fn rejects_buffers_of_the_wrong_size() {
     let mut page = Page::new(10.0, 10.0);

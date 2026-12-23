@@ -1,3 +1,4 @@
+use crate::boxes::BoxNode;
 use spook_css::{ComputedStyle, Display, Edges, Overflow};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
@@ -24,7 +25,27 @@ impl Rect {
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     Box,
-    Text { shaped: Rc<ShapedText>, metrics: FontMetrics },
+    Text {
+        shaped: Rc<ShapedText>,
+        metrics: FontMetrics,
+    },
+    /// Marks where an absolutely positioned box would go by itself. Layout
+    /// replaces all of these before it is done.
+    OutOfFlow(OutOfFlow),
+}
+
+#[derive(Clone)]
+pub struct OutOfFlow {
+    pub(crate) node: Rc<BoxNode>,
+    /// Which part of the box lines up with the same part of the rectangle: 0
+    /// is the start and 1 the end.
+    pub(crate) align: [f32; 2],
+}
+
+impl std::fmt::Debug for OutOfFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "OutOfFlow({:?})", self.node.node)
+    }
 }
 
 /// What a box lets its content show through, relative to the same point as the
@@ -54,6 +75,10 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
+        self.rect = self.rect.translate(x, y);
+    }
+
     pub fn corner_radii(&self) -> [[f32; 2]; 4] {
         let mut radii = self.style.corner_radii(self.rect.width, self.rect.height);
         let [start, end] = self.ends;
@@ -69,8 +94,8 @@ impl Fragment {
     /// <https://drafts.csswg.org/css-overflow/#overflow-properties>
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
-        let applies = matches!(self.content, FragmentContent::Box) && style.display != Display::Inline;
-        if !applies || !style.clips_overflow() {
+        let is_box = matches!(self.content, FragmentContent::Box) && style.display != Display::Inline;
+        if !style.clips_overflow() || !is_box {
             return None;
         }
         let Edges { top, right, bottom, left } = self.border;

@@ -2,10 +2,12 @@
 
 use crate::boxes::{BoxContent, BoxNode};
 use crate::inline::font_request;
+use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{ComputedStyle, Display, Edges, FlexWrap, Size, Viewport};
 use spook_text::TextShaper;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// A set of adjoining margins. They collapse to the largest positive one plus
 /// the most negative one.
@@ -58,13 +60,24 @@ pub struct Space {
     /// Border box sizes that override the box's own properties.
     pub exact_width: Option<f32>,
     pub exact_height: Option<f32>,
+    /// The width that is left for the margin box, if not all of `width`.
+    pub available: Option<f32>,
     /// Take the height from the content, whatever `height` says.
     pub ignore_height: bool,
 }
 
 impl Space {
     pub fn new(width: f32, height: Option<f32>, sizing: Sizing, isolated: bool) -> Self {
-        Self { width, height, sizing, isolated, exact_width: None, exact_height: None, ignore_height: false }
+        Self {
+            width,
+            height,
+            sizing,
+            isolated,
+            exact_width: None,
+            exact_height: None,
+            available: None,
+            ignore_height: false,
+        }
     }
 }
 
@@ -129,37 +142,19 @@ impl Layout<'_> {
         let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
         let style = &node.style;
         let border = style.border_width;
-        let padding = style.padding.map(|p| p.resolve(containing_width).max(0.0));
-        let inset = Edges {
-            top: border.top + padding.top,
-            right: border.right + padding.right,
-            bottom: border.bottom + padding.bottom,
-            left: border.left + padding.left,
-        };
+        let inset = inset(style, containing_width);
         let mut margin = style.margin.map(|m| m.resolve(containing_width).unwrap_or(0.0));
 
         let horizontal = inset.left + inset.right;
-        let available = (containing_width - margin.left - margin.right - horizontal).max(0.0);
-        let specified = |size: &Size| content_size(size, Some(containing_width), horizontal, style);
-        let natural_width = || {
-            let (width, height) = node.replaced?;
-            // A picture's missing side follows from the other and its proportions.
-            Some(match content_size(&style.height, containing_height, inset.top + inset.bottom, style) {
-                Some(fixed) if height > 0.0 => fixed * width / height,
-                _ => width,
-            })
+        let given = space.available.unwrap_or(containing_width);
+        let available = (given - margin.left - margin.right - horizontal).max(0.0);
+        let width = match space.exact_width {
+            Some(exact) => (exact - horizontal).max(0.0),
+            None => self.content_width(node, (containing_width, containing_height), available, sizing),
         };
-        let width = specified(&style.width).or_else(natural_width).unwrap_or_else(|| match sizing {
-            Sizing::Stretch => available,
-            Sizing::ShrinkToFit => self.fit_content(node, available),
-        });
-        let width = width
-            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(&style.min_width).unwrap_or(0.0));
-        let width = space.exact_width.map_or(width, |exact| (exact - horizontal).max(0.0));
 
         if sizing == Sizing::Stretch {
-            let spare = (containing_width - width - horizontal - margin.left - margin.right).max(0.0);
+            let spare = (given - width - horizontal - margin.left - margin.right).max(0.0);
             match (&style.margin.left, &style.margin.right) {
                 (Size::Auto, Size::Auto) => (margin.left, margin.right) = (spare / 2.0, spare / 2.0),
                 (Size::Auto, _) => margin.left = spare,
@@ -186,7 +181,7 @@ impl Layout<'_> {
         let mut top = MarginStrut::new(margin.top);
         let mut bottom = MarginStrut::new(margin.bottom);
         let mut contents = match &node.content {
-            BoxContent::Inlines(items) => self.inline(items, width, style),
+            BoxContent::Inlines(items) => self.inline(items, width, fixed_height, style),
             BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
@@ -228,11 +223,45 @@ impl Layout<'_> {
         }
     }
 
+    /// The width of a box's content area. `basis` is the size of the containing
+    /// block, and `available` what is left of it for the content.
+    pub fn content_width(
+        &self,
+        node: &BoxNode,
+        basis: (f32, Option<f32>),
+        available: f32,
+        sizing: Sizing,
+    ) -> f32 {
+        let style = &node.style;
+        let Edges { top, right, bottom, left } = inset(style, basis.0);
+        let specified = |size: &Size| match size {
+            Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
+            Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
+            Size::FitContent => Some(self.fit_content(node, available)),
+            size => content_size(size, Some(basis.0), left + right, style),
+        };
+        let natural = || {
+            let (width, height) = node.replaced?;
+            // A picture's missing side follows from the other and its proportions.
+            Some(match content_size(&style.height, basis.1, top + bottom, style) {
+                Some(fixed) if height > 0.0 => fixed * width / height,
+                _ => width,
+            })
+        };
+        let width = specified(&style.width).or_else(natural).unwrap_or_else(|| match sizing {
+            Sizing::Stretch => available,
+            Sizing::ShrinkToFit => self.fit_content(node, available),
+        });
+        width
+            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
+            .max(specified(&style.min_width).unwrap_or(0.0))
+    }
+
     /// Stacks blocks, collapsing margins between them. Margins at either end
     /// join `outer_top` and `outer_bottom` if the parent lets them out.
     fn stack(
         &self,
-        blocks: &[BoxNode],
+        blocks: &[Rc<BoxNode>],
         width: f32,
         height: Option<f32>,
         mut outer_top: Option<&mut MarginStrut>,
@@ -244,6 +273,12 @@ impl Layout<'_> {
         // Whether anything so far separates `pending` from the parent's top.
         let mut at_top = true;
         for block in blocks {
+            if block.style.position.leaves_flow() {
+                let offset = if at_top && outer_top.is_some() { 0.0 } else { pending.resolve() };
+                let place = Rect { x: 0.0, y: y + offset, width, height: 0.0 };
+                contents.fragments.push(placeholder(block, place, [0.0; 2]));
+                continue;
+            }
             let isolated = establishes_context(&block.style);
             let mut laid = self.block(block, Space::new(width, height, Sizing::Stretch, isolated));
             pending = pending.join(laid.top);
@@ -263,6 +298,7 @@ impl Layout<'_> {
                 y = top + laid.fragment.rect.height;
                 pending = laid.bottom;
             }
+            laid.fragment.shift(relative_offset(&block.style, width, height));
             contents.fragments.push(laid.fragment);
         }
         match (outer_top, outer_bottom) {
@@ -315,22 +351,30 @@ impl Layout<'_> {
         if let Some(width) = cached.get() {
             return width;
         }
-        let widest =
-            |boxes: &[BoxNode]| boxes.iter().map(|b| self.outer_intrinsic(b, intrinsic)).fold(0.0, f32::max);
+        let widest = |boxes: &[Rc<BoxNode>]| {
+            boxes
+                .iter()
+                .filter(|b| !b.style.position.leaves_flow())
+                .map(|b| self.outer_intrinsic(b, intrinsic))
+                .fold(0.0, f32::max)
+        };
         let width = match (&node.content, node.replaced) {
             (_, Some((width, height))) => match content_size(&node.style.height, None, 0.0, &node.style) {
                 Some(fixed) if height > 0.0 => fixed * width / height,
                 _ => width,
             },
-            (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, intrinsic),
+            (BoxContent::Inlines(items), _) => {
+                self.intrinsic_inline(items, node.style.text_indent.resolve(0.0), intrinsic)
+            }
             (BoxContent::Blocks(blocks), _) => widest(blocks),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
                 if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
                     widest(items)
                 } else {
-                    let gaps = flex.column_gap.resolve(0.0) * items.len().saturating_sub(1) as f32;
-                    items.iter().map(|item| self.flex_contribution(item, intrinsic)).sum::<f32>() + gaps
+                    let items = || items.iter().filter(|item| !item.style.position.leaves_flow());
+                    let gaps = flex.column_gap.resolve(0.0) * items().count().saturating_sub(1) as f32;
+                    items().map(|item| self.flex_contribution(item, intrinsic)).sum::<f32>() + gaps
                 }
             }
         };
@@ -340,9 +384,11 @@ impl Layout<'_> {
 
     /// [`Self::intrinsic`] including margins, borders and padding.
     pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
-        self.outer_width(node, |inset| {
-            content_size(&node.style.width, None, inset, &node.style)
-                .unwrap_or_else(|| self.intrinsic(node, intrinsic))
+        self.outer_width(node, |inset| match &node.style.width {
+            Size::MinContent => self.intrinsic(node, Intrinsic::Min),
+            Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
+            size => content_size(size, None, inset, &node.style)
+                .unwrap_or_else(|| self.intrinsic(node, intrinsic)),
         })
     }
 
@@ -359,6 +405,18 @@ impl Layout<'_> {
             .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
             .max(specified(&style.min_width).unwrap_or(0.0));
         width + inset + margin.left + margin.right
+    }
+}
+
+/// Border plus padding.
+pub fn inset(style: &ComputedStyle, basis: f32) -> Edges<f32> {
+    let border = &style.border_width;
+    let padding = style.padding.map(|p| p.resolve(basis).max(0.0));
+    Edges {
+        top: border.top + padding.top,
+        right: border.right + padding.right,
+        bottom: border.bottom + padding.bottom,
+        left: border.left + padding.left,
     }
 }
 

@@ -189,7 +189,13 @@ impl TextShaper for Fonts {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
         let Some(face) = cache.selections[selection].faces.first() else {
-            return FontMetrics { ascent: request.size * 0.8, descent: request.size * 0.2, line_gap: 0.0 };
+            let size = request.size;
+            return FontMetrics {
+                ascent: size * 0.8,
+                descent: size * 0.2,
+                line_gap: 0.0,
+                x_height: size / 2.0,
+            };
         };
         let font = &cache.faces[face.0 as usize].font;
         let metrics = font.metrics();
@@ -199,6 +205,7 @@ impl TextShaper for Fonts {
             ascent: line.ascender.to_f32() * scale,
             descent: -line.descender.to_f32() * scale,
             line_gap: line.line_gap.to_f32().max(0.0) * scale,
+            x_height: metrics.x_height.map_or(0.5 * request.size, |x| x.to_f32() * scale),
         }
     }
 

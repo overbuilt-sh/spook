@@ -40,6 +40,8 @@ pre, textarea { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }
 sub, sup { font-size: smaller }
+sub { vertical-align: sub }
+sup { vertical-align: super }
 mark { background-color: yellow; color: black }
 center, caption, th { text-align: center }
 svg { display: inline-block }

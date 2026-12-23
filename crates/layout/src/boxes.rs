@@ -1,7 +1,9 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use spook_css::{ComputedStyle, Display, ListStyle, Overflow, StyleMap};
+use spook_css::{
+    ComputedStyle, Display, Edges, LengthPercentage, ListStyle, Overflow, Position, Size, StyleMap,
+};
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
 
@@ -19,22 +21,37 @@ pub struct BoxNode {
 /// A block container holds either blocks or inline content, never both. A flex
 /// container only holds items.
 pub enum BoxContent {
-    Blocks(Vec<BoxNode>),
+    Blocks(Vec<Rc<BoxNode>>),
     Inlines(Vec<InlineItem>),
-    Flex(Vec<BoxNode>),
+    Flex(Vec<Rc<BoxNode>>),
 }
 
 pub enum InlineItem {
-    Text { text: String, node: Option<NodeId>, style: Rc<ComputedStyle> },
-    LineBreak { style: Rc<ComputedStyle> },
-    Open { node: NodeId, style: Rc<ComputedStyle> },
-    Close,
-    Atomic(BoxNode),
+    Text {
+        text: String,
+        node: Option<NodeId>,
+        style: Rc<ComputedStyle>,
+    },
+    LineBreak {
+        style: Rc<ComputedStyle>,
+    },
+    /// `start` and `end` are unset where a block inside cuts the box in two.
+    Open {
+        node: NodeId,
+        style: Rc<ComputedStyle>,
+        start: bool,
+    },
+    Close {
+        end: bool,
+    },
+    Atomic(Rc<BoxNode>),
+    /// Absolutely positioned. Its place here only matters if it has no other.
+    OutOfFlow(Rc<BoxNode>),
 }
 
 enum Item {
     Inline(InlineItem),
-    Block(BoxNode),
+    Block(Rc<BoxNode>),
 }
 
 pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
@@ -56,6 +73,12 @@ pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
     }
     let builder = Builder { document, styles, propagated };
     (style.display != Display::None).then(|| builder.container(root, style))
+}
+
+impl BoxNode {
+    pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, content: BoxContent) -> Self {
+        Self { node, style, content, replaced: None, marker: None, cache: Cache::default() }
+    }
 }
 
 struct Builder<'a> {
@@ -106,7 +129,7 @@ impl Builder<'_> {
                 match style.display {
                     Display::None => {}
                     Display::Contents => self.flex_items(child, style, items),
-                    _ => items.push(Item::Block(self.container(child, style))),
+                    _ => items.push(Item::Block(self.container(child, style).into())),
                 }
             }
         }
@@ -139,8 +162,15 @@ impl Builder<'_> {
                     items.push(Item::Inline(InlineItem::LineBreak { style: style.clone() }));
                 }
                 Display::Contents => self.children(child, style, open, items),
+                _ if style.position.leaves_flow() => {
+                    items.push(Item::Inline(InlineItem::OutOfFlow(self.container(child, style).into())));
+                }
                 Display::Inline => {
-                    items.push(Item::Inline(InlineItem::Open { node: child, style: style.clone() }));
+                    items.push(Item::Inline(InlineItem::Open {
+                        node: child,
+                        style: style.clone(),
+                        start: true,
+                    }));
                     open.push((child, style.clone()));
                     match replacement_text(element, false) {
                         Some(text) => items.push(Item::Inline(InlineItem::Text {
@@ -151,16 +181,17 @@ impl Builder<'_> {
                         None => self.children(child, style, open, items),
                     }
                     open.pop();
-                    items.push(Item::Inline(InlineItem::Close));
+                    items.push(Item::Inline(InlineItem::Close { end: true }));
                 }
                 Display::InlineBlock | Display::InlineFlex => {
-                    items.push(Item::Inline(InlineItem::Atomic(self.container(child, style))));
+                    items.push(Item::Inline(InlineItem::Atomic(self.container(child, style).into())));
                 }
                 Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex => {
-                    items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close)));
-                    items.push(Item::Block(self.container(child, style)));
+                    items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
+                    let block = self.container(child, style);
+                    items.push(Item::Block(open.iter().rev().fold(block, |b, (_, s)| carry(b, s)).into()));
                     items.extend(open.iter().map(|(node, style)| {
-                        Item::Inline(InlineItem::Open { node: *node, style: style.clone() })
+                        Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
                     }));
                 }
             }
@@ -257,8 +288,26 @@ fn replacement_text(element: &Element, container: bool) -> Option<String> {
     }
 }
 
+/// Gives a block the effects of an inline box that it splits.
+fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
+    if inline.position == Position::Static && !inline.is_stacking_context() {
+        return block;
+    }
+    let mut style = ComputedStyle::inheriting(inline);
+    style.display = Display::Block;
+    style.position = inline.position;
+    style.inset = inline.inset.clone();
+    style.z_index = inline.z_index;
+    style.opacity = inline.opacity;
+    BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block.into()]))
+}
+
 fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
-    if items.iter().all(|i| matches!(i, Item::Inline(_))) {
+    let visible = |item: &Item| match item {
+        Item::Inline(item) => !matches!(item, InlineItem::OutOfFlow(_)) && matters(item),
+        Item::Block(_) => false,
+    };
+    if items.iter().all(|i| matches!(i, Item::Inline(_))) && items.iter().any(visible) {
         let inlines = items.into_iter().filter_map(|i| match i {
             Item::Inline(item) => Some(item),
             Item::Block(_) => None,
@@ -269,24 +318,22 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
 }
 
 /// Wraps runs of inline content in anonymous blocks.
-fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<BoxNode> {
+fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>> {
     let mut anonymous = ComputedStyle::inheriting(parent);
     anonymous.display = Display::Block;
     anonymous.ellipsis = parent.ellipsis && !matches!(parent.display, Display::Flex | Display::InlineFlex);
     let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();
-    let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<BoxNode>| {
+    let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>| {
         let run = std::mem::take(run);
-        if run.iter().any(is_visible) {
-            blocks.push(BoxNode {
-                node: None,
-                style: anonymous.clone(),
-                content: BoxContent::Inlines(run),
-                replaced: None,
-                marker: None,
-                cache: Cache::default(),
-            });
+        if !run.iter().any(|item| !matches!(item, InlineItem::OutOfFlow(_)) && matters(item)) {
+            blocks.extend(run.into_iter().filter_map(|item| match item {
+                InlineItem::OutOfFlow(block) => Some(block),
+                _ => None,
+            }));
+        } else {
+            blocks.push(BoxNode::new(None, anonymous.clone(), BoxContent::Inlines(run)).into());
         }
     };
     for item in items {
@@ -302,14 +349,27 @@ fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<BoxNode> {
     blocks
 }
 
-/// Whether an item gives a run of inline content any height.
-fn is_visible(item: &InlineItem) -> bool {
+/// Whether an item keeps a run of inline content from being dropped.
+fn matters(item: &InlineItem) -> bool {
     match item {
         InlineItem::Text { text, style, .. } => {
             !text.is_empty()
                 && (!style.white_space.collapses_spaces() || !text.bytes().all(|b| b.is_ascii_whitespace()))
         }
-        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) => true,
-        InlineItem::Open { .. } | InlineItem::Close => false,
+        InlineItem::LineBreak { .. } | InlineItem::Atomic(_) | InlineItem::OutOfFlow(_) => true,
+        // An empty one can still have a border, or place something else.
+        InlineItem::Open { style, .. } => style.position != Position::Static || has_edges(style),
+        InlineItem::Close { .. } => false,
     }
+}
+
+/// Whether an inline box has a margin, border or padding at its start or end.
+fn has_edges(style: &ComputedStyle) -> bool {
+    let Edges { left, right, .. } = &style.margin;
+    let zero = |size: &Size| matches!(size, Size::Auto | Size::Fixed(LengthPercentage::Px(0.0)));
+    !(zero(left) && zero(right))
+        || style.border_width.left != 0.0
+        || style.border_width.right != 0.0
+        || style.padding.left != LengthPercentage::ZERO
+        || style.padding.right != LengthPercentage::ZERO
 }

@@ -1,8 +1,8 @@
 use crate::loader::{self, Loaded};
-use crate::paint;
-use spook_css::{Color, StyleEngine, Viewport, parse_stylesheet};
+use crate::paint::{self, Painting};
+use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayList, Rasterizer};
+use spook_graphics::Rasterizer;
 use spook_layout::{Fragment, LayoutTree, layout};
 use spook_net::Url;
 use spook_text::Fonts;
@@ -48,8 +48,7 @@ struct Shown {
 
 struct Frame {
     tree: LayoutTree,
-    display_list: DisplayList,
-    background: Color,
+    painting: Painting,
 }
 
 struct Entry {
@@ -391,8 +390,8 @@ impl Page {
     }
 
     fn hit(&mut self, x: f32, y: f32) -> Option<NodeId> {
-        let y = y + self.scroll;
-        hit_test(self.frame().tree.root.as_ref()?, x, y)
+        let scroll = self.scroll;
+        self.frame().painting.hits.find([x, y], scroll)
     }
 
     // Drawing.
@@ -405,9 +404,9 @@ impl Page {
         self.frame();
         let Some(frame) = &self.shown.frame else { return false };
         self.rasterizer.draw(
-            &frame.display_list,
+            &frame.painting.list,
             &self.fonts,
-            frame.background,
+            frame.painting.background,
             pixels,
             width,
             height,
@@ -421,8 +420,8 @@ impl Page {
         frame.get_or_insert_with(|| {
             let styles = styles.style(document, self.viewport);
             let tree = layout(document, &styles, self.viewport, &*self.fonts);
-            let (background, display_list) = paint::paint(document, &tree);
-            Frame { tree, display_list, background }
+            let painting = paint::paint(document, &tree);
+            Frame { tree, painting }
         })
     }
 }
@@ -446,19 +445,6 @@ impl Shown {
             .or_else(|| url.clone());
         Self { id, document, styles: StyleEngine::new(&sheets), url, base, title, frame: None }
     }
-}
-
-/// The deepest node at a point, preferring what is painted last.
-fn hit_test(fragment: &Fragment, x: f32, y: f32) -> Option<NodeId> {
-    let (inner_x, inner_y) = (x - fragment.rect.x, y - fragment.rect.y);
-    let clipped = fragment.clip().is_some_and(|clip| !clip.rect.contains(x, y));
-    // Children can stick out of their parents, so always look at them.
-    let children = if clipped { &[][..] } else { &fragment.children };
-    children
-        .iter()
-        .rev()
-        .find_map(|child| hit_test(child, inner_x, inner_y))
-        .or_else(|| fragment.node.filter(|_| fragment.rect.contains(x, y)))
 }
 
 fn find_top(fragment: &Fragment, target: NodeId, offset: f32) -> Option<f32> {

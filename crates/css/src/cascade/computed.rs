@@ -1,8 +1,9 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::values::{
-    BorderStyle, Color, Declaration, Display, FlexStyle, FontFamily, FontStyle, Length, LengthPercentage,
-    LineHeight, ListStyle, Longhand, Overflow, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
+    BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
+    LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, Value,
+    VerticalAlign, WhiteSpace,
 };
 use std::rc::Rc;
 
@@ -57,6 +58,9 @@ pub struct ComputedStyle {
     pub white_space: WhiteSpace,
     pub list_style: ListStyle,
     pub visible: bool,
+    pub text_indent: LengthPercentage,
+    /// Whether the mouse can hit this.
+    pub pointer_events: bool,
     // Decorations are not inherited in the spec, but they do apply to
     // descendants, which comes to the same thing for inline content.
     pub underline: bool,
@@ -65,7 +69,20 @@ pub struct ComputedStyle {
     // Not inherited.
     pub display: Display,
     /// Whether children become blocks, as they do in a flex container.
-    blockifies: bool,
+    pub blockifies: bool,
+    /// Whether this is itself a child of a flex container.
+    pub is_item: bool,
+    /// Whether `display` is only that of a block because of `position` or so.
+    pub was_inline: bool,
+    pub position: Position,
+    /// `None` is `auto`.
+    pub z_index: Option<i32>,
+    /// `clip: rect()`, from the top left corner of the border box. Edges that
+    /// are `None` follow the box.
+    pub clip: Option<Rc<[Option<f32>; 4]>>,
+    pub opacity: f32,
+    pub float: Float,
+    pub clear: Clear,
     pub vertical_align: VerticalAlign,
     pub background_color: Color,
     pub margin: Edges<Size>,
@@ -111,11 +128,21 @@ impl Default for ComputedStyle {
             white_space: WhiteSpace::Normal,
             list_style: ListStyle::Disc,
             visible: true,
+            text_indent: LengthPercentage::ZERO,
+            pointer_events: true,
             underline: false,
             line_through: false,
             custom: SHARED.with(|(_, custom)| custom.clone()),
             display: Display::Inline,
             blockifies: false,
+            is_item: false,
+            was_inline: false,
+            position: Position::Static,
+            z_index: None,
+            clip: None,
+            opacity: 1.0,
+            float: Float::None,
+            clear: Clear::default(),
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
@@ -192,6 +219,8 @@ impl ComputedStyle {
             white_space: parent.white_space,
             list_style: parent.list_style,
             visible: parent.visible,
+            text_indent: parent.text_indent.clone(),
+            pointer_events: parent.pointer_events,
             underline: parent.underline,
             line_through: parent.line_through,
             custom: parent.custom.clone(),
@@ -242,8 +271,18 @@ impl ComputedStyle {
                 *style.border_width.side(side) = 0.0;
             }
         }
-        if parent.blockifies || root_font_size.is_none() {
-            style.display = style.display.blockify();
+        if style.position.leaves_flow() || root_font_size.is_none() {
+            style.float = Float::None;
+        }
+        style.is_item = parent.blockifies;
+        if style.is_item
+            || style.position.leaves_flow()
+            || style.float != Float::None
+            || root_font_size.is_none()
+        {
+            let display = style.display.blockify();
+            style.was_inline = display != style.display;
+            style.display = display;
         }
         style.blockifies = match style.display {
             Display::Flex | Display::InlineFlex => true,
@@ -275,6 +314,24 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// Whether this is painted as a unit, with its own order of layers:
+    /// <https://drafts.csswg.org/css-position/#stacking-context>
+    pub fn is_stacking_context(&self) -> bool {
+        self.opacity < 1.0
+            || matches!(self.position, Position::Fixed | Position::Sticky)
+            || (self.z_index.is_some() && (self.position != Position::Static || self.is_item))
+    }
+
+    /// Whether absolutely positioned descendants are placed relative to this.
+    pub fn contains_absolute(&self) -> bool {
+        self.position != Position::Static || self.contains_fixed()
+    }
+
+    /// The same for `position: fixed`.
+    pub fn contains_fixed(&self) -> bool {
+        false
+    }
+
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
         let property = declaration.property;
         if property == Longhand::Custom {
@@ -292,6 +349,8 @@ impl ComputedStyle {
                 | Longhand::WhiteSpace
                 | Longhand::ListStyle
                 | Longhand::Visibility
+                | Longhand::TextIndent
+                | Longhand::PointerEvents
         );
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
@@ -312,6 +371,9 @@ impl ComputedStyle {
         let font_size = self.font_size;
         let size = || match value {
             Value::Length(length) => Size::Fixed(context.length(length, font_size)),
+            Value::MinContent => Size::MinContent,
+            Value::MaxContent => Size::MaxContent,
+            Value::FitContent => Size::FitContent,
             _ => Size::Auto,
         };
         let length = || match value {
@@ -367,7 +429,10 @@ impl ComputedStyle {
                 self.line_through = *line_through;
             }
             (Longhand::Display, Value::Display(display)) => self.display = *display,
-            (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = *align,
+            (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = align.clone(),
+            (Longhand::VerticalAlign, Value::Raise(length)) => {
+                self.vertical_align = VerticalAlign::Raise(context.length(length, font_size));
+            }
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
@@ -385,6 +450,21 @@ impl ComputedStyle {
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
             (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.ellipsis = *ellipsis,
             (Longhand::Visibility, Value::Flag(visible)) => self.visible = *visible,
+            (Longhand::Position, Value::Position(position)) => self.position = *position,
+            (Longhand::ZIndex, Value::Number(n)) => self.z_index = Some(*n as i32),
+            (Longhand::ZIndex, _) => self.z_index = None,
+            (Longhand::Clip, Value::Clip(edges)) => {
+                let px = |edge: &Option<Length>| {
+                    edge.as_ref().map(|length| context.length(length, font_size).resolve(0.0))
+                };
+                self.clip = Some(edges.each_ref().map(px).into());
+            }
+            (Longhand::Clip, _) => self.clip = None,
+            (Longhand::Opacity, Value::Number(n)) => self.opacity = n.clamp(0.0, 1.0),
+            (Longhand::PointerEvents, Value::Flag(on)) => self.pointer_events = *on,
+            (Longhand::Float, Value::Float(float)) => self.float = *float,
+            (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
+            (Longhand::TextIndent, _) => self.text_indent = length(),
             (Longhand::Width, _) => self.width = size(),
             (Longhand::Height, _) => self.height = size(),
             (Longhand::MinWidth, _) => self.min_width = size(),
@@ -427,7 +507,7 @@ impl ComputedStyle {
                 self.underline = from.underline;
                 self.line_through = from.line_through;
             }
-            Longhand::VerticalAlign => self.vertical_align = from.vertical_align,
+            Longhand::VerticalAlign => self.vertical_align = from.vertical_align.clone(),
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::ListStyle => self.list_style = from.list_style,
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
@@ -450,6 +530,14 @@ impl ComputedStyle {
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
             Longhand::TextOverflow => self.ellipsis = from.ellipsis,
             Longhand::Visibility => self.visible = from.visible,
+            Longhand::Position => self.position = from.position,
+            Longhand::ZIndex => self.z_index = from.z_index,
+            Longhand::Clip => self.clip = from.clip.clone(),
+            Longhand::Opacity => self.opacity = from.opacity,
+            Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::Float => self.float = from.float,
+            Longhand::Clear => self.clear = from.clear,
+            Longhand::TextIndent => self.text_indent = from.text_indent.clone(),
             Longhand::Width => self.width = from.width.clone(),
             Longhand::Height => self.height = from.height.clone(),
             Longhand::MinWidth => self.min_width = from.min_width.clone(),

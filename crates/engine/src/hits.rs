@@ -1,0 +1,70 @@
+//! What is under the mouse. Painting records an area for everything a point
+//! can hit, so the last one that has the point is also the one on top.
+
+use spook_dom::NodeId;
+
+/// Rounded corners are ignored.
+type Rect = [f32; 4];
+
+#[derive(Default)]
+pub struct HitMap {
+    areas: Vec<Area>,
+    pub clips: Vec<Clip>,
+    pub spaces: Vec<Space>,
+}
+
+struct Area {
+    rect: Rect,
+    node: NodeId,
+    clip: Option<u32>,
+    space: Option<u32>,
+}
+
+/// Something that hides content outside of it. `parent` is the next one around.
+pub struct Clip {
+    pub parent: Option<u32>,
+    pub rect: Rect,
+    pub radii: [[f32; 2]; 4],
+    pub space: Option<u32>,
+}
+
+/// A coordinate system inside another one, or inside the page's.
+pub enum Space {
+    /// Does not scroll with the page.
+    Fixed,
+}
+
+fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
+    point[0] >= x && point[1] >= y && point[0] < x + width && point[1] < y + height
+}
+
+impl HitMap {
+    pub fn add(&mut self, rect: Rect, node: NodeId, clip: Option<u32>, space: Option<u32>) {
+        self.areas.push(Area { rect, node, clip, space });
+    }
+
+    /// The topmost node at a point in the window.
+    pub fn find(&self, window: [f32; 2], scroll: f32) -> Option<NodeId> {
+        let page = [window[0], window[1] + scroll];
+        let points: Vec<[f32; 2]> = self
+            .spaces
+            .iter()
+            .map(|space| match space {
+                Space::Fixed => window,
+            })
+            .collect();
+        let point = |space: Option<u32>| space.map_or(page, |space| points[space as usize]);
+        let shown = |mut clip: Option<u32>| {
+            while let Some(index) = clip {
+                let around = &self.clips[index as usize];
+                if !contains(around.rect, point(around.space)) {
+                    return false;
+                }
+                clip = around.parent;
+            }
+            true
+        };
+        let area = self.areas.iter().rev().find(|a| contains(a.rect, point(a.space)) && shown(a.clip))?;
+        Some(area.node)
+    }
+}

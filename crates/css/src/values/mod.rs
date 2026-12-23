@@ -81,14 +81,18 @@ impl LengthPercentage {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Size {
     Auto,
+    MinContent,
+    MaxContent,
+    /// As wide as the content, up to the space there is.
+    FitContent,
     Fixed(LengthPercentage),
 }
 
 impl Size {
     pub fn resolve(&self, basis: f32) -> Option<f32> {
         match self {
-            Self::Auto => None,
             Self::Fixed(length) => Some(length.resolve(basis)),
+            _ => None,
         }
     }
 
@@ -139,6 +143,37 @@ pub enum BorderStyle {
     Outset,
 }
 
+/// <https://drafts.csswg.org/css-position/#position-property>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+impl Position {
+    /// Whether the boxes around this one are laid out as if it did not exist.
+    pub fn leaves_flow(self) -> bool {
+        matches!(self, Self::Absolute | Self::Fixed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+/// Which floats a box stays below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clear {
+    pub left: bool,
+    pub right: bool,
+}
+
 /// What happens to content that sticks out of a box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
@@ -186,13 +221,22 @@ pub enum TextAlign {
     Start,
     Center,
     End,
+    Justify,
 }
 
-/// Only applied to inline-blocks and images for now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerticalAlign {
     Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
     Middle,
+    Top,
+    Bottom,
+    /// Above the baseline. Percentages are of the line height.
+    Raise(LengthPercentage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

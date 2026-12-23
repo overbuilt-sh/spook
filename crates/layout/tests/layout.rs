@@ -9,7 +9,8 @@ struct FixedFont;
 
 impl TextShaper for FixedFont {
     fn metrics(&self, font: &FontRequest) -> FontMetrics {
-        FontMetrics { ascent: font.size * 0.75, descent: font.size * 0.25, line_gap: 0.0 }
+        let size = font.size;
+        FontMetrics { ascent: size * 0.75, descent: size * 0.25, line_gap: 0.0, x_height: size / 2.0 }
     }
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
         Rc::new(ShapedText { width: text.chars().count() as f32 * font.size / 2.0, runs: vec![] })
@@ -176,6 +177,77 @@ fn overflow_keeps_margins_inside() {
     assert_eq!(boxes("p{margin:10px}", html, "t")[0], [0.0, 10.0, 200.0, 20.0]);
     assert_eq!(boxes("p{margin:10px} #t{overflow:hidden}", html, "t")[0], [0.0, 0.0, 200.0, 40.0]);
     assert_eq!(boxes("p{margin:10px} #t{display:flow-root}", html, "t")[0][3], 40.0);
+}
+
+#[test]
+fn relative_boxes_move_without_making_room() {
+    let html = "<div id=t>a</div><div id=u>b</div>";
+    assert_eq!(boxes("#t{position:relative;top:5px;left:10%}", html, "t")[0], [20.0, 5.0, 200.0, 20.0]);
+    assert_eq!(boxes("#t{position:relative;bottom:5px}", html, "u")[0][1], 20.0);
+    let css = "b{position:relative;left:5px}";
+    assert_eq!(texts(css, "<p>aa<b>bb</b>cc").iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 25.0, 40.0]);
+}
+
+#[test]
+fn absolute_boxes_follow_their_containing_block() {
+    let html = "<div id=c><div><div id=t>ab</div></div></div>";
+    let place = |css: &str| {
+        let css = format!(
+            "#c{{position:relative;margin:10px;border:2px solid;padding:3px;height:50px}} #t{{position:absolute;{css}}}"
+        );
+        boxes(&css, html, "t")[0]
+    };
+    // Without offsets it stays where it would have been.
+    assert_eq!(place(""), [15.0, 15.0, 20.0, 20.0]);
+    assert_eq!(place("top:0;left:0"), [12.0, 12.0, 20.0, 20.0]);
+    assert_eq!(place("bottom:0;right:0"), [168.0, 48.0, 20.0, 20.0]);
+    assert_eq!(place("inset:5px"), [17.0, 17.0, 166.0, 46.0]);
+    assert_eq!(place("inset:0;width:50%;height:50%;margin:auto"), [56.0, 26.0, 88.0, 28.0]);
+    assert_eq!(boxes("#t{position:absolute;bottom:0}", html, "t")[0][1], 80.0);
+    // It takes no room, and makes the page longer.
+    assert_eq!(boxes("#t{position:absolute}", html, "c")[0][3], 0.0);
+    assert_eq!(run("#t{position:absolute;top:300px}", html).1.height, 320.0);
+    assert_eq!(run("#t{position:fixed;top:300px}", html).1.height, 100.0);
+}
+
+#[test]
+fn absolute_boxes_in_text_and_flex_containers() {
+    let html = "<p>aa <span id=s>bb<i id=t>cc</i></span> dd";
+    assert_eq!(boxes("#t{position:absolute}", html, "t")[0], [50.0, 0.0, 20.0, 20.0]);
+    assert_eq!(
+        boxes("#t{position:absolute;display:block;left:0} #s{position:relative}", html, "t")[0][0],
+        30.0
+    );
+    let html = "<div id=c><div>a</div><div id=t>bb</div></div>";
+    let css =
+        "#c{display:flex;height:60px;justify-content:center;align-items:flex-end} #t{position:absolute}";
+    assert_eq!(boxes(css, html, "t")[0], [90.0, 40.0, 20.0, 20.0]);
+}
+
+#[test]
+fn vertical_alignment() {
+    let css =
+        |align: &str| format!("b{{display:inline-block;width:10px;height:40px;vertical-align:{align}}}");
+    let top = |align: &str| boxes(&css(align), "<p>a<b id=t></b>", "t")[0][1];
+    let text = |align: &str| texts(&css(align), "<p>a<b id=t></b>")[0][1];
+    assert_eq!([top("baseline"), text("baseline")], [0.0, 25.0]);
+    assert_eq!([top("top"), text("top")], [0.0, 0.0]);
+    assert_eq!([top("bottom"), text("bottom")], [0.0, 20.0]);
+    assert_eq!([top("text-top"), text("text-top")], [0.0, 0.0]);
+    assert_eq!([top("middle"), text("middle")], [0.0, 10.0]);
+    assert_eq!([top("-5px"), text("-5px")], [0.0, 20.0]);
+    // Inline boxes are aligned with their parent, not with the line.
+    let lines = texts("i{vertical-align:10px}", "<p>a<i>b<i>c");
+    assert_eq!(lines.iter().map(|l| l[1]).collect::<Vec<_>>(), [20.0, 10.0, 0.0]);
+}
+
+#[test]
+fn text_indent_and_justify() {
+    let html = "<p>aaaa bbbb cccc dddd eeee ffff";
+    assert_eq!(texts("p{text-indent:30px}", html)[0][0], 30.0);
+    let words = texts("p{text-align:justify;width:190px}", "<p>aaaa bbbb cccc dddddddd eeee");
+    assert_eq!(words[2], [150.0, 0.0, 40.0, 20.0]);
+    assert_eq!(words[4][0], 90.0);
 }
 
 #[test]

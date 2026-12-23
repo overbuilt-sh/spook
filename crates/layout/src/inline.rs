@@ -5,8 +5,9 @@
 
 use crate::block::{Contents, Intrinsic, Layout};
 use crate::boxes::{BoxNode, InlineItem};
+use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Edges, LineHeight, TextAlign, VerticalAlign};
+use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, FontRequest, ShapedText};
 use std::ops::Range;
@@ -29,24 +30,27 @@ type Style = Rc<ComputedStyle>;
 
 enum Event<'a> {
     Text { range: Range<usize>, node: Option<NodeId>, style: Style },
-    Open { node: NodeId, style: Style },
-    Close,
+    Open { node: NodeId, style: Style, start: bool },
+    Close { end: bool },
     Atomic { node: &'a BoxNode, end: usize },
+    OutOfFlow(&'a Rc<BoxNode>),
 }
 
 /// Something on a line. `Open` and `Close` mark the edges of inline boxes.
 enum Piece {
     Text { text: String, shaped: Rc<ShapedText>, node: Option<NodeId>, style: Style },
-    Open { node: NodeId, style: Style },
-    Close { style: Style },
+    Open { node: NodeId, style: Style, start: bool },
+    Close { style: Style, end: bool },
     Atomic(Atomic),
+    OutOfFlow(Rc<BoxNode>),
 }
 
 struct Atomic {
+    /// Size of the margin box, and where its baseline is from the top.
     width: f32,
-    /// Extent of the margin box around the baseline.
-    ascent: f32,
-    descent: f32,
+    height: f32,
+    baseline: f32,
+    align: VerticalAlign,
     /// Positioned relative to its margin box. Absent when only measuring.
     fragment: Option<Fragment>,
 }
@@ -59,16 +63,20 @@ struct Chunk {
     trailing: f32,
     /// The line must end after this chunk.
     forced: bool,
+    /// Whether this is enough to make a line exist.
+    solid: bool,
 }
 
+/// An inline box that is being filled.
 struct OpenBox {
     node: NodeId,
     style: Style,
-    /// Its fragment in the current line, reserved so it paints under its text.
-    index: usize,
-    start: f32,
-    /// Whether this line holds the box's left edge.
+    metrics: FontMetrics,
+    /// Whether the current line holds the box's left edge.
     first: bool,
+    start: f32,
+    baseline: f32,
+    children: Vec<Fragment>,
 }
 
 /// Horizontal margin, border and padding at the start or end of an inline box.
@@ -77,14 +85,20 @@ struct InlineEdge {
     inset: f32,
 }
 
-fn left_edge(style: &ComputedStyle, basis: f32) -> InlineEdge {
+fn left_edge(style: &ComputedStyle, basis: f32, start: bool) -> InlineEdge {
+    if !start {
+        return InlineEdge { margin: 0.0, inset: 0.0 };
+    }
     InlineEdge {
         margin: style.margin.left.resolve(basis).unwrap_or(0.0),
         inset: style.border_width.left + style.padding.left.resolve(basis),
     }
 }
 
-fn right_edge(style: &ComputedStyle, basis: f32) -> InlineEdge {
+fn right_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
+    if !end {
+        return InlineEdge { margin: 0.0, inset: 0.0 };
+    }
     InlineEdge {
         margin: style.margin.right.resolve(basis).unwrap_or(0.0),
         inset: style.border_width.right + style.padding.right.resolve(basis),
@@ -132,10 +146,11 @@ fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>) {
                 after_space = true;
                 events.push(Event::Text { range: start..text.len(), node: None, style: style.clone() });
             }
-            InlineItem::Open { node, style } => {
-                events.push(Event::Open { node: *node, style: style.clone() });
+            InlineItem::Open { node, style, start } => {
+                events.push(Event::Open { node: *node, style: style.clone(), start: *start });
             }
-            InlineItem::Close => events.push(Event::Close),
+            InlineItem::Close { end } => events.push(Event::Close { end: *end }),
+            InlineItem::OutOfFlow(node) => events.push(Event::OutOfFlow(node)),
             InlineItem::Atomic(node) => {
                 text.push(OBJECT_REPLACEMENT);
                 after_space = false;
@@ -151,7 +166,7 @@ impl Layout<'_> {
     /// padding and margins.
     fn chunks(&self, items: &[InlineItem], basis: f32, atomic: &dyn Fn(&BoxNode) -> Atomic) -> Vec<Chunk> {
         let (text, events) = collect(items);
-        if text.is_empty() {
+        if events.is_empty() {
             return Vec::new();
         }
         let mut breaks = linebreaks(&text).peekable();
@@ -162,7 +177,12 @@ impl Layout<'_> {
         let mut broken = false;
         let mut open: Vec<Style> = Vec::new();
         for event in events {
-            if broken && !matches!(event, Event::Close) {
+            let stays = match event {
+                Event::Close { .. } => true,
+                Event::OutOfFlow(_) => !chunk.forced,
+                _ => false,
+            };
+            if broken && !stays {
                 chunks.push(std::mem::take(&mut chunk));
                 broken = false;
             }
@@ -196,34 +216,40 @@ impl Layout<'_> {
                             node,
                             style: style.clone(),
                         });
+                        chunk.solid = true;
                         chunk.forced |= forced;
                         broken = forced || (next.is_some() && style.white_space.wraps());
                         start = end;
                     }
                 }
-                Event::Open { node, style } => {
-                    let edge = left_edge(&style, basis);
+                Event::Open { node, style, start } => {
+                    let edge = left_edge(&style, basis, start);
                     chunk.width += edge.margin + edge.inset;
+                    // <https://drafts.csswg.org/css2/visuren.html#phantom-line-box>
+                    chunk.solid |= edge.margin != 0.0 || edge.inset != 0.0;
                     open.push(style.clone());
-                    chunk.pieces.push(Piece::Open { node, style });
+                    chunk.pieces.push(Piece::Open { node, style, start });
                 }
-                Event::Close => {
+                Event::Close { end } => {
                     let Some(style) = open.pop() else { continue };
-                    let edge = right_edge(&style, basis);
-                    if edge.margin + edge.inset != 0.0 {
+                    let edge = right_edge(&style, basis, end);
+                    if edge.margin != 0.0 || edge.inset != 0.0 {
                         chunk.trailing = 0.0;
+                        chunk.solid = true;
                     }
                     chunk.width += edge.margin + edge.inset;
-                    chunk.pieces.push(Piece::Close { style });
+                    chunk.pieces.push(Piece::Close { style, end });
                 }
                 Event::Atomic { node, end } => {
                     let atomic = atomic(node);
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
+                    chunk.solid = true;
                     chunk.pieces.push(Piece::Atomic(atomic));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
+                Event::OutOfFlow(node) => chunk.pieces.push(Piece::OutOfFlow(node.clone())),
             }
         }
         chunks.push(chunk);
@@ -232,14 +258,15 @@ impl Layout<'_> {
 
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
-    pub fn intrinsic_inline(&self, items: &[InlineItem], intrinsic: Intrinsic) -> f32 {
+    pub fn intrinsic_inline(&self, items: &[InlineItem], indent: f32, intrinsic: Intrinsic) -> f32 {
         let measure = |node: &BoxNode| Atomic {
             width: self.outer_intrinsic(node, intrinsic),
-            ascent: 0.0,
-            descent: 0.0,
+            height: 0.0,
+            baseline: 0.0,
+            align: VerticalAlign::Baseline,
             fragment: None,
         };
-        let (mut widest, mut line, mut trailing) = (0.0f32, 0.0, 0.0);
+        let (mut widest, mut line, mut trailing) = (0.0f32, indent, 0.0);
         for chunk in self.chunks(items, 0.0, &measure) {
             line += chunk.width;
             trailing = chunk.trailing;
@@ -252,63 +279,59 @@ impl Layout<'_> {
         widest.max(line - trailing).max(0.0)
     }
 
-    pub fn inline(&self, items: &[InlineItem], width: f32, block: &Style) -> Contents {
+    pub fn inline(&self, items: &[InlineItem], width: f32, height: Option<f32>, block: &Style) -> Contents {
         let atomic = |node: &BoxNode| {
             let mut laid = self.inline_block(node, width);
             let margin = laid.margin;
             laid.fragment.rect.x = margin.left;
             laid.fragment.rect.y = margin.top;
-            let height = margin.top + laid.fragment.rect.height + margin.bottom;
-            let ascent = match node.style.vertical_align {
-                VerticalAlign::Baseline => laid.last_baseline.map_or(height, |b| margin.top + b),
-                // Centered on the middle of a lowercase letter, taken as half an em tall.
-                VerticalAlign::Middle => height / 2.0 + block.font_size / 4.0,
-            };
+            laid.fragment.shift(relative_offset(&node.style, width, height));
+            let outer = margin.top + laid.fragment.rect.height + margin.bottom;
+            // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
+            let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
+            let baseline = laid.last_baseline.filter(|_| !scrolls);
             Atomic {
                 width: margin.left + laid.fragment.rect.width + margin.right,
-                ascent,
-                descent: height - ascent,
+                height: outer,
+                baseline: baseline.map_or(outer, |b| margin.top + b),
+                align: node.style.vertical_align.clone(),
                 fragment: Some(laid.fragment),
             }
         };
-        let mut lines = Lines { layout: self, block, width, contents: Contents::default(), open: Vec::new() };
+        let strut = self.extent(block);
+        let indent = block.text_indent.resolve(width);
+        let contents = Contents::default();
+        let mut lines =
+            Lines { layout: self, block, strut, width, height, indent, contents, open: Vec::new() };
         let mut line: Vec<Chunk> = Vec::new();
-        let mut used = 0.0;
+        let mut used = indent;
+        let mut solid = false;
         for chunk in self.chunks(items, width, &atomic) {
-            if !line.is_empty() && used + chunk.width - chunk.trailing > width + 0.01 {
-                lines.finish(std::mem::take(&mut line));
+            if solid && used + chunk.width - chunk.trailing > width + 0.01 {
+                lines.finish(std::mem::take(&mut line), false);
                 used = 0.0;
+                solid = false;
             }
             used += chunk.width;
+            solid |= chunk.solid;
             let forced = chunk.forced;
             line.push(chunk);
             if forced {
-                lines.finish(std::mem::take(&mut line));
+                lines.finish(std::mem::take(&mut line), true);
                 used = 0.0;
+                solid = false;
             }
         }
         if !line.is_empty() {
-            lines.finish(line);
+            lines.finish(line, true);
         }
         lines.contents
     }
-}
 
-/// Places finished lines one below the other.
-struct Lines<'a> {
-    layout: &'a Layout<'a>,
-    block: &'a Style,
-    width: f32,
-    contents: Contents,
-    /// Inline boxes that continue onto the next line.
-    open: Vec<OpenBox>,
-}
-
-impl Lines<'_> {
     /// Font metrics, and how far a line holding this text extends above and
     /// below the baseline once `line-height` is applied.
-    fn extent(&self, style: &ComputedStyle) -> (FontMetrics, f32, f32) {
-        let metrics = self.layout.shaper.metrics(&font_request(style));
+    fn extent(&self, style: &ComputedStyle) -> Extent {
+        let metrics = self.shaper.metrics(&font_request(style));
         let content = metrics.ascent + metrics.descent;
         let height = match style.line_height {
             LineHeight::Normal => content + metrics.line_gap,
@@ -316,54 +339,216 @@ impl Lines<'_> {
             LineHeight::Px(px) => px,
         };
         let above = metrics.ascent + (height - content) / 2.0;
-        (metrics, above, height - above)
+        Extent { metrics, above, below: height - above }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Extent {
+    metrics: FontMetrics,
+    above: f32,
+    below: f32,
+}
+
+/// Boxes on a line whose baselines are tied to each other. The first group is
+/// the line itself; `vertical-align: top` and `bottom` start others.
+struct Group {
+    align: VerticalAlign,
+    above: f32,
+    below: f32,
+    baseline: f32,
+}
+
+impl Group {
+    fn include(&mut self, shift: f32, above: f32, below: f32) {
+        self.above = self.above.max(above - shift);
+        self.below = self.below.max(below + shift);
+    }
+}
+
+/// How far an inline box's baseline is below that of its group.
+#[derive(Clone, Copy)]
+struct Level {
+    group: usize,
+    shift: f32,
+    metrics: FontMetrics,
+    font_size: f32,
+}
+
+/// Places finished lines one below the other.
+struct Lines<'a> {
+    layout: &'a Layout<'a>,
+    block: &'a Style,
+    /// What the block's own font asks of every line.
+    strut: Extent,
+    width: f32,
+    /// The block's height if it does not depend on the content.
+    height: Option<f32>,
+    /// Space before the next line, which only the first one has.
+    indent: f32,
+    contents: Contents,
+    /// Inline boxes that continue onto the next line.
+    open: Vec<OpenBox>,
+}
+
+impl Lines<'_> {
+    fn advance(&self, piece: &Piece) -> f32 {
+        let edge = match piece {
+            Piece::Text { shaped, .. } => return shaped.width,
+            Piece::Atomic(atomic) => return atomic.width,
+            Piece::OutOfFlow(_) => return 0.0,
+            Piece::Open { style, start, .. } => left_edge(style, self.width, *start),
+            Piece::Close { style, end } => right_edge(style, self.width, *end),
+        };
+        edge.margin + edge.inset
     }
 
-    fn finish(&mut self, chunks: Vec<Chunk>) {
+    /// Puts a box in a group, and works out its place in there.
+    fn align(
+        &self,
+        align: &VerticalAlign,
+        parent: Level,
+        [above, below]: [f32; 2],
+        metrics: FontMetrics,
+        style: Option<&ComputedStyle>,
+        groups: &mut Vec<Group>,
+    ) -> Level {
+        let own = parent.shift;
+        let shift = match align {
+            VerticalAlign::Baseline => own,
+            // How much is up to us. These are common choices.
+            VerticalAlign::Sub => own + parent.font_size / 5.0 + 1.0,
+            VerticalAlign::Super => own - parent.font_size / 3.0 - 1.0,
+            VerticalAlign::TextTop => own - parent.metrics.ascent + above,
+            VerticalAlign::TextBottom => own + parent.metrics.descent - below,
+            VerticalAlign::Middle => own - parent.metrics.x_height / 2.0 + (above - below) / 2.0,
+            VerticalAlign::Raise(length) => own - length.resolve(above + below),
+            VerticalAlign::Top | VerticalAlign::Bottom => {
+                groups.push(Group { align: align.clone(), above, below, baseline: 0.0 });
+                let font_size = style.map_or(0.0, |style| style.font_size);
+                return Level { group: groups.len() - 1, shift: 0.0, metrics, font_size };
+            }
+        };
+        groups[parent.group].include(shift, above, below);
+        let font_size = style.map_or(0.0, |style| style.font_size);
+        Level { group: parent.group, shift, metrics, font_size }
+    }
+
+    /// Vertical positions for everything on a line, in the order its open
+    /// boxes, `Open` pieces and atomic pieces come. Also returns its height.
+    /// <https://drafts.csswg.org/css2/visudet.html#line-height>
+    fn levels(&self, pieces: &[Piece]) -> (Vec<Group>, Vec<Level>, f32) {
+        let Extent { metrics, above, below } = self.strut;
+        let mut groups = vec![Group { align: VerticalAlign::Baseline, above, below, baseline: 0.0 }];
+        let mut stack = vec![Level { group: 0, shift: 0.0, metrics, font_size: self.block.font_size }];
+        let mut levels = Vec::new();
+        let enter = |style: &Style, stack: &mut Vec<Level>, groups: &mut Vec<Group>| {
+            let Extent { metrics, above, below } = self.layout.extent(style);
+            let parent = stack[stack.len() - 1];
+            let level =
+                self.align(&style.vertical_align, parent, [above, below], metrics, Some(style), groups);
+            stack.push(level);
+            level
+        };
+        for open in &self.open {
+            levels.push(enter(&open.style, &mut stack, &mut groups));
+        }
+        for piece in pieces {
+            match piece {
+                Piece::Open { style, .. } => levels.push(enter(style, &mut stack, &mut groups)),
+                Piece::Close { .. } => _ = stack.pop(),
+                Piece::Atomic(atomic) => {
+                    let extent = [atomic.baseline, atomic.height - atomic.baseline];
+                    let parent = stack[stack.len() - 1];
+                    levels.push(self.align(&atomic.align, parent, extent, metrics, None, &mut groups));
+                }
+                Piece::Text { .. } | Piece::OutOfFlow(_) => {}
+            }
+        }
+        // Boxes aligned to the edges only matter if they are taller than the rest.
+        let (mut above, mut below) = (groups[0].above, groups[0].below);
+        let tallest =
+            |align| groups.iter().filter(|g| g.align == align).map(|g| g.above + g.below).fold(0.0, f32::max);
+        below = below.max(tallest(VerticalAlign::Top) - above);
+        above = above.max(tallest(VerticalAlign::Bottom) - below);
+        let height = above + below;
+        for group in &mut groups {
+            group.baseline = match group.align {
+                VerticalAlign::Top => group.above,
+                VerticalAlign::Bottom => height - group.below,
+                _ => above,
+            };
+        }
+        (groups, levels, height)
+    }
+
+    /// Places a line. `last` lines are not justified.
+    fn finish(&mut self, chunks: Vec<Chunk>, last: bool) {
+        let solid = chunks.iter().any(|chunk| chunk.solid);
         let mut pieces: Vec<Piece> = chunks.into_iter().flat_map(|c| c.pieces).collect();
         self.trim_end(&mut pieces);
         if self.block.ellipsis {
             self.truncate(&mut pieces);
         }
-
-        // The block's own font sets a minimum height for every line.
-        let (_, mut above, mut below) = self.extent(self.block);
-        for piece in &pieces {
-            let (a, b) = match piece {
-                Piece::Text { style, .. } => {
-                    let (_, a, b) = self.extent(style);
-                    (a, b)
-                }
-                Piece::Atomic(atomic) => (atomic.ascent, atomic.descent),
-                Piece::Open { .. } | Piece::Close { .. } => continue,
-            };
-            above = above.max(a);
-            below = below.max(b);
-        }
         let top = self.contents.height;
-        let baseline = top + above;
+        let (groups, levels, height) = self.levels(&pieces);
+        let mut levels = levels.into_iter();
+        // The first line of a box that is only there to hold others has no height.
+        let bottom = if solid { top + height } else { top };
 
-        let mut fragments: Vec<Fragment> = Vec::new();
-        let mut x = 0.0;
-        for index in 0..self.open.len() {
-            self.open[index].index = fragments.len();
-            self.open[index].start = 0.0;
-            self.open[index].first = false;
-            let (node, style) = (self.open[index].node, self.open[index].style.clone());
-            fragments.push(self.placeholder(node, &style));
+        let indent = std::mem::take(&mut self.indent);
+        let used: f32 = indent + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>();
+        let spare = (self.width - used).max(0.0);
+        let mut x = indent;
+        let mut gap = 0.0;
+        match self.block.text_align {
+            TextAlign::Start => {}
+            TextAlign::Center => x += spare / 2.0,
+            TextAlign::End => x += spare,
+            TextAlign::Justify if last => {}
+            TextAlign::Justify => {
+                let gaps = pieces.iter().filter(|piece| ends_in_space(piece)).count();
+                gap = if gaps > 0 { spare / gaps as f32 } else { 0.0 };
+            }
         }
+
+        // Everything is placed relative to the block first. Boxes make their
+        // children relative to themselves when they close.
+        let mut fragments: Vec<Fragment> = Vec::new();
+        let mut open = std::mem::take(&mut self.open);
+        for open in &mut open {
+            let baseline = levels.next().map_or(0.0, |l| top + groups[l.group].baseline + l.shift);
+            (open.first, open.start, open.baseline) = (false, x, baseline);
+        }
+        let own_baseline = top + groups[0].baseline;
         for piece in pieces {
+            let baseline = open.last().map_or(own_baseline, |open| open.baseline);
+            let gap = if ends_in_space(&piece) { gap } else { 0.0 };
+            // Text nearly always has the style of the box around it.
+            let (own, metrics) = match open.last() {
+                Some(open) => (open.style.clone(), open.metrics),
+                None => (self.block.clone(), self.strut.metrics),
+            };
+            let siblings = match open.last_mut() {
+                Some(open) => &mut open.children,
+                None => &mut fragments,
+            };
             match piece {
                 Piece::Text { shaped, node, style, .. } => {
-                    let (metrics, ..) = self.extent(&style);
+                    let metrics = if Rc::ptr_eq(&own, &style) {
+                        metrics
+                    } else {
+                        self.layout.shaper.metrics(&font_request(&style))
+                    };
                     let width = shaped.width;
-                    fragments.push(Fragment {
+                    siblings.push(Fragment {
                         node,
                         style,
                         rect: Rect {
                             x,
                             y: baseline - metrics.ascent,
-                            width,
+                            // Underlines continue through the gap.
+                            width: width + gap,
                             height: metrics.ascent + metrics.descent,
                         },
                         border: Edges::default(),
@@ -371,79 +556,83 @@ impl Lines<'_> {
                         content: FragmentContent::Text { shaped, metrics },
                         children: Vec::new(),
                     });
-                    x += width;
+                    x += width + gap;
                 }
                 Piece::Atomic(atomic) => {
-                    if let Some(mut fragment) = atomic.fragment {
-                        fragment.rect = fragment.rect.translate(x, baseline - atomic.ascent);
-                        fragments.push(fragment);
+                    let level = levels.next();
+                    if let (Some(mut fragment), Some(level)) = (atomic.fragment, level) {
+                        let baseline = top + groups[level.group].baseline + level.shift;
+                        fragment.shift([x, baseline - atomic.baseline]);
+                        siblings.push(fragment);
                     }
                     x += atomic.width;
                 }
-                Piece::Open { node, style } => {
-                    let edge = left_edge(&style, self.width);
+                Piece::OutOfFlow(node) => {
+                    // A block would have started a line of its own.
+                    let (x, y) = match node.style.was_inline {
+                        true => (x, top),
+                        false if x > indent => (0.0, bottom),
+                        false => (0.0, top),
+                    };
+                    let width = if node.style.was_inline { 0.0 } else { self.width };
+                    siblings.push(placeholder(&node, Rect { x, y, width, height: 0.0 }, [0.0; 2]));
+                }
+                Piece::Open { node, style, start } => {
+                    let edge = left_edge(&style, self.width, start);
                     x += edge.margin;
-                    let index = fragments.len();
-                    fragments.push(self.placeholder(node, &style));
-                    self.open.push(OpenBox { node, style, index, start: x, first: true });
+                    let Some(level) = levels.next() else { continue };
+                    open.push(OpenBox {
+                        node,
+                        style,
+                        metrics: level.metrics,
+                        first: start,
+                        start: x,
+                        baseline: top + groups[level.group].baseline + level.shift,
+                        children: Vec::new(),
+                    });
                     x += edge.inset;
                 }
-                Piece::Close { style } => {
-                    let edge = right_edge(&style, self.width);
+                Piece::Close { style, end } => {
+                    let edge = right_edge(&style, self.width, end);
                     x += edge.inset;
-                    if let Some(open) = self.open.pop() {
-                        self.close(&open, x, baseline, true, &mut fragments);
+                    if let Some(mut closed) = open.pop() {
+                        let fragment = self.close(&mut closed, x, end);
+                        open.last_mut().map_or(&mut fragments, |parent| &mut parent.children).push(fragment);
                     }
                     x += edge.margin;
                 }
             }
         }
-        for open in &self.open {
-            self.close(open, x, baseline, false, &mut fragments);
+        for index in (0..open.len()).rev() {
+            let fragment = self.close(&mut open[index], x, false);
+            let parent = index.checked_sub(1).map(|parent| &mut open[parent].children);
+            parent.unwrap_or(&mut fragments).push(fragment);
         }
+        self.open = open;
 
-        let spare = (self.width - x).max(0.0);
-        let shift = match self.block.text_align {
-            TextAlign::Start => 0.0,
-            TextAlign::Center => spare / 2.0,
-            TextAlign::End => spare,
-        };
-        for fragment in &mut fragments {
-            fragment.rect.x += shift;
-        }
         self.contents.fragments.append(&mut fragments);
-        self.contents.height = top + above + below;
-        self.contents.first_baseline.get_or_insert(baseline);
-        self.contents.last_baseline = Some(baseline);
+        self.contents.height = bottom;
+        if solid {
+            self.contents.first_baseline.get_or_insert(own_baseline);
+            self.contents.last_baseline = Some(own_baseline);
+        }
     }
 
     /// Replaces the end of a line that is too long with an ellipsis:
     /// <https://drafts.csswg.org/css-overflow/#text-overflow>
     fn truncate(&self, pieces: &mut Vec<Piece>) {
         let shaper = self.layout.shaper;
-        let advance = |piece: &Piece| match piece {
-            Piece::Text { shaped, .. } => shaped.width,
-            Piece::Atomic(atomic) => atomic.width,
-            Piece::Open { style, .. } => {
-                let edge = left_edge(style, self.width);
-                edge.margin + edge.inset
-            }
-            Piece::Close { style } => {
-                let edge = right_edge(style, self.width);
-                edge.margin + edge.inset
-            }
-        };
-        if pieces.iter().map(advance).sum::<f32>() <= self.width + 0.01 {
+        let mut used = self.indent;
+        if used + pieces.iter().map(|piece| self.advance(piece)).sum::<f32>() <= self.width + 0.01 {
             return;
         }
         let ellipsis = shaper.shape(&font_request(self.block), "…");
         let limit = self.width - ellipsis.width;
-        let mut used = 0.0;
         // The first letter or box stays, however little room there is.
         let mut first = true;
         let mut cut = pieces.len();
         for (index, piece) in pieces.iter_mut().enumerate() {
-            let end = used + advance(piece);
+            let end = used + self.advance(piece);
             match piece {
                 Piece::Text { text, shaped, style, .. } if end > limit => {
                     let request = font_request(style);
@@ -462,7 +651,7 @@ impl Lines<'_> {
                 }
                 Piece::Text { text, .. } => first &= text.is_empty(),
                 Piece::Atomic(_) => first = false,
-                Piece::Open { .. } | Piece::Close { .. } => {}
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
             }
             used = end;
         }
@@ -478,7 +667,7 @@ impl Lines<'_> {
                 opened -= 1;
                 false
             }
-            Piece::Close { .. } => true,
+            Piece::Close { .. } | Piece::OutOfFlow(_) => true,
             _ => false,
         });
         pieces.push(Piece::Text {
@@ -497,46 +686,51 @@ impl Lines<'_> {
             match piece {
                 Piece::Text { text, shaped, style, .. } => {
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
-                        *shaped = self.layout.shaper.shape(&font_request(style), text.trim_end_matches(' '));
+                        text.truncate(text.trim_end_matches(' ').len());
+                        *shaped = self.layout.shaper.shape(&font_request(style), text);
                     }
                     return;
                 }
                 Piece::Atomic(_) => return,
-                Piece::Open { .. } | Piece::Close { .. } => {}
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
             }
         }
     }
 
-    fn placeholder(&self, node: NodeId, style: &Style) -> Fragment {
-        Fragment {
-            node: Some(node),
-            style: style.clone(),
-            rect: Rect::default(),
-            border: Edges::default(),
-            ends: [true; 2],
-            content: FragmentContent::Box,
-            children: Vec::new(),
-        }
-    }
-
-    /// Gives an inline box's fragment its size, now that its end is known.
-    fn close(&self, open: &OpenBox, end: f32, baseline: f32, last: bool, fragments: &mut [Fragment]) {
+    /// Makes the fragment of an inline box, or of its part on one line, now
+    /// that its end is known.
+    fn close(&self, open: &mut OpenBox, end: f32, last: bool) -> Fragment {
         let style = &open.style;
-        let metrics = self.layout.shaper.metrics(&font_request(style));
-        let above = metrics.ascent + style.padding.top.resolve(self.width) + style.border_width.top;
-        let below = metrics.descent + style.padding.bottom.resolve(self.width) + style.border_width.bottom;
-        let fragment = &mut fragments[open.index];
-        fragment.rect = Rect {
+        let above = open.metrics.ascent + style.padding.top.resolve(self.width) + style.border_width.top;
+        let below =
+            open.metrics.descent + style.padding.bottom.resolve(self.width) + style.border_width.bottom;
+        let rect = Rect {
             x: open.start,
-            y: baseline - above,
+            y: open.baseline - above,
             width: (end - open.start).max(0.0),
             height: above + below,
         };
-        fragment.ends = [open.first, last];
-        fragment.border = Edges {
-            left: if open.first { style.border_width.left } else { 0.0 },
-            right: if last { style.border_width.right } else { 0.0 },
-            ..style.border_width
+        let mut children = std::mem::take(&mut open.children);
+        children.iter_mut().for_each(|child| child.shift([-rect.x, -rect.y]));
+        let mut fragment = Fragment {
+            node: Some(open.node),
+            style: style.clone(),
+            rect,
+            border: Edges {
+                left: if open.first { style.border_width.left } else { 0.0 },
+                right: if last { style.border_width.right } else { 0.0 },
+                ..style.border_width
+            },
+            ends: [open.first, last],
+            content: FragmentContent::Box,
+            children,
         };
+        fragment.shift(relative_offset(style, self.width, self.height));
+        fragment
     }
+}
+
+/// Whether a word is followed by a space that can grow to justify the line.
+fn ends_in_space(piece: &Piece) -> bool {
+    matches!(piece, Piece::Text { text, style, .. } if style.white_space.collapses_spaces() && text.ends_with(' '))
 }

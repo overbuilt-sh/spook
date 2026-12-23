@@ -4,14 +4,15 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: floats, positioning, grid, table layout, scrolling inside boxes,
-//! `vertical-align` and justified text.
+//! Known gaps: floats, grid, table layout, scrolling inside boxes,
+//! and right-to-left text.
 
 mod block;
 mod boxes;
 mod flex;
 mod fragment;
 mod inline;
+mod position;
 
 pub use fragment::{Clip, Fragment, FragmentContent, Rect};
 
@@ -32,7 +33,11 @@ pub fn layout(
     viewport: Viewport,
     shaper: &dyn TextShaper,
 ) -> LayoutTree {
-    let root = boxes::build(document, styles).map(|root| block::Layout { shaper }.root(&root, viewport));
-    let height = root.as_ref().map_or(0.0, |(_, bottom)| *bottom).max(viewport.height);
-    LayoutTree { root: root.map(|(fragment, _)| fragment), height }
+    let Some(root) = boxes::build(document, styles) else {
+        return LayoutTree { root: None, height: viewport.height };
+    };
+    let layout = block::Layout { shaper };
+    let (mut root, bottom) = layout.root(&root, viewport);
+    let end = layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(viewport));
+    LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height) }
 }

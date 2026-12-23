@@ -29,6 +29,8 @@ pub struct FontMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_gap: f32,
+    /// The height of a lowercase letter.
+    pub x_height: f32,
 }
 
 /// A font face as known to the [`TextShaper`] that returned it.

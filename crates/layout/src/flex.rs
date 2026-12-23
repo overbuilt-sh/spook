@@ -8,7 +8,9 @@
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size};
 use crate::boxes::{BoxContent, BoxNode};
+use crate::position::{placeholder, relative_offset};
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
+use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
 #[derive(Clone, Copy, Default)]
@@ -47,6 +49,7 @@ impl Axis {
 }
 
 struct Item<'a> {
+    index: usize,
     node: &'a BoxNode,
     main: Axis,
     cross: Axis,
@@ -94,15 +97,37 @@ fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
     }
 }
 
+/// Where an absolutely positioned child goes if nothing else says so: as if it
+/// were the only item.
+/// <https://drafts.csswg.org/css-flexbox/#abspos-items>
+fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
+    let flex = &container.flex;
+    let main = match flex.justify_content {
+        Distribute::Center | Distribute::SpaceAround | Distribute::SpaceEvenly => 0.5,
+        Distribute::End => 1.0,
+        _ => 0.0,
+    };
+    let cross = match node.style.flex.align_self.unwrap_or(flex.align_items) {
+        Align::Center => 0.5,
+        Align::End => 1.0,
+        _ => 0.0,
+    };
+    let main = if flex.reverse { 1.0 - main } else { main };
+    let cross = if flex.wrap == FlexWrap::WrapReverse { 1.0 - cross } else { cross };
+    if flex.column { [cross, main] } else { [main, cross] }
+}
+
 /// Whether being given a height changes anything inside a box.
 fn height_matters(node: &BoxNode) -> bool {
     match &node.content {
         BoxContent::Inlines(_) => false,
         BoxContent::Flex(_) => true,
-        BoxContent::Blocks(blocks) => blocks.iter().any(|block| {
-            let style = &block.style;
-            [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
-        }),
+        BoxContent::Blocks(blocks) => {
+            blocks.iter().filter(|b| !b.style.position.leaves_flow()).any(|block| {
+                let style = &block.style;
+                [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+            })
+        }
     }
 }
 
@@ -111,7 +136,7 @@ impl Layout<'_> {
     /// height of its content box, for when `height` is up to the content.
     pub fn flex(
         &self,
-        nodes: &[BoxNode],
+        nodes: &[Rc<BoxNode>],
         style: &ComputedStyle,
         width: f32,
         height: Option<f32>,
@@ -130,8 +155,11 @@ impl Layout<'_> {
         let wrap_at = inner_main.unwrap_or(limits.1);
         let mut lines = vec![Line::default()];
         let mut used = 0.0;
-        for node in nodes {
-            let item = self.flex_item(node, &container);
+        for (index, node) in nodes.iter().enumerate() {
+            if node.style.position.leaves_flow() {
+                continue;
+            }
+            let item = self.flex_item(index, node, &container);
             let outer = item.main.outer();
             let line = lines.last_mut().expect("there is always a line");
             if container.wraps && !line.items.is_empty() && used + main_gap + outer > wrap_at + 0.01 {
@@ -179,6 +207,7 @@ impl Layout<'_> {
         let (mut line_start, between) = distribute(flex.align_content, free, lines.len());
 
         let mut contents = Contents::default();
+        let mut fragments = Vec::with_capacity(nodes.len());
         for line in &mut lines {
             place_main(line, inner_main, main_gap, style);
             for item in &mut line.items {
@@ -200,20 +229,28 @@ impl Layout<'_> {
                     (item.cross.position, item.main.position)
                 };
                 fragment.rect = Rect { x, y, ..fragment.rect };
+                fragment.shift(relative_offset(&item.node.style, width, height));
                 if contents.first_baseline.is_none() {
                     contents.first_baseline = laid.first_baseline.map(|b| b + y);
                 }
-                contents.fragments.push(fragment);
+                fragments.push((item.index, fragment));
             }
             line_start += line.cross + cross_gap + between;
         }
         contents.last_baseline = contents.first_baseline;
         contents.height = if row { inner_cross } else { inner_main };
+        let area = Rect { x: 0.0, y: 0.0, width, height: contents.height };
+        for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
+            fragments.push((index, placeholder(node, area, static_alignment(node, style))));
+        }
+        // Lines may be in reverse, but painting follows the order of the items.
+        fragments.sort_by_key(|(index, _)| *index);
+        contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
         contents
     }
 
     /// Works out an item's base size and limits.
-    fn flex_item<'a>(&self, node: &'a BoxNode, container: &Container) -> Item<'a> {
+    fn flex_item<'a>(&self, index: usize, node: &'a BoxNode, container: &Container) -> Item<'a> {
         let style = &node.style;
         let Container { width, height, row, .. } = *container;
         let padding = style.padding.map(|p| p.resolve(width).max(0.0));
@@ -281,7 +318,7 @@ impl Layout<'_> {
             main.min = main.min.max(least);
         }
         main.size = main.clamp(base);
-        Item { node, main, cross, base, inset, align, stretch, baseline: None }
+        Item { index, node, main, cross, base, inset, align, stretch, baseline: None }
     }
 
     /// Finds the cross size an item would like, given its main size.

@@ -20,6 +20,7 @@
 //! There is no process isolation or sandbox yet. Do not use this for anything
 //! sensitive.
 
+mod hits;
 mod loader;
 mod page;
 mod paint;
