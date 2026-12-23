@@ -354,7 +354,7 @@ impl TreeBuilder {
                 (_, None) => (self.open.first().copied().unwrap_or(self.target), None),
                 (_, Some(table)) => match document.parent(self.open[table]) {
                     Some(parent) => (parent, Some(self.open[table])),
-                    None => (self.open[table - 1], None),
+                    None => (table.checked_sub(1).map_or(self.target, |below| self.open[below]), None),
                 },
             };
         }
@@ -542,6 +542,9 @@ impl TreeBuilder {
             if !self.node_in_scope(document, formatting) {
                 return;
             }
+            // Scripts can change the document under the parser, so do not count on
+            // the root element being below.
+            let Some(ancestor) = position.checked_sub(1).map(|below| self.open[below]) else { return };
             let furthest = (position + 1..self.open.len())
                 .find(|at| document.element(self.open[*at]).is_some_and(is_special));
             let Some(furthest_position) = furthest else {
@@ -550,7 +553,6 @@ impl TreeBuilder {
                 return;
             };
             let furthest = self.open[furthest_position];
-            let ancestor = self.open[position - 1];
             let mut bookmark = self.formatting_position(formatting).unwrap_or(0);
             let mut last = furthest;
             let mut index = furthest_position;
