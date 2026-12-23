@@ -23,10 +23,10 @@ pub use embedder::{
     ResponseKind, State,
 };
 pub use html::canvas::SharedSurface;
-pub use html::input;
 pub use html::markup::{Markup, escape, read as read_markup};
 pub use html::script::ReadyState;
 pub use html::storage::StorageArea;
+pub use html::{input, user_activation};
 pub use post::Rest;
 pub use region::Region;
 pub use webidl::Cx;
@@ -121,7 +121,9 @@ const INTERFACES: &[&Interface] = &[
     &html::elements::DATA,
     &html::elements::DATA_LIST,
     &html::elements::DETAILS,
-    &html::elements::DIALOG,
+    &html::overlays::dialog::DIALOG,
+    &html::overlays::close_watcher::CLOSE_WATCHER,
+    &html::user_activation::USER_ACTIVATION,
     &html::elements::DIRECTORY,
     &html::elements::DIV,
     &html::elements::DLIST,

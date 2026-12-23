@@ -381,10 +381,7 @@ pub fn deliver(cx: &mut Cx, target: Value, data: JsResult, ports: Vec<Value>, or
     };
     cx.hold(&[data]);
     let ports = cx.vm.new_array(ports);
-    if let Ok(freeze) = cx.vm.builtin("Object.freeze") {
-        let result = cx.vm.call(freeze, Value::Undefined, &[ports.into()]);
-        cx.check(result);
-    }
+    _ = cx.freeze(ports);
     let origin = cx.vm.new_string(origin);
     let fields = [("data", data), ("ports", ports.into()), ("origin", origin), ("source", source)];
     let event = events::create(cx, "MessageEvent", kind, [false; 3], &fields);

@@ -2,7 +2,10 @@
 
 use crate::dom::mutation;
 use crate::webidl::{Cx, Reflect};
+use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers>
 pub fn parse_integer(text: &str) -> Option<i64> {
@@ -42,12 +45,91 @@ pub fn parse_float(text: &str) -> Option<f64> {
     (1..=end).rev().find_map(|end| text[..end].parse().ok()).filter(|n: &f64| n.is_finite())
 }
 
+/// The elements that scripts gave for attributes which name elements, by the
+/// element and the attribute.
+#[derive(Default)]
+pub struct Linked {
+    given: RefCell<HashMap<(NodeId, String), Vec<NodeId>>>,
+    /// What scripts last got for those with several elements.
+    seen: RefCell<HashMap<(NodeId, &'static str), Vec<NodeId>>>,
+}
+
+impl Linked {
+    /// Forgets about nodes that are gone.
+    pub fn sweep(&self, document: &Document) {
+        self.given.borrow_mut().retain(|(node, _), _| document.data(*node).is_some());
+        self.seen.borrow_mut().retain(|(node, _), _| document.data(*node).is_some());
+    }
+}
+
+/// Once the attribute says something else, that counts.
+pub fn attribute_changed(cx: &Cx, node: NodeId, attribute: &str) {
+    let mut given = cx.world.linked.given.borrow_mut();
+    if !given.is_empty() {
+        given.remove(&(node, attribute.to_owned()));
+    }
+}
+
+/// The elements that an attribute is for, if it is there:
+/// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#attr-associated-elements>
+fn elements(cx: &Cx, node: NodeId, attribute: &str, has_several: bool) -> Option<Vec<NodeId>> {
+    let document = cx.world.document.borrow();
+    let given = cx.world.linked.given.borrow();
+    if let Some(given) = given.get(&(node, attribute.to_owned())) {
+        // They can be in the same tree or in one around it.
+        let is_known = |n: &NodeId| {
+            let root = document.root_of(*n);
+            root != *n && document.is_shadow_including_ancestor(root, node)
+        };
+        return Some(given.iter().copied().filter(is_known).collect());
+    }
+    let value = document.element(node)?.attr(attribute)?;
+    let root = document.root_of(node);
+    let find = |id: &str| document.element_by_id(root, id);
+    Some(match has_several {
+        true => value.split_ascii_whitespace().filter_map(find).collect(),
+        false => find(value).into_iter().collect(),
+    })
+}
+
+/// The element that an attribute names or a script gave for it.
+pub fn element(cx: &Cx, node: NodeId, attribute: &str) -> Option<NodeId> {
+    elements(cx, node, attribute, false)?.first().copied()
+}
+
+/// A frozen array, the same one until its elements change.
+fn element_array(cx: &mut Cx, node: NodeId, attribute: &'static str) -> JsResult {
+    let Some(found) = elements(cx, node, attribute, true) else { return Ok(Value::Null) };
+    let last = cx.world.linked.seen.borrow_mut().insert((node, attribute), found.clone());
+    if last.as_ref() != Some(&found) {
+        let values = found.into_iter().map(|n| cx.wrap(n)).collect::<JsResult<Vec<_>>>()?;
+        let array = cx.vm.new_array(values);
+        cx.freeze(array)?;
+        cx.set_cached(attribute, array.into());
+    }
+    cx.cached(attribute, |_| Ok(Value::Null))
+}
+
+fn set_elements(cx: &mut Cx, node: NodeId, attribute: &str, elements: Option<Vec<NodeId>>) {
+    let Some(elements) = elements else { return mutation::remove_attr(cx, node, attribute) };
+    mutation::set_attr(cx, node, attribute, "");
+    cx.world.linked.given.borrow_mut().insert((node, attribute.to_owned()), elements);
+}
+
 fn unsigned(text: Option<&str>) -> Option<u32> {
     text.and_then(parse_integer).filter(|n| (0..=2_147_483_647).contains(n)).map(|n| n as u32)
 }
 
-pub fn get(cx: &mut Cx, attribute: &str, kind: Reflect) -> JsResult {
+pub fn get(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
     let node = cx.this_node()?;
+    match kind {
+        Reflect::Element => {
+            let element = element(cx, node, attribute);
+            return cx.wrap_opt(element);
+        }
+        Reflect::Elements => return element_array(cx, node, attribute),
+        _ => {}
+    }
     let value = mutation::attr(cx, node, attribute);
     let value = value.as_deref();
     let number = |n: f64| Ok(n.into());
@@ -82,6 +164,14 @@ pub fn get(cx: &mut Cx, attribute: &str, kind: Reflect) -> JsResult {
             let found = value.map(|v| *known.iter().find(|k| k.eq_ignore_ascii_case(v)).unwrap_or(&invalid));
             cx.nullable(found)
         }
+        Reflect::Element | Reflect::Elements => Ok(Value::Null),
+    }
+}
+
+fn element_from(cx: &mut Cx, value: Value) -> JsResult<NodeId> {
+    match cx.node_of(value).filter(|n| cx.world.document.borrow().element(*n).is_some()) {
+        Some(node) => Ok(node),
+        None => cx.type_error("The value is not an element"),
     }
 }
 
@@ -102,6 +192,25 @@ pub fn set(cx: &mut Cx, attribute: &str, kind: Reflect) -> JsResult {
             } else {
                 mutation::remove_attr(cx, node, attribute);
             }
+            return Ok(Value::Undefined);
+        }
+        Reflect::Element => {
+            let element = match cx.arg(0) {
+                value if value.is_nullish() => None,
+                value => Some(vec![element_from(cx, value)?]),
+            };
+            set_elements(cx, node, attribute, element);
+            return Ok(Value::Undefined);
+        }
+        Reflect::Elements => {
+            let elements = match cx.arg(0) {
+                value if value.is_nullish() => None,
+                value => {
+                    let values = cx.vm.values_of(value)?;
+                    Some(values.into_iter().map(|v| element_from(cx, v)).collect::<JsResult<_>>()?)
+                }
+            };
+            set_elements(cx, node, attribute, elements);
             return Ok(Value::Undefined);
         }
         Reflect::Long(_) => cx.long(0)?.to_string(),

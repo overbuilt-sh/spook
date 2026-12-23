@@ -459,7 +459,9 @@ impl View {
 
     /// The topmost element at a point of the viewport that has a box there.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.frame().painting.hits.find([x, y], self.scroll.get())
+        let frame = self.frame();
+        let document = self.document.borrow();
+        frame.painting.hits.find([x, y], self.scroll.get(), |node| !document.is_inert(node))
     }
 
     /// The place in the text of a control under a point of the viewport.
@@ -809,6 +811,7 @@ impl Embedder for View {
                 "before" => parts.and_then(|p| p.before.clone()),
                 "after" => parts.and_then(|p| p.after.clone()),
                 "marker" => parts.and_then(|p| p.marker.clone()),
+                "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 _ => None,
             };

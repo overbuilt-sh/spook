@@ -781,3 +781,43 @@ fn text_runs_from_right_to_left() {
                  <td><i style='display:block;width:30px'></i></table>";
     assert_eq!(left(cells), "30,0");
 }
+
+#[test]
+fn dialogs_and_popovers_are_on_top() {
+    let html = "<style>body{margin:0} #cover{position:absolute;inset:0;background:#0f0;z-index:9}\
+                dialog,[popover]{border:0;padding:0;width:40px;height:40px;background:red} button{position:absolute;\
+                left:0;top:0;width:20px;height:20px} dialog::backdrop{background:#00f}\
+                #p{inset:auto;left:0;bottom:0}</style>\
+                <div style='opacity:.5;overflow:hidden;height:5px'><dialog id=d></dialog></div>\
+                <div id=p popover>x</div><div id=cover><button id=b popovertarget=p></button></div>\
+                <details><summary>s</summary><p id=hid>hidden</p></details>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    let green = [0, 255, 0, 255];
+    assert_eq!(pixel(&mut page, 100, 50), green);
+    assert_eq!(page.evaluate("hid.offsetHeight + d.offsetHeight").as_deref(), Ok("0"));
+
+    // A modal dialog covers the page, and only what is in it can be used.
+    page.evaluate("log = []; d.onclose = d.oncancel = e => log.push(e.type); d.showModal()").unwrap();
+    assert_eq!(pixel(&mut page, 100, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 5, 50), [0, 0, 255, 255]);
+    page.click(10.0, 10.0);
+    page.evaluate("b.focus()").unwrap();
+    assert_eq!(
+        page.evaluate("p.matches(':popover-open') + document.activeElement.id").as_deref(),
+        Ok("falsed")
+    );
+    let escape = Key { key: "Escape".into(), ..Key::default() };
+    assert!(!page.key_pressed(&escape));
+    page.wait();
+    assert_eq!(page.evaluate("log + d.open").as_deref(), Ok("cancel,closefalse"));
+    assert_eq!(pixel(&mut page, 100, 50), green);
+
+    // A button opens a popover, and a click elsewhere closes it.
+    page.click(10.0, 10.0);
+    assert_eq!(pixel(&mut page, 30, 70), [255, 0, 0, 255]);
+    page.click(30.0, 70.0);
+    assert_eq!(page.evaluate("p.matches(':popover-open')").as_deref(), Ok("true"));
+    page.click(150.0, 50.0);
+    assert_eq!(pixel(&mut page, 30, 70), green);
+}

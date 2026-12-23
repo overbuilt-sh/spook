@@ -8,7 +8,9 @@ use crate::fetch;
 use crate::html::canvas;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
+use crate::html::overlays::close_watcher::Manager;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
+use crate::html::user_activation::User;
 use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, timers,
 };
@@ -46,6 +48,8 @@ pub struct Window {
     pub reporting: Cell<bool>,
     pub scripts: Scripts,
     pub loads: Loads,
+    pub close_watchers: Manager,
+    pub user: User,
     /// Prototypes of iterators by interface, and others that are made once.
     pub iterators: RefCell<HashMap<u16, ObjectId>>,
     /// What it got for windows of other origins: whose, its name and value.
@@ -78,6 +82,7 @@ impl Window {
         tracer.value(self.event.get());
         self.platform.trace(tracer);
         tracer.object(self.navigable.proxy);
+        self.close_watchers.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
@@ -316,6 +321,8 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         origin: parts.origin,
         scripting: parts.scripting,
         is_closed: Cell::new(false),
+        close_watchers: Manager::default(),
+        user: User::default(),
         prototypes,
         constructors,
         platform: Rc::new(platform),

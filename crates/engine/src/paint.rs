@@ -51,6 +51,7 @@ pub fn paint(
     let source = Some(root)
         .filter(has_background)
         .or_else(|| root.children.iter().find(is_body).filter(has_background).filter(can_share));
+    let tops = on_top(document, root);
     let mut painter = Painter {
         document,
         pictures,
@@ -69,12 +70,16 @@ pub fn paint(
         outlines: Vec::new(),
         editing: controls::editing(document, root, fonts),
         root,
+        tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
     };
     if root.style.is_transformed() {
         // Transforms do not move the background of the page.
         painter.canvas_background();
     }
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
+    for top in tops {
+        painter.stacking_context(top);
+    }
     let Painter { mut list, hits, page_color, .. } = painter;
     list.finish();
     Painting { background: page_color, is_clear: source.is_none(), list, hits }
@@ -86,6 +91,30 @@ const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
 /// Larger than any window.
 const FAR: f32 = 1e5;
 const EVERYTHING: Rect = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
+
+/// The boxes of the elements on top of the page, in the order to paint them,
+/// each after its backdrop:
+/// <https://drafts.csswg.org/css-position-4/#painting-top-layer>
+fn on_top<'a>(document: &Document, root: &'a Fragment) -> Vec<Placed<'a>> {
+    let top_layer = document.top_layer();
+    let mut found: Vec<(usize, Placed<'a>)> = Vec::new();
+    let mut open = if top_layer.is_empty() { Vec::new() } else { vec![(root, 0.0, 0.0, None)] };
+    while let Some((fragment, x, y, mut inside)) = open.pop() {
+        if kind(fragment) == Kind::Layer
+            && let Some(at) = top_layer.iter().position(|top| fragment.node == Some(*top))
+            // Generated content belongs to the same element.
+            && inside != Some(at)
+        {
+            found.push((at, Placed { fragment, x, y, around: Around::default() }));
+            inside = Some(at);
+        }
+        let Rect { x, y, .. } = fragment.rect.translate(x, y);
+        open.extend(fragment.children.iter().rev().map(|child| (child, x, y, inside)));
+    }
+    // The sort is stable, so backdrops stay first.
+    found.sort_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, placed)| placed).collect()
+}
 
 /// The clips that apply to content, by how it is positioned.
 #[derive(Clone, Copy, Default)]
@@ -161,6 +190,8 @@ struct Painter<'a> {
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
     editing: Option<Editing>,
+    /// These are painted on their own, after the page.
+    tops: Vec<*const Fragment>,
 }
 
 impl<'a> Painter<'a> {
@@ -225,6 +256,9 @@ impl<'a> Painter<'a> {
         for mut child in self.children(placed) {
             let kind = kind(child.fragment);
             let layer = kind == Kind::Layer;
+            if layer && self.tops.contains(&std::ptr::from_ref(child.fragment)) {
+                continue;
+            }
             self.has_floats |= kind == Kind::Float;
             if layer {
                 self.position(&mut child);

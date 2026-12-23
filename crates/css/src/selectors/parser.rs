@@ -232,6 +232,7 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             "first-letter" => PseudoElement::FirstLetter,
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
+            "backdrop" if double => PseudoElement::Backdrop,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection"
             | "backdrop"
@@ -298,6 +299,9 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "read-only" => PseudoClass::State(State::ReadOnly),
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
+                "popover-open" => PseudoClass::State(State::PopoverOpen),
+                "modal" => PseudoClass::State(State::Modal),
+                "open" => PseudoClass::State(State::Open),
                 "defined" => PseudoClass::State(State::Defined),
                 "scope" => PseudoClass::State(State::Scope),
                 _ => return None,

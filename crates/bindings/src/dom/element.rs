@@ -2,8 +2,8 @@
 
 use super::{attr, collection, mutation, names, parent_node, shadow};
 use crate::webidl::Member::{Attr, Get, Handler, Method, Reflect};
-use crate::webidl::Reflect::{NullableStr, Str};
-use crate::webidl::{Cx, Interface, interface};
+use crate::webidl::Reflect::{Elements, NullableStr, Str};
+use crate::webidl::{self, Cx, Interface, interface};
 use spook_css::SelectorTree;
 use spook_dom::{Attribute, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
@@ -192,6 +192,15 @@ pub const ELEMENT: Interface = interface("Element")
         Reflect("ariaColCount", "aria-colcount", NullableStr),
         Reflect("ariaColIndex", "aria-colindex", NullableStr),
         Reflect("ariaColSpan", "aria-colspan", NullableStr),
+        Reflect("ariaActiveDescendantElement", "aria-activedescendant", webidl::Reflect::Element),
+        Reflect("ariaActionsElements", "aria-actions", Elements),
+        Reflect("ariaControlsElements", "aria-controls", Elements),
+        Reflect("ariaDescribedByElements", "aria-describedby", Elements),
+        Reflect("ariaDetailsElements", "aria-details", Elements),
+        Reflect("ariaErrorMessageElements", "aria-errormessage", Elements),
+        Reflect("ariaFlowToElements", "aria-flowto", Elements),
+        Reflect("ariaLabelledByElements", "aria-labelledby", Elements),
+        Reflect("ariaOwnsElements", "aria-owns", Elements),
         Reflect("ariaCurrent", "aria-current", NullableStr),
         Reflect("ariaDescription", "aria-description", NullableStr),
         Reflect("ariaDisabled", "aria-disabled", NullableStr),

@@ -102,6 +102,9 @@ pub enum State {
     Required,
     Optional,
     Defined,
+    PopoverOpen,
+    Modal,
+    Open,
     /// The element that a query started from.
     Scope,
 }
@@ -114,6 +117,8 @@ pub enum PseudoElement {
     Marker,
     FirstLetter,
     Placeholder,
+    /// What is between something on top of the page and the page.
+    Backdrop,
     /// Valid, but not supported yet: `::selection` and so on.
     Other,
 }

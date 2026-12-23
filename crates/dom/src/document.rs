@@ -1,4 +1,4 @@
-use crate::{Attribute, DocumentKind, Element, Mode, NodeData, NodeId};
+use crate::{Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
 
 #[derive(Debug)]
@@ -45,6 +45,7 @@ pub struct Document {
     current: NodeId,
     version: u64,
     interaction: Interaction,
+    top_layer: Vec<NodeId>,
 }
 
 impl Default for Document {
@@ -62,6 +63,7 @@ impl Document {
             current: NodeId { index: 0, generation: 0 },
             version: 0,
             interaction: Interaction::default(),
+            top_layer: Vec::new(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -78,6 +80,46 @@ impl Document {
 
     pub fn set_interaction(&mut self, interaction: Interaction) {
         self.interaction = interaction;
+    }
+
+    /// What shows on top of everything else in its document, the last above
+    /// the others: <https://drafts.csswg.org/css-position-4/#top-layer>
+    pub fn top_layer(&self) -> &[NodeId] {
+        &self.top_layer
+    }
+
+    pub fn add_to_top_layer(&mut self, id: NodeId) {
+        self.remove_from_top_layer(id);
+        self.top_layer.push(id);
+    }
+
+    pub fn remove_from_top_layer(&mut self, id: NodeId) {
+        self.version += 1;
+        self.top_layer.retain(|n| *n != id);
+    }
+
+    /// Whether the user cannot use a node, because of an attribute or a dialog:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#inert-subtrees>
+    pub fn is_inert(&self, id: NodeId) -> bool {
+        let owner = self.owner(id);
+        let is_modal =
+            |n: &&NodeId| self.element(**n).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.modal);
+        let modal = self.top_layer.iter().rev().filter(|n| self.owner(**n) == owner).find(is_modal);
+        let mut next = Some(id);
+        while let Some(node) = next {
+            if self.element(node).is_some_and(|e| e.namespace == Namespace::Html && e.attr("inert").is_some())
+            {
+                return true;
+            }
+            if modal == Some(&node) {
+                return false;
+            }
+            next = match self.data(node) {
+                Some(NodeData::ShadowRoot { host, .. }) => Some(*host),
+                _ => self.parent(node),
+            };
+        }
+        modal.is_some()
     }
 
     pub fn root(&self) -> NodeId {

@@ -164,6 +164,7 @@ fn elements(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> Js
 }
 
 pub const DOCUMENT: Interface = interface("Document")
+    .aliases(&["HTMLDocument"])
     .extends("Node")
     .constructor(0, |cx| {
         let from = cx.window().document.get();

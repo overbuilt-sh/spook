@@ -83,8 +83,8 @@ impl HitMap {
         self.areas.push(Area { rect, node, clip, space });
     }
 
-    /// The topmost node at a point in the window.
-    pub fn find(&self, window: [f32; 2], scroll: f32) -> Option<NodeId> {
+    /// The topmost node at a point in the window, of those that `accepts` takes.
+    pub fn find(&self, window: [f32; 2], scroll: f32, accepts: impl Fn(NodeId) -> bool) -> Option<NodeId> {
         let page = [window[0], window[1] + scroll];
         let mut points: Vec<[f32; 2]> = Vec::with_capacity(self.spaces.len());
         for space in &self.spaces {
@@ -113,7 +113,8 @@ impl HitMap {
             }
             true
         };
-        let area = self.areas.iter().rev().find(|a| contains(a.rect, point(a.space)) && shown(a.clip))?;
+        let mut areas = self.areas.iter().rev();
+        let area = areas.find(|a| contains(a.rect, point(a.space)) && shown(a.clip) && accepts(a.node))?;
         Some(area.node)
     }
 }

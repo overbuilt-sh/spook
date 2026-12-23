@@ -12,6 +12,8 @@ use crate::html::custom_elements::Reactions;
 use crate::html::input::Input;
 use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
+use crate::html::overlays::Overlays;
+use crate::html::reflect::Linked;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
@@ -50,6 +52,8 @@ pub struct Task {
     pub values: Vec<Value>,
     /// The window it is for. It does not run once that is gone.
     pub window: Option<Weak<Window>>,
+    /// When it was queued.
+    since: f64,
 }
 
 pub struct Timer {
@@ -114,6 +118,8 @@ pub struct World {
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub surfaces: Surfaces,
     pub input: Input,
+    pub overlays: Overlays,
+    pub linked: Linked,
     pub watchers: Watchers,
     pub reactions: Reactions,
     /// Objects that have to stay although no script can reach them.
@@ -235,6 +241,8 @@ impl World {
             iterators_over: RefCell::default(),
             surfaces: Surfaces::default(),
             input: Input::default(),
+            overlays: Overlays::default(),
+            linked: Linked::default(),
             watchers: Watchers::default(),
             reactions: Reactions::default(),
             kept: RefCell::default(),
@@ -370,6 +378,7 @@ impl World {
         window.is_closed.set(true);
         window.scripts.stop();
         self.info(window.document.get()).realm.set(None);
+        self.overlays.forget(&self.document, window.document.get());
         let is_own = |of: &Option<Weak<Window>>| {
             of.as_ref().is_some_and(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)))
         };
@@ -605,6 +614,8 @@ impl World {
         *doomed = unused;
         self.manual_slots.borrow_mut().retain(|(slot, _)| document.contains(*slot));
         self.reactions.forget(&document);
+        self.overlays.sweep(&document);
+        self.linked.sweep(&document);
     }
 
     // Running scripts.
@@ -657,7 +668,8 @@ impl World {
         values: Vec<Value>,
         run: impl FnOnce(&mut Cx, &[Value]) + 'static,
     ) {
-        let task = Task { run: Box::new(run), values, window: window.map(Rc::downgrade) };
+        let task =
+            Task { run: Box::new(run), values, window: window.map(Rc::downgrade), since: self.precise_now() };
         self.tasks.borrow_mut().push_back(task);
         self.embedder.wake_after(Duration::ZERO);
     }
@@ -758,17 +770,19 @@ impl World {
             if self.is_stopped() || self.is_closing() {
                 return None;
             }
-            let task = self.tasks.borrow_mut().pop_front();
-            let is_idle = task.is_none();
-            if let Some(Task { run, values, window }) = task {
+            // What came first runs first.
+            let next = self.tasks.borrow().front().map(|task| task.since);
+            let ran_timer = crate::html::timers::run_due(self, vm, next);
+            let task = if ran_timer { None } else { self.tasks.borrow_mut().pop_front() };
+            let is_idle = !ran_timer && task.is_none();
+            if let Some(Task { run, values, window, .. }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
             if self.is_closing() {
                 return None;
             }
-            let ran_timer = crate::html::timers::run_due(self, vm);
             self.scripts_progress(vm);
-            if is_idle && !ran_timer && self.tasks.borrow().is_empty() && self.post.is_empty() {
+            if is_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
                 return next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
             }
@@ -804,6 +818,9 @@ impl World {
         }
         if !self.frames.borrow().is_empty() {
             self.task(vm, crate::html::timers::run_frames);
+        }
+        if self.document.borrow().interaction().focused.is_some() {
+            self.task(vm, crate::html::focus::fix);
         }
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
@@ -927,6 +944,13 @@ impl Cx<'_> {
     }
 
     /// An object's listener list, if it can have one.
+    /// Removes what listens to something.
+    pub fn forget_listeners(&self, target: Value) {
+        if let Some(platform) = self.world.platform(self.vm, target) {
+            platform.listeners.take().iter().for_each(|l| l.removed.set(true));
+        }
+    }
+
     pub fn listeners(&self, target: Value) -> Vec<Rc<Listener>> {
         self.world.platform(self.vm, target).map_or_else(Vec::new, |p| p.listeners.borrow().clone())
     }

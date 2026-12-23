@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/interaction.html#focus>
 
-use crate::dom::{events, mutation};
+use super::overlays;
+use crate::dom::{events, mutation, shadow};
 use crate::webidl::Cx;
 use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
@@ -66,9 +67,19 @@ pub fn tab_index(cx: &mut Cx) -> JsResult {
 
 /// <https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>
 pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
+    !cx.world.document.borrow().is_disabled(node) && can_keep_focus(cx, node)
+}
+
+/// Whether an element that has the focus is still there for the user. One that
+/// was disabled meanwhile is.
+fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        if !(is_control(&document, node) || index_of(&document, node).is_some()) || document.is_disabled(node)
+        // Dialogs can have it, but only if a script says so.
+        let is_dialog =
+            || document.element(node).is_some_and(|e| e.is_html("dialog") && e.attr("open").is_some());
+        if !(is_control(&document, node) || index_of(&document, node).is_some() || is_dialog())
+            || document.is_inert(node)
         {
             return false;
         }
@@ -86,26 +97,73 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
 
 /// The element that gets the focus if this one is asked to: itself, or one in
 /// its shadow tree.
+/// <https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area>
 fn delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
-    let root = {
+    if is_focusable(cx, node) && !delegates_focus(cx, node) {
+        return Some(node);
+    }
+    if !delegates_focus(cx, node) {
+        return None;
+    }
+    let focused = cx.world.document.borrow().interaction().focused;
+    let has_focus = |n: &NodeId| cx.world.document.borrow().is_shadow_including_ancestor(node, *n);
+    focused.filter(has_focus).or_else(|| focus_delegate(cx, node))
+}
+
+fn delegates_focus(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    let root = document.shadow_root(node).and_then(|root| document.data(root));
+    matches!(root, Some(NodeData::ShadowRoot { options, .. }) if options.delegates_focus)
+}
+
+fn inside(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+    cx.world.document.borrow().descendants(node).collect()
+}
+
+/// The first thing in an element that can have the focus:
+/// <https://html.spec.whatwg.org/multipage/interaction.html#focus-delegate>
+pub fn focus_delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    let root = cx.world.document.borrow().shadow_root(node);
+    if root.is_some() && !delegates_focus(cx, node) {
+        return None;
+    }
+    let place = root.unwrap_or(node);
+    if let Some(found) = autofocus_delegate(cx, place) {
+        return Some(found);
+    }
+    let is_dialog = super::html_name(cx, node) == "dialog";
+    let is_stop = |n: NodeId| {
         let document = cx.world.document.borrow();
-        document.shadow_root(node).filter(|root| {
-            matches!(document.data(*root), Some(NodeData::ShadowRoot { options, .. }) if options.delegates_focus)
-        })
+        index_of(&document, n).is_none_or(|index| index >= 0)
     };
-    let Some(root) = root else { return Some(node).filter(|n| is_focusable(cx, *n)) };
-    let inside: Vec<NodeId> = cx.world.document.borrow().shadow_including_descendants(root);
-    inside.into_iter().find(|n| is_focusable(cx, *n))
+    inside(cx, place).into_iter().find_map(|n| match delegate(cx, n) {
+        Some(found) if found == n && is_dialog && !is_stop(n) => None,
+        found => found,
+    })
+}
+
+/// <https://html.spec.whatwg.org/multipage/interaction.html#autofocus-delegate>
+pub fn autofocus_delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    let mut inside = inside(cx, node).into_iter();
+    inside.find_map(|n| mutation::attr(cx, n, "autofocus").and_then(|_| delegate(cx, n)))
+}
+
+/// Gives an element the focus because of something other than the user:
+/// <https://html.spec.whatwg.org/multipage/interaction.html#focusing-steps>
+pub fn run(cx: &mut Cx, node: NodeId) {
+    if let Some(node) = delegate(cx, node) {
+        let is_text = cx.world.document.borrow().element(node).is_some_and(|e| e.is_text_control());
+        let before = cx.world.document.borrow().interaction();
+        let visible = is_text || before.focused.is_none() || before.focus_visible;
+        set(cx, Some(node), visible);
+    }
 }
 
 pub fn focus(cx: &mut Cx) -> JsResult {
     let (node, options) = (cx.this_node()?, cx.dict(0)?);
     let stays = cx.member_bool(options, "preventScroll")?;
     if let Some(node) = delegate(cx, node) {
-        let is_text = cx.world.document.borrow().element(node).is_some_and(|e| e.is_text_control());
-        let was_visible = cx.world.document.borrow().interaction();
-        let visible = is_text || was_visible.focused.is_none() || was_visible.focus_visible;
-        set(cx, Some(node), visible);
+        run(cx, node);
         if !stays {
             cx.view_of(node).reveal(node);
         }
@@ -159,6 +217,15 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 
+/// An element that is not there for the user anymore loses the focus:
+/// <https://html.spec.whatwg.org/multipage/interaction.html#focus-fixup-rule>
+pub fn fix(cx: &mut Cx) {
+    let now = cx.world.document.borrow().interaction();
+    if now.focused.is_some_and(|n| !can_keep_focus(cx, n)) {
+        cx.world.document.borrow_mut().set_interaction(Interaction { focused: None, ..now });
+    }
+}
+
 /// An element that is removed loses the focus without anyone being told.
 pub fn removing(cx: &mut Cx, node: NodeId) {
     let now = cx.world.document.borrow().interaction();
@@ -177,22 +244,90 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// The element that the tab key goes to:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
-    let window = cx.window();
-    let mut stops: Vec<(i32, NodeId)> = {
-        let document = cx.world.document.borrow();
-        let all = document.shadow_including_descendants(window.document.get());
-        let index = |n: NodeId| index_of(&document, n).or_else(|| is_control(&document, n).then_some(0));
-        all.into_iter().filter_map(|n| Some((index(n)?, n))).filter(|(index, _)| *index >= 0).collect()
-    };
-    // Those with a positive number come first, in that order.
-    stops.sort_by_key(|(index, _)| if *index == 0 { i32::MAX } else { *index });
+    let mut order = Order { cx, invoked: overlays::popover::invoked(cx), found: Vec::new() };
+    order.add_scope(vec![cx.window().document.get()], None, 0);
+    let mut found = order.found;
     if backwards {
-        stops.reverse();
+        found.reverse();
     }
     let focused = cx.world.document.borrow().interaction().focused;
-    let at = focused.and_then(|f| stops.iter().position(|(_, n)| *n == f)).map_or(0, |at| at + 1);
-    let (before, after) = stops.split_at(at);
-    after.iter().chain(before).map(|(_, n)| *n).find(|n| is_focusable(cx, *n) && !is_skipped(cx, *n))
+    let at = focused.and_then(|f| found.iter().position(|n| *n == f)).map_or(0, |at| at + 1);
+    let (before, after) = found.split_at(at);
+    after.iter().chain(before).copied().find(|n| is_stop(cx, *n))
+}
+
+fn is_stop(cx: &Cx, node: NodeId) -> bool {
+    let index = {
+        let document = cx.world.document.borrow();
+        index_of(&document, node).or_else(|| is_control(&document, node).then_some(0))
+    };
+    index.is_some_and(|index| index >= 0)
+        && !delegates_focus(cx, node)
+        && is_focusable(cx, node)
+        && !is_skipped(cx, node)
+}
+
+/// Puts elements in the order that the tab key goes through them:
+/// <https://html.spec.whatwg.org/multipage/interaction.html#focus-navigation-scope-owner>
+struct Order<'a, 'b> {
+    cx: &'a Cx<'b>,
+    /// Open popovers, each after what opened it.
+    invoked: Vec<(NodeId, NodeId)>,
+    found: Vec<NodeId>,
+}
+
+/// How deep scopes can be in each other.
+const MOST_SCOPES: u32 = 200;
+
+impl Order<'_, '_> {
+    /// Adds nodes and what is in them. A shadow tree, a slot and a popover are
+    /// scopes: those around them see each as a whole.
+    fn add_scope(&mut self, roots: Vec<NodeId>, popover: Option<NodeId>, depth: u32) {
+        let mut items: Vec<(i32, NodeId)> = Vec::new();
+        let mut open = roots;
+        open.reverse();
+        while let Some(node) = open.pop() {
+            if popover != Some(node) && self.invoked.iter().any(|(_, popover)| *popover == node) {
+                continue;
+            }
+            let document = self.cx.world.document.borrow();
+            if document.element(node).is_some() {
+                items.push((index_of(&document, node).unwrap_or(0), node));
+            }
+            if self.contents(&document, node).is_none() {
+                let from = open.len();
+                open.extend(document.children(node));
+                open[from..].reverse();
+            }
+        }
+        // Those with a positive number come first, in that order.
+        items.sort_by_key(|(index, _)| if *index > 0 { *index } else { i32::MAX });
+        for (index, node) in items {
+            self.found.push(node);
+            if depth >= MOST_SCOPES {
+                continue;
+            }
+            let contents = self.contents(&self.cx.world.document.borrow(), node);
+            if let Some(contents) = contents.filter(|_| index >= 0) {
+                let assigned = shadow::assigned_nodes(self.cx, node, false);
+                self.add_scope(if assigned.is_empty() { contents } else { assigned }, None, depth + 1);
+            }
+            let popovers = self.invoked.iter().filter(|(source, _)| *source == node);
+            for popover in popovers.map(|(_, popover)| *popover).collect::<Vec<_>>() {
+                self.add_scope(vec![popover], Some(popover), depth + 1);
+            }
+        }
+    }
+
+    /// What is in an element that is a scope of its own.
+    fn contents(&self, document: &Document, node: NodeId) -> Option<Vec<NodeId>> {
+        if let Some(root) = document.shadow_root(node) {
+            return Some(document.children(root).collect());
+        }
+        let is_slot = document.element(node).is_some_and(|e| e.is_html("slot"))
+            && matches!(document.data(document.root_of(node)), Some(NodeData::ShadowRoot { .. }));
+        is_slot.then(|| document.children(node).collect())
+    }
 }
 
 /// Of a group of radio buttons, only the checked one is a stop.

@@ -1,6 +1,7 @@
 //! What a click on an element does:
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
+use super::overlays::{command, popover};
 use super::{focus, forms, html_name, navigable};
 use crate::dom::{events, mutation};
 use crate::webidl::Cx;
@@ -99,19 +100,34 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
     if disabled {
         return;
     }
+    let clicked = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
     match html_name(cx, node).as_str() {
         "a" | "area" | "" => follow(cx, node),
         "button" => {
-            let kind = mutation::attr(cx, node, "type").unwrap_or_default().to_ascii_lowercase();
-            match kind.as_str() {
-                "button" => {}
-                "reset" => reset(cx, node),
-                _ => submit(cx, node),
+            let (has_form, submits, resets) = {
+                let document = cx.world.document.borrow();
+                let kind = document.element(node).and_then(|e| e.attr("type")).unwrap_or("");
+                let is_button = kind.eq_ignore_ascii_case("button");
+                let has_form = forms::owner(&document, node).is_some() && !is_button;
+                (has_form, forms::is_submit_button(&document, node), kind.eq_ignore_ascii_case("reset"))
+            };
+            match has_form {
+                true if submits => submit(cx, node),
+                true if resets => reset(cx, node),
+                true => {}
+                false if !super::is_shown(cx, node) => {}
+                false => command::activate(cx, node, clicked),
             }
         }
         "input" => match input_type(cx, node) {
-            "submit" | "image" => submit(cx, node),
-            "reset" => reset(cx, node),
+            kind @ ("submit" | "image" | "reset" | "button") => {
+                match kind {
+                    "reset" => reset(cx, node),
+                    "button" => {}
+                    _ => submit(cx, node),
+                }
+                popover::activate(cx, node, clicked);
+            }
             "checkbox" | "radio" => {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {
@@ -123,10 +139,9 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
         },
         "label" => {
             let control = forms::labeled(&cx.world.document.borrow(), node);
-            let target = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
             let Some(control) = control else { return };
             let is_inside =
-                target.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
+                clicked.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
             if !is_inside {
                 if focus::is_focusable(cx, control) {
                     focus::set(cx, Some(control), false);

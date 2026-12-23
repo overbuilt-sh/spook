@@ -69,6 +69,10 @@ pub enum Reflect {
     Enum(&'static [&'static str], &'static str, &'static str),
     /// Like `Enum`, but null without the attribute.
     NullableEnum(&'static [&'static str], &'static str),
+    /// The element that an ID names, or that a script gave instead.
+    Element,
+    /// A frozen array of such elements.
+    Elements,
 }
 
 #[derive(Clone, Copy)]
@@ -458,8 +462,8 @@ fn install_member(
         }
         Member::Field(name, _) => {
             let get = move |vm: &mut Vm, call: &Call| {
-                let cx = method_context(vm, call, id)?;
-                crate::dom::events::field(&cx, name)
+                let mut cx = method_context(vm, call, id)?;
+                crate::dom::events::field(&mut cx, name)
             };
             accessor(vm, target, name, ACCESSOR, get, None);
         }
@@ -794,11 +798,21 @@ impl<'a> Cx<'a> {
     }
 
     pub fn set_cached(&mut self, name: &'static str, value: Value) {
-        if let Some(platform) = self.platform() {
+        self.set_cached_in(self.this, name, value);
+    }
+
+    pub fn set_cached_in(&mut self, object: Value, name: &'static str, value: Value) {
+        if let Some(platform) = self.world.platform(self.vm, object) {
             let mut cache = platform.cache.borrow_mut();
             cache.retain(|(known, _)| *known != name);
             cache.push((name, value));
         }
+    }
+
+    /// <https://webidl.spec.whatwg.org/#dfn-create-frozen-array>
+    pub fn freeze(&mut self, array: ObjectId) -> JsResult<()> {
+        let freeze = self.vm.builtin("Object.freeze")?;
+        self.vm.call(freeze, Value::Undefined, &[array.into()]).map(|_| ())
     }
 
     // Results.

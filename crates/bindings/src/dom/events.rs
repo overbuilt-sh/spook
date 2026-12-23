@@ -175,8 +175,18 @@ impl Event {
 }
 
 /// The value of a field of this event.
-pub fn field(cx: &Cx, name: &'static str) -> JsResult {
-    Ok(cx.state_of::<Event>(cx.this).map_or(Value::Undefined, |event| event.field(name)))
+pub fn field(cx: &mut Cx, name: &'static str) -> JsResult {
+    let Some(event) = cx.state_of::<Event>(cx.this) else { return Ok(Value::Undefined) };
+    let value = event.field(name);
+    match cx.node_of(value).filter(|_| name == "source") {
+        Some(node) => {
+            // Listeners outside of a shadow tree see its host instead.
+            let seen_from = cx.node_of(event.current_target.get());
+            let node = retarget(cx, node, seen_from);
+            cx.wrap(node)
+        }
+        None => Ok(value),
+    }
 }
 
 /// The fields of an interface and those it inherits, the oldest first.

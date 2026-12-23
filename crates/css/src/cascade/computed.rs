@@ -112,6 +112,9 @@ pub struct ComputedStyle {
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
+    /// Whether this is for what is behind something on top of the page, which
+    /// is not part of the element's own box.
+    pub is_backdrop: bool,
     pub position: Position,
     /// `None` is `auto`.
     pub z_index: Option<i32>,
@@ -206,6 +209,8 @@ pub struct Parts {
     pub marker: Option<Rc<ComputedStyle>>,
     pub first_letter: Option<Rc<ComputedStyle>>,
     pub placeholder: Option<Rc<ComputedStyle>>,
+    /// Only of something that is on top of the page.
+    pub backdrop: Option<Rc<ComputedStyle>>,
 }
 
 /// A line around a box that takes up no space.
@@ -296,6 +301,7 @@ impl Default for ComputedStyle {
             blockifies: false,
             is_item: false,
             was_inline: false,
+            is_backdrop: false,
             position: Position::Static,
             z_index: None,
             clip: None,
@@ -695,6 +701,18 @@ impl ComputedStyle {
 
     /// Whether any transform applies. Inline boxes other than pictures ignore
     /// them.
+    /// Makes this fit for a box on top of the page:
+    /// <https://drafts.csswg.org/css-position-4/#top-styling>
+    pub(super) fn lift(&mut self) {
+        if !self.position.leaves_flow() {
+            self.position = Position::Absolute;
+        }
+        self.float = Float::None;
+        if self.display != Display::Contents {
+            self.display = self.display.blockify();
+        }
+    }
+
     pub fn is_transformed(&self) -> bool {
         self.transform.as_ref().is_some_and(|transform| !transform.is_none())
     }

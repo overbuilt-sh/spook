@@ -23,12 +23,14 @@ pub mod markup;
 pub mod messaging;
 pub mod navigable;
 pub mod navigator;
+pub mod overlays;
 pub mod parsing;
 pub mod reflect;
 pub mod script;
 pub mod storage;
 pub mod structured_clone;
 pub mod timers;
+pub mod user_activation;
 
 use crate::dom::shadow;
 use crate::webidl::Cx;
@@ -55,6 +57,8 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_changed(cx, node),
         "iframe" | "frame" => navigable::connected(cx, node),
+        "dialog" => overlays::dialog::connected(cx, node),
+        "details" => elements::details_connected(cx, node),
         _ => {}
     }
 }
@@ -68,8 +72,10 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
     match html_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
         "iframe" | "frame" => navigable::disconnected(cx, node),
+        "dialog" => overlays::dialog::removed(cx, node),
         _ => {}
     }
+    overlays::popover::removed(cx, node);
 }
 
 /// The children of a node changed, or the text of one.
@@ -111,7 +117,13 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         }
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
+        ("details", "name") => elements::details_connected(cx, node),
+        ("dialog", "open") => overlays::dialog::open_changed(cx, node, old.is_some(), new.is_some()),
         _ => {}
+    }
+    reflect::attribute_changed(cx, node, name);
+    if name == "popover" && !element.is_empty() {
+        overlays::popover::attribute_changed(cx, node, old, new);
     }
     if name == "slot" {
         let host = cx.world.document.borrow().parent(node);

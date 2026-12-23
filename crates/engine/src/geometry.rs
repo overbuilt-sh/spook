@@ -31,6 +31,11 @@ struct Around {
     width: f32,
 }
 
+/// Whether a fragment is part of the box of its element.
+fn is_own_box(fragment: &Fragment) -> bool {
+    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
+}
+
 /// Finds the boxes of all elements.
 pub fn places(root: &Fragment) -> Places {
     let mut places = Places::new();
@@ -49,8 +54,7 @@ fn walk(fragment: &Fragment, mut around: Around, places: &mut Places) {
     if let Some(transform) = fragment.transform() {
         around.matrix = then(transform, around.matrix);
     }
-    let is_text = matches!(fragment.content, FragmentContent::Text { .. });
-    if let Some(node) = fragment.node.filter(|_| !is_text) {
+    if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         places.entry(node).or_default().push(Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
             border: fragment.border,
@@ -82,7 +86,7 @@ fn bounds([a, b, c, d, e, f]: [f32; 6], width: f32, height: f32) -> Rect {
 }
 
 pub fn find(fragment: &Fragment, node: NodeId) -> Option<&Fragment> {
-    if fragment.node == Some(node) && !matches!(fragment.content, FragmentContent::Text { .. }) {
+    if fragment.node == Some(node) && is_own_box(fragment) {
         return Some(fragment);
     }
     fragment.children.iter().find_map(|child| find(child, node))

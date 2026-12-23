@@ -144,17 +144,38 @@ pub fn labels(cx: &mut Cx) -> JsResult {
 
 // Submitting.
 
+/// <https://html.spec.whatwg.org/multipage/forms.html#concept-submit-button>
+pub fn is_submit_button(document: &Document, node: NodeId) -> bool {
+    let Some(element) = document.element(node) else { return false };
+    if element.is_html("input") {
+        return matches!(element.input_type(), "submit" | "image");
+    }
+    let kind = element.attr("type").unwrap_or("");
+    let is = |known: &str| kind.eq_ignore_ascii_case(known);
+    // Without a type, a button that does something else submits nothing.
+    let is_other = || element.attr("command").is_some() || element.attr("commandfor").is_some();
+    element.is_html("button") && !is("button") && !is("reset") && (is("submit") || !is_other())
+}
+
+/// `button.type`
+pub fn button_type(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let kind = mutation::attr(cx, node, "type").unwrap_or_default();
+    let is_submit = is_submit_button(&cx.world.document.borrow(), node);
+    cx.new_string(match is_submit {
+        true => "submit",
+        false if kind.eq_ignore_ascii_case("reset") => "reset",
+        false => "button",
+    })
+}
+
 /// `form.requestSubmit(submitter)`
 pub fn request_submit(cx: &mut Cx) -> JsResult {
     let (form, submitter) = (cx.this_node()?, cx.nullable_node(0)?);
     if let Some(button) = submitter {
         let (is_button, fits) = {
             let document = cx.world.document.borrow();
-            let is_button = document.element(button).is_some_and(|e| {
-                (e.is_html("button") && !matches!(e.attr("type"), Some("button" | "reset")))
-                    || (e.is_html("input") && matches!(e.input_type(), "submit" | "image"))
-            });
-            (is_button, owner(&document, button) == Some(form))
+            (is_submit_button(&document, button), owner(&document, button) == Some(form))
         };
         if !is_button {
             return cx.type_error("The argument is not a submit button");
@@ -188,6 +209,8 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
     if goes_on {
+        // This replaces what listeners submitted.
+        navigable::forget_plans(cx, form);
         submit(cx, form, submitter);
     }
 }
@@ -209,12 +232,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
             let document = cx.world.document.borrow();
             document.ancestors(form).find(|n| document.element(*n).is_some_and(|e| e.is_html("dialog")))
         };
-        if let Some(dialog) = dialog.and_then(|n| cx.wrap(n).ok()) {
-            let value = submitter.map(|n| value(&cx.world.document.borrow(), n)).unwrap_or_default();
-            let value = cx.vm.new_string(&value);
-            let key = cx.vm.key("close");
-            let result = cx.vm.get_value(dialog, key).and_then(|close| cx.vm.call(close, dialog, &[value]));
-            cx.check(result);
+        if let Some(dialog) = dialog.filter(|n| mutation::attr(cx, *n, "open").is_some()) {
+            let value = submitter.and_then(|n| mutation::attr(cx, n, "value"));
+            super::overlays::dialog::close(cx, dialog, value, submitter);
         }
         return;
     }
@@ -230,7 +250,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
     let Some(target) = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true)) else { return };
     if !matches!(url.scheme(), "http" | "https" | "file") {
-        cx.in_realm(window.realm, |cx| navigable::navigate(cx, &target, url, false));
+        navigable::plan(cx, form, target, move |cx, target| navigable::navigate(cx, target, url, false));
         return;
     }
     let client = cx.world.info(form).client();
@@ -239,7 +259,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
         request.mode = Mode::Navigate;
-        cx.in_realm(window.realm, |cx| navigable::send(cx, &target, request, false));
+        navigable::plan(cx, form, target, move |cx, target| navigable::send(cx, target, request, false));
         return;
     }
     let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
@@ -258,7 +278,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     request.method = "POST".to_owned();
     request.headers.push(("Content-Type".to_owned(), kind));
     request.body = Some(body);
-    cx.in_realm(window.realm, |cx| navigable::send(cx, &target, request, false));
+    navigable::plan(cx, form, target, move |cx, target| navigable::send(cx, target, request, false));
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>

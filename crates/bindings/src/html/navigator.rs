@@ -41,6 +41,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("maxTouchPoints", |_| Ok(0.0.into())),
         Get("webdriver", |_| Ok(Value::FALSE)),
         Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
+        Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Method("sendBeacon", 1, crate::fetch::send_beacon),
     ])

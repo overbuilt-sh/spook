@@ -4,7 +4,8 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
-use super::{activation, focus, forms};
+use super::overlays::{self, close_watcher};
+use super::{activation, focus, forms, user_activation};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::webidl::Cx;
@@ -60,6 +61,8 @@ pub struct Input {
     anchor: Cell<Option<u32>>,
     /// Controls whose value the user changed.
     pub edited: RefCell<Vec<NodeId>>,
+    /// The button that the space bar is pressed on.
+    held: Cell<Option<NodeId>>,
     pub clicking: RefCell<Vec<NodeId>>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
@@ -228,7 +231,9 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(target), ..now });
         }
         let button = [("button", u32::from(mouse.button).into())];
+        user_acts(cx, target);
         let goes_on = send(cx, target, "pointerdown", mouse, &button);
+        overlays::light_dismiss(cx, target, true, |cx, node| is_outside(cx, node, mouse));
         // Canceling `pointerdown` also keeps the mouse events away.
         let goes_on = goes_on
             && !is_blocked(cx, target)
@@ -238,6 +243,22 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         }
         goes_on
     })
+}
+
+fn user_acts(cx: &Cx, target: NodeId) {
+    if let Some(window) = cx.world.window_for(target) {
+        user_activation::notify(cx, &window);
+    }
+}
+
+/// Whether the mouse is not over an element's box.
+fn is_outside(cx: &Cx, node: NodeId, mouse: Mouse) -> bool {
+    let [x, y] = cx.world.window_for(node).map_or([0.0; 2], |window| place_of(cx, &window));
+    let (x, y) = (mouse.x - x, mouse.y - y);
+    !cx.view_of(node)
+        .boxes(node)
+        .iter()
+        .any(|r| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
 }
 
 /// Moves the focus, and the caret in a text control.
@@ -292,6 +313,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into())];
         if let Some(target) = target {
+            overlays::light_dismiss(cx, target, false, |cx, node| is_outside(cx, node, mouse));
             send(cx, target, "pointerup", mouse, &button[..1]);
             if !is_blocked(cx, target) {
                 send(cx, target, "mouseup", mouse, &button);
@@ -417,7 +439,17 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     world.task(vm, |cx| {
+        let window = {
+            let focused = cx.world.document.borrow().interaction().focused;
+            focused.and_then(|n| cx.world.window_for(n)).unwrap_or_else(|| cx.window())
+        };
+        if key.key != "Escape" {
+            user_activation::notify(cx, &window);
+        }
         if !send_key(cx, "keydown", key) {
+            return false;
+        }
+        if key.key == "Escape" && close_watcher::close_requested(cx, &window) {
             return false;
         }
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
@@ -433,9 +465,11 @@ pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
     world.task(vm, |cx| {
         let goes_on = send_key(cx, "keyup", key);
         // The space bar presses a button when it is let go.
-        let focused = cx.world.document.borrow().interaction().focused;
-        if let Some(node) = focused.filter(|n| goes_on && key.key == " " && presses_with_space(cx, *n)) {
-            activation::click(cx, node);
+        let now = cx.world.document.borrow().interaction();
+        let Some(held) = cx.world.input.held.take().filter(|_| key.key == " ") else { return };
+        cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
+        if goes_on && now.focused == Some(held) {
+            activation::click(cx, held);
         }
     });
 }
@@ -485,7 +519,12 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             }
             true
         }
-        " " => presses_with_space(cx, node),
+        " " if presses_with_space(cx, node) && !cx.world.document.borrow().is_disabled(node) => {
+            cx.world.input.held.set(Some(node));
+            let now = cx.world.document.borrow().interaction();
+            cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(node), ..now });
+            true
+        }
         "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
         "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
         _ => false,
@@ -539,14 +578,7 @@ fn submit_implicitly(cx: &mut Cx, node: NodeId) {
         let document = cx.world.document.borrow();
         let Some(form) = forms::owner(&document, node) else { return };
         let controls = forms::listed_with_images(&document, form);
-        let is_submit = |e: &Element| {
-            (e.is_html("button")
-                && !e
-                    .attr("type")
-                    .is_some_and(|t| t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")))
-                || (e.is_html("input") && matches!(e.input_type(), "submit" | "image"))
-        };
-        let button = controls.iter().copied().find(|n| document.element(*n).is_some_and(is_submit));
+        let button = controls.iter().copied().find(|n| forms::is_submit_button(&document, *n));
         let is_field =
             |n: &&NodeId| document.element(**n).is_some_and(|e| e.is_html("input") && e.is_text_control());
         (form, button, controls.iter().filter(is_field).count())

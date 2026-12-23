@@ -1,14 +1,15 @@
 //! The interfaces of elements:
 //! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
 
+use super::overlays::{self, popover};
 use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, geometry, view};
-use crate::dom::{collection, element, events, mutation, shadow, token_list};
+use crate::dom::{collection, element, mutation, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
-    Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, Positive, Str, ULong, Url,
+    Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
 };
-use crate::webidl::{Cx, Interface, interface};
+use crate::webidl::{self, Cx, Interface, interface};
 use spook_dom::{Document, Element, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
@@ -112,7 +113,7 @@ const COMMON: &[Member] = &[
     }),
 ];
 
-const fn html(name: &'static str, members: &'static [Member]) -> Interface {
+pub const fn html(name: &'static str, members: &'static [Member]) -> Interface {
     interface(name).extends("HTMLElement").constructor(0, custom_elements::construct).members(members)
 }
 
@@ -206,10 +207,10 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             Ok(Value::Undefined)
         }),
         Method("attachInternals", 0, custom_elements::attach_internals),
-        Reflect("popover", "popover", NullableEnum(&["auto", "hint", "manual"], "manual")),
-        Method("showPopover", 0, |_| Ok(Value::Undefined)),
-        Method("hidePopover", 0, |_| Ok(Value::Undefined)),
-        Method("togglePopover", 0, |_| Ok(Value::FALSE)),
+        Attr("popover", popover::get, |cx| super::reflect::set(cx, "popover", NullableStr)),
+        Method("showPopover", 0, popover::show_method),
+        Method("hidePopover", 0, popover::hide_method),
+        Method("togglePopover", 0, popover::toggle_method),
         Attr(
             "contentEditable",
             |cx| {
@@ -993,71 +994,56 @@ pub fn details_toggled(cx: &mut Cx, node: NodeId, was: bool, is: bool) {
     if was == is {
         return;
     }
-    let Ok(target) = cx.wrap(node) else { return };
-    cx.queue(vec![target], move |cx, values| {
-        let state = |cx: &mut Cx, open| cx.vm.new_string(if open { "open" } else { "closed" });
-        let fields = [("oldState", state(cx, was)), ("newState", state(cx, is))];
-        let event = events::create(cx, "ToggleEvent", "toggle", [false; 3], &fields);
-        events::dispatch(cx, values[0], event);
-    });
+    tell_open(cx, node, is);
+    if is {
+        for other in details_group(cx, node) {
+            mutation::remove_attr(cx, other, "open");
+        }
+    }
 }
 
-pub const DIALOG: Interface = html(
-    "HTMLDialogElement",
-    &[
-        Reflect("open", "open", Bool),
-        Attr(
-            "returnValue",
-            |cx| cx.cached("returnValue", |cx| cx.new_string("")),
-            |cx| {
-                let value = cx.string(0)?;
-                let value = cx.vm.new_string(&value);
-                cx.set_cached("returnValue", value);
-                Ok(Value::Undefined)
-            },
-        ),
-        Reflect("closedBy", "closedby", Enum(&["any", "closerequest", "none"], "none", "none")),
-        Method("show", 0, |cx| {
-            let node = cx.this_node()?;
-            if mutation::attr(cx, node, "open").is_none() {
-                mutation::set_attr(cx, node, "open", "");
-            }
-            Ok(Value::Undefined)
-        }),
-        Method("showModal", 0, |cx| {
-            let node = cx.this_node()?;
-            if mutation::attr(cx, node, "open").is_some() || !super::is_shown(cx, node) {
-                return cx.throw("InvalidStateError", "The dialog is open already, or not in a document");
-            }
-            mutation::set_attr(cx, node, "open", "");
-            Ok(Value::Undefined)
-        }),
-        Method("close", 0, close_dialog),
-        Method("requestClose", 0, |cx| {
-            let node = cx.this_node()?;
-            if events::fire_at(cx, node, "cancel", false, true) {
-                close_dialog(cx)
-            } else {
-                Ok(Value::Undefined)
-            }
-        }),
-    ],
-);
+fn tell_open(cx: &mut Cx, node: NodeId, is_open: bool) {
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().told_open = is_open;
+    }
+    overlays::queue_toggle(cx, node, overlays::Kind::Details, is_open, None);
+}
 
-fn close_dialog(cx: &mut Cx) -> JsResult {
-    let node = cx.this_node()?;
-    if mutation::attr(cx, node, "open").is_none() {
-        return Ok(Value::Undefined);
+/// A `<details>` joined others with the same name. It closes if one of them is
+/// open.
+pub fn details_connected(cx: &mut Cx, node: NodeId) {
+    cx.world.overlays.arriving.borrow_mut().retain(|n| *n != node);
+    if mutation::attr(cx, node, "open").is_some() && !details_group(cx, node).is_empty() {
+        mutation::remove_attr(cx, node, "open");
+        return;
     }
-    mutation::remove_attr(cx, node, "open");
-    if cx.has(0) {
-        let value = cx.string(0)?;
-        let value = cx.vm.new_string(&value);
-        cx.set_cached("returnValue", value);
+    // The parser may have made it open.
+    let is_news = cx
+        .world
+        .document
+        .borrow()
+        .element(node)
+        .is_some_and(|e| e.attr("open").is_some() && !e.extra.as_ref().is_some_and(|e| e.told_open));
+    if is_news {
+        tell_open(cx, node, true);
     }
-    let target = cx.this;
-    cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "close", false, false));
-    Ok(Value::Undefined)
+}
+
+/// Others with the same name that are open:
+/// <https://html.spec.whatwg.org/multipage/interactive-elements.html#details-name-group>
+fn details_group(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+    let Some(name) = mutation::attr(cx, node, "name").filter(|name| !name.is_empty()) else {
+        return Vec::new();
+    };
+    let document = cx.world.document.borrow();
+    let is_one = |n: &NodeId| {
+        document.element(*n).is_some_and(|e| {
+            e.is_html("details") && e.attr("name") == Some(&name) && e.attr("open").is_some()
+        })
+    };
+    let arriving = cx.world.overlays.arriving.borrow();
+    let is_other = |n: &NodeId| *n != node && !arriving.contains(n);
+    document.descendants(document.root_of(node)).filter(|n| is_one(n) && is_other(n)).collect()
 }
 
 // Scripting.
@@ -1431,6 +1417,16 @@ const SUBMITTER: &[Member] = &[
     Reflect("formTarget", "formtarget", Str),
 ];
 
+/// <https://html.spec.whatwg.org/multipage/popover.html#popovertargetattributes>
+const POPOVER_TARGET: &[Member] = &[
+    Reflect("popoverTargetElement", "popovertarget", webidl::Reflect::Element),
+    Reflect(
+        "popoverTargetAction",
+        "popovertargetaction",
+        Enum(&["toggle", "show", "hide"], "toggle", "toggle"),
+    ),
+];
+
 pub const FORM: Interface = html(
     "HTMLFormElement",
     &[
@@ -1605,7 +1601,7 @@ pub const INPUT: Interface = html(
         Reflect("useMap", "usemap", Str),
     ],
 )
-.mixins(&[SUBMITTER, forms::VALIDATION, forms::TEXT_SELECTION]);
+.mixins(&[SUBMITTER, forms::VALIDATION, forms::TEXT_SELECTION, POPOVER_TARGET]);
 
 pub const TEXT_AREA: Interface = html(
     "HTMLTextAreaElement",
@@ -1642,13 +1638,14 @@ pub const BUTTON: Interface = html(
         DISABLED,
         FORM_OWNER,
         NAME,
-        Reflect("type", "type", Enum(&["submit", "reset", "button"], "submit", "submit")),
+        Attr("type", forms::button_type, |cx| super::reflect::set(cx, "type", Str)),
         Reflect("value", "value", Str),
-        Reflect("command", "command", Str),
+        Attr("command", overlays::command::command, |cx| super::reflect::set(cx, "command", Str)),
+        Reflect("commandForElement", "commandfor", webidl::Reflect::Element),
         LABELS,
     ],
 )
-.mixins(&[SUBMITTER, forms::VALIDATION]);
+.mixins(&[SUBMITTER, forms::VALIDATION, POPOVER_TARGET]);
 
 pub const SELECT: Interface = html(
     "HTMLSelectElement",

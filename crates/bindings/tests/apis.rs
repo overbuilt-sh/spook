@@ -263,3 +263,32 @@ fn matrices_and_points() {
         "matrix(2, 0, 0, 2, 5, 1) 7 7 true false 0.5 SyntaxError 4 4 true {\"x\":1,\"y\":2,\"z\":0,\"w\":1}"
     );
 }
+
+#[test]
+fn popovers_and_dialogs() {
+    let markup = "<div id=a popover><div id=b popover=auto></div></div><div id=h popover=hint></div>
+        <div id=m popover=manual></div><dialog id=d></dialog><dialog id=e></dialog>
+        <button id=c command=show-modal commandfor=d value=v></button>
+        <details name=x id=o open></details><details name=x id=q></details>";
+    let mut page = Page::new(markup, &[]);
+    let source = "const [a, b, h, m, d, e, c, o, q] = [...'abhmdecoq'].map(id => document.getElementById(id));
+        const said = [], open = () => [...document.querySelectorAll(':popover-open')].map(n => n.id).join('');
+        for (const n of [a, b, d]) n.addEventListener('beforetoggle', e => said.push(n.id + e.newState));
+        a.addEventListener('toggle', e => said.push(e.oldState + '-' + e.newState));
+        m.showPopover(); a.showPopover(); b.showPopover(); h.showPopover(); said.push(open());
+        a.hidePopover(); said.push(open(), a.togglePopover(), a.popover);
+        for (const f of [() => e.showPopover(), () => a.remove() ?? a.showPopover(), () => (e.show(), e.showModal())])
+            try { f() } catch (error) { said.push(error.name) }
+        d.addEventListener('command', e => said.push(e.command, e.source.id));
+        c.click(); said.push(d.matches(':modal'), c.type); d.close('done'); said.push(d.returnValue, d.open);
+        q.open = true; said.push(o.open);
+        c.commandForElement = e; said.push(c.getAttribute('commandfor') === '', c.commandForElement === e);
+        c.ariaControlsElements = [a, d]; said.push(c.ariaControlsElements.length);
+        const w = new CloseWatcher(); w.oncancel = w.onclose = e => said.push(e.type); w.requestClose(); w.close();
+        setTimeout(() => console.log(said.join(' ')))";
+    assert_eq!(
+        page.run(source),
+        "aopen bopen abhm bclosed aclosed aopen hm true auto NotSupportedError InvalidStateError InvalidStateError \
+         show-modal c dopen true button dclosed done false false true true 1 cancel close closed-open"
+    );
+}

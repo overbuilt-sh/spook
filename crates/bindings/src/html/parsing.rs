@@ -330,6 +330,13 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
 }
 
 fn open(cx: &mut Cx, node: NodeId) {
+    let mut listening: Vec<NodeId> = vec![node];
+    listening.extend(cx.world.document.borrow().descendants(node));
+    let window = cx.world.window_for(node).map(|window| window.this.into());
+    let nodes = listening.into_iter().filter_map(|n| cx.world.wrapper(n).map(Value::from));
+    for target in nodes.chain(window).collect::<Vec<_>>() {
+        cx.forget_listeners(target);
+    }
     mutation::replace_all(cx, node, None);
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
     if let Some(window) = cx.world.window_for(node) {

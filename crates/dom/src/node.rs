@@ -145,6 +145,12 @@ pub struct Extra {
     pub already_started: bool,
     /// Whether the parser made this `<script>` and so decides when it runs.
     pub parser_inserted: bool,
+    /// Whether scripts were told that this `<details>` is open.
+    pub told_open: bool,
+    /// Whether this shows as a popover.
+    pub popover_open: bool,
+    /// Whether this is a dialog that blocks the rest of the page.
+    pub modal: bool,
 }
 
 impl Element {

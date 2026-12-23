@@ -308,6 +308,9 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
                 || !(is_custom_element_name(&element.name) || element.attr("is").is_some())
                 || element.extra.as_ref().is_some_and(|e| e.defined)
         }
+        State::PopoverOpen => element.extra.as_ref().is_some_and(|e| e.popover_open),
+        State::Modal => element.extra.as_ref().is_some_and(|e| e.modal),
+        State::Open => is_one(&["details", "dialog"]) && element.attr("open").is_some(),
         State::Scope => document.scope.map_or_else(|| is_root(document, id), |scope| scope == id),
     }
 }

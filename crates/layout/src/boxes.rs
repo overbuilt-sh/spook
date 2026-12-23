@@ -335,6 +335,14 @@ impl Builder<'_> {
         if style.display == Display::None || !generates {
             return;
         }
+        if element.is_some()
+            && let Some(backdrop) = style.parts.as_ref().and_then(|parts| parts.backdrop.as_ref())
+            && backdrop.display != Display::None
+            && self.document.top_layer().contains(&id)
+        {
+            let node = self.container(Source::Generated(id), backdrop);
+            items.push(Item::Inline(InlineItem::OutOfFlow(node.into())));
+        }
         self.counters.enter(element.map(|_| id), style);
         match style.display {
             Display::None => {}

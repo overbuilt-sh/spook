@@ -285,8 +285,9 @@ impl StyleEngine {
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
+        let is_on_top = document.top_layer().contains(&id);
         // The first element is what others are relative to.
-        let is_shared = hints.is_empty() && element.attr("style").is_none() && root.is_some();
+        let is_shared = hints.is_empty() && element.attr("style").is_none() && root.is_some() && !is_on_top;
         if is_shared && let Some(style) = shared.borrow().get(&source) {
             return style.clone();
         }
@@ -298,6 +299,9 @@ impl StyleEngine {
                 ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
             };
         let mut style = compute(&mut matched, parent, root);
+        if is_on_top {
+            style.lift();
+        }
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for index in part_rules {
@@ -312,7 +316,11 @@ impl StyleEngine {
                 // Without content there is no box, whatever else is set.
                 let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)
                     && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
-                let computed = (!matched.is_empty() && !boxless).then(|| compute(matched, &style, root));
+                let mut computed = (!matched.is_empty() && !boxless).then(|| compute(matched, &style, root));
+                if let (PseudoElement::Backdrop, Some(style)) = (part, &mut computed) {
+                    style.lift();
+                    style.is_backdrop = true;
+                }
                 computed.map(Rc::new)
             });
             let mut styles = styles.collect::<Vec<_>>().into_iter();
@@ -323,6 +331,7 @@ impl StyleEngine {
                 marker: next(),
                 first_letter: next(),
                 placeholder: next(),
+                backdrop: next(),
             };
             style.parts = (parts != Parts::default()).then(|| parts.into());
         }
@@ -342,12 +351,13 @@ impl StyleEngine {
     }
 }
 
-const PARTS: [PseudoElement; 5] = [
+const PARTS: [PseudoElement; 6] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
     PseudoElement::Placeholder,
+    PseudoElement::Backdrop,
 ];
 
 /// Puts declarations in order, the strongest last.

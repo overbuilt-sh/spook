@@ -17,7 +17,7 @@ col { display: table-column }
 
 
 area, base, datalist, head, link, meta, noembed, noframes, noscript, param, script, style, template, title,
-source, track, audio, dialog,
+source, track, audio,
 [hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
@@ -117,3 +117,24 @@ table[rules="rows" i] > tr, table[rules="rows" i] > thead > tr, table[rules="row
 table[rules="rows" i] > tfoot > tr { border-top: 1px solid; border-bottom: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
+
+details:not([open]) > :not(summary:first-of-type), dialog:not([open]) { display: none }
+
+dialog {
+    position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;
+    border: solid; padding: 1em; background-color: Canvas; color: CanvasText;
+}
+dialog:modal {
+    position: fixed; top: 0; bottom: 0; overflow: auto; visibility: visible;
+    max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em);
+}
+dialog:modal::backdrop, :popover-open::backdrop { display: block; position: fixed; inset: 0 }
+dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1) }
+
+[popover] {
+    position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid;
+    padding: 0.25em; overflow: auto; background-color: Canvas; color: CanvasText;
+}
+[popover]:not(:popover-open):not(dialog[open]) { display: none }
+dialog:popover-open { display: block }
+:popover-open::backdrop { pointer-events: none !important }

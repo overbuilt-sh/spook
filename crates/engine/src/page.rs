@@ -3,6 +3,7 @@ use crate::network::{Network, Session, Signal, Storage};
 use crate::profile::Profile;
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
+use spook_bindings::user_activation;
 use spook_bindings::{
     Embedder, Navigation as Wanted, Origin, Region, Rest, State, World, open, shown, traversed,
 };
@@ -786,6 +787,13 @@ impl Page {
         self.scroll_by(by[1])
     }
 
+    /// Something used up that the user did something with the page. Returns
+    /// whether that was still recent.
+    pub fn use_up_activation(&mut self) -> bool {
+        let Some(Scripts { world, .. }) = &self.shown.scripts else { return false };
+        user_activation::use_up(world)
+    }
+
     /// Returns whether the host may still use the key, as nothing here did.
     pub fn key_pressed(&mut self, key: &Key) -> bool {
         let needs_scripts = key.key == "Tab" && !key.modifiers.control && !key.modifiers.meta;
@@ -852,7 +860,9 @@ impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {
         let timer = self.view.due().map_or(Rest::Forever, Rest::Until);
-        self.scripts.as_ref().map_or(timer, |scripts| scripts.world.rest().min(timer))
+        let Some(Scripts { world, .. }) = &self.scripts else { return timer };
+        let frame = if world.wants_frame() { Rest::Until(Instant::now()) } else { Rest::Forever };
+        world.rest().min(timer).min(frame)
     }
 
     fn new(id: u64, view: View, goal: Option<Goal>) -> Self {

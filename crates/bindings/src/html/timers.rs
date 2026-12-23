@@ -54,9 +54,10 @@ pub fn clear(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// Runs the timer that is due first. Returns whether there was one.
-pub fn run_due(world: &Rc<World>, vm: &mut Vm) -> bool {
-    let now = world.precise_now();
+/// Runs the timer that is due first, if that was before a time. Returns
+/// whether there was one.
+pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
+    let now = before.unwrap_or(f64::INFINITY).min(world.precise_now());
     let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
     let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
     let id = first.map_or(0, |(_, id)| id);

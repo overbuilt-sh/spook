@@ -144,6 +144,12 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
             let document = cx.world.document.borrow();
             nodes.iter().flat_map(|n| document.shadow_including_descendants(*n)).collect()
         };
+        {
+            let document = cx.world.document.borrow();
+            let is_details = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("details"));
+            let arriving = inserted.iter().copied().filter(is_details);
+            cx.world.overlays.arriving.borrow_mut().extend(arriving);
+        }
         for id in &inserted {
             crate::html::custom_elements::connected(cx, *id);
         }

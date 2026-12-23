@@ -34,6 +34,8 @@ pub struct Navigable {
     pub window: RefCell<Weak<Window>>,
     /// The request for the next document.
     navigation: Cell<Option<u64>>,
+    /// A submission that is about to start, and its form.
+    planned: Cell<Option<(u64, NodeId)>>,
     pub is_closed: Cell<bool>,
 }
 
@@ -54,6 +56,7 @@ impl Navigable {
             proxy,
             window: RefCell::default(),
             navigation: Cell::new(None),
+            planned: Cell::new(None),
             is_closed: Cell::new(false),
         });
         _ = place.set(navigable.clone());
@@ -242,8 +245,36 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 }
 
 fn cancel(cx: &mut Cx, navigable: &Navigable) {
+    navigable.planned.set(None);
     if let Some(id) = navigable.navigation.take() {
         cx.world.cancel(id);
+    }
+}
+
+/// A form navigates soon, unless something else does until then:
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#planned-navigation>
+pub fn plan(
+    cx: &Cx,
+    form: NodeId,
+    navigable: Rc<Navigable>,
+    navigate: impl FnOnce(&mut Cx, &Rc<Navigable>) + 'static,
+) {
+    let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
+    navigable.planned.set(plan);
+    cx.world.queue_for(Some(&source.clone()), Vec::new(), move |cx, _| {
+        if navigable.planned.get() == plan {
+            navigable.planned.set(None);
+            cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
+        }
+    });
+}
+
+/// A form does not navigate anything after all.
+pub fn forget_plans(cx: &Cx, form: NodeId) {
+    for navigable in cx.world.navigables.borrow().iter() {
+        if navigable.planned.get().is_some_and(|(_, of)| of == form) {
+            navigable.planned.set(None);
+        }
     }
 }
 
@@ -472,7 +503,10 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: &Url) {
         // Text replaces the document.
         let Some(value @ Value::String(_)) = cx.check(result) else { return };
         let Ok(text) = cx.text(value) else { return };
-        if navigable.is_top() || navigable.window().is_none_or(|now| !Rc::ptr_eq(&now, &target)) {
+        if navigable.is_top()
+            || navigable.planned.get().is_some()
+            || navigable.window().is_none_or(|now| !Rc::ptr_eq(&now, &target))
+        {
             return;
         }
         let address = cx.world.info(target.document.get()).url.borrow().clone();
