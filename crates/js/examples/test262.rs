@@ -671,7 +671,10 @@ impl HostModule for OtherModule {
         if self.0.get().is_undefined() {
             let [_, parent] = vm.abstract_module_source();
             let object = vm.new_host_object(None, 0, Some(Rc::new(Self::default())), None);
-            vm.set_prototype(object, Some(parent));
+            // Like the prototype of `WebAssembly.Module`.
+            let prototype = vm.new_object();
+            vm.set_prototype(prototype, Some(parent));
+            vm.set_prototype(object, Some(prototype));
             self.0.set(object.into());
         }
         Ok(self.0.get())
