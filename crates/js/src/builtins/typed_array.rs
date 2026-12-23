@@ -144,7 +144,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 let separator = call.arg(vm, 0);
                 let separator =
                     if separator.is_undefined() { JsString::from(",") } else { vm.to_js_string(separator)? };
-                vm.join_elements(id, length as f64, &separator, |vm, value| vm.to_js_string(value))
+                vm.join_elements(id, length as f64, &separator, &|vm, value| vm.to_js_string(value))
             }),
             ("keys", 0, |vm, call| iterator(vm, call, IterationKind::Keys)),
             ("lastIndexOf", 1, |vm, call| index_of(vm, call, true)),
@@ -182,7 +182,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("subarray", 2, subarray),
             ("toLocaleString", 0, |vm, call| {
                 let (id, _, length) = valid(vm, call)?;
-                vm.join_elements(id, length as f64, &JsString::from(","), super::array::locale_string)
+                super::array::join_locale_strings(vm, call, id, length as f64)
             }),
             ("toReversed", 0, |vm, call| {
                 let (_, view, length) = valid(vm, call)?;

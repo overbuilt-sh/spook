@@ -42,8 +42,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("toFixed", 1, to_fixed),
             ("toLocaleString", 0, |vm, call| {
                 let n = this_number(vm, call.this)?;
-                let text = with_thousands(n);
-                Ok(vm.new_string(&text))
+                intl::number_to_locale_string(vm, call, &n.into())
             }),
             ("toPrecision", 1, to_precision),
             ("toString", 1, to_string),
@@ -57,32 +56,6 @@ pub(super) fn set_up(vm: &mut Vm) {
 
 fn is_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0
-}
-
-/// How English writes a number: grouped, with at most three decimals.
-fn with_thousands(n: f64) -> String {
-    if n.is_nan() {
-        return "NaN".to_owned();
-    }
-    if n.is_infinite() {
-        return if n > 0.0 { "∞" } else { "-∞" }.to_owned();
-    }
-    let fixed = if n.abs() < 1e21 { numeric::to_fixed(n, 3) } else { format!("{n:.0}") };
-    let text = if fixed.contains('.') { fixed.trim_end_matches('0').trim_end_matches('.') } else { &fixed };
-    let (sign, text) = text.strip_prefix('-').map_or(("", text), |t| ("-", t));
-    let (whole, fraction) = text.split_once('.').map_or((text, None), |(w, f)| (w, Some(f)));
-    let mut out = sign.to_owned();
-    for (index, digit) in whole.chars().enumerate() {
-        if index > 0 && (whole.len() - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if let Some(fraction) = fraction {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
 }
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
@@ -241,8 +214,8 @@ fn set_up_bigint(vm: &mut Vm) {
         &[
             ("toLocaleString", 0, |vm, call| {
                 let value = this_bigint(vm, call.this)?;
-                let text = vm.heap[value].to_string();
-                Ok(vm.new_string(&text))
+                let value = (&vm.heap[value]).into();
+                intl::number_to_locale_string(vm, call, &value)
             }),
             ("toString", 0, |vm, call| {
                 let value = this_bigint(vm, call.this)?;

@@ -318,6 +318,7 @@ impl Trace for Kind {
                 m.values(&b.arguments);
             }
             Kind::String(s) => m.string(*s),
+            Kind::Intl(object) => object.bound.iter().for_each(|f| m.value(*f)),
             Kind::Symbol(s) => m.atom(*s),
             Kind::BigInt(b) => m.value(Value::BigInt(*b)),
             Kind::Map(map) | Kind::Set(map) => {

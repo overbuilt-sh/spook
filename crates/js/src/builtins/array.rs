@@ -712,7 +712,7 @@ impl Vm {
         object: ObjectId,
         length: f64,
         separator: &JsString,
-        convert: fn(&mut Self, Value) -> JsResult<JsString>,
+        convert: &dyn Fn(&mut Self, Value) -> JsResult<JsString>,
     ) -> JsResult {
         if self.joining.contains(&object) {
             return Ok(self.new_string(""));
@@ -729,7 +729,7 @@ impl Vm {
         object: ObjectId,
         length: f64,
         separator: &JsString,
-        convert: fn(&mut Self, Value) -> JsResult<JsString>,
+        convert: &dyn Fn(&mut Self, Value) -> JsResult<JsString>,
     ) -> JsResult {
         let mut out = StringBuilder::new();
         let mut position = 0.0;
@@ -756,7 +756,7 @@ fn join(vm: &mut Vm, call: &Call) -> JsResult {
     let length = vm.length_of(object)?;
     let separator = call.arg(vm, 0);
     let separator = if separator.is_undefined() { JsString::from(",") } else { vm.to_js_string(separator)? };
-    vm.join_elements(object, length, &separator, |vm, value| vm.to_js_string(value))
+    vm.join_elements(object, length, &separator, &|vm, value| vm.to_js_string(value))
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
@@ -766,16 +766,20 @@ fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
     vm.call(function, object.into(), &[])
 }
 
-pub(super) fn locale_string(vm: &mut Vm, value: Value) -> JsResult<JsString> {
-    let name = vm.heap.intern(&JsString::from("toLocaleString"));
-    let result = vm.invoke(value, name, &[])?;
-    vm.to_js_string(result)
+/// Joins elements as they are written in the locales of a call.
+pub(super) fn join_locale_strings(vm: &mut Vm, call: &Call, object: ObjectId, length: f64) -> JsResult {
+    let arguments = [call.arg(vm, 0), call.arg(vm, 1)];
+    vm.join_elements(object, length, &JsString::from(","), &|vm, value| {
+        let name = vm.heap.intern(&JsString::from("toLocaleString"));
+        let result = vm.invoke(value, name, &arguments)?;
+        vm.to_js_string(result)
+    })
 }
 
 fn to_locale_string(vm: &mut Vm, call: &Call) -> JsResult {
     let object = vm.to_object(call.this)?;
     let length = vm.length_of(object)?;
-    vm.join_elements(object, length, &JsString::from(","), locale_string)
+    join_locale_strings(vm, call, object, length)
 }
 
 fn pop(vm: &mut Vm, call: &Call) -> JsResult {

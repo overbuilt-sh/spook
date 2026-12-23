@@ -10,6 +10,7 @@ mod error;
 mod function;
 mod generator;
 mod global;
+mod intl;
 mod iterator;
 mod json;
 mod math;
@@ -229,5 +230,6 @@ pub(crate) fn set_up_realm(vm: &mut Vm) {
     uint8::set_up(vm);
     atomics::set_up(vm);
     disposable::set_up(vm);
+    intl::set_up(vm);
     global::set_up(vm);
 }

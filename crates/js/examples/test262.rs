@@ -431,8 +431,8 @@ fn run_test(options: &Options, harness: &mut Harness, test: &str) -> Outcome {
 }
 
 fn skip_reason(test: &str, metadata: &Metadata) -> Option<String> {
-    if test.starts_with("intl402/") || metadata.features.iter().any(|f| f.starts_with("Intl")) {
-        return Some("Intl is not implemented".to_owned());
+    if test.starts_with("intl402/Temporal/") {
+        return Some("Temporal: not implemented".to_owned());
     }
     let unsupported = UNSUPPORTED.iter().find(|(name, _)| metadata.features.iter().any(|f| f == name));
     if let Some((feature, reason)) = unsupported {

@@ -51,6 +51,8 @@ intrinsics! {
     float32_array_prototype, float64_array, float64_array_prototype, bigint64_array,
     bigint64_array_prototype, biguint64_array, biguint64_array_prototype, disposable_stack,
     disposable_stack_prototype, async_disposable_stack, async_disposable_stack_prototype, eval,
+    intl_locale_prototype, intl_number_format_prototype, intl_list_format_prototype,
+    intl_plural_rules_prototype,
 }
 
 /// A variable that a script declared with `let`, `const` or `class`.
@@ -77,6 +79,8 @@ pub struct Realm {
     pub last_input: Option<JsString>,
     /// Built-ins written in JavaScript that were used already, by their source.
     pub scripted: Vec<(&'static str, Value)>,
+    /// The key under which old uses of `Intl` keep their object.
+    pub intl_fallback: Option<Atom>,
     pub status: RealmStatus,
     /// What the host keeps along with it.
     pub host: HostPart,
@@ -114,6 +118,7 @@ impl Realm {
             last_match: None,
             last_input: None,
             scripted: Vec::new(),
+            intl_fallback: None,
             status: RealmStatus::Kept,
             host: HostPart::default(),
         }
@@ -127,6 +132,7 @@ impl Trace for Realm {
         }
         m.object(self.global);
         m.object(self.global_this);
+        self.intl_fallback.iter().for_each(|s| m.atom(*s));
         self.scripted.iter().for_each(|(_, f)| m.value(*f));
         self.lexicals.iter().for_each(|l| m.value(l.value));
         self.lexical_names.keys().for_each(|n| m.atom(*n));

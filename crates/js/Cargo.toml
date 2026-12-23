@@ -10,10 +10,19 @@ description = "JavaScript: parser, bytecode compiler, interpreter and built-ins"
 workspace = true
 
 [dependencies]
+brotli-decompressor.workspace = true
+fixed_decimal.workspace = true
 icu_casemap.workspace = true
+icu_locale.workspace = true
 icu_locale_core.workspace = true
+icu_plurals.workspace = true
 icu_properties.workspace = true
+jiff-tzdb.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 unicode-ident.workspace = true
 unicode-normalization.workspace = true
+
+[dev-dependencies]
+brotli.workspace = true
+serde_json.workspace = true

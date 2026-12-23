@@ -79,6 +79,11 @@ pub trait Hooks {
         0.0
     }
 
+    /// The language and region of the user, such as "en-GB". Asked once.
+    fn locale(&mut self) -> String {
+        "en-US".to_owned()
+    }
+
     /// A number in `0..1` for `Math.random`.
     fn random(&mut self) -> f64 {
         use std::hash::{BuildHasher, Hasher};

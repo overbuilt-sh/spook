@@ -143,6 +143,7 @@ pub struct Vm {
     pub(crate) waiters: Vec<(crate::heap::SharedBytes, usize, ObjectId)>,
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
+    pub(crate) intl: crate::intl::Defaults,
 }
 
 impl Vm {
@@ -174,6 +175,7 @@ impl Vm {
             terminated: false,
             waiters: Vec::new(),
             joining: Vec::new(),
+            intl: crate::intl::Defaults::default(),
         };
         vm.create_realm();
         vm

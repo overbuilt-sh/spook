@@ -21,8 +21,8 @@
 //! }
 //! ```
 //!
-//! Follows ES2025 and most of what was accepted since. Not supported yet:
-//! `Intl` (the `toLocale` methods ignore their locales), `Temporal`,
+//! Follows ES2025 and most of what was accepted since, and ECMA-402 (`Intl`)
+//! as far as it is done: see `builtins/intl`. Not supported yet: `Temporal`,
 //! decorators, deferred and source phase imports, tail call elimination,
 //! sharing memory between threads, and `caller` and `arguments` of functions,
 //! which are always null.
@@ -35,6 +35,7 @@ mod compiler;
 mod hash;
 mod heap;
 mod host;
+mod intl;
 mod numeric;
 mod regexp;
 mod stack;
