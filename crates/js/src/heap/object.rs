@@ -14,8 +14,9 @@ use crate::string::JsString;
 use crate::value::Value;
 use crate::vm::{NativeFunction, SavedFrame};
 
-/// Array holes beyond this many are kept in a map instead.
-const MAX_GAP: usize = 1 << 12;
+/// An element further than this from the others moves them all to a map, so
+/// that holes never take much more memory than elements.
+const MAX_GAP: usize = 256;
 
 /// Properties whose key is an array index.
 #[derive(Debug)]
@@ -51,7 +52,7 @@ impl Elements {
         if let Self::Dense(values, dense_flags) = self {
             let at = index as usize;
             if (flags == *dense_flags || (values.is_empty() && !flags.is_accessor()))
-                && at <= values.len() + MAX_GAP.max(values.len())
+                && at <= values.len() + MAX_GAP
             {
                 *dense_flags = flags;
                 if at >= values.len() {
@@ -92,6 +93,14 @@ impl Elements {
             Self::Sparse(map) => {
                 map.remove(&index);
             }
+        }
+    }
+
+    /// How many values the dense form has room for.
+    pub fn dense_len(&self) -> usize {
+        match self {
+            Self::Dense(values, _) => values.len(),
+            Self::Sparse(_) => 0,
         }
     }
 

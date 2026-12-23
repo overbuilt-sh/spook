@@ -323,6 +323,7 @@ fn memory_is_limited() {
         "'x'.repeat(2 ** 30)",
         "'abc'.padEnd(2 ** 31)",
         "new Array(2 ** 32 - 1).fill(0)",
+        "const a = []; for (let i = 0; ; i += 200) a[i] = 1",
     ] {
         let mut vm = Vm::new(Box::new(NoHooks), Limits { heap_bytes: 32 << 20, ..Limits::default() });
         let result = run_in(&mut vm, source);

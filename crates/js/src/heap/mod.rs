@@ -461,9 +461,11 @@ impl Heap {
     pub fn put(&mut self, id: ObjectId, key: impl Into<PropertyKey>, value: Value, flags: Flags) {
         match key.into() {
             PropertyKey::Index(index) => {
-                self.allocated += size_of::<Value>();
                 let object = &mut self.objects[id];
+                let before = object.elements.dense_len();
                 object.elements.insert(index, value, flags);
+                let grown = object.elements.dense_len().saturating_sub(before).max(1);
+                self.allocated += grown * size_of::<Value>();
                 if let Kind::Array { length, .. } = &mut object.kind {
                     *length = (*length).max(index + 1);
                 }

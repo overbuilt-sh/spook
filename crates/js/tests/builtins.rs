@@ -34,6 +34,10 @@ fn arrays() {
         ("Array.from({ length: 3 }, (_, i) => i * i)", "0,1,4"),
         ("[[1, 2], [3]].reduce((a, b) => a.concat(b))", "1,2,3"),
         ("Array.fromAsync([1, Promise.resolve(2)])", "1,2"),
+        (
+            "const a = []; for (let k = 2; k < 2 ** 32; k *= 2) a[k - 2] = k; [a.length, a[2 ** 30 - 2] === 2 ** 30, Object.keys(a).length]",
+            "2147483647,true,31",
+        ),
         ("new Array(-1)", "throws RangeError: Invalid array length"),
         ("const a = [, 1]; [a.map(x => 2).length, 0 in a.map(x => 2)]", "2,false"),
     ]);
