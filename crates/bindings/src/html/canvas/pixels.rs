@@ -103,7 +103,7 @@ pub fn get(cx: &mut Cx) -> JsResult {
     let (y, height) = forwards(cx.long(1)?, cx.long(3)?);
     check_size(cx, width, height)?;
     let context = cx.state::<Context>()?;
-    if !context.is_clean.get() {
+    if !context.backing.is_clean() {
         return cx.throw("SecurityError", "The canvas shows data of other origins");
     }
     let bytes = context.surface().read(x, y, width, height);
@@ -132,7 +132,7 @@ pub fn put(cx: &mut Cx) -> JsResult {
     let context = cx.state::<Context>()?;
     if let Some(picture) = Picture::from_rgba(image.width, image.height, &bytes) {
         context.surface().write(&picture, at, part);
-        cx.world.embedder.surface_changed();
+        context.backing.changed(cx);
     }
     Ok(Value::Undefined)
 }

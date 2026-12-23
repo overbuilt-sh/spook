@@ -1,7 +1,6 @@
 //! <https://streams.spec.whatwg.org/#rs-byob-request-class>
 
 use super::bytes::{View, respond, respond_with_new_view};
-use super::whole_number;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
@@ -29,7 +28,7 @@ fn controller(cx: &mut Cx) -> JsResult {
 pub const BYOB_REQUEST: Interface = interface("ReadableStreamBYOBRequest").everywhere().members(&[
     Get("view", |cx| Ok(cx.state::<ByobRequest>()?.view.get())),
     Method("respond", 1, |cx| {
-        let count = whole_number(cx, cx.arg(0))?;
+        let count = cx.whole(cx.arg(0))?;
         let controller = controller(cx)?;
         respond(cx, controller, count)?;
         Ok(Value::Undefined)

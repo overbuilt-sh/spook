@@ -848,6 +848,11 @@ impl Embedder for View {
         self.surface_changed();
     }
 
+    fn surface_resized(&self) {
+        self.frame.take();
+        self.surface_changed();
+    }
+
     fn surface_changed(&self) {
         self.drawings.set(self.drawings.get() + 1);
     }

@@ -5,6 +5,7 @@ use crate::dom::document::body;
 use crate::dom::range;
 use crate::embedder::{Embedder, State};
 use crate::fetch;
+use crate::html::canvas;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
@@ -474,6 +475,7 @@ pub const SHARED: &[Member] = &[
     Method("atob", 1, encoding::atob),
     Method("btoa", 1, encoding::btoa),
     Member::Async("fetch", 1, fetch::fetch),
+    Member::Async("createImageBitmap", 1, canvas::create_bitmap),
 ];
 
 pub const WINDOW: Interface = interface("Window")

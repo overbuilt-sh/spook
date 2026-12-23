@@ -98,6 +98,9 @@ pub struct Interface {
     pub class: Option<fn() -> Rc<dyn HostClass>>,
     /// Another name for the interface object.
     pub alias: Option<&'static str>,
+    /// A function that `new` can be used with too, such as `Image`:
+    /// <https://webidl.spec.whatwg.org/#LegacyFactoryFunction>
+    pub factory: Option<(&'static str, Op)>,
     pub exposed: Exposed,
 }
 
@@ -122,6 +125,7 @@ pub const fn interface(name: &'static str) -> Interface {
         unscopable: &[],
         class: None,
         alias: None,
+        factory: None,
         exposed: Exposed::Window,
     }
 }
@@ -161,6 +165,10 @@ impl Interface {
 
     pub const fn in_workers(self) -> Self {
         Self { exposed: Exposed::Worker, ..self }
+    }
+
+    pub const fn factory(self, name: &'static str, op: Op) -> Self {
+        Self { factory: Some((name, op)), ..self }
     }
 
     pub const fn alias(self, alias: &'static str) -> Self {
@@ -280,6 +288,16 @@ pub fn install(
         };
         let prototype = vm.new_object_with_prototype(parent_prototype);
         prototypes.push(prototype);
+        if let Some((name, op)) = interface.factory.filter(|_| scope == "Window") {
+            let factory = vm.new_constructor(name, 0, prototype, move |vm, call| {
+                let (true, Some(world)) = (call.is_construct(), world_of(vm)) else {
+                    return vm.throw_type("This needs 'new'");
+                };
+                enter(vm, world, call, Value::Undefined, id, 0, op)
+            });
+            let key = vm.key(name);
+            vm.define_value(global, key, factory.into(), Flags::HIDDEN);
+        }
         let (length, construct) = match interface.constructor {
             Constructor::None => (0, None),
             Constructor::New(length, op) => (length, Some(op)),
@@ -667,6 +685,16 @@ impl<'a> Cx<'a> {
     pub fn finite(&mut self, value: Value) -> JsResult<f64> {
         let number = self.vm.to_number(value)?;
         if number.is_finite() { Ok(number) } else { self.type_error("The value is not a finite number") }
+    }
+
+    /// `[EnforceRange] unsigned long long`
+    pub fn whole(&mut self, value: Value) -> JsResult<usize> {
+        let number = self.finite(value)?.trunc();
+        if (0.0..=9_007_199_254_740_991.0).contains(&number) {
+            Ok(number as usize)
+        } else {
+            self.type_error("The number is out of range")
+        }
     }
 
     pub fn function(&mut self, index: usize) -> JsResult {

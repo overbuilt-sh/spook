@@ -172,6 +172,9 @@ pub trait Embedder {
     /// Says that something was drawn on a surface.
     fn surface_changed(&self) {}
 
+    /// Says that a surface has another size.
+    fn surface_resized(&self) {}
+
     /// The user's languages and time zone.
     fn region(&self) -> crate::Region {
         crate::Region::default()

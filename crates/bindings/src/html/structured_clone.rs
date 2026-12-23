@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/structured-data.html>
 
-use super::canvas::pixels;
+use super::canvas::{self, pixels};
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
 use crate::webidl::Cx;
@@ -71,6 +71,7 @@ enum Object {
     Blob(Blob),
     /// Width, height and pixels.
     Image(u32, u32, Vec<u8>),
+    Bitmap(canvas::Bitmap),
     /// An object that moves to the other side: its place in the list of those.
     Moved(usize),
     /// Not filled in yet.
@@ -183,6 +184,8 @@ impl Writer {
                     Object::Blob((*blob).clone())
                 } else if let Some((width, height, bytes)) = pixels::read(cx, value) {
                     Object::Image(width, height, bytes)
+                } else if let Some(bitmap) = canvas::bitmap_of(cx, value).filter(|bitmap| bitmap.is_clean) {
+                    Object::Bitmap(bitmap)
                 } else {
                     return cx.throw("DataCloneError", "This object cannot be cloned");
                 }
@@ -256,6 +259,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Exception(exception) => cx.create("DOMException", exception.clone())?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
+            Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Moved(index) => moved.get(*index).copied().unwrap_or(Value::Null),
         };
         cx.hold(&[value]);

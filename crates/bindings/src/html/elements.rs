@@ -1,7 +1,7 @@
 //! The interfaces of elements:
 //! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
 
-use super::{activation, custom_elements, focus, forms, handlers, navigable};
+use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, view};
 use crate::dom::{collection, element, events, mutation, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
@@ -562,8 +562,10 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     Attr("playbackRate", |_| Ok(1.0.into()), |_| Ok(Value::Undefined)),
 ]);
 
-pub const AUDIO: Interface =
-    interface("HTMLAudioElement").extends("HTMLMediaElement").constructor(0, custom_elements::construct);
+pub const AUDIO: Interface = interface("HTMLAudioElement")
+    .extends("HTMLMediaElement")
+    .constructor(0, custom_elements::construct)
+    .factory("Audio", factories::audio);
 
 pub const VIDEO: Interface = interface("HTMLVideoElement")
     .extends("HTMLMediaElement")
@@ -678,18 +680,28 @@ pub const IMAGE: Interface = html(
         Reflect("longDesc", "longdesc", Url),
         Reflect("border", "border", Str),
     ],
-);
+)
+.factory("Image", factories::image);
 
 pub const PICTURE: Interface = html("HTMLPictureElement", &[]);
 
 pub const CANVAS: Interface = html(
     "HTMLCanvasElement",
     &[
-        Reflect("width", "width", ULong(300)),
-        Reflect("height", "height", ULong(150)),
+        Attr(
+            "width",
+            |cx| super::reflect::get(cx, "width", ULong(300)),
+            |cx| super::canvas::set_side(cx, "width"),
+        ),
+        Attr(
+            "height",
+            |cx| super::reflect::get(cx, "height", ULong(150)),
+            |cx| super::canvas::set_side(cx, "height"),
+        ),
         Method("getContext", 1, super::canvas::get_context),
         Method("toDataURL", 0, super::canvas::to_data_url),
         Method("toBlob", 1, super::canvas::to_blob),
+        Method("transferControlToOffscreen", 0, super::canvas::take_control),
     ],
 );
 
@@ -1767,7 +1779,8 @@ pub const OPTION: Interface = html(
             Ok((list.and_then(|l| l.iter().position(|n| *n == node)).unwrap_or(0) as f64).into())
         }),
     ],
-);
+)
+.factory("Option", factories::option);
 
 pub const OUTPUT: Interface = html(
     "HTMLOutputElement",

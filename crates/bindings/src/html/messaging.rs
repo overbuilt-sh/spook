@@ -1,5 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/web-messaging.html>
 
+use super::canvas::{Backing, Bitmap, Holder, Offscreen, bitmap_object, open_canvas};
 use super::structured_clone::{self, Stored};
 use crate::dom::events;
 use crate::post::{Commons, Post, lock};
@@ -12,10 +13,56 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-/// A copied value, and the ports that move with it.
+/// A copied value, and what moves with it.
 pub struct Message {
     stored: Stored,
-    ports: Vec<End>,
+    moved: Vec<Moved>,
+}
+
+/// <https://html.spec.whatwg.org/multipage/structured-data.html#transferable-objects>
+pub enum Moved {
+    Port(End),
+    Bitmap(Bitmap),
+    Canvas(Backing),
+}
+
+impl Moved {
+    /// The object for it on this side.
+    fn open(self, cx: &mut Cx) -> JsResult {
+        match self {
+            Self::Port(end) => open(cx, end),
+            Self::Bitmap(bitmap) => bitmap_object(cx, bitmap),
+            Self::Canvas(backing) => open_canvas(cx, backing),
+        }
+    }
+}
+
+/// An object that can move, and what of it does.
+enum Movable {
+    Port(Rc<Port>),
+    Bitmap(Rc<Holder>),
+    Canvas(Rc<Offscreen>),
+}
+
+impl Movable {
+    fn of(cx: &Cx, value: Value) -> Option<Self> {
+        if let Some(port) = cx.state_of::<Port>(value) {
+            return port.end.borrow().is_some().then(|| Self::Port(port.clone()));
+        }
+        if let Some(bitmap) = cx.state_of::<Holder>(value) {
+            return bitmap.get().filter(|bitmap| bitmap.is_clean).map(|_| Self::Bitmap(bitmap));
+        }
+        let canvas = cx.state_of::<Offscreen>(value)?;
+        canvas.backing().map(|_| Self::Canvas(canvas))
+    }
+
+    fn take(&self, world: &World) -> Option<Moved> {
+        match self {
+            Self::Port(port) => port.take(world).map(Moved::Port),
+            Self::Bitmap(bitmap) => bitmap.take().map(Moved::Bitmap),
+            Self::Canvas(canvas) => canvas.take().map(Moved::Canvas),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -63,8 +110,10 @@ impl Pipes {
 fn drop_all(messages: impl IntoIterator<Item = Message>) {
     let mut work: Vec<Message> = messages.into_iter().collect();
     while let Some(message) = work.pop() {
-        for end in message.ports {
-            work.extend(std::mem::take(&mut end.own().waiting));
+        for moved in message.moved {
+            if let Moved::Port(end) = moved {
+                work.extend(std::mem::take(&mut end.own().waiting));
+            }
         }
     }
 }
@@ -86,7 +135,8 @@ impl End {
 
     /// Leaves a message at the other end.
     fn send(&self, world: &Rc<World>, message: Message) {
-        let is_lost = message.ports.iter().any(|end| Arc::ptr_eq(&end.pipe, &self.pipe));
+        let is_own = |moved: &Moved| matches!(moved, Moved::Port(end) if Arc::ptr_eq(&end.pipe, &self.pipe));
+        let is_lost = message.moved.iter().any(is_own);
         let mut other = self.other();
         if is_lost || other.is_closed {
             drop(other);
@@ -315,10 +365,11 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").everywhere().extend
 ]);
 
 fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
-    let Message { stored, ports } = message;
-    let ports: Vec<Value> = ports.into_iter().filter_map(|end| open(cx, end).ok()).collect();
-    cx.hold(&ports);
-    let data = structured_clone::load_with(cx, &stored, &ports);
+    let Message { stored, moved } = message;
+    let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
+    cx.hold(&moved);
+    let data = structured_clone::load_with(cx, &stored, &moved);
+    let ports = moved.into_iter().filter(|moved| cx.state_of::<Port>(*moved).is_some()).collect();
     deliver(cx, target, data, ports, origin, source);
 }
 
@@ -354,22 +405,25 @@ fn transfer_list(cx: &mut Cx, index: usize) -> JsResult<Vec<Value>> {
 
 /// Copies a message, and takes away what moves with it.
 fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
-    let mut ports = Vec::new();
+    let mut parts = Vec::new();
     for (index, value) in moved.iter().enumerate() {
         let is_buffer = value.as_object().is_some_and(|o| matches!(cx.vm.shape(o), Shape::ArrayBuffer));
-        let port = cx.state_of::<Port>(*value).filter(|port| port.end.borrow().is_some());
-        if !(is_buffer || port.is_some()) || moved[..index].contains(value) {
+        let part = Movable::of(cx, *value);
+        if !(is_buffer || part.is_some()) || moved[..index].contains(value) {
             return cx.throw("DataCloneError", "This object cannot be moved");
         }
-        ports.extend(port.map(|port| (*value, port)));
+        if matches!(&part, Some(Movable::Canvas(canvas)) if canvas.has_context()) {
+            return cx.throw("InvalidStateError", "The canvas has a context");
+        }
+        parts.extend(part.map(|part| (*value, part)));
     }
-    let objects: Vec<Value> = ports.iter().map(|(value, _)| *value).collect();
+    let objects: Vec<Value> = parts.iter().map(|(value, _)| *value).collect();
     let stored = structured_clone::store(cx, value, &objects)?;
     for buffer in moved.iter().filter(|v| !objects.contains(v)).filter_map(|v| v.as_object()) {
         cx.vm.detach_array_buffer(buffer);
     }
-    let ports = ports.iter().filter_map(|(_, port)| port.take(&cx.world)).collect();
-    Ok(Message { stored, ports })
+    let moved = parts.iter().filter_map(|(_, part)| part.take(&cx.world)).collect();
+    Ok(Message { stored, moved })
 }
 
 /// `window.postMessage(message, targetOrigin, transfer)`
@@ -411,8 +465,8 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
 /// `structuredClone(value, options)`
 pub fn structured_clone(cx: &mut Cx) -> JsResult {
     let moved = transfer_list(cx, 1)?;
-    let Message { stored, ports } = pack(cx, cx.arg(0), &moved)?;
-    let ports = ports.into_iter().map(|end| open(cx, end)).collect::<JsResult<Vec<_>>>()?;
-    cx.hold(&ports);
-    structured_clone::load_with(cx, &stored, &ports)
+    let Message { stored, moved } = pack(cx, cx.arg(0), &moved)?;
+    let moved = moved.into_iter().map(|moved| moved.open(cx)).collect::<JsResult<Vec<_>>>()?;
+    cx.hold(&moved);
+    structured_clone::load_with(cx, &stored, &moved)
 }

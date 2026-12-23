@@ -182,13 +182,3 @@ fn invoke(cx: &mut Cx, function: Value, object: Value, arguments: &[Value]) -> V
     let result = cx.vm.call(function, object, arguments);
     promise_of(cx, result)
 }
-
-/// `[EnforceRange] unsigned long long`
-fn whole_number(cx: &mut Cx, value: Value) -> JsResult<usize> {
-    let number = cx.finite(value)?.trunc();
-    if (0.0..=9_007_199_254_740_991.0).contains(&number) {
-        Ok(number as usize)
-    } else {
-        cx.type_error("The number is out of range")
-    }
-}

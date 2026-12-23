@@ -214,3 +214,37 @@ fn files_are_read() {
     );
     assert_eq!(page.eval("typeof FileReaderSync"), "undefined");
 }
+
+#[test]
+fn elements_come_from_factories() {
+    let mut page = Page::new("", &[]);
+    let source = "const i = new Image(3), o = new Option('a', 'b', true, false), a = new Audio('x');
+        console.log(i.outerHTML, i instanceof Image, Image.prototype === HTMLImageElement.prototype,
+            HTMLImageElement.prototype.constructor === HTMLImageElement, o.outerHTML, o.selected, a.preload)";
+    assert_eq!(
+        page.run(source),
+        "<img width=\"3\"> true true true <option value=\"b\" selected=\"\">a</option> false auto"
+    );
+}
+
+#[test]
+fn canvases_without_elements() {
+    let mut page = Page::new("<canvas id=c width=4 height=2></canvas>", &[]);
+    let source = "const dot = x => [...x.getImageData(0, 0, 1, 1).data].join();
+        const o = new OffscreenCanvas(4, 2), x = o.getContext('2d', { alpha: false }), said = [dot(x)];
+        x.fillStyle = 'red'; x.fillRect(0, 0, 2, 2);
+        const b = o.transferToImageBitmap(); said.push(b.width, dot(x));
+        const c = document.getElementById('c'), y = c.getContext('2d');
+        y.drawImage(structuredClone(b), 0, 0); said.push(dot(y));
+        const moved = structuredClone(b, { transfer: [b] }); said.push(b.width, moved.width);
+        createImageBitmap(moved, 1, 0, 2, 2, { resizeWidth: 4 }).then(b => {
+            said.push(b.width, b.height); y.drawImage(b, 0, 0); said.push(dot(y));
+            const other = document.createElement('canvas'), hold = other.transferControlToOffscreen();
+            hold.width = 7; try { other.getContext('2d') } catch (e) { said.push(e.name) }
+            hold.getContext('2d').fillRect(0, 0, 9, 9); y.clearRect(0, 0, 9, 9); y.drawImage(other, 0, 0);
+            console.log(said.join(' '), dot(y), hold.width, other.width) })";
+    assert_eq!(
+        page.run(source),
+        "0,0,0,255 4 0,0,0,255 255,0,0,255 0 4 4 4 255,0,0,255 InvalidStateError 0,0,0,255 7 300"
+    );
+}

@@ -2,18 +2,17 @@
 
 use super::ink::{self, Style};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
-use super::{SharedSurface, context_of, pixels};
-use crate::html::{html_name, loads};
+use super::{Backing, Source, pixels, source};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{Color, ComputedStyle, FontStyle, font_style};
-use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
+use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Shadow};
 use spook_graphics::{LineCap, LineJoin, Surface};
 use spook_js::{JsResult, Tracer, Value};
 use spook_text::{OutlineCommand, TextShaper};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 
 /// States that `save()` keeps. More are not kept.
 const MAX_SAVED: usize = 4096;
@@ -68,14 +67,39 @@ impl Default for Settings {
     }
 }
 
+/// What the context was asked for with, in the order of the alphabet:
+/// <https://html.spec.whatwg.org/multipage/canvas.html#canvasrenderingcontext2dsettings>
+#[derive(Clone, Copy)]
+pub struct Attributes {
+    has_alpha: bool,
+    is_desynchronized: bool,
+    is_read_often: bool,
+}
+
+pub fn attributes(cx: &mut Cx, index: usize) -> JsResult<Attributes> {
+    let options = if cx.arg(index).is_object() { cx.dict(index)? } else { None };
+    let has_alpha = cx.member(options, "alpha")?.is_none_or(|value| cx.vm.to_boolean(value));
+    let words: [(&str, &[&str]); 2] = [
+        ("colorSpace", &["srgb", "srgb-linear", "display-p3", "display-p3-linear"]),
+        ("colorType", &["unorm8", "float16"]),
+    ];
+    for (name, known) in words {
+        if cx.member_string(options, name)?.is_some_and(|word| !known.contains(&word.as_str())) {
+            return cx.type_error(&format!("That is no {name}"));
+        }
+    }
+    let is_desynchronized = cx.member_bool(options, "desynchronized")?;
+    let is_read_often = cx.member_bool(options, "willReadFrequently")?;
+    Ok(Attributes { has_alpha, is_desynchronized, is_read_often })
+}
+
 pub struct Context {
     canvas: Value,
-    surface: SharedSurface,
+    pub backing: Backing,
+    attributes: Attributes,
     pub settings: RefCell<Settings>,
     saved: RefCell<Vec<Settings>>,
     pub path: RefCell<Outline>,
-    /// Whether scripts may read what it shows.
-    pub is_clean: Cell<bool>,
 }
 
 impl State for Context {
@@ -89,36 +113,43 @@ impl State for Context {
 }
 
 impl Context {
-    pub fn new(canvas: Value, surface: SharedSurface) -> Self {
+    pub fn new(canvas: Value, backing: Backing, attributes: Attributes) -> Self {
+        backing.surface().set_opaque(!attributes.has_alpha);
         Self {
             canvas,
-            surface,
+            backing,
+            attributes,
             settings: RefCell::default(),
             saved: RefCell::default(),
             path: RefCell::default(),
-            is_clean: Cell::new(true),
         }
     }
 
     pub fn surface(&self) -> MutexGuard<'_, Surface> {
-        self.surface.lock().unwrap_or_else(PoisonError::into_inner)
+        self.backing.surface()
     }
 
     pub fn reset(&self) {
         self.settings.take();
         self.saved.take();
         self.path.take();
-        self.is_clean.set(true);
+    }
+
+    /// Starts over with another size, or the same one.
+    pub fn resize(&self, cx: &Cx, size: [u32; 2]) {
+        self.reset();
+        self.backing.resize(cx, size);
+        self.surface().set_opaque(!self.attributes.has_alpha);
     }
 
     /// Fills a path in the way of `style`.
     fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
         if !style.is_clean() {
-            self.is_clean.set(false);
+            self.backing.set_clean(false);
         }
         let ink = style.ink();
         self.surface().fill(path, even_odd, &self.settings.borrow().pen(&ink));
-        cx.world.embedder.surface_changed();
+        self.backing.changed(cx);
     }
 
     fn fill(&self, cx: &Cx, outline: &Outline, even_odd: bool) {
@@ -202,7 +233,7 @@ fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Color> {
     if !text.trim().eq_ignore_ascii_case("currentcolor") {
         return Color::from_css(text);
     }
-    let node = cx.node_of(context.canvas)?;
+    let Some(node) = cx.node_of(context.canvas) else { return Some(Color::BLACK) };
     let color = cx.view_of(node).computed_value(node, None, "color");
     Some(color.and_then(|color| Color::from_css(&color)).unwrap_or(Color::BLACK))
 }
@@ -272,7 +303,7 @@ fn clear_rect(cx: &mut Cx) -> JsResult {
             surface.erase(&path, settings.clip.as_ref());
         }
     }
-    cx.world.embedder.surface_changed();
+    context.backing.changed(cx);
     Ok(Value::Undefined)
 }
 
@@ -427,41 +458,6 @@ pub const TEXT_METRICS: Interface = interface("TextMetrics").everywhere().member
 
 // Pictures.
 
-pub struct Source {
-    pub picture: Picture,
-    pub is_clean: bool,
-}
-
-/// The picture that an argument stands for, or `None` if there is nothing to
-/// draw yet. <https://html.spec.whatwg.org/multipage/canvas.html#check-the-usability-of-the-image-argument>
-pub fn source(cx: &mut Cx, index: usize) -> JsResult<Option<Source>> {
-    let value = cx.arg(index);
-    let Some(node) = cx.node_of(value) else {
-        return cx.type_error("The argument is not a picture");
-    };
-    match html_name(cx, node).as_str() {
-        "canvas" => {
-            let [width, height] = super::size(cx, node);
-            if width == 0 || height == 0 {
-                return cx.throw("InvalidStateError", "The canvas is empty");
-            }
-            let Some(context) = context_of(cx, value) else { return Ok(None) };
-            let picture = context.surface().picture();
-            Ok(picture.map(|picture| Source { picture, is_clean: context.is_clean.get() }))
-        }
-        "img" => {
-            let Some(url) = loads::image_url(cx, node) else { return Ok(None) };
-            if cx.view().picture(&url) == crate::embedder::Picture::Failed {
-                return cx.throw("InvalidStateError", "The picture is broken");
-            }
-            let own = cx.window().origin.clone();
-            let is_clean = url.scheme() == "data" || url.origin() == own;
-            Ok(cx.view().pixels(&url).map(|picture| Source { picture, is_clean }))
-        }
-        _ => cx.type_error("The argument is not a picture"),
-    }
-}
-
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-drawimage>
 fn draw_image(cx: &mut Cx) -> JsResult {
     let count = cx.arg_count();
@@ -472,7 +468,7 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     for index in 1..count.min(9) {
         numbers.push(cx.vm.to_number(cx.arg(index))?);
     }
-    let Some(Source { picture, is_clean }) = source(cx, 0)? else { return Ok(Value::Undefined) };
+    let Some(Source { picture, is_clean }) = source(cx, cx.arg(0))? else { return Ok(Value::Undefined) };
     if numbers.iter().any(|n| !n.is_finite()) {
         return Ok(Value::Undefined);
     }
@@ -503,12 +499,12 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     }
     let context = cx.state::<Context>()?;
     if !is_clean {
-        context.is_clean.set(false);
+        context.backing.set_clean(false);
     }
     let ink = Ink::Color(Color::BLACK);
     let [from, to] = [from, to].map(|rect| rect.map(|n| n as f32));
     context.surface().draw(&picture, from, to, &context.settings.borrow().pen(&ink));
-    cx.world.embedder.surface_changed();
+    context.backing.changed(cx);
     Ok(Value::Undefined)
 }
 
@@ -518,7 +514,6 @@ const JOINS: [(&str, LineJoin); 3] =
     [("miter", LineJoin::Miter), ("round", LineJoin::Round), ("bevel", LineJoin::Bevel)];
 
 const MEMBERS: &[Member] = &[
-    Get("canvas", |cx| Ok(cx.state::<Context>()?.canvas)),
     Method("save", 0, |cx| {
         let context = cx.state::<Context>()?;
         let mut saved = context.saved.borrow_mut();
@@ -540,18 +535,26 @@ const MEMBERS: &[Member] = &[
         let context = cx.state::<Context>()?;
         context.reset();
         context.surface().clear();
-        cx.world.embedder.surface_changed();
+        context.backing.set_clean(true);
+        context.backing.changed(cx);
         Ok(Value::Undefined)
     }),
     Method("isContextLost", 0, |_| Ok(Value::FALSE)),
     Method("getContextAttributes", 0, |cx| {
-        let attributes = cx.vm.new_object();
-        for (name, value) in [("alpha", true), ("desynchronized", false), ("willReadFrequently", false)] {
-            cx.put(attributes, name, value.into());
+        let (out, attributes) = (cx.vm.new_object(), cx.state::<Context>()?.attributes);
+        let flags = [
+            ("alpha", attributes.has_alpha),
+            ("desynchronized", attributes.is_desynchronized),
+            ("willReadFrequently", attributes.is_read_often),
+        ];
+        for (name, value) in flags {
+            cx.put(out, name, value.into());
         }
-        let space = cx.new_string("srgb")?;
-        cx.put(attributes, "colorSpace", space);
-        Ok(attributes.into())
+        for (name, word) in [("colorSpace", "srgb"), ("colorType", "unorm8")] {
+            let word = cx.new_string(word)?;
+            cx.put(out, name, word);
+        }
+        Ok(out.into())
     }),
     // Transformations.
     Method("scale", 2, |cx| {
@@ -843,4 +846,9 @@ fn finite<const N: usize>(cx: &mut Cx) -> JsResult<[f32; N]> {
     }
 }
 
-pub const CONTEXT: Interface = interface("CanvasRenderingContext2D").members(MEMBERS).mixins(&[PATH]);
+const CANVAS: &[Member] = &[Get("canvas", |cx| Ok(cx.state::<Context>()?.canvas))];
+
+pub const CONTEXT: Interface = interface("CanvasRenderingContext2D").members(CANVAS).mixins(&[MEMBERS, PATH]);
+
+pub const OFFSCREEN_CONTEXT: Interface =
+    interface("OffscreenCanvasRenderingContext2D").everywhere().members(CANVAS).mixins(&[MEMBERS, PATH]);

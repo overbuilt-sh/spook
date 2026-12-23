@@ -10,7 +10,7 @@ use super::transform::sides;
 use super::writable::{self, Writable};
 use super::{
     callback, data, iterable, object_argument, pipe, range_error, reject, rejected, resolve, resolved,
-    set_handled, tee, whole_number, without_value,
+    set_handled, tee, without_value,
 };
 use crate::webidl::Member::{Async, AsyncIterable, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -153,7 +153,7 @@ fn construct(cx: &mut Cx) -> JsResult {
     let object = object_argument(cx, 0)?;
     let strategy = Strategy::from_argument(cx, 1)?;
     let auto_allocate = match cx.member(object, "autoAllocateChunkSize")? {
-        Some(size) => Some(whole_number(cx, size)?),
+        Some(size) => Some(cx.whole(size)?),
         None => None,
     };
     let cancel = callback(cx, object, "cancel")?;

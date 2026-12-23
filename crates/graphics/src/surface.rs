@@ -26,6 +26,8 @@ pub struct Surface {
     height: u32,
     /// `None` if it is empty or too large to draw on.
     pixels: Option<Pixmap>,
+    /// Whether everything shows on black, so nothing is ever transparent.
+    is_opaque: bool,
 }
 
 /// How a color comes from the place it is drawn at.
@@ -51,6 +53,11 @@ pub enum Ink {
     Pattern {
         picture: Picture,
         repeats: [bool; 2],
+        transform: Matrix,
+    },
+    /// One copy, whose edges go on around it.
+    Picture {
+        picture: Picture,
         transform: Matrix,
     },
 }
@@ -250,12 +257,30 @@ impl Clip {
 impl Surface {
     pub fn new(width: u32, height: u32) -> Self {
         let fits = width <= MAX_SIDE && height <= MAX_SIDE && width.saturating_mul(height) <= MAX_PIXELS;
-        Self { width, height, pixels: if fits { Pixmap::new(width, height) } else { None } }
+        Self { width, height, pixels: if fits { Pixmap::new(width, height) } else { None }, is_opaque: false }
     }
 
     /// A surface that cannot be drawn on.
     pub fn unusable(width: u32, height: u32) -> Self {
-        Self { width, height, pixels: None }
+        Self { width, height, pixels: None, is_opaque: false }
+    }
+
+    /// A surface with a picture on it.
+    pub fn showing(picture: Picture) -> Self {
+        let pixels = Arc::unwrap_or_clone(picture.0);
+        Self { width: pixels.width(), height: pixels.height(), pixels: Some(pixels), is_opaque: false }
+    }
+
+    pub fn set_opaque(&mut self, is_opaque: bool) {
+        self.is_opaque = is_opaque;
+        self.settle();
+    }
+
+    /// Puts black behind everything if this is opaque.
+    fn settle(&mut self) {
+        if let Some(pixels) = self.pixels.as_mut().filter(|_| self.is_opaque) {
+            pixels.data_mut().iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -284,6 +309,7 @@ impl Surface {
         if let Some(pixels) = &mut self.pixels {
             pixels.fill(tiny_skia::Color::TRANSPARENT);
         }
+        self.settle();
     }
 
     /// Makes a path transparent.
@@ -294,6 +320,7 @@ impl Surface {
             let clip = clip.map(|clip| &*clip.0);
             pixels.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), clip);
         }
+        self.settle();
     }
 
     /// Fills a path that is given in pixels.
@@ -309,7 +336,7 @@ impl Surface {
                 let place = matrix(*transform).post_concat(matrix(pen.transform));
                 let Some(copied) = spread(pixels, picture, *repeats, place, pen.smooth) else { return };
                 copies = copied;
-                Some(pattern(&copies, Transform::identity(), pen.alpha, false))
+                Some(pattern(&copies, SpreadMode::Repeat, Transform::identity(), pen.alpha, false))
             }
             ink => shader(ink, matrix(pen.transform), pen.alpha, pen.smooth),
         };
@@ -321,10 +348,13 @@ impl Surface {
             layer.fill_path(&path, &paint, rule(even_odd), Transform::identity(), None);
             let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
             pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), clip);
-            return;
+            return self.settle();
         }
         let paint = Paint { shader, anti_alias: true, blend_mode: pen.blend.0, ..Paint::default() };
         pixels.fill_path(&path, &paint, rule(even_odd), Transform::identity(), clip);
+        if pen.blend != Blend::OVER {
+            self.settle();
+        }
     }
 
     /// Draws a part of a picture into a rectangle. The pen's ink does not
@@ -339,7 +369,7 @@ impl Surface {
             Some(placed) => path = placed,
             None => return,
         }
-        let ink = Ink::Pattern { picture: picture.clone(), repeats: [true, true], transform: place };
+        let ink = Ink::Picture { picture: picture.clone(), transform: place };
         self.fill(&path, false, &Pen { ink: &ink, ..*pen });
     }
 
@@ -376,6 +406,7 @@ impl Surface {
                 }
             }
         }
+        self.settle();
     }
 
     pub fn to_png(&self) -> Option<Vec<u8>> {
@@ -383,9 +414,9 @@ impl Surface {
     }
 }
 
-fn pattern(picture: &Pixmap, place: Transform, alpha: f32, smooth: bool) -> Shader<'_> {
+fn pattern(picture: &Pixmap, edge: SpreadMode, place: Transform, alpha: f32, smooth: bool) -> Shader<'_> {
     let quality = if smooth { FilterQuality::Bilinear } else { FilterQuality::Nearest };
-    Pattern::new(picture.as_ref(), SpreadMode::Repeat, quality, alpha, place)
+    Pattern::new(picture.as_ref(), edge, quality, alpha, place)
 }
 
 fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<Shader<'_>> {
@@ -408,7 +439,22 @@ fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<S
             SweepGradient::new(point(*center), 0.0, 360.0, stops(list), SpreadMode::Pad, transform)?
         }
         Ink::Pattern { picture, transform: own, .. } => {
-            return Some(pattern(&picture.0, transform.pre_concat(matrix(*own)), alpha, smooth));
+            return Some(pattern(
+                &picture.0,
+                SpreadMode::Repeat,
+                transform.pre_concat(matrix(*own)),
+                alpha,
+                smooth,
+            ));
+        }
+        Ink::Picture { picture, transform: own } => {
+            return Some(pattern(
+                &picture.0,
+                SpreadMode::Pad,
+                transform.pre_concat(matrix(*own)),
+                alpha,
+                smooth,
+            ));
         }
     };
     shader.apply_opacity(alpha);
@@ -430,7 +476,10 @@ fn spread(
         if repeats[axis] { (-FAR, FAR) } else { (0.0, length) }
     };
     let ((left, right), (top, bottom)) = (side(0), side(1));
-    let paint = Paint { shader: pattern(&picture.0, Transform::identity(), 1.0, smooth), ..Paint::default() };
+    let paint = Paint {
+        shader: pattern(&picture.0, SpreadMode::Repeat, Transform::identity(), 1.0, smooth),
+        ..Paint::default()
+    };
     out.fill_rect(Rect::from_ltrb(left, top, right, bottom)?, &paint, place, None);
     Some(out)
 }

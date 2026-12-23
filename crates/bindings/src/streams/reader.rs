@@ -6,7 +6,7 @@ use super::controller::{self, Controller};
 use super::readable::{Readable, Status, cancel};
 use super::{
     collect, data, new_promise, new_result, new_type_error, pipe, range_error, reject, rejected, resolve,
-    resolved, set_handled, tee, whole_number,
+    resolved, set_handled, tee,
 };
 use crate::webidl::Member::{self, Async, AsyncGet, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -277,7 +277,7 @@ pub const BYOB_READER: Interface = interface("ReadableStreamBYOBReader")
         let view = View::new(cx, cx.arg(0))?;
         let options = cx.dict(1)?;
         let min = match cx.member(options, "min")? {
-            Some(min) => whole_number(cx, min)?,
+            Some(min) => cx.whole(min)?,
             None => 1,
         };
         if view.length == 0 {

@@ -5,8 +5,10 @@ use crate::post::Post;
 use crate::region::Region;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -19,11 +21,14 @@ pub struct Host {
     post: Arc<Post>,
     parent: Arc<Post>,
     region: Region,
+    fonts: OnceCell<Rc<spook_text::Fonts>>,
+    /// Whether the parent knows that something was drawn, and did not look yet.
+    has_drawn: Arc<AtomicBool>,
 }
 
 impl Host {
     pub fn new(loader: Arc<dyn Loader>, post: Arc<Post>, parent: Arc<Post>, region: Region) -> Self {
-        Self { loader, post, parent, region }
+        Self { loader, post, parent, region, fonts: OnceCell::new(), has_drawn: Arc::default() }
     }
 }
 
@@ -138,7 +143,21 @@ impl Embedder for Host {
     }
 
     fn fonts(&self) -> Rc<spook_text::Fonts> {
-        Rc::new(spook_text::Fonts::new())
+        self.fonts.get_or_init(|| Rc::new(spook_text::Fonts::new())).clone()
+    }
+
+    fn surface_changed(&self) {
+        if !self.has_drawn.swap(true, Ordering::Relaxed) {
+            let has_drawn = self.has_drawn.clone();
+            self.parent.send(move |world, _| {
+                has_drawn.store(false, Ordering::Relaxed);
+                world.embedder.surface_changed();
+            });
+        }
+    }
+
+    fn surface_resized(&self) {
+        self.parent.send(|world, _| world.embedder.surface_resized());
     }
 
     fn cookies(&self, _: &Url) -> String {

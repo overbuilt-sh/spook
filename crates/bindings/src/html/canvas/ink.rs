@@ -1,7 +1,7 @@
 //! What shapes are filled with: colors, gradients and patterns.
 //! <https://html.spec.whatwg.org/multipage/canvas.html#fill-and-stroke-styles>
 
-use super::context::Source;
+use super::Source;
 use super::path::Matrix;
 use crate::webidl::Member::Method;
 use crate::webidl::{Cx, Interface, State, interface};
@@ -83,7 +83,7 @@ pub fn gradient(cx: &mut Cx, ink: Ink) -> JsResult {
 }
 
 pub fn pattern(cx: &mut Cx) -> JsResult {
-    let source = super::context::source(cx, 0)?;
+    let source = super::source(cx, cx.arg(0))?;
     let repeats = match cx.string_not_null(1)?.as_str() {
         "" | "repeat" => [true, true],
         "repeat-x" => [true, false],

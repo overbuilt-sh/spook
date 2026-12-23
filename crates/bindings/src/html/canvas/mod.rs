@@ -1,15 +1,21 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html>
 //!
-//! Known gaps: anything but the 2D context, `OffscreenCanvas`, filters, and
-//! drawing SVG pictures.
+//! Known gaps: anything but the 2D and bitmap contexts, filters, color spaces,
+//! and drawing SVG pictures.
 
+mod bitmap;
 mod context;
 mod ink;
+mod offscreen;
 mod path;
 pub mod pixels;
 
-pub use context::{CONTEXT, TEXT_METRICS};
+pub use bitmap::{
+    BITMAP_CONTEXT, Bitmap, Holder, IMAGE_BITMAP, create as create_bitmap, object as bitmap_object,
+};
+pub use context::{CONTEXT, OFFSCREEN_CONTEXT, TEXT_METRICS};
 pub use ink::{CANVAS_GRADIENT, CANVAS_PATTERN};
+pub use offscreen::{OFFSCREEN_CANVAS, Offscreen, open as open_canvas, take_control};
 pub use path::PATH_2D;
 pub use pixels::IMAGE_DATA;
 
@@ -18,12 +24,15 @@ use crate::fetch::blob::{self, Blob};
 use crate::html::encoding::to_base64;
 use crate::html::reflect::parse_integer;
 use crate::webidl::Cx;
+use bitmap::BitmapContext;
 use context::Context;
+use offscreen::Placeholder;
 use spook_dom::NodeId;
 use spook_graphics::Surface;
+use spook_graphics::surface::Picture;
 use spook_js::{JsResult, Value};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// The most memory that a page's canvases may take together.
 const MAX_BYTES: usize = 1 << 29;
@@ -32,6 +41,69 @@ pub type SharedSurface = Arc<Mutex<Surface>>;
 
 /// The canvases of a document that can be drawn on.
 pub type Surfaces = std::cell::RefCell<Vec<Weak<Mutex<Surface>>>>;
+
+/// What a canvas shows, which may be drawn on another thread.
+#[derive(Clone)]
+pub struct Backing {
+    surface: SharedSurface,
+    /// Whether scripts may read it.
+    is_clean: Arc<AtomicBool>,
+    /// Whether an element shows it.
+    is_shown: bool,
+}
+
+impl Backing {
+    fn new(cx: &Cx, size: [u32; 2], is_shown: bool) -> Self {
+        let surface = Arc::new(Mutex::new(blank(cx, size)));
+        cx.world.surfaces.borrow_mut().push(Arc::downgrade(&surface));
+        Self { surface, is_clean: Arc::new(AtomicBool::new(true)), is_shown }
+    }
+
+    pub fn surface(&self) -> MutexGuard<'_, Surface> {
+        self.surface.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.is_clean.load(Ordering::Relaxed)
+    }
+
+    pub fn set_clean(&self, is_clean: bool) {
+        self.is_clean.store(is_clean, Ordering::Relaxed);
+    }
+
+    /// Says that something was drawn.
+    pub fn changed(&self, cx: &Cx) {
+        if self.is_shown {
+            cx.world.embedder.surface_changed();
+        }
+    }
+
+    /// Starts over with another size, or the same one.
+    fn resize(&self, cx: &Cx, size: [u32; 2]) {
+        // The old one goes first, to not count twice.
+        *self.surface() = Surface::unusable(0, 0);
+        let surface = blank(cx, size);
+        *self.surface() = surface;
+        self.set_clean(true);
+        if self.is_shown {
+            cx.world.embedder.surface_resized();
+        }
+    }
+
+    fn size(&self) -> [u32; 2] {
+        let surface = self.surface();
+        [surface.width(), surface.height()]
+    }
+
+    /// The picture for scripts to read, if they may.
+    fn png(&self, cx: &mut Cx) -> JsResult<Option<Vec<u8>>> {
+        if !self.is_clean() {
+            return cx.throw("SecurityError", "The canvas shows data of other origins");
+        }
+        let png = self.surface().to_png();
+        Ok(png)
+    }
+}
 
 fn size(cx: &Cx, node: NodeId) -> [u32; 2] {
     let side = |name, default| {
@@ -57,52 +129,103 @@ fn blank(cx: &Cx, [width, height]: [u32; 2]) -> Surface {
     }
 }
 
-/// The context that a canvas has already.
-fn context_of(cx: &Cx, canvas: Value) -> Option<Rc<Context>> {
+/// What an element keeps under a name.
+fn kept(cx: &Cx, canvas: Value, name: &str) -> Option<Value> {
     let platform = cx.world.platform(cx.vm, canvas)?;
-    let context = platform.cache.borrow().iter().find(|(name, _)| *name == "context").map(|(_, v)| *v)?;
-    cx.state_of(context)
+    let cache = platform.cache.borrow();
+    cache.iter().find(|(known, _)| *known == name).map(|(_, value)| *value)
+}
+
+/// What a canvas of either kind has been drawn on, if it was.
+fn backing_of(cx: &Cx, canvas: Value) -> Option<Backing> {
+    if let Some(offscreen) = cx.state_of::<Offscreen>(canvas) {
+        return offscreen.backing();
+    }
+    if let Some(placeholder) = kept(cx, canvas, "placeholder") {
+        return cx.state_of::<Placeholder>(placeholder).map(|placeholder| placeholder.0.clone());
+    }
+    let context = kept(cx, canvas, "context")?;
+    let drawn = cx.state_of::<Context>(context).map(|context| context.backing.clone());
+    drawn.or_else(|| cx.state_of::<BitmapContext>(context).map(|context| context.backing.clone()))
+}
+
+/// Makes the context that a canvas asks for first. Null if there is no such kind.
+fn make_context(cx: &mut Cx, kind: &str, interface: &str, backing: impl FnOnce(&Cx) -> Backing) -> JsResult {
+    let canvas = cx.this;
+    match kind {
+        "2d" => {
+            let attributes = context::attributes(cx, 1)?;
+            let context = Context::new(canvas, backing(cx), attributes);
+            cx.create(interface, context)
+        }
+        "bitmaprenderer" => {
+            let context = BitmapContext { canvas, backing: backing(cx) };
+            cx.create("ImageBitmapRenderingContext", context)
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+/// Whether a context is of the kind that a script asks for.
+fn is_kind(cx: &Cx, context: Value, kind: &str) -> bool {
+    match kind {
+        "2d" => cx.state_of::<Context>(context).is_some(),
+        "bitmaprenderer" => cx.state_of::<BitmapContext>(context).is_some(),
+        _ => false,
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-getcontext>
 pub fn get_context(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    if cx.string(0)? != "2d" {
-        return Ok(Value::Null);
+    let kind = cx.string(0)?;
+    refuse_placeholder(cx)?;
+    if let Some(context) = kept(cx, cx.this, "context") {
+        return Ok(if is_kind(cx, context, &kind) { context } else { Value::Null });
     }
-    cx.cached("context", |cx| {
-        let surface = blank(cx, size(cx, node));
-        let surface = Arc::new(Mutex::new(surface));
-        cx.world.surfaces.borrow_mut().push(Arc::downgrade(&surface));
-        cx.view_of(node).show_surface(node, &surface);
-        let context = Context::new(cx.this, surface);
-        cx.create("CanvasRenderingContext2D", context)
-    })
+    let context = make_context(cx, &kind, "CanvasRenderingContext2D", |cx| {
+        let backing = Backing::new(cx, size(cx, node), true);
+        cx.view_of(node).show_surface(node, &backing.surface);
+        backing
+    })?;
+    if context != Value::Null {
+        cx.set_cached("context", context);
+    }
+    Ok(context)
+}
+
+/// Throws if an `OffscreenCanvas` controls this element.
+fn refuse_placeholder(cx: &mut Cx) -> JsResult<()> {
+    match kept(cx, cx.this, "placeholder") {
+        Some(_) => cx.throw("InvalidStateError", "The canvas is controlled by an OffscreenCanvas"),
+        None => Ok(()),
+    }
+}
+
+pub fn set_side(cx: &mut Cx, name: &str) -> JsResult {
+    refuse_placeholder(cx)?;
+    let default = if name == "width" { 300 } else { 150 };
+    crate::html::reflect::set(cx, name, crate::webidl::Reflect::ULong(default))
 }
 
 /// Setting a size, even the same one, starts over.
 pub fn resized(cx: &mut Cx, node: NodeId) {
     let Ok(canvas) = cx.wrap(node) else { return };
-    if let Some(context) = context_of(cx, canvas) {
-        // The old one goes first, to not count twice.
-        *context.surface() = Surface::unusable(0, 0);
-        let surface = blank(cx, size(cx, node));
-        *context.surface() = surface;
-        context.reset();
-        cx.world.embedder.surface_changed();
+    if kept(cx, canvas, "placeholder").is_some() {
+        return;
+    }
+    if let Some(context) = kept(cx, canvas, "context").and_then(|context| cx.state_of::<Context>(context)) {
+        context.resize(cx, size(cx, node));
     }
 }
 
 fn png(cx: &mut Cx) -> JsResult<Option<Vec<u8>>> {
     let node = cx.this_node()?;
-    let Some(context) = context_of(cx, cx.this) else {
-        return Ok(blank(cx, size(cx, node)).to_png());
-    };
-    if !context.is_clean.get() {
-        return cx.throw("SecurityError", "The canvas shows data of other origins");
+    refuse_placeholder(cx)?;
+    match backing_of(cx, cx.this) {
+        Some(backing) => backing.png(cx),
+        None => Ok(blank(cx, size(cx, node)).to_png()),
     }
-    let png = context.surface().to_png();
-    Ok(png)
 }
 
 pub fn to_data_url(cx: &mut Cx) -> JsResult {
@@ -111,16 +234,71 @@ pub fn to_data_url(cx: &mut Cx) -> JsResult {
     cx.new_string(&text)
 }
 
+fn png_blob(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
+    blob::object(cx, Blob { bytes: bytes.into(), kind: "image/png".into(), ..Blob::default() })
+}
+
 pub fn to_blob(cx: &mut Cx) -> JsResult {
     let callback = cx.function(0)?;
     let blob = match png(cx)? {
-        Some(bytes) => {
-            blob::object(cx, Blob { bytes: bytes.into(), kind: "image/png".into(), ..Blob::default() })?
-        }
+        Some(bytes) => png_blob(cx, bytes)?,
         None => Value::Null,
     };
     cx.queue(vec![callback, blob], |cx, values| {
         cx.call_back(values[0], Value::Undefined, &values[1..]);
     });
     Ok(Value::Undefined)
+}
+
+/// What an `ImageBitmap` that is not closed holds.
+pub fn bitmap_of(cx: &Cx, value: Value) -> Option<Bitmap> {
+    cx.state_of::<Holder>(value)?.get()
+}
+
+/// Something to draw.
+pub struct Source {
+    pub picture: Picture,
+    pub is_clean: bool,
+}
+
+/// The picture that a value stands for, or `None` if there is nothing to draw
+/// yet. <https://html.spec.whatwg.org/multipage/canvas.html#check-the-usability-of-the-image-argument>
+pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
+    if let Some(bitmap) = cx.state_of::<Holder>(value) {
+        return match bitmap.get() {
+            Some(Bitmap { picture, is_clean }) => Ok(Some(Source { picture, is_clean })),
+            None => cx.throw("InvalidStateError", "The bitmap is closed"),
+        };
+    }
+    let name = cx.node_of(value).map(|node| (node, super::html_name(cx, node)));
+    match name {
+        None if cx.state_of::<Offscreen>(value).is_some() => {}
+        Some((node, name)) if name == "canvas" => {
+            if backing_of(cx, value).is_none() {
+                let size = size(cx, node);
+                if size.contains(&0) {
+                    return cx.throw("InvalidStateError", "The canvas is empty");
+                }
+                let picture = blank(cx, size).picture();
+                return Ok(picture.map(|picture| Source { picture, is_clean: true }));
+            }
+        }
+        Some((node, name)) if name == "img" => {
+            let Some(url) = super::loads::image_url(cx, node) else { return Ok(None) };
+            if cx.view().picture(&url) == crate::embedder::Picture::Failed {
+                return cx.throw("InvalidStateError", "The picture is broken");
+            }
+            let own = cx.window().origin.clone();
+            let is_clean = url.scheme() == "data" || url.origin() == own;
+            return Ok(cx.view().pixels(&url).map(|picture| Source { picture, is_clean }));
+        }
+        // Without support for videos there is never a frame.
+        Some((_, name)) if name == "video" => return Ok(None),
+        _ => return cx.type_error("The argument is not a picture"),
+    }
+    let Some(backing) = backing_of(cx, value).filter(|backing| !backing.size().contains(&0)) else {
+        return cx.throw("InvalidStateError", "The canvas is empty");
+    };
+    let picture = backing.surface().picture();
+    Ok(picture.map(|picture| Source { picture, is_clean: backing.is_clean() }))
 }

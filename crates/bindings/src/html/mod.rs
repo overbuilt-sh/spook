@@ -10,6 +10,7 @@ pub mod dataset;
 pub mod elements;
 pub mod encoding;
 pub mod error;
+mod factories;
 pub mod focus;
 pub mod form_data;
 pub mod forms;
