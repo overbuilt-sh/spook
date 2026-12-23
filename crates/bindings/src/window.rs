@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object>
 
-use crate::cssom::{declaration, media, view};
+use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::range;
 use crate::embedder::State;
@@ -158,6 +158,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, document: NodeId) {
         reporting: Cell::new(false),
     }));
     console::install(vm, world);
+    css::install(vm);
 }
 
 /// The user went back or forward to another entry of the same document.

@@ -24,6 +24,8 @@ struct Xhr {
     timeout: Cell<u32>,
     credentials: Cell<bool>,
     sent: Cell<bool>,
+    /// Whether `send` waits for the answer.
+    waits: Cell<bool>,
     request: Cell<Option<u64>>,
     upload: Cell<Value>,
 }
@@ -48,6 +50,10 @@ pub const XHR_UPLOAD: Interface = interface("XMLHttpRequestUpload").extends("XML
 
 fn wrong_state<T>(cx: &mut Cx) -> JsResult<T> {
     cx.throw("InvalidStateError", "The request is not in the right state for this")
+}
+
+fn not_while_waiting<T>(cx: &mut Cx) -> JsResult<T> {
+    cx.throw("InvalidAccessError", "Requests that scripts wait for cannot have this")
 }
 
 pub const XHR: Interface = interface("XMLHttpRequest")
@@ -91,8 +97,11 @@ pub const XHR: Interface = interface("XMLHttpRequest")
             "timeout",
             |cx| Ok(cx.state::<Xhr>()?.timeout.get().into()),
             |cx| {
-                let timeout = cx.ulong(0)?;
-                cx.state::<Xhr>()?.timeout.set(timeout);
+                let (timeout, xhr) = (cx.ulong(0)?, cx.state::<Xhr>()?);
+                if xhr.waits.get() {
+                    return not_while_waiting(cx);
+                }
+                xhr.timeout.set(timeout);
                 Ok(Value::Undefined)
             },
         ),
@@ -176,6 +185,9 @@ pub const XHR: Interface = interface("XMLHttpRequest")
                 if xhr.state.get() >= 3 {
                     return wrong_state(cx);
                 }
+                if xhr.waits.get() {
+                    return not_while_waiting(cx);
+                }
                 *xhr.kind.borrow_mut() = kind;
                 Ok(Value::Undefined)
             },
@@ -215,12 +227,22 @@ fn open(cx: &mut Cx) -> JsResult {
         return cx.throw("SecurityError", "The method is not allowed");
     }
     let document = cx.world.window(cx.vm).document.get();
-    let Some(url) = cx.world.resolve(document, &address) else {
+    let Some(mut url) = cx.world.resolve(document, &address) else {
         return cx.throw("SyntaxError", "The address is not valid");
     };
-    if cx.arg_count() > 2 && !cx.bool(2) {
-        return cx.throw("InvalidAccessError", "Only asynchronous requests are supported");
+    for (index, set) in
+        [(3, Url::set_username as fn(&mut Url, &str) -> _), (4, |url, text| url.set_password(Some(text)))]
+    {
+        if !cx.arg(index).is_nullish() {
+            // Addresses without a host cannot have these.
+            let _ = set(&mut url, &cx.string(index)?);
+        }
     }
+    let waits = cx.arg_count() > 2 && !cx.bool(2);
+    if waits && (xhr.timeout.get() > 0 || !xhr.kind.borrow().is_empty()) {
+        return not_while_waiting(cx);
+    }
+    xhr.waits.set(waits);
     if let Some(id) = xhr.request.take() {
         cx.world.cancel(id);
     }
@@ -279,6 +301,20 @@ fn send(cx: &mut Cx) -> JsResult {
     let size = request.body.as_ref().map_or(0, Vec::len);
     xhr.sent.set(true);
     let (this, upload) = (cx.this, xhr.upload.get());
+    if xhr.waits.get() {
+        let result = cx.world.request_now(request, None);
+        xhr.sent.set(false);
+        xhr.state.set(4);
+        let Ok(response) = result else { return cx.throw("NetworkError", "The request failed") };
+        let size = response.body.len();
+        let total = response.header("content-length").map_or(0, |_| size);
+        *xhr.response.borrow_mut() = Some(response);
+        events::fire(cx, this, "readystatechange", false, false);
+        for kind in ["load", "loadend"] {
+            progress(cx, this, kind, size, total);
+        }
+        return Ok(Value::Undefined);
+    }
     progress(cx, this, "loadstart", 0, 0);
     if size > 0 {
         progress(cx, upload, "loadstart", 0, size);

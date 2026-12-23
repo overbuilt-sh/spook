@@ -461,6 +461,14 @@ impl Embedder for View {
         });
     }
 
+    fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String> {
+        let (network, (sender, answer)) = (self.network.clone(), channel());
+        // The workers may all be busy.
+        let load = move || _ = sender.send(network.fetch(&request).map_err(|error| error.to_string()));
+        std::thread::Builder::new().spawn(load).map_err(|error| error.to_string())?;
+        answer.recv_timeout(limit).map_err(|error| error.to_string())?
+    }
+
     /// The answer is ignored when it comes.
     fn cancel(&self, _: u64) {}
 

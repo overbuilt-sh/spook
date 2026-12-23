@@ -55,6 +55,9 @@ pub trait Embedder {
 
     fn cancel(&self, id: u64);
 
+    /// Loads something while the script waits, for this long at most.
+    fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String>;
+
     fn navigate(&self, navigation: Navigation);
 
     /// Shows a message, and returns once the user dismissed it.

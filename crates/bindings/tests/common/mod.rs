@@ -44,6 +44,13 @@ impl Embedder for Host {
     fn cancel(&self, id: u64) {
         self.requests.borrow_mut().retain(|(known, _)| *known != id);
     }
+    fn request_now(&self, request: Request, _: Duration) -> Result<Response, String> {
+        if request.url.path().ends_with("broken") {
+            Err("broken".to_owned())
+        } else {
+            Ok(self.answer(&request))
+        }
+    }
     fn navigate(&self, navigation: Navigation) {
         self.navigations.borrow_mut().push(navigation);
     }
@@ -118,6 +125,23 @@ impl Embedder for Host {
     }
 }
 
+impl Host {
+    fn answer(&self, request: &Request) -> Response {
+        let known = self.resources.borrow().get(request.url.as_str()).cloned();
+        let status = if known.is_some() { 200 } else { 404 };
+        let (kind, body) = known.unwrap_or_default();
+        Response {
+            url: request.url.clone(),
+            redirected: false,
+            status,
+            status_text: String::new(),
+            headers: vec![("Content-Type".to_owned(), kind), ("X-Own".to_owned(), "1".to_owned())],
+            body: body.into_bytes(),
+            kind: ResponseKind::Basic,
+        }
+    }
+}
+
 pub struct Page {
     pub vm: Vm,
     pub world: Rc<World>,
@@ -175,7 +199,7 @@ impl Page {
             let requests = self.host.requests.take();
             let answered = !requests.is_empty();
             for (id, request) in requests {
-                let answer = self.answer(&request);
+                let answer = self.host.answer(&request);
                 self.world.respond(&mut self.vm, id, Ok(answer));
             }
             let next = self.world.run(&mut self.vm, Duration::from_millis(50));
@@ -187,21 +211,6 @@ impl Page {
                 _ if self.world.is_busy() => {}
                 _ => return,
             }
-        }
-    }
-
-    fn answer(&self, request: &Request) -> Response {
-        let known = self.host.resources.borrow().get(request.url.as_str()).cloned();
-        let status = if known.is_some() { 200 } else { 404 };
-        let (kind, body) = known.unwrap_or_default();
-        Response {
-            url: request.url.clone(),
-            redirected: false,
-            status,
-            status_text: String::new(),
-            headers: vec![("Content-Type".to_owned(), kind), ("X-Own".to_owned(), "1".to_owned())],
-            body: body.into_bytes(),
-            kind: ResponseKind::Basic,
         }
     }
 

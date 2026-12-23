@@ -1,0 +1,77 @@
+//! The `CSS` object: <https://drafts.csswg.org/css-conditional-3/#the-css-namespace>
+//! and <https://drafts.csswg.org/cssom/#utility-apis>
+
+use crate::webidl::{Cx, world_of};
+use spook_js::{Flags, JsResult, Vm};
+
+pub fn install(vm: &mut Vm) {
+    let object = vm.new_object();
+    let tag = vm.new_string("CSS");
+    let key = vm.symbol_to_string_tag();
+    vm.define_value(object, key, tag, Flags::CONFIGURABLE);
+    for (name, method) in [("escape", escape as fn(&mut Cx) -> JsResult), ("supports", supports)] {
+        let function = vm.new_function_from(name, 1, move |vm, call| {
+            let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+            if call.is_empty() {
+                return vm.throw_type("1 arguments required, but only 0 present");
+            }
+            let mut cx = Cx::new(vm, &world);
+            cx.call = Some(*call);
+            method(&mut cx)
+        });
+        let key = vm.key(name);
+        vm.define_value(object, key, function.into(), Flags::ALL);
+    }
+    let (global, key) = (vm.global(), vm.key("CSS"));
+    vm.define_value(global, key, object.into(), Flags::HIDDEN);
+}
+
+fn supports(cx: &mut Cx) -> JsResult {
+    let first = cx.string(0)?;
+    if cx.arg_count() == 1 {
+        return Ok(spook_css::supports(&first).into());
+    }
+    let value = cx.string(1)?;
+    let name = if first.starts_with("--") { first } else { first.to_ascii_lowercase() };
+    Ok(spook_css::value_text(&name, &value).is_some().into())
+}
+
+fn escape(cx: &mut Cx) -> JsResult {
+    let text = escaped(&cx.string(0)?);
+    cx.new_string(&text)
+}
+
+/// <https://drafts.csswg.org/cssom/#serialize-an-identifier>
+fn escaped(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for (index, c) in name.chars().enumerate() {
+        let starts = index == 0 || (index == 1 && name.starts_with('-'));
+        match c {
+            '\0' => out.push('\u{FFFD}'),
+            '\x01'..='\x1F' | '\x7F' => out += &format!("\\{:x} ", u32::from(c)),
+            '0'..='9' if starts => out += &format!("\\{:x} ", u32::from(c)),
+            '-' if name == "-" => out += "\\-",
+            '-' | '_' | '\u{80}'.. => out.push(c),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            c => out.extend(['\\', c]),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_are_escaped() {
+        for (name, escaped) in [
+            ("a.b", "a\\.b"),
+            ("0a", "\\30 a"),
+            ("-1", "-\\31 "),
+            ("-", "\\-"),
+            ("--a é", "--a\\ é"),
+            ("\x01\0", "\\1 \u{FFFD}"),
+        ] {
+            assert_eq!(super::escaped(name), escaped);
+        }
+    }
+}

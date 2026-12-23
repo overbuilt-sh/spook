@@ -29,6 +29,9 @@ const REDUCED_BUDGET: Duration = Duration::from_millis(500);
 /// How often a page may be stopped before it gets no more turns.
 const MAX_STOPS: u32 = 5;
 
+/// How long one task may wait for the network on top of that.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 /// Something to do later, with values that are kept until then.
 pub type Action = Box<dyn FnOnce(&mut Cx, &[Value])>;
 type Done = dyn FnOnce(&mut Cx, &[Value], Result<Response, String>);
@@ -83,6 +86,8 @@ pub struct World {
     /// How many natives are running that a script called.
     pub depth: Cell<u32>,
     deadline: Cell<Option<Instant>>,
+    /// How long this task may still wait for the network.
+    patience: Cell<Duration>,
     stops: Cell<u32>,
 
     pub observers: Observers,
@@ -165,6 +170,7 @@ impl World {
             started: Instant::now(),
             depth: Cell::new(0),
             deadline: Cell::new(None),
+            patience: Cell::default(),
             stops: Cell::new(0),
             observers: Observers::default(),
             ranges: RefCell::default(),
@@ -449,6 +455,7 @@ impl World {
         if outermost {
             let budget = if self.stops.get() > 0 { REDUCED_BUDGET } else { TASK_BUDGET };
             self.deadline.set(Some(Instant::now() + budget));
+            self.patience.set(PATIENCE);
         }
         let world = self.clone();
         let result = vm.task(|vm| {
@@ -490,6 +497,24 @@ impl World {
         self.pending.borrow_mut().insert(id, Pending { done: Box::new(done), values, blocks_load });
         self.embedder.request(id, request);
         id
+    }
+
+    /// Sends a request and waits for the answer. The time does not count as the
+    /// script's own.
+    pub fn request_now(
+        &self,
+        request: crate::embedder::Request,
+        limit: Option<Duration>,
+    ) -> Result<Response, String> {
+        if request.url.scheme() == "blob" {
+            return self.blobs.respond(&request);
+        }
+        let (start, patience) = (Instant::now(), self.patience.get());
+        let result = self.embedder.request_now(request, limit.unwrap_or(patience).min(patience));
+        let waited = start.elapsed();
+        self.patience.set(patience.saturating_sub(waited));
+        self.deadline.set(self.deadline.get().map(|deadline| deadline + waited.min(patience)));
+        result
     }
 
     pub fn cancel(&self, id: u64) {

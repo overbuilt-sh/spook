@@ -175,7 +175,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
                 match name.as_str() {
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
-                    "supports" if supports(prelude) => {}
+                    "supports" if is_supported(prelude) => {}
                     "counter-style" => {
                         if let Some((name, style)) = counter_style(prelude, block, false) {
                             let (media, style) = (inner.media, style.into());
@@ -234,8 +234,15 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
     }
 }
 
+/// What `CSS.supports` says about a condition, which may be a declaration
+/// without the parentheses around it.
+pub fn supports(condition: &str) -> bool {
+    is_supported(Cursor::new(&tokenize(condition)))
+        || is_supported(Cursor::new(&tokenize(&format!("({condition})"))))
+}
+
 /// <https://drafts.csswg.org/css-conditional/#at-supports>
-fn supports(prelude: Cursor) -> bool {
+fn is_supported(prelude: Cursor) -> bool {
     let test = |function: Option<&str>, mut body: Cursor| match function {
         None => {
             let mut rest = body;

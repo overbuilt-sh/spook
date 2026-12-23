@@ -56,6 +56,14 @@ fn requests_and_bodies() {
             "new Promise(done => { const x = new XMLHttpRequest(); x.open('GET', 'data.json'); x.responseType = 'json'; x.onload = () => done(x.response.a[0] + x.status); x.send() })",
             "201",
         ),
+        (
+            "(() => { const x = new XMLHttpRequest(); let n = 0; x.onload = () => n++; x.open('GET', 'data.json', false); x.send(); return x.responseText.length + x.status + n })()",
+            "211",
+        ),
+        (
+            "(() => { const x = new XMLHttpRequest(); x.open('GET', 'broken', false); try { x.send() } catch (e) { return e.name + x.readyState } })()",
+            "NetworkError4",
+        ),
         ("fetch(URL.createObjectURL(new Blob(['blob'])))\n.then(r => r.text())", "blob"),
     ]);
 }
@@ -78,6 +86,15 @@ fn copies_of_values() {
 #[test]
 fn storage_history_and_media() {
     check(&[
+        ("CSS.escape('1 a') + CSS", "\\31 \\ a[object CSS]"),
+        (
+            "[CSS.supports('color', 'red'), CSS.supports('Color: red'), CSS.supports('(color: red) and (not (color: 1))')]",
+            "true,true,true",
+        ),
+        (
+            "[CSS.supports('color', 'reddish'), CSS.supports('nothing: 1'), CSS.supports('')]",
+            "false,false,false",
+        ),
         (
             "(localStorage.a = 1, localStorage.setItem('b', 'x'), Object.keys(localStorage).join() + localStorage.getItem('a') + localStorage.length)",
             "a,b12",
