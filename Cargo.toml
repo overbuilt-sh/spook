@@ -32,7 +32,7 @@ harfrust = "0.16"
 # All follow the Unicode version of Test262, which is 17.
 icu_calendar = "~2.2.0"
 icu_casemap = "~2.2.0"
-icu_collator = "~2.2.0"
+icu_collator = { version = "~2.2.0", features = ["latin1"] }
 icu_locale = "~2.2.0"
 icu_locale_core = "~2.2.0"
 icu_plurals = { version = "~2.2.0", features = ["unstable"] }

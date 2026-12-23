@@ -388,7 +388,6 @@ const COLLATIONS: &[(&str, &[&str])] = &[
     ("ja", &["unihan"]),
     ("kn", &["trad"]),
     ("ko", &["unihan"]),
-    ("ln", &["phonetic"]),
     ("si", &["dict"]),
     ("sv", &["trad"]),
     ("vi", &["trad"]),
@@ -398,15 +397,11 @@ const COLLATIONS: &[(&str, &[&str])] = &[
 /// The collations of a locale besides its usual one, in order.
 pub fn collations(locale: &str) -> Vec<&'static str> {
     let language = locale.split('-').next().unwrap_or(locale);
-    let own = COLLATIONS.iter().find(|(l, _)| *l == language).map_or(&[][..], |(_, own)| own);
-    let mut all: Vec<&str> = own.iter().chain(&["emoji", "eor"]).copied().collect();
-    all.sort_unstable();
-    all
+    COLLATIONS.iter().find(|(l, _)| *l == language).map_or(Vec::new(), |(_, own)| own.to_vec())
 }
 
 pub fn all_collations() -> Vec<&'static str> {
-    let mut all: Vec<&str> =
-        COLLATIONS.iter().flat_map(|(_, own)| *own).chain(&["emoji", "eor"]).copied().collect();
+    let mut all: Vec<&str> = COLLATIONS.iter().flat_map(|(_, own)| *own).copied().collect();
     all.sort_unstable();
     all.dedup();
     all

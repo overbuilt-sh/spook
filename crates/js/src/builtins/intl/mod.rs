@@ -1,5 +1,6 @@
 //! `Intl`, from ECMA-402. What it knows and how it formats is in `crate::intl`.
 
+mod collate;
 mod list;
 mod locale;
 mod number;
@@ -13,6 +14,7 @@ use crate::intl::locale::{Locale, Resolved};
 use crate::intl::number::{Part, Source};
 use crate::intl::{Service, zone};
 use crate::vm::Intrinsics;
+pub(super) use collate::locale_compare;
 pub(super) use number::number_to_locale_string;
 use options::{Options, Properties, choices};
 
@@ -43,6 +45,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     let realm = vm.realm as usize;
     vm.realms[realm].intl_fallback = Some(symbol);
     locale::set_up(vm, intl);
+    collate::set_up(vm, intl);
     number::set_up(vm, intl);
     list::set_up(vm, intl);
     plural::set_up(vm, intl);

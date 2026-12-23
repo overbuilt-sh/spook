@@ -71,7 +71,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("localeCompare", 1, |vm, call| {
                 let text = this_text(vm, call, "localeCompare")?;
                 let other = vm.to_js_string(call.arg(vm, 0))?;
-                Ok(Value::Number(f64::from(collate(&text, &other) as i8)))
+                intl::locale_compare(vm, call, &text, &other)
             }),
             ("match", 1, |vm, call| {
                 let symbol = vm.names.sym_match;
@@ -376,26 +376,6 @@ fn normalize(vm: &mut Vm, call: &Call) -> JsResult {
         _ => return vm.throw_range("The normalization form should be one of NFC, NFD, NFKC, NFKD"),
     };
     Ok(vm.new_js_string(map_text(&text, f)))
-}
-
-/// A simple order close to what people expect: letters first regardless of
-/// accents and case, then accents, then lower case before upper case.
-fn collate(a: &JsString, b: &JsString) -> std::cmp::Ordering {
-    let decompose = |s: &JsString| map_text(s, |s| s.nfd().collect());
-    let (a, b) = (decompose(a), decompose(b));
-    let rank = |s: &JsString| -> Vec<(u8, String)> {
-        let is_mark = unicode_normalization::char::is_combining_mark;
-        let chars = s.code_points().map(|p| char::from_u32(p).unwrap_or(char::REPLACEMENT_CHARACTER));
-        let class = |c: char| match c {
-            c if c.is_alphabetic() => 3,
-            c if c.is_numeric() => 2,
-            c if c.is_whitespace() => 0,
-            _ => 1,
-        };
-        chars.filter(|c| !is_mark(*c)).map(|c| (class(c), c.to_lowercase().collect())).collect()
-    };
-    let fold = |s: &JsString| map_text(s, str::to_lowercase);
-    rank(&a).cmp(&rank(&b)).then_with(|| fold(&a).cmp(&fold(&b))).then_with(|| b.cmp(&a))
 }
 
 fn trim(vm: &mut Vm, call: &Call, start: bool, end: bool) -> JsResult {

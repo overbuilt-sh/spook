@@ -4,6 +4,7 @@
 //! What languages, numbers and dates look like comes from a table of our own,
 //! see [`data`]. What needs elaborate algorithms comes from the ICU4X crates.
 
+pub mod collate;
 pub mod data;
 pub mod decimal;
 pub mod list;
@@ -34,6 +35,7 @@ impl From<Service> for Object {
 #[derive(Debug)]
 pub enum Service {
     Locale(Rc<Locale>),
+    Collator(Rc<collate::Collator>),
     NumberFormat(Rc<number::NumberFormat>),
     ListFormat(Rc<list::ListFormat>),
     PluralRules(Rc<plural::PluralRules>),
@@ -44,6 +46,7 @@ pub enum Service {
 #[derive(Debug, Default)]
 pub struct Defaults {
     pub locale: Option<Rc<str>>,
+    pub collator: Option<Rc<collate::Collator>>,
     pub number_format: Option<Rc<number::NumberFormat>>,
 }
 
