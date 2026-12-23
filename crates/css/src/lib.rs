@@ -24,7 +24,7 @@ pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selec
 pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet_at};
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
-    FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Overflow, Position, Size,
-    TextAlign, TextStyle, VerticalAlign, WhiteSpace, background, clamp, color_space, content, decoration,
-    filter, grid, image, shape, text,
+    FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
+    Position, Size, TextAlign, TextStyle, VerticalAlign, WhiteSpace, background, clamp, color_space, content,
+    decoration, filter, grid, image, shape, text,
 };

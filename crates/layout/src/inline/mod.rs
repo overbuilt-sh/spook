@@ -960,7 +960,7 @@ impl Lines<'_> {
                 None => &mut fragments,
             };
             match piece {
-                Piece::Text { shaped, node, style, .. } => {
+                Piece::Text { text, shaped, node, style } => {
                     let metrics = if Rc::ptr_eq(&own, &style) {
                         metrics
                     } else {
@@ -985,7 +985,7 @@ impl Lines<'_> {
                         },
                         border: Edges::default(),
                         ends: [true; 2],
-                        content: FragmentContent::Text { shaped, metrics, lines },
+                        content: FragmentContent::Text { text, shaped, metrics, lines },
                         children: Vec::new(),
                     });
                     x += width + gap;

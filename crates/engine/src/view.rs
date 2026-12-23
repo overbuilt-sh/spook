@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+use crate::controls;
 use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::loader;
@@ -8,7 +9,9 @@ use crate::network::{Network, Session, Signal, Storage, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use spook_bindings::{Embedder, Navigation, Picture as PictureState, Rect, Request, Response, SharedSurface};
-use spook_css::{ComputedStyle, CounterStyles, Display, LengthPercentage, StyleMap, Viewport, media_matches};
+use spook_css::{
+    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
+};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_graphics::{Surface, surface};
 use spook_layout::{LayoutTree, Picture, layout};
@@ -94,6 +97,7 @@ struct Styled {
 pub struct Frame {
     styled: Rc<Styled>,
     images: u64,
+    focused: Option<NodeId>,
     pub tree: LayoutTree,
     pub painting: Painting,
     places: OnceCell<Places>,
@@ -254,9 +258,11 @@ impl View {
     pub fn frame(&self) -> Rc<Frame> {
         let styled = self.styled();
         let generation = self.images.borrow().generation;
+        let focused = self.document.borrow().interaction().focused;
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.styled, &styled)
             && frame.images == generation
+            && frame.focused == focused
         {
             return frame.clone();
         }
@@ -279,9 +285,9 @@ impl View {
         let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
         let viewport = self.viewport.get();
         let tree = layout(document, &styled.styles, &styled.counter_styles, viewport, &*self.fonts, &sizes);
-        let painting = paint::paint(document, &tree, viewport, &find);
+        let painting = paint::paint(document, &tree, viewport, &find, &self.fonts);
         let places = OnceCell::new();
-        let frame = Rc::new(Frame { styled, images: generation, tree, painting, places });
+        let frame = Rc::new(Frame { styled, images: generation, focused, tree, painting, places });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -289,6 +295,33 @@ impl View {
     /// The topmost element at a point of the viewport that has a box there.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
         self.frame().painting.hits.find([x, y], self.scroll.get())
+    }
+
+    /// The place in the text of a control under a point of the viewport.
+    pub fn text_offset(&self, node: NodeId, x: f32, y: f32) -> Option<u32> {
+        let frame = self.frame();
+        let rect = self.boxes(node).first().copied()?;
+        let fragment = geometry::find(frame.tree.root.as_ref()?, node)?;
+        let point = [x - rect.x as f32, y - rect.y as f32];
+        controls::offset_at(&self.document.borrow(), fragment, &self.fonts, point)
+    }
+
+    /// What the mouse pointer should look like over a point.
+    pub fn cursor(&self, x: f32, y: f32) -> MouseCursor {
+        let Some(node) = self.hit(x, y) else { return MouseCursor::Default };
+        let styled = self.styled();
+        let cursor = styled.styles.get(&node).map_or(MouseCursor::Auto, |style| style.cursor);
+        let document = self.document.borrow();
+        let is_link = || {
+            std::iter::once(node)
+                .chain(document.ancestors(node))
+                .any(|n| document.element(n).is_some_and(|e| e.name == "a" && e.attr("href").is_some()))
+        };
+        match cursor {
+            MouseCursor::Auto if is_link() => MouseCursor::Pointer,
+            MouseCursor::Auto => MouseCursor::Default,
+            cursor => cursor,
+        }
     }
 
     /// Returns whether this moved the page.

@@ -5,6 +5,7 @@
 //! page come first, then their text, then whatever is positioned.
 
 use crate::backgrounds::{self, Areas};
+use crate::controls::{self, Editing};
 use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
 use crate::shapes;
@@ -15,6 +16,7 @@ use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
+use spook_text::Fonts;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -28,7 +30,13 @@ pub struct Painting {
     pub hits: HitMap,
 }
 
-pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, pictures: Pictures) -> Painting {
+pub fn paint(
+    document: &Document,
+    tree: &LayoutTree,
+    viewport: Viewport,
+    pictures: Pictures,
+    fonts: &Fonts,
+) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
         return Painting { background: Color::WHITE, list, hits: HitMap::default() };
@@ -57,6 +65,7 @@ pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, picture
         backdrops: false,
         page_color: source.map_or(Color::WHITE, |source| source.style.background_color),
         outlines: Vec::new(),
+        editing: controls::editing(document, root, fonts),
         root,
     };
     if root.style.is_transformed() {
@@ -67,6 +76,9 @@ pub fn paint(document: &Document, tree: &LayoutTree, viewport: Viewport, picture
     let Painter { list, hits, page_color, .. } = painter;
     Painting { background: page_color, list, hits }
 }
+
+/// Behind selected text.
+const SELECTION: Color = Color { r: 76, g: 159, b: 254, a: 110 };
 
 /// Larger than any window.
 const FAR: f32 = 1e5;
@@ -145,6 +157,7 @@ struct Painter<'a> {
     page_color: Color,
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
+    editing: Option<Editing>,
 }
 
 impl<'a> Painter<'a> {
@@ -574,8 +587,11 @@ impl<'a> Painter<'a> {
                 && object.y >= content.y
                 && object.x + object.width <= content.x + content.width
                 && object.y + object.height <= content.y + content.height;
+            let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
+                .radii(BoxArea::Content);
+            let inside = inside && radii == Radii::default();
             if !inside {
-                items.push(DisplayItem::PushClip { rect: area, radii: Radii::default() });
+                items.push(DisplayItem::PushClip { rect: area, radii });
             }
             image.draw(sides(object), items);
             items.extend((!inside).then_some(DisplayItem::Pop));
@@ -589,10 +605,48 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Draws what is special about a form control, below its text.
+    fn control(&mut self, placed: Placed<'a>, rect: Rect) {
+        let Placed { fragment, around, .. } = placed;
+        let Some(node) = fragment.node else { return };
+        if self.editing.as_ref().is_some_and(|editing| editing.node == node) {
+            let clip = fragment.clip().map(|clip| {
+                self.clip(fragment, false, around.flow, clip.rect.translate(placed.x, placed.y), clip.radii)
+            });
+            self.use_clip(clip.or(around.flow));
+            let Some(editing) = &self.editing else { return };
+            let moved = |[x, y, width, height]: [f32; 4]| {
+                [x + rect.x - editing.shift[0], y + rect.y - editing.shift[1], width, height]
+            };
+            let radii = Radii::default();
+            let marks = editing.selection.iter().map(|area| (area, SELECTION));
+            self.list.items.extend(marks.map(|(area, color)| DisplayItem::Rect {
+                rect: moved(*area),
+                radii,
+                color,
+            }));
+            if let Some(caret) = editing.caret {
+                // On whole pixels, to be sharp.
+                let [x, y, width, height] = moved(caret);
+                let rect = [x.floor(), y, width, height];
+                self.list.items.push(DisplayItem::Rect { rect, radii, color: fragment.style.color });
+            }
+        }
+        if fragment.style.appearance {
+            self.use_clip(around.flow);
+            controls::draw(self.document, node, rect, &fragment.style, &mut self.list.items);
+        }
+    }
+
     /// Paints a box itself, without its children.
     fn decorate(&mut self, placed: Placed<'a>) {
-        let Placed { fragment, x, y, around } = placed;
+        let Placed { fragment, mut x, mut y, around } = placed;
         let style = &fragment.style;
+        if let (FragmentContent::Text { .. }, Some(editing)) = (&fragment.content, &self.editing)
+            && fragment.node == Some(editing.node)
+        {
+            (x, y) = (x - editing.shift[0], y - editing.shift[1]);
+        }
         if !style.visible {
             return;
         }
@@ -631,6 +685,7 @@ impl<'a> Painter<'a> {
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
                 }
+                self.control(placed, rect);
                 if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
                     let reach = outline.width + outline.offset;
                     // Not further in than the middle.
@@ -650,7 +705,7 @@ impl<'a> Painter<'a> {
                     self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
-            FragmentContent::Text { shaped, metrics, lines } => {
+            FragmentContent::Text { shaped, metrics, lines, .. } => {
                 self.use_clip(around.flow);
                 let baseline = rect.y + metrics.ascent;
                 let run =

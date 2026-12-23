@@ -1,6 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
+use crate::controls::{ControlText, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
@@ -171,6 +172,24 @@ impl Source {
 type OpenBoxes = Vec<(NodeId, Rc<ComputedStyle>)>;
 
 impl Builder<'_> {
+    /// The text of a form control, or of a picture that is missing. Not inlined,
+    /// as that would make the stack frames of nested boxes larger.
+    #[inline(never)]
+    fn stand_in(&self, id: NodeId, style: &Rc<ComputedStyle>) -> Option<Item> {
+        let shown = self.document.element(id).and_then(replacement_text);
+        let ControlText { text, is_placeholder } = shown.or_else(|| control_text(self.document, id))?;
+        let part = style.parts.as_ref().and_then(|parts| parts.placeholder.as_ref());
+        let style = match part.filter(|_| is_placeholder) {
+            Some(part) if part.opacity < 1.0 => {
+                let mut part = (**part).clone();
+                part.color.a = (f32::from(part.color.a) * part.opacity).round() as u8;
+                part.into()
+            }
+            part => part.unwrap_or(style).clone(),
+        };
+        Some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
+    }
+
     fn container(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
         let id = source.node();
         let style = match (&self.propagated, source) {
@@ -189,10 +208,8 @@ impl Builder<'_> {
         let (replaced, picture) = self.replaced(source, style).unzip();
         if replaced.is_some() {
             flex = false;
-        } else if let (Source::Element(_), Some(text)) =
-            (source, self.document.element(id).and_then(|e| replacement_text(e, true)))
-        {
-            items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone() }));
+        } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
+            items.push(text);
             flex = false;
         } else if !style.skips_content() {
             self.inside(source, style, &mut Vec::new(), &mut items);
@@ -333,8 +350,8 @@ impl Builder<'_> {
             Display::Inline => {
                 items.push(Item::Inline(InlineItem::Open { node: id, style: style.clone(), start: true }));
                 open.push((id, style.clone()));
-                match element.and_then(|element| replacement_text(element, false)) {
-                    Some(text) => self.text(&text, id, style, items),
+                match element.and_then(replacement_text) {
+                    Some(alt) => self.text(&alt.text, id, style, items),
                     None => self.inside(source, style, open, items),
                 }
                 open.pop();
@@ -496,23 +513,10 @@ fn holds_items(display: Display) -> bool {
     matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
 }
 
-/// Stand-in text for elements that are not drawn from their children.
-fn replacement_text(element: &Element, container: bool) -> Option<String> {
-    let attr = |name| element.attr(name).filter(|v| !v.is_empty()).map(str::to_owned);
-    match element.name.as_str() {
-        "img" => Some(attr("alt").unwrap_or_default()),
-        "input" if container => {
-            let kind = element.attr("type").unwrap_or("text").to_ascii_lowercase();
-            let label = match kind.as_str() {
-                "submit" => Some("Submit".to_owned()),
-                "reset" => Some("Reset".to_owned()),
-                "checkbox" | "radio" | "password" => return Some(String::new()),
-                _ => attr("placeholder"),
-            };
-            Some(attr("value").or(label).unwrap_or_default())
-        }
-        _ => None,
-    }
+/// Stand-in text for pictures.
+fn replacement_text(element: &Element) -> Option<ControlText> {
+    let text = element.attr("alt").unwrap_or_default().to_owned();
+    (element.name == "img").then_some(ControlText { text, is_placeholder: false })
 }
 
 /// Gives a block the effects of an inline box that it splits.

@@ -1,6 +1,7 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
+use super::MouseCursor;
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::calc;
 use super::clamp::{self, Continue};
@@ -151,6 +152,8 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    Appearance,
+    Cursor,
     Float,
     Clear,
     TextIndent,
@@ -263,6 +266,7 @@ pub enum Value {
     },
     Contain(Containment),
     ContentVisibility(ContentVisibility),
+    Cursor(MouseCursor),
     ContainIntrinsic(Option<Length>),
     /// What announced changes do already.
     WillChange {
@@ -616,6 +620,8 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
         "will-change" => vec![Longhand::WillChange],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
+        "cursor" => vec![Longhand::Cursor],
         "float" => vec![Longhand::Float],
         "clear" => vec![Longhand::Clear],
         "text-indent" => vec![Longhand::TextIndent],
@@ -770,6 +776,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::PointerEvents => {
             keyword(&mut cursor, &[("auto", Value::Flag(true)), ("none", Value::Flag(false))])?
         }
+        // Only whether controls look like the system's.
+        Longhand::Appearance => {
+            let Some(Token::Ident(word)) = cursor.next() else { return None };
+            Value::Flag(!word.eq_ignore_ascii_case("none"))
+        }
+        Longhand::Cursor => mouse_cursor(&mut cursor)?,
         Longhand::Float => keyword(
             &mut cursor,
             &[
@@ -1629,6 +1641,18 @@ fn border_style(cursor: &mut Cursor) -> Option<Value> {
             ("outset", style(BorderStyle::Outset)),
         ],
     )
+}
+
+/// <https://drafts.csswg.org/css-ui/#cursor>
+fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
+    // Pictures come first, and what to use without them last.
+    while !cursor.is_empty() {
+        if let Some(cursor) = keyword(cursor, &MouseCursor::NAMES) {
+            return Some(Value::Cursor(cursor));
+        }
+        cursor.next();
+    }
+    None
 }
 
 fn outline_style(cursor: &mut Cursor) -> Option<Value> {

@@ -647,6 +647,8 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => on(self.pointer_events, "auto", "none"),
+            "appearance" => on(self.appearance, "auto", "none"),
+            "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-x" => word(overflow(self.overflow_x)),
             "overflow-y" => word(overflow(self.overflow_y)),
@@ -812,9 +814,8 @@ impl ComputedStyle {
                 | "font-stretch"
                 | "unicode-bidi" => "normal",
                 "animation-play-state" => "running",
-                "cursor" | "user-select" | "will-change" | "scroll-behavior" | "appearance"
-                | "touch-action" | "caret-color" | "accent-color" | "columns" | "column-count"
-                | "column-width" => "auto",
+                "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
+                | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",
                 "direction" => "ltr",
                 "writing-mode" => "horizontal-tb",

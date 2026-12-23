@@ -3,7 +3,7 @@ use crate::network::{Network, Session, Signal, Storage};
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Embedder, Navigation as Wanted, Origin, State, World, open, shown, traversed};
-use spook_css::Viewport;
+use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_graphics::Rasterizer;
 use spook_js::{Error, Limits, Vm};
@@ -42,6 +42,8 @@ pub struct Page {
     previous: Option<(Rc<Frame>, f32)>,
     /// The state of the page that was drawn last.
     drawn: Option<Stamp>,
+    /// Whether the mouse is selecting text in a control.
+    is_selecting: bool,
 
     history: Vec<Entry>,
     /// Documents that history entries refer to, oldest first.
@@ -109,14 +111,6 @@ enum NavigationKind {
     Traverse(usize),
 }
 
-/// What the mouse should look like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cursor {
-    Default,
-    Pointer,
-    Text,
-}
-
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
     pub fn new(width: f32, height: f32) -> Self {
@@ -147,6 +141,7 @@ impl Page {
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,
+            is_selecting: false,
             history: Vec::new(),
             kept: Vec::new(),
             next_id: 1,
@@ -159,7 +154,8 @@ impl Page {
     /// stored data.
     pub fn sibling(&self) -> Self {
         let Viewport { width, height } = self.viewport;
-        let page = Self::with(width, height, self.fonts.clone(), self.session.clone());
+        let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
+        page.set_scale(self.scale);
         page.signal.set_host(self.signal.host());
         page
     }
@@ -568,6 +564,17 @@ impl Page {
         }
     }
 
+    /// Sets how many device pixels there are per CSS pixel, which is best known
+    /// before a page loads. Drawing sets it too.
+    pub fn set_scale(&mut self, scale: f32) {
+        if self.scale != scale {
+            self.scale = scale;
+            self.shown.view.scale.set(scale);
+            self.shown.last_frame = None;
+            self.signal.wake();
+        }
+    }
+
     pub fn viewport_height(&self) -> f32 {
         self.viewport.height
     }
@@ -614,12 +621,17 @@ impl Page {
         std::iter::once(hit).chain(document.ancestors(hit)).find_map(|n| find(document.element(n)?))
     }
 
-    pub fn cursor_at(&mut self, x: f32, y: f32) -> Cursor {
-        if self.link_at(x, y).is_some() {
-            return Cursor::Pointer;
-        }
-        let is_text = self.around(x, y, |element| Some(element.is_text_control()));
-        if is_text == Some(true) { Cursor::Text } else { Cursor::Default }
+    pub fn cursor_at(&self, x: f32, y: f32) -> MouseCursor {
+        self.shown.view.cursor(x, y)
+    }
+
+    /// The text control at a point, and where in its text that is.
+    fn text_at(&self, x: f32, y: f32) -> Option<u32> {
+        let document = self.shown.view.document.borrow();
+        let node = self.shown.view.hit(x, y)?;
+        document.element(node).filter(|element| element.is_text_control())?;
+        drop(document);
+        self.shown.view.text_offset(node, x, y)
     }
 
     /// Presses and releases the mouse, and follows the link at a point, if
@@ -636,6 +648,12 @@ impl Page {
             let mouse = mouse(x, y, 0, modifiers);
             let Scripts { vm, world } = self.shown.scripts();
             input::mouse_moved(vm, world, mouse);
+            let focused =
+                self.shown.view.document.borrow().interaction().focused.filter(|_| self.is_selecting);
+            if let Some(offset) = focused.and_then(|node| self.shown.view.text_offset(node, x, y)) {
+                let Scripts { vm, world } = self.shown.scripts();
+                input::text_dragged(vm, world, offset);
+            }
             return self.after_scripts();
         }
         let hovered = self.shown.view.hit(x, y);
@@ -659,12 +677,15 @@ impl Page {
     /// `button` is 0 for the main button, 1 for the middle one and 2 for the
     /// other.
     pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        let offset = self.text_at(x, y);
+        self.is_selecting = button == 0 && offset.is_some();
         let Scripts { vm, world } = self.shown.scripts();
-        input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), None);
+        input::mouse_pressed(vm, world, mouse(x, y, button, modifiers), offset);
         self.after_scripts();
     }
 
     pub fn mouse_released(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        self.is_selecting = false;
         let Scripts { vm, world } = self.shown.scripts();
         input::mouse_released(vm, world, mouse(x, y, button, modifiers));
         self.after_scripts();
@@ -729,10 +750,7 @@ impl Page {
     /// the number of them per CSS pixel. Returns false, drawing nothing, if the
     /// buffer is not exactly that size.
     pub fn render(&mut self, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
-        if self.scale != scale {
-            self.scale = scale;
-            self.shown.view.scale.set(scale);
-        }
+        self.set_scale(scale);
         let (frame, scroll) = match &self.previous {
             Some((frame, scroll)) => (frame.clone(), *scroll),
             None => {

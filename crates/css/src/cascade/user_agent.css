@@ -16,9 +16,9 @@ colgroup { display: table-column-group }
 col { display: table-column }
 
 
-area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
+area, base, datalist, head, link, meta, noembed, noframes, noscript, param, script, style, template, title,
 source, track, audio, dialog,
-select > :not(:first-child), [hidden], input[type="hidden" i] { display: none }
+[hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
 p, blockquote, figure, dl, ul, ol, menu, pre { margin: 1em 0 }
@@ -45,8 +45,8 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 abbr[title], acronym[title] { text-decoration: dotted underline }
 a:link { color: #0000ee; text-decoration: underline }
-code, kbd, samp, tt, pre, textarea { font-family: monospace }
-pre, textarea { white-space: pre }
+code, kbd, samp, tt, pre { font-family: monospace }
+pre { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }
 sub, sup { font-size: smaller }
@@ -63,16 +63,29 @@ nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin: .5em 0; color: gray }
 
 button, input, select, textarea {
-  display: inline-block; font-size: 13.333px; font-family: system-ui; color: black;
+  display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
+  font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
+  text-transform: none; text-indent: 0; text-shadow: none; color: black; cursor: default;
   border: 1px solid #767676; border-radius: 4px; padding: 2px 6px; background-color: white;
-  text-align: left; min-height: 1.3em
+  text-align: left; min-height: 1.3em; overflow: clip
 }
+input { width: 140px; white-space: pre; cursor: text }
+textarea { white-space: pre-wrap; font-family: monospace; width: 20ch; height: 2lh; cursor: text }
+select { box-sizing: border-box; padding-right: 20px; white-space: pre }
+input::placeholder, textarea::placeholder { color: #757575 }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
-  background-color: #efefef; text-align: center
+  background-color: #efefef; text-align: center; box-sizing: border-box; cursor: default
 }
-input { min-width: 140px }
-input[type="submit" i], input[type="button" i], input[type="reset" i],
-input[type="checkbox" i], input[type="radio" i] { min-width: 13px }
+button { overflow: visible }
+input[type="submit" i], input[type="button" i], input[type="reset" i], input[type="file" i] { width: auto }
+input[type="file" i] { border: none; padding: 0; cursor: default }
+input[type="image" i] { width: auto; border: none; padding: 0 }
+input[type="checkbox" i], input[type="radio" i] {
+  width: 13px; height: 13px; min-height: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
+  border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
+}
+input[type="radio" i] { margin: 3px 3px 0 5px }
+:focus-visible { outline: 2px solid #4c9ffe }
 
 table[rules="none" i], table[rules="groups" i], table[rules="rows" i], table[rules="cols" i],
 table[rules="all" i] { border-style: hidden; border-collapse: collapse }

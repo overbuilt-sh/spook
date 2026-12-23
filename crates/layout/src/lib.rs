@@ -10,6 +10,7 @@
 mod block;
 mod boxes;
 mod clamp;
+mod controls;
 mod flex;
 mod floats;
 mod fragment;
@@ -20,6 +21,7 @@ mod position;
 mod replaced;
 mod table;
 
+pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{Clip, Fragment, FragmentContent, Rect, TextLine, TextLines};
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;

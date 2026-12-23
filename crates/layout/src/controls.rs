@@ -1,0 +1,82 @@
+//! What form controls show: <https://html.spec.whatwg.org/multipage/rendering.html#form-controls>
+
+use spook_dom::{Document, NodeId};
+
+/// Keeps the height of a line that has nothing on it.
+pub const EMPTY: char = '\u{200b}';
+const BULLET: char = '•';
+
+/// The text inside of a control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlText {
+    pub text: String,
+    /// Whether this only says what should go there.
+    pub is_placeholder: bool,
+}
+
+/// The text that a control shows, or `None` for what is no control or draws
+/// its children.
+pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
+    let element = document.element(node)?;
+    let plain = |text: String| Some(ControlText { text, is_placeholder: false });
+    if element.is_html("select") {
+        let is_list = element.attr("multiple").is_some()
+            || element.attr("size").and_then(|size| size.trim().parse::<u32>().ok()).is_some_and(|n| n > 1);
+        if is_list {
+            return None;
+        }
+        let option = document.selected_options(node).first().copied();
+        let label = option.map(|option| {
+            let label = document.element(option).and_then(|e| e.attr("label")).filter(|l| !l.is_empty());
+            let text = label.map_or_else(|| document.text_content(option), str::to_owned);
+            text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+        });
+        return plain(label.filter(|label| !label.is_empty()).unwrap_or(EMPTY.into()));
+    }
+    if element.is_text_control() {
+        let mut text = document.control_value(node);
+        if text.is_empty() {
+            let placeholder = element.attr("placeholder").filter(|text| !text.is_empty());
+            let text = placeholder.map_or_else(|| EMPTY.into(), str::to_owned);
+            return Some(ControlText { text, is_placeholder: true });
+        }
+        if element.name == "textarea" {
+            text = text.replace("\r\n", "\n");
+            text.push(EMPTY);
+        } else {
+            text.retain(|c| !matches!(c, '\n' | '\r'));
+            if element.input_type() == "password" {
+                text = text.chars().map(|_| BULLET).collect();
+            }
+        }
+        return plain(text);
+    }
+    if !element.is_html("input") {
+        return None;
+    }
+    let value = || element.attr("value").map(str::to_owned);
+    plain(match element.input_type() {
+        "submit" => value().unwrap_or_else(|| "Submit".into()),
+        "reset" => value().unwrap_or_else(|| "Reset".into()),
+        "button" => value().unwrap_or_default(),
+        "file" => "Choose File  No file chosen".into(),
+        _ => String::new(),
+    })
+}
+
+/// Where a place in a control's value is in the text it shows, in bytes.
+pub fn shown_offset(document: &Document, node: NodeId, value: &str, offset: usize) -> usize {
+    let is_hidden =
+        document.element(node).is_some_and(|e| e.input_type() == "password" && e.is_html("input"));
+    if is_hidden { value[..offset].chars().count() * BULLET.len_utf8() } else { offset }
+}
+
+/// The other way around.
+pub fn value_offset(document: &Document, node: NodeId, value: &str, offset: usize) -> usize {
+    let is_hidden =
+        document.element(node).is_some_and(|e| e.input_type() == "password" && e.is_html("input"));
+    if !is_hidden {
+        return offset.min(value.len());
+    }
+    value.char_indices().nth(offset / BULLET.len_utf8()).map_or(value.len(), |(at, _)| at)
+}

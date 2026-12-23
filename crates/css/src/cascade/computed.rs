@@ -14,8 +14,8 @@ use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign,
-    TextStyle, Value, VerticalAlign, WhiteSpace,
+    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow, Position,
+    Size, TextAlign, TextStyle, Value, VerticalAlign, WhiteSpace,
 };
 use std::rc::Rc;
 
@@ -87,12 +87,15 @@ pub struct ComputedStyle {
     pub table: TableStyle,
     /// Whether the mouse can hit this.
     pub pointer_events: bool,
+    pub cursor: MouseCursor,
     /// The lines on the text in this box, those of outer elements first. They
     /// are not inherited but apply to nearly all descendants.
     pub decorations: Option<Rc<[AppliedDecoration]>>,
     pub text_shadows: Option<Rc<[Shadow]>>,
     pub(crate) custom: CustomProperties,
     // Not inherited.
+    /// Whether a control looks like the system's.
+    pub appearance: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -189,6 +192,7 @@ pub struct Parts {
     pub after: Option<Rc<ComputedStyle>>,
     pub marker: Option<Rc<ComputedStyle>>,
     pub first_letter: Option<Rc<ComputedStyle>>,
+    pub placeholder: Option<Rc<ComputedStyle>>,
 }
 
 /// A line around a box that takes up no space.
@@ -263,6 +267,8 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: true,
+            cursor: MouseCursor::Auto,
+            appearance: true,
             decorations: None,
             decoration: None,
             filters: None,
@@ -425,6 +431,7 @@ impl ComputedStyle {
             text_indent: parent.text_indent.clone(),
             table: parent.table,
             pointer_events: parent.pointer_events,
+            cursor: parent.cursor,
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
             custom: parent.custom.clone(),
@@ -683,6 +690,7 @@ impl ComputedStyle {
                 | Longhand::Visibility
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
+                | Longhand::Cursor
                 | Longhand::TextShadow
                 | Longhand::UnderlineOffset
                 | Longhand::UnderlinePosition
@@ -972,6 +980,8 @@ impl ComputedStyle {
                 };
             }
             (Longhand::PointerEvents, Value::Flag(on)) => self.pointer_events = *on,
+            (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
             (Longhand::TextIndent, _) => self.text_indent = length(),
@@ -1236,6 +1246,8 @@ impl ComputedStyle {
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::Cursor => self.cursor = from.cursor,
             Longhand::Float => self.float = from.float,
             Longhand::Clear => self.clear = from.clear,
             Longhand::TextIndent => self.text_indent = from.text_indent.clone(),

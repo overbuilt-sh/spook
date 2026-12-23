@@ -288,6 +288,71 @@ pub enum FontFamily {
     SystemUi,
 }
 
+/// What the mouse pointer looks like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseCursor {
+    #[default]
+    Auto,
+    Default,
+    None,
+    ContextMenu,
+    Help,
+    Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    ColumnResize,
+    RowResize,
+    EastWestResize,
+    NorthSouthResize,
+    ZoomIn,
+    ZoomOut,
+}
+
+impl MouseCursor {
+    pub(crate) const NAMES: [(&str, Self); 25] = [
+        ("auto", Self::Auto),
+        ("default", Self::Default),
+        ("none", Self::None),
+        ("context-menu", Self::ContextMenu),
+        ("help", Self::Help),
+        ("pointer", Self::Pointer),
+        ("progress", Self::Progress),
+        ("wait", Self::Wait),
+        ("cell", Self::Cell),
+        ("crosshair", Self::Crosshair),
+        ("text", Self::Text),
+        ("vertical-text", Self::VerticalText),
+        ("alias", Self::Alias),
+        ("copy", Self::Copy),
+        ("move", Self::Move),
+        ("no-drop", Self::NoDrop),
+        ("not-allowed", Self::NotAllowed),
+        ("grab", Self::Grab),
+        ("grabbing", Self::Grabbing),
+        ("col-resize", Self::ColumnResize),
+        ("row-resize", Self::RowResize),
+        ("ew-resize", Self::EastWestResize),
+        ("ns-resize", Self::NorthSouthResize),
+        ("zoom-in", Self::ZoomIn),
+        ("zoom-out", Self::ZoomOut),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(_, cursor)| *cursor == self).map_or("auto", |(name, _)| name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineHeight {
     Normal,

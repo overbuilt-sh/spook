@@ -150,8 +150,8 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             "first-letter" => PseudoElement::FirstLetter,
             "first-line" => PseudoElement::Other,
             "marker" if double => PseudoElement::Marker,
+            "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection"
-            | "placeholder"
             | "backdrop"
             | "file-selector-button"
             | "cue"

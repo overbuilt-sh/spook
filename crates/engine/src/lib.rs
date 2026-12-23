@@ -21,6 +21,7 @@
 //! sensitive.
 
 mod backgrounds;
+mod controls;
 mod geometry;
 mod hits;
 mod images;
@@ -32,8 +33,9 @@ mod shapes;
 mod sheets;
 mod view;
 
-pub use page::{Cursor, Page, Waker};
+pub use page::{Page, Waker};
 pub use spook_bindings::input::{Key, Modifiers};
+pub use spook_css::MouseCursor;
 pub use spook_net::Url;
 pub use view::Message;
 

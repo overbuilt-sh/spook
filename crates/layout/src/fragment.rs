@@ -53,6 +53,8 @@ pub enum FragmentContent {
         address: Option<Rc<str>>,
     },
     Text {
+        /// After white space was collapsed.
+        text: String,
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
         lines: Option<Rc<TextLines>>,

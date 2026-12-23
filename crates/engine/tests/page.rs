@@ -1,4 +1,4 @@
-use spook_engine::{Page, Url, parse_address};
+use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
@@ -584,4 +584,57 @@ fn canvases_show_what_scripts_draw() {
     assert_eq!(pixel(&mut page, 98, 2), [255, 0, 0, 255]);
     page.evaluate("c.width = 60").unwrap();
     assert_eq!(pixel(&mut page, 10, 10), [255; 4]);
+}
+
+fn drawn(page: &mut Page, width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    assert!(page.render(&mut pixels, width, height, 1.0));
+    pixels
+}
+
+fn type_text(page: &mut Page, text: &str) {
+    for c in text.chars() {
+        page.key_pressed(&Key { key: c.to_string(), ..Key::default() });
+    }
+}
+
+#[test]
+fn text_controls_are_edited() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<style>body{margin:0} *{outline:none} input,textarea{display:block;font:20px monospace;border:0;\
+                padding:0;width:120px;margin:0;color:#00f} textarea{height:90px}</style>\
+                <input id=a value=hello><textarea id=b></textarea><input id=c type=checkbox style='width:20px;height:20px'>";
+    page.load_html(html, None);
+    let blank = drawn(&mut page, 300, 200);
+    // Selecting with the mouse, from the middle to far beyond the end.
+    page.mouse_pressed(37.0, 10.0, 0, Modifiers::default());
+    page.mouse_moved(280.0, 10.0, Modifiers::default());
+    assert_eq!(page.selected_text().as_deref(), Some("lo"));
+    assert_ne!(drawn(&mut page, 300, 200), blank);
+    page.mouse_released(280.0, 10.0, 0, Modifiers::default());
+    type_text(&mut page, "p me, this is far too long to fit");
+    assert_eq!(page.evaluate("a.value").as_deref(), Ok("help me, this is far too long to fit"));
+    // The caret at the end can be seen, as the text moves.
+    let top = &drawn(&mut page, 300, 200)[10 * 300 * 4..][..300 * 4];
+    let blue = top.as_chunks::<4>().0.iter().rposition(|color| *color == [0, 0, 255, 255]);
+    assert_eq!(blue, Some(119));
+    assert_eq!(page.cursor_at(10.0, 10.0), MouseCursor::Text);
+
+    page.click(5.0, 40.0);
+    type_text(&mut page, "one");
+    page.key_pressed(&Key { key: "Enter".into(), ..Key::default() });
+    page.key_pressed(&Key { key: "Enter".into(), ..Key::default() });
+    type_text(&mut page, "two");
+    page.click(200.0, 0.0);
+    // Where the second and the third line are.
+    page.click(100.0, 85.0);
+    type_text(&mut page, "!");
+    assert_eq!(page.evaluate("b.value").as_deref(), Ok("one\n\ntwo!"));
+
+    let before = drawn(&mut page, 300, 200);
+    let place = page.evaluate("(r => (r.x + 5) + ',' + (r.y + 5))(c.getBoundingClientRect())").unwrap();
+    let (x, y) = place.split_once(',').unwrap();
+    page.click(x.parse().unwrap(), y.parse().unwrap());
+    assert_eq!(page.evaluate("c.checked").as_deref(), Ok("true"));
+    assert_ne!(drawn(&mut page, 300, 200), before);
 }

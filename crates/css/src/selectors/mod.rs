@@ -99,7 +99,8 @@ pub enum PseudoElement {
     After,
     Marker,
     FirstLetter,
-    /// Valid, but not supported yet: `::selection`, `::placeholder` and so on.
+    Placeholder,
+    /// Valid, but not supported yet: `::selection` and so on.
     Other,
 }
 

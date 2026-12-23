@@ -265,7 +265,13 @@ impl StyleEngine {
             });
             let mut styles = styles.collect::<Vec<_>>().into_iter();
             let mut next = || styles.next().flatten();
-            let parts = Parts { before: next(), after: next(), marker: next(), first_letter: next() };
+            let parts = Parts {
+                before: next(),
+                after: next(),
+                marker: next(),
+                first_letter: next(),
+                placeholder: next(),
+            };
             style.parts = (parts != Parts::default()).then(|| parts.into());
         }
         style
@@ -280,8 +286,13 @@ impl StyleEngine {
     }
 }
 
-const PARTS: [PseudoElement; 4] =
-    [PseudoElement::Before, PseudoElement::After, PseudoElement::Marker, PseudoElement::FirstLetter];
+const PARTS: [PseudoElement; 5] = [
+    PseudoElement::Before,
+    PseudoElement::After,
+    PseudoElement::Marker,
+    PseudoElement::FirstLetter,
+    PseudoElement::Placeholder,
+];
 
 /// Puts declarations in order, the strongest last.
 fn cascade<'a>(matched: &mut Vec<(Key, &'a Declaration)>) -> Vec<&'a Declaration> {
