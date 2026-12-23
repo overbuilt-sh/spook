@@ -34,17 +34,24 @@ impl From<Extern> for Reached {
     }
 }
 
+impl Reached {
+    /// What a slot refers to, if it looks like a reference.
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        Some(match Ref::from_bits(bits)? {
+            Ref::Func(index) => Self::Func(Func(index)),
+            Ref::Object(index) => Self::Object(index),
+            Ref::Extern(index) => Self::Extern(index),
+            Ref::Exception(index) => Self::Exception(index),
+            Ref::I31(_) => return None,
+        })
+    }
+}
+
 type Visit<'a> = &'a mut dyn FnMut(Reached);
 
 /// Bits of a slot that may be a reference, or just look like one.
 fn reference(bits: u64, work: &mut Vec<Reached>) {
-    work.push(match Ref::from_bits(bits) {
-        Some(Ref::Func(index)) => Reached::Func(Func(index)),
-        Some(Ref::Object(index)) => Reached::Object(index),
-        Some(Ref::Extern(index)) => Reached::Extern(index),
-        Some(Ref::Exception(index)) => Reached::Exception(index),
-        Some(Ref::I31(_)) | None => return,
-    });
+    work.extend(Reached::from_bits(bits));
 }
 
 impl Store {
@@ -117,7 +124,10 @@ impl Store {
                         reference(global.value[0], &mut work);
                     }
                 }
-                Reached::Object(index) => self.trace_object(index, &mut work),
+                Reached::Object(index) => {
+                    self.marked += self.objects[index].contents.size();
+                    self.trace_object(index, &mut work);
+                }
                 Reached::Exception(index) => {
                     let exception = &self.exceptions[index];
                     work.push(Reached::Tag(Tag(exception.tag)));
@@ -150,6 +160,12 @@ impl Store {
         }
     }
 
+    /// How much the structures and arrays take that were marked since this was
+    /// last asked.
+    pub fn take_marked_bytes(&mut self) -> usize {
+        std::mem::take(&mut self.marked)
+    }
+
     /// Whether something was marked since the last [`Self::sweep`].
     pub fn is_marked(&self, reached: Reached) -> bool {
         let mark = self.mark;
@@ -170,6 +186,7 @@ impl Store {
     pub fn sweep(&mut self) {
         let mark = self.mark;
         self.mark = mark.wrapping_add(1).max(1);
+        self.marked = 0;
         let mut garbage = 0;
         self.objects.sweep(mark, |object| garbage += object.contents.size());
         self.exceptions.sweep(mark, |exception| garbage += exception.values.len() * 8 + 64);

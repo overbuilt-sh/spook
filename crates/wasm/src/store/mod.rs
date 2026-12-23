@@ -16,7 +16,7 @@ use crate::module::Module;
 use crate::types::{
     ExternType, FuncType, GlobalType, Limits, MemoryType, RefType, TableType, TypeId, TypeTable, ValType,
 };
-use arena::Arena;
+pub use arena::Arena;
 pub use collect::Reached;
 pub use instantiate::LinkError;
 pub use reference::Ref;
@@ -42,6 +42,17 @@ handles! {
     Memory
     Global
     Tag
+}
+
+impl Func {
+    pub fn to_ref(self) -> Ref {
+        Ref::Func(self.0)
+    }
+
+    /// The function that a slot refers to.
+    pub fn from_ref(bits: u64) -> Option<Self> {
+        Ref::func(bits).map(Self)
+    }
 }
 
 /// Something that modules import and export.
@@ -149,6 +160,8 @@ pub struct Store {
     /// What memories and tables take.
     reserved: u64,
     mark: u32,
+    /// What structures and arrays that were marked take.
+    marked: usize,
     /// Memories that grew since the host last asked.
     pub(crate) grown: Vec<Memory>,
 
@@ -195,6 +208,7 @@ impl Store {
             stress: false,
             reserved: 0,
             mark: 1,
+            marked: 0,
             grown: Vec::new(),
             stack: Vec::new(),
             frames: Vec::new(),
@@ -221,11 +235,20 @@ impl Store {
         self.allocated + usize::try_from(self.reserved).unwrap_or(usize::MAX)
     }
 
+    pub fn types_mut(&mut self) -> &mut TypeTable {
+        &mut self.types
+    }
+
     // Functions.
 
     /// A function of the host. `id` comes back when it is called.
     pub fn new_host_function(&mut self, ty: FuncType, id: u64) -> Func {
         let ty = self.types.add_function(ty);
+        self.new_host_function_of(ty, id)
+    }
+
+    /// The same for a type of the store's.
+    pub fn new_host_function_of(&mut self, ty: TypeId, id: u64) -> Func {
         Func(self.functions.add(Function { ty, kind: FunctionKind::Host(id) }))
     }
 
@@ -316,6 +339,11 @@ impl Store {
         }
         self.grown.push(memory);
         Some(old)
+    }
+
+    #[inline]
+    pub fn has_grown(&self) -> bool {
+        !self.grown.is_empty()
     }
 
     /// Memories that grew since the last call, even if by nothing.
@@ -437,6 +465,35 @@ impl Store {
             Extern::Global(global) => ExternType::Global(self.global_type(global)),
             Extern::Tag(tag) => ExternType::Tag(self.tags[tag.0]),
         }
+    }
+
+    // Arrays of 16-bit numbers, which are strings to the host.
+
+    fn units(&self, array: u64) -> Option<&[u8]> {
+        match &self.objects.get(Ref::object(array)?)?.contents {
+            Contents::Array { bytes, size: 2 } => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// Reads a part of an array, or `None` if it does not have that.
+    pub fn read_units(&self, array: u64, start: u32, end: u32) -> Option<Vec<u16>> {
+        let part = self.units(array)?.get(start as usize * 2..end as usize * 2)?;
+        Some(part.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit)).collect())
+    }
+
+    /// Writes into an array. Returns whether there was enough space.
+    pub fn write_units(&mut self, array: u64, start: u32, units: impl ExactSizeIterator<Item = u16>) -> bool {
+        let Some(object) = Ref::object(array).and_then(|index| self.objects.get_mut(index)) else {
+            return false;
+        };
+        let Contents::Array { bytes, size: 2 } = &mut object.contents else { return false };
+        let start = start as usize * 2;
+        let Some(part) = bytes.get_mut(start..start + units.len() * 2) else { return false };
+        for (place, unit) in part.as_chunks_mut::<2>().0.iter_mut().zip(units) {
+            *place = unit.to_le_bytes();
+        }
+        true
     }
 
     // References.

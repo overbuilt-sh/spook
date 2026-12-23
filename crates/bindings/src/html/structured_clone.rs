@@ -4,9 +4,10 @@ use super::canvas::{self, pixels};
 use crate::cssom::geometry;
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
+use crate::wasm::ModuleState;
 use crate::webidl::Cx;
 use spook_js::{JsResult, JsString, ObjectId, Shape, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// A string that may go to another thread.
 #[derive(Clone, Debug)]
@@ -74,6 +75,8 @@ enum Object {
     Image(u32, u32, Vec<u8>),
     Bitmap(canvas::Bitmap),
     Geometry(geometry::Stored),
+    /// With the agent cluster that may have it.
+    Module(ModuleState, String),
     /// An object that moves to the other side: its place in the list of those.
     Moved(usize),
     /// Not filled in yet.
@@ -92,31 +95,58 @@ const MOST: usize = 1 << 20;
 
 /// Copies a value. Objects in `moved` are not copied but move along.
 pub fn store(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Stored> {
-    let mut writer = Writer { known: HashMap::new(), objects: Vec::new(), work: Vec::new() };
-    for (index, value) in moved.iter().enumerate() {
-        if let Value::Object(object) = value
-            && !matches!(cx.vm.shape(*object), Shape::ArrayBuffer)
-        {
-            writer.known.insert(*object, writer.objects.len());
-            writer.objects.push(Object::Moved(index));
-        }
+    let writer =
+        Writer { known: HashMap::new(), objects: Vec::new(), work: VecDeque::new(), for_storage: false };
+    writer.store(cx, value, moved)
+}
+
+/// Copies a value that may outlive the page.
+/// <https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeforstorage>
+pub fn store_for_storage(cx: &mut Cx, value: Value) -> JsResult<Stored> {
+    let writer =
+        Writer { known: HashMap::new(), objects: Vec::new(), work: VecDeque::new(), for_storage: true };
+    writer.store(cx, value, &[])
+}
+
+/// Which windows and workers can share memory with this one.
+/// <https://tc39.es/ecma262/#sec-agent-clusters>
+fn cluster(cx: &Cx) -> String {
+    let origin = &cx.window().origin;
+    let site = url::Url::parse(&origin.ascii_serialization()).ok().and_then(|url| spook_net::site(&url));
+    let site = site.unwrap_or_else(|| format!("{origin:?}"));
+    // Shared workers are on their own.
+    if cx.world.inside().is_some_and(|inside| inside.is_shared) {
+        return format!("{site} {:p}", std::sync::Arc::as_ptr(&cx.world.post));
     }
-    let root = writer.part(cx, value)?;
-    // Not by recursion, as scripts can nest objects as deep as they like.
-    while let Some((object, at)) = writer.work.pop() {
-        let stored = writer.object(cx, object)?;
-        writer.objects[at] = stored;
-    }
-    Ok(Stored { root, objects: writer.objects })
+    site
 }
 
 struct Writer {
     known: HashMap<ObjectId, usize>,
     objects: Vec<Object>,
-    work: Vec<(ObjectId, usize)>,
+    work: VecDeque<(ObjectId, usize)>,
+    for_storage: bool,
 }
 
 impl Writer {
+    fn store(mut self, cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Stored> {
+        for (index, value) in moved.iter().enumerate() {
+            if let Value::Object(object) = value
+                && !matches!(cx.vm.shape(*object), Shape::ArrayBuffer)
+            {
+                self.known.insert(*object, self.objects.len());
+                self.objects.push(Object::Moved(index));
+            }
+        }
+        let root = self.part(cx, value)?;
+        // Not by recursion, as scripts can nest objects as deep as they like.
+        while let Some((object, at)) = self.work.pop_front() {
+            let stored = self.object(cx, object)?;
+            self.objects[at] = stored;
+        }
+        Ok(Stored { root, objects: self.objects })
+    }
+
     fn part(&mut self, cx: &mut Cx, value: Value) -> JsResult<Part> {
         Ok(match value {
             Value::Undefined | Value::Empty => Part::Undefined,
@@ -136,7 +166,7 @@ impl Writer {
                 }
                 self.known.insert(object, at);
                 self.objects.push(Object::Open);
-                self.work.push((object, at));
+                self.work.push_back((object, at));
                 cx.hold(&[value]);
                 Part::Object(at)
             }
@@ -190,6 +220,12 @@ impl Writer {
                     Object::Bitmap(bitmap)
                 } else if let Some(stored) = geometry::store(cx, value) {
                     Object::Geometry(stored)
+                } else if let Some(module) = cx.state_of::<ModuleState>(value) {
+                    // <https://webassembly.github.io/spec/web-api/#serialization>
+                    if self.for_storage {
+                        return cx.throw("DataCloneError", "WebAssembly modules cannot be stored");
+                    }
+                    Object::Module((*module).clone(), cluster(cx))
                 } else {
                     return cx.throw("DataCloneError", "This object cannot be cloned");
                 }
@@ -265,6 +301,12 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,
+            Object::Module(module, home) => {
+                if *home != cluster(cx) {
+                    return cx.throw("DataCloneError", "WebAssembly modules cannot go this far");
+                }
+                cx.create("Module", module.clone())?
+            }
             Object::Moved(index) => moved.get(*index).copied().unwrap_or(Value::Null),
         };
         cx.hold(&[value]);

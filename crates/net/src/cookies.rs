@@ -287,16 +287,22 @@ fn is_public(domain: &str) -> bool {
     psl::domain_str(domain).is_none() && domain != "localhost"
 }
 
-/// <https://html.spec.whatwg.org/multipage/browsers.html#same-site>
-fn is_same_site(a: &Url, b: &Url) -> bool {
-    let site = |url: &Url| match url.host()? {
+/// The site of an address that has a host: its scheme and registrable domain.
+/// <https://html.spec.whatwg.org/multipage/browsers.html#obtain-a-site>
+pub fn site(url: &Url) -> Option<String> {
+    let host = match url.host()? {
         Host::Domain(name) => {
             let name = name.to_ascii_lowercase();
-            Some(psl::domain_str(&name).unwrap_or(&name).to_owned())
+            psl::domain_str(&name).unwrap_or(&name).to_owned()
         }
-        address => Some(address.to_string()),
+        address => address.to_string(),
     };
-    a.scheme() == b.scheme() && site(a).is_some() && site(a) == site(b)
+    Some(format!("{}://{host}", url.scheme()))
+}
+
+/// <https://html.spec.whatwg.org/multipage/browsers.html#same-site>
+fn is_same_site(a: &Url, b: &Url) -> bool {
+    site(a).is_some_and(|a| Some(a) == site(b))
 }
 
 fn default_path(path: &str) -> String {

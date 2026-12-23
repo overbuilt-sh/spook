@@ -126,7 +126,7 @@ fn host_objects_intercept_properties() {
 fn array_buffers_share_memory_with_the_host() {
     let mut vm = new_vm();
     let bytes = Rc::new(RefCell::new(vec![1, 2, 3]));
-    let buffer = vm.new_array_buffer_over(Rc::clone(&bytes));
+    let buffer = vm.new_buffer_over(Rc::clone(&bytes), None, false);
     let (global, key) = (vm.global(), vm.key("memory"));
     vm.set(global, key, buffer.into()).unwrap();
     assert_eq!(run_in(&mut vm, "const view = new Uint8Array(memory); view[0] = 9; view.join()"), "9,2,3");

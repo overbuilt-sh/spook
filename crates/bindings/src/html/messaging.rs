@@ -417,6 +417,9 @@ fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
     let objects: Vec<Value> = parts.iter().map(|(value, _)| *value).collect();
     let stored = structured_clone::store(cx, value, &objects)?;
     for buffer in moved.iter().filter(|v| !objects.contains(v)).filter_map(|v| v.as_object()) {
+        if !cx.vm.is_detachable_buffer(buffer) {
+            return cx.type_error("The memory of this buffer cannot be moved");
+        }
         cx.vm.detach_array_buffer(buffer);
     }
     let moved = parts.iter().filter_map(|(_, part)| part.take(&cx.world)).collect();

@@ -157,6 +157,7 @@ fn new_buffer(bytes: Vec<u8>) -> Kind {
     Kind::ArrayBuffer(Box::new(Buffer {
         bytes: Some(Rc::new(RefCell::new(bytes))),
         max_length: None,
+        fixed_length: None,
         is_shared: false,
         is_immutable: false,
         is_pinned: false,
@@ -202,7 +203,7 @@ fn this_buffer(vm: &mut Vm, this: Value, is_shared: bool) -> JsResult<ObjectId> 
 }
 
 fn byte_length(vm: &Vm, id: ObjectId) -> usize {
-    vm.buffer_bytes(id).map_or(0, |b| b.borrow().len())
+    vm.buffer(id).map_or(0, Buffer::length)
 }
 
 fn throw_detached<T>(vm: &mut Vm) -> JsResult<T> {
@@ -321,6 +322,9 @@ fn set_up_shared_array_buffer(vm: &mut Vm) {
 }
 
 fn resize(vm: &mut Vm, id: ObjectId, length: usize) -> JsResult<()> {
+    if let (true, Some(resize)) = (vm.buffer(id).is_some_and(|b| b.is_pinned), vm.resizer) {
+        return resize(vm, id, length);
+    }
     let current = byte_length(vm, id);
     if length > current {
         // Checks the limits.

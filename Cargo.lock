@@ -2393,7 +2393,9 @@ dependencies = [
  "spook-net",
  "spook-svg",
  "spook-text",
+ "spook-wasm",
  "url",
+ "wast",
 ]
 
 [[package]]

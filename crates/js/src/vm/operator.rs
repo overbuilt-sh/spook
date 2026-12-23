@@ -15,7 +15,7 @@ use crate::syntax::ast::BinaryOp;
 const MAX_BIGINT_BITS: u64 = 1 << 24;
 
 impl Vm {
-    pub(crate) fn add(&mut self, left: Value, right: Value) -> JsResult {
+    pub fn add(&mut self, left: Value, right: Value) -> JsResult {
         if let (Value::Number(a), Value::Number(b)) = (left, right) {
             return Ok(Value::Number(a + b));
         }

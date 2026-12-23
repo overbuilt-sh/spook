@@ -27,6 +27,13 @@ impl State for ResponseState {
     }
 }
 
+impl ResponseState {
+    /// <https://fetch.spec.whatwg.org/#ok-status>
+    pub fn is_ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
 /// The object for what the network answered to a request with this method.
 pub fn object(cx: &mut Cx, response: Response, method: &str) -> JsResult {
     let mut url = response.url;
@@ -176,7 +183,7 @@ pub const RESPONSE: Interface = interface("Response")
         }),
         Get("redirected", |cx| Ok(cx.state::<ResponseState>()?.redirected.into())),
         Get("status", |cx| Ok(u32::from(cx.state::<ResponseState>()?.status).into())),
-        Get("ok", |cx| Ok((200..300).contains(&cx.state::<ResponseState>()?.status).into())),
+        Get("ok", |cx| Ok(cx.state::<ResponseState>()?.is_ok().into())),
         Get("statusText", |cx| {
             let state = cx.state::<ResponseState>()?;
             cx.new_string(&state.status_text)

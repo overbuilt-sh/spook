@@ -472,10 +472,10 @@ fn view_buffer(
     }
     let length = call.arg(vm, 2);
     let length = if length.is_undefined() { None } else { Some(vm.to_index(length)?) };
-    let Some(bytes) = vm.buffer_bytes(buffer) else {
+    let Some(data) = vm.buffer(buffer).filter(|b| b.bytes.is_some()) else {
         return vm.throw_type("Cannot perform Construct on a detached ArrayBuffer");
     };
-    let available = bytes.borrow().len();
+    let available = data.length();
     let resizable = vm.buffer(buffer).is_some_and(|b| b.max_length.is_some());
     let length = match length {
         Some(length) => {

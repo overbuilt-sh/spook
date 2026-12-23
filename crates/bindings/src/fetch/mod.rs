@@ -1,7 +1,7 @@
 //! <https://fetch.spec.whatwg.org/#fetch-method>, <https://w3c.github.io/beacon/>
 
 pub mod blob;
-mod body;
+pub mod body;
 pub mod file_reader;
 pub mod headers;
 pub mod request;

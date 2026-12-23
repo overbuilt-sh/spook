@@ -1,0 +1,280 @@
+//! `WebAssembly`, and collecting garbage across the two engines.
+
+mod common;
+use common::{Page, STRESS};
+
+/// An expression for the bytes of a module.
+fn bytes(source: &str) -> String {
+    let buffer = wast::parser::ParseBuffer::new(source).unwrap();
+    let bytes = wast::parser::parse::<wast::Wat>(&buffer).unwrap().encode().unwrap();
+    format!("new Uint8Array({bytes:?})")
+}
+
+fn page() -> Page {
+    let mut page = Page::new("<!doctype html><title>t</title>", &[]);
+    let log = page.run(
+        "const make = (bytes, imports, options) =>
+            new WebAssembly.Instance(new WebAssembly.Module(bytes, options), imports).exports;
+        const failure = f => { try { f(); return 'none' } catch (e) { return `${e.name}: ${e.message}` } };",
+    );
+    assert_eq!(log, "");
+    page
+}
+
+fn check(page: &mut Page, cases: &[(&str, &str)]) {
+    for (expression, expected) in cases {
+        assert_eq!(page.eval(expression), *expected, "{expression}");
+    }
+}
+
+fn define(page: &mut Page, name: &str, source: &str) {
+    assert_eq!(page.run(&format!("var {name} = {};", bytes(source))), "");
+}
+
+const VALUES: &str = r#"(module
+    (import "a" "f" (func $f (param i32 i64 f32 f64 externref) (result i64 f64)))
+    (import "a" "g" (global $g (mut i32)))
+    (memory (export "m") 1 3)
+    (table (export "t") 2 10 funcref)
+    (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+    (func (export "call") (param i32 i64 f32 f64 externref) (result i64 f64)
+        (global.set $g (i32.add (global.get $g) (i32.const 1)))
+        (call $f (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4)))
+    (func (export "grow") (result i32) (memory.grow (i32.const 1)))
+    (func (export "trap") unreachable)
+    (func $deep (export "deep") (call $deep))
+    (func (export "same") (param externref) (result externref) (local.get 0))
+    (func $caught (param i32) (result i32) (local.get 0))
+    (elem (i32.const 0) $caught))"#;
+
+#[test]
+fn values_pass_in_both_directions() {
+    let mut page = page();
+    define(&mut page, "values", VALUES);
+    page.run(
+        "var seen, g = new WebAssembly.Global({ value: 'i32', mutable: true }, 5);
+        var x = make(values, { a: { g, f(...a) { seen = a; return [a[1] + 1n, a[3] * 2] } } });",
+    );
+    check(
+        &mut page,
+        &[
+            ("x.add(2 ** 31 - 1, '1')", "-2147483648"),
+            ("x.call(-1, 2n ** 63n, 0.1, 1.5, seen).join()", "-9223372036854775807,3"),
+            ("seen.map(String).join()", "-1,-9223372036854775808,0.10000000149011612,1.5,undefined"),
+            ("g.value", "6"),
+            ("failure(() => x.call(1, 1))", "TypeError: Cannot convert value to a BigInt"),
+            ("[null, undefined, -0, 7, 2 ** 40, 'a', seen].every(v => Object.is(x.same(v), v))", "true"),
+            ("x.add.name + x.add.length + (x.t.get(0) === x.t.get(0)) + x.t.get(1)", "12truenull"),
+            ("x.t.get(0) instanceof Function && x.t.get(0)(8)", "8"),
+            ("(x.t.set(1, x.add), x.t.get(1) === x.add)", "true"),
+            ("failure(() => x.t.set(1, () => 1)).split(':')[0]", "TypeError"),
+            ("failure(() => x.trap())", "RuntimeError: unreachable"),
+            ("failure(() => x.deep())", "RangeError: Maximum call stack size exceeded"),
+            ("failure(() => new x.add).split(':')[0]", "TypeError"),
+            ("Object.isFrozen(x) + String(Object.getPrototypeOf(x))", "truenull"),
+        ],
+    );
+}
+
+#[test]
+fn growing_detaches_buffers() {
+    let mut page = page();
+    define(&mut page, "values", VALUES);
+    page.run("var x = make(values, { a: { g: new WebAssembly.Global({ value: 'i32', mutable: true }), f() {} } });");
+    check(
+        &mut page,
+        &[
+            ("(b = x.m.buffer, b === x.m.buffer && b.byteLength)", "65536"),
+            ("(new Uint8Array(b)[3] = 9, x.grow() + ' ' + b.byteLength + ' ' + b.detached)", "1 0 true"),
+            ("x.m.buffer.byteLength + new Uint8Array(x.m.buffer)[3]", "131081"),
+            ("(b = x.m.buffer, x.m.grow(0) + ' ' + b.detached)", "2 true"),
+            ("failure(() => x.m.grow(2)).split(':')[0]", "RangeError"),
+            ("failure(() => structuredClone(x.m.buffer, { transfer: [x.m.buffer] })) !== 'none'", "true"),
+            (
+                "(b = x.m.toResizableBuffer(), x.m.grow(1), [b.resizable, b.byteLength, b === x.m.buffer].join())",
+                "true,196608,true",
+            ),
+            (
+                "(s = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }), b = s.buffer, s.grow(1), \
+              [b.byteLength, s.buffer.byteLength, Object.isFrozen(b), b[Symbol.toStringTag]].join())",
+                "65536,131072,true,SharedArrayBuffer",
+            ),
+        ],
+    );
+}
+
+const THROWS: &str = r#"(module
+    (import "a" "js" (tag $js (param externref)))
+    (import "a" "f" (func $f))
+    (tag $own (export "own") (param i32 i64))
+    (func (export "throw") (throw $own (i32.const 3) (i64.const 4)))
+    (func (export "pass") (call $f))
+    (func (export "catch") (result externref)
+        (block $h (result externref)
+            (try_table (catch $js $h) (call $f))
+            (ref.null extern))))"#;
+
+#[test]
+fn exceptions_cross() {
+    let mut page = page();
+    define(&mut page, "throwing", THROWS);
+    page.run("var f, y = make(throwing, { a: { js: WebAssembly.JSTag, f: () => f() } }), e;");
+    check(
+        &mut page,
+        &[
+            ("failure(() => y.throw()).length > 0", "true"),
+            (
+                "(() => { try { y.throw() } catch (x) { e = x } return e.is(y.own) + ' ' + e.getArg(y.own, 1) })()",
+                "true 4",
+            ),
+            ("e instanceof WebAssembly.Exception && !(e instanceof Error) && e.stack === undefined", "true"),
+            ("(f = () => { throw e }, (() => { try { y.pass() } catch (x) { return x === e } })())", "true"),
+            ("(f = () => { throw f }, y.catch() === f)", "true"),
+            ("(() => { try { y.pass() } catch (x) { return x === f } })()", "true"),
+            ("(f = () => { throw null }, y.catch())", "null"),
+            (
+                "(f = () => y.throw(), (() => { try { y.catch() } catch (x) { return x.getArg(y.own, 0) } })())",
+                "3",
+            ),
+        ],
+    );
+}
+
+const STRINGS: &str = r#"(module
+    (import "wasm:js-string" "concat" (func $concat (param externref externref) (result (ref extern))))
+    (import "wasm:js-string" "length" (func $length (param externref) (result i32)))
+    (import "s" "hello " (global $hello (ref extern)))
+    (func (export "greet") (param externref) (result externref i32)
+        (local $s externref)
+        (local.set $s (call $concat (global.get $hello) (local.get 0)))
+        (local.get $s) (call $length (local.get $s))))"#;
+
+#[test]
+fn modules_use_strings() {
+    let mut page = page();
+    define(&mut page, "strings", STRINGS);
+    page.run("var options = { builtins: ['js-string'], importedStringConstants: 's' };");
+    check(
+        &mut page,
+        &[
+            ("make(strings, {}, options).greet('w\u{f6}rld').join()", "hello w\u{f6}rld,11"),
+            ("failure(() => make(strings, {}, options).greet(1)).split(':')[0]", "RuntimeError"),
+            ("WebAssembly.Module.imports(new WebAssembly.Module(strings, options)).length", "0"),
+            ("WebAssembly.Module.imports(new WebAssembly.Module(strings)).length", "3"),
+            ("WebAssembly.validate(strings, { builtins: ['js-string', 'js-string'] })", "false"),
+        ],
+    );
+}
+
+#[test]
+fn promises_settle() {
+    let mut page = page();
+    define(&mut page, "values", VALUES);
+    let log = page.run(
+        "const log = name => [v => console.log(name, v), e => console.log(name, e.name)];
+        WebAssembly.compile(values).then(m => m instanceof WebAssembly.Module).then(...log(1));
+        WebAssembly.compile(values.slice(0, 20)).then(...log(2));
+        WebAssembly.instantiate(values).then(...log(3));
+        WebAssembly.instantiate(values, { a: { f: 1 } }).then(...log(4));
+        const response = (type, init) => new Response(values, { headers: { 'content-type': type }, ...init });
+        WebAssembly.compileStreaming(response('Application/wasm')).then(m => WebAssembly.Module.exports(m).length).then(...log(5));
+        WebAssembly.compileStreaming(response('text/plain')).then(...log(6));
+        WebAssembly.instantiateStreaming(Promise.resolve(response('application/wasm')), {
+            a: { f() {}, g: new WebAssembly.Global({ value: 'i32', mutable: true }) }
+        }).then(r => r.instance.exports.add(1, 2)).then(...log(7));",
+    );
+    let mut lines: Vec<&str> = log.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        ["1 true", "2 CompileError", "3 TypeError", "4 LinkError", "5 8", "6 TypeError", "7 3"]
+    );
+}
+
+const OBJECTS: &str = r#"(module
+    (type $list (struct (field (mut (ref null $list))) (field (mut externref))))
+    (import "a" "f" (func $f (param externref) (result externref)))
+    (global $all (mut (ref null $list)) (ref.null $list))
+    (table (export "t") 1 externref)
+    (func (export "push") (param externref) (result (ref $list))
+        (global.set $all (struct.new $list (global.get $all) (call $f (local.get 0))))
+        (ref.as_non_null (global.get $all)))
+    (func (export "value") (param (ref $list)) (result externref) (struct.get $list 1 (local.get 0)))
+    (func (export "next") (param (ref $list)) (result (ref null $list)) (struct.get $list 0 (local.get 0)))
+    (func (export "clear") (global.set $all (ref.null $list)))
+    (func (export "waste") (local $i i32)
+        (loop $l
+            (drop (struct.new $list (ref.null $list) (ref.null extern)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br_if $l (i32.lt_u (local.get $i) (i32.const 100))))))"#;
+
+const SHARING: &str = "
+    let log = [];
+    const x = make(objects, { a: { f: v => { log.push(v.n); return { ...v, own: [v.n] } } } });
+    for (let n = 0; n < 5; n++) { const node = x.push({ n }); x.waste(); if (x.push({ n: -n }) === node) log.push('same') }
+    for (let node = x.push({ n: 9 }); node; node = x.next(node)) log.push(x.value(node).own[0]);
+    x.t.set(0, x);
+    x.t.grow(3, [1]);
+    log.push(x.t.get(2)[0], x.t.length, x.t.get(0) === x);
+    x.clear();
+    console.log(log.join());";
+
+#[test]
+fn collecting_at_any_time_changes_nothing() {
+    let run = || {
+        let mut page = page();
+        define(&mut page, "objects", OBJECTS);
+        define(&mut page, "throwing", THROWS);
+        page.run(&format!("{{ {SHARING} }}"))
+            + &page.run(
+                "{ const y = make(throwing, { a: { js: WebAssembly.JSTag, f: () => { throw { a: [1] } } } });
+                try { y.throw() } catch (e) { console.log(e.getArg(y.own, 1)) }
+                console.log(y.catch().a[0]) }",
+            )
+    };
+    let expected = run();
+    assert!(expected.ends_with(",1,4,true4n\n1"), "{expected}");
+    for stress in [1, 7] {
+        STRESS.set(stress);
+        assert_eq!(run(), expected);
+    }
+    STRESS.set(0);
+}
+
+#[test]
+fn cycles_between_the_engines_are_garbage() {
+    let mut page = page();
+    define(&mut page, "objects", OBJECTS);
+    let log = page.run(
+        "var kept = make(objects, { a: { f: v => v } }), left = 0;
+        var gone = new FinalizationRegistry(() => left--);
+        const cycle = () => {
+            const x = make(objects, { a: { f: v => [v, x] } });
+            const node = x.push({});
+            x.t.set(0, { x, node, t: x.t });
+            left++; gone.register(node, 1);
+            left++; gone.register(x, 1);
+            left++; gone.register(x.push, 1);
+        };
+        for (let i = 0; i < 20; i++) cycle();
+        const loose = {}; kept.push(loose);",
+    );
+    assert_eq!(log, "");
+    page.vm.collect_garbage();
+    // Runs the callbacks.
+    page.run("");
+    // Something may still be on a stack.
+    let left: u32 = page.eval("left").parse().unwrap();
+    assert!(left <= 3, "{left}");
+    assert_eq!(page.eval("typeof kept.value(kept.next(kept.push(1)))"), "object");
+}
+
+#[test]
+fn a_closed_page_leaves_nothing() {
+    let mut page = page();
+    define(&mut page, "objects", OBJECTS);
+    assert!(!page.run(&format!("{{ {SHARING} }}")).is_empty());
+    let world = std::rc::Rc::downgrade(&page.world);
+    drop(page);
+    assert_eq!(world.strong_count(), 0);
+}

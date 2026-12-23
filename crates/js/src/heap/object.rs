@@ -415,10 +415,18 @@ pub struct Buffer {
     pub bytes: Option<SharedBytes>,
     /// Set for resizable buffers.
     pub max_length: Option<usize>,
+    /// Set for buffers that stay as they are if their memory grows.
+    pub fixed_length: Option<usize>,
     pub is_shared: bool,
     pub is_immutable: bool,
     /// The host manages the memory, so scripts may not detach it.
     pub is_pinned: bool,
+}
+
+impl Buffer {
+    pub fn length(&self) -> usize {
+        self.fixed_length.unwrap_or_else(|| self.bytes.as_ref().map_or(0, |bytes| bytes.borrow().len()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

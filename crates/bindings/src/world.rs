@@ -16,6 +16,7 @@ use crate::html::overlays::Overlays;
 use crate::html::reflect::Linked;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
+use crate::wasm::{self, Machine};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
@@ -81,6 +82,7 @@ pub struct World {
     /// The interface of the global objects.
     pub scope: &'static str,
     pub limits: Limits,
+    pub wasm: Rc<Machine>,
     interfaces: &'static [&'static Interface],
     ids: HashMap<&'static str, u16>,
     parents: Vec<Option<u16>>,
@@ -215,6 +217,7 @@ impl World {
             embedder,
             scope,
             limits,
+            wasm: Rc::default(),
             interfaces,
             ids,
             parents,
@@ -258,7 +261,9 @@ impl World {
             doomed: RefCell::default(),
             held: RefCell::default(),
         });
+        world.wasm.set_stress(limits.stress_gc > 0);
         let mut vm = Vm::new(Box::new(Hooks(world.clone())), limits);
+        vm.set_resizer(wasm::resize);
         vm.set_host_data(Box::new(world.clone()));
         (vm, world)
     }
@@ -303,7 +308,9 @@ impl World {
     /// Installs the interfaces in the current realm.
     pub fn install(&self, vm: &mut Vm) -> (Vec<ObjectId>, Vec<Value>) {
         prepare(vm);
-        install(vm, self.interfaces, self.scope)
+        let installed = install(vm, self.interfaces, self.scope);
+        wasm::install(vm, self, &installed.1);
+        installed
     }
 
     // Interfaces.
@@ -562,6 +569,7 @@ impl World {
         self.channels.borrow().values().for_each(|channel| tracer.object(channel.object));
         self.workers.borrow().iter().for_each(|worker| worker.trace(tracer));
         self.observers.trace(self, tracer);
+        self.wasm.trace_roots(tracer);
         self.reactions.trace(tracer);
         self.watchers.trace(self, tracer);
         for node in self.held.borrow().iter() {
@@ -597,6 +605,7 @@ impl World {
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+        self.wasm.collected(is_live);
         for window in self.windows.borrow_mut().iter_mut() {
             if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
                 *window = None;

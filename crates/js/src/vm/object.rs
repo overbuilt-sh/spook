@@ -802,7 +802,7 @@ impl Vm {
         }
     }
 
-    pub(crate) fn prevent_extensions(&mut self, object: ObjectId) -> JsResult<bool> {
+    pub fn prevent_extensions(&mut self, object: ObjectId) -> JsResult<bool> {
         // What a window's proxy stands for may change.
         if self.stand_in(object).is_some() {
             return Ok(false);

@@ -121,6 +121,8 @@ pub enum Exposed {
     /// Only where it is the interface of the global object.
     Itself,
     Everywhere,
+    /// Everywhere, as a property of a namespace object.
+    Namespace(&'static str),
 }
 
 pub const fn interface(name: &'static str) -> Interface {
@@ -165,6 +167,10 @@ impl Interface {
 
     pub const fn everywhere(self) -> Self {
         Self { exposed: Exposed::Everywhere, ..self }
+    }
+
+    pub const fn in_namespace(self, name: &'static str) -> Self {
+        Self { exposed: Exposed::Namespace(name), ..self }
     }
 
     pub const fn in_itself(self) -> Self {
@@ -260,7 +266,15 @@ fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsRe
     enter(vm, world, call, this, interface, length, op)
 }
 
-fn enter(vm: &mut Vm, world: Rc<World>, call: &Call, this: Value, id: u16, length: u32, op: Op) -> JsResult {
+pub fn enter(
+    vm: &mut Vm,
+    world: Rc<World>,
+    call: &Call,
+    this: Value,
+    id: u16,
+    length: u32,
+    op: Op,
+) -> JsResult {
     if (call.len() as u32) < length {
         let count = call.len();
         return vm.throw_type(&format!("{length} arguments required, but only {count} present"));
@@ -330,7 +344,10 @@ pub fn install(
             };
             install_member(vm, member, id, target, constructor, prototype);
         }
-        let tag = vm.new_string(interface.name);
+        let tag = match interface.exposed {
+            Exposed::Namespace(namespace) => vm.new_string(&format!("{namespace}.{}", interface.name)),
+            _ => vm.new_string(interface.name),
+        };
         let key = vm.symbol_to_string_tag();
         vm.define_value(prototype, key, tag, Flags::CONFIGURABLE);
         if !interface.unscopable.is_empty() {
@@ -347,6 +364,7 @@ pub fn install(
             Exposed::Worker => scope == "Window",
             Exposed::Itself => scope != interface.name,
             Exposed::Everywhere => false,
+            Exposed::Namespace(_) => true,
         };
         if is_hidden {
             continue;
@@ -412,7 +430,7 @@ fn install_member(
             accessor(vm, target, name, ACCESSOR, move |vm, call| invoke(vm, call, id, 0, op), None)
         }
         Member::Attr(name, get, set) => {
-            let set: Rc<Native> = Rc::new(move |vm, call| invoke(vm, call, id, 1, set));
+            let set: Rc<Native> = Rc::new(move |vm, call| invoke(vm, call, id, 0, set));
             accessor(vm, target, name, ACCESSOR, move |vm, call| invoke(vm, call, id, 0, get), Some(set));
         }
         Member::Method(name, length, op) => {

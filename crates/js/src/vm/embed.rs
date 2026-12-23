@@ -87,9 +87,22 @@ impl Vm {
             "ReferenceError" => ErrorKind::Reference,
             "EvalError" => ErrorKind::Eval,
             "URIError" => ErrorKind::Uri,
+            "CompileError" => ErrorKind::Compile,
+            "LinkError" => ErrorKind::Link,
+            "RuntimeError" => ErrorKind::Runtime,
             _ => ErrorKind::Error,
         };
         self.new_error(kind, message)
+    }
+
+    /// The constructors of the errors that only WebAssembly has.
+    pub fn wasm_errors(&self) -> [(&'static str, ObjectId); 3] {
+        let intrinsics = self.intrinsics();
+        [
+            ("CompileError", intrinsics.compile_error),
+            ("LinkError", intrinsics.link_error),
+            ("RuntimeError", intrinsics.runtime_error),
+        ]
     }
 
     // The host's side of running scripts.
@@ -108,6 +121,29 @@ impl Vm {
             Some(result) => result,
             None => unreachable!("enter always calls its argument"),
         }
+    }
+
+    /// How many values the running task got so far, for `forget_values`.
+    pub fn value_count(&self) -> usize {
+        self.heap.recent.len()
+    }
+
+    /// Lets go of the values a task got since it had `count` of them, as long
+    /// tasks have to.
+    pub fn forget_values(&mut self, count: usize) {
+        self.heap.recent.truncate(count);
+    }
+
+    /// Collects garbage if it is time. Natives that run for long have to call
+    /// this when the collector knows all values they need.
+    #[inline]
+    pub fn give_way(&mut self) -> JsResult<()> {
+        if self.should_collect() { self.safe_point() } else { Ok(()) }
+    }
+
+    /// Asks the host whether to go on. For natives that run for long.
+    pub fn check_budget(&mut self) -> JsResult<()> {
+        self.check_interrupt()
     }
 
     /// Counts memory the host allocated for scripts, so that the collector runs
@@ -238,7 +274,7 @@ impl Vm {
         match &self.heap[value.as_object()?].kind {
             Kind::ArrayBuffer(buffer) => {
                 let Some(bytes) = buffer.bytes.clone() else { return Some(empty()) };
-                let length = bytes.borrow().len();
+                let length = buffer.length();
                 Some((bytes, 0, length))
             }
             Kind::TypedArray(view) | Kind::DataView(view) => {
@@ -287,6 +323,26 @@ impl Vm {
     ) -> ObjectId {
         let name = self.new_string(name);
         self.new_native(NativeFunction::Shared(Rc::new(function)), name, length, false, Vec::new())
+    }
+
+    /// Like `new_function_from`, with a value that `function_data` finds.
+    pub fn new_function_with(
+        &mut self,
+        name: &str,
+        length: u32,
+        data: Value,
+        function: impl Fn(&mut Vm, &Call) -> JsResult + 'static,
+    ) -> ObjectId {
+        let name = self.new_string(name);
+        self.new_native(NativeFunction::Shared(Rc::new(function)), name, length, false, vec![data])
+    }
+
+    /// The value that a function was made with by `new_function_with`.
+    pub fn function_data(&self, function: Value) -> Option<Value> {
+        match &self.heap[function.as_object()?].kind {
+            Kind::Native(native) => native.captures.first().copied(),
+            _ => None,
+        }
     }
 
     /// Like `new_function_from`, for functions that `new` works on. Its
@@ -384,17 +440,59 @@ impl Vm {
         }
     }
 
-    /// Makes an `ArrayBuffer` over memory that the host keeps using. Scripts cannot detach it.
-    pub fn new_array_buffer_over(&mut self, bytes: crate::heap::SharedBytes) -> ObjectId {
-        let prototype = self.intrinsics().array_buffer_prototype;
+    /// Makes an `ArrayBuffer` or `SharedArrayBuffer` over memory that the host
+    /// keeps using. Scripts cannot detach it. With a maximum they can resize it,
+    /// for which the host has to `set_resizer`.
+    pub fn new_buffer_over(
+        &mut self,
+        bytes: crate::heap::SharedBytes,
+        max_length: Option<usize>,
+        is_shared: bool,
+    ) -> ObjectId {
+        let intrinsics = self.intrinsics();
+        let prototype = if is_shared {
+            intrinsics.shared_array_buffer_prototype
+        } else {
+            intrinsics.array_buffer_prototype
+        };
+        // The memory may grow without this.
+        let fixed_length = (is_shared && max_length.is_none()).then(|| bytes.borrow().len());
         let buffer = crate::heap::Buffer {
             bytes: Some(bytes),
-            max_length: None,
-            is_shared: false,
+            max_length,
+            fixed_length,
+            is_shared,
             is_immutable: false,
             is_pinned: true,
         };
         self.heap.new_object(Some(prototype), Kind::ArrayBuffer(Box::new(buffer)))
+    }
+
+    /// Sets what resizes buffers over memory of the host's.
+    pub fn set_resizer(&mut self, resize: fn(&mut Vm, ObjectId, usize) -> JsResult<()>) {
+        self.resizer = Some(resize);
+    }
+
+    /// `ToBigInt64`
+    pub fn to_big_int64(&mut self, value: Value) -> JsResult<i64> {
+        let value = self.to_bigint(value)?;
+        Ok(i64::try_from(&value).unwrap_or_else(|_| {
+            i64::try_from(wrap_bigint(&value, 64, true)).expect("this is how it was wrapped")
+        }))
+    }
+
+    /// A value as a BigInt of 64 bits without a sign, or `None` if it is none.
+    pub fn to_big_uint64(&mut self, value: Value) -> JsResult<Option<u64>> {
+        Ok(u64::try_from(self.to_bigint(value)?).ok())
+    }
+
+    pub fn new_big_int(&mut self, value: impl Into<num_bigint::BigInt>) -> Value {
+        self.heap.new_bigint(value.into())
+    }
+
+    /// Whether scripts can take the memory away from an `ArrayBuffer`.
+    pub fn is_detachable_buffer(&self, buffer: ObjectId) -> bool {
+        matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if !(b.is_shared || b.is_immutable || b.is_pinned))
     }
 
     /// Takes the memory away from an `ArrayBuffer`, as transferring it does.
@@ -420,6 +518,11 @@ impl Vm {
     /// Whether this is an `ArrayBuffer` that is neither shared nor resizable.
     pub fn is_plain_buffer(&self, buffer: ObjectId) -> bool {
         matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if !b.is_shared && b.max_length.is_none())
+    }
+
+    /// Whether scripts can resize an `ArrayBuffer` or `SharedArrayBuffer`.
+    pub fn is_resizable_buffer(&self, buffer: ObjectId) -> bool {
+        matches!(&self.heap[buffer].kind, Kind::ArrayBuffer(b) if b.max_length.is_some())
     }
 
     // Realms.

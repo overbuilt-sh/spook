@@ -49,7 +49,7 @@ pub const HISTORY: Interface = interface("History").members(&[
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
 fn change(cx: &mut Cx, replace: bool) -> JsResult {
-    let state = structured_clone::store(cx, cx.arg(0), &[])?;
+    let state = structured_clone::store_for_storage(cx, cx.arg(0))?;
     let document = cx.window().document.get();
     let current = cx.world.info(document).url.borrow().clone();
     let mut url = current.clone();

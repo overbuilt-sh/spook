@@ -54,6 +54,12 @@ impl Store {
         Err(format!("the {} is not of the type that the module imports", ty.kind().name()))
     }
 
+    /// The types of what a module imports, as types of the store.
+    pub fn import_types(&mut self, module: &Module) -> Vec<ExternType> {
+        let types = self.types.import(&module.types);
+        module.imports.iter().map(|import| Renumber(&types).external(&import.ty)).collect()
+    }
+
     /// Makes an instance, without running its start function. Imports are in
     /// the order of the module's.
     pub fn instantiate(&mut self, module: &Arc<Module>, imports: &[Extern]) -> Result<InstanceId, LinkError> {

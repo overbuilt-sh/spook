@@ -25,6 +25,10 @@ pub enum ErrorKind {
     Uri,
     Aggregate,
     Suppressed,
+    // Only hosts show these to scripts, in `WebAssembly`.
+    Compile,
+    Link,
+    Runtime,
 }
 
 /// Stack frames listed in an error's `stack`.
@@ -43,6 +47,9 @@ impl Vm {
             ErrorKind::Uri => intrinsics.uri_error_prototype,
             ErrorKind::Aggregate => intrinsics.aggregate_error_prototype,
             ErrorKind::Suppressed => intrinsics.suppressed_error_prototype,
+            ErrorKind::Compile => intrinsics.compile_error_prototype,
+            ErrorKind::Link => intrinsics.link_error_prototype,
+            ErrorKind::Runtime => intrinsics.runtime_error_prototype,
         }
     }
 

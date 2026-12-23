@@ -354,6 +354,8 @@ impl Trace for Kind {
                     capability.trace(m);
                 }
             }
+            // What is the host's, the host counts.
+            Kind::ArrayBuffer(b) if b.is_pinned => {}
             Kind::ArrayBuffer(b) => {
                 m.live += b.bytes.as_ref().map_or(0, |b| b.borrow().len());
             }

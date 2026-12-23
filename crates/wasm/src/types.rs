@@ -270,6 +270,12 @@ impl TypeTable {
         self.intern([ty].into())
     }
 
+    /// The number of an array type on its own in a group.
+    pub fn add_array(&mut self, field: Field) -> TypeId {
+        let ty = SubType { is_final: true, supertype: None, composite: Composite::Array(field) };
+        self.intern([ty].into())
+    }
+
     pub fn depth(&self, id: TypeId) -> u8 {
         self.depths[id.0 as usize]
     }

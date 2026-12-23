@@ -46,15 +46,11 @@ pub(super) fn set_up(vm: &mut Vm) {
     intrinsics.error_prototype = prototype;
 
     macro_rules! native_error {
-        ($name:literal, $length:literal, $constructor:ident, $prototype:ident, $first:literal) => {{
+        ($name:literal, $length:literal, $constructor:ident, $prototype:ident, $first:literal, $make:ident) => {{
             let parent = vm.intrinsics().error_prototype;
             let prototype = vm.heap.new_object(Some(parent), Kind::Ordinary);
-            let constructor = vm.constructor(
-                $name,
-                $length,
-                |vm, call| construct(vm, call, |i| i.$prototype, $first),
-                prototype,
-            );
+            let constructor =
+                vm.$make($name, $length, |vm, call| construct(vm, call, |i| i.$prototype, $first), prototype);
             vm.heap.set_prototype(constructor, Some(error));
             finish(vm, $name, prototype);
             let intrinsics = vm.intrinsics_mut();
@@ -62,14 +58,18 @@ pub(super) fn set_up(vm: &mut Vm) {
             intrinsics.$prototype = prototype;
         }};
     }
-    native_error!("TypeError", 1, type_error, type_error_prototype, 0);
-    native_error!("RangeError", 1, range_error, range_error_prototype, 0);
-    native_error!("SyntaxError", 1, syntax_error, syntax_error_prototype, 0);
-    native_error!("ReferenceError", 1, reference_error, reference_error_prototype, 0);
-    native_error!("EvalError", 1, eval_error, eval_error_prototype, 0);
-    native_error!("URIError", 1, uri_error, uri_error_prototype, 0);
-    native_error!("AggregateError", 2, aggregate_error, aggregate_error_prototype, 1);
-    native_error!("SuppressedError", 3, suppressed_error, suppressed_error_prototype, 2);
+    native_error!("TypeError", 1, type_error, type_error_prototype, 0, constructor);
+    native_error!("RangeError", 1, range_error, range_error_prototype, 0, constructor);
+    native_error!("SyntaxError", 1, syntax_error, syntax_error_prototype, 0, constructor);
+    native_error!("ReferenceError", 1, reference_error, reference_error_prototype, 0, constructor);
+    native_error!("EvalError", 1, eval_error, eval_error_prototype, 0, constructor);
+    native_error!("URIError", 1, uri_error, uri_error_prototype, 0, constructor);
+    native_error!("AggregateError", 2, aggregate_error, aggregate_error_prototype, 1, constructor);
+    native_error!("SuppressedError", 3, suppressed_error, suppressed_error_prototype, 2, constructor);
+    // <https://webassembly.github.io/spec/js-api/#error-objects>
+    native_error!("CompileError", 1, compile_error, compile_error_prototype, 0, hidden_constructor);
+    native_error!("LinkError", 1, link_error, link_error_prototype, 0, hidden_constructor);
+    native_error!("RuntimeError", 1, runtime_error, runtime_error_prototype, 0, hidden_constructor);
 }
 
 fn finish(vm: &mut Vm, name: &'static str, prototype: ObjectId) {

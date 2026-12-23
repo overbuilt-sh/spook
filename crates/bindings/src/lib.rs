@@ -13,6 +13,7 @@ mod post;
 mod region;
 mod streams;
 mod url_api;
+mod wasm;
 mod webidl;
 mod window;
 mod workers;
@@ -272,5 +273,12 @@ const INTERFACES: &[&Interface] = &[
     &streams::text::TEXT_ENCODER_STREAM,
     &streams::text::TEXT_DECODER_STREAM,
     &html::navigator::PERFORMANCE,
+    &wasm::MODULE,
+    &wasm::INSTANCE,
+    &wasm::MEMORY,
+    &wasm::TABLE,
+    &wasm::GLOBAL,
+    &wasm::TAG,
+    &wasm::EXCEPTION,
     &window::WINDOW,
 ];

@@ -17,7 +17,7 @@ mod message;
 mod policy;
 pub mod record;
 
-pub use cookies::Cookies;
+pub use cookies::{Cookies, site};
 pub use cors::is_simple;
 pub use http::trust_only;
 pub use message::{Credentials, Mode, Redirect, Request, Response, ResponseKind};

@@ -107,6 +107,9 @@ pub(crate) struct Frame {
     pub caller_realm: u32,
 }
 
+/// Gives a buffer over memory of the host's another length.
+pub(crate) type Resizer = fn(&mut Vm, ObjectId, usize) -> JsResult<()>;
+
 /// A JavaScript runtime: a heap, one or more global objects, and a job queue.
 ///
 /// Not thread-safe: it stays on the thread that made it.
@@ -147,6 +150,8 @@ pub struct Vm {
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
     pub(crate) intl: crate::intl::Defaults,
+    /// Resizes buffers over memory of the host's.
+    pub(crate) resizer: Option<Resizer>,
 }
 
 impl Vm {
@@ -181,6 +186,7 @@ impl Vm {
             waiters: Vec::new(),
             joining: Vec::new(),
             intl: crate::intl::Defaults::default(),
+            resizer: None,
         };
         vm.create_realm();
         vm

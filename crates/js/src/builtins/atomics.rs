@@ -193,7 +193,7 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     }
     if !is_async {
         if result.is_none() {
-            sleep(vm, timeout)?;
+            vm.sleep(timeout)?;
         }
         return Ok(vm.new_string(result.unwrap_or("timed-out")));
     }
@@ -214,17 +214,40 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     Ok(object.into())
 }
 
-/// Nothing can wake a sleeping runtime but the time and its host.
-fn sleep(vm: &mut Vm, milliseconds: f64) -> JsResult<()> {
-    let start = Instant::now();
-    loop {
-        vm.check_interrupt()?;
-        let left = milliseconds - start.elapsed().as_secs_f64() * 1000.0;
-        // Also for NaN, which stands for no limit.
-        if left <= 0.0 {
-            return Ok(());
+impl Vm {
+    /// Whether `Atomics.wait` may block the thread.
+    pub fn can_block(&self) -> bool {
+        self.limits.can_block
+    }
+
+    /// Waits for so many milliseconds, or for ever if that is infinite. Nothing
+    /// can wake a sleeping runtime but the time and its host.
+    pub fn sleep(&mut self, milliseconds: f64) -> JsResult<()> {
+        let start = Instant::now();
+        loop {
+            self.check_interrupt()?;
+            let left = milliseconds - start.elapsed().as_secs_f64() * 1000.0;
+            // Also for NaN, which stands for no limit.
+            if left <= 0.0 {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs_f64(left.min(5.0) / 1000.0));
         }
-        std::thread::sleep(Duration::from_secs_f64(left.min(5.0) / 1000.0));
+    }
+
+    /// Wakes up to `count` of those that wait for a position in shared memory.
+    /// Returns how many there were.
+    pub fn wake(&mut self, bytes: &crate::heap::SharedBytes, at: usize, count: f64) -> f64 {
+        let mut woken = 0.0;
+        while woken < count {
+            let waiter = self.waiters.iter().position(|(b, a, _)| Rc::ptr_eq(b, bytes) && *a == at);
+            let Some(waiter) = waiter else { break };
+            let (.., promise) = self.waiters.remove(waiter);
+            let ok = self.new_string("ok");
+            self.resolve_promise(promise, ok);
+            woken += 1.0;
+        }
+        woken
     }
 }
 
@@ -234,14 +257,5 @@ fn notify(vm: &mut Vm, call: &Call) -> JsResult {
     let count = if count.is_undefined() { f64::INFINITY } else { vm.to_integer(count)?.max(0.0) };
     let Some(bytes) = vm.buffer_bytes(view.buffer).cloned() else { return Ok(Value::Number(0.0)) };
     let at = view.offset + index * view.element.size();
-    let mut woken = 0.0;
-    while woken < count {
-        let waiter = vm.waiters.iter().position(|(b, a, _)| Rc::ptr_eq(b, &bytes) && *a == at);
-        let Some(waiter) = waiter else { break };
-        let (.., promise) = vm.waiters.remove(waiter);
-        let ok = vm.new_string("ok");
-        vm.resolve_promise(promise, ok);
-        woken += 1.0;
-    }
-    Ok(Value::Number(woken))
+    Ok(Value::Number(vm.wake(&bytes, at, count)))
 }
