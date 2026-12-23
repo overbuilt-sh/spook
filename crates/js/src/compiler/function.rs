@@ -317,8 +317,18 @@ impl Compiler<'_> {
         // For code that reads the `arguments` of the function itself.
         let arguments = self.atom(Name::ARGUMENTS);
         let reads_arguments = !function.strict && unit.sites.iter().any(|site| site.key == arguments);
+        let mut ops = unit.ops;
+        if function.strict && unit.id.is_some() {
+            for at in 0..ops.len() {
+                if let Op::Call(count) = ops[at]
+                    && code::returns_at(&ops, at + 1)
+                {
+                    ops[at] = Op::TailCall(count);
+                }
+            }
+        }
         Rc::new(Code {
-            ops: unit.ops,
+            ops,
             strict_ranges: unit.strict_ranges,
             constants: unit.constants,
             sites: unit.sites,

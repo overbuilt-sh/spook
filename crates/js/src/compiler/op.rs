@@ -178,6 +178,8 @@ pub enum Op {
 
     /// `function this argument... -> value`
     Call(u32),
+    /// The same for a call in tail position, which takes the place of the caller.
+    TailCall(u32),
     /// `function this array -> value`
     CallSpread,
     /// `function argument... -> object`

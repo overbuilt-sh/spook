@@ -246,3 +246,23 @@ fn old_scripts_look_at_the_stack() {
         ),
     ]);
 }
+
+#[test]
+fn tail_calls_of_strict_code_use_no_stack() {
+    check(&[
+        ("'use strict'; function f(n) { return n ? f(n - 1) : 'done' } f(1e5)", "done"),
+        (
+            "'use strict'; function f(n) { return n > 0 && (0, g(...[n - 1])) } const g = f.bind(null); f(1e5)",
+            "false",
+        ),
+        (
+            "'use strict'; function f(n) { try { return g() } catch { return n } } function g() { throw 1 } f(3)",
+            "3",
+        ),
+        ("'use strict'; function f() { return g() } function g() { return 5 } new f() instanceof f", "true"),
+        (
+            "function f(n) { return n ? f(n - 1) : 'done' } f(1e5)",
+            "throws RangeError: Maximum call stack size exceeded",
+        ),
+    ]);
+}

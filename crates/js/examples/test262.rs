@@ -34,7 +34,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("ShadowRealm", "not in the standard"),
     ("decorators", "not in the standard"),
     ("export-defer", "not in the standard"),
-    ("tail-call-optimization", "tail calls are not eliminated"),
 ];
 
 fn main() -> ExitCode {

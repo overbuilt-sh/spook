@@ -153,6 +153,22 @@ impl Vm {
                     }
                 }};
             }
+            // Calls something in place of the running function.
+            macro_rules! tail_call {
+                ($count:expr) => {{
+                    let count = $count;
+                    if self.leave_for_tail_call(count) {
+                        // The frame on top is that of the caller now.
+                        match self.begin_call(count, Value::Undefined) {
+                            Ok(Some(value)) => deliver!(value),
+                            Ok(None) => {}
+                            Err(error) => pending = Some(error),
+                        }
+                        continue 'frame;
+                    }
+                    begin_call!(count, Value::Undefined);
+                }};
+            }
 
             loop {
                 let op = code.ops[pc];
@@ -618,10 +634,18 @@ impl Vm {
                         safe_point!();
                         begin_call!(count as usize, Value::Undefined);
                     }
+                    Op::TailCall(count) => {
+                        safe_point!();
+                        tail_call!(count as usize);
+                    }
                     Op::CallSpread => {
                         safe_point!();
                         let count = check!(self.unpack_arguments());
-                        begin_call!(count, Value::Undefined);
+                        if code.is_tail_call(pc) {
+                            tail_call!(count);
+                        } else {
+                            begin_call!(count, Value::Undefined);
+                        }
                     }
                     Op::New(count) => {
                         safe_point!();
@@ -707,7 +731,11 @@ impl Vm {
                             self.stack.truncate(at);
                             self.stack.push(value);
                         } else {
-                            begin_call!(count, Value::Undefined);
+                            if code.is_tail_call(pc) {
+                                tail_call!(count);
+                            } else {
+                                begin_call!(count, Value::Undefined);
+                            }
                         }
                     }
                     Op::CallEvalSpread(scope) => {
@@ -721,7 +749,11 @@ impl Vm {
                             self.stack.truncate(at);
                             self.stack.push(value);
                         } else {
-                            begin_call!(count, Value::Undefined);
+                            if code.is_tail_call(pc) {
+                                tail_call!(count);
+                            } else {
+                                begin_call!(count, Value::Undefined);
+                            }
                         }
                     }
 

@@ -196,6 +196,31 @@ impl Vm {
         self.throw_type(&format!("{what} is not a {kind}"))
     }
 
+    /// Removes the running frame before a call in tail position, unless there
+    /// is still something to do in it after the call. The function to call and
+    /// its arguments, on top of the stack, move to its place. Says whether it did.
+    pub(crate) fn leave_for_tail_call(&mut self, count: usize) -> bool {
+        let from = self.stack.len() - count - 2;
+        let mut callee = self.stack[from];
+        // Others return here, as they do not run in a frame.
+        loop {
+            let Value::Object(function) = callee else { return false };
+            match &self.heap[function].kind {
+                Kind::Closure(_) => break,
+                Kind::Bound(bound) => callee = bound.target.into(),
+                _ => return false,
+            }
+        }
+        let Some(frame) = self.frames.last() else { return false };
+        if frame.is_construct || frame.coroutine.is_some() || !frame.handlers.is_empty() {
+            return false;
+        }
+        self.stack.drain(frame.base - 2..from);
+        self.realm = frame.caller_realm;
+        self.frames.pop();
+        true
+    }
+
     fn push_frame(&mut self, function: ObjectId, count: usize, new_target: Value) -> JsResult<()> {
         let Kind::Closure(closure) = &self.heap[function].kind else { return Ok(()) };
         let code = Rc::clone(&closure.code);

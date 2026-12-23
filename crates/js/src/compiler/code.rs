@@ -197,6 +197,13 @@ impl Code {
         !self.strict && self.kind == FunctionKind::Normal && self.is_constructor()
     }
 
+    /// Whether the call before `pc` is in tail position.
+    pub fn is_tail_call(&self, pc: usize) -> bool {
+        let is_program =
+            matches!(self.kind, FunctionKind::Script | FunctionKind::Module | FunctionKind::Eval);
+        self.strict && !is_program && returns_at(&self.ops, pc)
+    }
+
     /// Whether other functions may see this one as their `caller`.
     pub fn can_be_caller(&self) -> bool {
         use FunctionKind::{Arrow, Getter, Method, Normal, Setter};
@@ -228,4 +235,17 @@ impl Trace for Code {
         globals.lexical.iter().for_each(|(n, _)| m.atom(*n));
         globals.functions.iter().chain(&globals.variables).for_each(|n| m.atom(*n));
     }
+}
+
+/// Whether the code at `pc` does nothing but return what is on the stack.
+pub(crate) fn returns_at(ops: &[Op], mut pc: usize) -> bool {
+    // Jumps to jumps are rare, and a loop could go on forever.
+    for _ in 0..16 {
+        match ops.get(pc) {
+            Some(Op::Return) => return true,
+            Some(Op::Jump(target)) => pc = *target as usize,
+            _ => return false,
+        }
+    }
+    false
 }
