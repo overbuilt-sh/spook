@@ -4,8 +4,12 @@
 #
 #   boat run --no-env --type default --push . 'sh tests/wpt/run.sh' > run.log
 #
-# Arguments limit the run to paths that start with them. The end of the output
-# is the new passing.txt, compressed: tests/wpt/update.sh run.log saves it.
+# Arguments limit the run to paths that start with them. A run of everything
+# takes hours on one machine, so share it: `--shard 1/4` to `--shard 4/4` on
+# four of them. It says how far it is each minute, and stops after
+# `--minutes 180`. The end of the output is the new passing.txt, compressed:
+# tests/wpt/update.sh run1.log run2.log ... saves it. A run that did not finish
+# has none.
 set -eu
 export LC_ALL=C
 work=${WPT_WORK:-$HOME/wpt-work}
@@ -25,7 +29,12 @@ cp "$work/wpt/fonts/Ahem.ttf" ~/.fonts/
 
 cargo run --release --locked -q -p spook-engine --example wpt -- "$work/wpt" "$work/out" "$@"
 echo "No longer passing:"
-sort tests/wpt/passing.txt 2>/dev/null | comm -23 - "$work/out/passing.txt" | head -50
+# Only those that this run was for.
+cut -d' ' -f3 "$work/out/times.txt" | sort > "$work/out/ran.txt"
+sort tests/wpt/passing.txt | comm -12 - "$work/out/ran.txt" | comm -23 - "$work/out/passing.txt" | head -50
+echo "Slowest, in seconds, and how long each outcome took in all:"
+head -20 "$work/out/times.txt"
+awk '{ time[$2] += $1; count[$2]++ } END { for (s in time) print time[s], s, count[s] }' "$work/out/times.txt"
 echo "Most common failures:"
 awk -F'\t' '{ print substr($4 == "" ? $3 : $4, 1, 120) }' "$work/out/details.txt" | sort | uniq -c | sort -rn | head -60
 echo "-----passing.txt.gz-----"

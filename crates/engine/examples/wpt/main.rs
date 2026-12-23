@@ -2,7 +2,8 @@
 //!
 //! Runs Web Platform Tests. Script tests pass if all of their subtests do;
 //! reference tests if a page and its reference draw the same pixels; crash
-//! tests if the page loads. Tests with ".https." in their name go over HTTPS.
+//! tests if the page loads. `--shard 2/4` as a prefix runs the second of four
+//! equal parts, and `--minutes 90` stops a run that takes longer. Tests with ".https." in their name go over HTTPS.
 //! Workers are separate processes, so that a crash or a hang costs one test.
 
 mod list;
@@ -19,10 +20,12 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Tests that take longer than this hang.
 const TIMEOUT: Duration = Duration::from_secs(80);
+/// How often a run says how far it is.
+const PROGRESS: Duration = Duration::from_secs(60);
 
 /// What came of a test.
 #[derive(Default)]
@@ -33,6 +36,7 @@ struct Outcome {
     subtests: usize,
     /// The first subtests that failed.
     details: String,
+    seconds: f32,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -43,36 +47,108 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (http, https) = (Url::parse(http)?, Url::parse(https)?);
             page::work(&Address { http, https, certificate: certificate? })
         }
-        [root, output, prefixes @ ..] => run(Path::new(root), Path::new(output), prefixes),
-        _ => Err("usage: wpt <wpt checkout> <output dir> [path prefix]...".into()),
+        [root, output, rest @ ..] => run(Path::new(root), Path::new(output), &Selection::parse(rest)?),
+        _ => {
+            Err("usage: wpt <wpt checkout> <output dir> [--shard n/count] [--minutes n] [path prefix]..."
+                .into())
+        }
     }
 }
 
-fn run(root: &Path, output: &Path, prefixes: &[String]) -> Result<(), Box<dyn Error>> {
+/// Which tests to run, and for how long.
+struct Selection {
+    prefixes: Vec<String>,
+    /// The part of all tests, from 0, and how many parts there are.
+    shard: (usize, usize),
+    limit: Duration,
+}
+
+impl Selection {
+    fn parse(arguments: &[String]) -> Result<Self, Box<dyn Error>> {
+        let mut selection =
+            Self { prefixes: Vec::new(), shard: (0, 1), limit: Duration::from_secs(180 * 60) };
+        let mut arguments = arguments.iter();
+        while let Some(argument) = arguments.next() {
+            let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
+            match argument.as_str() {
+                "--shard" => {
+                    let (part, count) = value()?.split_once('/').ok_or("a shard is like 1/4")?;
+                    selection.shard =
+                        (part.parse::<usize>()?.saturating_sub(1), count.parse::<usize>()?.max(1));
+                }
+                "--minutes" => selection.limit = Duration::from_secs(60 * value()?.parse::<u64>()?),
+                prefix => selection.prefixes.push(prefix.to_owned()),
+            }
+        }
+        Ok(selection)
+    }
+}
+
+fn run(root: &Path, output: &Path, selection: &Selection) -> Result<(), Box<dyn Error>> {
     let root = root.canonicalize()?;
     let mut queue = list::find_tests(&root)?;
+    let prefixes = &selection.prefixes;
     queue.retain(|path| prefixes.is_empty() || prefixes.iter().any(|p| path.starts_with(p.as_str())));
-    eprintln!("{} tests", queue.len());
+    queue.sort();
+    let (part, count) = selection.shard;
+    let queue: Vec<String> = queue.into_iter().skip(part).step_by(count).collect();
+    let total = queue.len();
+    eprintln!("{total} tests");
 
     let origin = server::serve(root)?;
     let queue = Arc::new(Mutex::new(queue));
     let (sender, finished) = channel();
-    for _ in 0..std::thread::available_parallelism()?.get() {
+    let count = std::thread::available_parallelism()?.get();
+    let running = Arc::new(Mutex::new(vec![None; count]));
+    for place in 0..count {
         let (queue, sender, origin) = (queue.clone(), sender.clone(), origin.clone());
+        let running = running.clone();
         std::thread::spawn(move || {
             let mut worker = None;
             loop {
                 let Some(path) = queue.lock().ok().and_then(|mut q| q.pop()) else { return };
-                let status = Worker::run(&mut worker, &origin, &path);
-                if sender.send((path, status)).is_err() {
+                let started = Instant::now();
+                let show = |test| _ = running.lock().map(|mut running| running[place] = test);
+                show(Some((path.clone(), started)));
+                let mut outcome = Worker::run(&mut worker, &origin, &path);
+                outcome.seconds = started.elapsed().as_secs_f32();
+                show(None);
+                if sender.send((path, outcome)).is_err() {
                     return;
                 }
             }
         });
     }
     drop(sender);
-    let results: BTreeMap<String, Outcome> = finished.iter().collect();
+    let mut results: BTreeMap<String, Outcome> = BTreeMap::new();
+    let (started, mut told) = (Instant::now(), Instant::now());
+    loop {
+        match finished.recv_timeout(PROGRESS) {
+            Ok((path, outcome)) => _ = results.insert(path, outcome),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if told.elapsed() >= PROGRESS {
+            told = Instant::now();
+            let oldest = running.lock().ok().and_then(|r| r.iter().flatten().min_by_key(|t| t.1).cloned());
+            let oldest = oldest.map(|(path, since)| format!(", {}s in {path}", since.elapsed().as_secs()));
+            let minutes = started.elapsed().as_secs() / 60;
+            eprintln!("{minutes} min: {} of {total}{}", results.len(), oldest.unwrap_or_default());
+        }
+        // What is running still ends by itself.
+        if started.elapsed() >= selection.limit
+            && let Ok(mut queue) = queue.lock()
+        {
+            queue.clear();
+        }
+    }
 
+    let mut times: Vec<_> = results.iter().map(|(path, outcome)| (outcome.seconds, path)).collect();
+    times.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let times: String = times
+        .iter()
+        .map(|(seconds, path)| format!("{seconds:.1} {} {path}\n", results[*path].status))
+        .collect();
     std::fs::create_dir_all(output)?;
     let (mut lines, mut passing, mut details) = (String::new(), String::new(), String::new());
     for (path, outcome) in &results {
@@ -91,10 +167,14 @@ fn run(root: &Path, output: &Path, prefixes: &[String]) -> Result<(), Box<dyn Er
     std::fs::write(output.join("results.txt"), lines)?;
     std::fs::write(output.join("passing.txt"), passing)?;
     std::fs::write(output.join("details.txt"), details)?;
+    std::fs::write(output.join("times.txt"), times)?;
     let summary = summarize(&results);
     std::fs::write(output.join("summary.md"), &summary)?;
     println!("{summary}");
-    Ok(())
+    match total - results.len() {
+        0 => Ok(()),
+        missing => Err(format!("{missing} tests did not run in time").into()),
+    }
 }
 
 fn summarize(results: &BTreeMap<String, Outcome>) -> String {
@@ -168,7 +248,7 @@ impl Worker {
                 let status = next().to_owned();
                 let mut number = || next().parse().unwrap_or(0);
                 let (passed, subtests) = (number(), number());
-                return Outcome { status, passed, subtests, details: next().to_owned() };
+                return Outcome { status, passed, subtests, details: next().to_owned(), seconds: 0.0 };
             }
             Err(RecvTimeoutError::Timeout) => "timeout",
             _ => "crash",
