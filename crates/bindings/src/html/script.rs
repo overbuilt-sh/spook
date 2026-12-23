@@ -134,6 +134,8 @@ type Specifiers = Vec<(String, Option<Url>)>;
 struct ImportMap {
     imports: Specifiers,
     scopes: Vec<(String, Specifiers)>,
+    /// Hashes by address.
+    integrity: Vec<(String, String)>,
 }
 
 impl Scripts {
@@ -185,6 +187,13 @@ impl Scripts {
             }
         }
         url.map(String::from).ok_or_else(|| format!("Cannot resolve the module specifier '{specifier}'"))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#resolving-a-module-integrity-metadata>
+    fn integrity_of(&self, address: &str) -> String {
+        let map = self.import_map.borrow();
+        let known = map.integrity.iter().find(|(known, _)| known == address);
+        known.map(|(_, metadata)| metadata.clone()).unwrap_or_default()
     }
 
     /// What the runtime gets when it asks for a module.
@@ -598,6 +607,9 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.referrer_policy = options.referrer_policy;
     request.nonce = options.nonce;
     request.integrity = options.integrity;
+    if request.integrity.is_empty() {
+        request.integrity = cx.window().scripts.integrity_of(&address);
+    }
     request.is_from_parser = options.is_from_parser;
     // The script of a worker may not come from anywhere else, and it is up to
     // whoever starts it.
@@ -755,8 +767,17 @@ fn read_import_map(cx: &mut Cx, map: spook_js::ObjectId, base: &Url) -> spook_js
             }
         }
     }
+    let mut integrity = Vec::new();
+    if let Some(Value::Object(object)) = cx.member(Some(map), "integrity")? {
+        for (address, value) in entries(cx, object)? {
+            if let (Some(address), Value::String(_)) = (resolve(&address), value) {
+                integrity.push((address.to_string(), cx.text(value)?));
+            }
+        }
+    }
     let window = cx.window();
     let mut known = window.scripts.import_map.borrow_mut();
+    known.integrity.extend(integrity);
     known.imports.extend(imports);
     known.scopes.extend(scopes);
     known.scopes.sort_by(|(a, _), (b, _)| b.cmp(a));

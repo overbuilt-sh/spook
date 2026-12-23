@@ -1,8 +1,9 @@
 //! <https://html.spec.whatwg.org/multipage/browsers.html#policy-containers>
 
 use crate::csp::{Cause, Policy};
+use crate::integrity::IntegrityPolicy;
 use crate::isolation::{self, Embedder, Opener};
-use crate::{Destination, Inline, Load, ReferrerPolicy, Sandbox, Violation, is_trustworthy};
+use crate::{Destination, Inline, Load, ReferrerPolicy, Report, Sandbox, Violation, is_trustworthy};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use url::{Origin, Url};
 
@@ -12,11 +13,13 @@ use url::{Origin, Url};
 pub struct Policies {
     state: Mutex<State>,
     violations: Arc<Mutex<Vec<Violation>>>,
+    reports: Arc<Mutex<Vec<Report>>>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct State {
     csp: Vec<Policy>,
+    integrity: Vec<IntegrityPolicy>,
     referrer: ReferrerPolicy,
     embedder: Embedder,
     opener: Opener,
@@ -75,6 +78,10 @@ impl State {
             opener: isolation::opener(opener.as_deref(), embedder),
             is_encrypted: url.scheme() == "https",
             is_nameless: false,
+            integrity: [("integrity-policy", false), ("integrity-policy-report-only", true)]
+                .into_iter()
+                .filter_map(|(name, reports_only)| IntegrityPolicy::parse(&one(headers, name)?, reports_only))
+                .collect(),
             upgrades: csp.iter().any(Policy::upgrades),
             csp,
             status,
@@ -87,18 +94,20 @@ impl State {
 
 impl Policies {
     pub fn from_response(url: &Url, status: u16, headers: &[(String, String)]) -> Self {
-        Self { state: Mutex::new(State::from_response(url, status, headers)), violations: Arc::default() }
+        let state = State::from_response(url, status, headers);
+        Self { state: Mutex::new(state), ..Self::default() }
     }
 
     /// Those of a document without an address of its own, which starts with
     /// what its creator has now.
     pub fn inherit(&self) -> Self {
-        Self { state: Mutex::new(self.state().clone()), violations: Arc::default() }
+        Self { state: Mutex::new(self.state().clone()), ..Self::default() }
     }
 
     /// A copy that leaves violations in the same place, to try something with.
     pub fn preview(&self) -> Self {
-        Self { state: Mutex::new(self.state().clone()), violations: self.violations.clone() }
+        let (violations, reports) = (self.violations.clone(), self.reports.clone());
+        Self { state: Mutex::new(self.state().clone()), violations, reports }
     }
 
     /// Takes over those of a response that came later than this was needed.
@@ -277,6 +286,28 @@ impl Policies {
     /// What was not allowed since this was last asked.
     pub fn violations(&self) -> Vec<Violation> {
         std::mem::take(&mut *lock(&self.violations))
+    }
+
+    // Other policies.
+
+    fn report(&self, new: impl IntoIterator<Item = Report>) {
+        let mut reports = lock(&self.reports);
+        let room = MAX_VIOLATIONS.saturating_sub(reports.len());
+        reports.extend(new.into_iter().take(room));
+    }
+
+    /// What else was not allowed since this was last asked.
+    pub fn reports(&self) -> Vec<Report> {
+        std::mem::take(&mut *lock(&self.reports))
+    }
+
+    /// Whether something may be loaded even if it is not what it should be:
+    /// <https://w3c.github.io/webappsec-subresource-integrity/#should-request-be-blocked-by-integrity-policy>
+    pub fn allows_unchecked(&self, url: &Url, destination: Destination) -> bool {
+        let found: Vec<_> = self.state().integrity.iter().map(|p| p.check(url, destination)).collect();
+        let is_allowed = found.iter().all(|(is_allowed, _)| *is_allowed);
+        self.report(found.into_iter().filter_map(|(_, report)| report));
+        is_allowed
     }
 
     // Requests without encryption.

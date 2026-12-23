@@ -4,17 +4,10 @@ use crate::embedder::{Credentials, Destination, Mode, Policies, Redirect, Reques
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, Member, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
+use spook_net::policies::Entry;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use url::Url;
-
-/// One part of what a report says.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    Text(String),
-    Number(f64),
-    Nothing,
-}
 
 type Entries = Vec<(&'static str, Entry)>;
 
@@ -80,7 +73,8 @@ pub fn to_json(entries: &[(&'static str, Entry)]) -> String {
         let value = match entry {
             Entry::Text(text) => quote(text),
             Entry::Number(number) => number.to_string(),
-            Entry::Nothing => "null".to_owned(),
+            Entry::Flag(flag) => flag.to_string(),
+            Entry::Nothing | Entry::Document => "null".to_owned(),
         };
         format!("{}:{value}", quote(name))
     };
@@ -132,6 +126,18 @@ pub fn send(
         );
         post(cx, target, url, referrer, "application/reports+json", body);
     }
+}
+
+/// Lets everyone know what a policy other than CSP did not allow.
+pub fn publish(cx: &mut Cx, policies: &Policies, url: &Url, report: spook_net::policies::Report) {
+    let mut entries = report.entries;
+    for (_, entry) in entries.iter_mut().filter(|(_, entry)| *entry == Entry::Document) {
+        *entry = Entry::Text(spook_net::policies::reported(url));
+    }
+    for endpoint in &report.endpoints {
+        send(cx, policies, url, Some(url), report.kind, Some(endpoint), &entries);
+    }
+    tell(cx, url, report.kind, entries);
 }
 
 /// Lets observers know of something.
@@ -242,18 +248,36 @@ pub const REPORT: Interface = interface("Report").everywhere().members(&[
         cx.new_string(&report.url)
     }),
     Get("body", |cx| {
-        let entries = cx.state::<Report>()?.entries.clone();
-        cx.cached("body", |cx| cx.create("CSPViolationReportBody", Body(entries)))
+        let report = cx.state::<Report>()?;
+        let entries = report.entries.clone();
+        if report.kind == "csp-violation" {
+            return cx.cached("body", |cx| cx.create("CSPViolationReportBody", Body(entries)));
+        }
+        // All others are dictionaries.
+        cx.cached("body", |cx| {
+            let body = cx.vm.new_object();
+            for (name, entry) in entries.iter() {
+                let value = value(cx, entry)?;
+                cx.put(body, name, value);
+            }
+            Ok(body.into())
+        })
     }),
     TO_JSON,
 ]);
 
 fn entry(cx: &mut Cx, name: &str) -> JsResult {
     let body = cx.state::<Body>()?;
-    match body.0.iter().find(|(known, _)| *known == name).map(|(_, entry)| entry) {
-        Some(Entry::Text(text)) => cx.new_string(text),
-        Some(Entry::Number(number)) => Ok((*number).into()),
-        Some(Entry::Nothing) | None => Ok(Value::Null),
+    let entry = body.0.iter().find(|(known, _)| *known == name).map(|(_, entry)| entry);
+    value(cx, entry.unwrap_or(&Entry::Nothing))
+}
+
+fn value(cx: &mut Cx, entry: &Entry) -> JsResult {
+    match entry {
+        Entry::Text(text) => cx.new_string(text),
+        Entry::Number(number) => Ok((*number).into()),
+        Entry::Flag(flag) => Ok((*flag).into()),
+        Entry::Nothing | Entry::Document => Ok(Value::Null),
     }
 }
 

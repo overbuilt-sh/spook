@@ -16,12 +16,14 @@ pub mod fields;
 pub mod integrity;
 pub mod isolation;
 mod referrer;
+mod report;
 mod sandbox;
 
 pub use container::Policies;
 pub use csp::{Cause, Inline, Load, Violation, reported};
 pub use destination::Destination;
 pub use referrer::ReferrerPolicy;
+pub use report::{Entry, Report};
 pub use sandbox::Sandbox;
 
 use url::{Host, Url};

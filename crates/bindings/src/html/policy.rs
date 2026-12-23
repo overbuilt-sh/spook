@@ -1,7 +1,7 @@
 //! Holds documents to the policies they come with, and tells them what those
 //! did not allow: <https://w3c.github.io/webappsec-csp/#report-violation>
 
-use super::reporting::{self, Entry};
+use super::reporting;
 use super::trusted_types::{self, Kind};
 use crate::dom::{events, mutation};
 use crate::embedder::{Policies, ReferrerPolicy, Request};
@@ -10,7 +10,7 @@ use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::{CodeFrom, JsResult, Value, Vm};
-use spook_net::policies::{Cause, Inline, Violation, reported};
+use spook_net::policies::{Cause, Entry, Inline, Violation, reported};
 use std::rc::Rc;
 use url::Url;
 
@@ -275,9 +275,16 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
 /// Queues what the policies of all windows did not allow since the last time.
 pub fn collect(world: &Rc<World>) {
     for window in world.open_windows() {
-        for violation in world.info(window.document.get()).policies().violations() {
+        let info = world.info(window.document.get());
+        for violation in info.policies().violations() {
             let target = window.clone();
             world.queue_for(Some(&window), Vec::new(), move |cx, _| tell(cx, &target, &violation));
+        }
+        for report in info.policies().reports() {
+            let info = info.clone();
+            world.queue_for(Some(&window), Vec::new(), move |cx, _| {
+                reporting::publish(cx, &info.policies(), &info.client(), report);
+            });
         }
     }
 }
@@ -307,8 +314,8 @@ fn tell(cx: &mut Cx, window: &Rc<Window>, violation: &Violation) {
                 let value = match find(key) {
                     Some(Entry::Text(text)) => cx.vm.new_string(text),
                     Some(Entry::Number(number)) => (*number).into(),
-                    Some(Entry::Nothing) | None if key.ends_with("Number") => 0.0.into(),
-                    Some(Entry::Nothing) | None => cx.vm.new_string(""),
+                    _ if key.ends_with("Number") => 0.0.into(),
+                    _ => cx.vm.new_string(""),
                 };
                 (*name, value)
             })

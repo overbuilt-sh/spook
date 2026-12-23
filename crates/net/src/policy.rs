@@ -42,6 +42,12 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
         }
     }
     let Some(policies) = &request.policies else { return Ok(()) };
+    let with_cors = matches!(request.mode, Mode::Cors | Mode::SameOrigin);
+    if !integrity::is_certain(&request.url, &request.integrity, with_cors)
+        && !policies.allows_unchecked(first_url, destination)
+    {
+        return Err(Error::Blocked("the page only loads this with a hash"));
+    }
     if is_navigation && policies.upgrades() {
         let is_own = |client: &Url| client.host() == request.url.host();
         if request.is_form || request.client.as_ref().is_some_and(is_own) {
