@@ -10,6 +10,10 @@ use std::io::BufWriter;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "replay")]
+    if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
+        spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
+    }
     let (steps, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|arg| {
         ["click=", "type=", "key=", "scroll=", "run=", "wait="].iter().any(|step| arg.starts_with(step))
     });

@@ -9,6 +9,10 @@ description = "A small browser built on the public engine API"
 [lints]
 workspace = true
 
+[features]
+# For benchmarks/: trust only the certificate authority in SPOOK_TRUST_ONLY.
+replay = []
+
 [dependencies]
 arboard = { version = "3", default-features = false }
 iana-time-zone = "0.1"

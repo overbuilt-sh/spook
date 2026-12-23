@@ -1,0 +1,12 @@
+# Name, address, and after how many seconds to stop if the page never rests.
+simple            https://example.com/
+plain             https://motherfuckingwebsite.com/
+hackernews        https://news.ycombinator.com/
+overbuilt         https://overbuilt.sh/ 6
+wikipedia         https://en.wikipedia.org/wiki/World_War_II
+mdn               https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array
+docs              https://react.dev/reference/react/useState
+github            https://github.com/
+repository        https://github.com/rust-lang/rust
+news              https://www.bbc.com/news
+youtube           https://www.youtube.com/

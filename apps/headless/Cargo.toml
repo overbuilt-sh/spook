@@ -9,6 +9,10 @@ description = "Renders a page to a PNG without a window"
 [lints]
 workspace = true
 
+[features]
+# For benchmarks/: trust only the certificate authority in SPOOK_TRUST_ONLY.
+replay = []
+
 [dependencies]
 png.workspace = true
 spook-engine.workspace = true

@@ -45,6 +45,10 @@ struct View {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "replay")]
+    if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
+        spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
+    }
     let event_loop = EventLoop::new()?;
     let proxy = event_loop.create_proxy();
     let mut browser = Browser::new(

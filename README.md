@@ -109,5 +109,7 @@ cargo test
 cargo run --release -p spook-engine --example bench
 ```
 
+[benchmarks/](benchmarks/README.md) compares how fast pages load with other browsers.
+
 The [decision records](docs/decisions) explain why things are the way they are. A page that breaks in Spook makes a
 good [issue](https://github.com/overbuilt-sh/spook/issues): include its address and what you expected to see.
