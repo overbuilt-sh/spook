@@ -33,7 +33,7 @@ pub fn render(
     let [x, y, width, height] = area;
     // An empty view box turns off drawing.
     let zero = |values: Vec<f32>| values.len() == 4 && (values[2] == 0.0 || values[3] == 0.0);
-    if element.attr("viewbox").map(numbers).is_some_and(zero) {
+    if element.attr("viewBox").map(numbers).is_some_and(zero) {
         return;
     }
     let own_size = || {
@@ -43,7 +43,7 @@ pub fn render(
     };
     let (matrix, viewport) = match (view_box(element), own_size()) {
         (Some([left, top, w, h]), _) => {
-            let ([across, down], stretch, cover) = fitting(element.attr("preserveaspectratio").unwrap_or(""));
+            let ([across, down], stretch, cover) = fitting(element.attr("preserveAspectRatio").unwrap_or(""));
             let (sx, sy) = (width / w, height / h);
             let even = if cover { sx.max(sy) } else { sx.min(sy) };
             let (sx, sy) = if stretch { (sx, sy) } else { (even, even) };
@@ -100,7 +100,7 @@ fn length(value: &str, basis: f32) -> Option<f32> {
 
 /// The HTML parser lowercases attribute names, `viewBox` included.
 fn view_box(element: &Element) -> Option<[f32; 4]> {
-    let values: [f32; 4] = numbers(element.attr("viewbox")?).try_into().ok()?;
+    let values: [f32; 4] = numbers(element.attr("viewBox")?).try_into().ok()?;
     (values[2] > 0.0 && values[3] > 0.0).then_some(values)
 }
 

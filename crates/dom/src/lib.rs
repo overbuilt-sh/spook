@@ -9,5 +9,8 @@
 mod document;
 mod node;
 
-pub use document::{Ancestors, Children, Descendants, Document};
-pub use node::{Attribute, Element, NodeData, NodeId};
+pub use document::{Ancestors, Children, Descendants, Document, Interaction};
+pub use node::{
+    Attribute, DocumentKind, Element, Extra, Mode, Namespace, NodeData, NodeId, ShadowOptions,
+    is_custom_element_name,
+};

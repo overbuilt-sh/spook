@@ -1,24 +1,153 @@
+use std::sync::Arc;
+
 /// A generational handle to a node in one [`Document`](crate::Document).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
     pub(crate) index: u32,
     pub(crate) generation: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attribute {
-    pub name: String,
-    pub value: String,
+impl NodeId {
+    /// A number that stands for this handle and no other.
+    pub fn to_bits(self) -> u64 {
+        u64::from(self.generation) << 32 | u64::from(self.index)
+    }
+
+    pub fn from_bits(bits: u64) -> Self {
+        Self { index: bits as u32, generation: (bits >> 32) as u32 }
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Element {
-    /// ASCII-lowercase local name.
+/// <https://infra.spec.whatwg.org/#namespaces>
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    #[default]
+    Html,
+    Svg,
+    MathMl,
+    /// The null namespace.
+    None,
+    Other(Arc<str>),
+}
+
+impl Namespace {
+    pub const HTML: &str = "http://www.w3.org/1999/xhtml";
+    pub const SVG: &str = "http://www.w3.org/2000/svg";
+    pub const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+    pub const XLINK: &str = "http://www.w3.org/1999/xlink";
+    pub const XML: &str = "http://www.w3.org/XML/1998/namespace";
+    pub const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+    /// An empty string means no namespace.
+    pub fn from_uri(uri: &str) -> Self {
+        match uri {
+            "" => Self::None,
+            Self::HTML => Self::Html,
+            Self::SVG => Self::Svg,
+            Self::MATHML => Self::MathMl,
+            other => Self::Other(other.into()),
+        }
+    }
+
+    pub fn uri(&self) -> Option<&str> {
+        match self {
+            Self::Html => Some(Self::HTML),
+            Self::Svg => Some(Self::SVG),
+            Self::MathMl => Some(Self::MATHML),
+            Self::None => None,
+            Self::Other(uri) => Some(uri),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attribute {
+    /// The qualified name, prefix included.
     pub name: String,
+    pub value: String,
+    pub namespace: Option<Arc<str>>,
+}
+
+impl Attribute {
+    /// An attribute without a namespace.
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self { name: name.into(), value: value.into(), namespace: None }
+    }
+
+    /// Only names in a namespace can have a prefix; otherwise a colon is part
+    /// of the local name.
+    pub fn prefix(&self) -> Option<&str> {
+        self.namespace.as_ref()?;
+        self.name.split_once(':').map(|(prefix, _)| prefix)
+    }
+
+    pub fn local_name(&self) -> &str {
+        match self.prefix() {
+            Some(prefix) => &self.name[prefix.len() + 1..],
+            None => &self.name,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Element {
+    /// The local name. In lower case for elements from the HTML parser, but
+    /// for some from SVG.
+    pub name: String,
+    pub namespace: Namespace,
+    pub prefix: Option<Arc<str>>,
     pub attributes: Vec<Attribute>,
+    /// What few elements have.
+    pub extra: Option<Box<Extra>>,
+}
+
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name>
+pub fn is_custom_element_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.contains('-')
+        && !name.contains(|c: char| {
+            c.is_ascii_uppercase() || matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>')
+        })
+        && !matches!(
+            name,
+            "annotation-xml"
+                | "color-profile"
+                | "font-face"
+                | "font-face-src"
+                | "font-face-uri"
+                | "font-face-format"
+                | "font-face-name"
+                | "missing-glyph"
+        )
+}
+
+/// State of an element that its attributes do not show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extra {
+    /// The fragment that holds what is inside a `<template>`.
+    pub content: Option<NodeId>,
+    pub shadow_root: Option<NodeId>,
+    /// The value of a form control, once it differs from the attribute.
+    pub value: Option<String>,
+    /// Whether a checkbox or radio button is checked, or an option selected,
+    /// once that was changed.
+    pub checked: Option<bool>,
+    pub indeterminate: bool,
+    /// Selected text in a control, in UTF-16 units.
+    pub selection: (u32, u32),
+    /// The form a control belongs to because of where the parser found it.
+    pub form: Option<NodeId>,
+    /// Whether scripts will not run this `<script>` again.
+    pub already_started: bool,
+    /// Whether the parser made this `<script>` and so decides when it runs.
+    pub parser_inserted: bool,
 }
 
 impl Element {
+    pub fn new(name: impl Into<String>, attributes: Vec<Attribute>) -> Self {
+        Self { name: name.into(), attributes, ..Self::default() }
+    }
+
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
     }
@@ -30,13 +159,165 @@ impl Element {
     pub fn classes(&self) -> impl Iterator<Item = &str> {
         self.attr("class").unwrap_or("").split_ascii_whitespace()
     }
+
+    pub fn is_html(&self, name: &str) -> bool {
+        self.namespace == Namespace::Html && self.name == name
+    }
+
+    pub fn qualified_name(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}:{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    pub fn extra_mut(&mut self) -> &mut Extra {
+        self.extra.get_or_insert_default()
+    }
+
+    /// Whether a shadow root can be attached:
+    /// <https://dom.spec.whatwg.org/#valid-shadow-host-name>
+    pub fn can_host_shadow(&self) -> bool {
+        self.namespace == Namespace::Html
+            && (is_custom_element_name(&self.name)
+                || matches!(
+                    self.name.as_str(),
+                    "article"
+                        | "aside"
+                        | "blockquote"
+                        | "body"
+                        | "div"
+                        | "footer"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "header"
+                        | "main"
+                        | "nav"
+                        | "p"
+                        | "section"
+                        | "span"
+                ))
+    }
+
+    /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:
+    /// <https://html.spec.whatwg.org/multipage/input.html#attr-input-type>
+    pub fn input_type(&self) -> &'static str {
+        const KINDS: [&str; 22] = [
+            "text",
+            "hidden",
+            "search",
+            "tel",
+            "url",
+            "email",
+            "password",
+            "date",
+            "month",
+            "week",
+            "time",
+            "datetime-local",
+            "number",
+            "range",
+            "color",
+            "checkbox",
+            "radio",
+            "file",
+            "submit",
+            "image",
+            "reset",
+            "button",
+        ];
+        let kind = self.attr("type").unwrap_or("");
+        KINDS.into_iter().find(|known| known.eq_ignore_ascii_case(kind)).unwrap_or("text")
+    }
+
+    /// Whether this is a control people type text into.
+    pub fn is_text_control(&self) -> bool {
+        self.is_html("textarea")
+            || (self.is_html("input")
+                && !matches!(
+                    self.input_type(),
+                    "hidden"
+                        | "range"
+                        | "color"
+                        | "checkbox"
+                        | "radio"
+                        | "file"
+                        | "submit"
+                        | "image"
+                        | "reset"
+                        | "button"
+                ))
+    }
+
+    /// Whether a checkbox or radio button is checked.
+    pub fn is_checked(&self) -> bool {
+        self.extra.as_ref().and_then(|e| e.checked).unwrap_or_else(|| self.attr("checked").is_some())
+    }
+
+    /// Whether the element itself is disabled, not counting a `<fieldset>` around it.
+    pub fn is_disabled(&self) -> bool {
+        self.attr("disabled").is_some()
+            && self.namespace == Namespace::Html
+            && matches!(
+                self.name.as_str(),
+                "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+            )
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#concept-document-quirks>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    NoQuirks,
+    LimitedQuirks,
+    Quirks,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocumentKind {
+    pub mode: Mode,
+    /// Whether this is an XML document rather than an HTML document.
+    pub xml: bool,
+}
+
+/// How a shadow root was attached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowOptions {
+    /// Whether scripts can find it from its host.
+    pub open: bool,
+    pub delegates_focus: bool,
+    pub clonable: bool,
+    pub serializable: bool,
+    pub manual_slots: bool,
+    /// Whether it came from markup.
+    pub declarative: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeData {
-    Document,
-    Doctype(String),
+    Document(DocumentKind),
+    Doctype {
+        name: String,
+        public_id: String,
+        system_id: String,
+    },
     Element(Element),
     Text(String),
+    /// Text from a CDATA section, in XML only.
+    CData(String),
     Comment(String),
+    ProcessingInstruction {
+        target: String,
+        data: String,
+    },
+    Fragment,
+    ShadowRoot {
+        host: NodeId,
+        options: ShadowOptions,
+    },
 }

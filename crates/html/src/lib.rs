@@ -2,18 +2,15 @@
 //! out.
 //!
 //! Reference: <https://html.spec.whatwg.org/multipage/parsing.html>
-//!
-//! Known gaps: the adoption agency algorithm, active formatting element
-//! reconstruction, foster parenting, templates, foreign content (SVG/MathML)
-//! and most of the named character reference table.
 
 mod character_references;
 mod encoding;
+mod foreign;
 mod tokenizer;
 mod tree_builder;
 mod xml;
 
 pub use encoding::decode;
 pub use tokenizer::{ContentModel, Token, Tokenizer};
-pub use tree_builder::parse;
-pub use xml::parse_xml;
+pub use tree_builder::{Options, Parser, Step, parse, parse_fragment, parse_into};
+pub use xml::{XmlParser, is_name_char, is_name_start, parse_xml, parse_xml_fragment};

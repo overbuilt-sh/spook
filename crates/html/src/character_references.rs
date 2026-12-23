@@ -1,101 +1,24 @@
 //! <https://html.spec.whatwg.org/multipage/parsing.html#character-reference-state>
 
-/// References that also work without a trailing semicolon.
-const LEGACY: &[(&str, &str)] = &[
-    ("amp", "&"),
-    ("lt", "<"),
-    ("gt", ">"),
-    ("quot", "\""),
-    ("nbsp", "\u{a0}"),
-    ("copy", "©"),
-    ("reg", "®"),
-    ("AMP", "&"),
-    ("LT", "<"),
-    ("GT", ">"),
-    ("QUOT", "\""),
-    ("laquo", "«"),
-    ("raquo", "»"),
-    ("middot", "·"),
-    ("para", "¶"),
-    ("sect", "§"),
-    ("deg", "°"),
-    ("times", "×"),
-    ("divide", "÷"),
-    ("plusmn", "±"),
-    ("shy", "\u{ad}"),
-    ("cent", "¢"),
-    ("pound", "£"),
-    ("yen", "¥"),
-    ("frac12", "½"),
-    ("frac14", "¼"),
-    ("agrave", "à"),
-    ("aacute", "á"),
-    ("acirc", "â"),
-    ("auml", "ä"),
-    ("aring", "å"),
-    ("ccedil", "ç"),
-    ("egrave", "è"),
-    ("eacute", "é"),
-    ("ecirc", "ê"),
-    ("euml", "ë"),
-    ("iacute", "í"),
-    ("ntilde", "ñ"),
-    ("oacute", "ó"),
-    ("ocirc", "ô"),
-    ("ouml", "ö"),
-    ("oslash", "ø"),
-    ("uacute", "ú"),
-    ("uuml", "ü"),
-    ("szlig", "ß"),
-    ("aelig", "æ"),
-    ("Eacute", "É"),
-    ("Ouml", "Ö"),
-    ("Uuml", "Ü"),
-    ("Auml", "Ä"),
-    ("iexcl", "¡"),
-    ("iquest", "¿"),
-];
+use std::sync::OnceLock;
 
-const NAMED: &[(&str, &str)] = &[
-    ("apos", "'"),
-    ("ndash", "–"),
-    ("mdash", "—"),
-    ("hellip", "…"),
-    ("bull", "•"),
-    ("lsquo", "‘"),
-    ("rsquo", "’"),
-    ("ldquo", "“"),
-    ("rdquo", "”"),
-    ("sbquo", "‚"),
-    ("bdquo", "„"),
-    ("lsaquo", "‹"),
-    ("rsaquo", "›"),
-    ("trade", "™"),
-    ("euro", "€"),
-    ("larr", "←"),
-    ("uarr", "↑"),
-    ("rarr", "→"),
-    ("darr", "↓"),
-    ("harr", "↔"),
-    ("ensp", "\u{2002}"),
-    ("emsp", "\u{2003}"),
-    ("thinsp", "\u{2009}"),
-    ("zwnj", "\u{200c}"),
-    ("zwj", "\u{200d}"),
-    ("minus", "−"),
-    ("infin", "∞"),
-    ("ne", "≠"),
-    ("le", "≤"),
-    ("ge", "≥"),
-    ("check", "✓"),
-    ("star", "☆"),
-    ("starf", "★"),
-    ("hearts", "♥"),
-    ("dagger", "†"),
-    ("Dagger", "‡"),
-    ("permil", "‰"),
-    ("prime", "′"),
-];
+/// Every name with its code points, sorted by name:
+/// <https://html.spec.whatwg.org/entities.json>
+const NAMES: &str = include_str!("entities.txt");
+const LONGEST_NAME: usize = 32;
+
+fn names() -> &'static [(&'static str, String)] {
+    static TABLE: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let line = |line: &'static str| {
+            let mut parts = line.split(' ');
+            let name = parts.next()?;
+            let text = parts.filter_map(|p| char::from_u32(u32::from_str_radix(p, 16).ok()?)).collect();
+            Some((name, text))
+        };
+        NAMES.lines().filter_map(line).collect()
+    })
+}
 
 /// Windows-1252 meanings of the C1 range, indexed from 0x80.
 pub const C1: [u32; 32] = [
@@ -103,6 +26,12 @@ pub const C1: [u32; 32] = [
     0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161,
     0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
 ];
+
+/// The text of a name such as "amp;".
+pub fn named(name: &str) -> Option<&'static str> {
+    let index = names().binary_search_by(|(known, _)| (*known).cmp(name)).ok()?;
+    Some(&names()[index].1)
+}
 
 pub fn decode(input: &str, in_attribute: bool) -> String {
     let mut out = String::with_capacity(input.len());
@@ -128,20 +57,17 @@ fn reference(rest: &str, in_attribute: bool) -> Option<(String, usize)> {
     if let Some(number) = rest.strip_prefix('#') {
         return numeric(number).map(|(c, used)| (c.to_string(), used + 1));
     }
-    let end = rest.bytes().position(|b| !b.is_ascii_alphanumeric()).unwrap_or(rest.len());
-    let name = &rest[..end];
-    if rest[end..].starts_with(';') {
-        let found = LEGACY.iter().chain(NAMED).find(|(n, _)| *n == name);
-        if let Some((_, text)) = found {
-            return Some(((*text).to_owned(), end + 1));
-        }
-    }
-    let (matched, text) = LEGACY.iter().filter(|(n, _)| name.starts_with(n)).max_by_key(|(n, _)| n.len())?;
-    let next = rest.as_bytes().get(matched.len());
-    if in_attribute && next.is_some_and(|b| *b == b'=' || b.is_ascii_alphanumeric()) {
+    let bytes = rest.as_bytes();
+    let length = bytes.iter().take(LONGEST_NAME).take_while(|b| b.is_ascii_alphanumeric()).count();
+    let longest = length + usize::from(bytes.get(length) == Some(&b';'));
+    // Some names also work without a semicolon.
+    let (text, used) = (2..=longest).rev().find_map(|end| Some((named(&rest[..end])?, end)))?;
+    let next = bytes.get(used);
+    let is_complete = bytes[used - 1] == b';';
+    if in_attribute && !is_complete && next.is_some_and(|b| *b == b'=' || b.is_ascii_alphanumeric()) {
         return None;
     }
-    Some(((*text).to_owned(), matched.len()))
+    Some((text.to_owned(), used))
 }
 
 fn numeric(rest: &str) -> Option<(char, usize)> {

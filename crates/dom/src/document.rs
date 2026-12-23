@@ -1,4 +1,4 @@
-use crate::{Attribute, Element, NodeData, NodeId};
+use crate::{Attribute, DocumentKind, Element, Mode, NodeData, NodeId};
 
 #[derive(Debug)]
 struct Node {
@@ -8,6 +8,20 @@ struct Node {
     last_child: Option<NodeId>,
     previous: Option<NodeId>,
     next: Option<NodeId>,
+    /// The document node this belongs to.
+    owner: NodeId,
+}
+
+/// What the user is doing with which element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Interaction {
+    /// The innermost element under the mouse.
+    pub hovered: Option<NodeId>,
+    /// The element that is being pressed.
+    pub active: Option<NodeId>,
+    pub focused: Option<NodeId>,
+    /// Whether to show where the focus is, as when it was moved with the keyboard.
+    pub focus_visible: bool,
 }
 
 #[derive(Debug)]
@@ -16,11 +30,16 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// A tree of nodes, and any that are not in it at the moment. Other documents
+/// that share scripts with this one live in here too, each below a document
+/// node of its own.
 #[derive(Debug)]
 pub struct Document {
     slots: Vec<Slot>,
     free: Vec<u32>,
     root: NodeId,
+    version: u64,
+    interaction: Interaction,
 }
 
 impl Default for Document {
@@ -31,10 +50,31 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut document =
-            Self { slots: Vec::new(), free: Vec::new(), root: NodeId { index: 0, generation: 0 } };
-        document.root = document.create(NodeData::Document);
+        let mut document = Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            root: NodeId { index: 0, generation: 0 },
+            version: 0,
+            interaction: Interaction::default(),
+        };
+        document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
+    }
+
+    /// Changes whenever anything in here does.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn interaction(&self) -> Interaction {
+        self.interaction
+    }
+
+    pub fn set_interaction(&mut self, interaction: Interaction) {
+        if self.interaction != interaction {
+            self.interaction = interaction;
+            self.version += 1;
+        }
     }
 
     pub fn root(&self) -> NodeId {
@@ -51,8 +91,16 @@ impl Document {
     }
 
     pub fn create(&mut self, data: NodeData) -> NodeId {
-        let node =
-            Node { data, parent: None, first_child: None, last_child: None, previous: None, next: None };
+        self.version += 1;
+        let node = Node {
+            data,
+            parent: None,
+            first_child: None,
+            last_child: None,
+            previous: None,
+            next: None,
+            owner: self.root,
+        };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.node = Some(node);
@@ -64,7 +112,7 @@ impl Document {
     }
 
     pub fn create_element(&mut self, name: &str, attributes: Vec<Attribute>) -> NodeId {
-        self.create(NodeData::Element(Element { name: name.to_owned(), attributes }))
+        self.create(NodeData::Element(Element::new(name, attributes)))
     }
 
     pub fn create_text(&mut self, text: &str) -> NodeId {
@@ -90,7 +138,129 @@ impl Document {
     }
 
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
+        self.version += 1;
         self.node_mut(id).map(|n| &mut n.data)
+    }
+
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        match self.data_mut(id)? {
+            NodeData::Element(element) => Some(element),
+            _ => None,
+        }
+    }
+
+    /// The document node that `id` belongs to, or `id` itself if it is one.
+    pub fn owner(&self, id: NodeId) -> NodeId {
+        match self.node(id) {
+            Some(node) if !matches!(node.data, NodeData::Document(_)) => node.owner,
+            Some(_) => id,
+            None => self.root,
+        }
+    }
+
+    pub fn set_owner(&mut self, id: NodeId, owner: NodeId) {
+        if let Some(node) = self.node_mut(id) {
+            node.owner = owner;
+        }
+    }
+
+    /// What kind of document a node belongs to.
+    pub fn kind(&self, id: NodeId) -> DocumentKind {
+        match self.data(self.owner(id)) {
+            Some(NodeData::Document(kind)) => *kind,
+            _ => DocumentKind::default(),
+        }
+    }
+
+    pub fn set_mode(&mut self, id: NodeId, mode: Mode) {
+        if let Some(NodeData::Document(kind)) = self.data_mut(id) {
+            kind.mode = mode;
+        }
+    }
+
+    /// The topmost node of the tree `id` is in, which may be `id` itself.
+    pub fn root_of(&self, id: NodeId) -> NodeId {
+        self.ancestors(id).last().unwrap_or(id)
+    }
+
+    /// Like [`Self::root_of`], but goes on from shadow roots to what they
+    /// belong to.
+    pub fn shadow_including_root(&self, id: NodeId) -> NodeId {
+        let mut root = self.root_of(id);
+        while let Some(NodeData::ShadowRoot { host, .. }) = self.data(root) {
+            root = self.root_of(*host);
+        }
+        root
+    }
+
+    /// Whether `id` is in a document, through shadow roots too.
+    pub fn is_connected(&self, id: NodeId) -> bool {
+        matches!(self.data(self.shadow_including_root(id)), Some(NodeData::Document(_)))
+    }
+
+    /// Whether `inner` is `outer` or below it.
+    pub fn is_inclusive_descendant(&self, inner: NodeId, outer: NodeId) -> bool {
+        inner == outer || self.ancestors(inner).any(|a| a == outer)
+    }
+
+    /// The first element below a node with this id.
+    pub fn element_by_id(&self, scope: NodeId, name: &str) -> Option<NodeId> {
+        self.descendants(scope).find(|n| self.element(*n).is_some_and(|e| e.attr("id") == Some(name)))
+    }
+
+    /// The shadow root and template content that belong to an element.
+    pub fn attached(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        let extra = self.element(id).and_then(|e| e.extra.as_deref());
+        extra.into_iter().flat_map(|e| [e.content, e.shadow_root]).flatten()
+    }
+
+    /// The nodes that are not part of another tree, and not a document.
+    pub fn loose_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            let node = slot.node.as_ref()?;
+            node.parent.is_none().then_some(NodeId { index: index as u32, generation: slot.generation })
+        })
+    }
+
+    /// Whether an element or something it is in is disabled:
+    /// <https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled>
+    pub fn is_disabled(&self, id: NodeId) -> bool {
+        let Some(element) = self.element(id) else { return false };
+        if element.is_disabled() {
+            return true;
+        }
+        match element.name.as_str() {
+            "option" => self
+                .parent(id)
+                .and_then(|p| self.element(p))
+                .is_some_and(|e| e.name == "optgroup" && e.is_disabled()),
+            "button" | "input" | "select" | "textarea" | "fieldset" => {
+                let mut below = id;
+                self.ancestors(id).any(|around| {
+                    let child = std::mem::replace(&mut below, around);
+                    let is_fieldset =
+                        self.element(around).is_some_and(|e| e.is_html("fieldset") && e.is_disabled());
+                    let legend = || {
+                        self.children(around).find(|n| self.element(*n).is_some_and(|e| e.is_html("legend")))
+                    };
+                    is_fieldset && legend() != Some(child)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The text a form control holds:
+    /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-value>
+    pub fn control_value(&self, id: NodeId) -> String {
+        let Some(element) = self.element(id) else { return String::new() };
+        if let Some(value) = element.extra.as_ref().and_then(|e| e.value.clone()) {
+            return value;
+        }
+        match element.name.as_str() {
+            "textarea" => self.children(id).filter_map(|n| self.text(n)).collect(),
+            _ => element.attr("value").unwrap_or("").to_owned(),
+        }
     }
 
     pub fn element(&self, id: NodeId) -> Option<&Element> {
@@ -102,7 +272,7 @@ impl Document {
 
     pub fn text(&self, id: NodeId) -> Option<&str> {
         match self.data(id)? {
-            NodeData::Text(text) => Some(text),
+            NodeData::Text(text) | NodeData::CData(text) => Some(text),
             _ => None,
         }
     }
@@ -177,6 +347,7 @@ impl Document {
         if !valid {
             return false;
         }
+        self.version += 1;
         self.detach(child);
         let previous = match reference {
             Some(r) => self.previous_sibling(r),
@@ -208,6 +379,7 @@ impl Document {
 
     /// Unlinks `id` from its parent, keeping it and its subtree alive.
     pub fn detach(&mut self, id: NodeId) {
+        self.version += 1;
         let Some(node) = self.node_mut(id) else { return };
         let (parent, previous, next) = (node.parent.take(), node.previous.take(), node.next.take());
         let Some(parent) = parent else { return };
@@ -236,7 +408,13 @@ impl Document {
             return;
         }
         self.detach(id);
-        let doomed: Vec<NodeId> = std::iter::once(id).chain(self.descendants(id)).collect();
+        let mut doomed = vec![id];
+        let mut next = 0;
+        while let Some(id) = doomed.get(next).copied() {
+            next += 1;
+            doomed.extend(self.children(id));
+            doomed.extend(self.attached(id));
+        }
         for id in doomed {
             let slot = &mut self.slots[id.index as usize];
             slot.node = None;

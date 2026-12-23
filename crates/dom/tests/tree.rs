@@ -1,4 +1,4 @@
-use spook_dom::Document;
+use spook_dom::{Attribute, Document, NodeData};
 
 #[test]
 fn stale_handles_do_not_resolve_after_slot_reuse() {
@@ -26,6 +26,31 @@ fn insert_moves_and_keeps_links_consistent() {
     assert_eq!(doc.children(root).collect::<Vec<_>>(), [b, c, a]);
     assert_eq!(doc.previous_sibling(a), Some(c));
     assert_eq!(doc.last_child(root), Some(a));
+}
+
+#[test]
+fn removal_takes_what_is_attached() {
+    let mut doc = Document::new();
+    let template = doc.create_element("template", vec![]);
+    let content = doc.create(NodeData::Fragment);
+    let inner = doc.create_text("x");
+    doc.append(content, inner);
+    doc.element_mut(template).unwrap().extra_mut().content = Some(content);
+    assert_eq!(doc.loose_roots().count(), 3);
+    doc.remove(template);
+    assert!(!doc.contains(inner));
+    assert_eq!(doc.len(), 1);
+}
+
+#[test]
+fn fieldsets_disable_controls_outside_their_legend() {
+    let mut doc = Document::new();
+    let fieldset = doc.create_element("fieldset", vec![Attribute::new("disabled", "")]);
+    let legend = doc.create_element("legend", vec![]);
+    let [free, held] = [0, 1].map(|_| doc.create_element("input", vec![]));
+    assert!(doc.append(fieldset, legend) && doc.append(legend, free) && doc.append(fieldset, held));
+    assert!(!doc.is_disabled(free));
+    assert!(doc.is_disabled(held));
 }
 
 #[test]

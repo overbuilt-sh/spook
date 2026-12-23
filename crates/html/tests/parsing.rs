@@ -1,15 +1,16 @@
-use spook_dom::{Document, NodeData, NodeId};
-use spook_html::{parse, parse_xml};
+use spook_dom::{Document, Element, Mode, Namespace, NodeData, NodeId};
+use spook_html::{Options, Parser, Step, parse, parse_fragment, parse_xml, parse_xml_fragment};
 
 /// Compact text form of a tree: `div.x(p("hi"))`.
 fn dump(doc: &Document, id: NodeId) -> String {
     let inner = doc.children(id).map(|c| dump(doc, c)).collect::<Vec<_>>().join(" ");
     match doc.data(id).unwrap() {
-        NodeData::Document => inner,
-        NodeData::Doctype(name) => format!("!{name}"),
+        NodeData::Document(_) | NodeData::Fragment | NodeData::ShadowRoot { .. } => inner,
+        NodeData::Doctype { name, .. } => format!("!{name}"),
         NodeData::Element(e) if inner.is_empty() => e.name.clone(),
         NodeData::Element(e) => format!("{}({inner})", e.name),
-        NodeData::Text(t) => format!("{t:?}"),
+        NodeData::Text(t) | NodeData::CData(t) => format!("{t:?}"),
+        NodeData::ProcessingInstruction { target, data } => format!("<?{target} {data}>"),
         NodeData::Comment(t) => format!("<!{t}>"),
     }
 }
@@ -35,8 +36,11 @@ fn xml_documents() {
     let page = "<?xml version='1.0'?><!DOCTYPE html [<!ENTITY a '>'>]>\n<html xmlns='x'><style><![CDATA[a>b{}]]></style>\
                 <div/><p>1 &lt; 2<br/></p></html>";
     assert!(xml(page).ends_with(r#"!html html(style("a>b{}") div p("1 < 2" br))"#), "{}", xml(page));
-    assert_eq!(xml("<a><b><![CDATA[x</a>"), r#"a(b("x</a>"))"#);
-    assert_eq!(xml("<x:a></b><c></a>y"), "a(c)");
+    // Nothing after an error is kept.
+    assert_eq!(xml("<a><b>x</a>y"), r#"a(b("x"))"#);
+    assert_eq!(xml("<x:a/>"), "");
+    let entities = "<!DOCTYPE a [<!ENTITY b '1&#38;lt;<c/>'><!ENTITY d '&b;&b;'>]><a>&b;</a>";
+    assert_eq!(xml(entities), r#"!a a("1<" c)"#);
 }
 
 #[test]
@@ -51,12 +55,12 @@ fn paragraphs_and_list_items_close_themselves() {
     body("<p>a<p>b<div>c</div>", r#"p("a") p("b") div("c")"#);
     body("<ul><li>a<li>b<ul><li>c</ul></ul>", r#"ul(li("a") li("b" ul(li("c"))))"#);
     body("<h1>a<h2>b</h2>", r#"h1("a") h2("b")"#);
-    body("</p>x", r#"p "x""#);
+    body("<p></p></p>x", r#"p p "x""#);
 }
 
 #[test]
 fn stray_end_tags_do_not_escape_blocks() {
-    body("<div><b>a</div>b", r#"div(b("a")) "b""#);
+    body("<div><b>a</div>b", r#"div(b("a")) b("b")"#);
     body("<div>a</span>b</div>", r#"div("ab")"#);
 }
 
@@ -128,4 +132,83 @@ fn mutated_input_never_panics() {
         }
         parse(&input.iter().collect::<String>());
     }
+}
+
+#[test]
+fn misnested_formatting_is_adopted() {
+    body("<b>1<p>2</b>3</p>", r#"b("1") p(b("2") "3")"#);
+    body("<a>1<div>2<a>3", r#"a("1") div(a("2") a("3"))"#);
+}
+
+#[test]
+fn stray_table_content_goes_before_the_table() {
+    body("<table>a<tr><td>b</table>", r#""a" table(tbody(tr(td("b"))))"#);
+}
+
+#[test]
+fn template_content_is_not_in_the_tree() {
+    let doc = parse("<template><td>x</template>");
+    let template =
+        doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("template"))).unwrap();
+    assert_eq!(doc.children(template).count(), 0);
+    assert_eq!(dump(&doc, doc.attached(template).next().unwrap()), r#"td("x")"#);
+}
+
+#[test]
+fn foreign_elements_have_a_namespace() {
+    let doc = parse("<svg viewbox='0 0 1 1' xlink:href=x><clippath/><foreignobject><p>x</svg><p>");
+    let elements: Vec<_> = doc.descendants(doc.root()).filter_map(|n| doc.element(n)).collect();
+    let find = |name: &str| *elements.iter().find(|e| e.name == name).unwrap();
+    assert_eq!(find("svg").attr("viewBox"), Some("0 0 1 1"));
+    assert_eq!(find("svg").attributes[1].namespace.as_deref(), Some(Namespace::XLINK));
+    assert_eq!(find("clipPath").namespace, Namespace::Svg);
+    assert_eq!(find("p").namespace, Namespace::Html);
+}
+
+#[test]
+fn doctypes_choose_the_mode() {
+    let mode = |html| {
+        let doc = parse(html);
+        doc.kind(doc.root()).mode
+    };
+    assert_eq!(mode("<!DOCTYPE html>"), Mode::NoQuirks);
+    assert_eq!(mode("<p>"), Mode::Quirks);
+    assert_eq!(
+        mode("<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' ''>"),
+        Mode::LimitedQuirks
+    );
+}
+
+#[test]
+fn fragments_depend_on_their_context() {
+    let fragment = |context: &str, html: &str| {
+        let mut doc = Document::new();
+        let node = parse_fragment(&mut doc, &Element::new(context, vec![]), html, Options::default());
+        dump(&doc, node)
+    };
+    assert_eq!(fragment("div", "<td>x</td>"), r#""x""#);
+    assert_eq!(fragment("tr", "<td>x</td>"), r#"td("x")"#);
+    assert_eq!(fragment("textarea", "<b></textarea>"), r#""<b></textarea>""#);
+    let mut doc = Document::new();
+    let bindings = [("a".to_owned(), "urn:a".to_owned())];
+    assert!(parse_xml_fragment(&mut doc, &bindings, "<a:b/>text").is_ok());
+    assert!(parse_xml_fragment(&mut doc, &[], "<a:b/>").is_err());
+}
+
+#[test]
+fn scripts_stop_the_parser_and_may_write() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let html = "<p>1</p><script>a</script><p>4</p>";
+    let mut parser = Parser::new(html, root, Options { scripting: true, ..Options::default() });
+    assert!(matches!(parser.run(&mut doc), Step::Script(_)));
+    assert_eq!(dump(&doc, root), r#"html(head body(p("1") script("a")))"#);
+    parser.enter_script();
+    parser.write("<p>2</p><i");
+    assert_eq!(parser.run(&mut doc), Step::Starved);
+    parser.write(">3");
+    assert_eq!(parser.run(&mut doc), Step::Starved);
+    parser.leave_script();
+    assert_eq!(parser.run(&mut doc), Step::Done);
+    assert_eq!(dump(&doc, root), r#"html(head body(p("1") script("a") p("2") i("3" p("4"))))"#);
 }

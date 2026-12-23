@@ -67,7 +67,7 @@ pub fn svg_size(element: &Element) -> Natural {
         let value = element.attr(name)?.trim();
         value.strip_suffix("px").unwrap_or(value).parse::<f32>().ok().filter(|n| *n >= 0.0 && n.is_finite())
     };
-    let ratio = element.attr("viewbox").and_then(|v| {
+    let ratio = element.attr("viewBox").and_then(|v| {
         let mut size = v.split([' ', ',']).filter(|n| !n.is_empty()).skip(2).map(str::parse::<f32>);
         let (width, height) = (size.next()?.ok()?, size.next()?.ok()?);
         (width > 0.0 && height > 0.0).then_some(width / height)
