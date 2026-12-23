@@ -365,6 +365,7 @@ fn area(area: BoxArea) -> String {
         BoxArea::Padding => "padding-box",
         BoxArea::Content => "content-box",
         BoxArea::Text => "text",
+        BoxArea::All => "no-clip",
     }
     .to_owned()
 }
