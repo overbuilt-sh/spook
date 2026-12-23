@@ -585,3 +585,43 @@ fn only_html_ignores_the_case_of_names() {
     assert_eq!(color("[viewBox] { color: #070000 }"), 7);
     assert_eq!(style_of("P[TITLE] { color: #070000 }", "<p id=t title=a>").color.r, 7);
 }
+
+#[test]
+fn shadow_trees_have_their_own_rules() {
+    let mut document = spook_html::parse(
+        "<x-a class=on part=out><template shadowrootmode=open><p part='one two'>p</p>\
+         <x-b exportparts='deep: far'><template shadowrootmode=open><i part=deep>i</i></template></x-b>\
+         <slot><b>fallback</b></slot></template><p id=light>q</p><em slot=none>none</em></x-a><p>page</p>",
+    );
+    let find = |document: &Document, root: NodeId, name: &str| {
+        let all = document.shadow_including_descendants(root);
+        all.into_iter().find(|n| document.element(*n).is_some_and(|e| e.name == name)).unwrap()
+    };
+    let [host, inner] = ["x-a", "x-b"].map(|name| find(&document, document.root(), name));
+    let [outer_root, inner_root] = [host, inner].map(|n| document.shadow_root(n).unwrap());
+    let [inside, deep] = [find(&document, outer_root, "p"), find(&document, inner_root, "i")];
+    let light = document.element_by_id(document.root(), "light").unwrap();
+    let page = parse_stylesheet(
+        "p { width: 1px } x-a { height: 2px; top: 1px } x-a::part(two) { height: 3px } x-a::part(far) { height: 4px }
+         :host { left: 9px } x-a p[part] { left: 9px } #light { left: 5px }",
+    );
+    let shadow = parse_stylesheet(
+        "p { left: 1px } :host(.on) { width: 7px; height: 9px; top: 5px !important } :host(.off) { left: 9px }
+         .on { left: 9px } :host > p { top: 6px } ::slotted(p) { top: 8px; left: 9px } :host p::slotted(p) { width: 9px }
+         p[part=one] { left: 9px } :host-context(body) i { width: 9px }",
+    );
+    let engine = StyleEngine::with_shadows([&page], [(outer_root, vec![&shadow])]);
+    let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size);
+    let of =
+        |id: NodeId| ["width", "height", "left", "top"].map(|name| styles[&id].value_text(name).unwrap());
+    assert_eq!(of(host), ["7px", "2px", "auto", "5px"]);
+    assert_eq!(of(inside), ["auto", "3px", "1px", "6px"]);
+    assert_eq!(of(light), ["1px", "auto", "5px", "8px"]);
+    assert_eq!(of(deep), ["auto", "4px", "auto", "auto"]);
+    // What is in no slot does not show, nor does what a slot has for want of anything.
+    assert!(!styles.contains_key(&find(&document, host, "em")));
+    let fallback = find(&document, outer_root, "b");
+    assert!(!styles.contains_key(&fallback));
+    document.detach(light);
+    assert_eq!(document.flat_parent(fallback), document.parent(fallback));
+}

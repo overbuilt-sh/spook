@@ -19,7 +19,7 @@ pub struct Loaded {
 
 pub enum Content {
     /// Nothing in there runs scripts, so it is complete.
-    Static(Document, Vec<LoadedSheet>),
+    Static(Box<Document>, Vec<LoadedSheet>),
     /// The page has to parse this itself, as scripts run in between.
     Scripted(String),
 }
@@ -72,7 +72,7 @@ fn parse_as(
         Content::Scripted(markup)
     } else {
         let sheets = sheets::gather(&document, base.as_ref(), url.as_ref(), encoding, &network);
-        Content::Static(document, sheets)
+        Content::Static(document.into(), sheets)
     };
     Loaded { url, content, content_type, encoding, referrer: String::new(), last_modified: None, network }
 }

@@ -183,10 +183,12 @@ impl<'a> Counters<'a> {
         if matches!(walk, Walk::On) {
             walk = self.add_inside(&mut total, node, style);
         }
-        let mut next = self.document.next_sibling(node);
-        while let (Walk::On, Some(sibling)) = (&walk, next) {
+        let document = self.document;
+        let around = document.flat_parent(node).into_iter();
+        let siblings = around.flat_map(|parent| document.flat_children(parent));
+        let mut after = siblings.skip_while(|sibling| *sibling != node).skip(1);
+        while let (Walk::On, Some(sibling)) = (&walk, after.next()) {
             walk = self.add_all(&mut total, sibling);
-            next = self.document.next_sibling(sibling);
         }
         total.sum.saturating_add(total.step)
     }
@@ -236,10 +238,10 @@ impl<'a> Counters<'a> {
         {
             return Walk::Stop;
         }
-        let mut next = self.document.first_child(node);
-        while let Some(child) = next {
+        let document = self.document;
+        for child in document.flat_children(node) {
             match self.add_all(total, child) {
-                Walk::On => next = self.document.next_sibling(child),
+                Walk::On => {}
                 Walk::Leave => return Walk::On,
                 Walk::Stop => return Walk::Stop,
             }

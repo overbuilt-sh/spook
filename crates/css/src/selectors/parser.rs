@@ -1,5 +1,5 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Selector,
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Reach, Selector,
     SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
@@ -121,13 +121,13 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
             cursor.skip_whitespace();
         }
         // Nothing is inside of a pseudo-element.
-        if subject.pseudo_element.is_some() {
+        if subject.pseudo_element.is_some() || subject.reach.is_some() {
             return None;
         }
         let next = parse_compound(&mut cursor, place)?;
         ancestry.push((combinator, std::mem::replace(&mut subject, next)));
     }
-    if place.depth > 0 && subject.pseudo_element.is_some() {
+    if place.depth > 0 && (subject.pseudo_element.is_some() || subject.reach.is_some()) {
         return None;
     }
     ancestry.reverse();
@@ -148,6 +148,12 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
     }
     loop {
         match cursor.peek() {
+            // Only the state of something elsewhere is known.
+            Some(Token::Hash(_) | Token::Delim('.' | '&') | Token::OpenSquare)
+                if compound.reach.is_some() =>
+            {
+                return None;
+            }
             Some(Token::Hash(id)) => {
                 compound.ids.push(id.clone());
                 cursor.next();
@@ -170,12 +176,22 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
             }
             Some(Token::Colon) => {
                 cursor.next();
-                if let Some(element) = parse_pseudo_element(cursor)? {
+                if let Some(reach) = parse_reach(cursor, place)? {
+                    if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
+                        return None;
+                    }
+                } else if let Some(element) = parse_pseudo_element(cursor)? {
                     if compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
                 } else {
-                    compound.pseudo_classes.push(parse_pseudo(cursor, place)?);
+                    let pseudo = parse_pseudo(cursor, place)?;
+                    let reach = compound.reach.as_deref_mut().filter(|_| compound.pseudo_element.is_none());
+                    match reach {
+                        Some(Reach::Part { state, .. }) if is_about_itself(&pseudo) => state.push(pseudo),
+                        Some(_) => return None,
+                        None => compound.pseudo_classes.push(pseudo),
+                    }
                 }
             }
             _ => return any.then_some(compound),
@@ -220,6 +236,59 @@ fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
     Some(selector)
 }
 
+/// Whether a pseudo-class says nothing about what is around an element:
+/// <https://drafts.csswg.org/css-shadow-parts/#part>
+fn is_about_itself(pseudo: &PseudoClass) -> bool {
+    match pseudo {
+        PseudoClass::Lang(_) | PseudoClass::Dir(_) | PseudoClass::State(_) | PseudoClass::Never => true,
+        PseudoClass::Link | PseudoClass::Heading(_) => true,
+        PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
+            list.0.iter().all(|selector| {
+                let own = &selector.subject;
+                let is_bare = own.tag.is_none() && own.ids.is_empty() && own.classes.is_empty();
+                is_bare
+                    && own.attributes.is_empty()
+                    && selector.ancestry.is_empty()
+                    && own.pseudo_classes.iter().all(is_about_itself)
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Reads what follows the first colon if it leads to other trees. The outer
+/// `None` means that it is not valid.
+fn parse_reach(cursor: &mut Cursor, place: Place) -> Option<Option<Reach>> {
+    let mut ahead = *cursor;
+    if !ahead.eat(&Token::Colon) {
+        return Some(None);
+    }
+    let Some(Token::Function(name)) = ahead.next() else { return Some(None) };
+    let mut body = ahead.block(&Token::CloseParen);
+    let reach = match name.to_ascii_lowercase().as_str() {
+        "slotted" => Reach::Slotted(parse_one_compound(body, place.inside()?)?),
+        "part" => {
+            let mut names = Vec::new();
+            body.trim();
+            while !body.is_empty() {
+                let Some(Token::Ident(name)) = body.next() else { return None };
+                names.push(name.clone());
+                body.skip_whitespace();
+            }
+            (!names.is_empty()).then_some(Reach::Part { names, state: Vec::new() })?
+        }
+        _ => return Some(None),
+    };
+    *cursor = ahead;
+    Some(Some(reach))
+}
+
+/// A selector for one element, whatever is around it.
+fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
+    let list = parse_nested(cursor, place)?;
+    (list.0.len() == 1 && list.0[0].ancestry.is_empty()).then_some(list)
+}
+
 /// Reads what follows the first colon if it is a pseudo-element. The outer
 /// `None` means that it is not valid.
 fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
@@ -253,7 +322,7 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
         Token::Function(name) if double => {
             ahead.block(&Token::CloseParen);
             match name.to_ascii_lowercase().as_str() {
-                "highlight" | "part" | "slotted" | "cue" => PseudoElement::Other,
+                "highlight" | "cue" => PseudoElement::Other,
                 name if name.starts_with("view-transition") => PseudoElement::Other,
                 _ => return None,
             }
@@ -281,9 +350,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "only-of-type" => PseudoClass::OnlyOfType,
                 "heading" => PseudoClass::Heading(Vec::new()),
                 "visited" => PseudoClass::Never,
-                // Only means something in the style sheets of a shadow tree,
-                // which do not take part in the cascade yet.
-                "host" => PseudoClass::Never,
+                "host" => PseudoClass::Host(None),
                 "hover" => PseudoClass::State(State::Hover),
                 "active" => PseudoClass::State(State::Active),
                 "focus" => PseudoClass::State(State::Focus),
@@ -311,11 +378,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             let body = cursor.block(&Token::CloseParen);
             let inside = place.inside()?;
             Some(match name.to_ascii_lowercase().as_str() {
-                "host" | "host-context" => {
-                    let list = parse_nested(body, inside)?;
-                    let compound = list.0.len() == 1 && list.0[0].ancestry.is_empty();
-                    compound.then_some(PseudoClass::Never)?
-                }
+                "host" => PseudoClass::Host(Some(parse_one_compound(body, inside)?)),
+                "host-context" => PseudoClass::HostContext(parse_one_compound(body, inside)?),
                 "heading" => {
                     let level = |mut part: Cursor| {
                         part.trim();

@@ -6,11 +6,11 @@ pub mod command;
 pub mod dialog;
 pub mod popover;
 
-use crate::dom::{events, shadow};
+use crate::dom::events;
 use crate::webidl::Cx;
 use close_watcher::CloseWatcher;
 use popover::Mode;
-use spook_dom::{Document, NodeData, NodeId};
+use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -101,21 +101,9 @@ fn top_layer(cx: &Cx, document: NodeId) -> Vec<NodeId> {
     tree.top_layer().iter().copied().filter(|n| tree.owner(*n) == document).collect()
 }
 
-/// The parent of a node as it is shown:
-/// <https://drafts.csswg.org/css-shadow-1/#flat-tree>
-fn flat_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
-    if let Some(slot) = shadow::assigned_slot(cx, node, false) {
-        return Some(slot);
-    }
-    let document = cx.world.document.borrow();
-    match document.data(document.parent(node)?) {
-        Some(NodeData::ShadowRoot { host, .. }) => Some(*host),
-        _ => document.parent(node),
-    }
-}
-
+/// A node and what it shows in.
 fn flat_ancestors(cx: &Cx, node: NodeId) -> impl Iterator<Item = NodeId> {
-    std::iter::successors(Some(node), move |node| flat_parent(cx, *node))
+    cx.world.document.borrow().flat_ancestors(node).collect::<Vec<_>>().into_iter()
 }
 
 /// What has the focus in the document of a node.

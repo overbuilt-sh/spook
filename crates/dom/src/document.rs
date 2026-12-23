@@ -1,5 +1,7 @@
+use crate::flat::Slots;
 use crate::{Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 struct Node {
@@ -43,9 +45,14 @@ pub struct Document {
     root: NodeId,
     /// The document that new nodes belong to.
     current: NodeId,
-    version: u64,
+    pub(crate) version: u64,
     interaction: Interaction,
     top_layer: Vec<NodeId>,
+    pub(crate) shadow_roots: Vec<NodeId>,
+    /// What scripts put in slots.
+    pub(crate) manual_slots: Vec<(NodeId, Vec<NodeId>)>,
+    /// What was in slots in a version.
+    pub(crate) slots_cache: Mutex<Option<(u64, Arc<Slots>)>>,
 }
 
 impl Default for Document {
@@ -64,6 +71,9 @@ impl Document {
             version: 0,
             interaction: Interaction::default(),
             top_layer: Vec::new(),
+            shadow_roots: Vec::new(),
+            manual_slots: Vec::new(),
+            slots_cache: Mutex::default(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -114,10 +124,7 @@ impl Document {
             if modal == Some(&node) {
                 return false;
             }
-            next = match self.data(node) {
-                Some(NodeData::ShadowRoot { host, .. }) => Some(*host),
-                _ => self.parent(node),
-            };
+            next = self.flat_parent(node);
         }
         modal.is_some()
     }
@@ -141,6 +148,15 @@ impl Document {
     }
 
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
+        let id = self.add(data);
+        if is_shadow_root {
+            self.shadow_roots.push(id);
+        }
+        id
+    }
+
+    fn add(&mut self, data: NodeData) -> NodeId {
         self.version += 1;
         let node = Node {
             data,
@@ -610,6 +626,12 @@ impl Document {
             slot.generation = slot.generation.wrapping_add(1);
             self.free.push(id.index);
         }
+        let mut roots = std::mem::take(&mut self.shadow_roots);
+        roots.retain(|root| self.contains(*root));
+        self.shadow_roots = roots;
+        let mut slots = std::mem::take(&mut self.manual_slots);
+        slots.retain(|(slot, _)| self.contains(*slot));
+        self.manual_slots = slots;
     }
 }
 

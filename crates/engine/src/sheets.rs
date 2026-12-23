@@ -40,6 +40,8 @@ enum Content {
 /// A sheet whose text is there, or could not be loaded.
 pub struct LoadedSheet {
     node: NodeId,
+    /// The shadow root that it is in, if any.
+    shadow: Option<NodeId>,
     source: Source,
     texts: Option<Vec<StyleText>>,
 }
@@ -68,7 +70,11 @@ impl Source {
 /// The style sheets a document asks for, in order.
 fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, Source)> {
     let mut found = Vec::new();
-    for node in document.descendants(root) {
+    let nodes: Vec<NodeId> = match document.has_shadow_trees() {
+        true => document.shadow_including_descendants(root),
+        false => document.descendants(root).collect(),
+    };
+    for node in nodes {
         let Some(element) = document.element(node) else { continue };
         let content = match element.name.as_str() {
             "style" if is_css(element) => Some(Content::Inline(document.text_content(node))),
@@ -117,7 +123,8 @@ pub fn gather(
             .into_iter()
             .map(|(node, source, texts)| {
                 let texts = texts.unwrap_or_else(|task| task?.join().ok()?);
-                LoadedSheet { node, source, texts }
+                let shadow = shadow_of(document, node);
+                LoadedSheet { node, shadow, source, texts }
             })
             .collect()
     })
@@ -139,6 +146,7 @@ enum State {
 
 struct Sheet {
     node: NodeId,
+    shadow: Option<NodeId>,
     source: Source,
     state: State,
 }
@@ -163,7 +171,10 @@ impl Sheets {
     ) -> Self {
         let sheets = loaded
             .into_iter()
-            .map(|LoadedSheet { node, source, texts }| Sheet { node, source, state: ready(texts) })
+            .map(|LoadedSheet { node, shadow, source, texts }| {
+                let state = ready(texts);
+                Sheet { node, shadow, source, state }
+            })
             .collect();
         let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
         Self {
@@ -180,9 +191,22 @@ impl Sheets {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
         for (node, source) in find(document, root, base) {
-            if let Some(known) = old.iter().position(|sheet| sheet.node == node && sheet.source == source) {
+            let shadow = shadow_of(document, node);
+            let is_same =
+                |sheet: &Sheet| (sheet.node, sheet.shadow) == (node, shadow) && sheet.source == source;
+            if let Some(known) = old.iter().position(is_same) {
                 changed |= known != 0;
                 self.sheets.push(old.remove(known));
+                continue;
+            }
+            // Many shadow trees have the same style sheet.
+            let twin = self.sheets.iter().filter(|_| shadow.is_some()).find_map(|sheet| match &sheet.state {
+                State::Ready(sheets) if sheet.source == source => Some(sheets.clone()),
+                _ => None,
+            });
+            if let Some(sheets) = twin {
+                changed = true;
+                self.sheets.push(Sheet { node, shadow, source, state: State::Ready(sheets) });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
@@ -202,7 +226,7 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, source, state });
+            self.sheets.push(Sheet { node, shadow, source, state });
         }
         if changed || !old.is_empty() {
             self.changed();
@@ -254,14 +278,33 @@ impl Sheets {
     pub fn engine(&mut self) -> Rc<StyleEngine> {
         let sheets = &self.sheets;
         let engine = self.engine.get_or_insert_with(|| {
-            let ready = sheets.iter().filter_map(|sheet| match &sheet.state {
-                State::Ready(sheets) => Some(sheets.iter()),
-                _ => None,
-            });
-            Rc::new(StyleEngine::new(ready.flatten()))
+            let of = |shadow: Option<NodeId>| {
+                let own = sheets.iter().filter(move |sheet| sheet.shadow == shadow);
+                own.filter_map(|sheet| match &sheet.state {
+                    State::Ready(sheets) => Some(sheets.iter()),
+                    _ => None,
+                })
+                .flatten()
+            };
+            let mut shadows: Vec<(NodeId, Vec<&Stylesheet>)> = Vec::new();
+            for (shadow, sheet) in sheets.iter().filter_map(|sheet| Some((sheet.shadow?, sheet))) {
+                let State::Ready(parsed) = &sheet.state else { continue };
+                // Those of a tree follow each other, unless trees are nested.
+                match shadows.iter_mut().rev().find(|(root, _)| *root == shadow) {
+                    Some((_, all)) => all.extend(parsed.iter()),
+                    None => shadows.push((shadow, parsed.iter().collect())),
+                }
+            }
+            Rc::new(StyleEngine::with_shadows(of(None), shadows))
         });
         engine.clone()
     }
+}
+
+/// The shadow root that a node is in.
+fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
+    let root = document.root_of(node);
+    document.host(root).map(|_| root)
 }
 
 fn ready(texts: Option<Vec<StyleText>>) -> State {

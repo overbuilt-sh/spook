@@ -197,10 +197,7 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
         let display = style(cx, node, "display");
         let around: Vec<NodeId> = {
             let document = cx.world.document.borrow();
-            std::iter::once(node)
-                .chain(document.ancestors(node))
-                .filter(|n| document.element(*n).is_some())
-                .collect()
+            document.flat_ancestors(node).filter(|n| document.element(*n).is_some()).collect()
         };
         let is_visible = !matches!(display.as_str(), "" | "none" | "contents")
             && around.iter().all(|n| style(cx, *n, "display") != "none")
@@ -255,9 +252,13 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     let is_static = style(cx, node, "position") == "static";
     let ancestors: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        document.ancestors(node).filter(|n| document.element(*n).is_some()).collect()
+        document.flat_ancestors(node).skip(1).filter(|n| document.element(*n).is_some()).collect()
     };
-    ancestors.into_iter().find(|n| {
+    let is_visible_from_here = |n: NodeId| {
+        let document = cx.world.document.borrow();
+        document.is_shadow_including_ancestor(document.root_of(n), node)
+    };
+    ancestors.into_iter().filter(|n| is_visible_from_here(*n)).find(|n| {
         style(cx, *n, "position") != "static"
             || is(*n, &["body"])
             || (is_static && is(*n, &["td", "th", "table"]))

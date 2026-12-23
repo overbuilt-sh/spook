@@ -142,7 +142,8 @@ pub fn parse(html: &str) -> Document {
 
 /// Parses a complete document into an empty document node, without running scripts.
 pub fn parse_into(html: &str, document: &mut Document, target: NodeId) {
-    let mut parser = Parser::new(html, target, Options::default());
+    let options = Options { shadow_roots: true, scripting: false };
+    let mut parser = Parser::new(html, target, options);
     while parser.run(document) != Step::Done {}
 }
 

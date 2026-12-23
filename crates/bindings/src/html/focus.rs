@@ -83,10 +83,7 @@ fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
         {
             return false;
         }
-        std::iter::once(node)
-            .chain(document.ancestors(node))
-            .filter(|n| document.element(*n).is_some())
-            .collect()
+        document.flat_ancestors(node).filter(|n| document.element(*n).is_some()).collect()
     };
     super::is_shown(cx, node)
         && around.iter().all(|n| {

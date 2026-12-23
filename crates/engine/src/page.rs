@@ -557,7 +557,7 @@ impl Page {
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let shown = match content {
             Content::Static(document, sheets) => {
-                Shown::new(id, View::new(setup, document, sheets, url, network), goal)
+                Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
             }
             Content::Scripted(markup) => {
                 let origin =

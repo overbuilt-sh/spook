@@ -3,7 +3,7 @@
 mod matching;
 mod parser;
 
-pub use matching::{Tree, matches};
+pub use matching::{Tree, matches, matches_around, matches_states};
 pub use parser::{parse_nested_selectors, parse_selector_list, parse_selectors, supports_selector, uses_has};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -79,8 +79,24 @@ pub enum PseudoClass {
     /// Whether text runs from right to left.
     Dir(bool),
     State(State),
+    /// The element that the shadow tree of the style sheet belongs to, if it
+    /// matches this: <https://drafts.csswg.org/css-scoping/#host-selector>
+    Host(Option<SelectorList>),
+    /// The same, if it or something around it matches this.
+    HostContext(SelectorList),
     /// Valid, but never true: `:visited` tells nobody anything.
     Never,
+}
+
+impl PseudoClass {
+    fn names_host(&self) -> bool {
+        match self {
+            Self::Host(_) | Self::HostContext(_) | Self::Nesting(None) | Self::State(State::Scope) => true,
+            Self::Is(list) | Self::Where(list) => list.0.iter().any(|s| s.subject.names_host()),
+            Self::Nesting(Some(list)) => list.0.iter().any(|s| s.subject.names_host()),
+            _ => false,
+        }
+    }
 }
 
 /// What an element is like at the moment, which its attributes may not show.
@@ -131,7 +147,17 @@ pub struct Compound {
     pub attributes: Vec<AttributeSelector>,
     pub pseudo_classes: Vec<PseudoClass>,
     /// Only in the subject of a selector.
+    pub reach: Option<Box<Reach>>,
     pub pseudo_element: Option<PseudoElement>,
+}
+
+/// Elements of another tree, which the rest of a compound leads to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reach {
+    /// What is in a slot: <https://drafts.csswg.org/css-scoping/#slotted-pseudo>
+    Slotted(SelectorList),
+    /// <https://drafts.csswg.org/css-shadow-parts/#part>
+    Part { names: Vec<String>, state: Vec<PseudoClass> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,7 +179,7 @@ impl SelectorList {
 
     /// Those that are not for a pseudo-element.
     fn elements(&self) -> impl Iterator<Item = &Selector> {
-        self.0.iter().filter(|s| s.subject.pseudo_element.is_none())
+        self.0.iter().filter(|s| s.subject.pseudo_element.is_none() && s.subject.reach.is_none())
     }
 
     fn max_specificity(&self) -> Specificity {
@@ -168,7 +194,12 @@ impl Compound {
             (self.classes.len() + self.attributes.len()) as u32,
             u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some()),
         );
-        self.pseudo_classes.iter().fold(simple, |sum, pseudo| {
+        let (inside, state) = match self.reach.as_deref() {
+            Some(Reach::Slotted(list)) => (list.max_specificity().plus(Specificity(0, 0, 1)), [].as_slice()),
+            Some(Reach::Part { state, .. }) => (Specificity(0, 0, 1), state.as_slice()),
+            None => (Specificity::default(), [].as_slice()),
+        };
+        self.pseudo_classes.iter().chain(state).fold(simple.plus(inside), |sum, pseudo| {
             sum.plus(match pseudo {
                 PseudoClass::Not(list) | PseudoClass::Is(list) => list.max_specificity(),
                 PseudoClass::Where(_) | PseudoClass::Nesting(None) => Specificity::default(),
@@ -177,8 +208,17 @@ impl Compound {
                 }
                 PseudoClass::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or_default(),
                 PseudoClass::Nth { of: Some(list), .. } => Specificity(0, 1, 0).plus(list.max_specificity()),
+                PseudoClass::Host(Some(list)) | PseudoClass::HostContext(list) => {
+                    Specificity(0, 1, 0).plus(list.max_specificity())
+                }
                 _ => Specificity(0, 1, 0),
             })
         })
+    }
+
+    /// Whether this can match the element that a shadow tree belongs to from
+    /// inside, which only few selectors can.
+    pub fn names_host(&self) -> bool {
+        self.pseudo_classes.iter().any(PseudoClass::names_host)
     }
 }

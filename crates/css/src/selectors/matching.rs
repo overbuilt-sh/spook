@@ -3,7 +3,7 @@ use super::{
 };
 use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -17,11 +17,16 @@ pub struct Tree<'a> {
     having: RefCell<HashMap<(*const Selector, NodeId), Found>>,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
-    nesting: RefCell<HashMap<(*const SelectorList, NodeId), bool>>,
+    nesting: RefCell<HashMap<Nested, bool>>,
+    /// The element whose shadow tree has the style sheet that a selector is
+    /// from. From in there it is not like other elements.
+    host: Cell<Option<NodeId>>,
     /// What `:scope` stands for, if not the root element.
     scope: Option<NodeId>,
 }
 
+/// The selectors, the element, and the host that they are seen from.
+type Nested = (*const SelectorList, NodeId, Option<NodeId>);
 type Found = Rc<HashSet<NodeId>>;
 
 /// Which siblings a position counts.
@@ -47,6 +52,7 @@ impl<'a> Tree<'a> {
             positions: RefCell::default(),
             having: RefCell::default(),
             nesting: RefCell::default(),
+            host: Cell::new(None),
             scope: None,
         }
     }
@@ -54,6 +60,29 @@ impl<'a> Tree<'a> {
     /// For looking up elements from a node.
     pub fn scoped(document: &'a Document, node: NodeId) -> Self {
         Self { scope: document.element(node).map(|_| node), ..Self::new(document) }
+    }
+
+    /// Matches selectors from the style sheets of an element's shadow tree.
+    pub fn seen_from<T>(&self, host: Option<NodeId>, find: impl FnOnce() -> T) -> T {
+        let before = self.host.replace(host);
+        let found = find();
+        self.host.set(before);
+        found
+    }
+
+    /// The element around one. The top of a shadow tree is in its host.
+    fn outer(&self, id: NodeId) -> Option<NodeId> {
+        let host = self.host.get();
+        if host == Some(id) {
+            return None;
+        }
+        let parent = self.parent(id)?;
+        if self.element(parent).is_some() { Some(parent) } else { host.filter(|_| self.host(parent) == host) }
+    }
+
+    /// The element before one. A host has nothing next to it.
+    fn before_it(&self, id: NodeId) -> Option<NodeId> {
+        if self.host.get() == Some(id) { None } else { self.previous_element(id) }
     }
 
     /// Counts from one, from either end, and maybe only elements of the same
@@ -93,7 +122,8 @@ impl<'a> Tree<'a> {
     /// elements that this is true for at once, from the subject back to where
     /// the selector starts, so that it takes no longer for many of them.
     fn has(&self, id: NodeId, (first, selector): &(Combinator, Selector)) -> bool {
-        let top = self.ancestors(id).last().unwrap_or(id);
+        let is_host = self.host.get() == Some(id);
+        let top = self.shadow_root(id).filter(|_| is_host).unwrap_or_else(|| self.root_of(id));
         let key = (std::ptr::from_ref(selector), top);
         if let Some(known) = self.having.borrow().get(&key) {
             return known.contains(&id);
@@ -117,8 +147,8 @@ impl<'a> Tree<'a> {
         for id in elements {
             let mut current = *id;
             while let Some(next) = match combinator {
-                Combinator::Descendant | Combinator::Child => self.parent_element(current),
-                Combinator::NextSibling | Combinator::SubsequentSibling => self.previous_element(current),
+                Combinator::Descendant | Combinator::Child => self.outer(current),
+                Combinator::NextSibling | Combinator::SubsequentSibling => self.before_it(current),
             } {
                 // What is before a known one is known as well.
                 let is_new = found.insert(next);
@@ -147,6 +177,11 @@ enum Outcome {
 }
 
 pub fn matches(selector: &Selector, document: &Tree, id: NodeId) -> bool {
+    selector.subject.reach.is_none() && matches_around(selector, document, id)
+}
+
+/// The same for all of a selector but what it finds in another tree.
+pub fn matches_around(selector: &Selector, document: &Tree, id: NodeId) -> bool {
     matches_compound(&selector.subject, document, id)
         && match_ancestry(&selector.ancestry, document, id) == Outcome::Matched
 }
@@ -158,8 +193,7 @@ fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Tree, id: Node
     let sibling = matches!(combinator, Combinator::NextSibling | Combinator::SubsequentSibling);
     let mut current = id;
     loop {
-        let next =
-            if sibling { document.previous_element(current) } else { document.parent_element(current) };
+        let next = if sibling { document.before_it(current) } else { document.outer(current) };
         let Some(next) = next else {
             return if sibling { Outcome::NoSibling } else { Outcome::NoAncestor };
         };
@@ -178,7 +212,16 @@ fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Tree, id: Node
     }
 }
 
+pub fn matches_states(states: &[PseudoClass], document: &Tree, id: NodeId) -> bool {
+    document
+        .element(id)
+        .is_some_and(|element| states.iter().all(|p| matches_pseudo(p, document, id, element)))
+}
+
 fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
+    if document.host.get() == Some(id) {
+        return matches_host(compound, document, id);
+    }
     let Some(element) = document.element(id) else { return false };
     compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name)
         && compound.ids.iter().all(|i| element.attr("id") == Some(i))
@@ -194,6 +237,30 @@ fn named<'a>(name: &'a str, element: &Element) -> Cow<'a, str> {
         return name.to_ascii_lowercase().into();
     }
     name.into()
+}
+
+/// From inside its shadow tree, an element has no features of its own:
+/// <https://drafts.csswg.org/css-scoping/#host-element-in-tree>
+fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
+    let is_bare = compound.tag.is_none()
+        && compound.ids.is_empty()
+        && compound.classes.is_empty()
+        && compound.attributes.is_empty();
+    let outside = |list: &SelectorList, id| document.seen_from(None, || list.matches(document, id));
+    is_bare
+        && compound.names_host()
+        && compound.pseudo_classes.iter().all(|pseudo| match pseudo {
+            PseudoClass::Host(None) | PseudoClass::Nesting(None) | PseudoClass::State(State::Scope) => true,
+            PseudoClass::Host(Some(list)) => outside(list, id),
+            PseudoClass::HostContext(list) => {
+                document.flat_ancestors(id).any(|n| document.element(n).is_some() && outside(list, n))
+            }
+            PseudoClass::Is(list) | PseudoClass::Where(list) => list.matches(document, id),
+            PseudoClass::Nesting(Some(list)) => list.matches(document, id),
+            PseudoClass::Not(list) => !list.matches(document, id),
+            PseudoClass::Has(list) => list.iter().any(|relative| document.has(id, relative)),
+            _ => false,
+        })
 }
 
 fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
@@ -219,7 +286,7 @@ fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
 
 fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &Element) -> bool {
     match pseudo {
-        PseudoClass::Never => false,
+        PseudoClass::Never | PseudoClass::Host(_) | PseudoClass::HostContext(_) => false,
         PseudoClass::State(state) => matches_state(*state, document, id, element),
         PseudoClass::Dir(rtl) => document.is_rtl(id) == *rtl,
         PseudoClass::Lang(ranges) => {
@@ -253,7 +320,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
         PseudoClass::Nesting(None) => matches_state(State::Scope, document, id, element),
         PseudoClass::Nesting(Some(list)) => {
-            let key = (Rc::as_ptr(list), id);
+            let key = (Rc::as_ptr(list), id, document.host.get());
             let known = document.nesting.borrow().get(&key).copied();
             known.unwrap_or_else(|| {
                 let is_match = list.matches(document, id);
@@ -273,7 +340,7 @@ fn is_root(document: &Document, id: NodeId) -> bool {
 /// <https://html.spec.whatwg.org/multipage/semantics-other.html#pseudo-classes>
 fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -> bool {
     let now = document.interaction();
-    let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.is_inclusive_descendant(n, id));
+    let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.flat_ancestors(n).any(|n| n == id));
     let is_html = element.namespace == Namespace::Html;
     let is_one = |names: &[&str]| is_html && names.contains(&element.name.as_str());
     let can_be_disabled =
@@ -287,11 +354,18 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         let editable = around.find_map(|n| document.element(n)?.attr("contenteditable"));
         editable.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
     };
+    // An element has the focus if something in its shadow tree does.
+    let is_focused = || {
+        let root = document.shadow_root(id);
+        let has =
+            |n: NodeId| n == id || root.is_some_and(|root| document.is_shadow_including_ancestor(root, n));
+        now.focused.is_some_and(has)
+    };
     match state {
         State::Hover => around(now.hovered),
         State::Active => around(now.active),
-        State::Focus => now.focused == Some(id),
-        State::FocusVisible => now.focused == Some(id) && now.focus_visible,
+        State::Focus => is_focused(),
+        State::FocusVisible => is_focused() && now.focus_visible,
         State::FocusWithin => around(now.focused),
         State::Target => now.target == Some(id),
         State::Checked => {

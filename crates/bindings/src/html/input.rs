@@ -150,7 +150,7 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
     let chain = |cx: &Cx, node: Option<NodeId>| -> Vec<NodeId> {
         let document = cx.world.document.borrow();
-        let all = node.into_iter().flat_map(|n| std::iter::once(n).chain(document.ancestors(n)));
+        let all = node.into_iter().flat_map(|n| document.flat_ancestors(n));
         all.filter(|n| document.element(*n).is_some()).collect()
     };
     let (left, entered) = (chain(cx, old), chain(cx, new));
@@ -265,7 +265,7 @@ fn is_outside(cx: &Cx, node: NodeId, mouse: Mouse) -> bool {
 fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u32>) {
     let around: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        std::iter::once(target).chain(document.ancestors(target)).collect()
+        document.flat_ancestors(target).collect()
     };
     let new = around.into_iter().find(|n| focus::is_focusable(cx, *n));
     // A label gives the focus to its control only once it is clicked.
@@ -329,9 +329,8 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
         // A click is for what the mouse was over both times.
         let clicked = pressed.zip(target).and_then(|(a, b)| {
             let document = cx.world.document.borrow();
-            std::iter::once(a)
-                .chain(document.ancestors(a))
-                .find(|n| document.is_inclusive_descendant(b, *n) && document.element(*n).is_some())
+            let around: Vec<NodeId> = document.flat_ancestors(b).collect();
+            document.flat_ancestors(a).find(|n| around.contains(n) && document.element(*n).is_some())
         });
         let Some(clicked) = clicked.filter(|n| !is_blocked(cx, *n)) else { return };
         match mouse.button {

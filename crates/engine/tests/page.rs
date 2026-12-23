@@ -821,3 +821,27 @@ fn dialogs_and_popovers_are_on_top() {
     page.click(150.0, 50.0);
     assert_eq!(pixel(&mut page, 30, 70), green);
 }
+
+#[test]
+fn shadow_trees_show() {
+    let html = "<style>body{margin:0} b{display:block;height:20px;background:#00f}</style>\
+                <x-a><template shadowrootmode=open><style>:host{display:block;border-top:20px solid red}\
+                b{display:block;height:20px;background:#0f0}</style><b></b><slot></slot></template><b></b></x-a>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    let colors = |page: &mut Page| [10, 30, 50, 70].map(|y| pixel(page, 10, y));
+    let [red, green, blue, white] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]];
+    assert_eq!(colors(&mut page), [red, green, blue, white]);
+    let scripted = format!(
+        "{html}<script>const x = document.querySelector('x-a'), root = x.shadowRoot, said = []</script>"
+    );
+    page.load_html(&scripted, None);
+    page.wait();
+    assert_eq!(colors(&mut page), [red, green, blue, white]);
+    page.evaluate("root.addEventListener('click', e => said.push(e.target.localName)); x.onclick = e => said.push(e.target.localName)").unwrap();
+    page.click(10.0, 30.0);
+    page.click(10.0, 50.0);
+    assert_eq!(page.evaluate("said.join()").as_deref(), Ok("b,x-a,b,b"));
+    page.evaluate("root.querySelector('style').textContent = ':host{display:block}'; x.append(x.firstElementChild.cloneNode())").unwrap();
+    assert_eq!(colors(&mut page), [blue, blue, white, white]);
+}

@@ -114,29 +114,20 @@ pub fn assigned_slot(cx: &Cx, node: NodeId, only_open: bool) -> Option<NodeId> {
     if only_open && !options.open {
         return None;
     }
-    if options.manual_slots {
-        let assigned = cx.world.manual_slots.borrow();
-        return document
-            .descendants(root)
-            .find(|slot| assigned.iter().any(|(s, nodes)| s == slot && nodes.contains(&node)));
-    }
-    let name = document.element(node).and_then(|e| e.attr("slot")).unwrap_or("");
-    document.descendants(root).find(|n| {
-        document.element(*n).is_some_and(|e| e.is_html("slot") && e.attr("name").unwrap_or("") == name)
-    })
+    document.slot_of(node)
 }
 
 /// <https://dom.spec.whatwg.org/#find-slotables>, or what is in the slot
 /// itself if nothing is assigned and `fallback` is set.
 pub fn assigned_nodes(cx: &Cx, slot: NodeId, flatten: bool) -> Vec<NodeId> {
-    let host = {
+    let is_in_shadow_tree = {
         let document = cx.world.document.borrow();
-        host_of(&document, document.root_of(slot))
+        document.host(document.root_of(slot)).is_some()
     };
-    let Some(host) = host else { return Vec::new() };
-    let children: Vec<NodeId> = cx.world.document.borrow().children(host).collect();
-    let assigned: Vec<NodeId> =
-        children.into_iter().filter(|n| assigned_slot(cx, *n, false) == Some(slot)).collect();
+    if !is_in_shadow_tree {
+        return Vec::new();
+    }
+    let assigned = cx.world.document.borrow().slotted(slot);
     if !flatten {
         return assigned;
     }
@@ -211,9 +202,6 @@ pub fn assigned(cx: &mut Cx, only_elements: bool) -> JsResult {
 pub fn assign(cx: &mut Cx) -> JsResult {
     let slot = cx.this_node()?;
     let nodes = (0..cx.arg_count()).map(|index| cx.node(index)).collect::<JsResult<Vec<_>>>()?;
-    let mut all = cx.world.manual_slots.borrow_mut();
-    all.retain(|(known, _)| *known != slot);
-    all.iter_mut().for_each(|(_, known)| known.retain(|n| !nodes.contains(n)));
-    all.push((slot, nodes));
+    cx.world.document.borrow_mut().assign(slot, nodes);
     Ok(Value::Undefined)
 }

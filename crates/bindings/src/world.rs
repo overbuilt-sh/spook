@@ -112,8 +112,6 @@ pub struct World {
 
     pub observers: Observers,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
-    /// Nodes that scripts assigned to slots.
-    pub manual_slots: RefCell<Vec<(NodeId, Vec<NodeId>)>>,
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub surfaces: Surfaces,
@@ -236,7 +234,6 @@ impl World {
             stops: Cell::new(0),
             observers: Observers::default(),
             ranges: RefCell::default(),
-            manual_slots: RefCell::default(),
             slot_signals: Signals::default(),
             iterators_over: RefCell::default(),
             surfaces: Surfaces::default(),
@@ -612,7 +609,6 @@ impl World {
             self.documents.borrow_mut().remove(root);
         }
         *doomed = unused;
-        self.manual_slots.borrow_mut().retain(|(slot, _)| document.contains(*slot));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);

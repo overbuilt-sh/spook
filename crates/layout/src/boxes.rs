@@ -302,7 +302,7 @@ impl Builder<'_> {
                 if let Some(style) = part(|parts| &parts.before) {
                     self.child(Source::Generated(id), &style, open, items);
                 }
-                for child in document.children(id) {
+                for child in document.flat_children(id) {
                     if let Some(text) = document.text(child) {
                         self.text(text, id, style, items);
                     } else if let Some(style) = self.styles.get(&child) {
