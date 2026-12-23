@@ -433,6 +433,14 @@ pub fn numbering_systems_of(locale: &str) -> Vec<Option<String>> {
     [Some(default)].into_iter().chain(others).collect()
 }
 
+/// The numbering systems in common use, the default first.
+pub fn common_numbering_systems(locale: &str) -> Vec<String> {
+    let numbers = Section::open("numbers", locale);
+    let (default, native) = (numbers.text("default"), numbers.text("native"));
+    let native = Some(native).filter(|native| !native.is_empty() && *native != default);
+    [default].into_iter().chain(native).map(str::to_owned).collect()
+}
+
 thread_local! {
     static CURRENCIES: OnceCell<Vec<String>> = const { OnceCell::new() };
 }

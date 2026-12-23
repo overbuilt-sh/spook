@@ -64,8 +64,10 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
             ("getNumberingSystems", 0, |vm, call| {
                 list(vm, call, "nu", |l| {
                     let found = locale::lookup(l).map(|name| locale::data_locale(&name));
-                    let systems = found.map(|name| locale::numbering_systems_of(&name)).unwrap_or_default();
-                    [systems.into_iter().next().flatten().unwrap_or_else(|| "latn".to_owned())]
+                    found.map_or_else(
+                        || vec!["latn".to_owned()],
+                        |name| locale::common_numbering_systems(&name),
+                    )
                 })
             }),
             ("getTextInfo", 0, |vm, call| {
