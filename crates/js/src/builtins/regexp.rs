@@ -808,6 +808,9 @@ fn symbol_replace(vm: &mut Vm, call: &Call) -> JsResult {
         if position >= end {
             out.push_range(&text, end, position);
             out.push(&piece.finish());
+            if out.len() > crate::heap::MAX_STRING {
+                return vm.throw_range("Invalid string length");
+            }
             end = (position + matched.len()).min(text.len());
         }
     }

@@ -614,8 +614,10 @@ impl Substitution<'_> {
                     at -= 1;
                 }
             }
+            // A short template can ask for more text than there is memory.
+            check_length(vm, out.len())?;
         }
-        Ok(())
+        check_length(vm, out.len())
     }
 }
 

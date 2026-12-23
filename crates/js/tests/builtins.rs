@@ -277,3 +277,17 @@ fn promises_are_combined_by_name() {
         ("Promise.allSettledKeyed({ a: Promise.reject('no') }).then(r => r.a.reason)", "no"),
     ]);
 }
+
+#[test]
+fn replacements_too_long_for_memory() {
+    check(&[
+        (
+            "'1'.repeat(2 ** 20).replace(/(.+)/, '$1'.repeat(2 ** 16))",
+            "throws RangeError: Invalid string length",
+        ),
+        (
+            "'1'.repeat(2 ** 20).replace('1', \"$'\".repeat(2 ** 16))",
+            "throws RangeError: Invalid string length",
+        ),
+    ]);
+}
