@@ -4,7 +4,7 @@ use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
 use crate::selectors::{SelectorList, parse_selectors};
 use crate::values::counter_style::{CounterStyle, counter_style};
-use crate::values::font::{self, FontFace};
+use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::{Declaration, parse_property};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -30,6 +30,13 @@ pub struct Stylesheet {
     pub(crate) layers: Vec<Vec<String>>,
     pub(crate) counter_styles: Vec<CounterStyleRule>,
     pub(crate) font_faces: Vec<FontFaceRule>,
+    pub(crate) font_palettes: Vec<FontPaletteRule>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FontPaletteRule {
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub palette: Rc<FontPalette>,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +180,13 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some((name, style)) = counter_style(prelude, block, false) {
                             let (media, style) = (inner.media, style.into());
                             sheet.counter_styles.push(CounterStyleRule { media, name, style });
+                        }
+                        continue;
+                    }
+                    "font-palette-values" => {
+                        if let Some(palette) = font::font_palette(prelude, block) {
+                            let (media, palette) = (inner.media, palette.into());
+                            sheet.font_palettes.push(FontPaletteRule { media, palette });
                         }
                         continue;
                     }

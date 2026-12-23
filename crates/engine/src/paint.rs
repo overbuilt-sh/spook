@@ -723,7 +723,7 @@ impl<'a> Painter<'a> {
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
                         size: style.font_size,
                         color: shadow.color.unwrap_or(style.color),
-                        blur: shadow.blur,
+                        blur: Some(shadow.blur),
                     });
                 }
                 self.text_lines(below, across, &run, None);
@@ -732,7 +732,7 @@ impl<'a> Painter<'a> {
                     origin: [rect.x, baseline],
                     size: style.font_size,
                     color: style.color,
-                    blur: 0.0,
+                    blur: None,
                 });
                 self.text_lines(above, across, &run, None);
             }

@@ -1,12 +1,16 @@
+use crate::color::{self, ColorGlyph};
 use crate::database::{FontDatabase, Look};
 use crate::web::{self, WebFace};
 use crate::{
     FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
 };
 use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag, shape};
+use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
-use spook_css::font::{FeatureGroup, FontFace, FontOptions, Setting, Synthesis};
-use spook_css::{FontFamily, FontStyle};
+use spook_css::font::{
+    BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Synthesis,
+};
+use spook_css::{Color, FontFamily, FontStyle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -40,6 +44,7 @@ struct FaceKey {
     variations: Vec<Setting<u32>>,
     /// Whether weight and style must come from the font itself.
     plain: [bool; 2],
+    palette: Palette,
 }
 
 /// The system's fonts and those of the current page, with caches for one
@@ -66,6 +71,7 @@ struct Cache {
     /// Those of the current page, and how many of them have loaded.
     web: Vec<Rc<WebFace>>,
     web_done: usize,
+    palettes: Vec<Rc<FontPalette>>,
     next_web: usize,
 }
 
@@ -77,6 +83,8 @@ struct Face {
     is_slanted: bool,
     has_small_caps: [bool; 2],
     rule: Option<Rc<FontFace>>,
+    /// The palette, if there are glyphs with colors.
+    colors: Option<Vec<Color>>,
 }
 
 impl Face {
@@ -115,14 +123,27 @@ impl Fonts {
         let cache = self.cache.borrow();
         let face = cache.faces.get(face.0 as usize)?.as_ref()?;
         let slant = if face.is_slanted { SLANT } else { 0.0 };
-        let mut sink = Sink { scale: 1.0 / f32::from(face.font.units_per_em()), slant, commands: Vec::new() };
-        face.scaler.outline(GlyphId::new(glyph))?.draw(DrawMemory::Scratch, &mut sink).ok()?;
+        let lean = Matrix { xy: slant, ..Matrix::default() };
+        let scale = 1.0 / f32::from(face.font.units_per_em());
+        let commands = outline(&face.scaler, GlyphId::new(glyph), scale, lean)?;
         if face.is_bold {
             // Two copies next to each other have wider strokes.
-            let moved = |by: f32| sink.commands.iter().map(move |command| command.moved(by));
-            sink.commands = moved(-BOLD / 2.0).chain(moved(BOLD / 2.0)).collect();
+            let moved = |by: f32| commands.iter().map(move |command| command.moved(by));
+            return Some(moved(-BOLD / 2.0).chain(moved(BOLD / 2.0)).collect());
         }
-        (!sink.commands.is_empty()).then_some(sink.commands)
+        Some(commands)
+    }
+
+    /// Whether some glyphs of a font have colors.
+    pub fn has_colors(&self, face: FaceId) -> bool {
+        self.cache.borrow().get(face).is_some_and(|face| face.colors.is_some())
+    }
+
+    /// A glyph with colors of its own, if it is one.
+    pub fn color_glyph(&self, face: FaceId, glyph: u32) -> Option<ColorGlyph> {
+        let cache = self.cache.borrow();
+        let face = cache.get(face)?;
+        color::glyph(&face.font, &face.scaler, face.colors.as_ref()?, glyph)
     }
 
     /// Finds an installed font by its full name.
@@ -139,9 +160,15 @@ impl Fonts {
     }
 
     /// Sets the fonts of the page that is laid out next, in the order of their
-    /// rules.
-    pub fn use_web_faces(&self, faces: &[Rc<WebFace>]) {
+    /// rules, and the palettes that it names.
+    pub fn use_web_faces(&self, faces: &[Rc<WebFace>], palettes: &[Rc<FontPalette>]) {
         let mut cache = self.cache.borrow_mut();
+        if palettes != cache.palettes {
+            let is_named = |key: &FaceKey| matches!(key.palette, Palette::Named(_));
+            cache.face_ids.retain(|key, _| !is_named(key));
+            cache.palettes = palettes.to_vec();
+            cache.web_done = usize::MAX;
+        }
         let done = faces.iter().filter(|face| face.is_done()).count();
         let ids = |faces: &[Rc<WebFace>]| faces.iter().map(|face| face.id).collect::<Vec<_>>();
         if done != cache.web_done || faces.len() != cache.web.len() || ids(faces) != ids(&cache.web) {
@@ -171,11 +198,15 @@ impl Fonts {
 }
 
 impl Cache {
-    fn face(&mut self, key: FaceKey, load: impl FnOnce(&FaceKey) -> Option<Face>) -> Option<FaceId> {
+    fn face(
+        &mut self,
+        key: FaceKey,
+        load: impl FnOnce(&FaceKey, &[Rc<FontPalette>]) -> Option<Face>,
+    ) -> Option<FaceId> {
         if let Some(id) = self.face_ids.get(&key) {
             return *id;
         }
-        let id = load(&key).map(|face| {
+        let id = load(&key, &self.palettes).map(|face| {
             self.faces.push(Some(face));
             FaceId(self.faces.len() as u32 - 1)
         });
@@ -190,17 +221,17 @@ impl Cache {
         look: Look,
         options: &Options,
     ) -> Option<FaceId> {
-        self.face(face_key(Source::System(index), look, options), |key| {
-            load(&database.data(index)?, key, database.looks(index), None)
+        self.face(face_key(Source::System(index), look, options), |key, palettes| {
+            load(&database.data(index)?, key, database.looks(index), None, palettes)
         })
     }
 
     fn web_face(&mut self, web: &WebFace, look: Look, options: &Options) -> Option<FaceId> {
         let data = web.data()?;
         let rule = &web.rule;
-        self.face(face_key(Source::Web(web.id), look, options), |key| {
+        self.face(face_key(Source::Web(web.id), look, options), |key, palettes| {
             let is_slanted = rule.style != FontStyle::Normal;
-            load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()))
+            load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()), palettes)
         })
     }
 
@@ -331,6 +362,14 @@ impl Cache {
             let face = match runs.last() {
                 Some((face, _)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
                 None if is_unseen => primary,
+                // Followed by the request for a picture.
+                _ if text[at + c.len_utf8()..].starts_with('\u{fe0f}') => {
+                    let look = self.selections[selection].look;
+                    let picture =
+                        database.pictures(look).and_then(|i| self.system_face(database, i, look, &None));
+                    let found = picture.filter(|face| self.covers(*face, c));
+                    found.or_else(|| self.face_for(database, selection, c)).unwrap_or(primary)
+                }
                 _ => self.face_for(database, selection, c).unwrap_or(primary),
             };
             if runs.last().is_none_or(|(last, _)| *last != face) {
@@ -381,6 +420,7 @@ fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
         plain: options.map_or([false; 2], |options| {
             [Synthesis::Weight, Synthesis::Style].map(|kind| options.plain[kind as usize])
         }),
+        palette: options.map(|options| options.palette.clone()).unwrap_or_default(),
     }
 }
 
@@ -395,6 +435,7 @@ fn load(
     key: &FaceKey,
     (weight, is_slanted): (u16, bool),
     rule: Option<Rc<FontFace>>,
+    palettes: &[Rc<FontPalette>],
 ) -> Option<Face> {
     let font = data.font()?;
     let axis = |name: &[u8; 4]| font.axes().get_by_tag(Tag::new(name));
@@ -426,6 +467,22 @@ fn load(
         settings.push((name, value));
     }
     let font = font.instance_builder().variations(settings).build();
+    let colors = color::has_colors(&font).then(|| {
+        let page = match &key.palette {
+            Palette::Named(name) => palettes.iter().rev().find(|palette| {
+                let family = rule.as_ref().map(|rule| &rule.family);
+                palette.name == *name && family.is_some_and(|family| palette.families.contains(family))
+            }),
+            _ => None,
+        };
+        let base = match (&key.palette, page) {
+            (Palette::Light, _) => BasePalette::Light,
+            (Palette::Dark, _) => BasePalette::Dark,
+            (_, Some(page)) => page.base,
+            _ => BasePalette::Index(0),
+        };
+        color::colors(&font, base, page.map(|page| &**page))
+    });
     Some(Face {
         scaler: ScalerFont::unhinted(font.clone(), None),
         font,
@@ -433,6 +490,7 @@ fn load(
         is_slanted: leans,
         has_small_caps: [*b"smcp", *b"c2sc"].map(|name| data.has_feature(name)),
         rule,
+        colors,
     })
 }
 
@@ -585,16 +643,29 @@ impl TextShaper for Fonts {
     }
 }
 
+/// The outline of a glyph in ems, or `None` if it has nothing to draw.
+pub fn outline(
+    scaler: &ScalerFont,
+    glyph: GlyphId,
+    scale: f32,
+    transform: Matrix<f32>,
+) -> Option<Vec<OutlineCommand>> {
+    let mut sink = Sink { scale, transform, commands: Vec::new() };
+    scaler.outline(glyph)?.draw(DrawMemory::Scratch, &mut sink).ok()?;
+    (!sink.commands.is_empty()).then_some(sink.commands)
+}
+
 /// Converts font units with y up to ems with y down.
 struct Sink {
     scale: f32,
-    slant: f32,
+    transform: Matrix<f32>,
     commands: Vec<OutlineCommand>,
 }
 
 impl Sink {
     fn point(&self, x: f32, y: f32) -> [f32; 2] {
-        [(x + y * self.slant) * self.scale, -y * self.scale]
+        let (x, y) = self.transform.transform(x, y);
+        [x * self.scale, -y * self.scale]
     }
 }
 

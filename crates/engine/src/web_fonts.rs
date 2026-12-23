@@ -1,7 +1,7 @@
 //! Loading the fonts of a page in the background, once some text needs them.
 
 use crate::network::{Network, Signal, Workers};
-use spook_css::font::FontSource;
+use spook_css::font::{FontPalette, FontSource};
 use spook_css::{StyleEngine, Viewport};
 use spook_net::{Credentials, Mode, Request, Url};
 use spook_text::{FontData, Fonts, WebFace};
@@ -18,6 +18,7 @@ pub struct WebFonts {
     faces: Vec<Rc<WebFace>>,
     /// Those that text can use now.
     current: Vec<Rc<WebFace>>,
+    palettes: Vec<Rc<FontPalette>>,
     pending: usize,
     client: Option<Url>,
     network: Network,
@@ -36,6 +37,7 @@ impl WebFonts {
             fonts,
             faces: Vec::new(),
             current: Vec::new(),
+            palettes: Vec::new(),
             pending: 0,
             client,
             network,
@@ -60,12 +62,13 @@ impl WebFonts {
                 self.current.push(face);
             }
         }
+        self.palettes = styles.font_palettes(viewport).cloned().collect();
         self.activate();
     }
 
     /// Pages share their caches, so this has to come before any layout.
     pub fn activate(&self) {
-        self.fonts.use_web_faces(&self.current);
+        self.fonts.use_web_faces(&self.current, &self.palettes);
     }
 
     /// Starts to load what text needed so far.

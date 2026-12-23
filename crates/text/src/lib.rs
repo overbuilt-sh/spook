@@ -3,13 +3,15 @@
 //! Layout depends on the [`TextShaper`] trait, not on system fonts, so layout
 //! tests can use fixed metrics and give the same answer on every machine.
 //!
-//! Known gaps: bidirectional reordering and color glyphs.
+//! Known gap: bidirectional reordering.
 
+mod color;
 mod database;
 mod fonts;
 mod web;
 mod woff;
 
+pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
 pub use fonts::Fonts;
 pub use spook_css::{FontRequest, FontUnit};

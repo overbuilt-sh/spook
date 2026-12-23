@@ -2,10 +2,10 @@
 //! <https://drafts.csswg.org/css-fonts/>
 //!
 //! Known gaps: `font-variant-alternates` with names, `font-size-adjust`,
-//! `font-palette` and `font-language-override`.
+//! `palette-mix()` and `font-language-override`.
 
-use super::FontStyle;
 use super::property::{keyword, number};
+use super::{Color, FontStyle};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -51,6 +51,17 @@ pub enum Synthesis {
     SmallCaps,
 }
 
+/// Which of its sets of colors a font uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Palette {
+    #[default]
+    Normal,
+    Light,
+    Dark,
+    /// The name of a `@font-palette-values` rule.
+    Named(Rc<str>),
+}
+
 /// How the glyphs of a font are picked and changed. This rarely differs from
 /// the default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -61,6 +72,7 @@ pub struct FontOptions {
     pub variations: Vec<Setting<u32>>,
     /// Which kinds of [`Synthesis`] are off.
     pub plain: [bool; 3],
+    pub palette: Palette,
 }
 
 type Words = &'static [(&'static str, &'static [Setting<u32>])];
@@ -236,6 +248,111 @@ pub fn synthesis(cursor: &mut Cursor) -> Option<[bool; 3]> {
     }
 }
 
+/// `font-palette`.
+pub fn palette(cursor: &mut Cursor) -> Option<Palette> {
+    let known = [("normal", Palette::Normal), ("light", Palette::Light), ("dark", Palette::Dark)];
+    keyword(cursor, &known).or_else(|| dashed(cursor).map(Palette::Named))
+}
+
+fn dashed(cursor: &mut Cursor) -> Option<Rc<str>> {
+    let Some(Token::Ident(name)) = cursor.peek() else { return None };
+    let name = name.starts_with("--").then(|| name.as_str().into())?;
+    cursor.next();
+    Some(name)
+}
+
+/// A set of colors that a font comes with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasePalette {
+    Light,
+    Dark,
+    Index(u32),
+}
+
+/// A `@font-palette-values` rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontPalette {
+    pub name: Rc<str>,
+    /// The fonts it is for, in lower case.
+    pub families: Vec<String>,
+    pub base: BasePalette,
+    pub colors: Vec<(u32, Color)>,
+}
+
+/// Reads a whole `@font-palette-values` rule.
+pub fn font_palette(mut name: Cursor, body: Cursor) -> Option<FontPalette> {
+    name.trim();
+    let name = dashed(&mut name).filter(|_| name.is_empty())?;
+    let mut palette =
+        FontPalette { name, families: Vec::new(), base: BasePalette::Index(0), colors: Vec::new() };
+    descriptors(body, |descriptor, value| palette.set(descriptor, value));
+    Some(palette)
+}
+
+impl FontPalette {
+    fn set(&mut self, descriptor: &str, mut value: Cursor) -> Option<()> {
+        match descriptor {
+            "font-family" => {
+                self.families = value.split_commas().into_iter().map(family).collect::<Option<_>>()?;
+            }
+            "base-palette" => {
+                let known = [("light", BasePalette::Light), ("dark", BasePalette::Dark)];
+                let base = keyword(&mut value, &known).or_else(|| index(&mut value).map(BasePalette::Index));
+                self.base = base.filter(|_| value.is_empty())?;
+            }
+            "override-colors" => {
+                let mut colors = Vec::new();
+                for mut part in value.split_commas() {
+                    part.trim();
+                    let index = index(&mut part)?;
+                    part.skip_whitespace();
+                    colors.push((index, Color::parse(&mut part).filter(|_| part.is_empty())?));
+                }
+                self.colors = colors;
+            }
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+fn index(cursor: &mut Cursor) -> Option<u32> {
+    number(cursor).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u32)
+}
+
+/// The name of a font, in lower case.
+fn family(mut cursor: Cursor) -> Option<String> {
+    cursor.trim();
+    if let Some(Token::String(name)) = cursor.peek() {
+        cursor.next();
+        return cursor.is_empty().then(|| name.to_lowercase());
+    }
+    let mut words = Vec::new();
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Ident(word) => words.push(word.as_str()),
+            Token::Whitespace => {}
+            _ => return None,
+        }
+    }
+    (!words.is_empty()).then(|| words.join(" ").to_lowercase())
+}
+
+/// Reads what is in a block. Those that are not valid are as good as absent.
+fn descriptors(mut body: Cursor, mut set: impl FnMut(&str, Cursor) -> Option<()>) {
+    while !body.is_empty() {
+        let mut value = body.take_until(|t| *t == Token::Semicolon);
+        body.next();
+        value.trim();
+        let Some(Token::Ident(descriptor)) = value.next() else { continue };
+        value.skip_whitespace();
+        if value.eat(&Token::Colon) {
+            value.trim();
+            let _ = set(&descriptor.to_ascii_lowercase(), value);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FontSource {
     /// The full name of an installed font.
@@ -276,26 +393,7 @@ impl FontFace {
     fn set(&mut self, descriptor: &str, mut value: Cursor) -> Option<()> {
         let whole = |cursor: Cursor| cursor.is_empty().then_some(());
         match descriptor {
-            "font-family" => {
-                let mut name = String::new();
-                while let Some(token) = value.next() {
-                    match token {
-                        Token::String(text) if name.is_empty() => {
-                            whole(value)?;
-                            name.clone_from(text);
-                        }
-                        Token::Ident(word) => {
-                            if !name.is_empty() {
-                                name.push(' ');
-                            }
-                            name.push_str(word);
-                        }
-                        Token::Whitespace => {}
-                        _ => return None,
-                    }
-                }
-                self.family = name.to_lowercase();
-            }
+            "font-family" => self.family = family(value)?,
             "src" => self.sources = value.split_commas().into_iter().filter_map(source).collect(),
             "font-weight" => {
                 self.weight = range(&mut value, weight)?;
@@ -447,7 +545,7 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
 }
 
 /// Reads the block of a `@font-face` rule.
-pub fn font_face(mut body: Cursor) -> Option<FontFace> {
+pub fn font_face(body: Cursor) -> Option<FontFace> {
     let mut face = FontFace {
         family: String::new(),
         sources: Vec::new(),
@@ -462,18 +560,7 @@ pub fn font_face(mut body: Cursor) -> Option<FontFace> {
         features: Vec::new(),
         variations: Vec::new(),
     };
-    while !body.is_empty() {
-        let mut value = body.take_until(|t| *t == Token::Semicolon);
-        body.next();
-        value.trim();
-        let Some(Token::Ident(descriptor)) = value.next() else { continue };
-        value.skip_whitespace();
-        if value.eat(&Token::Colon) {
-            value.trim();
-            // One that is not valid is as good as absent.
-            let _ = face.set(&descriptor.to_ascii_lowercase(), value);
-        }
-    }
+    descriptors(body, |descriptor, value| face.set(descriptor, value));
     (!face.family.is_empty() && !face.sources.is_empty()).then_some(face)
 }
 

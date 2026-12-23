@@ -74,6 +74,8 @@ const FALLBACK: &[&str] = &[
     "hiragino sans",
     "apple sd gothic neo",
     "apple symbols",
+    "apple color emoji",
+    "noto color emoji",
     "menlo",
     "arial unicode ms",
     "noto sans",
@@ -137,6 +139,11 @@ impl FontDatabase {
     /// The weight of a face, and whether it is slanted.
     pub fn looks(&self, face: usize) -> (u16, bool) {
         self.faces.get(face).map_or((400, false), |f| (f.weight.0, f.style != fontdb::Style::Normal))
+    }
+
+    /// The font for emoji.
+    pub fn pictures(&self, look: Look) -> Option<usize> {
+        ["apple color emoji", "noto color emoji"].iter().find_map(|name| self.best_in_family(name, look))
     }
 
     pub fn fallbacks(&self, look: Look) -> impl Iterator<Item = usize> {

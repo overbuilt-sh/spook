@@ -4,14 +4,15 @@ use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
 use crate::{
-    DisplayItem, DisplayList, Gradient, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
+    Bitmap, DisplayItem, DisplayList, Gradient, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
 };
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
 use spook_css::{BorderStyle, Color};
-use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
+use spook_text::{ColorGlyph, FaceId, Fonts, Layer, OutlineCommand, ShapedText};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::PoisonError;
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
@@ -32,6 +33,15 @@ const MAX_DEVIATION: f32 = 500.0;
 #[derive(Default)]
 pub struct Rasterizer {
     glyphs: HashMap<(FaceId, u32), Option<Path>>,
+    /// Those with colors of their own.
+    colored: HashMap<(FaceId, u32), Option<Rc<Colored>>>,
+}
+
+/// A glyph with colors of its own, in ems.
+enum Colored {
+    /// `None` is the color of the text, which is multiplied by the alpha.
+    Layers(Vec<(Path, Option<Color>, f32)>),
+    Picture(Bitmap, [f32; 4]),
 }
 
 impl Rasterizer {
@@ -267,6 +277,19 @@ impl Rasterizer {
         }
     }
 
+    fn colored(&mut self, fonts: &Fonts, face: FaceId, glyph: u32) -> Option<Rc<Colored>> {
+        let load = || {
+            Some(Rc::new(match fonts.color_glyph(face, glyph)? {
+                ColorGlyph::Layers(layers) => {
+                    let layer = |layer: &Layer| Some((path(&layer.outline)?, layer.color, layer.alpha));
+                    Colored::Layers(layers.iter().filter_map(layer).collect())
+                }
+                ColorGlyph::Picture(data, place) => Colored::Picture(Bitmap::decode(&data)?, place),
+            }))
+        };
+        self.colored.entry((face, glyph)).or_insert_with(load).clone()
+    }
+
     /// Where letters cross a line.
     fn crossings(&mut self, fonts: &Fonts, text: &TextRun, [_, y, _, thickness]: [f32; 4]) -> Vec<[f32; 2]> {
         let TextRun { shaped, origin, size } = text;
@@ -299,10 +322,12 @@ impl Rasterizer {
         origin: [f32; 2],
         size: f32,
         color: Color,
-        blur: f32,
+        shadow: Option<f32>,
     ) {
+        let blur = shadow.unwrap_or(0.0);
         if self.glyphs.len() > MAX_CACHED_GLYPHS {
             self.glyphs.clear();
+            self.colored.clear();
         }
         let upright = canvas.is_upright();
         if upright {
@@ -320,7 +345,21 @@ impl Rasterizer {
         for run in &shaped.runs {
             let size = size * run.scale;
             let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
+            let has_colors = fonts.has_colors(run.face);
             for glyph in &run.glyphs {
+                if has_colors && let Some(colored) = self.colored(fonts, run.face, glyph.id) {
+                    let at = [origin[0] + glyph.x, origin[1] + glyph.y];
+                    match &*colored {
+                        Colored::Layers(layers) if shadow.is_some() => {
+                            let place = t.pre_translate(at[0], at[1]).pre_scale(size, size);
+                            soft.extend(layers.iter().map(|(outline, ..)| (outline.clone(), place)));
+                        }
+                        // Known gap: pictures have no shadow.
+                        Colored::Picture(..) if shadow.is_some() => {}
+                        colored => draw_colored(canvas, colored, at, size, color),
+                    }
+                    continue;
+                }
                 let outline = self
                     .glyphs
                     .entry((run.face, glyph.id))
@@ -396,6 +435,33 @@ fn backdrop(
     let b = canvas.outline(rect, Radii::default())?.bounds();
     let (picture, at) = canvas.backdrop([b.left(), b.top(), b.right(), b.bottom()], own)?;
     Some((filter::apply(picture, filters, canvas.transform, Edge::Mirror), at))
+}
+
+/// Draws a glyph that starts at a point. `color` is that of the text, whose
+/// alpha applies to all colors.
+fn draw_colored(canvas: &mut Canvas, glyph: &Colored, [x, y]: [f32; 2], size: f32, color: Color) {
+    let own = canvas.replace_alpha(canvas.alpha() * f32::from(color.a) / 255.0);
+    let color = Color { a: 255, ..color };
+    match glyph {
+        Colored::Layers(layers) => {
+            let place = canvas.transform.pre_translate(x, y).pre_scale(size, size);
+            for (outline, fill, alpha) in layers {
+                let fill = fill.unwrap_or(color);
+                let fill = Color { a: (f32::from(fill.a) * alpha).round() as u8, ..fill };
+                let paint = canvas.paint(fill, true);
+                canvas.fill_path(outline, &paint, FillRule::Winding, place);
+            }
+        }
+        Colored::Picture(bitmap, [left, top, width, height]) => {
+            let rect = [x + left * size, y + top * size, width * size, height * size];
+            if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
+                let [width, height] = place.size;
+                let scale = (width / bitmap.width()).max(height / bitmap.height());
+                place.fill(canvas, bitmap.level(scale));
+            }
+        }
+    }
+    canvas.replace_alpha(own);
 }
 
 fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {

@@ -696,3 +696,15 @@ fn loads_web_fonts() {
     assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
 }
+
+#[test]
+fn shadows_have_one_color() {
+    // Only where a font for emoji is installed is there anything to see.
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<meta charset=utf-8><body style='margin:0;font:40px/1 serif;color:#0000;text-shadow:0 0 lime'>😀",
+        None,
+    );
+    let odd = (0..40).map(|x| pixel(&mut page, x, 20)).find(|[r, _, b, _]| r != b);
+    assert_eq!(odd, None);
+}

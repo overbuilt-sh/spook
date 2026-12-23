@@ -6,9 +6,10 @@ use super::CounterStyles;
 use super::computed::Parts;
 use crate::selectors::{Compound, PseudoElement, Selector, Specificity, Tree, matches};
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet,
+    CounterStyleRule, FontFaceRule, FontPaletteRule, MediaQueryList, Stylesheet, parse_declarations,
+    parse_stylesheet,
 };
-use crate::values::font::FontFace;
+use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Declaration, Longhand, Value};
 use spook_dom::{Document, Element, NodeId};
 use std::collections::HashMap;
@@ -59,6 +60,7 @@ pub struct StyleEngine {
     layers: Vec<LayerName>,
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
+    font_palettes: Vec<FontPaletteRule>,
     /// How strong each layer is.
     ranks: Vec<u32>,
 }
@@ -137,6 +139,7 @@ impl StyleEngine {
             layers: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
+            font_palettes: Vec::new(),
             ranks: Vec::new(),
         };
         engine.add(&parse_stylesheet(include_str!("user_agent.css")), Origin::UserAgent);
@@ -162,6 +165,7 @@ impl StyleEngine {
             .collect();
         self.counter_styles.extend(sheet.counter_styles.iter().cloned());
         self.font_faces.extend(sheet.font_faces.iter().cloned());
+        self.font_palettes.extend(sheet.font_palettes.iter().cloned());
         for rule in &sheet.rules {
             for selector in &rule.selectors.0 {
                 let index = self.rules.len();
@@ -199,6 +203,12 @@ impl StyleEngine {
     pub fn font_faces(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontFace>> {
         let applies = move |rule: &&FontFaceRule| rule.media.iter().all(|media| media.matches(viewport));
         self.font_faces.iter().filter(applies).map(|rule| &rule.face)
+    }
+
+    /// The palettes for fonts that a page names, in the order of their rules.
+    pub fn font_palettes(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontPalette>> {
+        let applies = move |rule: &&FontPaletteRule| rule.media.iter().all(|media| media.matches(viewport));
+        self.font_palettes.iter().filter(applies).map(|rule| &rule.palette)
     }
 
     /// Computes the style of every element in `document`.

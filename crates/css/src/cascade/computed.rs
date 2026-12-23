@@ -683,6 +683,7 @@ impl ComputedStyle {
                 | Longhand::FontStretch
                 | Longhand::FontFeatures(_)
                 | Longhand::FontVariations
+                | Longhand::FontPalette
                 | Longhand::FontSynthesis(_)
                 | Longhand::LineHeight
                 | Longhand::TextAlign
@@ -801,6 +802,9 @@ impl ComputedStyle {
             }
             (Longhand::FontVariations, Value::FontSettings(variations)) => {
                 font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
+            }
+            (Longhand::FontPalette, Value::FontPalette(palette)) => {
+                font::change(&mut self.font_options, |own| own.palette.clone_from(palette));
             }
             (Longhand::FontSynthesis(kind), Value::Flag(on)) => {
                 font::change(&mut self.font_options, |own| own.plain[kind as usize] = !on);
@@ -1167,13 +1171,17 @@ impl ComputedStyle {
             Longhand::FontWeight => self.font_weight = from.font_weight,
             Longhand::FontStyle => self.font_style = from.font_style,
             Longhand::FontStretch => self.font_stretch = from.font_stretch,
-            Longhand::FontFeatures(_) | Longhand::FontVariations | Longhand::FontSynthesis(_) => {
+            Longhand::FontFeatures(_)
+            | Longhand::FontVariations
+            | Longhand::FontPalette
+            | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
                     Longhand::FontFeatures(group) => {
                         own.features[group as usize].clone_from(&from.features[group as usize]);
                     }
                     Longhand::FontSynthesis(kind) => own.plain[kind as usize] = from.plain[kind as usize],
+                    Longhand::FontPalette => own.palette = from.palette,
                     _ => own.variations = from.variations,
                 });
             }

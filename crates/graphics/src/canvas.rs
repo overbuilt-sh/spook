@@ -104,6 +104,11 @@ impl<'a> Canvas<'a> {
         self.alpha
     }
 
+    /// Sets how opaque everything is, and returns what it was.
+    pub fn replace_alpha(&mut self, alpha: f32) -> f32 {
+        std::mem::replace(&mut self.alpha, alpha)
+    }
+
     pub fn whole(&self) -> Bounds {
         [0.0, 0.0, self.base.width() as f32, self.base.height() as f32]
     }
@@ -393,7 +398,7 @@ impl<'a> Canvas<'a> {
                 }
                 DisplayItem::Line { rect, .. } => add(*rect, 2.0 * rect[3] + 4.0),
                 DisplayItem::Text { shaped, origin: [x, y], size, blur, .. } => {
-                    add([*x, *y, shaped.width, 0.0], 2.0 * size + 1.5 * blur);
+                    add([*x, *y, shaped.width, 0.0], 2.0 * size + 1.5 * blur.unwrap_or(0.0));
                 }
                 // Working out where a path goes is not worth it.
                 DisplayItem::Path { .. } => {

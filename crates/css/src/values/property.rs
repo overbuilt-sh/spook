@@ -10,7 +10,7 @@ use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
-use super::font::{self, FeatureGroup, Setting, Synthesis};
+use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::shape::{self, ClipPath};
@@ -44,6 +44,7 @@ pub enum Longhand {
     FontStretch,
     FontFeatures(FeatureGroup),
     FontVariations,
+    FontPalette,
     FontSynthesis(Synthesis),
     LineHeight,
     TextAlign,
@@ -204,6 +205,7 @@ pub enum Value {
     FontWeight(u16),
     FontStretch(u16),
     FontSettings(Vec<Setting<u32>>),
+    FontPalette(Palette),
     Bolder,
     Lighter,
     Smaller,
@@ -500,6 +502,7 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-variant-position" => vec![Longhand::FontFeatures(FeatureGroup::Position)],
         "font-feature-settings" => vec![Longhand::FontFeatures(FeatureGroup::Settings)],
         "font-variation-settings" => vec![Longhand::FontVariations],
+        "font-palette" => vec![Longhand::FontPalette],
         "font-synthesis" => SYNTHESIS.map(Longhand::FontSynthesis).to_vec(),
         "font-synthesis-weight" => vec![Longhand::FontSynthesis(Synthesis::Weight)],
         "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
@@ -513,6 +516,7 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::LineHeight,
             Longhand::FontFamily,
             Longhand::FontVariations,
+            Longhand::FontPalette,
         ]
         .into_iter()
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
@@ -707,6 +711,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
+        Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
         Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
         Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
         Longhand::FontSynthesis(_) => {
@@ -1811,6 +1816,7 @@ fn font(mut cursor: Cursor) -> Parsed {
         (Longhand::LineHeight, height),
         (Longhand::FontFamily, font_family(cursor)?),
         (Longhand::FontVariations, Value::Initial),
+        (Longhand::FontPalette, Value::Initial),
     ];
     values.extend(FeatureGroup::ALL.map(|group| {
         let value = if group == FeatureGroup::Caps { caps.clone() } else { Value::Initial };

@@ -88,8 +88,8 @@ pub enum DisplayItem {
         origin: [f32; 2],
         size: f32,
         color: Color,
-        /// How soft the edges are, as for shadows.
-        blur: f32,
+        /// How soft the edges are if this is a shadow.
+        blur: Option<f32>,
     },
     /// A line on text. It goes around the letters of `skip`.
     Line {
