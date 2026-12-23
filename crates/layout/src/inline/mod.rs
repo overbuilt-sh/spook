@@ -686,6 +686,7 @@ impl Layout<'_> {
                     needed += hyphen;
                 }
             }
+            let before = lines.edges;
             if !flow.is_empty() {
                 let height = self.chunk_height(&chunk);
                 if solid && height > tall {
@@ -694,6 +695,8 @@ impl Layout<'_> {
                 tall = tall.max(height);
             }
             if solid && used + needed > (lines.edges.1 - lines.edges.0).min(limit) + 0.01 {
+                // The line has no room for this, so it is not as tall either.
+                lines.edges = before;
                 if lines.end(&mut line, false, true, flow) {
                     lines.leave_out(std::iter::once(chunk).chain(chunks));
                     return lines.contents;
@@ -706,7 +709,7 @@ impl Layout<'_> {
             }
             if !solid && chunk.solid && !flow.is_empty() {
                 // Without room for even one word, go below the next float.
-                let (top, left, right) = flow.fit(lines.contents.height, [used + needed, tall], width);
+                let (top, left, right) = flow.fit_line(lines.contents.height, [used + needed, tall], width);
                 lines.contents.height = top;
                 lines.edges = (left, right);
             }

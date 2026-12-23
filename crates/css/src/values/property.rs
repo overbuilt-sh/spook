@@ -152,6 +152,8 @@ pub enum Longhand {
     Continue,
     BoxOrient,
     ClipPath,
+    ShapeOutside,
+    ShapeMargin,
     Contain,
     ContentVisibility,
     ContainIntrinsicWidth,
@@ -696,6 +698,8 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "continue" => vec![Longhand::Continue],
         "-webkit-box-orient" => vec![Longhand::BoxOrient],
         "clip-path" | "-webkit-clip-path" => vec![Longhand::ClipPath],
+        "shape-outside" | "-webkit-shape-outside" => vec![Longhand::ShapeOutside],
+        "shape-margin" | "-webkit-shape-margin" => vec![Longhand::ShapeMargin],
         "contain" => vec![Longhand::Contain],
         "content-visibility" => vec![Longhand::ContentVisibility],
         "contain-intrinsic-size" => vec![Longhand::ContainIntrinsicWidth, Longhand::ContainIntrinsicHeight],
@@ -824,6 +828,10 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::WillChange => return will_change(cursor),
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
+        Longhand::ShapeOutside => {
+            return shape::shape_outside(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new)));
+        }
+        Longhand::ShapeMargin => non_negative_length(&mut cursor).map(Value::Length)?,
         Longhand::Contain => return contain::contain(cursor),
         Longhand::Filter | Longhand::BackdropFilter => {
             return filter::filters(cursor).map(|list| Value::Filters(list.into()));

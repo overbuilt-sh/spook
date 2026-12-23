@@ -6,7 +6,7 @@
 use crate::backgrounds::Areas;
 use crate::hits::Region;
 use spook_css::background::BoxArea;
-use spook_css::shape::{BasicShape, ClipPath, Radius, ShapeBox, path_data};
+use spook_css::shape::{BasicShape, ClipPath, ShapeBox, path_data};
 use spook_css::{Edges, LengthPercentage};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, Radii};
@@ -34,25 +34,11 @@ pub fn clip(
             let rect = [x, y, width, height];
             (rounded(rect, area_radii), Region::Rect(rect))
         }
-        Some(BasicShape::Inset { edges, radii }) => {
-            let [mut top, mut bottom] = [&edges[0], &edges[2]].map(|edge| edge.resolve(height));
-            let [mut right, mut left] = [&edges[1], &edges[3]].map(|edge| edge.resolve(width));
-            // Edges that would cross each other meet instead.
-            for (start, end, size) in [(&mut left, &mut right, width), (&mut top, &mut bottom, height)] {
-                if *start + *end > size {
-                    let share = size / (*start + *end);
-                    (*start, *end) = (*start * share, *end * share);
-                }
-            }
-            let rect = [x + left, y + top, (width - left - right).max(0.0), (height - top - bottom).max(0.0)];
-            let radii = radii.each_ref().map(|radius| place(radius).map(|side| side.max(0.0)));
-            (rounded(rect, radii), Region::Rect(rect))
-        }
-        Some(BasicShape::Ellipse { circle, radii, at }) => {
-            let center = place(at);
-            let [rx, ry] = ellipse(radii, *circle, center, [width, height]);
-            let rect = [x + center[0] - rx, y + center[1] - ry, 2.0 * rx, 2.0 * ry];
-            (rounded(rect, [[rx, ry]; 4]), Region::Ellipse(rect))
+        Some(shape @ (BasicShape::Inset { .. } | BasicShape::Ellipse { .. })) => {
+            let ([left, top, across, down], radii) = shape.rounded([width, height])?;
+            let rect = [x + left, y + top, across, down];
+            let is_ellipse = matches!(shape, BasicShape::Ellipse { .. });
+            (rounded(rect, radii), if is_ellipse { Region::Ellipse(rect) } else { Region::Rect(rect) })
         }
         Some(BasicShape::Polygon { even_odd, points }) => {
             let points = points.iter().map(place);
@@ -153,26 +139,4 @@ fn reference(areas: &Areas, area: ShapeBox) -> (Rect, Radii) {
         }
     };
     (areas.rect(area), areas.radii(area))
-}
-
-fn ellipse(radii: &[Radius<LengthPercentage>; 2], circle: bool, at: [f32; 2], size: [f32; 2]) -> [f32; 2] {
-    let near = [0, 1].map(|axis| at[axis].abs().min((size[axis] - at[axis]).abs()));
-    let far = [0, 1].map(|axis| at[axis].abs().max((size[axis] - at[axis]).abs()));
-    if circle {
-        let radius = match &radii[0] {
-            Radius::ClosestSide => near[0].min(near[1]),
-            Radius::FarthestSide => far[0].max(far[1]),
-            Radius::ClosestCorner => near[0].hypot(near[1]),
-            Radius::FarthestCorner => far[0].hypot(far[1]),
-            Radius::Length(radius) => radius.resolve(size[0].hypot(size[1]) / std::f32::consts::SQRT_2),
-        };
-        return [radius.max(0.0); 2];
-    }
-    [0, 1].map(|axis| match &radii[axis] {
-        Radius::ClosestSide => near[axis],
-        Radius::FarthestSide => far[axis],
-        Radius::ClosestCorner => near[0].hypot(near[1]),
-        Radius::FarthestCorner => far[0].hypot(far[1]),
-        Radius::Length(radius) => radius.resolve(size[axis]).max(0.0),
-    })
 }

@@ -156,6 +156,8 @@ const COMPUTED: &[&str] = &[
     "position",
     "right",
     "row-gap",
+    "shape-margin",
+    "shape-outside",
     "tab-size",
     "table-layout",
     "text-align",

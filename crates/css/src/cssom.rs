@@ -1,11 +1,14 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod shapes;
+
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
+use crate::values::shape::ShapeBox;
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::{
     Align, BorderStyle, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
@@ -499,6 +502,15 @@ impl ComputedStyle {
         let background = &self.background;
         Some(match name {
             "display" => word(display(self.display)),
+            "clip-path" => self
+                .clip_path
+                .as_ref()
+                .map_or_else(|| word("none"), |clip| shapes::text(clip, ShapeBox::Border)),
+            "shape-outside" => {
+                let shape = self.shape.as_ref().and_then(|shape| shape.0.as_ref());
+                shape.map_or_else(|| word("none"), |shape| shapes::text(shape, ShapeBox::Margin))
+            }
+            "shape-margin" => self.shape.as_ref().map_or_else(|| px(0.0), |shape| length(&shape.1)),
             "color" => color_text(self.color),
             "background-color" => color_text(self.background_color),
             "background-image" => list(&background.images, image),
@@ -806,7 +818,6 @@ impl ComputedStyle {
                 "animation-name"
                 | "filter"
                 | "backdrop-filter"
-                | "clip-path"
                 | "mask-image"
                 | "perspective"
                 | "resize"

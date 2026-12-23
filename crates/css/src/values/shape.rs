@@ -46,7 +46,8 @@ pub enum BasicShape<L> {
     Ellipse {
         circle: bool,
         radii: [Radius<L>; 2],
-        at: [L; 2],
+        /// The middle if left out.
+        at: Option<[L; 2]>,
     },
     Polygon {
         even_odd: bool,
@@ -113,7 +114,7 @@ impl BasicShape<Length> {
                     Radius::FarthestCorner => Radius::FarthestCorner,
                     Radius::Length(radius) => Radius::Length(length(radius)),
                 }),
-                at: pair(at, length),
+                at: at.as_ref().map(|at| pair(at, length)),
             },
             Self::Polygon { even_odd, points } => BasicShape::Polygon {
                 even_odd: *even_odd,
@@ -135,6 +136,61 @@ impl BasicShape<Length> {
             }
         }
     }
+}
+
+impl BasicShape<LengthPercentage> {
+    /// The rectangle, `[x, y, width, height]`, and the radii of an `inset()` or
+    /// ellipse in a box of this size.
+    pub fn rounded(&self, [width, height]: [f32; 2]) -> Option<([f32; 4], [[f32; 2]; 4])> {
+        match self {
+            Self::Inset { edges, radii } => {
+                let [mut top, mut bottom] = [&edges[0], &edges[2]].map(|edge| edge.resolve(height));
+                let [mut right, mut left] = [&edges[1], &edges[3]].map(|edge| edge.resolve(width));
+                // Edges that would cross each other meet instead.
+                for (start, end, size) in [(&mut left, &mut right, width), (&mut top, &mut bottom, height)] {
+                    if *start + *end > size {
+                        let share = size / (*start + *end);
+                        (*start, *end) = (*start * share, *end * share);
+                    }
+                }
+                let size = [width - left - right, height - top - bottom].map(|side| side.max(0.0));
+                let radii =
+                    radii.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)]);
+                Some(([left, top, size[0], size[1]], radii))
+            }
+            Self::Ellipse { circle, radii, at } => {
+                let [x, y] = match at {
+                    Some([x, y]) => [x.resolve(width), y.resolve(height)],
+                    None => [width / 2.0, height / 2.0],
+                };
+                let [rx, ry] = ellipse(radii, *circle, [x, y], [width, height]);
+                Some(([x - rx, y - ry, 2.0 * rx, 2.0 * ry], [[rx, ry]; 4]))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn ellipse(radii: &[Radius<LengthPercentage>; 2], circle: bool, at: [f32; 2], size: [f32; 2]) -> [f32; 2] {
+    let near = [0, 1].map(|axis| at[axis].abs().min((size[axis] - at[axis]).abs()));
+    let far = [0, 1].map(|axis| at[axis].abs().max((size[axis] - at[axis]).abs()));
+    if circle {
+        let radius = match &radii[0] {
+            Radius::ClosestSide => near[0].min(near[1]),
+            Radius::FarthestSide => far[0].max(far[1]),
+            Radius::ClosestCorner => near[0].hypot(near[1]),
+            Radius::FarthestCorner => far[0].hypot(far[1]),
+            Radius::Length(radius) => radius.resolve(size[0].hypot(size[1]) / std::f32::consts::SQRT_2),
+        };
+        return [radius.max(0.0); 2];
+    }
+    [0, 1].map(|axis| match &radii[axis] {
+        Radius::ClosestSide => near[axis],
+        Radius::FarthestSide => far[axis],
+        Radius::ClosestCorner => near[0].hypot(near[1]),
+        Radius::FarthestCorner => far[0].hypot(far[1]),
+        Radius::Length(radius) => radius.resolve(size[axis]).max(0.0),
+    })
 }
 
 /// Writes the commands of a `shape()` like the `d` attribute in SVG.
@@ -176,15 +232,42 @@ pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
         ("stroke-box", ShapeBox::Border),
         ("view-box", ShapeBox::Border),
     ];
-    let mut area = keyword(&mut cursor, &boxes);
+    shape_in_box(cursor, &boxes, ShapeBox::Border).map(Some)
+}
+
+/// Reads `shape-outside`: <https://drafts.csswg.org/css-shapes/#shape-outside-property>
+///
+/// Known gap: `path()`, `shape()` and pictures. The place of text would tell a page what is in them.
+pub fn shape_outside(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then_some(None);
+    }
+    let boxes = [
+        ("margin-box", ShapeBox::Margin),
+        ("border-box", ShapeBox::Border),
+        ("half-border-box", ShapeBox::HalfBorder),
+        ("padding-box", ShapeBox::Padding),
+        ("content-box", ShapeBox::Content),
+    ];
+    let shape = shape_in_box(cursor, &boxes, ShapeBox::Margin)?;
+    let is_path = matches!(shape.shape, Some(BasicShape::Path { .. } | BasicShape::Shape { .. }));
+    (!is_path).then_some(Some(shape))
+}
+
+/// Reads a shape and the box it is in, in any order. Either can be missing.
+fn shape_in_box(mut cursor: Cursor, boxes: &[(&str, ShapeBox)], usual: ShapeBox) -> Option<ClipPath<Length>> {
+    let mut area = keyword(&mut cursor, boxes);
     cursor.skip_whitespace();
     let shape = if cursor.is_empty() { None } else { Some(basic_shape(&mut cursor)?) };
     cursor.skip_whitespace();
     if area.is_none() && !cursor.is_empty() {
-        area = keyword(&mut cursor, &boxes);
+        area = keyword(&mut cursor, boxes);
     }
-    let area = area.unwrap_or(ShapeBox::Border);
-    cursor.is_empty().then_some(Some(ClipPath { shape, area, url: None }))
+    (cursor.is_empty() && (shape.is_some() || area.is_some())).then_some(ClipPath {
+        shape,
+        area: area.unwrap_or(usual),
+        url: None,
+    })
 }
 
 fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
@@ -204,6 +287,9 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
         }
         "xywh" => {
             let [x, y, width, height] = <[_; 4]>::try_from(lengths(&mut body, false)?).ok()?;
+            if [&width, &height].into_iter().any(is_negative) {
+                return None;
+            }
             let far = |start: &Length, size| {
                 let sum = vec![Calc::Length(start.clone()), Calc::Length(size)];
                 from_end(Length::Calc(Calc::Sum(sum).into()))
@@ -224,10 +310,10 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 [x, y] if !circle => [x.clone(), y.clone()],
                 _ => return None,
             };
-            let mut at = [Length::Percent(50.0), Length::Percent(50.0)];
+            let mut at = None;
             if keyword(&mut body, &[("at", ())]).is_some() {
                 body.skip_whitespace();
-                at = position(&mut body)?;
+                at = Some(position(&mut body)?);
             }
             BasicShape::Ellipse { circle, radii, at }
         }
@@ -281,6 +367,10 @@ fn lengths(cursor: &mut Cursor, auto: bool) -> Option<Vec<Length>> {
         cursor.skip_whitespace();
     }
     Some(out).filter(|out| !out.is_empty())
+}
+
+fn is_negative(length: &Length) -> bool {
+    matches!(length, Length::Px(n) | Length::Percent(n) | Length::Em(n) if *n < 0.0)
 }
 
 /// The corners after `round`, if there are any.

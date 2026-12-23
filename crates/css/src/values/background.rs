@@ -2,7 +2,7 @@
 //! masks: <https://drafts.fxtf.org/css-masking/#masks>
 
 use super::filter::{BlendMode, blend_mode};
-use super::image::{Image, image, offset, position};
+use super::image::{Image, background_position, image, offset};
 use super::property::{Longhand, Value, color, keyword, length, non_negative_length};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
@@ -374,7 +374,7 @@ pub fn positions(cursor: Cursor, property: fn(LayerPart) -> Longhand) -> Parsed 
     let (mut x, mut y) = (Vec::new(), Vec::new());
     for mut part in cursor.split_commas() {
         part.trim();
-        let [across, down] = position(&mut part).filter(|_| part.is_empty())?;
+        let [across, down] = background_position(&mut part).filter(|_| part.is_empty())?;
         x.push(across);
         y.push(down);
     }
@@ -402,7 +402,7 @@ pub fn shorthand(cursor: Cursor) -> Parsed {
             {
                 picture = Some(value);
             } else if place.is_none()
-                && let Some(value) = position(&mut part)
+                && let Some(value) = background_position(&mut part)
             {
                 place = Some(value);
                 part.skip_whitespace();
@@ -483,7 +483,7 @@ pub fn mask(cursor: Cursor) -> Parsed {
             {
                 picture = Some(value);
             } else if place.is_none()
-                && let Some(value) = position(&mut part)
+                && let Some(value) = background_position(&mut part)
             {
                 place = Some(value);
                 part.skip_whitespace();

@@ -6,6 +6,7 @@ use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
+use crate::shapes::Outline;
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::clamp::LineClamp;
 use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
@@ -714,7 +715,8 @@ impl Layout<'_> {
             margin.top + fragment.rect.height + margin.bottom,
         ];
         let y = flow.end(node.style.clear).map_or(y, |end| end.max(y));
-        let [x, y] = flow.place(y, size, width, node.style.float == Float::Left);
+        let outline = Outline::new(&node.style, &fragment, margin, width).map(Rc::new);
+        let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
         fragment.shift(relative_offset(&node.style, width, height, rtl));
         fragment

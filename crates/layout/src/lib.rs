@@ -20,6 +20,7 @@ mod grid;
 mod inline;
 mod position;
 mod replaced;
+mod shapes;
 mod table;
 
 pub use controls::{ControlText, control_text, shown_offset, value_offset};

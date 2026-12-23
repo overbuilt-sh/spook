@@ -304,6 +304,34 @@ fn text_flows_around_floats() {
 }
 
 #[test]
+fn text_flows_around_shapes() {
+    let places = |css: &str| -> Vec<f32> {
+        let css = format!("#l{{float:left;width:80px;height:80px;{css}}}");
+        texts(&css, "<div id=l></div><p>a<br>b<br>c<br>d<br>e").iter().map(|rect| rect[0]).collect()
+    };
+    assert_eq!(places(""), [80.0, 80.0, 80.0, 80.0, 0.0]);
+    assert_eq!(places("shape-outside:inset(20px 30px 20px 0)"), [0.0, 50.0, 50.0, 0.0, 0.0]);
+    assert_eq!(places("shape-outside:inset(20px 30px);shape-margin:10px"), [60.0, 60.0, 60.0, 60.0, 0.0]);
+    // It cannot reach out of the float.
+    assert_eq!(places("shape-outside:inset(-50px)"), [80.0, 80.0, 80.0, 80.0, 0.0]);
+    let triangle = places("shape-outside:polygon(0 0, 80px 80px, 0 80px)");
+    for (place, expected) in triangle.iter().zip([20.0, 40.0, 60.0, 80.0, 0.0]) {
+        assert!((place - expected).abs() < 0.1, "{triangle:?}");
+    }
+    let circle = places("shape-outside:circle()");
+    assert!((circle[1] - 80.0).abs() < 0.1 && (circle[0] - 74.6).abs() < 0.2, "{circle:?}");
+    assert_eq!(circle[4], 0.0);
+}
+
+#[test]
+fn a_taller_word_does_not_narrow_the_line_before_it() {
+    let css = "#a{float:left;width:50px;height:20px} #b{float:left;clear:left;width:100px;height:40px} \
+               u{display:inline-block;width:120px;height:20px} i{display:inline-block;width:90px;height:40px}";
+    let html = "<div id=a></div><div id=b></div><u id=t></u> <i></i>";
+    assert_eq!(boxes(css, html, "t")[0][..2], [50.0, 0.0]);
+}
+
+#[test]
 fn floats_stack_and_wrap() {
     let css = "i{float:left;width:80px;height:20px}";
     let html = "<i></i><i></i><i id=t></i>";

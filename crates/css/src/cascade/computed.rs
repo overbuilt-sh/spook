@@ -134,6 +134,9 @@ pub struct ComputedStyle {
     /// Whether `isolation` or `will-change` asks for a stacking context.
     pub isolated: bool,
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
+    /// What text flows around if this floats, if not the margin box, and how
+    /// far away it stays.
+    pub shape: Option<Rc<(Option<ClipPath<LengthPercentage>>, LengthPercentage)>>,
     pub mask: Option<Rc<BackgroundStyle>>,
     pub(crate) decoration: Option<Rc<TextDecoration>>,
     pub filters: Option<Rc<[Filter<f32>]>>,
@@ -309,6 +312,7 @@ impl Default for ComputedStyle {
             transform: None,
             isolated: false,
             clip_path: None,
+            shape: None,
             mask: None,
             clamp: None,
             legacy_box: false,
@@ -604,6 +608,10 @@ impl ComputedStyle {
     /// pairs clockwise from the top left corner.
     pub fn corner_radii(&self, width: f32, height: f32) -> [[f32; 2]; 4] {
         self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
+    }
+
+    fn shape_mut(&mut self) -> &mut (Option<ClipPath<LengthPercentage>>, LengthPercentage) {
+        Rc::make_mut(self.shape.get_or_insert_with(|| Rc::new((None, LengthPercentage::ZERO))))
     }
 
     fn outline(&self) -> Outline {
@@ -1017,6 +1025,13 @@ impl ComputedStyle {
             }
             (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
+            (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
+                let shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
+                self.shape_mut().0 = shape;
+            }
+            (Longhand::ShapeMargin, Value::Length(margin)) => {
+                self.shape_mut().1 = context.length(margin, font_size);
+            }
             (Longhand::ClipPath, Value::ClipPath(clip)) => {
                 self.clip_path = clip.as_ref().map(|clip| clip.map(&|l| context.length(l, font_size)).into());
             }
@@ -1318,6 +1333,13 @@ impl ComputedStyle {
             }
             Longhand::Isolation => self.isolated = from.isolated,
             Longhand::ClipPath => self.clip_path.clone_from(&from.clip_path),
+            Longhand::ShapeOutside => {
+                self.shape_mut().0 = from.shape.as_ref().and_then(|shape| shape.0.clone());
+            }
+            Longhand::ShapeMargin => {
+                self.shape_mut().1 =
+                    from.shape.as_ref().map_or(LengthPercentage::ZERO, |shape| shape.1.clone());
+            }
             Longhand::Contain => self.contain = from.contain,
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
             Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],

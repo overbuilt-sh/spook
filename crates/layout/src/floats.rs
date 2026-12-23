@@ -1,7 +1,12 @@
 //! Floats: <https://drafts.csswg.org/css2/visuren.html#floats>
 
 use crate::clamp::{Around, Clamp};
+use crate::shapes::Outline;
 use spook_css::Clear;
+use std::rc::Rc;
+
+/// How many places beside a float are tried for a line.
+const MAX_STEPS: f32 = 500.0;
 
 struct FloatBox {
     left: f32,
@@ -10,6 +15,8 @@ struct FloatBox {
     bottom: f32,
     /// Which side it sits on.
     on_left: bool,
+    /// What lines flow around, relative to the top left corner.
+    outline: Option<Rc<Outline>>,
 }
 
 /// The floats of one block formatting context, as seen from a box inside it.
@@ -94,16 +101,24 @@ impl Flow {
     }
 
     /// The nearest edges of floats on the left and right between `y` and
-    /// `y + height`, infinitely far if there are none.
-    fn edges(&self, y: f32, height: f32) -> (f32, f32) {
+    /// `y + height`, infinitely far if there are none. Only lines go around
+    /// the outlines of floats.
+    fn edges(&self, y: f32, height: f32, line: bool) -> (f32, f32) {
         let [x, dy] = self.origin;
         let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
         let y = y + dy;
         for float in self.near(y).filter(|b| b.top < y + height.max(0.01)) {
+            let (mut start, mut end) = (float.left, float.right);
+            if let Some(outline) = float.outline.as_ref().filter(|_| line) {
+                let band = [y - float.top, y + height - float.top];
+                let Some([from, to]) = outline.reach(band) else { continue };
+                // It cannot make the float larger.
+                (start, end) = (start.max(float.left + from), end.min(float.left + to));
+            }
             if float.on_left {
-                left = left.max(float.right - x);
+                left = left.max(end - x);
             } else {
-                right = right.min(float.left - x);
+                right = right.min(start - x);
             }
         }
         (left, right)
@@ -111,7 +126,7 @@ impl Flow {
 
     /// The left and right edge of what is free in a content area of `width`.
     pub fn free(&self, y: f32, height: f32, width: f32) -> (f32, f32) {
-        let (left, right) = self.edges(y, height);
+        let (left, right) = self.edges(y, height, true);
         (left.max(0.0), right.min(width))
     }
 
@@ -121,17 +136,41 @@ impl Flow {
         self.near(y + dy).map(|b| b.bottom - dy).min_by(f32::total_cmp)
     }
 
+    /// The same for lines, which may get more room beside a float too.
+    fn next_line(&self, y: f32) -> Option<f32> {
+        let dy = self.origin[1];
+        let next = |float: &FloatBox| match &float.outline {
+            // Pixel by pixel, or faster if that would take long.
+            Some(_) if float.top - dy <= y => {
+                let step = ((float.bottom - float.top) / MAX_STEPS).max(1.0);
+                (y + step).min(float.bottom - dy)
+            }
+            _ => float.bottom - dy,
+        };
+        self.near(y + dy).map(next).min_by(f32::total_cmp)
+    }
+
     /// The highest place at or below `y` with room for a box of `needed`.
-    pub fn fit(&self, mut y: f32, [needed, height]: [f32; 2], width: f32) -> (f32, f32, f32) {
+    pub fn fit(&self, y: f32, size: [f32; 2], width: f32) -> (f32, f32, f32) {
+        self.find(y, size, width, false)
+    }
+
+    /// The same for a line.
+    pub fn fit_line(&self, y: f32, size: [f32; 2], width: f32) -> (f32, f32, f32) {
+        self.find(y, size, width, true)
+    }
+
+    fn find(&self, mut y: f32, [needed, height]: [f32; 2], width: f32, line: bool) -> (f32, f32, f32) {
         loop {
-            let (left, right) = self.edges(y, height);
+            let (left, right) = self.edges(y, height, line);
             // A box may stick out of the content area if no float is there.
             let open = left <= 0.0 && right >= needed;
             let (left, right) = (left.max(0.0), right.min(width));
             if open || right - left >= needed - 0.01 {
                 return (y, left, right);
             }
-            match self.next(y) {
+            let next = if line { self.next_line(y) } else { self.next(y) };
+            match next {
                 Some(next) if next > y => y = next,
                 _ => return (y, left, right),
             }
@@ -140,7 +179,14 @@ impl Flow {
 
     /// Finds a place for a new float at or below `y`, and returns the top left
     /// corner of its margin box. `width` is that of the content area.
-    pub fn place(&mut self, y: f32, size: [f32; 2], width: f32, on_left: bool) -> [f32; 2] {
+    pub fn place(
+        &mut self,
+        y: f32,
+        size: [f32; 2],
+        width: f32,
+        on_left: bool,
+        outline: Option<Rc<Outline>>,
+    ) -> [f32; 2] {
         let [dx, dy] = self.origin;
         let y = y.max(self.last_top - dy);
         let (y, left, right) = self.fit(y, [size[0], 0.0], width);
@@ -151,7 +197,8 @@ impl Flow {
         // One without any height is in nobody's way.
         if size[1] > 0.0 {
             let (left, top) = (x + dx, y + dy);
-            self.boxes.push(FloatBox { left, top, right: left + size[0], bottom: top + size[1], on_left });
+            let (right, bottom) = (left + size[0], top + size[1]);
+            self.boxes.push(FloatBox { left, top, right, bottom, on_left, outline });
         }
         while self.boxes.get(self.settled).is_some_and(|b| b.bottom <= self.last_top) {
             self.settled += 1;
