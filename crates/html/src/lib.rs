@@ -11,7 +11,7 @@ mod tokenizer;
 mod tree_builder;
 mod xml;
 
-pub use encoding::decode;
+pub use encoding::{decode_xml, encoding};
 pub use serialize::{serialize, serialize_children, serialize_xml};
 pub use tokenizer::{ContentModel, Token, Tokenizer};
 pub use tree_builder::{Options, Parser, Step, parse, parse_fragment, parse_into};

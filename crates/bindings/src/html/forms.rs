@@ -229,8 +229,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         return super::location::navigate(cx, url, false);
     }
     let client = cx.world.info(form).url.borrow().clone();
+    let charset = form_data::charset_of(cx, form);
     if method != "post" || url.scheme() == "file" {
-        url.set_query(Some(&form_data::to_query(cx, &entries)));
+        url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
         request.mode = Mode::Navigate;
         cx.world.embedder.navigate(Navigation::To { request, replace: false });
@@ -238,12 +239,12 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     }
     let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
         "multipart/form-data" => {
-            let (body, boundary) = form_data::to_multipart(cx, &entries);
+            let (body, boundary) = form_data::to_multipart(cx, &entries, charset);
             (body, format!("multipart/form-data; boundary={boundary}"))
         }
-        "text/plain" => (form_data::to_plain_text(cx, &entries).into_bytes(), "text/plain".to_owned()),
+        "text/plain" => (form_data::to_plain_text(cx, &entries, charset), "text/plain".to_owned()),
         _ => {
-            let query = form_data::to_query(cx, &entries);
+            let query = form_data::to_query(cx, &entries, charset);
             (query.into_bytes(), "application/x-www-form-urlencoded".to_owned())
         }
     };

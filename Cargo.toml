@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 spook-dom = { path = "crates/dom" }
+spook-encoding = { path = "crates/encoding" }
 spook-html = { path = "crates/html" }
 spook-css = { path = "crates/css" }
 spook-text = { path = "crates/text" }

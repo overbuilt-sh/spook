@@ -15,7 +15,9 @@ use crate::html::script::{ReadyState, Scripts};
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use spook_dom::{Document, NodeData, NodeId};
+use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, ObjectId, Tracer, Value, Vm};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
@@ -289,8 +291,27 @@ impl World {
         base.and_then(|href| address.join(href).ok()).unwrap_or(address)
     }
 
-    /// An address as it is meant in the document of a node.
+    /// An address as it is meant in the document of a node. Queries are in the
+    /// document's encoding:
+    /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#encoding-parsing-a-url>
     pub fn resolve(&self, node: NodeId, address: &str) -> Option<Url> {
+        let encoding = self.info(node).encoding.get().for_output();
+        if encoding != Encoding::Utf8 {
+            let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|query| {
+                let replace = &mut |c: char, out: &mut Vec<u8>| {
+                    out.extend(format!("%26%23{}%3B", u32::from(c)).bytes());
+                };
+                Cow::Owned(spook_encoding::encode(encoding, query, replace))
+            };
+            let base = self.base_url(node);
+            return Url::options().base_url(Some(&base)).encoding_override(Some(encode)).parse(address).ok();
+        }
+        self.resolve_utf8(node, address)
+    }
+
+    /// An address for an interface that does not care about the document's
+    /// encoding.
+    pub fn resolve_utf8(&self, node: NodeId, address: &str) -> Option<Url> {
         self.base_url(node).join(address).ok()
     }
 

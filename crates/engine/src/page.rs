@@ -6,6 +6,7 @@ use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Embedder, Navigation as Wanted, Origin, State, World, open, shown, traversed};
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
+use spook_encoding::Encoding;
 use spook_graphics::Rasterizer;
 use spook_js::{Error, Limits, Vm};
 use spook_net::{Mode, Request, Url};
@@ -155,6 +156,7 @@ impl Page {
             signal: signal.clone(),
             viewport,
             scale: 1.0,
+            encoding: Encoding::Utf8,
         };
         let view = View::new(setup, spook_html::parse(""), Vec::new(), None, network);
         Self {
@@ -208,7 +210,7 @@ impl Page {
     pub fn load_html(&mut self, html: &str, base: Option<Url>) {
         self.loading = None;
         let network = Network::new(self.session.cookies.clone());
-        self.show(loader::parse(html.to_owned(), base, network), None);
+        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), None);
         self.previous = None;
     }
 
@@ -519,7 +521,7 @@ impl Page {
     }
 
     fn show(&mut self, loaded: Loaded, state: Option<State>) {
-        let Loaded { url, content, content_type, referrer, last_modified, network } = loaded;
+        let Loaded { url, content, content_type, encoding, referrer, last_modified, network } = loaded;
         let setup = Setup {
             fonts: self.fonts.clone(),
             session: self.session.clone(),
@@ -527,6 +529,7 @@ impl Page {
             signal: self.signal.clone(),
             viewport: self.viewport,
             scale: self.scale,
+            encoding,
         };
         let id = self.next_id;
         self.next_id += 1;
@@ -536,7 +539,8 @@ impl Page {
                 Shown::new(id, View::new(setup, document, sheets, url, network), goal)
             }
             Content::Scripted(markup) => {
-                let origin = Origin { referrer, content_type, last_modified, state, ..origin(url.as_ref()) };
+                let origin =
+                    Origin { referrer, content_type, encoding, last_modified, state, ..origin(url.as_ref()) };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
                 view.is_parsing.set(true);
                 let mut shown = Shown::new(id, view, goal);
@@ -845,7 +849,8 @@ impl Shown {
 
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
-            let origin = origin(self.view.url.borrow().as_ref());
+            let encoding = self.view.encoding;
+            let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref()) };
             self.start_scripts(origin, None);
         }
         match &mut self.scripts {
@@ -879,7 +884,7 @@ fn origin(url: Option<&Url>) -> Origin {
         url: url.cloned().unwrap_or_else(blank),
         referrer: String::new(),
         content_type: "text/html".to_owned(),
-        encoding: "UTF-8".to_owned(),
+        encoding: Encoding::Utf8,
         last_modified: None,
         state: None,
     }

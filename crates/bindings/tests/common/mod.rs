@@ -183,7 +183,7 @@ impl Page {
             url: Url::parse("https://example.org/dir/page.html").unwrap(),
             referrer: String::new(),
             content_type: "text/html".to_owned(),
-            encoding: "UTF-8".to_owned(),
+            encoding: spook_encoding::Encoding::Utf8,
             last_modified: None,
             state: None,
         };

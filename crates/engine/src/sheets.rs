@@ -4,7 +4,8 @@ use crate::loader::resolve;
 use crate::network::{Network, Signal};
 use spook_css::{StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet_at};
 use spook_dom::{Document, NodeId};
-use spook_net::{Request, Url};
+use spook_encoding::Encoding;
+use spook_net::{Request, Response, Url};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicIsize;
@@ -48,6 +49,8 @@ pub struct LoadedSheet {
 struct Loading {
     network: Network,
     client: Option<Url>,
+    /// The document's encoding.
+    encoding: Encoding,
     /// How many more may be loaded.
     budget: Arc<AtomicIsize>,
 }
@@ -87,11 +90,13 @@ pub fn gather(
     document: &Document,
     base: Option<&Url>,
     client: Option<&Url>,
+    encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
     let loading = Loading {
         network: network.clone(),
         client: client.cloned(),
+        encoding,
         budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
     };
     let sources = find(document, base);
@@ -149,13 +154,25 @@ pub struct Sheets {
 }
 
 impl Sheets {
-    pub fn new(loaded: Vec<LoadedSheet>, client: Option<Url>, network: Network, signal: Arc<Signal>) -> Self {
+    pub fn new(
+        loaded: Vec<LoadedSheet>,
+        client: Option<Url>,
+        encoding: Encoding,
+        network: Network,
+        signal: Arc<Signal>,
+    ) -> Self {
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, source, texts }| Sheet { node, source, state: ready(texts) })
             .collect();
         let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
-        Self { sheets, loading: Loading { network, client, budget }, signal, engine: None, generation: 0 }
+        Self {
+            sheets,
+            loading: Loading { network, client, encoding, budget },
+            signal,
+            engine: None,
+            generation: 0,
+        }
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
@@ -253,6 +270,21 @@ fn ready(texts: Option<Vec<StyleText>>) -> State {
     State::Ready(texts.iter().map(parse).collect())
 }
 
+/// What a style sheet says about its own encoding:
+/// <https://drafts.csswg.org/css-syntax/#determine-the-fallback-encoding>
+fn encoding(response: &Response) -> Option<Encoding> {
+    let inside = || {
+        let rest = response.body.strip_prefix(b"@charset \"")?;
+        let end = rest.iter().take(1024).position(|b| *b == b'"')?;
+        let label = rest.get(end + 1).filter(|b| **b == b';').and(std::str::from_utf8(&rest[..end]).ok())?;
+        Some(match Encoding::from_label(label)? {
+            Encoding::Utf16Le | Encoding::Utf16Be => Encoding::Utf8,
+            encoding => encoding,
+        })
+    };
+    response.charset().and_then(|label| Encoding::from_label(&label)).or_else(inside)
+}
+
 /// Loads a style sheet and those it imports. `around` has the addresses of the
 /// ones that led to it.
 fn load_stylesheet(url: Url, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
@@ -264,7 +296,10 @@ fn load_stylesheet(url: Url, loading: &Loading, around: &[Url]) -> Option<Vec<St
     if response.status >= 400 || !is_css {
         return None;
     }
-    let css = spook_html::decode(&response.body, response.charset().as_deref());
+    let encoding = encoding(&response).unwrap_or(loading.encoding);
+    let css = spook_encoding::decode(&response.body, encoding);
+    // Sheets that this one imports are like it.
+    let loading = &Loading { encoding, ..loading.clone() };
     let around = [around, &[url]].concat();
     Some(with_imports(StyleText { css, base: Some(response.url) }, loading, &around))
 }

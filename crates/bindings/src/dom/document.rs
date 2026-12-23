@@ -489,8 +489,8 @@ fn address(cx: &mut Cx) -> JsResult {
 
 fn character_set(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let name = cx.world.info(node).encoding.borrow().clone();
-    cx.new_string(&name)
+    let encoding = cx.world.info(node).encoding.get();
+    cx.new_string(encoding.name())
 }
 
 pub fn create_element_ns(

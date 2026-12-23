@@ -1,13 +1,14 @@
 //! <https://xhr.spec.whatwg.org/>
 
 use super::blob::{self, Blob};
-use super::body::{extract, parse_json, text_of};
+use super::body::{extract, parse_json};
 use super::headers;
 use crate::dom::events;
 use crate::embedder::{Credentials, Mode, Request, Response};
 use crate::html::structured_clone::new_buffer;
 use crate::webidl::Member::{Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use url::Url;
@@ -402,37 +403,56 @@ fn kind_of(xhr: &Xhr) -> String {
     given.or_else(sent).unwrap_or_else(|| "text/xml".to_owned()).to_ascii_lowercase()
 }
 
+fn essence_of(xhr: &Xhr) -> String {
+    kind_of(xhr).split(';').next().unwrap_or("").trim().to_owned()
+}
+
+fn is_xml(essence: &str) -> bool {
+    matches!(essence, "text/xml" | "application/xml") || essence.ends_with("+xml")
+}
+
+/// <https://xhr.spec.whatwg.org/#final-charset>
+fn declared_encoding(xhr: &Xhr) -> Option<Encoding> {
+    let charset = |kind: &str| {
+        let (_, rest) = kind.split_once("charset=")?;
+        Encoding::from_label(rest.split(';').next()?.trim().trim_matches('"'))
+    };
+    let given = xhr.mime.borrow().as_ref().and_then(|kind| charset(&kind.to_ascii_lowercase()));
+    given.or_else(|| Encoding::from_label(&xhr.response.borrow().as_ref()?.charset()?))
+}
+
 fn body(xhr: &Xhr) -> Option<Vec<u8>> {
     xhr.response.borrow().as_ref().map(|r| r.body.clone())
 }
 
 fn text(cx: &mut Cx, xhr: &Xhr) -> JsResult {
     let bytes = body(xhr).filter(|_| xhr.state.get() >= 3).unwrap_or_default();
-    let kind = kind_of(xhr);
-    let label = kind.split_once("charset=").map(|(_, label)| label.trim_matches('"').to_owned());
-    let text = match label {
-        Some(label) if !label.starts_with("utf-8") => spook_html::decode(&bytes, Some(&label)),
-        _ => text_of(&bytes),
-    };
+    let encoding = declared_encoding(xhr).or_else(|| {
+        // Without a type of response, XML may say what it is itself.
+        let is_xml = xhr.kind.borrow().is_empty() && is_xml(&essence_of(xhr));
+        is_xml.then(|| spook_html::decode_xml(&bytes, None).1)
+    });
+    let text = spook_encoding::decode(&bytes, encoding.unwrap_or_default());
     cx.new_string(&text)
 }
 
 fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
     let Some(bytes) = body(xhr).filter(|_| xhr.state.get() == 4) else { return Ok(Value::Null) };
-    let kind = kind_of(xhr);
-    let essence = kind.split(';').next().unwrap_or("").trim().to_owned();
-    if essence != "text/html"
-        && essence != "text/xml"
-        && essence != "application/xml"
-        && !essence.ends_with("+xml")
-    {
+    let essence = essence_of(xhr);
+    let text = if is_xml(&essence) {
+        let declared = declared_encoding(xhr).map(Encoding::name);
+        spook_html::decode_xml(&bytes, declared).0
+    } else if essence == "text/html" {
+        let declared = declared_encoding(xhr).map(Encoding::name);
+        spook_encoding::decode(&bytes, spook_html::encoding(&bytes, declared).unwrap_or_default())
+    } else {
         return Ok(Value::Null);
-    }
+    };
     cx.cached("responseDocument", |cx| {
         let parser = cx.vm.builtin("DOMParser")?;
         let parser = cx.vm.construct_object(parser, &[])?;
         let parse = cx.vm.builtin("DOMParser.prototype.parseFromString")?;
-        let (text, kind) = (cx.vm.new_string(&text_of(&bytes)), cx.vm.new_string(&essence));
+        let (text, kind) = (cx.vm.new_string(&text), cx.vm.new_string(&essence));
         cx.vm.call(parse, parser, &[text, kind])
     })
 }

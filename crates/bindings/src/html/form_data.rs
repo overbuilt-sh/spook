@@ -7,7 +7,9 @@ use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{Iterable, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::NodeId;
+use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 #[derive(Clone)]
@@ -188,7 +190,7 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
                 }
             }
             "hidden" if name.eq_ignore_ascii_case("_charset_") => {
-                entries.push((name, Entry::Text("UTF-8".to_owned())));
+                entries.push((name, Entry::Text(charset_of(cx, form).name().to_owned())));
             }
             _ => {
                 let value = forms::value(&document, node);
@@ -212,18 +214,36 @@ fn pairs(cx: &Cx, entries: &Entries) -> Vec<(String, String)> {
     entries.iter().map(|(name, entry)| (lines(name), lines(&text(entry)))).collect()
 }
 
-pub fn to_query(cx: &Cx, entries: &Entries) -> String {
-    let pairs = pairs(cx, entries);
-    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish()
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#picking-an-encoding-for-the-form>
+pub fn charset_of(cx: &Cx, form: NodeId) -> Encoding {
+    let encoding = match mutation::attr(cx, form, "accept-charset") {
+        Some(labels) => labels.split_ascii_whitespace().find_map(Encoding::from_label).unwrap_or_default(),
+        None => cx.world.info(form).encoding.get(),
+    };
+    encoding.for_output()
 }
 
-pub fn to_plain_text(cx: &Cx, entries: &Entries) -> String {
-    pairs(cx, entries).into_iter().map(|(name, value)| format!("{name}={value}\r\n")).collect()
+/// Characters that the encoding does not have become references.
+fn encode(encoding: Encoding, text: &str) -> Vec<u8> {
+    let replace = &mut |c: char, out: &mut Vec<u8>| out.extend(format!("&#{};", u32::from(c)).bytes());
+    spook_encoding::encode(encoding, text, replace)
+}
+
+pub fn to_query(cx: &Cx, entries: &Entries, encoding: Encoding) -> String {
+    let pairs = pairs(cx, entries);
+    let encode: &dyn Fn(&str) -> Cow<'_, [u8]> = &|text| Cow::Owned(encode(encoding, text));
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.encoding_override(Some(encode)).extend_pairs(pairs).finish()
+}
+
+pub fn to_plain_text(cx: &Cx, entries: &Entries, encoding: Encoding) -> Vec<u8> {
+    let lines = pairs(cx, entries).into_iter().map(|(name, value)| format!("{name}={value}\r\n"));
+    encode(encoding, &lines.collect::<String>())
 }
 
 /// The body for `multipart/form-data` and what separates its parts:
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart/form-data-encoding-algorithm>
-pub fn to_multipart(cx: &mut Cx, entries: &Entries) -> (Vec<u8>, String) {
+pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<u8>, String) {
     let mut random = [0; 12];
     // Without random numbers it is only easier to guess.
     _ = getrandom::fill(&mut random);
@@ -235,17 +255,17 @@ pub fn to_multipart(cx: &mut Cx, entries: &Entries) -> (Vec<u8>, String) {
     let lines = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
     let mut body = Vec::new();
     for (name, entry) in entries {
-        body.extend(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"", escape(&lines(name)))
-                .bytes(),
-        );
+        let name = escape(&lines(name));
+        let start = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
+        body.extend(encode(encoding, &start));
         match entry {
-            Entry::Text(text) => body.extend(format!("\r\n\r\n{}", lines(text)).bytes()),
+            Entry::Text(text) => body.extend(encode(encoding, &format!("\r\n\r\n{}", lines(text)))),
             Entry::File(file) => {
                 let Some(blob) = cx.state_of::<Blob>(*file) else { continue };
                 let kind = if blob.kind.is_empty() { "application/octet-stream" } else { &blob.kind };
                 let name = escape(blob.name.as_deref().unwrap_or("blob"));
-                body.extend(format!("; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n").bytes());
+                let start = format!("; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n");
+                body.extend(encode(encoding, &start));
                 body.extend(blob.bytes.iter());
             }
         }

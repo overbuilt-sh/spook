@@ -1967,6 +1967,7 @@ dependencies = [
  "getrandom 0.4.4",
  "spook-css",
  "spook-dom",
+ "spook-encoding",
  "spook-graphics",
  "spook-html",
  "spook-js",
@@ -2002,12 +2003,17 @@ name = "spook-dom"
 version = "0.1.0"
 
 [[package]]
+name = "spook-encoding"
+version = "0.1.0"
+
+[[package]]
 name = "spook-engine"
 version = "0.1.0"
 dependencies = [
  "spook-bindings",
  "spook-css",
  "spook-dom",
+ "spook-encoding",
  "spook-graphics",
  "spook-html",
  "spook-js",
@@ -2040,6 +2046,7 @@ name = "spook-html"
 version = "0.1.0"
 dependencies = [
  "spook-dom",
+ "spook-encoding",
 ]
 
 [[package]]

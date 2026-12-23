@@ -3,12 +3,14 @@
 use crate::network::Network;
 use crate::sheets::{self, LoadedSheet};
 use spook_dom::{Document, Element};
+use spook_encoding::Encoding;
 use spook_net::{Mode, Request, Response, Url};
 
 pub struct Loaded {
     pub url: Option<Url>,
     pub content: Content,
     pub content_type: String,
+    pub encoding: Encoding,
     pub referrer: String,
     pub last_modified: Option<String>,
     pub network: Network,
@@ -24,16 +26,17 @@ pub enum Content {
 pub fn load(request: &Request, network: Network) -> Loaded {
     let url = &request.url;
     if url.scheme() == "about" {
-        return parse(String::new(), Some(url.clone()), network);
+        return parse(String::new(), Some(url.clone()), Encoding::Utf8, network);
     }
     match network.fetch(request) {
         Ok(response) => {
             let is_xml = is_xml(&response.mime_type());
             let mut loaded = if is_xml {
-                let text = spook_html::decode(&response.body, response.charset().as_deref());
-                parse_as(text, Some(response.url.clone()), response.mime_type(), network)
+                let (text, encoding) = spook_html::decode_xml(&response.body, response.charset().as_deref());
+                parse_as(text, Some(response.url.clone()), response.mime_type(), encoding, network)
             } else {
-                parse(to_html(&response), Some(response.url.clone()), network)
+                let encoding = encoding_of(&response);
+                parse(to_html(&response, encoding), Some(response.url.clone()), encoding, network)
             };
             loaded.referrer = request.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
@@ -47,7 +50,7 @@ pub fn load(request: &Request, network: Network) -> Loaded {
                 escape(host),
                 escape(&error.to_string()),
             );
-            parse(page, Some(url.clone()), network)
+            parse(page, Some(url.clone()), Encoding::Utf8, network)
         }
     }
 }
@@ -59,8 +62,24 @@ fn is_xml(mime_type: &str) -> bool {
     matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
 }
 
-fn to_html(response: &Response) -> String {
-    let text = spook_html::decode(&response.body, response.charset().as_deref());
+fn encoding_of(response: &Response) -> Encoding {
+    let declared = response.charset();
+    let found = if matches!(response.mime_type().as_str(), "" | "text/html") {
+        spook_html::encoding(&response.body, declared.as_deref())
+    } else {
+        declared.as_deref().and_then(Encoding::from_label)
+    };
+    // The web relies on pages that forgot to say so not being UTF-8. Nobody
+    // can say so for files.
+    let is_utf8 = || {
+        let is_new = response.url.scheme() == "file" || response.mime_type() == "application/json";
+        is_new && std::str::from_utf8(&response.body).is_ok()
+    };
+    found.unwrap_or_else(|| if is_utf8() { Encoding::Utf8 } else { Encoding::WINDOWS_1252 })
+}
+
+fn to_html(response: &Response, encoding: Encoding) -> String {
+    let text = spook_encoding::decode(&response.body, encoding);
     match response.mime_type().as_str() {
         "" | "text/html" => text,
         kind if kind.starts_with("text/") || kind == "application/json" => {
@@ -74,11 +93,17 @@ pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
-pub fn parse(html: String, url: Option<Url>, network: Network) -> Loaded {
-    parse_as(html, url, "text/html".to_owned(), network)
+pub fn parse(html: String, url: Option<Url>, encoding: Encoding, network: Network) -> Loaded {
+    parse_as(html, url, "text/html".to_owned(), encoding, network)
 }
 
-fn parse_as(markup: String, url: Option<Url>, content_type: String, network: Network) -> Loaded {
+fn parse_as(
+    markup: String,
+    url: Option<Url>,
+    content_type: String,
+    encoding: Encoding,
+    network: Network,
+) -> Loaded {
     let document =
         if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
     let base = base(&document, url.as_ref());
@@ -86,10 +111,10 @@ fn parse_as(markup: String, url: Option<Url>, content_type: String, network: Net
         start_early(&document, url.as_ref(), base.as_ref(), &network);
         Content::Scripted(markup)
     } else {
-        let sheets = sheets::gather(&document, base.as_ref(), url.as_ref(), &network);
+        let sheets = sheets::gather(&document, base.as_ref(), url.as_ref(), encoding, &network);
         Content::Static(document, sheets)
     };
-    Loaded { url, content, content_type, referrer: String::new(), last_modified: None, network }
+    Loaded { url, content, content_type, encoding, referrer: String::new(), last_modified: None, network }
 }
 
 /// What addresses in a document are relative to.

@@ -14,6 +14,7 @@ use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
 };
 use spook_dom::{Document, Interaction, NodeId};
+use spook_encoding::Encoding;
 use spook_graphics::{Surface, surface};
 use spook_layout::{LayoutTree, Picture, layout};
 use spook_net::Url;
@@ -50,6 +51,7 @@ pub struct View {
     pub signal: Arc<Signal>,
     network: Network,
     pub url: RefCell<Option<Url>>,
+    pub encoding: Encoding,
 
     pub viewport: Cell<Viewport>,
     pub scale: Cell<f32>,
@@ -121,6 +123,8 @@ pub struct Setup {
     pub signal: Arc<Signal>,
     pub viewport: Viewport,
     pub scale: f32,
+    /// Of the document.
+    pub encoding: Encoding,
 }
 
 impl View {
@@ -131,7 +135,7 @@ impl View {
         url: Option<Url>,
         network: Network,
     ) -> Self {
-        let Setup { fonts, session, storage, signal, viewport, scale } = setup;
+        let Setup { fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
         Self {
             document: Rc::new(RefCell::new(document)),
@@ -144,7 +148,7 @@ impl View {
             fonts,
             session,
             storage,
-            sheets: RefCell::new(Sheets::new(sheets, url.clone(), network.clone(), signal.clone())),
+            sheets: RefCell::new(Sheets::new(sheets, url.clone(), encoding, network.clone(), signal.clone())),
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),
@@ -152,6 +156,7 @@ impl View {
             signal,
             network,
             url: RefCell::new(url),
+            encoding,
             viewport: Cell::new(viewport),
             scale: Cell::new(scale),
             scroll: Cell::new(0.0),

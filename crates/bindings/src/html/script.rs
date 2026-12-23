@@ -6,6 +6,7 @@ use crate::embedder::{Mode, Request, Response};
 use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::{Namespace, NodeId};
+use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
 use spook_js::{ModuleSource, Value};
 use std::cell::{Cell, RefCell};
@@ -320,20 +321,24 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url, cross_origin: Option<&str>) {
             crate::embedder::Credentials::SameOrigin
         };
     }
+    let charset = mutation::attr(cx, script.node, "charset").and_then(|label| Encoding::from_label(&label));
+    let encoding = charset.unwrap_or_else(|| cx.world.info(script.node).encoding.get());
     let blocks = true;
     cx.world.request(request, Vec::new(), blocks, move |_, _, result| {
         *script.source.borrow_mut() = match result {
-            Ok(response) if response.is_ok() => Source::Ready(decode(&response), response.url.to_string()),
+            Ok(response) if response.is_ok() => {
+                Source::Ready(decode(&response, encoding), response.url.to_string())
+            }
             _ => Source::Failed,
         };
     });
 }
 
-fn decode(response: &Response) -> String {
-    let kind = response.header("content-type").unwrap_or("").to_ascii_lowercase();
-    let charset =
-        kind.split(';').find_map(|p| p.trim().strip_prefix("charset=")).map(|c| c.trim_matches('"'));
-    spook_html::decode(&response.body, charset)
+/// The source of a classic script, whose encoding is that of the document if
+/// nothing tells another one.
+fn decode(response: &Response, fallback: Encoding) -> String {
+    let declared = response.charset().and_then(|label| Encoding::from_label(&label));
+    spook_encoding::decode(&response.body, declared.unwrap_or(fallback))
 }
 
 /// <https://html.spec.whatwg.org/multipage/scripting.html#execute-the-script-element>
@@ -496,7 +501,7 @@ fn read_module(
         _ => is_javascript(&found),
     };
     if fits {
-        Ok(decode(&response))
+        Ok(spook_encoding::decode(&response.body, Encoding::Utf8))
     } else {
         Err(format!("The module {address} has the wrong type '{found}'"))
     }

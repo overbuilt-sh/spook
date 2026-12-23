@@ -171,3 +171,24 @@ fn profiles_outlive_the_browser() {
     assert!(everything(&directory.join("storage")).is_empty());
     std::fs::remove_dir_all(&directory).unwrap();
 }
+
+#[test]
+fn old_encodings() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html; charset=shift_jis",
+            "<body><a href='?q=\u{a5}'></a><form action=/echo accept-charset=euc-kr><input name=a value=&#xD55C;&#x1F600;>\
+             </form>",
+        ),
+        ("/plain", "text/html", "<body>"),
+    ]);
+    let mut page = load(url.clone());
+    let script =
+        "a = document.querySelector('a'); a.href = '?q=\u{65E5}\u{E9}'; document.characterSet + a.search";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("Shift_JIS?q=%93%FA%26%23233%3B"));
+    page.evaluate("document.forms[0].submit()").unwrap();
+    page.wait();
+    assert!(text(&mut page).contains("a=%C7%D1%26%23128512%3B"), "{}", text(&mut page));
+    assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
+}

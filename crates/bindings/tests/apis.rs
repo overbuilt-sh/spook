@@ -84,6 +84,21 @@ fn copies_of_values() {
 }
 
 #[test]
+fn encodings() {
+    check(&[
+        (
+            "new TextDecoder('sjis').encoding + new TextDecoder('gbk').decode(new Uint8Array([0xC4, 0xE3]))",
+            "shift_jis你",
+        ),
+        (
+            "(() => { const d = new TextDecoder(), b = [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 97]; return b.map(b => d.decode(new Uint8Array([b]), { stream: true }).length) })()",
+            "0,0,0,0,0,1,1",
+        ),
+        ("(() => { try { new TextDecoder('hz-gb-2312') } catch (e) { return e.name } })()", "RangeError"),
+    ]);
+}
+
+#[test]
 fn storage_history_and_media() {
     check(&[
         ("CSS.escape('1 a') + CSS", "\\31 \\ a[object CSS]"),

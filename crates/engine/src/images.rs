@@ -34,7 +34,7 @@ impl Image {
         if response.mime_type() != "image/svg+xml" && !request.url.path().ends_with(".svg") {
             return Bitmap::decode(&response.body).map(|bitmap| Self::Bitmap(bitmap.into()));
         }
-        let text = spook_html::decode(&response.body, response.charset().as_deref());
+        let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;

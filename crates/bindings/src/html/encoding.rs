@@ -1,11 +1,10 @@
 //! <https://encoding.spec.whatwg.org/#api> and base64 from
 //! <https://html.spec.whatwg.org/multipage/webappapis.html#atob>
-//!
-//! Only UTF-8, UTF-16 and windows-1252 are known.
 
 use super::structured_clone::new_buffer;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
+use spook_encoding::{Decoder, Encoding};
 use spook_js::{JsResult, JsString};
 use std::cell::{Cell, RefCell};
 
@@ -39,168 +38,53 @@ pub const TEXT_ENCODER: Interface =
         }),
     ]);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoding {
-    Utf8,
-    Utf16Le,
-    Utf16Be,
-    Windows1252,
-}
-
-impl Encoding {
-    /// <https://encoding.spec.whatwg.org/#concept-encoding-get>
-    pub fn from_label(label: &str) -> Option<Self> {
-        let label = label.trim_matches(|c: char| c.is_ascii_whitespace()).to_ascii_lowercase();
-        Some(match label.as_str() {
-            "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "utf-8" | "utf8"
-            | "x-unicode20utf8" => Self::Utf8,
-            "csunicode" | "iso-10646-ucs-2" | "ucs-2" | "unicode" | "unicodefeff" | "utf-16" | "utf-16le" => {
-                Self::Utf16Le
-            }
-            "unicodefffe" | "utf-16be" => Self::Utf16Be,
-            "ansi_x3.4-1968" | "ascii" | "cp1252" | "cp819" | "csisolatin1" | "ibm819" | "iso-8859-1"
-            | "iso-ir-100" | "iso8859-1" | "iso88591" | "iso_8859-1" | "iso_8859-1:1987" | "l1"
-            | "latin1" | "us-ascii" | "windows-1252" | "x-cp1252" => Self::Windows1252,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Utf8 => "utf-8",
-            Self::Utf16Le => "utf-16le",
-            Self::Utf16Be => "utf-16be",
-            Self::Windows1252 => "windows-1252",
-        }
-    }
-}
-
-struct Decoder {
+struct TextDecoder {
     encoding: Encoding,
     fatal: bool,
     ignore_bom: bool,
-    /// Bytes of a character that is not complete yet.
-    rest: RefCell<Vec<u8>>,
-    seen_start: Cell<bool>,
+    decoder: RefCell<Decoder>,
+    /// Whether the text began already, so that a byte order mark is none.
+    has_begun: Cell<bool>,
 }
 
-impl State for Decoder {}
+impl State for TextDecoder {}
 
 pub const TEXT_DECODER: Interface = interface("TextDecoder")
     .constructor(0, |cx| {
         let label = cx.string_or(0, "utf-8")?;
         let options = cx.dict(1)?;
         let (fatal, ignore_bom) = (cx.member_bool(options, "fatal")?, cx.member_bool(options, "ignoreBOM")?);
-        let Some(encoding) = Encoding::from_label(&label) else {
+        let known = Encoding::from_label(&label).filter(|encoding| *encoding != Encoding::Replacement);
+        let Some(encoding) = known else {
             return Err(spook_js::Error::Exception(
                 cx.vm.new_error_named("RangeError", &format!("The encoding '{label}' is not known")).into(),
             ));
         };
-        let (rest, seen_start) = (RefCell::default(), Cell::new(false));
-        cx.construct(Decoder { encoding, fatal, ignore_bom, rest, seen_start })
+        let decoder = RefCell::new(Decoder::new(encoding, fatal));
+        cx.construct(TextDecoder { encoding, fatal, ignore_bom, decoder, has_begun: Cell::new(false) })
     })
     .members(&[
         Get("encoding", |cx| {
-            let name = cx.state::<Decoder>()?.encoding.name();
-            cx.new_string(name)
+            let name = cx.state::<TextDecoder>()?.encoding.name().to_ascii_lowercase();
+            cx.new_string(&name)
         }),
-        Get("fatal", |cx| Ok(cx.state::<Decoder>()?.fatal.into())),
-        Get("ignoreBOM", |cx| Ok(cx.state::<Decoder>()?.ignore_bom.into())),
+        Get("fatal", |cx| Ok(cx.state::<TextDecoder>()?.fatal.into())),
+        Get("ignoreBOM", |cx| Ok(cx.state::<TextDecoder>()?.ignore_bom.into())),
         Method("decode", 0, |cx| {
-            let decoder = cx.state::<Decoder>()?;
+            let state = cx.state::<TextDecoder>()?;
+            let bytes = if cx.has(0) { cx.vm.buffer_source_bytes(cx.arg(0)) } else { Some(Vec::new()) };
+            let Some(bytes) = bytes else { return cx.type_error("The argument is not a buffer") };
             let options = cx.dict(1)?;
-            let stream = cx.member_bool(options, "stream")?;
-            let mut bytes = decoder.rest.take();
-            if cx.has(0) {
-                match cx.vm.buffer_source_bytes(cx.arg(0)) {
-                    Some(new) => bytes.extend(new),
-                    None => return cx.type_error("The argument is not a buffer"),
-                }
-            }
-            let (mut text, rest) = match decode(decoder.encoding, &bytes, stream, decoder.fatal) {
-                Some(result) => result,
-                None => {
-                    decoder.seen_start.set(false);
-                    return cx.type_error("The bytes are not valid in this encoding");
-                }
-            };
-            if !decoder.seen_start.get() && !text.is_empty() {
-                if !decoder.ignore_bom && text.starts_with('\u{FEFF}') {
-                    text.remove(0);
-                }
-                decoder.seen_start.set(true);
-            }
-            if stream {
-                *decoder.rest.borrow_mut() = rest;
-            } else {
-                decoder.seen_start.set(false);
-            }
-            cx.new_string(&text)
+            let goes_on = cx.member_bool(options, "stream")?;
+            let text = state.decoder.borrow_mut().decode(&bytes, !goes_on);
+            let has_begun = state.has_begun.get();
+            state.has_begun.set(goes_on && text.as_ref().is_some_and(|text| has_begun || !text.is_empty()));
+            let Some(text) = text else { return cx.type_error("The bytes are not valid in this encoding") };
+            let has_marks = matches!(state.encoding, Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be);
+            let skips = has_marks && !has_begun && !state.ignore_bom;
+            cx.new_string(text.strip_prefix('\u{FEFF}').filter(|_| skips).unwrap_or(&text))
         }),
     ]);
-
-/// Text and the bytes at the end that need more to follow. `None` for errors
-/// if those are fatal.
-fn decode(encoding: Encoding, bytes: &[u8], stream: bool, fatal: bool) -> Option<(String, Vec<u8>)> {
-    let mut text = String::new();
-    match encoding {
-        Encoding::Windows1252 => {
-            Some((spook_html::decode(&[b"\0", bytes].concat(), Some("latin1"))[1..].to_owned(), Vec::new()))
-        }
-        Encoding::Utf8 => {
-            let mut left = bytes;
-            loop {
-                match std::str::from_utf8(left) {
-                    Ok(valid) => {
-                        text.push_str(valid);
-                        return Some((text, Vec::new()));
-                    }
-                    Err(error) => {
-                        let (valid, wrong) = left.split_at(error.valid_up_to());
-                        text.push_str(&String::from_utf8_lossy(valid));
-                        match error.error_len() {
-                            None if stream => return Some((text, wrong.to_vec())),
-                            _ if fatal => return None,
-                            None => {
-                                text.push('\u{FFFD}');
-                                return Some((text, Vec::new()));
-                            }
-                            Some(length) => {
-                                text.push('\u{FFFD}');
-                                left = &wrong[length..];
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Encoding::Utf16Le | Encoding::Utf16Be => {
-            let unit = if encoding == Encoding::Utf16Le { u16::from_le_bytes } else { u16::from_be_bytes };
-            let (pairs, odd) = bytes.as_chunks::<2>();
-            let mut units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
-            let mut rest = odd.to_vec();
-            if stream && units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
-                units.pop();
-                rest = bytes[units.len() * 2..].to_vec();
-            }
-            for c in char::decode_utf16(units) {
-                match c {
-                    Ok(c) => text.push(c),
-                    Err(_) if fatal => return None,
-                    Err(_) => text.push('\u{FFFD}'),
-                }
-            }
-            if !stream && !rest.is_empty() {
-                if fatal {
-                    return None;
-                }
-                text.push('\u{FFFD}');
-                rest.clear();
-            }
-            Some((text, rest))
-        }
-    }
-}
 
 // Base64.
 
@@ -261,6 +145,7 @@ pub fn atob(cx: &mut Cx) -> JsResult {
         None => cx.throw("InvalidCharacterError", "The text is not base64"),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,12 +160,5 @@ mod tests {
         assert_eq!(from_base64("Zg"), Some(b"f".to_vec()));
         assert_eq!(from_base64("Z"), None);
         assert_eq!(from_base64("Zg="), None);
-    }
-
-    #[test]
-    fn decoding_goes_on_in_the_next_chunk() {
-        let (text, rest) = decode(Encoding::Utf8, b"a\xE2\x82", true, true).unwrap();
-        assert_eq!((text.as_str(), rest.as_slice()), ("a", &b"\xE2\x82"[..]));
-        assert_eq!(decode(Encoding::Utf8, b"a\xE2\x82", false, true), None);
     }
 }

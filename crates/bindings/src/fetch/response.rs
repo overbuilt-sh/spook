@@ -134,7 +134,7 @@ pub const RESPONSE: Interface = interface("Response")
             let address = cx.string(0)?;
             let status = if cx.has(1) { cx.ulong(1)? as u16 } else { 302 };
             let document = cx.world.window(cx.vm).document.get();
-            let Some(url) = cx.world.resolve(document, &address) else {
+            let Some(url) = cx.world.resolve_utf8(document, &address) else {
                 return cx.type_error("The address is not valid");
             };
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {

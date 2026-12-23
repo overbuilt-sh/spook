@@ -57,7 +57,7 @@ pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Vec<u8>, Option<String>)>
     }
     if let Some(form) = cx.state_of::<FormData>(value) {
         let entries = form.0.borrow().clone();
-        let (bytes, boundary) = to_multipart(cx, &entries);
+        let (bytes, boundary) = to_multipart(cx, &entries, spook_encoding::Encoding::Utf8);
         return Ok((bytes, Some(format!("multipart/form-data; boundary={boundary}"))));
     }
     if let Some(params) = cx.state_of::<Params>(value) {

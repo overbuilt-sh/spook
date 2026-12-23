@@ -13,6 +13,7 @@ use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
 use crate::world::World;
 use spook_dom::{Namespace, NodeId};
+use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -52,7 +53,7 @@ pub struct DocumentInfo {
     pub realm: Cell<Option<u32>>,
     pub url: RefCell<Url>,
     pub referrer: RefCell<String>,
-    pub encoding: RefCell<String>,
+    pub encoding: Cell<Encoding>,
     pub content_type: RefCell<String>,
     pub last_modified: RefCell<String>,
     pub ready: Cell<ReadyState>,
@@ -66,7 +67,7 @@ impl Default for DocumentInfo {
             realm: Cell::new(None),
             url: RefCell::new(Url::parse("about:blank").expect("this is a valid address")),
             referrer: RefCell::default(),
-            encoding: RefCell::new("UTF-8".to_owned()),
+            encoding: Cell::default(),
             content_type: RefCell::new("text/html".to_owned()),
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
             ready: Cell::default(),
@@ -79,7 +80,7 @@ impl DocumentInfo {
     /// Takes over what a copy or a new document gets from another one.
     pub fn copy(&self, from: &Self) {
         *self.url.borrow_mut() = from.url.borrow().clone();
-        *self.encoding.borrow_mut() = from.encoding.borrow().clone();
+        self.encoding.set(from.encoding.get());
         *self.content_type.borrow_mut() = from.content_type.borrow().clone();
         self.ready.set(from.ready.get());
     }
@@ -91,7 +92,7 @@ pub struct Origin {
     pub url: Url,
     pub referrer: String,
     pub content_type: String,
-    pub encoding: String,
+    pub encoding: Encoding,
     pub last_modified: Option<String>,
     pub state: Option<State>,
 }
@@ -105,7 +106,7 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
     info.realm.set(Some(0));
     *info.url.borrow_mut() = origin.url;
     *info.referrer.borrow_mut() = origin.referrer;
-    *info.encoding.borrow_mut() = origin.encoding;
+    info.encoding.set(origin.encoding);
     let is_xml = origin.content_type != "text/html";
     *info.content_type.borrow_mut() = origin.content_type;
     if let Some(time) = origin.last_modified {
