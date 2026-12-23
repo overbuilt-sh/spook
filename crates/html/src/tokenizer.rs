@@ -62,6 +62,11 @@ pub struct Tokenizer {
     after_return: bool,
     /// Whether a token needed to see past the limit.
     starved: bool,
+    /// How far lines were counted, how many there were before that, and where
+    /// the last of them starts.
+    counted: (usize, u32, usize),
+    /// Where the text of the last script starts.
+    script_start: (u32, u32),
 }
 
 /// Makes every line end in `\n`.
@@ -81,11 +86,16 @@ impl Tokenizer {
             in_foreign_content: false,
             had_duplicates: false,
             starved: false,
+            counted: (0, 0, 0),
+            script_start: (0, 0),
             after_return: false,
         }
     }
 
     pub fn set_content_model(&mut self, model: ContentModel) {
+        if model == ContentModel::Script {
+            self.script_start = self.place();
+        }
         self.content_model = model;
     }
 
@@ -104,6 +114,21 @@ impl Tokenizer {
     /// Where the tokenizer will go on reading.
     pub fn position(&self) -> usize {
         self.position
+    }
+
+    /// How many lines, and characters in the last of them, were read.
+    fn place(&mut self) -> (u32, u32) {
+        let (from, mut lines, mut line_start) = self.counted;
+        for (at, _) in self.input[from..self.position].match_indices('\n') {
+            lines += 1;
+            line_start = from + at + 1;
+        }
+        self.counted = (self.position, lines, line_start);
+        (lines, self.input[line_start..self.position].encode_utf16().count() as u32)
+    }
+
+    pub fn script_start(&self) -> (u32, u32) {
+        self.script_start
     }
 
     /// Adds text at a position that has not been read yet, and reads no

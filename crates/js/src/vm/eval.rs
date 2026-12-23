@@ -1,7 +1,7 @@
 //! Running source text: scripts, `eval` and `new Function`.
 
 use super::*;
-use crate::compiler::{EvalContext, Source, compile};
+use crate::compiler::{EvalContext, Place, Source, compile};
 use crate::heap::Atom;
 use crate::host::CodeFrom;
 use crate::string::encode_source;
@@ -23,7 +23,7 @@ impl Vm {
         let (line, column) = source.position(error.offset);
         let trace = self.stack_trace();
         let separator = if trace.is_empty() { "" } else { "\n" };
-        let trace = format!("    at {}:{line}:{column}{separator}{trace}", source.name);
+        let trace = format!("    at {}:{line}:{column}{separator}{trace}", source.label());
         self.heap[object].kind = Kind::Error(trace.into());
         Err(Error::Exception(object.into()))
     }
@@ -40,8 +40,13 @@ impl Vm {
 
     /// Runs a classic script in the current realm and returns its completion value.
     pub fn run_script(&mut self, text: &str, name: &str) -> JsResult {
+        self.run_script_at(text, name, Place::default())
+    }
+
+    /// The same for one that is a part of a file, or came from somewhere else.
+    pub fn run_script_at(&mut self, text: &str, name: &str, place: Place) -> JsResult {
         self.enter(|vm| {
-            let source = Rc::new(Source::new(name, text, None));
+            let source = Rc::new(Source::new(name, text, None).at(place));
             let options = ParseOptions::new(Goal::Script, vm.native_stack);
             let code = parse(text, options).and_then(|ast| vm.build(ast, &source, None));
             let code = match code {

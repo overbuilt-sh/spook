@@ -257,6 +257,7 @@ pub fn find_body(cx: &mut Cx, document: NodeId) {
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, kind: &str, value: Option<&str>) {
     if is_handler(kind)
+        && cx.world.window_for(node).is_some()
         && value.is_some_and(|text| !super::policy::allows_inline(cx, node, Inline::ScriptAttribute, text))
     {
         return;

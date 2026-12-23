@@ -84,7 +84,7 @@ pub fn describe(cx: &Cx, node: NodeId, request: &mut Request) {
     let policy = element.attr("referrerpolicy").and_then(ReferrerPolicy::from_name);
     request.referrer_policy = policy.unwrap_or_default();
     if matches!(element.name.as_str(), "script" | "link") {
-        element.nonce().clone_into(&mut request.nonce);
+        nonce_of(element).clone_into(&mut request.nonce);
         element.attr("integrity").unwrap_or("").clone_into(&mut request.integrity);
     }
 }
@@ -174,23 +174,31 @@ pub fn allows_handler(cx: &Cx, node: NodeId, text: &str) -> bool {
 pub fn allows_inline(cx: &Cx, node: NodeId, kind: Inline, text: &str) -> bool {
     let nonce = {
         let document = cx.world.document.borrow();
-        document.element(node).filter(|e| is_nonceable(e)).map(|e| e.nonce().to_owned())
+        document.element(node).map(|e| nonce_of(e).to_owned())
     };
     let policies = cx.world.info(node).policies();
-    !policies.has_csp()
-        || policies.allows_inline(kind, &nonce.unwrap_or_default(), text, &cause(cx, Some(node)))
+    !policies.has_csp() || {
+        let mut cause = cause(cx, Some(node));
+        if kind == Inline::Script && cause.line == 0 {
+            let (lines, before) = cx.window().scripts.parsed_at.get();
+            let file = cx.world.info(node).client().to_string();
+            cause = Cause { file, line: lines + 1, column: before + 1, ..cause };
+        }
+        policies.allows_inline(kind, &nonce.unwrap_or_default(), text, &cause)
+    }
 }
 
-/// A nonce does not count on elements that look as if somebody put them around
+/// The nonce of an element, if it counts. It does not on elements that look as if somebody put them around
 /// another one's: <https://w3c.github.io/webappsec-csp/#is-element-nonceable>
-fn is_nonceable(element: &spook_dom::Element) -> bool {
+pub fn nonce_of(element: &spook_dom::Element) -> &str {
     let is_suspicious = |text: &str| {
         let text = text.to_ascii_lowercase();
         ["<script", "<style", "<link"].iter().any(|start| text.contains(start))
     };
-    element.name != "script"
+    let is_nonceable = element.name != "script"
         || !element.extra.as_ref().is_some_and(|extra| extra.had_duplicates)
-            && !element.attributes.iter().any(|a| is_suspicious(&a.name) || is_suspicious(&a.value))
+            && !element.attributes.iter().any(|a| is_suspicious(&a.name) || is_suspicious(&a.value));
+    if is_nonceable { element.nonce() } else { "" }
 }
 
 fn check_style(cx: &mut Cx, node: NodeId, text: &str) {
@@ -371,10 +379,11 @@ fn entries(url: &Url, referrer: &str, status: u16, violation: &Violation) -> Ent
 }
 
 /// Reports for a document that is not shown because of its own policy.
-/// What is around it does not get to know more than that.
+/// What is around it does not get to know more than that, and neither does the
+/// server know what happened.
 pub fn report_unshown(cx: &mut Cx, policies: &Policies, url: &Url) {
     for violation in policies.violations() {
-        let entries = entries(url, "", policies.status(), &violation);
+        let entries = entries(url, "", 0, &violation);
         send(cx, policies, url, None, &violation, entries);
     }
 }
@@ -389,7 +398,9 @@ fn send(
     violation: &Violation,
     entries: Entries,
 ) {
-    if violation.report_to.is_none() {
+    let is_new = client.is_none()
+        || cx.window().reports.is_new(format!("{}{:?}", reporting::to_json(&entries), violation.report_uris));
+    if is_new && violation.report_to.is_none() {
         let names = [
             ("document-uri", "documentURL"),
             ("referrer", "referrer"),
@@ -418,7 +429,7 @@ fn send(
             }
         }
     }
-    let endpoint = violation.report_to.as_deref();
+    let endpoint = violation.report_to.as_deref().filter(|_| is_new);
     reporting::send(cx, policies, url, client, "csp-violation", endpoint, &entries);
     if client.is_some() {
         reporting::tell(cx, url, "csp-violation", entries);

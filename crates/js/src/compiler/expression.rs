@@ -446,7 +446,12 @@ impl Compiler<'_> {
         let place = self.prepare_target(target, Bind::Assign)?;
         let hint = self.name_of_pattern(target);
         match op {
-            AssignOp::Assign => self.named_expr(value, hint)?,
+            AssignOp::Assign => {
+                self.named_expr(value, hint)?;
+                self.at(at);
+                self.set_target(&place);
+                return Ok(());
+            }
             AssignOp::Binary(op) => {
                 self.get_target(&place)?;
                 self.expr(value)?;

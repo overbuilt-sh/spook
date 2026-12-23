@@ -114,6 +114,12 @@ impl Parser {
         self.tokenizer.set_limit(self.insertion_points.last().copied().flatten());
     }
 
+    /// How many lines, and characters in the line that it starts in, come
+    /// before the text of the last script.
+    pub fn script_start(&self) -> (u32, u32) {
+        self.tokenizer.script_start()
+    }
+
     /// Whether `document.write` has somewhere to write to.
     pub fn has_insertion_point(&self) -> bool {
         self.insertion_points.last().is_some_and(Option::is_some)

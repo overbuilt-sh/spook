@@ -1,7 +1,7 @@
 //! ECMAScript modules: loading, linking and evaluation.
 
 use super::*;
-use crate::compiler::{Source, compile};
+use crate::compiler::{Place, Source, compile};
 use crate::hash::FastMap;
 use crate::heap::{Atom, Capability, Completion, Namespace, PromiseState, PropertyKey, Reaction};
 use crate::host::{HostModule, ModuleSource};
@@ -56,6 +56,7 @@ struct Import {
 #[derive(Debug)]
 pub(crate) struct Module {
     address: String,
+    place: Place,
     pub(super) status: Status,
     pub(super) realm: u32,
     code: Option<Rc<Code>>,
@@ -93,6 +94,7 @@ impl Module {
     fn new(address: String, realm: u32) -> Self {
         Self {
             address,
+            place: Place::default(),
             status: Status::Loading,
             realm,
             code: None,
@@ -220,10 +222,16 @@ impl Vm {
     /// Like `import`, for a module whose source the host has at hand, such as
     /// an inline script. `address` identifies it and is what its own imports are relative to.
     pub fn import_source(&mut self, source: &str, address: &str) -> JsResult<ObjectId> {
+        self.import_source_at(source, address, Place::default())
+    }
+
+    /// The same for one that is a part of a file.
+    pub fn import_source_at(&mut self, source: &str, address: &str, place: Place) -> JsResult<ObjectId> {
         self.enter(|vm| {
             let constructor = vm.intrinsics().promise.into();
             let capability = vm.new_capability(constructor)?;
             let id = vm.add_module((address.to_owned(), None));
+            vm.modules[id].place = place;
             vm.fill_module(id, None, ModuleSource::Ready(source.to_owned()));
             vm.load_requests(vec![id]);
             vm.modules.waiting.push((id, Phase::Evaluation, capability));
@@ -363,7 +371,9 @@ impl Vm {
                 return self.fail_module(id, error.into());
             }
             ModuleSource::Host(host, address) => {
-                self.modules[id].address = address;
+                let module = &mut self.modules[id];
+                let asked = std::mem::replace(&mut module.address, address);
+                module.place.shown_as = Some(asked).filter(|asked| *asked != module.address);
                 return self.fill_host_module(id, host);
             }
             ModuleSource::Invalid(name, message) => {
@@ -377,7 +387,9 @@ impl Vm {
             }
             ModuleSource::Ready(text) => text,
             ModuleSource::Moved(text, address) => {
-                self.modules[id].address = address;
+                let module = &mut self.modules[id];
+                let asked = std::mem::replace(&mut module.address, address);
+                module.place.shown_as = Some(asked).filter(|asked| *asked != module.address);
                 text
             }
         };
@@ -409,7 +421,8 @@ impl Vm {
     }
 
     fn parse_module(&mut self, id: ModuleId, text: &str) -> JsResult<()> {
-        let source = Rc::new(Source::new(self.modules[id].address.as_str(), text, Some(id.0)));
+        let module = &self.modules[id];
+        let source = Rc::new(Source::new(module.address.as_str(), text, Some(id.0)).at(module.place.clone()));
         let stack = self.native_stack;
         let compiled = parse(text, ParseOptions::new(Goal::Module, stack)).and_then(|mut ast| {
             resolve(&mut ast, None, stack)?;

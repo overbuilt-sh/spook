@@ -14,7 +14,7 @@ use crate::world::World;
 use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
-use spook_net::policies::{Inline, Sandbox};
+use spook_net::policies::{Cause, Inline, Sandbox};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -217,6 +217,9 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
     let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
     let policy = referrer_policy(cx, node);
     match url {
+        Some(url) if url.scheme() == "javascript" => {
+            cx.in_realm(parent.realm, |cx| run_address(cx, navigable, url, Some(node)));
+        }
         Some(url) if !(is_new && is_blank(&url)) => {
             cx.in_realm(parent.realm, |cx| navigate_with(cx, navigable, url, true, policy));
         }
@@ -472,10 +475,7 @@ pub fn navigate_with(
     let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable)) else { return };
     let info = cx.world.info(target.document.get());
     if url.scheme() == "javascript" {
-        if source.origin != target.origin || !target.scripts_run() {
-            return;
-        }
-        return run_address(cx, navigable, url);
+        return run_address(cx, navigable, url, None);
     }
     let current = info.url.borrow().clone();
     if url.fragment().is_some() && location::is_same_document(&url, &current) {
@@ -604,20 +604,35 @@ fn may_be_inside(navigable: &Navigable, response: &Response, policies: &Policies
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-javascript:-url-special-case>
-fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url) {
-    let (initiator, cause) = (cx.window(), policy::cause(cx, None));
+fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option<NodeId>) {
+    let (initiator, cause) = (cx.window(), policy::cause(cx, element));
     let Some(target) = navigable.window() else { return };
+    if initiator.origin != target.origin || !target.scripts_run() {
+        return;
+    }
     let navigable = navigable.clone();
-    cx.world.clone().queue_for(Some(&target.clone()), Vec::new(), move |cx, _| {
-        // Who asks for this has to be allowed to run it.
+    // Something else may be in the target by then, but who asks still has to
+    // hear that this is not allowed.
+    cx.world.clone().queue_for(Some(&initiator.clone()), Vec::new(), move |cx, _| {
         let Some(url) = trusted_types::check_address(cx, &initiator, url, &cause) else { return };
         let policies = cx.world.info(initiator.document.get()).policies();
-        if policies.has_csp() && !policies.allows_inline(Inline::Navigation, "", url.as_str(), &cause) {
+        let allows = |policies: &Policies, cause: &Cause| {
+            !policies.has_csp() || policies.allows_inline(Inline::Navigation, "", url.as_str(), cause)
+        };
+        if !allows(&policies, &cause) {
+            return;
+        }
+        // It then runs in the target, which may not allow this either.
+        let is_elsewhere = !Rc::ptr_eq(&initiator, &target);
+        if is_elsewhere && !allows(&cx.world.info(target.document.get()).policies(), &Cause::default()) {
+            return;
+        }
+        if target.is_closed.get() {
             return;
         }
         let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
         let going = navigable.navigation.get();
-        let result = cx.vm.run_script(&source, "javascript:");
+        let result = cx.vm.in_realm(target.realm, |vm| vm.run_script(&source, "javascript:"));
         // Text replaces the document.
         let Some(value @ Value::String(_)) = cx.check(result) else { return };
         let Ok(text) = cx.text(value) else { return };

@@ -174,7 +174,9 @@ fn options(cx: &mut Cx) -> JsResult<Options> {
 fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post: Arc<Post>) {
     let window = cx.window();
     let world = cx.world.clone();
-    let Options { url, name, kind } = options;
+    let Options { mut url, name, kind } = options;
+    let creator_policies = world.info(window.document.get()).policies();
+    creator_policies.upgrade(&mut url, destination(end.is_none()), false);
     let is_shared = end.is_none();
     let key = is_shared.then(|| Key { origin: window.origin.clone(), url: url.clone(), name: name.clone() });
     let windows = vec![Rc::downgrade(&window)];
@@ -193,7 +195,6 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     // What has no address of its own is opaque.
     let origin = if url.scheme() == "data" { url::Origin::new_opaque() } else { window.origin.clone() };
     let own = world.info(window.document.get()).client();
-    let creator_policies = world.info(window.document.get()).policies();
     let client = match url.scheme() {
         "data" => url.clone(),
         "blob" => own.clone(),

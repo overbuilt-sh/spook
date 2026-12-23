@@ -9,6 +9,17 @@ use crate::syntax::ast::FunctionKind;
 use crate::syntax::scope::{BindingKind, ScopeKind};
 use crate::value::Value;
 
+/// Where code is from, for those who read errors.
+#[derive(Clone, Debug, Default)]
+pub struct Place {
+    /// How many lines, and characters in the line that it starts in, come
+    /// before it in the file that it is a part of.
+    pub start: (u32, u32),
+    /// What to call the file, if that is not where the code came from. Pages
+    /// must not learn where other origins redirect to.
+    pub shown_as: Option<String>,
+}
+
 /// The text of a script or module.
 #[derive(Debug)]
 pub struct Source {
@@ -18,6 +29,7 @@ pub struct Source {
     pub has_surrogates: bool,
     /// The module this is, or that the code belongs to.
     pub module: Option<u32>,
+    place: Place,
     line_starts: OnceCell<Vec<u32>>,
 }
 
@@ -28,12 +40,25 @@ impl Source {
             text: text.into(),
             has_surrogates: false,
             module,
+            place: Place::default(),
             line_starts: OnceCell::new(),
         }
     }
 
     pub fn with_surrogates(self, has_surrogates: bool) -> Self {
         Self { has_surrogates, ..self }
+    }
+
+    pub fn at(self, place: Place) -> Self {
+        Self { place, ..self }
+    }
+
+    /// What the code says it is called, or where it came from:
+    /// <https://tc39.es/ecma426/#extract-source-map-url>
+    pub fn label(&self) -> &str {
+        let mark = "//# sourceURL=";
+        let own = self.text.rfind(mark).and_then(|at| self.text[at + mark.len()..].split_whitespace().next());
+        own.or(self.place.shown_as.as_deref()).unwrap_or(&self.name)
     }
 
     /// The text between two byte offsets as a script sees it.
@@ -51,7 +76,8 @@ impl Source {
         let line = starts.partition_point(|s| *s <= offset).max(1);
         let start = starts[line - 1] as usize;
         let column = self.text.get(start..offset as usize).map_or(0, |s| s.encode_utf16().count());
-        (line as u32, column as u32 + 1)
+        let before = if line == 1 { self.place.start.1 } else { 0 };
+        (line as u32 + self.place.start.0, column as u32 + 1 + before)
     }
 }
 

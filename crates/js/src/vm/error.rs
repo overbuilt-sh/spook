@@ -98,7 +98,7 @@ impl Vm {
         let frame = self.frames.last()?;
         let source = &frame.code.source;
         let (line, column) = source.position(frame.code.offset_at(frame.pc.saturating_sub(1)));
-        Some((source.name.to_string(), line, column))
+        Some((source.label().to_owned(), line, column))
     }
 
     /// The running functions, innermost first, one per line.
@@ -108,7 +108,7 @@ impl Vm {
             let code = &frame.code;
             let (line, column) = code.source.position(code.offset_at(frame.pc.saturating_sub(1)));
             let name = self.heap[code.name].text.to_string();
-            let place = format!("{}:{line}:{column}", code.source.name);
+            let place = format!("{}:{line}:{column}", code.source.label());
             if !out.is_empty() {
                 out.push('\n');
             }

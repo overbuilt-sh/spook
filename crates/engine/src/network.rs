@@ -35,7 +35,7 @@ pub struct Session {
 }
 
 /// Requests that differ in any of these get answers of their own.
-type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy);
+type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
 
 /// Loads things for one document, on any thread.
 #[derive(Clone, Default)]
@@ -60,6 +60,8 @@ pub struct Network {
 struct Early {
     result: Mutex<Option<Result<Response, Error>>>,
     done: Condvar,
+    /// Those of the request alone, as nobody asked for it yet.
+    policies: Arc<Policies>,
 }
 
 impl Network {
@@ -137,7 +139,8 @@ impl Network {
         let policies = request.policies.as_ref().unwrap_or(&self.policies);
         let cors = (request.mode == Mode::Cors).then_some(request.credentials);
         let referrer_policy = request.referrer_policy.or(policies.referrer());
-        (request.url.clone(), cors, request.destination, referrer_policy)
+        let proof = [request.nonce.clone(), request.integrity.clone()];
+        (request.url.clone(), cors, request.destination, referrer_policy, proof)
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
@@ -147,6 +150,8 @@ impl Network {
                 let mut result = lock(&early.result);
                 loop {
                     if let Some(result) = result.take() {
+                        let policies = request.policies.as_ref().unwrap_or(&self.policies);
+                        policies.hear(&early.policies, &request.cause);
                         return result;
                     }
                     result = early.done.wait(result).unwrap_or_else(PoisonError::into_inner);
@@ -157,8 +162,10 @@ impl Network {
     }
 
     /// Starts to load something that the page will ask for soon.
-    pub fn start_early(&self, request: Request) {
-        let early = Arc::new(Early::default());
+    pub fn start_early(&self, mut request: Request) {
+        let policies = Arc::new(request.policies.as_ref().unwrap_or(&self.policies).inherit());
+        request.policies = Some(policies.clone());
+        let early = Arc::new(Early { policies, ..Early::default() });
         let (slot, network, key) = (early.clone(), self.clone(), self.key(&request));
         let mut known = lock(&self.early);
         if known.contains_key(&key) {

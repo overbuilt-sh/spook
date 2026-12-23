@@ -59,7 +59,7 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     }
     if let Some(source) = image_source(cx, node) {
         // Asking starts to load it.
-        cx.view_of(node).picture_for(&source, super::policy::cause(cx, Some(node)));
+        cx.view_of(node).picture_for(&source, super::policy::cause(cx, None));
         loads_of(cx, node).loads.wait(node, What::Picture(source));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if mutation::attr(cx, node, "src").is_some()

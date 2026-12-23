@@ -140,7 +140,7 @@ fn start_early(document: &Document, base: Option<&Url>, policies: Policies, netw
                 .attr("referrerpolicy")
                 .and_then(ReferrerPolicy::from_name)
                 .unwrap_or_default(),
-            nonce: element.attr("nonce").unwrap_or("").to_owned(),
+            nonce: spook_bindings::nonce_of(element).to_owned(),
             integrity: element.attr("integrity").unwrap_or("").to_owned(),
             is_from_parser: true,
             policies: Some(policies.clone()),

@@ -29,7 +29,7 @@ pub use embedder::{
 };
 pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};
-pub use html::policy::read_meta;
+pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};

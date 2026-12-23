@@ -368,3 +368,17 @@ fn scripts_load_fonts() {
     page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
     assert_eq!(page.title(), "1,false,true,2,bold,error,NetworkError,true,loaded");
 }
+
+#[test]
+fn what_loads_early_is_asked_for_again() {
+    let source = "<head><meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\">
+        <script nonce=n>document.addEventListener('securitypolicyviolation',
+            e => log.push(e.blockedURI.split('/').pop())); const log = []</script>
+        <script src=/a.js x=<script nonce=n></script><script nonce=n src=/b.js></script>
+        <script src=/c.js></script>";
+    const SCRIPT: &str = "log.push('ran')";
+    let routes = [("/", HTML, source), ("/a.js", JS, SCRIPT), ("/b.js", JS, SCRIPT), ("/c.js", JS, SCRIPT)];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), "a.js,c.js,ran");
+}

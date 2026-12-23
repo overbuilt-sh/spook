@@ -11,7 +11,7 @@ use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
-use spook_js::{ModuleSource, Value};
+use spook_js::{ModuleSource, Place, Value};
 use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -62,6 +62,7 @@ struct Script {
     /// Whether it, or something it imports, could not be loaded.
     has_failed: Cell<bool>,
     options: Options,
+    place: RefCell<Place>,
     /// Whether this must not replace the document by writing to it.
     is_async: bool,
 }
@@ -71,6 +72,8 @@ pub struct Scripts {
     parser: RefCell<Option<AnyParser>>,
     /// Set while the document is parsed, also while scripts run in between.
     pub parsing: Cell<bool>,
+    /// Where the text of the last script starts.
+    pub parsed_at: Cell<(u32, u32)>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
     pub current: Cell<Option<NodeId>>,
@@ -389,6 +392,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     if no_module && !is_module && !is_map {
         return;
     }
+    let start = if parser_inserted { scripts.parsed_at.get() } else { (0, 0) };
     let inline = if parser_inserted { Inline::Script } else { Inline::InsertedScript };
     if source.is_none() && !policy::allows_inline(cx, node, inline, &text) {
         return;
@@ -416,6 +420,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         failures: Cell::default(),
         has_failed: Cell::default(),
         options: options.clone(),
+        place: RefCell::new(Place { start, shown_as: None }),
         is_async: source.is_some() && (is_async || force_async || has_defer),
     });
     if let Some(source) = &source {
@@ -453,6 +458,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
 
 fn load(cx: &Cx, script: Rc<Script>, url: Url) {
     let client = cx.world.info(script.node).client();
+    script.place.borrow_mut().shown_as = Some(url.to_string());
     let mut request = Request::get(url, client);
     policy::describe(cx, script.node, &mut request);
     request.destination = Destination::Script;
@@ -499,7 +505,8 @@ fn run(cx: &mut Cx, script: &Script) {
     scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
     let outer = scripts.current.replace((!in_shadow).then_some(script.node));
     let could_write = scripts.no_writing.replace(script.is_async);
-    let result = cx.vm.in_realm(window.realm, |vm| vm.run_script(&text, &address));
+    let result =
+        cx.vm.in_realm(window.realm, |vm| vm.run_script_at(&text, &address, script.place.borrow().clone()));
     scripts.current.set(outer);
     scripts.no_writing.set(could_write);
     cx.check(result);
@@ -527,7 +534,11 @@ fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
         script.failures.set(window.scripts.failures.get());
         window.scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
         let result = cx.vm.in_realm(window.realm, |vm| {
-            if script.is_external { vm.import(&address, &address) } else { vm.import_source(&text, &address) }
+            if script.is_external {
+                vm.import(&address, &address)
+            } else {
+                vm.import_source_at(&text, &address, script.place.borrow().clone())
+            }
         });
         match result {
             Ok(promise) => watch(cx, promise, script.clone()),
@@ -882,6 +893,9 @@ fn step(cx: &mut Cx) -> Option<Step> {
         AnyParser::Xml(parser) => parser.run(&mut document),
     };
     document.set_current(outer);
+    if let AnyParser::Html(parser) = parser {
+        scripts.parsed_at.set(parser.script_start());
+    }
     Some(step)
 }
 

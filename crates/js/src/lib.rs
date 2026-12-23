@@ -44,6 +44,7 @@ mod temporal;
 mod value;
 mod vm;
 
+pub use compiler::Place;
 pub use heap::{Atom, Flags, Memory, ObjectId, PropertyKey, SharedBytes, SharedMemory};
 pub use host::{
     CodeFrom, CodeGuard, Hooks, HostClass, HostData, HostImport, HostModule, ModuleSource, NoHooks, Tracer,

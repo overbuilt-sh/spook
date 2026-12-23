@@ -30,6 +30,9 @@ struct State {
     is_encrypted: bool,
     /// Whether requests are to be encrypted even if they do not say so.
     upgrades: bool,
+    /// The hosts and ports of documents that say so. Pages are only encrypted
+    /// if they come from one of these, as others may not be able to.
+    upgraded: Vec<(String, Option<u16>)>,
     /// Whether its address says nothing about where it comes from, as with
     /// `about:blank`.
     is_nameless: bool,
@@ -54,6 +57,10 @@ fn one(headers: &[(String, String)], name: &str) -> Option<String> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn place(url: &Url) -> Option<(String, Option<u16>)> {
+    Some((url.host_str()?.to_owned(), url.port()))
 }
 
 impl State {
@@ -81,6 +88,7 @@ impl State {
             opener: isolation::opener(opener.as_deref(), embedder),
             is_encrypted: url.scheme() == "https",
             is_nameless: false,
+            upgraded: place(url).filter(|_| csp.iter().any(Policy::upgrades)).into_iter().collect(),
             integrity: [("integrity-policy", false), ("integrity-policy-report-only", true)]
                 .into_iter()
                 .filter_map(|(name, reports_only)| IntegrityPolicy::parse(&one(headers, name)?, reports_only))
@@ -120,11 +128,12 @@ impl Policies {
 
     /// Adds what counts because of what is around a document.
     pub fn inside(&self, around: &Self) {
-        let (is_encrypted, upgrades) = {
+        let (is_encrypted, upgrades, upgraded) = {
             let around = around.state();
-            (around.is_encrypted, around.upgrades)
+            (around.is_encrypted, around.upgrades, around.upgraded.clone())
         };
         let mut state = self.state();
+        state.upgraded.extend(upgraded);
         state.is_encrypted |= is_encrypted;
         state.upgrades |= upgrades;
     }
@@ -157,7 +166,10 @@ impl Policies {
         let mut state = self.state();
         let own = state.own.clone().unwrap_or_else(|| url.origin());
         if let Some(policy) = Policy::from_meta(content, own) {
-            state.upgrades |= policy.upgrades();
+            if policy.upgrades() {
+                state.upgrades = true;
+                state.upgraded.extend(place(url));
+            }
             state.csp.push(policy);
         }
     }
@@ -184,8 +196,9 @@ impl Policies {
         self.state().is_encrypted
     }
 
-    pub fn upgrades(&self) -> bool {
-        self.state().upgrades
+    /// Whether pages at an address are to be encrypted.
+    pub fn upgrades_pages(&self, url: &Url) -> bool {
+        place(url).is_some_and(|place| self.state().upgraded.contains(&place))
     }
 
     pub fn status(&self) -> u16 {
@@ -232,7 +245,13 @@ impl Policies {
 
     /// Whether something may be loaded.
     pub fn allows_load(&self, load: &Load) -> bool {
-        self.decide(load.cause, |policy| policy.check_load(load))
+        self.decide(load.cause, |policy| if policy.reports_only { None } else { policy.check_load(load) })
+    }
+
+    /// Asks those policies that only report, which want to know about
+    /// addresses before anything makes them safer.
+    pub fn report_load(&self, load: &Load) {
+        self.decide(load.cause, |policy| if policy.reports_only { policy.check_load(load) } else { None });
     }
 
     /// The same without telling anyone.
@@ -294,6 +313,13 @@ impl Policies {
     /// What was not allowed since this was last asked.
     pub fn violations(&self) -> Vec<Violation> {
         std::mem::take(&mut *lock(&self.violations))
+    }
+
+    /// Takes over what a copy of these has to say, once it is known why.
+    pub fn hear(&self, other: &Self, cause: &Cause) {
+        let because = |violation| Violation { cause: cause.clone(), ..violation };
+        lock(&self.violations).extend(other.violations().into_iter().map(because));
+        self.report(other.reports());
     }
 
     // Other policies.
@@ -365,7 +391,7 @@ mod tests {
         let policies = policies("https://own.example/", &headers);
         let ask = |url: &str| {
             let url = Url::parse(url).unwrap();
-            policies.allows_load(&Load {
+            let load = Load {
                 url: &url,
                 first_url: &url,
                 was_redirected: false,
@@ -374,14 +400,16 @@ mod tests {
                 integrity: "",
                 is_from_parser: false,
                 cause: None,
-            })
+            };
+            policies.report_load(&load);
+            policies.allows_load(&load)
         };
         assert!(ask("https://a.example/"));
         assert_eq!(policies.violations().len(), 1);
         assert!(!ask("https://b.example/"));
         let found = policies.violations();
-        assert_eq!(found.iter().map(|v| v.reports_only).collect::<Vec<_>>(), [false, true]);
-        assert_eq!(found[0].policy, "img-src https://a.example");
+        assert_eq!(found.iter().map(|v| v.reports_only).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(found[1].policy, "img-src https://a.example");
         // A copy of its own does not report to the original.
         assert!(
             !policies.inherit().allows_base(&Url::parse("https://b.example/").unwrap())

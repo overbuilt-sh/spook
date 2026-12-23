@@ -16,7 +16,7 @@ mod variable;
 
 use std::rc::Rc;
 
-pub use code::{Cache, Code, Dynamic, EvalContext, GlobalDeclarations, Site, Source, Template};
+pub use code::{Cache, Code, Dynamic, EvalContext, GlobalDeclarations, Place, Site, Source, Template};
 pub use op::*;
 
 use crate::hash::FastMap;

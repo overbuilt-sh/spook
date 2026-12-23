@@ -51,6 +51,7 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     // Documents inside of others are up to those.
     let judge = if is_navigation { &request.around } else { &request.policies };
     if let Some(policies) = judge.clone() {
+        policies.report_load(&load(request, first_url, was_redirected));
         policies.upgrade(&mut request.url, destination, request.is_from_set);
         if !policies.allows_load(&load(request, first_url, was_redirected)) {
             return Err(Error::Blocked("the page does not allow itself to load this"));
@@ -66,11 +67,8 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     {
         return Err(Error::Blocked("the page only loads this with a hash"));
     }
-    if is_navigation && policies.upgrades() {
-        let is_own = |client: &Url| client.host() == request.url.host();
-        if request.is_form || request.client.as_ref().is_some_and(is_own) {
-            policies.upgrade(&mut request.url, destination, false);
-        }
+    if is_navigation && (request.is_form || policies.upgrades_pages(&request.url)) {
+        policies.upgrade(&mut request.url, destination, false);
     }
     if request.is_form && !policies.allows_form(first_url, &request.url, was_redirected) {
         return Err(Error::Blocked("the page does not allow itself to send forms there"));

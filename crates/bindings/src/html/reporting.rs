@@ -7,6 +7,7 @@ use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use spook_net::policies::Entry;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use url::Url;
 
@@ -14,6 +15,9 @@ type Entries = Vec<(&'static str, Entry)>;
 
 /// Reports that observers can still get which come later.
 const MAX_KEPT: usize = 100;
+
+/// Problems that a page tells its server of.
+const MAX_SENT: usize = 1000;
 
 #[derive(Clone)]
 struct Report {
@@ -27,9 +31,17 @@ struct Report {
 pub struct Reports {
     observers: RefCell<Vec<ObjectId>>,
     kept: RefCell<Vec<Report>>,
+    /// Those sent to servers, which hear of each problem once.
+    sent: RefCell<HashSet<String>>,
 }
 
 impl Reports {
+    /// Whether nothing like this was sent yet.
+    pub fn is_new(&self, body: String) -> bool {
+        let mut sent = self.sent.borrow_mut();
+        sent.len() < MAX_SENT && sent.insert(body)
+    }
+
     pub fn trace(&self, tracer: &mut Tracer) {
         self.observers.borrow().iter().for_each(|observer| tracer.object(*observer));
     }
@@ -205,9 +217,9 @@ fn objects(cx: &mut Cx, records: Vec<Report>) -> JsResult {
         }
         let object = cx.vm.new_object();
         let (kind, url) = (cx.vm.new_string(report.kind), cx.vm.new_string(&report.url));
+        cx.put(object, "body", body.into());
         cx.put(object, "type", kind);
         cx.put(object, "url", url);
-        cx.put(object, "body", body.into());
         objects.push(object.into());
     }
     Ok(cx.vm.new_array(objects).into())

@@ -200,3 +200,16 @@ fn reports_are_plain_objects() {
         "{found}"
     );
 }
+
+#[test]
+fn lines_count_from_the_start_of_the_page() {
+    let markup = "\n<p>\u{e9}\n</p><script nonce=n>
+        document.addEventListener('securitypolicyviolation', e =>
+            console.log(e.lineNumber, e.columnNumber, e.sourceFile.split('/').pop()));
+        try { eval('1') } catch {}</script>
+        <script>1</script><script nonce=n>null.x\n//# sourceURL=named.js</script>";
+    let found = with_policy("script-src 'nonce-n'", markup);
+    for place in ["7 15 page.html", "8 17 page.html", "at named.js:8:"] {
+        assert!(found.contains(place), "{found}");
+    }
+}

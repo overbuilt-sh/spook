@@ -197,6 +197,7 @@ impl Sources {
     }
 
     pub fn has_nonce(&self, nonce: &str) -> bool {
+        let nonce = nonce.trim_ascii();
         !nonce.is_empty() && self.0.iter().any(|source| matches!(source, Source::Nonce(n) if n == nonce))
     }
 
