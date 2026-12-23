@@ -26,6 +26,8 @@ pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Image>;
 pub struct Painting {
     /// What shows where nothing is painted.
     pub background: Color,
+    /// Whether the page has no background, so that what is around it shows.
+    pub is_clear: bool,
     pub list: DisplayList,
     pub hits: HitMap,
 }
@@ -39,7 +41,7 @@ pub fn paint(
 ) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
-        return Painting { background: Color::WHITE, list, hits: HitMap::default() };
+        return Painting { background: Color::WHITE, is_clear: true, list, hits: HitMap::default() };
     };
     // The canvas takes its background from <html>, or else from <body>.
     // https://drafts.csswg.org/css-backgrounds/#body-background
@@ -75,7 +77,7 @@ pub fn paint(
     painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
     let Painter { mut list, hits, page_color, .. } = painter;
     list.finish();
-    Painting { background: page_color, list, hits }
+    Painting { background: page_color, is_clear: source.is_none(), list, hits }
 }
 
 /// Behind selected text.
@@ -578,7 +580,7 @@ impl<'a> Painter<'a> {
     /// Draws what an element shows in place of its children.
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
-        let Some(node) = fragment.node else { return };
+        let Some(node) = fragment.node.filter(|_| !fragment.style.skips_content()) else { return };
         let area = [content.x, content.y, content.width, content.height];
         self.use_clip(around.flow);
         let items = &mut self.list.items;

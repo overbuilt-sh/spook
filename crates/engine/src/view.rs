@@ -219,6 +219,11 @@ impl View {
         Viewport { width, height }
     }
 
+    /// The element of another document that shows this one.
+    fn container(&self) -> Option<NodeId> {
+        self.around.as_ref().map(|(_, container)| *container)
+    }
+
     /// The content box of an element, relative to the viewport.
     fn content_area(&self, node: NodeId) -> Option<[f32; 4]> {
         let frame = self.frame();
@@ -270,8 +275,11 @@ impl View {
             };
             let Some(child) = self.child(NodeId::from_bits(node)) else { continue };
             let (list, scroll) = (child.drawing(), child.scroll.get());
-            let color = child.frame().painting.background;
-            items.push(DisplayItem::Rect { rect: [x, y, width, height], radii: Default::default(), color });
+            let frame = child.frame();
+            if !frame.painting.is_clear {
+                let (rect, color) = ([x, y, width, height], frame.painting.background);
+                items.push(DisplayItem::Rect { rect, radii: Default::default(), color });
+            }
             items.push(DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y - scroll]));
             items.extend(list.items.into_iter().map(|item| match item {
                 // Only the page itself has a window that it could be fixed to.
@@ -383,7 +391,9 @@ impl View {
         }
         let engine = sheets.engine();
         web_fonts.select(&engine, viewport);
-        let styles = engine.style(&document, self.root, viewport, &|font, unit| self.fonts.unit(font, unit));
+        let styles = engine.style(&document, (self.root, self.container()), viewport, &|font, unit| {
+            self.fonts.unit(font, unit)
+        });
         web_fonts.start();
         if let Some(old) = old
             && old.styles == styles

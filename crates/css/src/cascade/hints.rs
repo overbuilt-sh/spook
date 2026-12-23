@@ -7,9 +7,31 @@ use spook_dom::{Document, Element, NodeId};
 use std::fmt::Write;
 
 /// The declarations that an element's attributes stand for.
-pub fn hints(document: &Document, id: NodeId, element: &Element) -> Vec<Declaration> {
+///
+/// `container` is what shows the document in another one, if anything does.
+pub fn hints(
+    document: &Document,
+    id: NodeId,
+    element: &Element,
+    container: Option<&Element>,
+) -> Vec<Declaration> {
     let mut css = String::new();
     let tag = element.name.as_str();
+    if tag == "body" {
+        // https://html.spec.whatwg.org/multipage/rendering.html#the-page
+        for (side, both, own) in [
+            ("top", "marginheight", "topmargin"),
+            ("bottom", "marginheight", "bottommargin"),
+            ("left", "marginwidth", "leftmargin"),
+            ("right", "marginwidth", "rightmargin"),
+        ] {
+            let attribute = element.attr(both).or_else(|| element.attr(own));
+            let margin = attribute.or_else(|| container?.attr(both)).and_then(dimension);
+            if let Some(margin) = margin.filter(|margin| !margin.ends_with('%')) {
+                let _ = write!(css, "margin-{side}:{margin};");
+            }
+        }
+    }
     let embedded = matches!(tag, "img" | "iframe" | "embed" | "object" | "video");
     let is_image = embedded || (tag == "input" && element.attr("type") == Some("image"));
     let is_cell = matches!(tag, "td" | "th");

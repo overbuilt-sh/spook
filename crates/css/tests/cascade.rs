@@ -13,8 +13,8 @@ fn find(doc: &Document, id: &str) -> NodeId {
 /// Styles `html` with `css` and returns the style of `#t`.
 fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
-    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, doc.root(), VIEWPORT, &|font, _| font.size / 2.0)
-        [&find(&doc, "t")]
+    StyleEngine::new([&parse_stylesheet(css)])
+        .style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size / 2.0)[&find(&doc, "t")]
         .clone()
 }
 
@@ -422,7 +422,7 @@ fn imports_come_first() {
 fn addresses_are_relative_to_their_style_sheet() {
     let sheet = parse_stylesheet_at("#t{list-style:url(a.png)}", &|address| Some(format!("x/{address}")));
     let doc = spook_html::parse("<p id=t>");
-    let styles = StyleEngine::new([&sheet]).style(&doc, doc.root(), VIEWPORT, &|font, _| font.size);
+    let styles = StyleEngine::new([&sheet]).style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size);
     assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
 }
 
@@ -554,4 +554,12 @@ fn host_selectors_do_not_invalidate_a_list() {
     assert_eq!(color(":host, :host(*) { color: #070000 }"), 0);
     assert_eq!(color(":host(.a, .b), p { color: #070000 }"), 0);
     assert_eq!(color(":host(.a .b), p { color: #070000 }"), 0);
+}
+
+#[test]
+fn margins_of_a_page_from_attributes() {
+    let page = "<body id=t topmargin=1 marginwidth=2 leftmargin=3 bottommargin=x>";
+    let margin = &style_of("", page).margin;
+    let sides = [&margin.top, &margin.right, &margin.bottom, &margin.left].map(|side| side.resolve(0.0));
+    assert_eq!(sides, [Some(1.0), Some(2.0), Some(8.0), Some(2.0)]);
 }

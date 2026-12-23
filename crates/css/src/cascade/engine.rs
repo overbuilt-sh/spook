@@ -35,6 +35,7 @@ enum Origin {
 /// What styling any element needs to know.
 struct Context<'a> {
     document: &'a Tree<'a>,
+    container: Option<&'a Element>,
     viewport: Viewport,
     /// Whether each rule's media queries match.
     active: Vec<bool>,
@@ -226,12 +227,20 @@ impl StyleEngine {
         self.font_palettes.iter().filter(applies).map(|rule| &rule.palette)
     }
 
-    /// Computes the style of every element in `document`.
-    pub fn style(&self, document: &Document, root: NodeId, viewport: Viewport, units: FontUnits) -> StyleMap {
+    /// Computes the style of every element below `root`, which is a document.
+    /// `container` is the element of another one that shows it, if any does.
+    pub fn style(
+        &self,
+        document: &Document,
+        (root, container): (NodeId, Option<NodeId>),
+        viewport: Viewport,
+        units: FontUnits,
+    ) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
         let context = Context {
             document: &Tree::new(document),
+            container: container.and_then(|container| document.element(container)),
             viewport,
             active,
             substitutions: Substitutions::default(),
@@ -261,7 +270,8 @@ impl StyleEngine {
         parent: &Rc<ComputedStyle>,
         root: Option<&ComputedStyle>,
     ) -> Rc<ComputedStyle> {
-        let Context { document, viewport, ref active, ref substitutions, units, ref shared } = *context;
+        let Context { document, viewport, ref active, ref substitutions, units, ref shared, container } =
+            *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent).into() };
         let matching = |buckets: &Buckets| -> Vec<usize> {
             let applies =
@@ -270,7 +280,7 @@ impl StyleEngine {
         };
         let source = (Rc::as_ptr(parent), matching(&self.elements), matching(&self.pseudo_elements));
         let (_, rules, part_rules) = &source;
-        let hints = hints(document, id, element);
+        let hints = hints(document, id, element, container);
         let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, false, 0, Specificity::default(), 0);
