@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "A small browser built on the public engine API"
+description = "A browser built on the public engine API"
 
 [lints]
 workspace = true
@@ -16,14 +16,22 @@ replay = []
 [dependencies]
 arboard = { version = "3", default-features = false }
 iana-time-zone = "0.1"
+serde_json.workspace = true
 softbuffer.workspace = true
 spook-engine.workspace = true
 sys-locale = "0.3"
 winit.workspace = true
 
+[dev-dependencies]
+png.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-  "std", "objc2-core-foundation", "NSButton", "NSColorSpace", "NSControl", "NSResponder", "NSToolbar", "NSView", "NSWindow",
+  "std", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
+  "NSMenuItem", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSNotification", "NSString", "NSURL",
+  "objc2-core-foundation",
+] }

@@ -63,8 +63,11 @@ Or turn a page into a picture, without a window:
 cargo run --release -p spook-headless -- overbuilt.sh page.png
 ```
 
-Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, `R` to reload, `[` and `]` for history,
-and `1` to `9` to switch tabs.
+On macOS, `sh apps/browser/macos/bundle.sh` makes an application of it, at `target/Spook.app`. It is signed for this
+Mac only. Move it to Applications to choose it as the default browser in System Settings.
+
+Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, Shift and `T` to reopen a tab, `R` to
+reload, `[` and `]` for history, and `1` to `9` to switch tabs.
 
 ## How it fits together
 
@@ -98,7 +101,8 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
   WebSockets
-- **Browser:** tabs, history, links, and logins that survive a restart
+- **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
+  restart
 
 ## Not yet
 

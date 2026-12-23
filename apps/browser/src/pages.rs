@@ -1,0 +1,659 @@
+//! Web pages, on a thread of their own.
+//!
+//! However long a page takes, the window stays usable, and a page that breaks
+//! the engine does not take the browser down. The window sends [`Order`]s and
+//! gets [`News`]. All pages are on one thread, as they share fonts, cookies and
+//! stored data.
+
+use crate::frames::{Frames, Next};
+use spook_engine::{Failure, Key, Modifiers, MouseCursor, Page, Picture, Region, Url, Visit};
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub type TabId = u64;
+/// A window, or rather the part of it that shows a page.
+pub type PaneId = u64;
+
+/// How far one arrow key press or wheel notch scrolls.
+pub const LINE: f32 = 40.0;
+/// How often tabs that nobody sees get their turn.
+const PAUSE: Duration = Duration::from_secs(1);
+/// Pages with deep trees need more than threads usually get.
+const STACK: usize = 256 << 20;
+/// How many frames of a window can be under way.
+const FRAMES: usize = 2;
+
+pub enum Order {
+    /// Makes a page.
+    Open {
+        tab: TabId,
+        is_private: bool,
+        history: Option<(Vec<Visit>, usize)>,
+    },
+    Close(TabId),
+    Navigate(TabId, Url),
+    Reload(TabId),
+    Stop(TabId),
+    /// This many entries forward, or back if negative.
+    Go(TabId, isize),
+    Show(PaneId, Option<TabId>),
+    Area(PaneId, Area),
+    Zoom(TabId, f32),
+    Moved(PaneId, f32, f32, Modifiers),
+    Left(PaneId),
+    Pressed(PaneId, f32, f32, u8, Modifiers),
+    Released(PaneId, f32, f32, u8, Modifiers),
+    Wheel(PaneId, f32, f32, [f32; 2], Modifiers),
+    KeyPressed(PaneId, Key),
+    KeyReleased(PaneId, Key),
+    Insert(PaneId, String),
+    /// Asks for the selected text, and deletes it if `cut`.
+    Copy {
+        pane: PaneId,
+        cut: bool,
+    },
+    /// Memory of a frame that is not needed anymore.
+    Return(PaneId, Vec<u8>),
+    /// Something happened in the background.
+    Wake(TabId),
+    /// Writes everything to disk, and says where all tabs are.
+    Save(Sender<()>),
+    Quit,
+}
+
+/// The part of a window that shows a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    pub width: f32,
+    pub height: f32,
+    /// Device pixels per logical one.
+    pub scale: f32,
+}
+
+impl Area {
+    /// In device pixels.
+    pub fn pixels(&self) -> (u32, u32) {
+        let count = |length: f32| (length * self.scale).round().max(1.0) as u32;
+        (count(self.width), count(self.height))
+    }
+}
+
+pub enum News {
+    State(TabId, Box<State>),
+    Frame(PaneId, Frame),
+    Cursor(PaneId, MouseCursor),
+    Copied(PaneId, String),
+    /// The page did not want a key.
+    FreeKey(PaneId, Key),
+    /// The page broke the engine and is gone.
+    Broken(TabId),
+}
+
+pub struct Frame {
+    pub tab: TabId,
+    pub area: Area,
+    /// Tightly packed RGBA.
+    pub pixels: Vec<u8>,
+}
+
+/// What the interface shows of a page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub url: Option<Url>,
+    pub title: String,
+    pub is_loading: bool,
+    /// Where it is going.
+    pub target: Option<Url>,
+    pub icon: Option<Picture>,
+    pub failure: Option<Failure>,
+    pub visits: Vec<Visit>,
+    pub current: usize,
+}
+
+impl State {
+    pub fn can_go(&self, by: isize) -> bool {
+        self.current.checked_add_signed(by).is_some_and(|index| index < self.visits.len())
+    }
+}
+
+type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// The window's side.
+pub struct Pages {
+    orders: Sender<Order>,
+    news: Receiver<News>,
+    thread: Option<JoinHandle<()>>,
+    /// Whether anything will be there after a restart.
+    pub keeps_data: bool,
+}
+
+/// The languages and time zone that the system is set to.
+fn system_region() -> Region {
+    let languages: Vec<String> = sys_locale::get_locales().collect();
+    let time_zone = iana_time_zone::get_timezone().unwrap_or_default();
+    Region::new(languages.iter().map(String::as_str), &time_zone)
+}
+
+impl Pages {
+    /// Cookies and site data are kept in `profile`, or forgotten without one.
+    /// `wake` is called from the other thread when there is news.
+    pub fn start(wake: Waker, profile: Option<PathBuf>) -> std::io::Result<Self> {
+        let (orders, inbox) = channel();
+        let (outbox, news) = channel();
+        let (ready, is_ready) = channel();
+        let own = orders.clone();
+        let run = move || {
+            let page = profile.map(|path| Page::with_profile(800.0, 600.0, &path));
+            let mut first = match page {
+                Some(Ok(page)) => page,
+                Some(Err(error)) => {
+                    eprintln!("cannot open the profile: {error}");
+                    Page::new(800.0, 600.0)
+                }
+                None => Page::new(800.0, 600.0),
+            };
+            first.set_region(system_region());
+            // This only fails if the window gave up.
+            let _ = ready.send(first.keeps_data());
+            let host = Host {
+                first,
+                private: None,
+                tabs: HashMap::new(),
+                panes: HashMap::new(),
+                own,
+                outbox,
+                wake,
+                has_news: false,
+            };
+            host.run(&inbox);
+        };
+        let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run)?;
+        let keeps_data = is_ready.recv().unwrap_or(false);
+        Ok(Self { orders, news, thread: Some(thread), keeps_data })
+    }
+
+    pub fn send(&self, order: Order) {
+        // This only fails once the thread is gone, and nobody is left to tell.
+        let _ = self.orders.send(order);
+    }
+
+    pub fn next(&self) -> Option<News> {
+        self.news.try_recv().ok()
+    }
+
+    /// Waits for news, for a while.
+    pub fn wait(&self, limit: Duration) -> Option<News> {
+        self.news.recv_timeout(limit).ok()
+    }
+
+    /// Has everything written to disk. The states of all tabs are news then.
+    pub fn save(&self) {
+        let (sender, done) = channel();
+        self.send(Order::Save(sender));
+        // A page that takes forever must not keep the browser from quitting.
+        let _ = done.recv_timeout(Duration::from_secs(8));
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        self.send(Order::Quit);
+        if let Some(thread) = self.thread.take() {
+            let end = Instant::now() + Duration::from_secs(2);
+            while !thread.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+/// The side of the pages.
+struct Host {
+    /// Has the profile, and is never shown.
+    first: Page,
+    /// The same for private tabs, for as long as there are any.
+    private: Option<Page>,
+    tabs: HashMap<TabId, Tab>,
+    panes: HashMap<PaneId, Pane>,
+    own: Sender<Order>,
+    outbox: Sender<News>,
+    wake: Waker,
+    has_news: bool,
+}
+
+struct Tab {
+    page: Page,
+    is_private: bool,
+    zoom: f32,
+    told: Option<State>,
+    /// Whether it may have changed since.
+    is_touched: bool,
+    /// When it last had its turn, and whether it wants another one.
+    turn: Instant,
+    is_waiting: bool,
+}
+
+struct Pane {
+    tab: Option<TabId>,
+    area: Area,
+    /// Whether to draw even if the page did not change.
+    is_stale: bool,
+    buffers: Vec<Vec<u8>>,
+    given: usize,
+    cursor: Option<MouseCursor>,
+    /// Where the mouse is, if it is over the page.
+    mouse: Option<(f32, f32, Modifiers)>,
+    /// Keeps pages that are always busy from being drawn all the time.
+    frames: Frames,
+    is_busy: Arc<AtomicBool>,
+    /// When to draw what is not drawn yet.
+    due: Option<Instant>,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        let is_busy = Arc::<AtomicBool>::default();
+        Self {
+            tab: None,
+            area: Area::default(),
+            is_stale: false,
+            buffers: Vec::new(),
+            given: 0,
+            cursor: None,
+            mouse: None,
+            frames: Frames::new(is_busy.clone()),
+            is_busy,
+            due: None,
+        }
+    }
+}
+
+impl Host {
+    fn run(mut self, inbox: &Receiver<Order>) {
+        loop {
+            let first = match self.next_turn() {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(time) => inbox.recv_timeout(time.saturating_duration_since(Instant::now())),
+            };
+            let mut orders = VecDeque::new();
+            match first {
+                Ok(order) => orders.push_back(order),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            orders.extend(inbox.try_iter());
+            while let Some(order) = orders.pop_front() {
+                if matches!(order, Order::Quit) {
+                    return;
+                }
+                if !orders.front().is_some_and(|next| replaces(next, &order)) {
+                    self.follow(order);
+                }
+            }
+            self.give_turns();
+            self.tell();
+            self.draw();
+            if std::mem::take(&mut self.has_news) {
+                (self.wake)();
+            }
+        }
+    }
+
+    fn send(&mut self, news: News) {
+        // This only fails once the window is gone.
+        let _ = self.outbox.send(news);
+        self.has_news = true;
+    }
+
+    fn is_shown(&self, tab: TabId) -> bool {
+        self.panes.values().any(|pane| pane.tab == Some(tab))
+    }
+
+    /// Runs something with a page, and lets go of it if that breaks it.
+    fn with<T>(&mut self, tab: TabId, run: impl FnOnce(&mut Tab) -> T) -> Option<T> {
+        let held = self.tabs.get_mut(&tab)?;
+        held.is_touched = true;
+        match catch_unwind(AssertUnwindSafe(|| run(held))) {
+            Ok(result) => Some(result),
+            Err(_) => {
+                self.forget(tab);
+                self.send(News::Broken(tab));
+                None
+            }
+        }
+    }
+
+    fn forget(&mut self, tab: TabId) {
+        if let Some(held) = self.tabs.remove(&tab) {
+            // What is broken may break again while it is cleaned up.
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(held)));
+        }
+        if !self.tabs.values().any(|tab| tab.is_private) {
+            self.private = None;
+        }
+    }
+
+    /// The tab in a pane, and how much larger than usual it is.
+    fn in_pane<T>(&mut self, pane: PaneId, run: impl FnOnce(&mut Page, f32) -> T) -> Option<T> {
+        let tab = self.panes.get(&pane)?.tab?;
+        self.with(tab, |tab| run(&mut tab.page, tab.zoom))
+    }
+
+    fn follow(&mut self, order: Order) {
+        match order {
+            Order::Open { tab, is_private, history } => self.open(tab, is_private, history),
+            Order::Close(tab) => self.forget(tab),
+            Order::Navigate(tab, url) => _ = self.with(tab, |tab| tab.page.navigate(url)),
+            Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
+            Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
+            Order::Go(tab, by) => {
+                self.with(tab, |tab| {
+                    for _ in 0..by.unsigned_abs() {
+                        if by < 0 { tab.page.go_back() } else { tab.page.go_forward() }
+                    }
+                });
+            }
+            Order::Show(pane, tab) => {
+                self.leave(pane);
+                let pane = self.panes.entry(pane).or_default();
+                (pane.tab, pane.is_stale, pane.cursor) = (tab, true, None);
+                self.fit(tab);
+                if let Some(tab) = tab {
+                    self.follow(Order::Wake(tab));
+                }
+            }
+            Order::Area(pane, area) => {
+                let pane = self.panes.entry(pane).or_default();
+                if pane.area != area {
+                    (pane.area, pane.is_stale) = (area, true);
+                    let tab = pane.tab;
+                    self.fit(tab);
+                }
+            }
+            Order::Zoom(tab, zoom) => {
+                self.with(tab, |tab| tab.zoom = zoom);
+                self.fit(Some(tab));
+            }
+            Order::Moved(pane, x, y, modifiers) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.mouse = Some((x, y, modifiers));
+                }
+                self.in_pane(pane, |page, zoom| page.mouse_moved(x / zoom, y / zoom, modifiers));
+                self.point(pane);
+            }
+            Order::Left(pane) => self.leave(pane),
+            Order::Pressed(pane, x, y, button, modifiers) => {
+                self.in_pane(pane, |page, zoom| page.mouse_pressed(x / zoom, y / zoom, button, modifiers));
+            }
+            Order::Released(pane, x, y, button, modifiers) => {
+                self.in_pane(pane, |page, zoom| page.mouse_released(x / zoom, y / zoom, button, modifiers));
+                self.point(pane);
+            }
+            Order::Wheel(pane, x, y, by, modifiers) => {
+                self.in_pane(pane, |page, zoom| {
+                    page.wheel_turned(x / zoom, y / zoom, by.map(|by| by / zoom), modifiers)
+                });
+            }
+            Order::KeyPressed(pane, key) => {
+                if self.in_pane(pane, |page, _| page.key_pressed(&key) && !scroll(page, &key)) != Some(false)
+                {
+                    self.send(News::FreeKey(pane, key));
+                }
+            }
+            Order::KeyReleased(pane, key) => _ = self.in_pane(pane, |page, _| page.key_released(&key)),
+            Order::Insert(pane, text) => _ = self.in_pane(pane, |page, _| page.insert_text(&text)),
+            Order::Copy { pane, cut } => {
+                let text = self.in_pane(pane, |page, _| {
+                    let text = page.selected_text();
+                    if cut && text.is_some() {
+                        page.insert_text("");
+                    }
+                    text
+                });
+                if let Some(text) = text.flatten() {
+                    self.send(News::Copied(pane, text));
+                }
+            }
+            Order::Return(pane, buffer) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.buffers.push(buffer);
+                }
+            }
+            Order::Wake(tab) => {
+                let is_shown = self.is_shown(tab);
+                if let Some(tab) = self.tabs.get_mut(&tab) {
+                    tab.is_waiting = true;
+                    // Those that load do so at full speed.
+                    if is_shown || tab.page.is_loading() {
+                        tab.turn = Instant::now().checked_sub(PAUSE).unwrap_or(tab.turn);
+                    }
+                }
+            }
+            Order::Save(done) => {
+                self.tabs.values_mut().for_each(|tab| (tab.told, tab.is_touched) = (None, true));
+                self.tell();
+                self.first.save();
+                // Nobody may be waiting anymore.
+                let _ = done.send(());
+            }
+            Order::Quit => {}
+        }
+    }
+
+    fn open(&mut self, id: TabId, is_private: bool, history: Option<(Vec<Visit>, usize)>) {
+        let mut page = if is_private {
+            self.private.get_or_insert_with(|| self.first.private_sibling()).sibling()
+        } else {
+            self.first.sibling()
+        };
+        let own = self.own.clone();
+        // This only fails once the thread is gone.
+        page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
+        page.set_wants_icons(true);
+        if let Some((visits, current)) = history {
+            page.restore(visits, current);
+        }
+        let tab = Tab {
+            page,
+            is_private,
+            zoom: 1.0,
+            told: None,
+            is_touched: true,
+            turn: Instant::now(),
+            is_waiting: false,
+        };
+        self.tabs.insert(id, tab);
+    }
+
+    /// Gives a page the size of the pane that it is in.
+    fn fit(&mut self, tab: Option<TabId>) {
+        let Some(tab) = tab else { return };
+        let Some(area) = self.panes.values().find(|pane| pane.tab == Some(tab)).map(|pane| pane.area) else {
+            return;
+        };
+        if area.scale > 0.0 {
+            self.with(tab, |Tab { page, zoom, .. }| {
+                page.set_scale(area.scale * *zoom);
+                page.resize(area.width / *zoom, area.height / *zoom);
+            });
+        }
+    }
+
+    fn leave(&mut self, pane: PaneId) {
+        if self.panes.get_mut(&pane).is_some_and(|pane| pane.mouse.take().is_some()) {
+            self.in_pane(pane, |page, _| page.mouse_left());
+        }
+    }
+
+    /// Tells what the mouse pointer should look like, if that changed.
+    fn point(&mut self, id: PaneId) {
+        let Some((x, y, _)) = self.panes.get(&id).and_then(|pane| pane.mouse) else { return };
+        let cursor = self.in_pane(id, |page, zoom| page.cursor_at(x / zoom, y / zoom));
+        if let Some(pane) = self.panes.get_mut(&id)
+            && pane.cursor != cursor
+            && let Some(cursor) = cursor
+        {
+            pane.cursor = Some(cursor);
+            self.send(News::Cursor(id, cursor));
+        }
+    }
+
+    /// When the next page wants to go on, or to be drawn.
+    fn next_turn(&self) -> Option<Instant> {
+        let turns = self.tabs.values().filter(|tab| tab.is_waiting).map(|tab| tab.turn + PAUSE);
+        turns.chain(self.panes.values().filter_map(|pane| pane.due)).min()
+    }
+
+    fn give_turns(&mut self) {
+        let now = Instant::now();
+        let is_due = |(id, tab): (&TabId, &Tab)| (tab.is_waiting && tab.turn + PAUSE <= now).then_some(*id);
+        let due: Vec<TabId> = self.tabs.iter().filter_map(is_due).collect();
+        for tab in due {
+            self.with(tab, |tab| {
+                (tab.is_waiting, tab.turn) = (false, now);
+                tab.page.poll();
+            });
+        }
+    }
+
+    /// Tells what changed about the tabs.
+    fn tell(&mut self) {
+        let touched: Vec<TabId> =
+            self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
+        for id in touched {
+            let state = self.with(id, |tab| {
+                tab.is_touched = false;
+                state(&tab.page, tab.told.as_ref())
+            });
+            if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
+                tab.told = Some(state.clone());
+                self.send(News::State(id, state.into()));
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for id in panes {
+            let Some(pane) = self.panes.get_mut(&id) else { continue };
+            let Some(tab) = pane.tab else { continue };
+            let (width, height) = pane.area.pixels();
+            pane.due = None;
+            let Some((needs_drawing, is_busy)) =
+                self.tabs.get(&tab).map(|tab| (tab.page.needs_drawing(), tab.is_waiting))
+            else {
+                continue;
+            };
+            // Without memory for it, a frame waits for the window.
+            if pane.area.scale <= 0.0
+                || !(pane.is_stale || needs_drawing)
+                || (pane.buffers.is_empty() && pane.given == FRAMES)
+            {
+                continue;
+            }
+            pane.frames.changed();
+            pane.is_busy.store(true, Ordering::Relaxed);
+            let next = pane.frames.turn(|| {
+                pane.is_busy.store(is_busy, Ordering::Relaxed);
+                false
+            });
+            // A new size or another tab does not wait.
+            if let (Next::Wait(due), false) = (next, pane.is_stale) {
+                pane.due = due;
+                continue;
+            }
+            let start = Instant::now();
+            let mut pixels = match pane.buffers.pop() {
+                Some(buffer) => buffer,
+                None => {
+                    pane.given += 1;
+                    Vec::new()
+                }
+            };
+            pane.is_stale = false;
+            let area = pane.area;
+            pixels.resize(width as usize * height as usize * 4, 0);
+            let drawn = self.with(tab, |Tab { page, zoom, .. }| {
+                page.render(&mut pixels, width, height, area.scale * *zoom);
+                pixels
+            });
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.frames.drawn(start);
+            }
+            match drawn {
+                Some(pixels) => self.send(News::Frame(id, Frame { tab, area, pixels })),
+                None => {
+                    if let Some(pane) = self.panes.get_mut(&id) {
+                        pane.given -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a later order makes this one pointless, or includes it.
+fn replaces(next: &Order, order: &Order) -> bool {
+    match (next, order) {
+        (Order::Moved(a, ..), Order::Moved(b, ..)) | (Order::Area(a, _), Order::Area(b, _)) => a == b,
+        _ => false,
+    }
+}
+
+/// What to tell about a page, or nothing if that did not change.
+fn state(page: &Page, told: Option<&State>) -> Option<State> {
+    let target = page.loading().map(|(url, _)| url);
+    // The history only changes along with one of these.
+    if let Some(told) = told
+        && told.url.as_ref() == page.url()
+        && told.title == page.title()
+        && told.is_loading == page.is_loading()
+        && told.target.as_ref() == target
+        && told.icon.as_ref() == page.icon()
+        && told.failure.as_ref() == page.failure()
+        && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
+    {
+        return None;
+    }
+    let (visits, current) = page.visits();
+    Some(State {
+        url: page.url().cloned(),
+        title: page.title().to_owned(),
+        is_loading: page.is_loading(),
+        target: target.cloned(),
+        icon: page.icon().cloned(),
+        failure: page.failure().cloned(),
+        visits,
+        current,
+    })
+}
+
+/// What keys do that no page wanted. Returns whether this was one of them.
+fn scroll(page: &mut Page, key: &Key) -> bool {
+    let Modifiers { shift, control, alt, meta } = key.modifiers;
+    if control || alt {
+        return false;
+    }
+    let most = page.viewport_height() * 0.9;
+    let by = match key.key.as_str() {
+        "ArrowDown" if meta => f32::MAX,
+        "ArrowUp" if meta => f32::MIN,
+        _ if meta => return false,
+        "ArrowDown" => LINE,
+        "ArrowUp" => -LINE,
+        " " if shift => -most,
+        "PageDown" | " " => most,
+        "PageUp" => -most,
+        "Home" => f32::MIN,
+        "End" => f32::MAX,
+        _ => return false,
+    };
+    page.scroll_by(by);
+    true
+}

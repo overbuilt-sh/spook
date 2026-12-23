@@ -1,0 +1,288 @@
+//! The tabs of a window: their order, and which one is shown.
+
+use crate::pages::{State, TabId};
+use crate::ui::Screen;
+use spook_engine::{Url, Visit};
+use std::time::Instant;
+
+pub struct Tab {
+    pub id: TabId,
+    pub is_pinned: bool,
+    /// What the page said about itself last.
+    pub state: State,
+    /// One of the browser's own screens, instead of the page.
+    pub screen: Option<Screen>,
+    /// Whether the page is there. Restored tabs load once someone looks.
+    pub is_loaded: bool,
+    /// The page broke the engine.
+    pub is_broken: bool,
+    /// It may have been what stopped the browser, so it does not load by itself.
+    pub is_suspect: bool,
+    /// The tab that this was opened from.
+    pub opener: Option<TabId>,
+    pub loading_since: Option<Instant>,
+    pub icon_name: Option<String>,
+}
+
+impl Tab {
+    pub fn new(id: TabId, screen: Option<Screen>) -> Self {
+        Self {
+            id,
+            is_pinned: false,
+            state: State::default(),
+            screen,
+            is_loaded: true,
+            is_broken: false,
+            is_suspect: false,
+            opener: None,
+            loading_since: None,
+            icon_name: None,
+        }
+    }
+
+    /// Where the page is or, before anything loaded, where it will be.
+    pub fn url(&self) -> Option<&Url> {
+        if self.screen.is_some() {
+            return None;
+        }
+        let known = || self.state.visits.get(self.state.current).map(|visit| &visit.url);
+        self.state.target.as_ref().or(self.state.url.as_ref()).or_else(known)
+    }
+
+    pub fn title(&self) -> &str {
+        if let Some(screen) = &self.screen {
+            return screen.title();
+        }
+        let before = || self.state.visits.get(self.state.current).map_or("", |visit| visit.title.as_str());
+        // The title of an error is not that of the page.
+        if let Some(failure) = &self.state.failure {
+            return name_of(&failure.url);
+        }
+        let title = if self.state.url.is_some() { self.state.title.as_str() } else { before() };
+        if title.is_empty() { self.url().map_or("Untitled", name_of) } else { title }
+    }
+
+    /// The name that pages of the interface know the icon by.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon_name.as_deref().filter(|_| self.screen.is_none())
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.state.is_loading && self.screen.is_none()
+    }
+
+    /// What is needed to open it again.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            visits: self.state.visits.clone(),
+            current: self.state.current,
+            is_pinned: self.is_pinned,
+            screen: self.screen.as_ref().map(|screen| screen.name().to_owned()),
+        }
+    }
+}
+
+/// A tab that is closed, or on disk.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub visits: Vec<Visit>,
+    pub current: usize,
+    pub is_pinned: bool,
+    /// The browser's own screen that it showed.
+    pub screen: Option<String>,
+}
+
+/// The host of an address without `www.`, or its last part if it has none.
+pub fn name_of(url: &Url) -> &str {
+    match url.host_str().map(|host| host.strip_prefix("www.").unwrap_or(host)) {
+        Some(host) if !host.is_empty() => host,
+        _ => url
+            .path_segments()
+            .and_then(|mut s| s.next_back())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(url.as_str()),
+    }
+}
+
+/// There always is at least one, except while the window closes.
+#[derive(Default)]
+pub struct Tabs {
+    list: Vec<Tab>,
+    active: usize,
+}
+
+impl Tabs {
+    pub fn iter(&self) -> std::slice::Iter<'_, Tab> {
+        self.list.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn active(&self) -> &Tab {
+        &self.list[self.active]
+    }
+
+    pub fn active_mut(&mut self) -> &mut Tab {
+        &mut self.list[self.active]
+    }
+
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.list.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn get(&self, id: TabId) -> Option<&Tab> {
+        self.list.iter().find(|tab| tab.id == id)
+    }
+
+    pub fn position(&self, id: TabId) -> Option<usize> {
+        self.list.iter().position(|tab| tab.id == id)
+    }
+
+    pub fn into_list(self) -> Vec<Tab> {
+        self.list
+    }
+
+    /// How many are pinned. They come first.
+    pub fn pinned(&self) -> usize {
+        self.list.iter().take_while(|tab| tab.is_pinned).count()
+    }
+
+    /// Adds a tab at the end or, if it has an opener, after that and what it
+    /// opened before.
+    pub fn add(&mut self, tab: Tab) {
+        let mut at = if tab.is_pinned { self.pinned() } else { self.list.len() };
+        if let Some(opener) = tab.opener.and_then(|opener| self.position(opener)) {
+            let siblings =
+                self.list[opener + 1..].iter().take_while(|next| next.opener == tab.opener).count();
+            at = (opener + 1 + siblings).max(self.pinned());
+        }
+        self.list.insert(at, tab);
+        if at <= self.active && self.list.len() > 1 {
+            self.active += 1;
+        }
+    }
+
+    pub fn select(&mut self, id: TabId) {
+        if let Some(at) = self.position(id) {
+            self.active = at;
+        }
+    }
+
+    /// The one that many places further, starting over at the ends.
+    pub fn neighbor(&self, by: isize) -> TabId {
+        let at = (self.active as isize + by).rem_euclid(self.list.len() as isize);
+        self.list[at as usize].id
+    }
+
+    /// Takes a tab out. If it was the active one, the next one to look at is
+    /// what it was opened from, the one after it, or the one before.
+    pub fn remove(&mut self, id: TabId) -> Option<Tab> {
+        let at = self.position(id)?;
+        let tab = self.list.remove(at);
+        // What it opened now belongs to where it came from.
+        self.list.iter_mut().filter(|t| t.opener == Some(id)).for_each(|t| t.opener = tab.opener);
+        if at < self.active {
+            self.active -= 1;
+        } else if at == self.active {
+            let is_family = |next: &Tab| next.opener.is_some() && next.opener == tab.opener;
+            let next = self.list.get(at).is_some_and(is_family).then_some(at);
+            let opener = || tab.opener.and_then(|opener| self.position(opener));
+            self.active = next.or_else(opener).unwrap_or(at).min(self.list.len().saturating_sub(1));
+        }
+        Some(tab)
+    }
+
+    /// Moves a tab, but not past those that are pinned or not like itself.
+    pub fn move_to(&mut self, id: TabId, to: usize) {
+        let Some(from) = self.position(id) else { return };
+        let active = self.active().id;
+        let pinned = self.pinned();
+        let range = if self.list[from].is_pinned { 0..pinned } else { pinned..self.list.len() };
+        let tab = self.list.remove(from);
+        self.list.insert(to.clamp(range.start, range.end - 1), tab);
+        self.select(active);
+    }
+
+    pub fn set_pinned(&mut self, id: TabId, is_pinned: bool) {
+        let Some(from) = self.position(id).filter(|at| self.list[*at].is_pinned != is_pinned) else { return };
+        let active = self.active().id;
+        let mut tab = self.list.remove(from);
+        (tab.is_pinned, tab.opener) = (is_pinned, None);
+        self.list.insert(self.pinned(), tab);
+        self.select(active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(count: u64) -> Tabs {
+        let mut tabs = Tabs::default();
+        (1..=count).for_each(|id| tabs.add(Tab::new(id, None)));
+        tabs
+    }
+
+    fn order(tabs: &Tabs) -> Vec<TabId> {
+        tabs.iter().map(|tab| tab.id).collect()
+    }
+
+    fn opened(tabs: &mut Tabs, id: TabId, opener: TabId) {
+        tabs.add(Tab { opener: Some(opener), ..Tab::new(id, None) });
+    }
+
+    #[test]
+    fn new_tabs_go_next_to_what_opened_them() {
+        let mut tabs = tabs(3);
+        tabs.select(1);
+        opened(&mut tabs, 10, 1);
+        opened(&mut tabs, 11, 1);
+        assert_eq!(order(&tabs), [1, 10, 11, 2, 3]);
+        assert_eq!(tabs.active().id, 1);
+    }
+
+    #[test]
+    fn closing_goes_back_to_the_opener() {
+        let mut tabs = tabs(3);
+        opened(&mut tabs, 10, 1);
+        opened(&mut tabs, 11, 1);
+        tabs.select(10);
+        tabs.remove(10);
+        assert_eq!(tabs.active().id, 11);
+        tabs.remove(11);
+        assert_eq!(tabs.active().id, 1);
+        tabs.select(3);
+        tabs.remove(3);
+        assert_eq!(tabs.active().id, 2);
+        tabs.remove(1);
+        assert_eq!((tabs.active().id, tabs.len()), (2, 1));
+    }
+
+    #[test]
+    fn pinned_tabs_stay_first() {
+        let mut tabs = tabs(4);
+        tabs.select(3);
+        tabs.set_pinned(3, true);
+        tabs.set_pinned(4, true);
+        assert_eq!(order(&tabs), [3, 4, 1, 2]);
+        assert_eq!(tabs.active().id, 3);
+        tabs.move_to(3, 3);
+        assert_eq!(order(&tabs), [4, 3, 1, 2]);
+        tabs.move_to(2, 0);
+        assert_eq!(order(&tabs), [4, 3, 2, 1]);
+        tabs.set_pinned(4, false);
+        assert_eq!(order(&tabs), [3, 4, 2, 1]);
+        opened(&mut tabs, 10, 3);
+        assert_eq!(order(&tabs), [3, 10, 4, 2, 1]);
+        assert_eq!(tabs.active().id, 3);
+    }
+
+    #[test]
+    fn neighbors_start_over() {
+        let mut tabs = tabs(3);
+        tabs.select(3);
+        assert_eq!((tabs.neighbor(1), tabs.neighbor(-1)), (1, 2));
+    }
+}
