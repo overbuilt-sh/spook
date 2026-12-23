@@ -195,3 +195,22 @@ fn the_user_clicks_and_types() {
     assert_eq!(page.log(), expected);
     assert_eq!(page.eval("i.value + c.checked + document.activeElement.id"), "atruec");
 }
+
+#[test]
+fn files_are_read() {
+    let source =
+        "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();
+        for (const kind of ['loadstart', 'progress', 'load', 'loadend', 'abort'])
+            r.addEventListener(kind, e => said.push(kind + r.readyState + (e.loaded || '')));
+        r.readAsText(blob); try { r.readAsText(blob) } catch (e) { said.push(e.name) }
+        r.onloadend = () => { said.push(r.result); r.onloadend = null; r.readAsDataURL(blob);
+            r.onload = () => { said.push(r.result); r.onload = null; r.readAsArrayBuffer(blob); r.abort();
+                console.log(said.join(' '), r.result) } }";
+    let mut page = Page::new("", &[]);
+    assert_eq!(
+        page.run(source),
+        "InvalidStateError loadstart1 progress13 load23 loadend23 h\u{e9} loadstart1 progress13 load23 \
+         data:text/plain;base64,aMOp abort2 loadend2 null"
+    );
+    assert_eq!(page.eval("typeof FileReaderSync"), "undefined");
+}

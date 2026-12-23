@@ -267,7 +267,7 @@ fn open(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: usize) {
+pub fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: usize) {
     let fields =
         [("lengthComputable", (total > 0).into()), ("loaded", loaded.into()), ("total", total.into())];
     let event = events::create(cx, "ProgressEvent", kind, [false; 3], &fields);

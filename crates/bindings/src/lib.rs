@@ -223,6 +223,8 @@ const INTERFACES: &[&Interface] = &[
     &fetch::response::RESPONSE,
     &fetch::blob::BLOB,
     &fetch::blob::FILE,
+    &fetch::file_reader::FILE_READER,
+    &fetch::file_reader::FILE_READER_SYNC,
     &fetch::xhr::XHR_TARGET,
     &fetch::xhr::XHR_UPLOAD,
     &fetch::xhr::XHR,

@@ -2,6 +2,7 @@
 
 pub mod blob;
 mod body;
+pub mod file_reader;
 pub mod headers;
 pub mod request;
 pub mod response;
