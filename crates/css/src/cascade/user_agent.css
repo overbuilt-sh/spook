@@ -21,11 +21,11 @@ source, track, audio,
 [hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
-p, blockquote, figure, dl, ul, ol, menu, pre { margin: 1em 0 }
-blockquote, figure { margin-left: 40px; margin-right: 40px }
+p, blockquote, figure, dl, ul, ol, menu, pre { margin-block: 1em }
+blockquote, figure { margin-inline: 40px }
 dd { margin-inline-start: 40px }
 ul, ol, menu { padding-inline-start: 40px }
-ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
+ul ul, ul ol, ol ul, ol ol { margin-block: 0 }
 li { display: list-item }
 li::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; text-transform: none }
 ul, menu { list-style-type: disc }
@@ -33,12 +33,12 @@ ol { list-style-type: decimal }
 ul ul, ol ul { list-style-type: circle }
 ul ul ul, ol ol ul, ul ol ul, ol ul ul { list-style-type: square }
 
-h1 { font-size: 2em; margin: .67em 0 }
-h2 { font-size: 1.5em; margin: .83em 0 }
-h3 { font-size: 1.17em; margin: 1em 0 }
-h4 { margin: 1.33em 0 }
-h5 { font-size: .83em; margin: 1.67em 0 }
-h6 { font-size: .67em; margin: 2.33em 0 }
+h1 { font-size: 2em; margin-block: .67em }
+h2 { font-size: 1.5em; margin-block: .83em }
+h3 { font-size: 1.17em; margin-block: 1em }
+h4 { margin-block: 1.33em }
+h5 { font-size: .83em; margin-block: 1.67em }
+h6 { font-size: .67em; margin-block: 2.33em }
 h1, h2, h3, h4, h5, h6, b, strong, th { font-weight: bold }
 
 i, em, cite, var, dfn, address { font-style: italic }
@@ -72,7 +72,7 @@ svg, img, iframe, object, embed, video, canvas { display: inline-block }
 iframe { border: 2px inset }
 video, svg { overflow: hidden }
 nobr { white-space: nowrap }
-hr { border: 1px solid gray; margin: .5em 0; color: gray }
+hr { border: 1px solid gray; margin-block: .5em; color: gray }
 
 button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
@@ -110,11 +110,11 @@ table[frame="lhs" i] { border-style: hidden hidden hidden outset }
 table[frame="rhs" i] { border-style: hidden outset hidden hidden }
 table[frame="vsides" i] { border-style: hidden outset }
 table[frame="box" i], table[frame="border" i] { border-style: outset }
-table[rules="groups" i] > colgroup { border-left: 1px solid; border-right: 1px solid }
+table[rules="groups" i] > colgroup { border-inline: 1px solid }
 table[rules="groups" i] > thead, table[rules="groups" i] > tbody,
-table[rules="groups" i] > tfoot { border-top: 1px solid; border-bottom: 1px solid }
+table[rules="groups" i] > tfoot { border-block: 1px solid }
 table[rules="rows" i] > tr, table[rules="rows" i] > thead > tr, table[rules="rows" i] > tbody > tr,
-table[rules="rows" i] > tfoot > tr { border-top: 1px solid; border-bottom: 1px solid }
+table[rules="rows" i] > tfoot > tr { border-block: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
 
