@@ -40,7 +40,12 @@ impl Plurals {
     /// The rules for amounts, or those for positions such as "2nd".
     pub fn new(locale: &str, is_ordinal: bool) -> Self {
         let make = |locale: Option<Locale>| {
-            let preferences = locale?.tag.into();
+            let mut locale = locale?;
+            // The script does not matter, and the region only does in Portugal.
+            let id = &mut locale.tag.id;
+            id.script = None;
+            id.region = id.region.filter(|region| region.as_str() == "PT");
+            let preferences = locale.tag.into();
             let rules = if is_ordinal {
                 PluralRulesWithRanges::try_new_ordinal(preferences)
             } else {

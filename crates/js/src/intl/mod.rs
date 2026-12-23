@@ -4,14 +4,24 @@
 //! What languages, numbers and dates look like comes from a table of our own,
 //! see [`data`]. What needs elaborate algorithms comes from the ICU4X crates.
 
+pub mod calendar;
 pub mod collate;
 pub mod data;
+pub mod date;
 pub mod decimal;
+pub mod duration;
+pub mod interval;
 pub mod list;
 pub mod locale;
+pub mod names;
 pub mod number;
+pub mod pattern;
 pub mod plural;
+pub mod relative;
+pub mod segment;
 pub mod zone;
+pub mod zone_name;
+pub mod zone_rules;
 
 use std::rc::Rc;
 
@@ -37,8 +47,15 @@ pub enum Service {
     Locale(Rc<Locale>),
     Collator(Rc<collate::Collator>),
     NumberFormat(Rc<number::NumberFormat>),
+    DateTimeFormat(Rc<date::DateTimeFormat>),
     ListFormat(Rc<list::ListFormat>),
     PluralRules(Rc<plural::PluralRules>),
+    DurationFormat(Rc<duration::DurationFormat>),
+    RelativeTimeFormat(Rc<relative::RelativeTimeFormat>),
+    Segmenter(Rc<segment::Segmenter>),
+    Segments(Rc<segment::Segments>),
+    SegmentIterator(Rc<segment::SegmentIterator>),
+    DisplayNames(Rc<names::DisplayNames>),
 }
 
 /// What there is to know about the host, and what `toLocaleString` uses unless
@@ -48,6 +65,9 @@ pub struct Defaults {
     pub locale: Option<Rc<str>>,
     pub collator: Option<Rc<collate::Collator>>,
     pub number_format: Option<Rc<number::NumberFormat>>,
+    pub zone: Option<Rc<zone::Zone>>,
+    /// For each purpose, see `builtins/intl/date.rs`.
+    pub date_formats: [Option<Rc<date::DateTimeFormat>>; 4],
 }
 
 /// The values that an option can have.

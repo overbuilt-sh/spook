@@ -98,7 +98,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 let time = to_utc(vm, make_time(parts));
                 Ok(set_time(vm, call, time_clip(time)))
             }),
-            ("toDateString", 0, |vm, call| format(vm, call, |_, t| date_text(t))),
+            ("toDateString", 0, |vm, call| format(vm, call, |_, _, t| date_text(t))),
             ("toISOString", 0, |vm, call| {
                 let time = this_time(vm, call)?;
                 if time.is_nan() {
@@ -116,13 +116,11 @@ pub(super) fn set_up(vm: &mut Vm) {
                 let name = vm.heap.intern(&JsString::from("toISOString"));
                 vm.invoke(object.into(), name, &[])
             }),
-            ("toLocaleDateString", 0, |vm, call| format(vm, call, |_, t| locale_date(t))),
-            ("toLocaleString", 0, |vm, call| {
-                format(vm, call, |_, t| format!("{}, {}", locale_date(t), locale_time(t)))
-            }),
-            ("toLocaleTimeString", 0, |vm, call| format(vm, call, |_, t| locale_time(t))),
+            ("toLocaleDateString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Date)),
+            ("toLocaleString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Both)),
+            ("toLocaleTimeString", 0, |vm, call| locale_text(vm, call, intl::Purpose::Time)),
             ("toString", 0, |vm, call| {
-                format(vm, call, |utc, t| format!("{} {}", date_text(t), time_text(utc, t)))
+                format(vm, call, |vm, utc, t| format!("{} {}", date_text(t), time_text(vm, utc, t)))
             }),
             ("toTimeString", 0, |vm, call| format(vm, call, time_text)),
             ("valueOf", 0, |vm, call| this_time(vm, call).map(Value::Number)),
@@ -161,7 +159,8 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     if !call.is_construct() {
         let now = vm.hooks.now().floor();
         let local = to_local(vm, now);
-        return Ok(vm.new_string(&format!("{} {}", date_text(local), time_text(now, local))));
+        let text = format!("{} {}", date_text(local), time_text(vm, now, local));
+        return Ok(vm.new_string(&text));
     }
     let time = match call.len() {
         0 => vm.hooks.now().floor(),
@@ -253,7 +252,7 @@ fn set_parts(vm: &mut Vm, call: &Call, utc: bool, first: usize, count: usize) ->
 
 // Calendar.
 
-fn time_clip(time: f64) -> f64 {
+pub(super) fn time_clip(time: f64) -> f64 {
     if time.abs() <= 8.64e15 { time.trunc() + 0.0 } else { f64::NAN }
 }
 
@@ -315,8 +314,13 @@ fn week_day(time: f64) -> f64 {
     ((time / DAY).floor() + 4.0).rem_euclid(7.0)
 }
 
+/// How far local time is ahead of UTC, in milliseconds.
+fn local_offset(vm: &mut Vm, time: f64) -> f64 {
+    f64::from(intl::local_zone(vm).offset(time).seconds) * 1000.0
+}
+
 fn to_local(vm: &mut Vm, time: f64) -> f64 {
-    time + vm.hooks.local_time_offset(time)
+    time + local_offset(vm, time)
 }
 
 fn to_utc(vm: &mut Vm, local: f64) -> f64 {
@@ -324,25 +328,26 @@ fn to_utc(vm: &mut Vm, local: f64) -> f64 {
         return f64::NAN;
     }
     // The offset just before decides about times that a clock change skips or repeats.
-    let before = vm.hooks.local_time_offset(local - DAY);
+    let before = local_offset(vm, local - DAY);
     let guess = local - before;
-    if vm.hooks.local_time_offset(guess) == before {
+    if local_offset(vm, guess) == before {
         return guess;
     }
-    let after = vm.hooks.local_time_offset(local + DAY);
+    let after = local_offset(vm, local + DAY);
     let other = local - after;
-    if vm.hooks.local_time_offset(other) == after { other } else { guess }
+    if local_offset(vm, other) == after { other } else { guess }
 }
 
 // Text.
 
-fn format(vm: &mut Vm, call: &Call, text: fn(f64, f64) -> String) -> JsResult {
+fn format(vm: &mut Vm, call: &Call, text: fn(&mut Vm, f64, f64) -> String) -> JsResult {
     let time = this_time(vm, call)?;
     if time.is_nan() {
         return Ok(vm.new_string("Invalid Date"));
     }
     let local = to_local(vm, time);
-    Ok(vm.new_string(&text(time, local)))
+    let text = text(vm, time, local);
+    Ok(vm.new_string(&text))
 }
 
 fn year_text(year: f64) -> String {
@@ -354,12 +359,14 @@ fn date_text(local: f64) -> String {
     format!("{} {} {day:02} {}", DAYS[week_day(local) as usize], MONTHS[month as usize], year_text(year))
 }
 
-fn time_text(utc: f64, local: f64) -> String {
+fn time_text(vm: &mut Vm, utc: f64, local: f64) -> String {
     let [.., hours, minutes, seconds, _] = split(local);
     let offset = (local - utc) / 60_000.0;
+    let zone = intl::local_zone(vm);
+    let zone = intl::zone_name(vm, &zone, utc);
     let sign = if offset < 0.0 { '-' } else { '+' };
-    let (zone_hours, zone_minutes) = ((offset.abs() / 60.0).floor(), offset.abs() % 60.0);
-    format!("{hours:02}:{minutes:02}:{seconds:02} GMT{sign}{zone_hours:02}{zone_minutes:02}")
+    let (zone_hours, zone_minutes) = ((offset.abs() / 60.0).floor(), (offset.abs() % 60.0).floor());
+    format!("{hours:02}:{minutes:02}:{seconds:02} GMT{sign}{zone_hours:02}{zone_minutes:02} ({zone})")
 }
 
 fn iso_text(time: f64) -> String {
@@ -372,16 +379,12 @@ fn iso_text(time: f64) -> String {
     format!("{year}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}Z")
 }
 
-fn locale_date(local: f64) -> String {
-    let [year, month, day, ..] = split(local);
-    format!("{}/{day}/{year}", month + 1.0)
-}
-
-fn locale_time(local: f64) -> String {
-    let [.., hours, minutes, seconds, _] = split(local);
-    let half = if hours < 12.0 { "AM" } else { "PM" };
-    let hours = if hours % 12.0 == 0.0 { 12.0 } else { hours % 12.0 };
-    format!("{hours}:{minutes:02}:{seconds:02} {half}")
+fn locale_text(vm: &mut Vm, call: &Call, purpose: intl::Purpose) -> JsResult {
+    let time = this_time(vm, call)?;
+    if time.is_nan() {
+        return Ok(vm.new_string("Invalid Date"));
+    }
+    intl::date_to_locale_string(vm, call, time, purpose)
 }
 
 fn parse(vm: &mut Vm, text: &str) -> f64 {

@@ -1,0 +1,329 @@
+//! `Intl.DateTimeFormat` and the methods of dates that use it.
+
+use super::*;
+use crate::builtins::date::time_clip;
+use crate::intl::Choice;
+use crate::intl::date::{DateTimeFormat, Digits, HourCycle, Month, Setup, Style, Text, ZoneName};
+use crate::intl::locale::{CALENDARS, Request, hour_letters, maximize};
+use crate::intl::number::text_of;
+use crate::intl::zone::Zone;
+
+/// Which fields a format is for, and which it has if none is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::builtins) enum Purpose {
+    /// Any fields, and a date by default.
+    Any,
+    /// Any fields, and a date and a time by default.
+    Both,
+    Date,
+    Time,
+}
+
+pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
+    let interface = Interface { name: "DateTimeFormat", length: 0, construct, has_supported_locales: true };
+    let prototype = interface.set_up(vm, intl);
+    vm.getter(prototype, "format", |vm, call| {
+        let format = unwrap(vm, call.this, |i| i.intl_date_time_format_prototype)?;
+        this_format(vm, format)?;
+        bound_function(vm, format, 1, |vm, call| {
+            let format = this_format(vm, call.capture(vm, 0))?;
+            let time = time_or_now(vm, call.arg(vm, 0))?;
+            Ok(vm.new_string(&text_of(&format.format(time))))
+        })
+    });
+    vm.methods(
+        prototype,
+        &[
+            ("formatRange", 2, |vm, call| {
+                let parts = range(vm, call)?;
+                Ok(vm.new_string(&text_of(parts.iter().map(|(part, _)| part))))
+            }),
+            ("formatRangeToParts", 2, |vm, call| {
+                let parts = range(vm, call)?;
+                Ok(source_parts(vm, parts))
+            }),
+            ("formatToParts", 1, |vm, call| {
+                let format = this_format(vm, call.this)?;
+                let time = time_or_now(vm, call.arg(vm, 0))?;
+                Ok(parts_array(vm, format.format(time)))
+            }),
+            ("resolvedOptions", 0, resolved_options),
+        ],
+    );
+    vm.intrinsics_mut().intl_date_time_format_prototype = prototype;
+}
+
+fn this_format(vm: &mut Vm, value: Value) -> JsResult<Rc<DateTimeFormat>> {
+    let found = slots(vm, value, |service| match service {
+        Service::DateTimeFormat(format) => Some(format),
+        _ => None,
+    });
+    match found {
+        Some(format) => Ok(format),
+        None => vm.wrong_receiver("Intl.DateTimeFormat.prototype method", value),
+    }
+}
+
+fn construct(vm: &mut Vm, call: &Call) -> JsResult {
+    let prototype = prototype_of(vm, call, |i| i.intl_date_time_format_prototype)?;
+    let format = create(vm, call.arg(vm, 0), call.arg(vm, 1), Purpose::Any)?;
+    let object = vm.heap.new_object(Some(prototype), new_object(Service::DateTimeFormat(format)));
+    chain(vm, call, prototype, object)
+}
+
+/// `CreateDateTimeFormat`
+fn create(vm: &mut Vm, locales: Value, options: Value, purpose: Purpose) -> JsResult<Rc<DateTimeFormat>> {
+    let mut requested = locale_list(vm, locales)?;
+    let options = Options::coerce(vm, options)?;
+    read_matcher(vm, &options)?;
+    let calendar = value_option(vm, &options, "calendar")?;
+    let numbering_system = value_option(vm, &options, "numberingSystem")?;
+    let hour12 = options.boolean(vm, "hour12")?;
+    let hour_cycle = options.choice::<HourCycle>(vm, "hourCycle")?.map(|cycle| cycle.name().to_owned());
+    if hour12.is_some() {
+        requested.iter_mut().for_each(|locale| crate::intl::locale::remove_keyword(locale, "hc"));
+    }
+    let text = |text: &str| Some(text.to_owned());
+    let requests = [
+        Request {
+            key: "ca",
+            option: calendar,
+            supported: &|data| {
+                let usual = crate::intl::locale::canonicalize(data)
+                    .and_then(|locale| crate::intl::locale::calendars(&locale).into_iter().next())
+                    .unwrap_or_else(|| "gregory".to_owned());
+                let others = CALENDARS.iter().filter(|name| **name != usual).copied().map(text);
+                [text(&usual)].into_iter().chain(others).collect()
+            },
+        },
+        Request {
+            key: "hc",
+            option: hour_cycle.filter(|_| hour12.is_none()),
+            supported: &|_| {
+                [None].into_iter().chain(HourCycle::ALL.iter().map(|cycle| text(cycle.name()))).collect()
+            },
+        },
+        number::numbering_request(numbering_system),
+    ];
+    let resolved = resolve(vm, &requested, &requests);
+    let wanted = resolved.values[1].as_deref();
+    let wanted = HourCycle::ALL.iter().copied().find(|cycle| Some(cycle.name()) == wanted);
+    let hour_cycle = match hour12 {
+        None => wanted.unwrap_or_else(|| usual_hour_cycle(&resolved.locale, None)),
+        is_half_day => usual_hour_cycle(&resolved.locale, is_half_day),
+    };
+    let zone = match options.string(vm, "timeZone")? {
+        None => (*local_zone(vm)).clone(),
+        Some(name) => match Zone::parse(&name) {
+            Some(zone) => zone,
+            None => return vm.throw_range(&format!("Invalid time zone specified: {name}")),
+        },
+    };
+
+    let mut fields = read_fields(vm, &options)?;
+    if let Some(matcher) = options.string(vm, "formatMatcher")?
+        && !matches!(matcher.as_str(), "basic" | "best fit")
+    {
+        return vm.throw_range(&format!("Value {matcher} out of range for option formatMatcher"));
+    }
+    let date_style = options.choice::<Style>(vm, "dateStyle")?;
+    let time_style = options.choice::<Style>(vm, "timeStyle")?;
+    if date_style.is_some() || time_style.is_some() {
+        if !fields.is_empty() {
+            return vm.throw_type("dateStyle and timeStyle cannot be used with options for single fields");
+        }
+        if purpose == Purpose::Date && time_style.is_some() {
+            return vm.throw_type("Invalid option : timeStyle");
+        }
+        if purpose == Purpose::Time && date_style.is_some() {
+            return vm.throw_type("Invalid option : dateStyle");
+        }
+    } else {
+        let wants = |letters: &str| fields.iter().any(|(c, _)| letters.contains(*c));
+        let has_date = purpose != Purpose::Time && wants("EyMd");
+        let has_time = purpose != Purpose::Date && wants("BjmsS");
+        if !has_date && !has_time {
+            if purpose != Purpose::Time {
+                fields.extend([('y', 1), ('M', 1), ('d', 1)]);
+            }
+            if matches!(purpose, Purpose::Time | Purpose::Both) {
+                fields.extend([('j', 1), ('m', 1), ('s', 1)]);
+            }
+        }
+    }
+    Ok(Rc::new(DateTimeFormat::new(Setup {
+        locale: resolved.locale,
+        data: resolved.data,
+        calendar: resolved.values[0].clone().unwrap_or_default(),
+        numbering_system: resolved.values[2].clone().unwrap_or_default(),
+        zone,
+        hour_cycle,
+        date_style,
+        time_style,
+        fields,
+    })))
+}
+
+/// Reads the options for fields. They are returned as the letters of
+/// patterns, with "j" for hours in the locale's way.
+fn read_fields(vm: &mut Vm, options: &Options) -> JsResult<Vec<(char, usize)>> {
+    let mut fields = Vec::new();
+    let text = |text: Text| match text {
+        Text::Narrow => 5,
+        Text::Short => 3,
+        Text::Long => 4,
+    };
+    let digits = |digits: Digits| if digits == Digits::TwoDigit { 2 } else { 1 };
+    let mut add = |c: char, length: Option<usize>| fields.extend(length.map(|length| (c, length)));
+    add('E', options.choice(vm, "weekday")?.map(text));
+    add('G', options.choice(vm, "era")?.map(text));
+    add('y', options.choice(vm, "year")?.map(digits));
+    add(
+        'M',
+        options.choice(vm, "month")?.map(|month| match month {
+            Month::Numeric => 1,
+            Month::TwoDigit => 2,
+            Month::Short => 3,
+            Month::Long => 4,
+            Month::Narrow => 5,
+        }),
+    );
+    add('d', options.choice(vm, "day")?.map(digits));
+    add('B', options.choice(vm, "dayPeriod")?.map(text));
+    add('j', options.choice(vm, "hour")?.map(digits));
+    add('m', options.choice(vm, "minute")?.map(digits));
+    add('s', options.choice(vm, "second")?.map(digits));
+    add('S', options.number(vm, "fractionalSecondDigits", 1, 3)?);
+    let zone = options.choice(vm, "timeZoneName")?.map(|name| match name {
+        ZoneName::Short => ('z', 1),
+        ZoneName::Long => ('z', 4),
+        ZoneName::ShortOffset => ('O', 1),
+        ZoneName::LongOffset => ('O', 4),
+        ZoneName::ShortGeneric => ('v', 1),
+        ZoneName::LongGeneric => ('v', 4),
+    });
+    fields.extend(zone);
+    Ok(fields)
+}
+
+/// The cycle that is usual in a locale, among all or among those with 12 or 24 hours.
+fn usual_hour_cycle(locale: &str, is_half_day: Option<bool>) -> HourCycle {
+    let Some(mut locale) = crate::intl::locale::canonicalize(locale) else { return HourCycle::H23 };
+    let usual = hour_letters(&locale).first().copied();
+    maximize(&mut locale);
+    let is_japan = locale.tag.id.region.is_some_and(|region| region.as_str() == "JP");
+    if is_half_day.unwrap_or(matches!(usual, Some('h' | 'K'))) {
+        if is_japan { HourCycle::H11 } else { HourCycle::H12 }
+    } else {
+        HourCycle::H23
+    }
+}
+
+/// The time zone of the host.
+pub(in crate::builtins) fn local_zone(vm: &mut Vm) -> Rc<Zone> {
+    if let Some(zone) = &vm.intl.zone {
+        return Rc::clone(zone);
+    }
+    let zone = match Zone::parse(&vm.hooks.time_zone()) {
+        // Hosts often have old names in their settings.
+        Some(Zone::Named(name, _)) => Zone::parse(&name.primary),
+        zone => zone,
+    };
+    let zone = Rc::new(zone.unwrap_or(Zone::Fixed(0)));
+    vm.intl.zone = Some(Rc::clone(&zone));
+    zone
+}
+
+/// What a zone is called in the locale of the host.
+pub(in crate::builtins) fn zone_name(vm: &mut Vm, zone: &Zone, time: f64) -> String {
+    use crate::intl::zone_name::{Names, Style};
+    let locale = crate::intl::locale::data_locale(&default_locale(vm));
+    let symbols = crate::intl::number::Symbols::new(&locale, "latn");
+    Names::new(&locale, &symbols).get(zone, time, Style::Specific, true)
+}
+
+fn clip(vm: &mut Vm, time: f64) -> JsResult<f64> {
+    let time = time_clip(time);
+    if time.is_nan() { vm.throw_range("Invalid time value") } else { Ok(time) }
+}
+
+fn time_or_now(vm: &mut Vm, value: Value) -> JsResult<f64> {
+    let time = if value.is_undefined() { vm.hooks.now().floor() } else { vm.to_number(value)? };
+    clip(vm, time)
+}
+
+fn range(vm: &mut Vm, call: &Call) -> JsResult<Vec<(Part, Source)>> {
+    let format = this_format(vm, call.this)?;
+    let (start, end) = (call.arg(vm, 0), call.arg(vm, 1));
+    if start.is_undefined() || end.is_undefined() {
+        return vm.throw_type("start and end of a range are required");
+    }
+    let start = vm.to_number(start)?;
+    let end = vm.to_number(end)?;
+    let (start, end) = (clip(vm, start)?, clip(vm, end)?);
+    Ok(format.ranges().format(&format, start, end))
+}
+
+fn resolved_options(vm: &mut Vm, call: &Call) -> JsResult {
+    let format = unwrap(vm, call.this, |i| i.intl_date_time_format_prototype)?;
+    let format = this_format(vm, format)?;
+    let mut out = Properties::new(vm);
+    let setup = &format.setup;
+    out.text("locale", &setup.locale);
+    out.text("calendar", &setup.calendar);
+    out.text("numberingSystem", &setup.numbering_system);
+    out.text("timeZone", &setup.zone.identifier());
+    if let Some(cycle) = format.hour_cycle() {
+        out.text("hourCycle", cycle.name());
+        out.value("hour12", cycle.is_half_day().into());
+    }
+    if setup.date_style.is_none() && setup.time_style.is_none() {
+        let (fields, fraction) = format.resolved_fields();
+        let order = [
+            "weekday",
+            "era",
+            "year",
+            "month",
+            "day",
+            "dayPeriod",
+            "hour",
+            "minute",
+            "second",
+            "fractionalSecondDigits",
+            "timeZoneName",
+        ];
+        for name in order {
+            if name == "fractionalSecondDigits" && fraction > 0 {
+                out.value(name, Value::Number(fraction as f64));
+            }
+            if let Some((_, value)) = fields.iter().find(|(field, _)| *field == name) {
+                out.text(name, value);
+            }
+        }
+    }
+    for (name, style) in [("dateStyle", setup.date_style), ("timeStyle", setup.time_style)] {
+        if let Some(style) = style {
+            out.text(name, style.name());
+        }
+    }
+    Ok(out.finish())
+}
+
+/// What the `toLocale…String` methods of a date give.
+pub(in crate::builtins) fn date_to_locale_string(
+    vm: &mut Vm,
+    call: &Call,
+    time: f64,
+    purpose: Purpose,
+) -> JsResult {
+    let (locales, options) = (call.arg(vm, 0), call.arg(vm, 1));
+    let is_usual = locales.is_undefined() && options.is_undefined();
+    let format = match &vm.intl.date_formats[purpose as usize] {
+        Some(format) if is_usual => Rc::clone(format),
+        _ => create(vm, locales, options, purpose)?,
+    };
+    if is_usual {
+        vm.intl.date_formats[purpose as usize] = Some(Rc::clone(&format));
+    }
+    Ok(vm.new_string(&text_of(&format.format(time))))
+}

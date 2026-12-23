@@ -1,20 +1,29 @@
 //! `Intl`, from ECMA-402. What it knows and how it formats is in `crate::intl`.
 
 mod collate;
+mod date;
+mod duration;
 mod list;
 mod locale;
+mod names;
 mod number;
 mod options;
 mod plural;
+mod relative;
+mod segment;
 
 use std::rc::Rc;
 
+use icu_locale_core::LanguageIdentifier;
+
 use super::*;
+use crate::intl::decimal::DigitOptions;
 use crate::intl::locale::{Locale, Resolved};
 use crate::intl::number::{Part, Source};
 use crate::intl::{Service, zone};
 use crate::vm::Intrinsics;
 pub(super) use collate::locale_compare;
+pub(super) use date::{Purpose, date_to_locale_string, local_zone, zone_name};
 pub(super) use number::number_to_locale_string;
 use options::{Options, Properties, choices};
 
@@ -47,8 +56,13 @@ pub(super) fn set_up(vm: &mut Vm) {
     locale::set_up(vm, intl);
     collate::set_up(vm, intl);
     number::set_up(vm, intl);
+    date::set_up(vm, intl);
     list::set_up(vm, intl);
     plural::set_up(vm, intl);
+    relative::set_up(vm, intl);
+    names::set_up(vm, intl);
+    duration::set_up(vm, intl);
+    segment::set_up(vm, intl);
 }
 
 impl Interface {
@@ -144,6 +158,14 @@ fn parts_array(vm: &mut Vm, parts: Vec<Part>) -> Value {
     vm.new_array(parts).into()
 }
 
+/// Parts of which some say which unit they belong to.
+fn unit_parts(vm: &mut Vm, parts: impl IntoIterator<Item = (Part, Option<&'static str>)>) -> Value {
+    let parts =
+        parts.into_iter().map(|(part, unit)| part_object(vm, &part, unit.map(|unit| ("unit", unit))).into());
+    let parts = parts.collect();
+    vm.new_array(parts).into()
+}
+
 /// What `formatRangeToParts` returns.
 fn source_parts(vm: &mut Vm, parts: Vec<(Part, Source)>) -> Value {
     let parts = parts.into_iter().map(|(part, source)| {
@@ -170,6 +192,16 @@ fn part_object(vm: &mut Vm, part: &Part, extra: Option<(&str, &str)>) -> ObjectI
 
 fn new_object(service: Service) -> Kind {
     Kind::Intl(Box::new(service.into()))
+}
+
+/// The first of the requested locales, or the default, for methods that change letters.
+pub(super) fn requested_language(vm: &mut Vm, locales: Value) -> JsResult<LanguageIdentifier> {
+    let requested = locale_list(vm, locales)?.into_iter().next();
+    let locale = match requested {
+        Some(locale) => Some(locale),
+        None => crate::intl::locale::canonicalize(&default_locale(vm)),
+    };
+    Ok(locale.map_or(LanguageIdentifier::UNKNOWN, |locale| locale.tag.id))
 }
 
 /// `CanonicalizeLocaleList`

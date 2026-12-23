@@ -12,12 +12,14 @@ workspace = true
 [dependencies]
 brotli-decompressor.workspace = true
 fixed_decimal.workspace = true
+icu_calendar.workspace = true
 icu_casemap.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true
 icu_locale_core.workspace = true
 icu_plurals.workspace = true
 icu_properties.workspace = true
+icu_segmenter.workspace = true
 jiff-tzdb.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true

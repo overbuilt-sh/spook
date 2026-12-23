@@ -74,9 +74,10 @@ pub trait Hooks {
         elapsed.map_or(0.0, |d| d.as_millis() as f64)
     }
 
-    /// How far local time is ahead of UTC at a time, in milliseconds.
-    fn local_time_offset(&mut self, _utc: f64) -> f64 {
-        0.0
+    /// The user's time zone: a name of the IANA database, such as
+    /// "Europe/Berlin", or an offset, such as "+01:00". Asked once.
+    fn time_zone(&mut self) -> String {
+        "UTC".to_owned()
     }
 
     /// The language and region of the user, such as "en-GB". Asked once.

@@ -117,8 +117,8 @@ pub(super) fn set_up(vm: &mut Vm) {
                 let end = if end.is_undefined() { length } else { vm.to_integer(end)?.clamp(0.0, length) };
                 Ok(vm.new_js_string(text.slice(start.min(end) as usize, start.max(end) as usize)))
             }),
-            ("toLocaleLowerCase", 0, to_lower_case),
-            ("toLocaleUpperCase", 0, to_upper_case),
+            ("toLocaleLowerCase", 0, |vm, call| to_locale_case(vm, call, false)),
+            ("toLocaleUpperCase", 0, |vm, call| to_locale_case(vm, call, true)),
             ("toLowerCase", 0, to_lower_case),
             ("toUpperCase", 0, to_upper_case),
             ("toString", 0, this_string_value),
@@ -362,6 +362,22 @@ fn to_upper_case(vm: &mut Vm, call: &Call) -> JsResult {
     }
     let upper = |s: &str| CaseMapper::new().uppercase_to_string(s, &LanguageIdentifier::UNKNOWN).into_owned();
     Ok(vm.new_js_string(map_text(&text, upper)))
+}
+
+/// `TransformCase`. Turkish and some other languages have rules of their own.
+fn to_locale_case(vm: &mut Vm, call: &Call, is_upper: bool) -> JsResult {
+    let text = this_text(vm, call, if is_upper { "toLocaleUpperCase" } else { "toLocaleLowerCase" })?;
+    let language = intl::requested_language(vm, call.arg(vm, 0))?;
+    let mapper = CaseMapper::new();
+    let map = |s: &str| {
+        let mapped = if is_upper {
+            mapper.uppercase_to_string(s, &language)
+        } else {
+            mapper.lowercase_to_string(s, &language)
+        };
+        mapped.into_owned()
+    };
+    Ok(vm.new_js_string(map_text(&text, map)))
 }
 
 fn normalize(vm: &mut Vm, call: &Call) -> JsResult {

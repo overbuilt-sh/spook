@@ -49,6 +49,21 @@ pub struct DigitOptions {
     pub trailing_zeros: TrailingZeros,
 }
 
+impl Default for DigitOptions {
+    /// What `NumberFormat` uses for plain numbers.
+    fn default() -> Self {
+        Self {
+            min_integer: 1,
+            fraction: Some((0, 3)),
+            significant: None,
+            increment: 1,
+            mode: RoundingMode::HalfExpand,
+            priority: RoundingPriority::Auto,
+            trailing_zeros: TrailingZeros::Auto,
+        }
+    }
+}
+
 /// A rounded number and its digits as text, without a sign.
 #[derive(Clone, Debug)]
 pub struct Rounded {

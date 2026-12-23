@@ -222,6 +222,11 @@ impl NumberFormat {
         (number.clone().shifted(-exponent).format(&self.digits), exponent)
     }
 
+    /// The plural category of a number as this format writes it.
+    pub fn category(&self, value: &Number) -> &'static str {
+        self.partition(value, false).category
+    }
+
     pub fn format(&self, value: &Number) -> Vec<Part> {
         self.partition(value, false).parts()
     }

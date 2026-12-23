@@ -4,7 +4,7 @@
 //! thread, since pages that format one date or number tend to format more.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -114,6 +114,20 @@ impl Section {
             .map(|index| self.names.at(index))
             .map_while(move |name| name.strip_prefix(prefix).map(|rest| (name, rest)))
             .filter_map(|(name, rest)| Some((rest, self.get(name)?)))
+    }
+
+    /// The same, with those of the section that this one falls back to.
+    pub fn all<'a>(&'a self, prefix: &'a str) -> BTreeMap<&'a str, &'a str> {
+        let mut all = self.fallback.as_ref().map(|section| section.all(prefix)).unwrap_or_default();
+        let start = self.names.ranges.partition_point(|r| &self.names.text[r.clone()] < prefix);
+        let names = (start..self.names.ranges.len()).map(|index| self.names.at(index));
+        for (name, rest) in names.map_while(|name| Some((name, name.strip_prefix(prefix)?))) {
+            match self.get(name) {
+                Some(text) => all.insert(rest, text),
+                None => all.remove(rest),
+            };
+        }
+        all
     }
 }
 

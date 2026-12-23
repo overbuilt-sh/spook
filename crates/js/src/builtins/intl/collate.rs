@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::intl::Choice;
-use crate::intl::collate::{CaseFirst, Collator, Sensitivity, Usage, usual_case_first};
+use crate::intl::collate::{CaseFirst, Collator, Usage, usual_case_first};
 use crate::intl::locale::{Request, collations};
 
 pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {

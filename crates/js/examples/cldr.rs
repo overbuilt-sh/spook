@@ -238,7 +238,10 @@ fn write_section(
     for locale in locales.parents_first() {
         let mut entries = by_locale.get(locale).cloned().unwrap_or_default();
         let shared = fallback.and_then(|f| f.get(locale));
-        for name in shared.into_iter().flat_map(|entries| entries.keys()) {
+        // The files have all that applies to a locale, so what only the parent has does not.
+        let parent = locales.parents.get(locale).filter(|_| by_locale.contains_key(locale));
+        let inherited = parent.and_then(|parent| by_locale.get(parent));
+        for name in shared.into_iter().chain(inherited).flat_map(|entries| entries.keys()) {
             entries.entry(name.clone()).or_insert_with(|| ABSENT.to_owned());
         }
         // Leave out what a reader finds without it.
@@ -594,17 +597,17 @@ fn calendar(source: &Source, locale: &str, package: &str, file: &str) -> Entries
             _ => {}
         }
     }
-    // Scripts split what these give at spaces, so browsers use the variant with ordinary ones.
-    if all.to_string().contains("-alt-ascii") {
-        for (_, value) in out.iter_mut().filter(|(name, _)| name.starts_with("interval/")) {
-            *value = value.replace('\u{202f}', " ");
-        }
-    }
+    // Scripts split dates at spaces, so browsers use ordinary ones.
+    out.values_mut().for_each(|value| *value = value.replace('\u{202f}', " "));
     out
 }
 
 fn patterns(out: &mut Entries, name: &str, value: &Value) {
     for (key, value) in members(value) {
+        // Some calendars write numbers in ways of their own.
+        if let Some(numbers) = value["_numbers"].as_str() {
+            out.insert(format!("numbers/{name}/{key}"), numbers.to_owned());
+        }
         let value = value.get("_value").unwrap_or(value);
         match key.split_once("-alt-") {
             Some((key, "ascii")) => {

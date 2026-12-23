@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::data;
+use super::zone_rules::{Offset, Rules};
 
 /// A name of a time zone.
 #[derive(Debug, PartialEq)]
@@ -17,11 +18,75 @@ pub struct Name {
     pub key: String,
 }
 
+/// A time zone, by its name or by its distance from UTC.
+#[derive(Clone, Debug)]
+pub enum Zone {
+    Named(Rc<Name>, Rc<Rules>),
+    /// Minutes ahead of UTC.
+    Fixed(i32),
+}
+
+impl Zone {
+    /// Finds what a script or the host asks for.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.starts_with(['+', '-']) {
+            return parse_offset(text).map(Self::Fixed);
+        }
+        let name = find(text)?;
+        let rules = RULES.with_borrow_mut(|cache| {
+            if let Some(rules) = cache.get(&name.identifier) {
+                return Some(Rc::clone(rules));
+            }
+            let rules = Rc::new(Rules::parse(jiff_tzdb::get(&name.identifier)?.1)?);
+            cache.insert(name.identifier.clone(), Rc::clone(&rules));
+            Some(rules)
+        });
+        Some(Self::Named(name, rules?))
+    }
+
+    /// The offset at a time in milliseconds since the Unix epoch.
+    pub fn offset(&self, time: f64) -> Offset {
+        match self {
+            Self::Named(_, rules) => rules.at((time / 1000.0).floor() as i64),
+            Self::Fixed(minutes) => Offset { seconds: minutes * 60, is_daylight: false },
+        }
+    }
+
+    /// The name, or an offset such as "+01:00".
+    pub fn identifier(&self) -> String {
+        match self {
+            Self::Named(name, _) => name.identifier.clone(),
+            Self::Fixed(minutes) => {
+                let sign = if *minutes < 0 { '-' } else { '+' };
+                format!("{sign}{:02}:{:02}", minutes.abs() / 60, minutes.abs() % 60)
+            }
+        }
+    }
+}
+
+/// Reads offsets such as "+01", "+0130" and "+01:30".
+fn parse_offset(text: &str) -> Option<i32> {
+    let (sign, digits) = text.split_at_checked(1)?;
+    let (hours, minutes) = match digits.len() {
+        2 => (digits, "00"),
+        4 => digits.split_at_checked(2)?,
+        5 => digits.split_once(':')?,
+        _ => return None,
+    };
+    let number = |text: &str, limit: i32| -> Option<i32> {
+        let is_number = text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit());
+        text.parse().ok().filter(|number| is_number && *number < limit)
+    };
+    let total = number(hours, 24)? * 60 + number(minutes, 60)?;
+    Some(if sign == "-" { -total } else { total })
+}
+
 /// Names by their lowercase form.
 type Names = BTreeMap<String, Rc<Name>>;
 
 thread_local! {
     static NAMES: RefCell<Option<Rc<Names>>> = const { RefCell::new(None) };
+    static RULES: RefCell<BTreeMap<String, Rc<Rules>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn names() -> Rc<Names> {
@@ -41,7 +106,8 @@ fn read_names() -> Names {
     let read = available.map(|name| {
         let key = keys.get(name).copied().unwrap_or(name);
         let primary = supplement.get(&format!("zone-iana/{key}")).unwrap_or(key);
-        let primary = if matches!(primary, "Etc/UTC" | "Etc/GMT" | "GMT") { "UTC" } else { primary };
+        let is_utc = matches!(primary, "Etc/UTC" | "Etc/GMT" | "GMT");
+        let (key, primary) = if is_utc { ("Etc/UTC", "UTC") } else { (key, primary) };
         let name = Name { identifier: name.to_owned(), primary: primary.to_owned(), key: key.to_owned() };
         (name.identifier.to_lowercase(), Rc::new(name))
     });
@@ -73,6 +139,19 @@ pub fn in_region(region: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offsets_are_zones() {
+        let read = |text: &str| Zone::parse(text).map(|zone| zone.identifier());
+        assert_eq!(read("+0130").as_deref(), Some("+01:30"));
+        assert_eq!(read("-00").as_deref(), Some("+00:00"));
+        assert_eq!(read("europe/kiev").as_deref(), Some("Europe/Kiev"));
+        assert!(
+            ["+1", "+24", "+01:60", "+01:30:00", "+01:3", "\u{2212}01"]
+                .iter()
+                .all(|text| read(text).is_none())
+        );
+    }
 
     #[test]
     fn zones_have_one_primary_name() {

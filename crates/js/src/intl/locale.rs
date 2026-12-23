@@ -132,6 +132,12 @@ pub fn keyword(locale: &Locale, key: &str) -> Option<String> {
     locale.tag.extensions.unicode.keywords.get(&key).map(ToString::to_string)
 }
 
+pub fn remove_keyword(locale: &mut Locale, key: &str) {
+    if let Ok(key) = unicode::Key::try_from_str(key) {
+        locale.tag.extensions.unicode.keywords.remove(key);
+    }
+}
+
 pub fn set_keyword(locale: &mut Locale, key: &str, value: &str) {
     let value = if value == "true" { "" } else { value };
     if let (Ok(key), Ok(value)) = (unicode::Key::try_from_str(key), unicode::Value::try_from_str(value)) {
@@ -198,20 +204,26 @@ pub fn resolve(requested: &[Locale], default: &str, keys: &[Request]) -> Resolve
     let data = data_locale(&name);
     let mut kept: Vec<(&str, String)> = Vec::new();
     let mut values = Vec::new();
+    // A calendar that depends on who saw the moon is replaced by one that can be calculated.
+    let similar = |key: &str, value: String| {
+        let is_seen = key == "ca" && value == "islamic";
+        if is_seen { "islamic-tbla".to_owned() } else { value }
+    };
     for Request { key, option, supported } in keys {
         let supported = supported(&data);
         let has = |value: &str| supported.iter().any(|s| s.as_deref() == Some(value));
         let or_true = |value: String| if value.is_empty() { "true".to_owned() } else { value };
         let mut value = supported.first().cloned().flatten();
         let mut keep = false;
-        if let Some(wanted) = requested.and_then(|locale| keyword(locale, key)).map(or_true)
+        if let Some(wanted) =
+            requested.and_then(|locale| keyword(locale, key)).map(|value| similar(key, or_true(value)))
             && has(&wanted)
         {
             value = Some(wanted);
             keep = true;
         }
         if let Some(option) = option {
-            let option = or_true(canonicalize_value(key, option));
+            let option = similar(key, or_true(canonicalize_value(key, option)));
             if value.as_deref() != Some(&option) && has(&option) {
                 value = Some(option);
                 keep = false;
