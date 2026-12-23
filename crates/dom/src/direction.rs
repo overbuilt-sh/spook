@@ -21,12 +21,12 @@ impl Document {
         let around = std::iter::once(id).chain(self.ancestors(id));
         around
             .filter_map(|id| Some((id, self.element(id)?)))
-            .find_map(|(id, e)| self.own(id, e))
+            .find_map(|(id, e)| self.own_direction(id, e))
             .unwrap_or(false)
     }
 
     /// The direction of an element that does not follow its parent.
-    fn own(&self, id: NodeId, element: &Element) -> Option<bool> {
+    pub fn own_direction(&self, id: NodeId, element: &Element) -> Option<bool> {
         let dir = element.attr("dir").filter(|_| element.namespace == crate::Namespace::Html);
         match dir.map(str::to_ascii_lowercase).as_deref() {
             Some("ltr") => Some(false),

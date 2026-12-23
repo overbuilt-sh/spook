@@ -278,6 +278,12 @@ fn custom_properties() {
     assert_eq!(color("#t{color:var(--none,green)}"), GREEN);
     assert_eq!(color("#t{color:var(--none,var(--nope, green))}"), GREEN);
     // Case matters, and the cascade applies before substitution.
+    // All of these lead to each other, so that none is worth anything.
+    let cycles = "#t{--a:var(--b,red);--b:var(--c,red);--c:var(--d,red) var(--a,red);--d:var(--b,red)";
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(color(&format!("{cycles};color:var(--{name},green)}}")), GREEN);
+    }
+    assert_eq!(color(&format!("{cycles};--e:var(--c,green);color:var(--e)}}")), GREEN);
     assert_eq!(color("#t{--A:red;--a:var(--b);--b:red;color:var(--a)} #t{--b:green}"), GREEN);
     // The parent's value was worked out on the parent.
     assert_eq!(color("#p{--b:green;--a:var(--b)} #t{--b:red;color:var(--a)}"), GREEN);
@@ -619,9 +625,9 @@ fn shadow_trees_have_their_own_rules() {
     assert_eq!(of(light), ["1px", "auto", "5px", "8px"]);
     assert_eq!(of(deep), ["auto", "4px", "auto", "auto"]);
     // What is in no slot does not show, nor does what a slot has for want of anything.
-    assert!(!styles.contains_key(&find(&document, host, "em")));
+    assert!(styles.get(&find(&document, host, "em")).is_none());
     let fallback = find(&document, outer_root, "b");
-    assert!(!styles.contains_key(&fallback));
+    assert!(styles.get(&fallback).is_none());
     document.detach(light);
     assert_eq!(document.flat_parent(fallback), document.parent(fallback));
 }

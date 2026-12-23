@@ -16,8 +16,8 @@ use spook_bindings::{
     Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
 };
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
-    media_matches,
+    ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
+    StyleMap, Styles, Viewport, media_matches,
 };
 use spook_databases::Databases;
 use spook_dom::{Document, Interaction, Namespace, NodeId};
@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{self, Rc};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// Console messages kept until the host asks for them.
@@ -85,7 +85,13 @@ pub struct View {
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
-    styled: RefCell<Option<Rc<Styled>>>,
+    pub styles: RefCell<Styles>,
+    /// What the styles were computed from.
+    basis: Cell<Option<Basis>>,
+    counter_styles: RefCell<CounterStyles>,
+    instances: Instances,
+    /// Counts changes that a frame shows.
+    looks: Cell<u64>,
     frame: RefCell<Option<Rc<Frame>>>,
 
     workers: Workers,
@@ -104,22 +110,15 @@ pub struct View {
 #[derive(Clone, Copy, PartialEq)]
 struct Basis {
     document: u64,
+    interaction: Interaction,
     sheets: u64,
     /// Lengths can depend on the size of letters.
     fonts: u64,
     viewport: Viewport,
 }
 
-pub struct Styled {
-    basis: Basis,
-    interaction: Cell<Interaction>,
-    pub styles: StyleMap,
-    counter_styles: CounterStyles,
-    pub instances: Instances,
-}
-
 pub struct Frame {
-    styled: Rc<Styled>,
+    looks: u64,
     images: u64,
     focused: Option<NodeId>,
     pub tree: LayoutTree,
@@ -192,7 +191,11 @@ impl View {
             scroll: Cell::new(0.0),
             surfaces: RefCell::default(),
             drawings: Cell::new(0),
-            styled: RefCell::default(),
+            styles: RefCell::default(),
+            basis: Cell::new(None),
+            counter_styles: RefCell::default(),
+            instances: Instances::default(),
+            looks: Cell::new(0),
             frame: RefCell::default(),
             workers: Workers::default(),
             sender,
@@ -241,7 +244,7 @@ impl View {
     fn content_area(&self, node: NodeId) -> Option<[f32; 4]> {
         let frame = self.frame();
         let place = *frame.places().get(&node)?.first()?;
-        let style = frame.styled.styles.get(&node)?;
+        let style = self.style_of(node)?;
         let padding = &style.padding;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let [left, top] =
@@ -445,52 +448,66 @@ impl View {
         (document.version(), sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
     }
 
-    pub fn styled(&self) -> Rc<Styled> {
+    /// Brings the styles up to date. Returns the number of what a frame shows.
+    pub fn update_styles(&self) -> u64 {
         self.update_sheets();
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
         let viewport = self.current_viewport();
         let mut web_fonts = self.web_fonts.borrow_mut();
-        let fonts = web_fonts.generation;
-        let basis = Basis { document: document.version(), sheets: sheets.generation, fonts, viewport };
-        let interaction = document.interaction();
-        let mut styled = self.styled.borrow_mut();
-        let old = styled.as_ref().filter(|styled| styled.basis == basis);
-        if let Some(old) = old
-            && old.interaction.get() == interaction
-        {
-            return old.clone();
+        let basis = Basis {
+            document: document.version(),
+            interaction: document.interaction(),
+            sheets: sheets.generation,
+            fonts: web_fonts.generation,
+            viewport,
+        };
+        let before = self.basis.replace(Some(basis));
+        if before == Some(basis) {
+            return self.looks.get();
         }
         let engine = sheets.engine(self.root);
-        web_fonts.select(&engine, viewport);
-        let styles = engine.style(&document, (self.root, self.container()), viewport, &|font, unit| {
-            self.fonts.unit(font, unit)
-        });
-        web_fonts.start();
-        if let Some(old) = old
-            && old.styles == styles
-        {
-            // The mouse moved to another element, but nothing looks different.
-            old.interaction.set(interaction);
-            return old.clone();
+        if before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport)) {
+            web_fonts.select(&engine, viewport);
+            *self.counter_styles.borrow_mut() = engine.counter_styles(viewport);
+            self.looks.set(self.looks.get() + 1);
         }
-        let counter_styles = engine.counter_styles(viewport);
-        let new = Rc::new(Styled {
-            basis,
-            interaction: Cell::new(interaction),
-            styles,
-            counter_styles,
-            instances: Instances::new(engine, viewport),
-        });
-        styled.insert(new).clone()
+        web_fonts.activate();
+        let input = StyleInput {
+            engine: &engine,
+            document: &document,
+            root: self.root,
+            container: self.container(),
+            viewport,
+            units: &|font, unit| self.fonts.unit(font, unit),
+            fonts: basis.fonts,
+        };
+        let mut styles = self.styles.borrow_mut();
+        let changes = styles.update(&input);
+        if is_checking()
+            && let Err(difference) = styles.check(&input)
+        {
+            panic!("a style is out of date: {difference}");
+        }
+        web_fonts.start();
+        self.instances.clear();
+        if changes.shows(styles.map()) || before.is_none_or(|before| before.fonts != basis.fonts) {
+            self.looks.set(self.looks.get() + 1);
+        }
+        self.looks.get()
+    }
+
+    pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.update_styles();
+        self.styles.borrow().map().get(&node).cloned()
     }
 
     pub fn frame(&self) -> Rc<Frame> {
-        let styled = self.styled();
+        let looks = self.update_styles();
         let generation = self.images.borrow().generation;
         let focused = self.document.borrow().interaction().focused;
         if let Some(frame) = &*self.frame.borrow()
-            && Rc::ptr_eq(&frame.styled, &styled)
+            && frame.looks == looks
             && frame.images == generation
             && frame.focused == focused
         {
@@ -501,36 +518,31 @@ impl View {
         let document = &*self.document.borrow();
         let viewport = self.current_viewport();
         self.web_fonts.borrow().activate();
-        let (tree, painting) = self.with_scene(document, &styled, |scene, find| {
+        let (tree, painting) = self.with_scene(document, |scene, find| {
             let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
-            let (styles, counters) = (&styled.styles, &styled.counter_styles);
-            let tree = layout(document, self.root, styles, counters, viewport, &*self.fonts, &sizes);
+            let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
+            let tree = layout(document, self.root, styles.map(), &counters, viewport, &*self.fonts, &sizes);
             let painting = paint::paint(document, &tree, viewport, find, &self.fonts, scene);
             (tree, painting)
         });
         self.web_fonts.borrow_mut().start();
         let places = OnceCell::new();
-        let frame = Rc::new(Frame { styled, images: generation, focused, tree, painting, places });
+        let frame = Rc::new(Frame { looks, images: generation, focused, tree, painting, places });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
 
     /// Calls `run` with what SVG elements need to know, and with a way to find
     /// pictures.
-    pub fn with_scene<T>(
-        &self,
-        document: &Document,
-        styled: &Styled,
-        run: impl FnOnce(&Scene, paint::Pictures) -> T,
-    ) -> T {
-        self.with_styles(document, &styled.styles, &styled.instances, run)
+    pub fn with_scene<T>(&self, document: &Document, run: impl FnOnce(&Scene, paint::Pictures) -> T) -> T {
+        self.with_styles(document, None, run)
     }
 
+    /// `detached` are the styles of elements outside of the page.
     pub fn with_styles<T>(
         &self,
         document: &Document,
-        styles: &StyleMap,
-        instances: &Instances,
+        detached: Option<&StyleMap>,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
@@ -550,15 +562,16 @@ impl View {
             }
             picture => pictures.get(picture),
         };
+        let styles = self.styles.borrow();
         let host = Surroundings {
             document,
-            styles,
-            instances,
+            styles: &styles,
+            instances: &self.instances,
             fonts: &self.fonts,
             pictures: &find,
             foreign: Foreign::default(),
         };
-        run(&Scene::new(document, styles, &self.fonts, &host), &find)
+        run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }
 
     /// The topmost element at a point of the viewport that has a box there.
@@ -576,7 +589,7 @@ impl View {
             let inside = match &fragment.content {
                 FragmentContent::Replaced { area, .. } => {
                     let area = [area.x, area.y, area.width, area.height];
-                    self.with_scene(&document, &frame.styled, |scene, _| {
+                    self.with_scene(&document, |scene, _| {
                         spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point)
                     })
                 }
@@ -599,8 +612,7 @@ impl View {
     /// What the mouse pointer should look like over a point.
     pub fn cursor(&self, x: f32, y: f32) -> MouseCursor {
         let Some(node) = self.hit(x, y) else { return MouseCursor::Default };
-        let styled = self.styled();
-        let cursor = styled.styles.get(&node).map_or(MouseCursor::Auto, |style| style.cursor);
+        let cursor = self.style_of(node).map_or(MouseCursor::Auto, |style| style.cursor);
         let document = self.document.borrow();
         let is_link = || {
             std::iter::once(node)
@@ -687,6 +699,13 @@ impl View {
         let text = format!("{value:.4}");
         Some(format!("{}px", text.trim_end_matches('0').trim_end_matches('.')))
     }
+}
+
+/// Whether to compare all that is kept between changes to what comes out from
+/// nothing, which is slow but finds mistakes: `SPOOK_CHECK=1`.
+fn is_checking() -> bool {
+    static CHECKS: OnceLock<bool> = OnceLock::new();
+    *CHECKS.get_or_init(|| std::env::var_os("SPOOK_CHECK").is_some())
 }
 
 fn percent_decode(text: &str) -> String {
@@ -1001,8 +1020,7 @@ impl Embedder for View {
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        let styled = self.styled();
-        let style = styled.styles.get(&node)?;
+        let style = &self.style_of(node)?;
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
             let parts = style.parts.as_ref();
@@ -1021,7 +1039,7 @@ impl Embedder for View {
     }
 
     fn custom_properties(&self, node: NodeId) -> Vec<String> {
-        self.styled().styles.get(&node).map(|style| style.custom_names()).unwrap_or_default()
+        self.style_of(node).map(|style| style.custom_names()).unwrap_or_default()
     }
 
     fn matches_media(&self, query: &str) -> bool {

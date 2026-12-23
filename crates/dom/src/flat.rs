@@ -34,6 +34,7 @@ impl Document {
         self.manual_slots.retain(|(known, _)| *known != slot);
         self.manual_slots.iter_mut().for_each(|(_, known)| known.retain(|n| !nodes.contains(n)));
         self.manual_slots.push((slot, nodes));
+        self.note_slots(slot);
     }
 
     /// Looks at all slots once after each change.

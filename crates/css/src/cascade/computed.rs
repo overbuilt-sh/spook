@@ -205,6 +205,8 @@ pub struct ComputedStyle {
     pub parts: Option<Rc<Parts>>,
     /// The style on the page, if this one is turned.
     pub upright: Option<Rc<Self>>,
+    /// Whether it asked for something of its parent's style that others do not.
+    pub(super) copies_parent: bool,
 }
 
 /// What a table passes on to its parts.
@@ -274,7 +276,7 @@ struct Shared {
 thread_local! {
     static SHARED: Shared = Shared {
         font_family: Rc::new([FontFamily::Serif]),
-        custom: Rc::default(),
+        custom: CustomProperties::default(),
         grid: Rc::default(),
         background: Rc::default(),
         generated: Rc::default(),
@@ -376,6 +378,7 @@ impl Default for ComputedStyle {
             generated,
             parts: None,
             upright: None,
+            copies_parent: false,
         }
     }
 }
@@ -456,6 +459,9 @@ impl Context<'_> {
                     LengthPercentage::Percent(n) => Length::Percent(n),
                     LengthPercentage::Calc(calc) => Length::Calc(calc),
                 });
+                if calc.is_nan() {
+                    return LengthPercentage::ZERO;
+                }
                 let calc = LengthPercentage::Calc(calc.into());
                 return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
             }
@@ -498,6 +504,14 @@ impl ComputedStyle {
             svg: parent.svg.inherit(),
             ..Self::default()
         }
+    }
+
+    /// Whether children that only inherit what everything does look the same
+    /// in both.
+    pub(super) fn passes_on_same(&self, other: &Self) -> bool {
+        self.blockifies == other.blockifies
+            && legacy(self) == legacy(other)
+            && Self::inheriting(self) == Self::inheriting(other)
     }
 
     /// `declarations` must be in ascending order of precedence.
@@ -795,6 +809,7 @@ impl ComputedStyle {
         let inherited = matches!(
             property,
             Longhand::Color
+                | Longhand::Direction
                 | Longhand::FontSize
                 | Longhand::FontWeight
                 | Longhand::FontStyle
@@ -837,13 +852,15 @@ impl ComputedStyle {
                 | Longhand::UnderlineOffset
                 | Longhand::UnderlinePosition
                 | Longhand::SkipInk
-                | Longhand::Direction
                 | Longhand::WritingMode
                 | Longhand::TextOrientation
                 | Longhand::TextCombine
         ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
         match &declaration.value {
-            Value::Inherit => self.copy(property, context.parent),
+            Value::Inherit => {
+                self.copies_parent |= !inherited;
+                self.copy(property, context.parent);
+            }
             Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
             Value::Initial | Value::Unset | Value::Revert => {
                 let initial = Self {

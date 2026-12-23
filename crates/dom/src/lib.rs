@@ -6,11 +6,13 @@
 //!
 //! Reference: <https://dom.spec.whatwg.org/>
 
+mod changes;
 mod direction;
 mod document;
 mod flat;
 mod node;
 
+pub use changes::Change;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};
 pub use flat::FlatChildren;
 pub use node::{

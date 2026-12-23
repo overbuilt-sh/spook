@@ -1,9 +1,12 @@
 //! <https://drafts.csswg.org/selectors/>
 
+pub mod dependencies;
+pub mod marks;
 mod matching;
+pub mod names;
 mod parser;
 
-pub use matching::{Tree, matches, matches_around, matches_states};
+pub use matching::{Facts, Known, Tree, having_state, matches, matches_around, matches_states};
 pub use parser::{parse_nested_selectors, parse_selector_list, parse_selectors, supports_selector, uses_has};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -73,7 +76,7 @@ pub enum PseudoClass {
     Nesting(Option<Rc<SelectorList>>),
     /// Whether there is an element that matches one of these, seen from this
     /// one. The combinator goes before the first compound.
-    Has(Vec<(Combinator, Selector)>),
+    Has(Vec<Rc<marks::Relative>>),
     /// Language ranges, in lower case.
     Lang(Vec<String>),
     /// Whether text runs from right to left.
@@ -100,7 +103,7 @@ impl PseudoClass {
 }
 
 /// What an element is like at the moment, which its attributes may not show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Hover,
     Active,
@@ -141,6 +144,9 @@ pub enum PseudoElement {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Compound {
+    /// The numbers of the tag, ids, classes and attributes, once they have any.
+    /// The most selective comes first.
+    pub names: Option<Box<[names::Name]>>,
     pub tag: Option<String>,
     pub ids: Vec<String>,
     pub classes: Vec<String>,
@@ -206,7 +212,9 @@ impl Compound {
                 PseudoClass::Nesting(Some(list)) => {
                     list.elements().map(|s| s.specificity).max().unwrap_or_default()
                 }
-                PseudoClass::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or_default(),
+                PseudoClass::Has(list) => {
+                    list.iter().map(|relative| relative.1.specificity).max().unwrap_or_default()
+                }
                 PseudoClass::Nth { of: Some(list), .. } => Specificity(0, 1, 0).plus(list.max_specificity()),
                 PseudoClass::Host(Some(list)) | PseudoClass::HostContext(list) => {
                     Specificity(0, 1, 0).plus(list.max_specificity())
@@ -220,5 +228,14 @@ impl Compound {
     /// inside, which only few selectors can.
     pub fn names_host(&self) -> bool {
         self.pseudo_classes.iter().any(PseudoClass::names_host)
+    }
+
+    /// The selectors of the rule around this one, if there is just one and
+    /// this has to match it.
+    pub fn only_parent(&self) -> Option<&Self> {
+        self.pseudo_classes.iter().find_map(|pseudo| {
+            let PseudoClass::Nesting(Some(parent)) = pseudo else { return None };
+            if let [selector] = parent.0.as_slice() { Some(&selector.subject) } else { None }
+        })
     }
 }

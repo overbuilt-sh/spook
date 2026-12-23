@@ -417,7 +417,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };
                     let relative = body.split_commas().into_iter().map(|c| parse_relative(c, inside));
-                    PseudoClass::Has(relative.collect::<Option<_>>()?)
+                    PseudoClass::Has(relative.map(|one| one.map(Rc::new)).collect::<Option<_>>()?)
                 }
                 name @ ("nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type") => {
                     let mut body = body;

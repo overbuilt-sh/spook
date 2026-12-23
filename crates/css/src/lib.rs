@@ -8,13 +8,14 @@
 
 mod cascade;
 mod cssom;
+mod hash;
 mod selectors;
 mod syntax;
 mod values;
 
 pub use cascade::{
-    ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Parts, StyleEngine, StyleMap,
-    TableStyle, Viewport,
+    Changes, ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Parts, StyleEngine,
+    StyleInput, StyleMap, Styles, TableStyle, Viewport,
 };
 pub use cssom::{
     DeclarationText, ImportText, RuleKind, RuleText, declaration_texts, font_style, import_text,

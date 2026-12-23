@@ -1,11 +1,14 @@
 use super::custom::Substitutions;
 use super::hints::hints;
-use super::{ComputedStyle, FontUnits};
+use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
+use crate::hash::FastMap;
+use crate::selectors::dependencies::Dependencies;
+use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::{
-    Compound, PseudoClass, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
+    Compound, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
     matches_states,
 };
 use crate::syntax::{
@@ -26,9 +29,6 @@ pub struct Viewport {
     pub height: f32,
 }
 
-/// The computed style of every element.
-pub type StyleMap = HashMap<NodeId, Rc<ComputedStyle>>;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Origin {
     UserAgent,
@@ -36,27 +36,58 @@ enum Origin {
 }
 
 /// What styling any element needs to know.
-struct Context<'a> {
-    document: &'a Tree<'a>,
-    container: Option<&'a Element>,
-    viewport: Viewport,
+pub(super) struct Context<'a> {
+    pub document: &'a Tree<'a>,
+    pub container: Option<&'a Element>,
+    pub viewport: Viewport,
     /// Whether each rule's media queries match.
-    active: Vec<bool>,
-    substitutions: Substitutions,
-    units: FontUnits<'a>,
-    shared: RefCell<HashMap<Source, Rc<ComputedStyle>>>,
+    pub active: &'a [bool],
+    pub substitutions: &'a Substitutions,
+    pub units: FontUnits<'a>,
+    pub shared: &'a Shared,
 }
 
-/// All that the style of most elements depends on: the address of the style of
-/// their parent, which exists as long as this does, and the rules that match
-/// them and their pseudo-elements. Those that have it in common share a style.
-type Source = (*const ComputedStyle, Vec<Match>, Vec<Match>);
+/// Styles by all that most of them depend on: the address of the style of the
+/// parent, and the rules that match the element and its pseudo-elements.
+/// Elements that have it in common share a style.
+#[derive(Default)]
+pub(super) struct Shared {
+    /// With the style of the parent, so that nothing else gets its address.
+    styles: RefCell<FastMap<(*const ComputedStyle, Rc<Matches>), StylePair>>,
+}
+
+type StylePair = (Rc<ComputedStyle>, Rc<ComputedStyle>);
+
+/// More shared styles than this are not worth their memory.
+const MAX_SHARED: usize = 20_000;
+
+impl Shared {
+    pub(super) fn clear(&self) {
+        self.styles.borrow_mut().clear();
+    }
+
+    /// Lets go of old styles if there are many.
+    pub fn trim(&mut self) {
+        if self.styles.get_mut().len() > MAX_SHARED {
+            self.styles.get_mut().clear();
+        }
+    }
+}
+
+/// The rules that match an element, and those for its pseudo-elements.
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct Matches {
+    own: Vec<Match>,
+    parts: Vec<Match>,
+}
 
 /// A rule that matches, and how deep in shadow trees its style sheet is.
-type Match = (usize, u32);
+type Match = (u32, u32);
 
 struct IndexedRule {
     selector: Selector,
+    /// The names that something around the element has to have.
+    around: Filter,
     declarations: Rc<[Declaration]>,
     media: Vec<Rc<MediaQueryList>>,
     origin: Origin,
@@ -73,7 +104,9 @@ pub struct StyleEngine {
     /// Shadow trees with the same style sheets share a scope.
     shadows: Vec<Scope>,
     /// The scope of each shadow root.
-    trees: HashMap<NodeId, usize>,
+    trees: FastMap<NodeId, usize>,
+    pub(super) names: Names,
+    pub(super) dependencies: Dependencies,
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
@@ -88,9 +121,9 @@ struct Scope {
     /// Rules for pseudo-elements, by the element they are part of.
     pseudo_elements: Buckets,
     /// Rules for the element that the tree belongs to.
-    host: Vec<usize>,
-    slotted: Vec<usize>,
-    parts: Vec<usize>,
+    host: Vec<u32>,
+    slotted: Vec<u32>,
+    parts: Vec<u32>,
 }
 
 /// Which rules of a scope to look at.
@@ -106,53 +139,26 @@ struct Looks<'a> {
 /// each style sheet.
 type LayerName = (Vec<String>, usize);
 
-/// Indexes of rules.
+/// Indexes of rules, by a name that elements must have.
 #[derive(Default)]
 struct Buckets {
-    by_id: HashMap<String, Vec<usize>>,
-    by_class: HashMap<String, Vec<usize>>,
-    by_tag: HashMap<String, Vec<usize>>,
-    universal: Vec<usize>,
+    named: FastMap<Name, Vec<u32>>,
+    universal: Vec<u32>,
 }
 
 impl Buckets {
-    fn add(&mut self, subject: &Compound, index: usize) {
-        let bucket = if let Some(id) = subject.ids.first() {
-            self.by_id.entry(id.clone()).or_default()
-        } else if let Some(class) = subject.classes.first() {
-            self.by_class.entry(class.clone()).or_default()
-        } else if let Some(tag) = &subject.tag {
-            self.by_tag.entry(tag.to_ascii_lowercase()).or_default()
-        } else if let Some(around) = subject.pseudo_classes.iter().find_map(only_parent) {
-            return self.add(around, index);
-        } else {
-            &mut self.universal
-        };
-        bucket.push(index);
+    fn add(&mut self, key: Option<Name>, index: u32) {
+        match key {
+            Some(name) => self.named.entry(name).or_default().push(index),
+            None => self.universal.push(index),
+        }
     }
 
-    /// Rules that could apply to an element.
-    fn candidates<'a>(&'a self, element: &'a Element) -> impl Iterator<Item = usize> + 'a {
-        let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
-        let by_class = element.classes().filter_map(|c| self.by_class.get(c));
-        let by_tag = match element.name.bytes().any(|b| b.is_ascii_uppercase()) {
-            true => self.by_tag.get(&element.name.to_ascii_lowercase()),
-            false => self.by_tag.get(&element.name),
-        };
-        by_id
-            .into_iter()
-            .chain(by_class)
-            .chain(by_tag)
-            .chain(std::iter::once(&self.universal))
-            .flatten()
-            .copied()
+    /// Rules that could apply to an element with these names.
+    fn candidates<'a>(&'a self, names: &'a [Name]) -> impl Iterator<Item = u32> + 'a {
+        let named = names.iter().filter_map(|name| self.named.get(name));
+        named.chain(std::iter::once(&self.universal)).flatten().copied()
     }
-}
-
-/// What an element has to be for `&` to match it, if that is one thing.
-fn only_parent(pseudo: &PseudoClass) -> Option<&Compound> {
-    let PseudoClass::Nesting(Some(parent)) = pseudo else { return None };
-    if let [selector] = parent.0.as_slice() { Some(&selector.subject) } else { None }
 }
 
 /// How strong a declaration is: its origin, its tree, whether it is from an
@@ -183,7 +189,7 @@ fn key(
 }
 
 impl Scope {
-    fn add(&mut self, subject: &Compound, index: usize) {
+    fn add(&mut self, names: &Names, subject: &Compound, index: u32) {
         match subject.reach.as_deref() {
             Some(Reach::Slotted(_)) => return self.slotted.push(index),
             Some(Reach::Part { .. }) => return self.parts.push(index),
@@ -194,7 +200,7 @@ impl Scope {
         }
         let buckets =
             if subject.pseudo_element.is_some() { &mut self.pseudo_elements } else { &mut self.elements };
-        buckets.add(subject, index);
+        buckets.add(names.key(subject), index);
     }
 }
 
@@ -213,13 +219,17 @@ impl StyleEngine {
             user_agent: Scope::default(),
             page: Scope::default(),
             shadows: Vec::new(),
-            trees: HashMap::new(),
+            trees: FastMap::default(),
+            names: Names::default(),
+            dependencies: Dependencies::default(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
         };
-        let own = parse_stylesheet(include_str!("user_agent.css"));
-        engine.user_agent = engine.scope([&own], Origin::UserAgent);
+        thread_local! {
+            static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
+        }
+        engine.user_agent = OWN.with(|own| engine.scope([own], Origin::UserAgent));
         let author: Vec<&Stylesheet> = author.into_iter().collect();
         for sheet in &author {
             engine.counter_styles.extend(sheet.counter_styles.iter().cloned());
@@ -236,6 +246,10 @@ impl StyleEngine {
                 engine.shadows.len() - 1
             });
             engine.trees.insert(root, index);
+        }
+        // From here on the rules stay where they are.
+        for rule in &engine.rules {
+            engine.dependencies.add(&engine.names, &rule.selector);
         }
         engine
     }
@@ -281,10 +295,13 @@ impl StyleEngine {
                     continue;
                 }
                 let index = self.rules.len();
-                scope.add(&selector.subject, index);
+                let mut selector = selector.clone();
+                self.names.number(&mut selector);
+                scope.add(&self.names, &selector.subject, index as u32);
                 layers.push(rule.layer.map(|layer| own[layer]));
                 self.rules.push(IndexedRule {
-                    selector: selector.clone(),
+                    around: self.names.around(&selector),
+                    selector,
                     declarations: rule.declarations.clone(),
                     media: rule.media.clone(),
                     origin,
@@ -321,82 +338,49 @@ impl StyleEngine {
     /// Computes the style of every element below `root`, which is a document.
     /// `container` is the element of another one that shows it, if any does.
     pub fn style(
-        &self,
+        self,
         document: &Document,
         (root, container): (NodeId, Option<NodeId>),
         viewport: Viewport,
         units: FontUnits,
     ) -> StyleMap {
-        let container = container.and_then(|container| document.element(container));
-        let initial = Rc::new(ComputedStyle::default());
-        self.style_below(document, root, (initial, None), container, viewport, units)
-    }
-
-    /// Computes the styles of an element and those in it as if it was inside of
-    /// one with another style. `top` is the style of the root element.
-    pub fn style_instance(
-        &self,
-        document: &Document,
-        node: NodeId,
-        parent: &Rc<ComputedStyle>,
-        top: Option<Rc<ComputedStyle>>,
-        viewport: Viewport,
-        units: FontUnits,
-    ) -> StyleMap {
-        self.style_below(document, node, (parent.clone(), top), None, viewport, units)
-    }
-
-    fn style_below(
-        &self,
-        document: &Document,
-        root: NodeId,
-        (around, mut top): (Rc<ComputedStyle>, Option<Rc<ComputedStyle>>),
-        container: Option<&Element>,
-        viewport: Viewport,
-        units: FontUnits,
-    ) -> StyleMap {
-        let active: Vec<bool> =
-            self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
-        let context = Context {
-            document: &Tree::new(document),
+        let mut styles = Styles::default();
+        styles.update(&StyleInput {
+            engine: &Rc::new(self),
+            document,
+            root,
             container,
             viewport,
-            active,
-            substitutions: Substitutions::default(),
             units,
-            shared: RefCell::default(),
-        };
-        let mut styles = StyleMap::new();
-        let mut open: Vec<(NodeId, Rc<ComputedStyle>)> = vec![(root, around)];
-        while let Some((id, parent)) = open.pop() {
-            let mut inside = parent.clone();
-            if document.element(id).is_some() {
-                inside = self.style_element(&context, id, &parent, top.as_deref());
-                top.get_or_insert_with(|| inside.clone());
-                styles.insert(id, inside.clone());
-            }
-            let first = open.len();
-            let children = document.flat_children(id).filter(|child| document.element(*child).is_some());
-            open.extend(children.map(|child| (child, inside.clone())));
-            open[first..].reverse();
-        }
-        styles
+            fonts: 0,
+        });
+        styles.map
+    }
+
+    /// Whether the media queries of each rule match.
+    pub(super) fn active(&self, viewport: Viewport) -> Vec<bool> {
+        self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect()
     }
 
     /// The rules that match an element, and those for its pseudo-elements.
-    fn find(&self, context: &Context, id: NodeId, element: &Element) -> [Vec<Match>; 2] {
-        let Context { document, ref active, .. } = *context;
-        let mut found = [Vec::new(), Vec::new()];
-        let mut add = |index: usize, depth: u32| {
-            found[usize::from(self.rules[index].selector.subject.pseudo_element.is_some())]
-                .push((index, depth));
+    pub(super) fn find(&self, context: &Context, id: NodeId, element: &Element, facts: &Facts) -> Matches {
+        let Context { document, active, .. } = *context;
+        let mut found = Matches::default();
+        let mut add = |index: u32, depth: u32| {
+            let is_part = self.rules[index as usize].selector.subject.pseudo_element.is_some();
+            let list = if is_part { &mut found.parts } else { &mut found.own };
+            list.push((index, depth));
         };
         let mut look = |looks: Looks| {
             let Looks { scope, host, depth } = looks;
             document.seen_from(host, || {
                 for buckets in [&scope.elements, &scope.pseudo_elements] {
-                    for index in buckets.candidates(element) {
-                        if active[index] && matches(&self.rules[index].selector, document, id) {
+                    for index in buckets.candidates(&facts.names) {
+                        let rule = &self.rules[index as usize];
+                        if active[index as usize]
+                            && facts.around.may_contain(&rule.around)
+                            && matches(&rule.selector, document, id)
+                        {
                             add(index, depth);
                         }
                     }
@@ -412,13 +396,14 @@ impl StyleEngine {
         if let Some(looks) = own {
             look(looks);
         }
+        let is_active = |index: &&u32| active[**index as usize];
         if let Some(root) = document.shadow_root(id)
             && let Some(scope) = self.trees.get(&root).map(|index| &self.shadows[*index])
         {
             let depth = depth(document, root);
             document.seen_from(Some(id), || {
-                for index in scope.host.iter().filter(|index| active[**index]) {
-                    if matches(&self.rules[*index].selector, document, id) {
+                for index in scope.host.iter().filter(is_active) {
+                    if matches(&self.rules[*index as usize].selector, document, id) {
                         add(*index, depth);
                     }
                 }
@@ -427,8 +412,8 @@ impl StyleEngine {
         let mut slot = document.slot_of(id);
         while let Some(around) = slot {
             if let Some(Looks { scope, host, depth }) = self.looks(document, around) {
-                for index in scope.slotted.iter().filter(|index| active[**index]) {
-                    let selector = &self.rules[*index].selector;
+                for index in scope.slotted.iter().filter(is_active) {
+                    let selector = &self.rules[*index as usize].selector;
                     let Some(Reach::Slotted(inside)) = selector.subject.reach.as_deref() else { continue };
                     if document.seen_from(None, || inside.matches(document, id))
                         && document.seen_from(host, || matches_around(selector, document, around))
@@ -449,8 +434,8 @@ impl StyleEngine {
                 .filter(|_| is_first)
                 .and_then(|root| self.looks_in(document, root));
             for Looks { scope, host, depth } in within.into_iter().chain(self.looks(document, around)) {
-                for index in scope.parts.iter().filter(|index| active[**index]) {
-                    let selector = &self.rules[*index].selector;
+                for index in scope.parts.iter().filter(is_active) {
+                    let selector = &self.rules[*index as usize].selector;
                     let Some(Reach::Part { names: wanted, state }) = selector.subject.reach.as_deref() else {
                         continue;
                     };
@@ -469,6 +454,18 @@ impl StyleEngine {
         found
     }
 
+    /// The selectors that are only in one of two lists, to find mistakes.
+    pub(super) fn difference(&self, own: &Matches, right: &Matches) -> String {
+        let all =
+            |matches: &Matches| -> Vec<Match> { matches.own.iter().chain(&matches.parts).copied().collect() };
+        let (own, right) = (all(own), all(right));
+        let only = |a: &[Match], b: &[Match]| -> Vec<&Selector> {
+            let missing = a.iter().filter(|rule| !b.contains(rule));
+            missing.map(|rule| &self.rules[rule.0 as usize].selector).collect()
+        };
+        format!("too many {:#?}, too few {:#?}", only(&own, &right), only(&right, &own))
+    }
+
     /// The scope of the tree that an element is in.
     fn looks(&self, document: &Tree, id: NodeId) -> Option<Looks<'_>> {
         let root = document.root_of(id);
@@ -483,20 +480,18 @@ impl StyleEngine {
         Some(Looks { scope, host: document.host(root), depth: depth(document, root) })
     }
 
-    fn style_element(
+    /// The style of an element that these rules match.
+    pub(super) fn compute(
         &self,
         context: &Context,
         id: NodeId,
+        matches: &Rc<Matches>,
         parent: &Rc<ComputedStyle>,
         root: Option<&ComputedStyle>,
     ) -> Rc<ComputedStyle> {
-        let Context { document, viewport, ref substitutions, units, ref shared, container, .. } = *context;
+        let Context { document, viewport, substitutions, units, shared, container, .. } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent).into() };
-        let [rules, part_rules] = self.find(context, id, element);
-        let source: Source = (Rc::as_ptr(parent), rules, part_rules);
-        let (_, rules, part_rules) = &source;
         let hints = hints(document, id, element, container);
-        let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
@@ -504,10 +499,12 @@ impl StyleEngine {
         // The first element is what others are relative to.
         let is_shared =
             hints.is_empty() && element.style_attribute().is_none() && root.is_some() && !is_on_top;
-        if is_shared && let Some(style) = shared.borrow().get(&source) {
+        let source = (Rc::as_ptr(parent), matches.clone());
+        if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
             return style.clone();
         }
-        rules.iter().for_each(|rule| self.declarations(*rule, &mut matched));
+        let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
+        matches.own.iter().for_each(|rule| self.declarations(*rule, &mut matched));
         let depth = if inline.is_empty() { 0 } else { depth(document, document.root_of(id)) };
         let own = |d| key(Origin::Author, d, depth, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
@@ -521,8 +518,8 @@ impl StyleEngine {
         }
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
-        for rule in part_rules {
-            let subject = &self.rules[rule.0].selector.subject;
+        for rule in &matches.parts {
+            let subject = &self.rules[rule.0 as usize].selector.subject;
             if let Some(part) = PARTS.iter().position(|part| subject.pseudo_element == Some(*part)) {
                 self.declarations(*rule, &mut parts[part]);
             }
@@ -554,13 +551,13 @@ impl StyleEngine {
         }
         let style = Rc::new(style);
         if is_shared {
-            shared.borrow_mut().insert(source, style.clone());
+            shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         style
     }
 
     fn declarations<'a>(&'a self, (index, depth): Match, out: &mut Vec<(Key, &'a Declaration)>) {
-        let rule = &self.rules[index];
+        let rule = &self.rules[index as usize];
         out.extend(rule.declarations.iter().map(|d| {
             let specificity = rule.selector.specificity;
             (key(rule.origin, d.important, depth, false, rule.layer, specificity, rule.order), d)

@@ -4,7 +4,7 @@
 use crate::images::Image;
 use crate::paint::Pictures;
 use crate::sheets;
-use spook_css::{ComputedStyle, StyleEngine, StyleMap, Viewport};
+use spook_css::{ComputedStyle, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
 use spook_dom::{Attribute, Document, Interaction, NodeId};
 use spook_graphics::DisplayItem;
 use spook_layout::{Natural, Picture, svg_size};
@@ -16,9 +16,8 @@ use std::rc::Rc;
 
 /// The styles of what `<use>` elements show. Each is as if it was a child of
 /// the element.
+#[derive(Default)]
 pub struct Instances {
-    engine: Rc<StyleEngine>,
-    viewport: Viewport,
     /// By the `<use>` element, what it refers to and the address of its style,
     /// which has to exist for as long.
     known: RefCell<HashMap<(NodeId, NodeId, *const ComputedStyle), Instance>>,
@@ -30,14 +29,9 @@ type Instance = (Rc<ComputedStyle>, Rc<StyleMap>);
 const MAX_INSTANCES: usize = 10_000;
 
 impl Instances {
-    pub fn new(engine: Rc<StyleEngine>, viewport: Viewport) -> Self {
-        Self { engine, viewport, known: RefCell::default() }
-    }
-
-    /// The styles of an element that is not in the page, and of those in it.
-    pub fn detached(&self, document: &Document, top: NodeId, fonts: &Fonts) -> StyleMap {
-        let units = |font: &_, unit| fonts.unit(font, unit);
-        self.engine.style_instance(document, top, &Rc::default(), None, self.viewport, &units)
+    /// To be called when any style may be another one.
+    pub fn clear(&self) {
+        self.known.borrow_mut().clear();
     }
 
     fn get(
@@ -52,9 +46,8 @@ impl Instances {
             return styles.clone();
         }
         let document = scene.document;
-        let top = document.descendants(document.root()).find_map(|node| scene.styles.get(&node)).cloned();
         let units = |font: &_, unit| scene.fonts.unit(font, unit);
-        let styles = self.engine.style_instance(document, target, parent, top, self.viewport, &units);
+        let styles = scene.styles.instance(document, target, parent, &units);
         let styles = Rc::new(styles);
         let mut known = self.known.borrow_mut();
         if known.len() >= MAX_INSTANCES {
@@ -71,7 +64,7 @@ pub type Foreign = RefCell<HashMap<NodeId, Vec<DisplayItem>>>;
 /// The page around SVG elements.
 pub struct Surroundings<'a> {
     pub document: &'a Document,
-    pub styles: &'a StyleMap,
+    pub styles: &'a Styles,
     pub instances: &'a Instances,
     pub fonts: &'a Fonts,
     pub pictures: Pictures<'a>,
@@ -121,7 +114,7 @@ pub struct Vector {
 
 struct Styled {
     size: [f32; 2],
-    styles: StyleMap,
+    styles: Styles,
     instances: Instances,
 }
 
@@ -188,16 +181,25 @@ impl Vector {
                 all.remove(0);
             }
             let viewport = Viewport { width: size[0], height: size[1] };
-            let root = (self.document.root(), None);
             let units = |font: &_, unit| self.fonts.unit(font, unit);
-            let styles = self.engine.style(&self.document, root, viewport, &units);
-            all.push(Styled { size, styles, instances: Instances::new(self.engine.clone(), viewport) });
+            let mut styles = Styles::default();
+            styles.update(&StyleInput {
+                engine: &self.engine,
+                document: &self.document,
+                root: self.document.root(),
+                container: None,
+                viewport,
+                units: &units,
+                fonts: 0,
+            });
+            all.push(Styled { size, styles, instances: Instances::default() });
             all.len() - 1
         });
-        let Styled { styles, instances, .. } = &all[index];
+        let Styled { styles: known, instances, .. } = &all[index];
+        let styles = known.map();
         let host = Surroundings {
             document: &self.document,
-            styles,
+            styles: known,
             instances,
             fonts: &self.fonts,
             pictures: &|_| None::<Image>,

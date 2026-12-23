@@ -49,7 +49,7 @@ impl View {
         needs_size: bool,
         run: impl FnOnce(&Scene, &Placed) -> T,
     ) -> Option<(T, Matrix)> {
-        let styled = self.styled();
+        self.update_styles();
         let outer = outermost(&self.document.borrow(), node);
         let is_svg = |document: &Document| {
             document.element(outer).is_some_and(|e| e.name == "svg" && e.namespace == Namespace::Svg)
@@ -58,7 +58,9 @@ impl View {
         let needs_box = {
             let document = self.document.borrow();
             let has_box = || document.element(outer).and_then(view_box).is_some_and(|b| b[2] * b[3] > 0.0);
-            styled.styles.contains_key(&outer) && is_svg(&document) && (needs_size || !has_box())
+            self.styles.borrow().map().get(&outer).is_some()
+                && is_svg(&document)
+                && (needs_size || !has_box())
         };
         let mut place = None;
         if needs_box {
@@ -71,14 +73,15 @@ impl View {
             });
         }
         let document = self.document.borrow();
-        let style = styled.styles.get(&outer);
+        let page = self.styles.borrow();
+        let style = page.map().get(&outer);
         let (area, matrix) = place.unwrap_or_else(|| {
             let [width, height] = own_size(&document, outer, style.map(|style| &**style));
             ([0.0, 0.0, width, height], IDENTITY)
         });
-        let detached = style.is_none().then(|| styled.instances.detached(&document, outer, &self.fonts));
-        let styles = detached.as_ref().unwrap_or(&styled.styles);
-        let answer = self.with_styles(&document, styles, &styled.instances, |scene, _| {
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let detached = style.is_none().then(|| page.detached(&document, outer, &units));
+        let answer = self.with_styles(&document, detached.as_ref(), |scene, _| {
             scene.placed(node, area).map(|placed| run(scene, &placed))
         });
         Some((answer?, matrix))
@@ -139,14 +142,14 @@ impl View {
                 },
             }
         };
-        let styled = self.styled();
         if let Some(own) = unit.strip_prefix('r') {
             let document = self.document.borrow();
-            let root = document.children(self.root).find_map(|node| styled.styles.get(&node));
-            return measure(root.map_or(&usual, |style| style), own);
+            let root = document.children(self.root).find(|node| document.element(*node).is_some());
+            let root = root.and_then(|root| self.style_of(root));
+            return measure(root.as_deref().unwrap_or(&usual), own);
         }
-        if let Some(style) = node.and_then(|node| styled.styles.get(&node)) {
-            return measure(style, unit);
+        if let Some(style) = node.and_then(|node| self.style_of(node)) {
+            return measure(&style, unit);
         }
         let measured = node.and_then(|node| {
             self.ask(node, |scene, _| scene.styles.get(&node).map(|style| measure(style, unit))).flatten()

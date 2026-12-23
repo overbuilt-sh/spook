@@ -8,6 +8,12 @@ pub struct NodeId {
 }
 
 impl NodeId {
+    /// Where the node is among all of them. Another one can take this place
+    /// once it is gone.
+    pub fn index(self) -> usize {
+        self.index as usize
+    }
+
     /// A number that stands for this handle and no other.
     pub fn to_bits(self) -> u64 {
         u64::from(self.generation) << 32 | u64::from(self.index)

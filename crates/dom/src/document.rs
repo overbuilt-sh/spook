@@ -1,3 +1,4 @@
+use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
 use crate::{Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
@@ -13,6 +14,7 @@ struct Node {
     next: Option<NodeId>,
     /// The document node this belongs to.
     owner: NodeId,
+    seen: Seen,
 }
 
 /// What the user is doing with which element.
@@ -53,6 +55,7 @@ pub struct Document {
     pub(crate) manual_slots: Vec<(NodeId, Vec<NodeId>)>,
     /// What was in slots in a version.
     pub(crate) slots_cache: Mutex<Option<(u64, Arc<Slots>)>>,
+    pub(crate) journals: Journals,
 }
 
 impl Default for Document {
@@ -74,6 +77,7 @@ impl Document {
             shadow_roots: Vec::new(),
             manual_slots: Vec::new(),
             slots_cache: Mutex::default(),
+            journals: Journals::default(),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -105,6 +109,7 @@ impl Document {
 
     pub fn remove_from_top_layer(&mut self, id: NodeId) {
         self.version += 1;
+        self.note_top_layer(id);
         self.top_layer.retain(|n| *n != id);
     }
 
@@ -174,6 +179,7 @@ impl Document {
             previous: None,
             next: None,
             owner: self.current,
+            seen: Seen::default(),
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -198,6 +204,10 @@ impl Document {
         (slot.generation == id.generation).then_some(slot.node.as_ref())?
     }
 
+    pub(crate) fn seen(&self, id: NodeId) -> Option<&Seen> {
+        self.node(id).map(|node| &node.seen)
+    }
+
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         let slot = self.slots.get_mut(id.index as usize)?;
         (slot.generation == id.generation).then_some(slot.node.as_mut())?
@@ -213,6 +223,7 @@ impl Document {
 
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.version += 1;
+        self.note_data(id);
         self.node_mut(id).map(|n| &mut n.data)
     }
 
@@ -587,6 +598,7 @@ impl Document {
                 }
             }
         }
+        self.note_added(parent, child);
         true
     }
 
@@ -596,6 +608,7 @@ impl Document {
         let Some(node) = self.node_mut(id) else { return };
         let (parent, previous, next) = (node.parent.take(), node.previous.take(), node.next.take());
         let Some(parent) = parent else { return };
+        self.note_removed(parent, id, next);
         match previous.and_then(|p| self.node_mut(p)) {
             Some(node) => node.next = next,
             None => {
@@ -628,6 +641,7 @@ impl Document {
             doomed.extend(self.children(id));
             doomed.extend(self.attached(id));
         }
+        doomed.iter().for_each(|id| self.note_gone(*id));
         for id in doomed {
             // What was attached may be gone already, and its place taken.
             if !self.contains(id) {

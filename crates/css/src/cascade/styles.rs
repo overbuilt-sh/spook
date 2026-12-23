@@ -1,0 +1,1189 @@
+//! The styles of a document over time. After a change only those that may
+//! depend on it are worked out again.
+
+use super::custom::Substitutions;
+use super::engine::{Context, Matches, Shared};
+use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
+use crate::hash::{FastMap, FastSet};
+use crate::selectors::dependencies::Feature;
+use crate::selectors::marks::{Marks, Subject, mark};
+use crate::selectors::names::{Filter, Name};
+use crate::selectors::{Facts, Known, State, Tree, having_state};
+use crate::values::Display;
+use crate::values::content::ContentItem;
+use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId};
+use std::ops::Index;
+use std::rc::Rc;
+
+/// The computed style of every element that shows somewhere.
+#[derive(Clone, Default)]
+pub struct StyleMap {
+    /// By the index of the node.
+    entries: Vec<Option<Entry>>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    node: NodeId,
+    style: Rc<ComputedStyle>,
+    matches: Rc<Matches>,
+}
+
+impl StyleMap {
+    pub fn get(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
+        self.entry(*id).map(|entry| &entry.style)
+    }
+
+    fn entry(&self, id: NodeId) -> Option<&Entry> {
+        self.entries.get(id.index())?.as_ref().filter(|entry| entry.node == id)
+    }
+
+    fn insert(&mut self, entry: Entry) {
+        let index = entry.node.index();
+        if self.entries.len() <= index {
+            self.entries.resize_with(index + 1, || None);
+        }
+        self.entries[index] = Some(entry);
+    }
+
+    fn remove(&mut self, id: NodeId) -> Option<Entry> {
+        self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)
+    }
+}
+
+impl Index<&NodeId> for StyleMap {
+    type Output = Rc<ComputedStyle>;
+
+    fn index(&self, id: &NodeId) -> &Self::Output {
+        self.get(id).expect("no style for this element")
+    }
+}
+
+/// What styles are worked out from.
+#[derive(Clone, Copy)]
+pub struct StyleInput<'a> {
+    pub engine: &'a Rc<StyleEngine>,
+    pub document: &'a Document,
+    /// The document node.
+    pub root: NodeId,
+    /// The element of another document that shows this one.
+    pub container: Option<NodeId>,
+    pub viewport: Viewport,
+    pub units: FontUnits<'a>,
+    /// Changes when the units of fonts may.
+    pub fonts: u64,
+}
+
+/// What came out different.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Whether to look at everything again.
+    pub all: bool,
+    /// Elements with another style, and what it was.
+    pub styles: Vec<(NodeId, Option<Rc<ComputedStyle>>)>,
+    /// Nodes with other text in them, or without something that showed.
+    pub children: Vec<NodeId>,
+    /// Elements that may show something else because of an attribute or state.
+    pub elements: Vec<NodeId>,
+}
+
+impl Changes {
+    /// Whether any of this makes a difference to what shows.
+    pub fn shows(&self, styles: &StyleMap) -> bool {
+        let shows = |style: Option<&Rc<ComputedStyle>>| style.is_some_and(|s| s.display != Display::None);
+        let is_shown = |id: &NodeId| shows(styles.get(id));
+        self.all
+            || self.styles.iter().any(|(id, old)| shows(old.as_ref()) || is_shown(id))
+            || self.children.iter().any(is_shown)
+            || self.elements.iter().any(is_shown)
+    }
+}
+
+/// Whether an element only matters to the picture that it is in.
+fn is_part_of_picture(element: &Element) -> bool {
+    matches!(element.name.as_str(), "source" | "track")
+}
+
+impl ComputedStyle {
+    /// Unlike `==`, this is never false for styles that are the same.
+    fn is_equal(&self, other: &Self) -> bool {
+        self == other || format!("{self:?}") == format!("{other:?}")
+    }
+
+    /// Whether content of the element shows its attributes.
+    fn shows_attributes(&self) -> bool {
+        let shows = |style: &ComputedStyle| {
+            let items = style.generated.content.iter().flat_map(|items| items.iter());
+            items.into_iter().any(|item| matches!(item, ContentItem::Attribute(_)))
+        };
+        let parts = self.parts.iter().flat_map(|parts| [&parts.before, &parts.after, &parts.marker]);
+        shows(self) || parts.flatten().any(|part| shows(part))
+    }
+}
+
+/// What to work out again for an element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Task {
+    #[default]
+    None,
+    /// Its style, from the same rules.
+    Style,
+    /// Which rules match it, too.
+    Rules,
+}
+
+/// The elements to look at, the outermost first.
+#[derive(Default)]
+struct Queue {
+    /// By depth.
+    levels: Vec<Vec<NodeId>>,
+    /// By the index of a node.
+    tasks: Vec<Task>,
+}
+
+impl Queue {
+    fn add(&mut self, id: NodeId, depth: usize, task: Task) {
+        if self.tasks.len() <= id.index() {
+            self.tasks.resize(id.index() + 1, Task::None);
+        }
+        let known = &mut self.tasks[id.index()];
+        if *known == Task::None {
+            if self.levels.len() <= depth {
+                self.levels.resize_with(depth + 1, Vec::new);
+            }
+            self.levels[depth].push(id);
+        }
+        *known = task.max(*known);
+    }
+
+    fn take(&mut self, id: NodeId) -> Task {
+        self.tasks.get_mut(id.index()).map(std::mem::take).unwrap_or_default()
+    }
+}
+
+/// Which elements of a place are affected.
+#[derive(Clone, Debug, Default)]
+struct Keys {
+    all: bool,
+    names: Vec<Name>,
+}
+
+impl Keys {
+    const ALL: Self = Self { all: true, names: Vec::new() };
+
+    fn add(&mut self, key: Option<Name>) {
+        match key {
+            Some(name) if !self.names.contains(&name) => self.names.push(name),
+            Some(_) => {}
+            None => self.all = true,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.all && self.names.is_empty()
+    }
+
+    fn include(&self, facts: &Facts) -> bool {
+        self.all || self.names.iter().any(|name| facts.names.contains(name))
+    }
+}
+
+/// States that elements get from their attributes and what users do to them.
+const OWN_STATES: [State; 13] = [
+    State::Checked,
+    State::Indeterminate,
+    State::Enabled,
+    State::Disabled,
+    State::PlaceholderShown,
+    State::ReadWrite,
+    State::ReadOnly,
+    State::Required,
+    State::Optional,
+    State::Defined,
+    State::PopoverOpen,
+    State::Modal,
+    State::Open,
+];
+
+/// States that elements have while the user does something with them.
+const USER_STATES: [State; 6] =
+    [State::Hover, State::Active, State::FocusWithin, State::Focus, State::FocusVisible, State::Target];
+
+#[derive(Default)]
+pub struct Styles {
+    engine: Option<Rc<StyleEngine>>,
+    pub(super) map: StyleMap,
+    /// By the index of the node.
+    facts: Vec<Option<Facts>>,
+    marks: Marks,
+    /// Elements with a name that some `:has()` looks for.
+    sought: FastMap<Name, FastSet<NodeId>>,
+    shared: Shared,
+    substitutions: Substitutions,
+    /// Whether the media queries of each rule match.
+    active: Vec<bool>,
+    viewport: Option<Viewport>,
+    fonts: u64,
+    /// The margins that the frame around the document asks for.
+    margins: [Option<String>; 2],
+    /// The elements in each of [`USER_STATES`].
+    having_state: [Vec<NodeId>; USER_STATES.len()],
+    /// Hosts of shadow trees that lost a slot.
+    lost_slots: Vec<NodeId>,
+    /// The outermost element.
+    top: Option<NodeId>,
+    queue: Queue,
+}
+
+/// All that has to happen to an element before anything is matched.
+#[derive(Default)]
+struct Events {
+    features: Vec<(NodeId, Feature)>,
+    /// Elements that need another look for reasons of their own.
+    tasks: Vec<(NodeId, Task)>,
+    /// Elements to look at with everything inside.
+    whole: Vec<NodeId>,
+    /// Where elements with these names came or went, for `:has()`.
+    places: Vec<(NodeId, Rc<FastSet<Name>>)>,
+    /// Hosts whose slots may have other content.
+    hosts: Vec<NodeId>,
+    /// Elements whose descendants do not know all names around them.
+    widened: Vec<NodeId>,
+}
+
+impl Styles {
+    pub fn map(&self) -> &StyleMap {
+        &self.map
+    }
+
+    /// Takes in what changed since the last time.
+    pub fn update(&mut self, input: &StyleInput) -> Changes {
+        let StyleInput { engine, document, root, container, viewport, fonts, .. } = *input;
+        let changes = document.take_changes(root);
+        let margins = ["marginheight", "marginwidth"]
+            .map(|name| Some(document.element(container?)?.attr(name)?.to_owned()));
+        let is_new = self.engine.as_ref().is_none_or(|known| !Rc::ptr_eq(known, engine));
+        let is_moved = self.viewport != Some(viewport) || self.fonts != fonts || self.margins != margins;
+        if is_new || is_moved {
+            (self.shared, self.substitutions) = Default::default();
+        }
+        self.shared.trim();
+        self.substitutions.trim();
+        (self.viewport, self.fonts, self.margins) = (Some(viewport), fonts, margins);
+        if is_new || is_moved {
+            self.active = engine.active(viewport);
+        }
+        let mut result = Changes::default();
+        match changes {
+            Some(changes) if !is_new => {
+                let features = self.update_interaction(document);
+                let mut events = self.take_in(engine, document, changes, &mut result);
+                events.features.extend(features);
+                if is_moved {
+                    self.ask_all(document, root);
+                }
+                self.run(input, events, &mut result);
+            }
+            _ => {
+                self.engine = Some(engine.clone());
+                self.learn_all(engine, document, root);
+                self.update_interaction(document);
+                let mut old = std::mem::take(&mut self.map);
+                self.ask_all(document, root);
+                self.restyle(input, &mut old, &mut result);
+                result.all = true;
+            }
+        }
+        result
+    }
+
+    /// Compares all styles to those worked out from nothing. For finding bugs.
+    pub fn check(&self, input: &StyleInput) -> Result<(), String> {
+        let StyleInput { document, root, .. } = *input;
+        let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
+        (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
+        fresh.active = input.engine.active(input.viewport);
+        fresh.learn(input.engine, document, root);
+        fresh.ask_all(document, root);
+        fresh.restyle(input, &mut StyleMap::default(), &mut Changes::default());
+        let count = self.map.entries.len().max(fresh.map.entries.len());
+        for index in 0..count {
+            let of = |map: &StyleMap| map.entries.get(index).cloned().flatten();
+            let (own, right) = (of(&self.map), of(&fresh.map));
+            let node = own.as_ref().or(right.as_ref()).map(|entry| entry.node);
+            let is_same = match (&own, &right) {
+                (Some(own), Some(right)) => own.node == right.node && own.style.is_equal(&right.style),
+                (None, None) => true,
+                _ => false,
+            };
+            if !is_same {
+                let element = node.and_then(|node| document.element(node));
+                let lines = |entry: &Option<Entry>| Some(format!("{:#?}", entry.as_ref()?.style));
+                let differences = lines(&own).zip(lines(&right)).map(|(own, right)| {
+                    let mut property = "";
+                    let mut out = String::new();
+                    for (own, right) in own.lines().zip(right.lines()) {
+                        if own.starts_with("    ") && !own.starts_with("     ") {
+                            property = own;
+                        }
+                        if own != right && out.len() < 1000 {
+                            out += &format!("\n{property} {own} is not {right}");
+                        }
+                    }
+                    out
+                });
+                let [own, right] = [&own, &right].map(|entry| entry.as_ref().map(|entry| &*entry.matches));
+                let what = match (own, right) {
+                    (Some(own), Some(right)) => input.engine.difference(own, right),
+                    (own, _) => format!("has a style: {}", own.is_some()),
+                };
+                return Err(format!("{node:?} {element:?}: {what} {}", differences.unwrap_or_default()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The styles of an element that is not in the page, and of those in it.
+    pub fn detached(&self, document: &Document, top: NodeId, units: FontUnits) -> StyleMap {
+        let Some(engine) = &self.engine else { return StyleMap::default() };
+        let mut own = Self { engine: Some(engine.clone()), ..Self::default() };
+        (own.viewport, own.active) = (self.viewport, self.active.clone());
+        own.learn(engine, document, document.root_of(top));
+        let styles = own.instance(document, top, &Rc::default(), units);
+        // Nobody waits for changes to these.
+        own.facts.iter().flatten().for_each(|facts| document.set_styled(facts.node, false));
+        styles
+    }
+
+    /// The styles of an element and those in it as if it was inside of one with
+    /// another style. Which rules match stays the same.
+    pub fn instance(
+        &self,
+        document: &Document,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        units: FontUnits,
+    ) -> StyleMap {
+        let mut styles = StyleMap::default();
+        let (Some(engine), Some(viewport)) = (&self.engine, self.viewport) else { return styles };
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: None,
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+        };
+        let top = self.top.and_then(|top| self.map.get(&top));
+        let mut open = vec![(node, parent.clone())];
+        while let Some((id, parent)) = open.pop() {
+            let (Some(element), Some(facts)) = (document.element(id), self.facts_of(id)) else { continue };
+            let known = self.map.entry(id).map(|entry| entry.matches.clone());
+            let matches = known.unwrap_or_else(|| engine.find(&context, id, element, facts).into());
+            let style = engine.compute(&context, id, &matches, &parent, top.map(|top| &**top));
+            open.extend(document.flat_children(id).map(|child| (child, style.clone())));
+            styles.insert(Entry { node: id, style, matches });
+        }
+        styles
+    }
+
+    // What is known about elements.
+
+    fn facts_of(&self, id: NodeId) -> Option<&Facts> {
+        self.facts.get(id.index())?.as_ref().filter(|facts| facts.node == id)
+    }
+
+    fn learn_all(&mut self, engine: &StyleEngine, document: &Document, root: NodeId) {
+        for facts in self.facts.drain(..).flatten() {
+            document.set_styled(facts.node, false);
+        }
+        self.marks = Marks::default();
+        self.sought.clear();
+        self.learn(engine, document, root);
+    }
+
+    /// Looks at a node and all below it, in shadow trees too.
+    fn learn(&mut self, engine: &StyleEngine, document: &Document, top: NodeId) {
+        let mut open = vec![top];
+        while let Some(id) = open.pop() {
+            document.set_styled(id, true);
+            if let Some(element) = document.element(id) {
+                self.learn_one(engine, document, id, element);
+                open.extend(document.shadow_root(id));
+            }
+            open.extend(document.children(id).filter(|child| document.element(*child).is_some()));
+        }
+    }
+
+    fn learn_one(&mut self, engine: &StyleEngine, document: &Document, id: NodeId, element: &Element) {
+        self.forget_facts(id);
+        let parent = document.parent(id);
+        let outer = parent.and_then(|parent| document.host(parent).or(Some(parent)));
+        let outer = outer.and_then(|outer| self.facts_of(outer));
+        let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
+        let inherited = || parent.and_then(|parent| self.facts_of(parent)).is_some_and(|facts| facts.rtl);
+        let rtl = document.own_direction(id, element).unwrap_or_else(inherited);
+        let names = engine.names.of(element);
+        let is_slot = element.is_html("slot") && document.has_shadow_trees();
+        let slot_of = is_slot.then_some(id).and_then(|id| document.host(document.root_of(id)));
+        for name in names.iter().filter(|name| engine.dependencies.sought.contains(name)) {
+            self.sought.entry(*name).or_default().insert(id);
+        }
+        if self.facts.len() <= id.index() {
+            self.facts.resize_with(id.index() + 1, || None);
+        }
+        self.facts[id.index()] = Some(Facts { node: id, names, around, rtl, slot_of });
+    }
+
+    fn forget_facts(&mut self, id: NodeId) -> Option<Facts> {
+        let facts = self.facts.get_mut(id.index())?.take_if(|facts| facts.node == id)?;
+        for name in &facts.names {
+            if let Some(nodes) = self.sought.get_mut(name) {
+                nodes.remove(&id);
+            }
+        }
+        Some(facts)
+    }
+
+    fn forget(&mut self, id: NodeId, names: &mut FastSet<Name>) {
+        if let Some(facts) = self.forget_facts(id) {
+            names.extend(facts.names);
+            self.lost_slots.extend(facts.slot_of);
+        }
+        self.marks.clear(id);
+        self.map.remove(id);
+    }
+
+    /// Lets go of what is no longer in the document. Returns the names there.
+    fn forget_tree(&mut self, document: &Document, top: NodeId) -> FastSet<Name> {
+        let mut names = FastSet::default();
+        for id in document.shadow_including_descendants(top) {
+            document.set_styled(id, false);
+            self.forget(id, &mut names);
+        }
+        names
+    }
+
+    // What changes mean.
+
+    fn uses(&self, feature: Feature) -> bool {
+        self.engine.as_ref().is_some_and(|engine| engine.dependencies.contains(feature))
+    }
+
+    /// Returns what is different for which elements.
+    fn update_interaction(&mut self, document: &Document) -> Vec<(NodeId, Feature)> {
+        let mut features = Vec::new();
+        for (state, before) in USER_STATES.iter().zip(&mut self.having_state) {
+            let now = having_state(document, *state).unwrap_or_default();
+            let old = std::mem::replace(before, now);
+            let changed = old.iter().filter(|id| !before.contains(id));
+            let changed = changed.chain(before.iter().filter(|id| !old.contains(id)));
+            features.extend(changed.map(|id| (*id, Feature::State(*state))));
+        }
+        features.retain(|(id, feature)| document.contains(*id) && self.uses(*feature));
+        features
+    }
+
+    /// Works out what changes mean, and brings the facts up to date.
+    fn take_in(
+        &mut self,
+        engine: &StyleEngine,
+        document: &Document,
+        changes: Vec<Change>,
+        result: &mut Changes,
+    ) -> Events {
+        let mut events = Events::default();
+        // First what is gone, as the same nodes may be somewhere else now.
+        let (mut gone, mut losers) = (FastSet::default(), Vec::new());
+        for change in &changes {
+            if let Change::Gone(id) = change {
+                self.forget(*id, &mut gone);
+            }
+        }
+        for change in &changes {
+            if let Change::Removed { parent, child, .. } = change {
+                let was_shown = self.map.get(child).map(|style| style.display != Display::None);
+                let is_text = document.text(*child).is_some();
+                if was_shown.unwrap_or(is_text || !document.contains(*child))
+                    || document.element(*child).is_some_and(is_part_of_picture)
+                {
+                    result.children.extend(self.shower(document, *parent));
+                }
+                gone.extend(self.forget_tree(document, *child));
+                losers.push(*parent);
+            }
+        }
+        // Parts of what left may have left it before or since, so what is gone
+        // may be gone from any of these.
+        let gone = Rc::new(gone);
+        events.places.extend(losers.into_iter().map(|id| (id, gone.clone())));
+        for change in &changes {
+            if let Change::Added { parent, child } = change
+                && document.parent(*child) == Some(*parent)
+                && self.is_known(document, *parent)
+            {
+                self.learn(engine, document, *child);
+                let below = document.shadow_including_descendants(*child);
+                let names = below.iter().filter_map(|id| self.facts_of(*id)).flat_map(|f| f.names.iter());
+                events.places.push((*parent, Rc::new(names.copied().collect())));
+                events.tasks.push((*child, Task::Rules));
+            }
+        }
+        for change in changes {
+            match change {
+                Change::Data(id, old) => {
+                    if let (NodeData::Element(old), Some(new)) = (&*old, document.element(id))
+                        && self.facts_of(id).is_some()
+                        && self.compare(engine, document, id, old, new, &mut events)
+                    {
+                        result.elements.extend(self.shower(document, id));
+                    }
+                }
+                Change::Text { parent } => {
+                    self.children_changed(document, parent, None, &mut events);
+                    result.children.extend(self.shower(document, parent));
+                }
+                Change::Added { parent, child } => {
+                    if document.parent(child) == Some(parent) {
+                        self.children_changed(document, parent, Some((child, true)), &mut events);
+                    }
+                    if document.text(child).is_some()
+                        || document.element(child).is_some_and(is_part_of_picture)
+                    {
+                        result.children.extend(self.shower(document, parent));
+                    }
+                }
+                Change::Removed { parent, child, next } => {
+                    self.sibling_left(document, parent, next, &mut events);
+                    self.children_changed(document, parent, Some((child, false)), &mut events);
+                }
+                Change::TopLayer(id) => {
+                    events.tasks.push((id, Task::Style));
+                    result.elements.push(id);
+                }
+                Change::Slots { host } => events.hosts.push(host),
+                Change::Gone(_) => {}
+            }
+        }
+        let lost = std::mem::take(&mut self.lost_slots);
+        events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
+        for nodes in [&mut result.children, &mut result.elements] {
+            nodes.sort_unstable();
+            nodes.dedup();
+        }
+        events
+    }
+
+    /// Whether a node is part of the document as far as this knows.
+    fn is_known(&self, document: &Document, id: NodeId) -> bool {
+        self.facts_of(id).is_some()
+            || match document.data(id) {
+                Some(NodeData::Document(_)) => true,
+                Some(NodeData::ShadowRoot { host, .. }) => self.facts_of(*host).is_some(),
+                _ => false,
+            }
+    }
+
+    /// The element whose looks depend on a node: pictures are drawn as one.
+    fn shower(&self, document: &Document, id: NodeId) -> Option<NodeId> {
+        let is_whole = |id: &NodeId| {
+            document.element(*id).is_none_or(|e| e.namespace == Namespace::Html && !is_part_of_picture(e))
+        };
+        let around =
+            std::iter::successors(Some(id), |id| document.host(*id).or_else(|| document.parent(*id)));
+        around.map(|id| Self::shown_in(document, id)).find(is_whole)
+    }
+
+    /// The node that shows what is in another one.
+    fn shown_in(document: &Document, id: NodeId) -> NodeId {
+        document.host(id).unwrap_or(id)
+    }
+
+    fn is_slot_in(document: &Document, id: NodeId) -> bool {
+        document
+            .shadow_including_descendants(id)
+            .iter()
+            .any(|n| document.element(*n).is_some_and(|e| e.is_html("slot")))
+    }
+
+    /// Something came into a node, left it, or has other text.
+    fn children_changed(
+        &mut self,
+        document: &Document,
+        parent: NodeId,
+        child: Option<(NodeId, bool)>,
+        events: &mut Events,
+    ) {
+        let marks = self.marks.of(parent);
+        if marks & mark::EMPTY != 0 {
+            events.tasks.push((parent, Task::Rules));
+            if marks & mark::AROUND != 0 {
+                events.whole.extend(document.parent(parent).map(|around| Self::shown_in(document, around)));
+            }
+        }
+        if let Some((child, is_new)) = child {
+            if is_new && document.element(child).is_some() {
+                self.sibling_came(document, parent, child, events);
+            }
+            if document.has_shadow_trees() {
+                events.hosts.extend(document.shadow_root(parent).map(|_| parent));
+                if is_new && Self::is_slot_in(document, child) {
+                    events.hosts.extend(document.host(document.root_of(parent)));
+                }
+            }
+        }
+        self.turn_around(document, parent, events);
+        let Some(element) = document.element(parent) else { return };
+        match element.name.as_str() {
+            "textarea" => events.features.push((parent, Feature::State(State::PlaceholderShown))),
+            "fieldset" => self.controls_changed(document, parent, events),
+            _ => {}
+        }
+        if let Some(select) = std::iter::once(parent)
+            .chain(document.ancestors(parent))
+            .take(3)
+            .find(|id| document.element(*id).is_some_and(|e| e.is_html("select")))
+        {
+            self.controls_changed(document, select, events);
+        }
+    }
+
+    /// All in an element may be disabled, enabled or selected now.
+    fn controls_changed(&self, document: &Document, around: NodeId, events: &mut Events) {
+        for id in document.descendants(around).filter(|id| document.element(*id).is_some()) {
+            for state in [State::Enabled, State::Disabled, State::Checked, State::ReadWrite, State::ReadOnly]
+            {
+                if self.uses(Feature::State(state)) {
+                    events.features.push((id, Feature::State(state)));
+                }
+            }
+        }
+    }
+
+    /// Finds all around a node that have the direction of the first text in
+    /// them.
+    fn turn_around(&mut self, document: &Document, id: NodeId, events: &mut Events) {
+        for id in std::iter::once(id).chain(document.ancestors(id)) {
+            let Some(element) = document.element(id) else { continue };
+            let dir = element.attr("dir");
+            if element.is_html("bdi") || dir.is_some_and(|dir| dir.eq_ignore_ascii_case("auto")) {
+                self.turn(document, id, events);
+            }
+        }
+    }
+
+    /// Text in an element may run in the other direction now.
+    fn turn(&mut self, document: &Document, id: NodeId, events: &mut Events) {
+        events.whole.push(document.parent(id).map_or(id, |parent| Self::shown_in(document, parent)));
+        events.places.push((id, Rc::default()));
+        for id in document.shadow_including_descendants(id) {
+            let Some(element) = document.element(id) else { continue };
+            let inherited = document.parent(id).and_then(|parent| self.facts_of(parent));
+            let inherited = inherited.is_some_and(|facts| facts.rtl);
+            let rtl = document.own_direction(id, element).unwrap_or(inherited);
+            if let Some(facts) = self.facts.get_mut(id.index()).and_then(Option::as_mut) {
+                facts.rtl = rtl;
+            }
+        }
+    }
+
+    fn sibling_came(&self, document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
+        let marks = self.marks.of(parent);
+        let mut found = Vec::new();
+        let after = std::iter::successors(document.next_element(child), |id| document.next_element(*id));
+        if marks & mark::PREVIOUS != 0 {
+            found.extend(after);
+        } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
+            found.extend(document.next_element(child));
+        }
+        let before =
+            std::iter::successors(document.previous_element(child), |id| document.previous_element(*id));
+        if marks & mark::NEXT != 0 {
+            found.extend(before);
+        } else if marks & mark::LAST != 0 {
+            found.extend(document.previous_element(child));
+        }
+        Self::siblings_changed(document, parent, marks, found, events);
+    }
+
+    /// Something that was before `next` is gone.
+    fn sibling_left(&self, document: &Document, parent: NodeId, next: Option<NodeId>, events: &mut Events) {
+        let marks = self.marks.of(parent);
+        let next = next.filter(|next| document.parent(*next) == Some(parent));
+        let is_element = |id: &NodeId| document.element(*id).is_some();
+        let first =
+            next.and_then(|next| if is_element(&next) { Some(next) } else { document.next_element(next) });
+        let mut found = Vec::new();
+        if marks & mark::PREVIOUS != 0 {
+            found.extend(std::iter::successors(first, |id| document.next_element(*id)));
+        } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
+            found.extend(first);
+        }
+        if marks & (mark::NEXT | mark::LAST) != 0 {
+            let last = match next {
+                Some(next) => document.previous_element(next),
+                None => document.last_child(parent).and_then(|last| {
+                    if is_element(&last) { Some(last) } else { document.previous_element(last) }
+                }),
+            };
+            let before = std::iter::successors(last, |id| document.previous_element(*id));
+            found.extend(before.take(if marks & mark::NEXT != 0 { usize::MAX } else { 1 }));
+        }
+        Self::siblings_changed(document, parent, marks, found, events);
+    }
+
+    fn siblings_changed(
+        document: &Document,
+        parent: NodeId,
+        marks: u8,
+        found: Vec<NodeId>,
+        events: &mut Events,
+    ) {
+        const PLACES: u8 = mark::ADJACENT | mark::PREVIOUS | mark::NEXT | mark::FIRST | mark::LAST;
+        if marks & PLACES != 0 && marks & mark::AROUND != 0 {
+            events.whole.push(Self::shown_in(document, parent));
+        } else if marks & mark::INSIDE != 0 {
+            events.whole.extend(found);
+        } else {
+            events.tasks.extend(found.into_iter().map(|id| (id, Task::Rules)));
+        }
+    }
+
+    /// Finds out what is different about an element. Returns whether it may
+    /// show that, apart from its style.
+    fn compare(
+        &mut self,
+        engine: &StyleEngine,
+        document: &Document,
+        id: NodeId,
+        old: &Element,
+        new: &Element,
+        events: &mut Events,
+    ) -> bool {
+        let is_other = |name: &str| old.attr(name) != new.attr(name);
+        let mut names: Vec<&str> = Vec::new();
+        for attribute in old.attributes.iter().chain(&new.attributes) {
+            let name = attribute.name.as_str();
+            if !names.contains(&name) && is_other(name) {
+                names.push(name);
+            }
+        }
+        let mut features = Vec::new();
+        let (mut has_state, mut shows) = (false, new.namespace != Namespace::Html);
+        let shows_attributes = self.map.get(&id).is_some_and(|style| style.shows_attributes());
+        for name in &names {
+            features.extend(engine.names.attribute(name).map(Feature::Name));
+            match *name {
+                "id" => {
+                    let ids = [old, new].into_iter().filter_map(|e| engine.names.id(e.attr("id")?));
+                    features.extend(ids.map(Feature::Name));
+                }
+                "class" => {
+                    let lost = old.classes().filter(|class| !new.has_class(class));
+                    let won = new.classes().filter(|class| !old.has_class(class));
+                    let classes = lost.chain(won).filter_map(|class| engine.names.class(class));
+                    features.extend(classes.map(Feature::Name));
+                }
+                "dir" => {
+                    self.turn(document, id, events);
+                    self.turn_around(document, id, events);
+                }
+                "lang" | "xml:lang" => {
+                    let around = document.parent(id).map_or(id, |parent| Self::shown_in(document, parent));
+                    events.whole.push(around);
+                    events.places.push((id, Rc::default()));
+                }
+                "part" | "exportparts" => events.whole.push(id),
+                "slot" => events.hosts.extend(document.parent(id)),
+                "name" if new.is_html("slot") => {
+                    events.hosts.extend(document.host(document.root_of(id)));
+                }
+                "href" => features.push(Feature::Link),
+                "cellpadding" | "rules" | "border" if new.name == "table" => events.whole.push(id),
+                "contenteditable" => self.controls_changed(document, id, events),
+                "type" => self.turn(document, id, events),
+                _ => {}
+            }
+            let is_plain = matches!(*name, "class" | "id" | "part" | "slot" | "href" | "title" | "role")
+                || name.starts_with("data-")
+                || name.starts_with("aria-");
+            if !is_plain {
+                events.tasks.push((id, Task::Style));
+                has_state |= *name != "style";
+            }
+            shows |= shows_attributes;
+        }
+        // Other names may lead to other elements for `:has()`, as well.
+        if !features.is_empty() {
+            let known = self.facts_of(id).map(|facts| (facts.around, facts.rtl));
+            self.learn_one(engine, document, id, new);
+            if let (Some((around, rtl)), Some(facts)) =
+                (known, self.facts.get_mut(id.index()).and_then(Option::as_mut))
+            {
+                (facts.around, facts.rtl) = (around, rtl);
+            }
+            events.widened.push(id);
+        }
+        if old.extra != new.extra {
+            let fields = |element: &Element| element.extra.as_deref().cloned().unwrap_or_default();
+            let (mut before, after) = (fields(old), fields(new));
+            if before.shadow_root != after.shadow_root {
+                self.forget_tree(document, id);
+                self.learn(engine, document, id);
+                events.tasks.push((id, Task::Rules));
+            }
+            if before.value != after.value {
+                features.push(Feature::State(State::PlaceholderShown));
+                if new.attr("dir").is_some() {
+                    self.turn(document, id, events);
+                }
+            }
+            before.value.clone_from(&after.value);
+            before.selection = after.selection;
+            has_state |= before != after;
+            events.tasks.push((id, Task::Style));
+            shows = true;
+        }
+        if has_state {
+            features.extend(OWN_STATES.map(Feature::State));
+            if matches!(new.name.as_str(), "fieldset" | "optgroup" | "select") {
+                self.controls_changed(document, id, events);
+            }
+            if new.name == "option"
+                && let Some(select) = document.select_of(id)
+            {
+                self.controls_changed(document, select, events);
+            }
+        }
+        events.features.extend(features.into_iter().map(|feature| (id, feature)));
+        shows || has_state
+    }
+
+    // Finding the elements that changes affect.
+
+    fn ask_all(&mut self, document: &Document, root: NodeId) {
+        let mut open = vec![(root, 0)];
+        while let Some((id, depth)) = open.pop() {
+            for child in document.flat_children(id).filter(|child| document.element(*child).is_some()) {
+                self.queue.add(child, depth, Task::Rules);
+                open.push((child, depth + 1));
+            }
+        }
+    }
+
+    /// How deep a node is in what shows, if it does.
+    fn depth(document: &Document, root: NodeId, id: NodeId) -> Option<usize> {
+        let mut depth = 0;
+        let mut next = document.flat_parent(id)?;
+        while next != root {
+            depth += 1;
+            next = document.flat_parent(next)?;
+        }
+        Some(depth)
+    }
+
+    fn ask(&mut self, document: &Document, root: NodeId, id: NodeId, task: Task) {
+        if document.element(id).is_some()
+            && let Some(depth) = Self::depth(document, root, id)
+        {
+            self.queue.add(id, depth, task);
+        }
+    }
+
+    /// Asks for those of all in an element that have certain names.
+    fn ask_inside(&mut self, document: &Document, root: NodeId, id: NodeId, keys: &Keys) {
+        if keys.is_empty() {
+            return;
+        }
+        let depth = if id == root { Some(0) } else { Self::depth(document, root, id).map(|depth| depth + 1) };
+        let Some(depth) = depth else { return };
+        let mut open = vec![(id, depth)];
+        while let Some((id, depth)) = open.pop() {
+            for child in document.flat_children(id) {
+                let Some(facts) = self.facts.get(child.index()).and_then(Option::as_ref) else { continue };
+                if facts.node == child {
+                    if keys.include(facts) {
+                        self.queue.add(child, depth, Task::Rules);
+                    }
+                    open.push((child, depth + 1));
+                }
+            }
+        }
+    }
+
+    /// Tells everything in an element about names that are around it now.
+    fn widen(&mut self, document: &Document, id: NodeId) {
+        let Some(facts) = self.facts_of(id) else { return };
+        let around = facts.around.join(facts.names.iter().collect());
+        let mut open: Vec<(NodeId, Filter)> = vec![(id, around)];
+        while let Some((id, around)) = open.pop() {
+            let inside = document.shadow_root(id).into_iter().flat_map(|root| document.children(root));
+            for child in document.children(id).chain(inside) {
+                let Some(facts) = self.facts.get_mut(child.index()).and_then(Option::as_mut) else {
+                    continue;
+                };
+                if facts.node == child && !facts.around.may_contain(&around) {
+                    facts.around = facts.around.join(around);
+                    open.push((child, facts.around.join(facts.names.iter().collect())));
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, input: &StyleInput, mut events: Events, result: &mut Changes) {
+        let StyleInput { engine, document, root, .. } = *input;
+        for id in std::mem::take(&mut events.widened) {
+            self.widen(document, id);
+        }
+        let mut seen = FastSet::default();
+        while let Some(host) = events.hosts.pop() {
+            if !seen.insert(host) {
+                continue;
+            }
+            for id in document.shadow_including_descendants(host).into_iter().skip(1) {
+                let Some(element) = document.element(id) else { continue };
+                if element.is_html("slot") {
+                    // What is in here comes and goes with the slot.
+                    events.hosts.extend(document.host(document.root_of(id)));
+                }
+                if Self::depth(document, root, id).is_some() {
+                    self.ask(document, root, id, Task::Rules);
+                } else {
+                    self.map.remove(id);
+                }
+            }
+            result.children.push(host);
+        }
+        for (id, task) in events.tasks {
+            self.ask(document, root, id, task);
+        }
+        events.whole.sort_unstable();
+        events.whole.dedup();
+        for id in events.whole {
+            self.ask(document, root, id, Task::Rules);
+            self.ask_inside(document, root, id, &Keys::ALL);
+        }
+        self.fire(engine, document, root, events.features, events.places);
+        self.restyle(input, &mut StyleMap::default(), result);
+    }
+
+    /// Asks for all elements that features of others matter to.
+    fn fire(
+        &mut self,
+        engine: &StyleEngine,
+        document: &Document,
+        root: NodeId,
+        mut features: Vec<(NodeId, Feature)>,
+        places: Vec<(NodeId, Rc<FastSet<Name>>)>,
+    ) {
+        let dependencies = &engine.dependencies;
+        let mut looked = FastSet::default();
+        if !dependencies.having.is_empty() {
+            let open: Vec<usize> =
+                (0..dependencies.having.len()).filter(|index| dependencies.having[*index].is_open).collect();
+            for (place, names) in places {
+                // Those that are gone do not have to know.
+                if !self.is_known(document, place) {
+                    continue;
+                }
+                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name)));
+                let found: FastSet<usize> = named.chain(open.iter().copied()).collect();
+                for index in found {
+                    let place = if dependencies.having[index].is_far { root } else { place };
+                    if looked.insert((index, place)) {
+                        self.look_around(engine, document, index, place, &mut features);
+                    }
+                }
+            }
+        }
+        while !features.is_empty() {
+            let mut asked: FastMap<NodeId, [Keys; 5]> = FastMap::default();
+            let mut next = Vec::new();
+            let mut everywhere = FastSet::default();
+            for (id, feature) in features {
+                for (place, key) in dependencies.targets(feature) {
+                    asked.entry(id).or_default()[place as usize].add(key);
+                }
+                for index in dependencies.having(feature) {
+                    let is_new = match dependencies.having[index].is_far {
+                        true => everywhere.insert(index),
+                        false => looked.insert((index, id)),
+                    };
+                    if is_new {
+                        self.look_around(engine, document, index, id, &mut next);
+                    }
+                }
+            }
+            for (id, [same, inside, after, inside_after, around]) in asked {
+                if !same.is_empty() {
+                    self.ask(document, root, id, Task::Rules);
+                }
+                self.ask_inside(document, root, id, &inside);
+                if !after.is_empty() || !inside_after.is_empty() {
+                    let mut sibling = document.next_element(id);
+                    while let Some(id) = sibling {
+                        if self.facts_of(id).is_some_and(|facts| after.include(facts)) {
+                            self.ask(document, root, id, Task::Rules);
+                        }
+                        self.ask_inside(document, root, id, &inside_after);
+                        sibling = document.next_element(id);
+                    }
+                }
+                if !around.is_empty()
+                    && let Some(parent) = document.parent(id)
+                {
+                    self.ask_inside(document, root, Self::shown_in(document, parent), &around);
+                }
+            }
+            features = next;
+        }
+    }
+
+    /// Asks a `:has()` again for all elements around a place that had an
+    /// answer, and notes those that have another one now.
+    fn look_around(
+        &self,
+        engine: &StyleEngine,
+        document: &Document,
+        index: usize,
+        place: NodeId,
+        out: &mut Vec<(NodeId, Feature)>,
+    ) {
+        let having = &engine.dependencies.having[index];
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let tree = Tree::with(document, known);
+        let ask = |id: NodeId, out: &mut Vec<(NodeId, Feature)>| {
+            for (relative, host, before) in self.marks.answers(id) {
+                if std::ptr::eq(relative, Rc::as_ptr(&having.relative))
+                    && tree.seen_from(host, || tree.has(id, &having.relative)) != before
+                {
+                    out.push((id, Feature::Has(relative)));
+                }
+            }
+        };
+        if having.is_far {
+            self.marks.answered().into_iter().for_each(|id| ask(id, out));
+            return;
+        }
+        let mut next = Some(place);
+        if having.has_siblings {
+            document.children(place).for_each(|child| ask(child, out));
+        }
+        while let Some(id) = next {
+            ask(id, out);
+            if having.has_siblings && having.is_open {
+                document
+                    .parent(id)
+                    .into_iter()
+                    .flat_map(|parent| document.children(parent))
+                    .for_each(|sibling| ask(sibling, out));
+            } else if having.has_siblings {
+                let before =
+                    std::iter::successors(document.previous_element(id), |id| document.previous_element(*id));
+                before.for_each(|sibling| ask(sibling, out));
+            }
+            next = document.host(id).or_else(|| document.parent(id));
+        }
+    }
+
+    // Styles.
+
+    /// Works out what is in the queue. `old` has styles from before this
+    /// started over.
+    fn restyle(&mut self, input: &StyleInput, old: &mut StyleMap, result: &mut Changes) {
+        let StyleInput { engine, document, root, container, viewport, units, .. } = *input;
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let tree = Tree::with(document, known);
+        let context = Context {
+            document: &tree,
+            container: container.and_then(|container| document.element(container)),
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+        };
+        let initial = Rc::new(ComputedStyle::default());
+        self.top = document.children(root).find(|id| document.element(*id).is_some());
+        let mut depth = 0;
+        while depth < self.queue.levels.len() {
+            for id in std::mem::take(&mut self.queue.levels[depth]) {
+                let task = self.queue.take(id);
+                let Some(element) = document.element(id) else { continue };
+                let Some(facts) = self.facts.get(id.index()).and_then(Option::as_ref) else { continue };
+                let parent = match document.flat_parent(id) {
+                    Some(parent) if parent == root => &initial,
+                    Some(parent) => match self.map.get(&parent) {
+                        Some(style) => style,
+                        None => continue,
+                    },
+                    None => continue,
+                };
+                let is_top = self.top == Some(id);
+                let top = self.top.filter(|_| !is_top).and_then(|top| self.map.get(&top)).cloned();
+                let before = self.map.entry(id).cloned();
+                let is_new = before.is_none();
+                let before = before.or_else(|| old.remove(id));
+                let matches = match &before {
+                    Some(before) if task != Task::Rules => before.matches.clone(),
+                    _ => {
+                        self.marks.subject.set(Subject::One(id));
+                        let matches = engine.find(&context, id, element, facts);
+                        self.marks.subject.set(Subject::Nobody);
+                        match &before {
+                            Some(before) if *before.matches == matches => before.matches.clone(),
+                            _ => matches.into(),
+                        }
+                    }
+                };
+                let mut style = engine.compute(&context, id, &matches, parent, top.as_deref());
+                let before = before.map(|before| before.style);
+                let is_same = before.as_ref().is_some_and(|before| *before == style);
+                if let Some(before) = before.as_ref().filter(|_| is_same) {
+                    style = before.clone();
+                }
+                self.map.insert(Entry { node: id, style: style.clone(), matches });
+                if is_same && !is_new {
+                    continue;
+                }
+                let passes_same = before.as_ref().is_some_and(|before| before.passes_on_same(&style));
+                if is_top
+                    && !is_new
+                    && let Some(before) = &before
+                    && (before.font() != style.font() || before.line_height != style.line_height)
+                {
+                    // Lengths anywhere may be relative to it.
+                    self.shared.clear();
+                    let mut open = vec![(id, depth + 1)];
+                    while let Some((id, depth)) = open.pop() {
+                        for child in document.flat_children(id) {
+                            if document.element(child).is_some() {
+                                self.queue.add(child, depth, Task::Style);
+                                open.push((child, depth + 1));
+                            }
+                        }
+                    }
+                }
+                if !is_same {
+                    result.styles.push((id, before));
+                    if element.namespace != Namespace::Html {
+                        result.elements.extend(self.shower(document, id));
+                    }
+                }
+                for child in document.flat_children(id).filter(|child| document.element(*child).is_some()) {
+                    match self.map.get(&child) {
+                        None => self.queue.add(child, depth + 1, Task::Rules),
+                        Some(own) if !passes_same || own.copies_parent => {
+                            self.queue.add(child, depth + 1, Task::Style);
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            depth += 1;
+        }
+        self.queue.levels.clear();
+    }
+}

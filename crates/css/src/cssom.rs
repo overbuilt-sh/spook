@@ -518,7 +518,7 @@ const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-lef
 impl ComputedStyle {
     /// The names of all custom properties.
     pub fn custom_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.custom.keys().map(|name| name.to_string()).collect();
+        let mut names: Vec<String> = self.custom.all().keys().map(|name| name.to_string()).collect();
         names.sort();
         names
     }

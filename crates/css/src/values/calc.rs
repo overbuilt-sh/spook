@@ -58,6 +58,17 @@ impl Calc {
         }
     }
 
+    /// Whether some part is not a number, which makes all of it zero.
+    pub fn is_nan(&self) -> bool {
+        match self {
+            Self::Length(_) => false,
+            Self::Sum(list) | Self::Min(list) | Self::Max(list) => list.iter().any(Self::is_nan),
+            Self::Scale(factor, inner) => factor.is_nan() || inner.is_nan(),
+            Self::Abs(inner) => inner.is_nan(),
+            Self::Round(_, pair) => pair.iter().any(Self::is_nan),
+        }
+    }
+
     /// The result in pixels, given what each leaf comes to.
     pub fn evaluate(&self, leaf: &impl Fn(&Length) -> f32) -> f32 {
         finite(self.compute(leaf))

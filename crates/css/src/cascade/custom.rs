@@ -1,10 +1,11 @@
 //! Custom properties: <https://drafts.csswg.org/css-variables/>
 
+pub use super::custom_map::{CustomProperties, Tokens};
+use crate::hash::FastMap;
 use crate::syntax::{Cursor, Token};
 use crate::values::{Declaration, Unparsed, Value, parse_property, wide_keyword};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The most tokens a value may grow to. A few properties that each use the
@@ -13,15 +14,10 @@ const MAX_TOKENS: usize = 16_384;
 /// The longest chain of properties that refer to each other.
 const MAX_DEPTH: usize = 200;
 
-type Tokens = Rc<[Token]>;
-
-/// An element's custom properties. Elements that set none share their parent's.
-pub type CustomProperties = Rc<HashMap<Rc<str>, Tokens>>;
-
 /// Works out the custom properties of an element. `declarations` must be in
 /// ascending order of precedence.
 pub fn compute(declarations: &[&Declaration], parent: &CustomProperties) -> CustomProperties {
-    let mut specified: HashMap<Rc<str>, &Value> = HashMap::new();
+    let mut specified: FastMap<Rc<str>, &Value> = FastMap::default();
     for declaration in declarations {
         if let Value::Custom(name, value) = &declaration.value {
             specified.insert(name.clone(), value);
@@ -30,46 +26,70 @@ pub fn compute(declarations: &[&Declaration], parent: &CustomProperties) -> Cust
     if specified.is_empty() {
         return parent.clone();
     }
-    let mut own = (**parent).clone();
-    let mut resolver = Resolver { specified: &specified, parent, done: HashMap::new(), path: Vec::new() };
-    for name in specified.keys() {
-        match resolver.property(name) {
-            Some(tokens) => own.insert(name.clone(), tokens),
-            None => own.remove(name),
-        };
-    }
-    Rc::new(own)
+    let mut resolver = Resolver { specified: &specified, parent, done: FastMap::default(), path: Vec::new() };
+    parent.with(specified.keys().map(|name| (name.clone(), resolver.property(name))).collect())
 }
 
 struct Resolver<'a> {
-    specified: &'a HashMap<Rc<str>, &'a Value>,
+    specified: &'a FastMap<Rc<str>, &'a Value>,
     parent: &'a CustomProperties,
-    done: HashMap<Rc<str>, Option<Tokens>>,
-    /// The properties being worked out, each because of the one before, and
-    /// whether they turned out to be part of a cycle.
-    path: Vec<(Rc<str>, bool)>,
+    done: FastMap<Rc<str>, Done>,
+    /// The properties being worked out, each because of the one before. Those
+    /// that are part of a cycle have the first one here that they lead to.
+    path: Vec<(Rc<str>, Option<usize>)>,
+}
+
+#[derive(Clone)]
+struct Done {
+    tokens: Option<Tokens>,
+    /// What it led to while that was being worked out.
+    cycle: Option<Rc<str>>,
 }
 
 impl Resolver<'_> {
+    /// Notes that the property being worked out leads to one that is, too.
+    fn close_cycle(&mut self, name: &str) {
+        let Some(start) = self.path.iter().position(|(other, _)| **other == *name) else { return };
+        for (_, first) in &mut self.path[start..] {
+            *first = Some(first.map_or(start, |first| first.min(start)));
+        }
+    }
+
+    /// Whatever leads to a property of a cycle that is not closed yet is part
+    /// of that cycle.
+    fn join_cycle(&mut self, done: &Done) {
+        let mut next = done.cycle.clone();
+        while let Some(name) = next {
+            next = match self.done.get(&name) {
+                Some(done) => done.cycle.clone().filter(|outer| *outer != name),
+                None => return self.close_cycle(&name),
+            };
+        }
+    }
+
     fn property(&mut self, name: &str) -> Option<Tokens> {
-        if let Some(done) = self.done.get(name) {
-            return done.clone();
+        if let Some(done) = self.done.get(name).cloned() {
+            self.join_cycle(&done);
+            return done.tokens;
         }
         let Some((name, value)) = self.specified.get_key_value(name) else {
             return self.parent.get(name).cloned();
         };
-        if let Some(start) = self.path.iter().position(|(n, _)| n == name) {
-            self.path[start..].iter_mut().for_each(|(_, cyclic)| *cyclic = true);
+        if self.path.iter().any(|(other, _)| other == name) {
+            self.close_cycle(name);
             return None;
         }
         let inherited = || self.parent.get(name).cloned();
-        let result = match *value {
+        let mut cycle = None;
+        let tokens = match *value {
             Value::Tokens(tokens) if !has_references(tokens) => Some(tokens.clone()),
             Value::Tokens(tokens) if self.path.len() < MAX_DEPTH => {
-                self.path.push((name.clone(), false));
+                self.path.push((name.clone(), None));
                 let result = substitute(tokens, &mut |name| self.property(name));
-                let cyclic = self.path.pop().is_some_and(|(_, cyclic)| cyclic);
-                let tokens = result.filter(|_| !cyclic);
+                let first = self.path.last().and_then(|(_, first)| *first);
+                cycle = first.map(|first| self.path[first].0.clone());
+                self.path.pop();
+                let tokens = result.filter(|_| cycle.is_none());
                 match tokens.as_ref().and_then(|t| wide_keyword(Cursor::new(t))) {
                     None => tokens.map(Into::into),
                     Some(Value::Initial) => None,
@@ -79,8 +99,8 @@ impl Resolver<'_> {
             Value::Inherit | Value::Unset | Value::Revert => inherited(),
             _ => None,
         };
-        self.done.insert(name.clone(), result.clone());
-        result
+        self.done.insert(name.clone(), Done { tokens: tokens.clone(), cycle });
+        tokens
     }
 }
 
@@ -176,10 +196,20 @@ type Parsed = (Rc<Unparsed>, CustomProperties, Rc<[Declaration]>);
 /// share custom properties and rules share the result.
 #[derive(Default)]
 pub struct Substitutions {
-    parsed: RefCell<HashMap<(*const Unparsed, *const ()), Parsed>>,
+    parsed: RefCell<FastMap<(*const Unparsed, *const ()), Parsed>>,
 }
 
+/// More results than this are not worth their memory.
+const MAX_PARSED: usize = 50_000;
+
 impl Substitutions {
+    /// Lets go of old results if there are many.
+    pub fn trim(&mut self) {
+        if self.parsed.get_mut().len() > MAX_PARSED {
+            self.parsed.get_mut().clear();
+        }
+    }
+
     pub fn resolve<'a>(
         &self,
         declaration: &'a Declaration,
@@ -187,7 +217,7 @@ impl Substitutions {
     ) -> Cow<'a, Declaration> {
         let Value::Unparsed(unparsed) = &declaration.value else { return Cow::Borrowed(declaration) };
         // Keeping both alive in the map keeps their addresses from being reused.
-        let key = (Rc::as_ptr(unparsed), Rc::as_ptr(custom).cast());
+        let key = (Rc::as_ptr(unparsed), custom.address());
         let mut parsed = self.parsed.borrow_mut();
         let (.., longhands) = parsed.entry(key).or_insert_with(|| {
             let mut longhands = Vec::new();
