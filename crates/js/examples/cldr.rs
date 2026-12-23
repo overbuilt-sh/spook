@@ -301,11 +301,11 @@ impl Locales {
         all
     }
 
-    /// Everything that CLDR covers well enough to be used in products.
+    /// Everything that CLDR covers at least at its basic level.
     fn read(source: &Source) -> Self {
         let levels = source.json("cldr-core/coverageLevels.json");
         let mut with_data: BTreeSet<String> = members(&levels["effectiveCoverageLevels"])
-            .filter(|(_, level)| matches!(text(level), "modern" | "moderate"))
+            .filter(|(_, level)| matches!(text(level), "modern" | "moderate" | "basic"))
             .map(|(locale, _)| locale.clone())
             .filter(|locale| source.0.join(format!("cldr-dates-full/main/{locale}")).exists())
             .collect();

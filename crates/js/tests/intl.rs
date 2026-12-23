@@ -167,6 +167,10 @@ fn letters_change_like_in_their_language() {
         ("'title'.toLocaleUpperCase()", "TITLE"),
         ("['z', 'ä', 'a'].sort((a, b) => a.localeCompare(b, 'de')).join()", "a,ä,z"),
         ("['z', 'ä', 'a'].sort((a, b) => a.localeCompare(b, 'sv')).join()", "a,z,ä"),
+        (
+            "new Intl.Collator('de', { usage: 'search', sensitivity: 'base' }).compare('Bäcker', 'baecker')",
+            "0",
+        ),
     ]);
 }
 

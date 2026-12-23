@@ -57,7 +57,10 @@ impl Collator {
     pub fn prepare(&mut self, data: &str) {
         let mut preferences =
             locale::canonicalize(data).map_or_else(CollatorPreferences::default, |l| (&l.tag).into());
-        preferences.collation_type = self.collation.as_deref().and_then(|name| {
+        // Searching in German finds "ae" for "ä", as phone books do.
+        let is_german = data == "de" || data.starts_with("de-");
+        let searching = (self.usage == Usage::Search && is_german).then_some("phonebk");
+        preferences.collation_type = searching.or(self.collation.as_deref()).and_then(|name| {
             let value = icu_locale_core::extensions::unicode::Value::try_from_str(name).ok()?;
             CollationType::try_from(&value).ok()
         });
