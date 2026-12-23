@@ -114,9 +114,14 @@ pub fn tells_origin(request: &Request, origin: &str) -> bool {
     }
 }
 
+/// Whether only one certain answer will do.
+pub fn expects_content(request: &Request) -> bool {
+    !integrity::parse(&request.integrity).is_empty()
+}
+
 /// Whether an answer has the content that was asked for.
 pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
-    if integrity::parse(&request.integrity).is_empty() {
+    if !expects_content(request) {
         return Ok(());
     }
     // Whether it fits would tell something about what is hidden.
@@ -133,7 +138,7 @@ pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cookies, fetch};
+    use crate::{Client, Event};
     use spook_policy::Policies;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -178,7 +183,7 @@ mod tests {
             let mut request = Request::get(page.join(path).unwrap(), page.clone());
             request.policies = Some(policies);
             change(&mut request);
-            fetch(&request, &Cookies::default()).map(|r| String::from_utf8(r.body).unwrap()).ok()
+            Client::default().fetch(&request).map(|r| String::from_utf8(r.body).unwrap()).ok()
         };
         let own = format!("http://localhost:{port}/page?q");
         assert_eq!(get("/", &[], |_| {}).as_deref(), Some(own.as_str()));
@@ -196,5 +201,16 @@ mod tests {
         };
         assert!(get("/", &[("Referrer-Policy", "no-referrer")], expects).is_some());
         assert!(get("/", &[], expects).is_none());
+    }
+
+    #[test]
+    fn nothing_is_seen_before_it_was_checked() {
+        let url = Url::parse(&format!("http://localhost:{}/", serve())).unwrap();
+        let mut request = Request::get(url.clone(), url);
+        request.integrity = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
+        let (tell, events) = std::sync::mpsc::channel();
+        let loading = Client::default().start(request, move |event| _ = tell.send(event));
+        assert!(matches!(events.recv(), Ok(Event::End(Err(Error::Blocked(_))))));
+        drop(loading);
     }
 }

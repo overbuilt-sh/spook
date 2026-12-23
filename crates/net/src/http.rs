@@ -1,81 +1,24 @@
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
+use crate::cache::{self, Entry, Freshness};
 use crate::clear::clear;
+use crate::client::{Client, Content, Keeping};
+use crate::transport::{Group, Message, runtime};
 use crate::{
-    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, is_same_site,
-    policy, read_bounded,
+    Access, CacheMode, Credentials, Error, Mode, Place, Priority, Redirect, Request, Response, ResponseKind,
+    cors, data, is_same_site, policy,
 };
-use std::cell::Cell;
-use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
-use ureq::AsSendBody;
-use ureq::config::Config;
-use ureq::http;
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper::{Method, header};
+use spook_policy::{Destination, base64, is_local};
+use std::pin::Pin;
+use std::time::SystemTime;
 use url::Url;
 
-const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 20;
 
-/// Whether a name always is this machine, as those below `localhost` are:
-/// <https://www.rfc-editor.org/rfc/rfc6761#section-6.3>
-pub fn is_here(host: &str) -> bool {
-    let is_known = |server: &Server| server.names.iter().any(|name| name == host.trim_end_matches('.'));
-    host.ends_with(".localhost") || SERVER.get().is_some_and(is_known)
-}
-
-/// The only certificate to trust, if there is one.
-pub fn trusted() -> Option<Vec<u8>> {
-    SERVER.get()?.certificates.first().map(|certificate| certificate.der().to_vec())
-}
-
-#[derive(Debug, Default)]
-struct Names(DefaultResolver);
-
-impl Resolver for Names {
-    fn resolve(
-        &self,
-        uri: &http::Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        if !uri.host().is_some_and(is_here) {
-            return self.0.resolve(uri, config, timeout);
-        }
-        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
-        let mut found = self.empty();
-        found.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-        Ok(found)
-    }
-}
-
-thread_local! {
-    /// Whether the last request of this thread needed a new connection.
-    static IS_NEW: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Remembers that a connection is new, and not one that was kept.
-#[derive(Debug, Default)]
-struct Noticed(DefaultConnector);
-
-impl Connector for Noticed {
-    type Out = <DefaultConnector as Connector>::Out;
-
-    fn connect(
-        &self,
-        details: &ConnectionDetails,
-        chained: Option<()>,
-    ) -> Result<Option<Self::Out>, ureq::Error> {
-        IS_NEW.set(true);
-        self.0.connect(details, chained)
-    }
-}
-
-pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
-    let end = Instant::now() + TIMEOUT;
+/// Loads something, and returns once the answer begins. Its body comes apart.
+pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Content), Error> {
     let mut request = request.clone();
     let first_url = request.url.clone();
     let mut origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
@@ -96,10 +39,19 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         }
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
-        if with_cors && cors::needs_preflight(&request) {
+        let asks = with_cors && cors::needs_preflight(&request);
+        let asked = asks.then(|| cors::Asked::new(partition(&request), &origin_text, &request)).flatten();
+        if asks && !asked.as_ref().is_some_and(|asked| client.preflights.allow(asked, &request)) {
+            if let Some(asked) = &asked {
+                client.preflights.forget(asked);
+            }
             let question = Request { credentials: Credentials::Omit, ..cors::preflight(&request) };
-            let answer = send(&question, &origin_text, None, true, cookies, end)?;
+            let (answer, rest) = send(&question, &origin_text, None, true, client).await?;
+            rest.skip();
             cors::allows(&request, &origin_text, &answer)?;
+            if let Some(asked) = asked.clone() {
+                client.preflights.keep(asked, answer);
+            }
         }
         let with_credentials = match request.credentials {
             Credentials::Omit => false,
@@ -107,10 +59,17 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
             Credentials::Include => true,
         };
         let access = with_credentials.then(|| Access::request(&request, was_elsewhere));
-        let mut response = send(&request, &origin_text, access.as_ref(), with_cors, cookies, end)?;
-        if with_cors {
-            cors::check(&request, &origin_text, &response)?;
+        let sent = send(&request, &origin_text, access.as_ref(), with_cors, client).await;
+        let checked = sent.and_then(|(response, body)| {
+            if with_cors {
+                cors::check(&request, &origin_text, &response)?;
+            }
+            Ok((response, body))
+        });
+        if let (Err(_), Some(asked)) = (&checked, &asked) {
+            client.preflights.forget(asked);
         }
+        let (mut response, body) = checked?;
         let target = match response.status {
             301 | 302 | 303 | 307 | 308 => response.header("location").map(|l| request.url.join(l)),
             _ => None,
@@ -129,8 +88,9 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
                 Mode::NoCors if is_foreign => ResponseKind::Opaque,
                 _ => ResponseKind::Basic,
             };
-            return Ok(response);
+            return Ok((response, body));
         };
+        body.skip();
         if request.redirect == Redirect::Error {
             return Err(Error::Network("the address leads somewhere else".to_owned()));
         }
@@ -144,7 +104,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         if target.fragment().is_none() {
             target.set_fragment(request.url.fragment());
         }
-        was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, url));
+        was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, &request.url));
         policy::follow_policy(&mut request, &response);
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
     }
@@ -184,204 +144,283 @@ fn redirect(
     Ok(())
 }
 
-/// A server on this machine that stands for others.
-struct Server {
-    certificates: Vec<Certificate<'static>>,
-    names: Vec<String>,
+/// Whose cache and connections a request uses: those of the site of the page
+/// at the top. Documents of other sites in there have their own, as they could
+/// find out what the page around them loads.
+pub fn partition(request: &Request) -> Option<String> {
+    let place = match &request.place {
+        Some(place) => place.clone(),
+        None if request.mode == Mode::Navigate => Place::top(&request.url),
+        None => Place::top(request.client.as_ref().unwrap_or(&request.url)),
+    };
+    partition_of(&place)
 }
 
-/// How often to ask again if there was no answer at all.
-const MAX_RETRIES: usize = 3;
-
-static SERVER: OnceLock<Server> = OnceLock::new();
-
-/// Trusts only servers with this certificate (in DER form), and looks for the
-/// hosts with these names on this machine. This is for tests with a server of
-/// their own, and has to come before the first request of the process.
-pub fn trust_only(certificate: &[u8], names: Vec<String>) {
-    let certificates = vec![Certificate::from_der(certificate).to_owned()];
-    let _ = SERVER.set(Server { certificates, names });
+pub fn partition_of(place: &Place) -> Option<String> {
+    let top = place.top.as_ref()?;
+    Some(if place.is_foreign { format!("{top} foreign") } else { top.clone() })
 }
 
-/// Sends one request and reads the answer, whatever it is.
+/// Sends one request, and returns once the answer begins, whatever it is.
 /// <https://fetch.spec.whatwg.org/#http-network-or-cache-fetch>
-fn send(
+async fn send(
     request: &Request,
     origin: &str,
-    credentials: Option<&Access>,
+    access: Option<&Access>,
     with_cors: bool,
-    cookies: &Cookies,
-    end: Instant,
-) -> Result<Response, Error> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        let tls = match SERVER.get() {
-            Some(server) => {
-                TlsConfig::builder().root_certs(RootCerts::new_with_certs(&server.certificates)).build()
-            }
-            None => TlsConfig::default(),
-        };
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .allow_non_standard_methods(true)
-            .user_agent(crate::USER_AGENT)
-            .tls_config(tls)
-            .build();
-        ureq::Agent::with_parts(config, Noticed::default(), Names::default())
-    });
-    let network = |e: ureq::Error| Error::Network(e.to_string());
+    client: &Client,
+) -> Result<(Response, Content), Error> {
+    let with_credentials = access.is_some();
     let url = &request.url;
     let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
-    let has = |name: &str| request.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
-
-    let mut builder = http::Request::builder().method(request.method.as_str()).uri(sendable(url));
+    let mut headers = HeaderMap::new();
+    headers.insert(header::USER_AGENT, HeaderValue::from_static(crate::USER_AGENT));
     for (name, value) in &request.headers {
-        // Each character of a header value is one byte.
-        let bytes: Vec<u8> = value.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect();
-        builder = builder.header(name.as_str(), bytes);
+        let name = HeaderName::try_from(name).map_err(|e| Error::Network(e.to_string()))?;
+        // Those above may be replaced.
+        if name == header::USER_AGENT {
+            headers.insert(name, value_of(value)?);
+        } else {
+            headers.append(name, value_of(value)?);
+        }
     }
-    if !has("accept") {
+    if !headers.contains_key(header::ACCEPT) {
         let accept = match request.mode {
             Mode::Navigate => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             _ => "*/*",
         };
-        builder = builder.header("Accept", accept);
+        headers.insert(header::ACCEPT, HeaderValue::from_static(accept));
     }
+    // Old machines on the way break what they do not know, if they can read it.
+    let codings = match () {
+        () if headers.contains_key(header::RANGE) => "identity",
+        () if url.scheme() == "https" || is_local(url) => "gzip, deflate, br, zstd",
+        () => "gzip, deflate",
+    };
+    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(codings));
     if !origin.is_empty() && (with_cors || !is_get) {
         let tells = with_cors || request.mode == Mode::Cors || policy::tells_origin(request, origin);
-        builder = builder.header("Origin", if tells { origin } else { "null" });
+        headers.insert(header::ORIGIN, value_of(if tells { origin } else { "null" })?);
     }
     if let Some(referrer) = &request.referrer {
-        builder = builder.header("Referer", referrer.as_str());
+        headers.insert(header::REFERER, value_of(referrer.as_str())?);
     }
-    if let Some(access) = credentials {
-        let cookies = cookies.get(url, access);
+    if with_credentials && !headers.contains_key(header::AUTHORIZATION) {
+        headers.extend(password(url).map(|value| (header::AUTHORIZATION, value)));
+    }
+    if let Some(access) = access {
+        let cookies = client.cookies.get(url, access);
         if !cookies.is_empty() {
-            builder = builder.header("Cookie", cookies.into_bytes());
+            let cookies = HeaderValue::from_bytes(cookies.as_bytes());
+            headers.insert(header::COOKIE, cookies.map_err(|e| Error::Network(e.to_string()))?);
         }
     }
-    let invalid = |e: http::Error| Error::Network(e.to_string());
-    let answer = match (&request.body, is_get) {
-        (Some(body), false) => ask(agent, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
-        // Without a body, these say that it is empty.
-        (None, false) if matches!(request.method.as_str(), "POST" | "PUT") => {
-            ask(agent, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, end)
+    let partition = partition(request);
+    let key = partition.clone().map(|partition| cache::Key::new(partition, with_credentials, url));
+    let mode = cache_mode(request, &mut headers);
+    let mut known = None;
+    if let Some(key) = key.as_ref().filter(|_| reads(mode) && request.method == "GET") {
+        known = client.cache.find(key, &headers).await;
+        if let Some(entry) = &known {
+            let freshness = match mode {
+                CacheMode::ForceCache | CacheMode::OnlyIfCached => Freshness::Fresh,
+                CacheMode::NoCache => Freshness::Stale,
+                _ => entry.freshness(SystemTime::now()),
+            };
+            if freshness == Freshness::Usable && client.cache.start_renewing(key) {
+                let renewing = renew(request, origin, access.cloned(), with_cors, client, key);
+                runtime().spawn(renewing);
+            }
+            if freshness != Freshness::Stale {
+                return Ok((entry.response(url), Content::Whole(entry.body.clone())));
+            }
+            for (theirs, ours) in
+                [("etag", header::IF_NONE_MATCH), ("last-modified", header::IF_MODIFIED_SINCE)]
+            {
+                if let Some((_, value)) = entry.headers.iter().find(|(name, _)| name == theirs) {
+                    headers.insert(ours, value_of(value)?);
+                }
+            }
         }
-        _ => ask(agent, builder.body(()).map_err(invalid)?, is_get, end),
+    }
+    if mode == CacheMode::OnlyIfCached {
+        return Err(Error::Network("there is no answer from before".to_owned()));
+    }
+
+    let message = Message {
+        method: Method::try_from(request.method.as_str()).map_err(|e| Error::Network(e.to_string()))?,
+        url: url.clone(),
+        headers,
+        body: request.body.clone().filter(|_| !is_get).map(Into::into),
+        urgency: urgency(request),
     };
-    let (parts, body) = answer.map_err(network)?.into_parts();
-    let headers: Vec<(String, String)> = parts
+    let asked = SystemTime::now();
+    let mut answer =
+        client.transport.send(&message, &Group { partition: partition.clone(), with_credentials }).await?;
+    let headers: Vec<(String, String)> = answer
         .headers
         .iter()
         .map(|(name, value)| (name.to_string(), value.as_bytes().iter().map(|b| char::from(*b)).collect()))
         .collect();
-    if let Some(access) = credentials {
-        for cookie in parts.headers.get_all("set-cookie") {
-            cookies.set(url, &String::from_utf8_lossy(cookie.as_bytes()), access);
+    if let Some(access) = access {
+        for cookie in answer.headers.get_all(header::SET_COOKIE) {
+            client.cookies.set(url, &String::from_utf8_lossy(cookie.as_bytes()), access);
         }
         let values = headers.iter().filter(|(name, _)| name == "clear-site-data");
-        clear(cookies, url, request.place.as_ref(), values.map(|(_, value)| value.as_str()));
+        let values = values.map(|(_, value)| value.as_str());
+        if clear(&client.cookies, url, request.place.as_ref(), values)
+            && let Some(partition) = partition
+        {
+            let url_origin = url.origin();
+            client.clear_cache(move |own, other| own == partition && other.origin() == url_origin);
+        }
     }
-    let is_empty = request.method == "HEAD" || matches!(parts.status.as_u16(), 101 | 204 | 205 | 304);
-    Ok(Response {
+    let response = Response {
         url: url.clone(),
         redirected: false,
-        status: parts.status.as_u16(),
-        status_text: parts.status.canonical_reason().unwrap_or("").to_owned(),
+        status: answer.status.as_u16(),
+        status_text: answer.reason,
         headers,
-        body: if is_empty { Vec::new() } else { read_bounded(body.into_reader())? },
+        body: Vec::new(),
         kind: ResponseKind::Basic,
         referrer: None,
+    };
+    if response.status == 304
+        && let (Some(old), Some(key)) = (known, &key)
+    {
+        answer.body.skip();
+        let entry = old.renewed(&response, asked);
+        let answer = (entry.response(url), Content::Whole(entry.body.clone()));
+        client.cache.store(key.clone(), entry);
+        return Ok(answer);
+    }
+    let codings: Vec<&str> = response
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "content-encoding")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !codings.is_empty() && request.method != "HEAD" {
+        answer.body.decode(&codings.join(","));
+    }
+    let mut keeping = None;
+    if let Some(key) = key {
+        if !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE") {
+            forget_changed(client, &key, url, &response);
+        } else if request.method == "GET" && mode != CacheMode::NoStore {
+            if cache::may_be_kept(response.status, &response.headers) {
+                let entry = Entry::new(&response, &message.headers, asked);
+                keeping = Some(Box::new(Keeping::new(client.cache.clone(), key, entry)));
+            } else if response.status < 500 {
+                client.cache.remove(key);
+            }
+        }
+    }
+    Ok((response, Content::Arriving(Box::new(answer.body), keeping)))
+}
+
+/// How soon something is needed, from 0 to 7:
+/// <https://www.rfc-editor.org/rfc/rfc9218#section-4.1>
+fn urgency(request: &Request) -> u8 {
+    let usual = match request.destination {
+        // Nothing shows without these.
+        Destination::Document | Destination::Frame | Destination::Iframe | Destination::Style => 1,
+        _ if request.mode == Mode::Navigate => 1,
+        Destination::Script | Destination::Font | Destination::Json => 2,
+        Destination::Image | Destination::Track => 4,
+        Destination::Audio | Destination::Video => 5,
+        Destination::Report => 6,
+        _ => 3,
+    };
+    match request.priority {
+        Priority::High => usual.min(2) - 1,
+        Priority::Low => usual.max(3) + 1,
+        Priority::Auto => usual,
+    }
+}
+
+/// What an address says about who asks: <https://www.rfc-editor.org/rfc/rfc7617>
+fn password(url: &Url) -> Option<HeaderValue> {
+    if url.username().is_empty() && url.password().is_none() {
+        return None;
+    }
+    let mut text = data::percent_decode(url.username().bytes());
+    text.push(b':');
+    text.extend(data::percent_decode(url.password().unwrap_or("").bytes()));
+    let mut value = HeaderValue::try_from(format!("Basic {}", base64::encode(&text))).ok()?;
+    value.set_sensitive(true);
+    Some(value)
+}
+
+fn reads(mode: CacheMode) -> bool {
+    !matches!(mode, CacheMode::NoStore | CacheMode::Reload)
+}
+
+/// How to use the cache for a request, whose headers may say more about it:
+/// <https://fetch.spec.whatwg.org/#http-network-or-cache-fetch>
+fn cache_mode(request: &Request, headers: &mut HeaderMap) -> CacheMode {
+    let own = [
+        header::IF_MODIFIED_SINCE,
+        header::IF_NONE_MATCH,
+        header::IF_UNMODIFIED_SINCE,
+        header::IF_MATCH,
+        header::IF_RANGE,
+        // Parts are not kept.
+        header::RANGE,
+    ];
+    // Who asks for these wants to see the answer to them.
+    let is_own = own.iter().any(|name| headers.contains_key(name));
+    let mode = if is_own { CacheMode::NoStore } else { request.cache };
+    let mut add = |name, value| {
+        headers.entry(name).or_insert(HeaderValue::from_static(value));
+    };
+    match request.cache {
+        CacheMode::NoCache => add(header::CACHE_CONTROL, "max-age=0"),
+        CacheMode::NoStore | CacheMode::Reload => {
+            add(header::PRAGMA, "no-cache");
+            add(header::CACHE_CONTROL, "no-cache");
+        }
+        _ => {}
+    }
+    mode
+}
+
+/// Asks again about an answer that was used although it is old.
+fn renew(
+    request: &Request,
+    origin: &str,
+    access: Option<Access>,
+    with_cors: bool,
+    client: &Client,
+    key: &cache::Key,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let request = Request { cache: CacheMode::NoCache, ..request.clone() };
+    let (origin, client, key) = (origin.to_owned(), client.clone(), key.clone());
+    Box::pin(async move {
+        if let Ok((_, mut content)) = send(&request, &origin, access.as_ref(), with_cors, &client).await {
+            while let Ok(Some(_)) = content.next().await {}
+        }
+        client.cache.end_renewing(&key);
     })
 }
 
-/// Asks a server, more than once if it only closed the connection.
-fn ask<B: AsSendBody + Clone>(
-    agent: &ureq::Agent,
-    message: http::Request<B>,
-    is_get: bool,
-    end: Instant,
-) -> Result<http::Response<ureq::Body>, ureq::Error> {
-    let run = || {
-        IS_NEW.set(false);
-        let timeout = Some(end.saturating_duration_since(Instant::now()));
-        agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build())
-    };
-    let mut answer = run();
-    for _ in 0..MAX_RETRIES {
-        // Some methods do no harm if they come twice:
-        // <https://httpwg.org/specs/rfc9110.html#idempotent.methods>
-        // Others may only go again if this was a connection from before, which
-        // the server was about to close anyway.
-        let may_repeat = is_get || !IS_NEW.get();
-        if !may_repeat || !answer.as_ref().is_err_and(was_closed) || Instant::now() >= end {
-            break;
+/// What a request changed is not known any more:
+/// <https://www.rfc-editor.org/rfc/rfc9111#section-4.4>
+fn forget_changed(client: &Client, key: &cache::Key, url: &Url, response: &Response) {
+    if !(200..400).contains(&response.status) {
+        return;
+    }
+    let named = ["location", "content-location"];
+    let others = named.iter().filter_map(|name| url.join(response.header(name)?).ok());
+    for changed in others.filter(|other| other.origin() == url.origin()).chain([url.clone()]) {
+        for with_credentials in [true, false] {
+            client.cache.remove(cache::Key::new(key.partition.clone(), with_credentials, &changed));
         }
-        answer = run();
     }
-    answer
 }
 
-/// Whether a server closed the connection instead of answering.
-fn was_closed(error: &ureq::Error) -> bool {
-    use std::io::ErrorKind;
-    let kinds = [
-        ErrorKind::UnexpectedEof,
-        ErrorKind::ConnectionReset,
-        ErrorKind::ConnectionAborted,
-        ErrorKind::BrokenPipe,
-    ];
-    matches!(error, ureq::Error::Io(error) if kinds.contains(&error.kind()))
-}
-
-/// The address without its fragment, and with nothing that the library does
-/// not take.
-fn sendable(url: &Url) -> String {
-    let mut url = url.clone();
-    url.set_fragment(None);
-    let unusual = ['"', '<', '>', '\\', '^', '`', '{', '|', '}'];
-    if url.as_str().contains(unusual) {
-        let text = url
-            .as_str()
-            .chars()
-            .map(|c| if unusual.contains(&c) { format!("%{:02X}", u32::from(c)) } else { c.to_string() });
-        return text.collect();
-    }
-    url.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    #[test]
-    fn kept_connections_may_be_over() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let server = std::thread::spawn(move || {
-            // Each connection answers once, though it seems to stay.
-            for body in ["one", "two"] {
-                let (mut stream, _) = listener.accept().unwrap();
-                // Closing with something unread would take the answer away too.
-                let mut got = Vec::new();
-                while !got.ends_with(if body == "one" { b"\r\n\r\n" } else { b"data" }) {
-                    let mut byte = [0];
-                    stream.read_exact(&mut byte).unwrap();
-                    got.push(byte[0]);
-                }
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}").unwrap();
-            }
-        });
-        let cookies = Cookies::default();
-        let mut request = Request::get(url, None);
-        assert_eq!(fetch(&request, &cookies).unwrap().body, b"one");
-        request.method = "POST".to_owned();
-        request.body = Some(b"data".to_vec());
-        assert_eq!(fetch(&request, &cookies).unwrap().body, b"two");
-        server.join().unwrap();
-    }
+/// Each character of a header value is one byte.
+fn value_of(text: &str) -> Result<HeaderValue, Error> {
+    let bytes: Vec<u8> = text.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect();
+    HeaderValue::from_bytes(&bytes).map_err(|e| Error::Network(e.to_string()))
 }

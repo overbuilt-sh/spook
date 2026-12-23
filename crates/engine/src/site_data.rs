@@ -22,7 +22,7 @@ fn site(origin: &str) -> Option<String> {
 impl Session {
     pub fn site_data(&self) -> Vec<SiteData> {
         let mut sites: BTreeMap<String, (usize, u64)> = BTreeMap::new();
-        for cookie in self.cookies.all() {
+        for cookie in self.client.cookies.all() {
             sites.entry(registrable(&cookie.domain).to_owned()).or_default().0 += 1;
         }
         let mut areas = self.profile.as_ref().map(|profile| profile.storage_sizes()).unwrap_or_default();
@@ -43,16 +43,22 @@ impl Session {
 
     /// Removes what a site stored, and what others stored inside of it.
     pub fn remove_site_data(&self, name: &str) {
-        self.cookies.remove(|cookie| {
+        self.client.cookies.remove(|cookie| {
             let around = cookie.partition.as_deref().and_then(|partition| partition.split(' ').next());
             registrable(&cookie.domain) == name || around.and_then(site).is_some_and(|site| site == name)
+        });
+        let own = name.to_owned();
+        self.client.clear_cache(move |place, url| {
+            let around = place.split(' ').next().and_then(site);
+            around.is_some_and(|site| site == own)
+                || url.host_str().is_some_and(|host| registrable(host) == own)
         });
         self.clear_storage(&|key| key.split(' ').any(|origin| site(origin).is_some_and(|site| site == name)));
     }
 
     /// Does what sites asked for with `Clear-Site-Data`.
     pub fn clear_as_asked(&self) {
-        let keys = self.cookies.storage_to_clear();
+        let keys = self.client.cookies.storage_to_clear();
         if !keys.is_empty() {
             self.clear_storage(&|key| keys.iter().any(|unwanted| unwanted == key));
         }

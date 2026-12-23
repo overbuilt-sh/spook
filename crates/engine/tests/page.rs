@@ -1,6 +1,7 @@
 use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::time::{Duration, Instant};
 
 /// Serves canned responses by path until the test process ends.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
@@ -895,4 +896,16 @@ fn style_sheets_say_what_asks_for_their_pictures() {
     let expected =
         ["/ ", "/b.css /css/a.css", "/b.png /", "/css/a.css /", "/css/a.png /css/a.css", "/own.png /moved"];
     assert_eq!(asked, expected);
+}
+
+#[test]
+fn a_style_in_the_markup_does_not_delay_loading() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style>b{color:red}</style><script>onload = () => document.title = 'done'</script>",
+        None,
+    );
+    let start = Instant::now();
+    page.run_until(Duration::from_secs(10), &mut |page| page.title() == "done");
+    assert!(start.elapsed() < Duration::from_secs(5), "it only went on once something else happened");
 }

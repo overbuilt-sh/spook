@@ -1,6 +1,6 @@
 //! `Clear-Site-Data`: <https://w3c.github.io/webappsec-clear-site-data/>
 //!
-//! There is no cache to clear yet, and contexts are not loaded again.
+//! Contexts are not loaded again.
 
 use crate::cookies::{Cookies, is_secure, registrable};
 use crate::site::Place;
@@ -11,6 +11,7 @@ use url::Url;
 struct Wanted {
     cookies: bool,
     storage: bool,
+    cache: bool,
 }
 
 impl Wanted {
@@ -21,7 +22,8 @@ impl Wanted {
             match part.trim_matches([' ', '\t']) {
                 "\"cookies\"" => wanted.cookies = true,
                 "\"storage\"" => wanted.storage = true,
-                "\"*\"" => wanted = Self { cookies: true, storage: true },
+                "\"cache\"" => wanted.cache = true,
+                "\"*\"" => wanted = Self { cookies: true, storage: true, cache: true },
                 _ => {}
             }
         }
@@ -30,16 +32,17 @@ impl Wanted {
 }
 
 /// Does what a response from an address asks for. Inside of other sites, this
-/// only reaches what the site has there.
+/// only reaches what the site has there. Returns whether the cache has to go,
+/// too.
 pub fn clear<'a>(
     cookies: &Cookies,
     url: &Url,
     around: Option<&Place>,
     values: impl Iterator<Item = &'a str>,
-) {
+) -> bool {
     let wanted = Wanted::parse(values);
     if !is_secure(url) {
-        return;
+        return false;
     }
     let place = around.map_or_else(|| Place::top(url), |around| around.inside(url));
     if let Some(host) = url.host_str().filter(|_| wanted.cookies) {
@@ -52,6 +55,7 @@ pub fn clear<'a>(
     if let Some(key) = place.storage_key(&url.origin()).filter(|_| wanted.storage) {
         cookies.clear_storage(key);
     }
+    wanted.cache
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@
 use crate::network::Session;
 use spook_bindings::StorageArea;
 use spook_databases::{Databases, file_name, key_of};
-use spook_net::Cookies;
+use spook_net::private::{self, make_directory};
+use spook_net::{Client, Cookies};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -55,7 +56,7 @@ impl Profile {
         make_directory(directory)?;
         make_directory(&directory.join("storage"))?;
         make_directory(&directory.join("databases"))?;
-        let lock = private(OpenOptions::new().write(true).create(true).truncate(false))
+        let lock = private::options(OpenOptions::new().write(true).create(true).truncate(false))
             .open(directory.join("lock"))?;
         let writer = match lock.try_lock() {
             Ok(()) => Some(Writer::start(lock)?),
@@ -74,6 +75,18 @@ impl Profile {
 
     pub fn is_kept(&self) -> bool {
         self.writer.is_some()
+    }
+
+    /// Answers of servers that can be used again. Without them, everything
+    /// still works.
+    fn client(&self) -> Client {
+        let cookies = Arc::new(self.cookies());
+        Client::with_cache(cookies.clone(), &self.directory.join("cache"), self.is_kept()).unwrap_or_else(
+            |error| {
+                eprintln!("could not open the cache: {error}");
+                Client::new(cookies)
+            },
+        )
     }
 
     pub fn cookies(&self) -> Cookies {
@@ -137,7 +150,7 @@ impl Profile {
     /// early now.
     pub fn save(&self, session: &Session, now: bool) -> Option<Instant> {
         let writer = self.writer.as_ref()?;
-        let version = session.cookies.version();
+        let version = session.client.cookies.version();
         let areas = session.storage.borrow();
         let mut saved = self.storage.borrow_mut();
         let is_new = |origin: &String, area: &Rc<StorageArea>| {
@@ -152,7 +165,7 @@ impl Profile {
         }
         self.saved.set(Some(Instant::now()));
         if version != self.cookies.replace(version) {
-            self.write(writer, self.directory.join("cookies"), session.cookies.to_text());
+            self.write(writer, self.directory.join("cookies"), session.client.cookies.to_text());
         }
         for (origin, area) in changed {
             saved.insert(origin.clone(), area.version());
@@ -234,37 +247,16 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
     let temporary = path.with_file_name(temporary);
     // One may be left from a crash, with who knows what permissions.
     let _ = fs::remove_file(&temporary);
-    let mut file = private(OpenOptions::new().write(true).create_new(true)).open(&temporary)?;
+    let mut file = private::options(OpenOptions::new().write(true).create_new(true)).open(&temporary)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     fs::rename(&temporary, path)
 }
 
-/// Makes new files readable only by the user. Elsewhere than on Unix, that is
-/// what the directories for application data are like.
-fn private(options: &mut OpenOptions) -> &mut OpenOptions {
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    options
-}
-
-fn make_directory(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)?;
-    // It may have been there before.
-    #[cfg(unix)]
-    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    Ok(())
-}
-
 impl Session {
     pub fn with_profile(profile: Profile) -> Self {
-        let cookies = Arc::new(profile.cookies());
         let mut session = Self::default();
-        session.cookies = cookies;
+        session.client = profile.client();
         session.databases = Arc::new(profile.databases());
         session.profile = Some(profile);
         session

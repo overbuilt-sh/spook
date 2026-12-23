@@ -1,0 +1,238 @@
+//! Loading from a server that only knows HTTP/1.1.
+
+use spook_net::{Client, Credentials, Event, Request, Response, Url};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Counts what a server sees.
+#[derive(Default)]
+struct Seen {
+    connections: AtomicUsize,
+    /// The first line and the headers of each request.
+    requests: Mutex<Vec<String>>,
+}
+
+/// Starts a server. `answer` gets each request, and how many came before it on
+/// its connection. It closes the connection by returning false.
+fn serve(answer: impl Fn(&str, usize, &mut TcpStream) -> bool + Send + Sync + 'static) -> (Url, Arc<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (seen, answer) = (Arc::new(Seen::default()), Arc::new(answer));
+    let noted = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            noted.connections.fetch_add(1, Ordering::SeqCst);
+            let (noted, answer) = (noted.clone(), answer.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.unwrap());
+                for count in 0.. {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        if reader.read_line(&mut head).unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    noted.requests.lock().unwrap().push(head.clone());
+                    if !answer(&head, count, reader.get_mut()) {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (url, seen)
+}
+
+fn send(stream: &mut TcpStream, text: &str) -> bool {
+    stream.write_all(text.as_bytes()).is_ok()
+}
+
+const HELLO: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+
+fn get(client: &Client, url: &Url) -> Response {
+    client.fetch(&Request::get(url.clone(), None)).unwrap()
+}
+
+#[test]
+fn connections_are_used_again() {
+    let (url, seen) = serve(|_, _, stream| send(stream, HELLO));
+    let client = Client::default();
+    for _ in 0..5 {
+        assert_eq!(get(&client, &url).body, b"hello");
+        // It goes back a moment after the answer is complete.
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
+    // Others know nothing of it.
+    get(&Client::default(), &url);
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn requests_with_and_without_credentials_are_apart() {
+    let (url, seen) = serve(|_, _, stream| send(stream, HELLO));
+    let client = Client::default();
+    get(&client, &url);
+    std::thread::sleep(Duration::from_millis(20));
+    let plain = Request { credentials: Credentials::Omit, ..Request::get(url.clone(), None) };
+    client.fetch(&plain).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    // And so are those of another site.
+    client.fetch(&Request::get(url, Url::parse("http://other.example/").unwrap())).unwrap();
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_server_gets_six_connections_at_most() {
+    let (url, seen) = serve(|_, _, stream| {
+        std::thread::sleep(Duration::from_millis(50));
+        send(stream, HELLO)
+    });
+    let client = Client::default();
+    std::thread::scope(|scope| {
+        for _ in 0..20 {
+            scope.spawn(|| assert_eq!(get(&client, &url).body, b"hello"));
+        }
+    });
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 6);
+    assert_eq!(seen.requests.lock().unwrap().len(), 20);
+}
+
+#[test]
+fn a_connection_that_is_gone_is_replaced() {
+    // Takes the second request of each connection, but does not answer.
+    let (url, seen) = serve(|_, count, stream| count == 0 && send(stream, HELLO));
+    let client = Client::default();
+    get(&client, &url);
+    std::thread::sleep(Duration::from_millis(20));
+    get(&client, &url);
+    assert_eq!(seen.requests.lock().unwrap().len(), 3);
+    // Also if it is not harmless, as others do, but only once per connection.
+    std::thread::sleep(Duration::from_millis(20));
+    let post = Request { method: "POST".into(), ..Request::get(url, None) };
+    assert_eq!(client.fetch(&post).unwrap().body, b"hello");
+    assert_eq!(seen.requests.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn a_new_connection_that_closes_fails_what_is_not_harmless() {
+    let (url, seen) = serve(|_, _, _| false);
+    let post = Request { method: "POST".into(), ..Request::get(url, None) };
+    assert!(Client::default().fetch(&post).is_err());
+    assert_eq!(seen.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn passwords_in_addresses_are_sent_with_credentials_only() {
+    let (mut url, seen) = serve(|_, _, stream| send(stream, HELLO));
+    url.set_username("us er").unwrap();
+    url.set_password(Some("pass")).unwrap();
+    let client = Client::default();
+    let mut request = Request::get(url, None);
+    client.fetch(&request).unwrap();
+    request.credentials = spook_net::Credentials::Omit;
+    client.fetch(&request).unwrap();
+    let requests = seen.requests.lock().unwrap();
+    assert!(requests[0].to_ascii_lowercase().contains("authorization: basic dxmgzxi6cgfzcw=="));
+    assert!(!requests[1].to_ascii_lowercase().contains("authorization"));
+}
+
+#[test]
+fn unusual_answers_are_understood() {
+    let (url, _) = serve(|head, _, stream| {
+        let path = head.split(' ').nth(1).unwrap();
+        let text = match path {
+            "/reason" => "HTTP/1.1 404 Nothing here\r\nContent-Length: 0\r\n\r\n",
+            "/open-end" => "HTTP/1.0 200 OK\r\n\r\nuntil the end",
+            "/chunks" => {
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+            }
+            "/short" => "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            _ => "HTTP/1.1 302 Found\r\nLocation: /chunks\r\nContent-Length: 0\r\n\r\n",
+        };
+        send(stream, text) && !matches!(path, "/open-end" | "/short")
+    });
+    let client = Client::default();
+    let missing = get(&client, &url.join("/reason").unwrap());
+    assert_eq!((missing.status, missing.status_text.as_str()), (404, "Nothing here"));
+    assert_eq!(get(&client, &url.join("/open-end").unwrap()).body, b"until the end");
+    let moved = get(&client, &url.join("/moved").unwrap());
+    assert_eq!((moved.body.as_slice(), moved.url.path(), moved.redirected), (&b"abcde"[..], "/chunks", true));
+    assert!(client.fetch(&Request::get(url.join("/short").unwrap(), None)).is_err());
+}
+
+#[test]
+fn requests_are_complete() {
+    let (url, seen) = serve(|_, _, stream| send(stream, HELLO));
+    let client = Client::default();
+    let mut post = Request { method: "POST".into(), ..Request::get(url.join("/a?b=`").unwrap(), None) };
+    client.fetch(&post).unwrap();
+    post.body = Some(b"text".to_vec());
+    post.headers.push(("X-Own".into(), "caf\u{e9}".into()));
+    // The body would be read as the next request.
+    let _ = client.fetch(&post);
+    let requests = seen.requests.lock().unwrap();
+    let has = |at: usize, line: &str| requests[at].lines().any(|l| l.eq_ignore_ascii_case(line));
+    assert!(requests[0].starts_with("POST /a?b=%60 HTTP/1.1\r\n"));
+    assert!(has(0, "Content-Length: 0") && has(0, &format!("Host: 127.0.0.1:{}", url.port().unwrap())));
+}
+
+#[test]
+fn a_body_comes_in_pieces() {
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let (url, _) = serve(move |_, _, stream| {
+        send(stream, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfirst");
+        wait.lock().unwrap().recv().unwrap();
+        send(stream, "later")
+    });
+    let client = Client::default();
+    let (tell, events) = channel();
+    let loading = client.start(Request::get(url, None), move |event| _ = tell.send(event));
+    let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(next(), Event::Start(response) if response.status == 200));
+    assert!(matches!(next(), Event::Data(bytes) if &bytes[..] == b"first"));
+    go.send(()).unwrap();
+    assert!(matches!(next(), Event::Data(bytes) if &bytes[..] == b"later"));
+    assert!(matches!(next(), Event::End(Ok(()))));
+    drop(loading);
+}
+
+#[test]
+fn dropping_stops_the_server() {
+    let (stopped, wait) = channel();
+    let stopped = Mutex::new(stopped);
+    let (url, _) = serve(move |_, _, stream| {
+        send(stream, "HTTP/1.1 200 OK\r\n\r\n");
+        while send(stream, &"x".repeat(10_000)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stopped.lock().unwrap().send(()).unwrap();
+        false
+    });
+    let client = Client::default();
+    let (tell, events) = channel();
+    let loading = client.start(Request::get(url, None), move |event| _ = tell.send(event));
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(loading);
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn redirects_leave_connections_usable() {
+    let (url, seen) = serve(|head, _, stream| {
+        let moved = "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 5\r\n\r\nmoved";
+        send(stream, if head.starts_with("GET / ") { moved } else { HELLO })
+    });
+    let client = Client::default();
+    for _ in 0..3 {
+        get(&client, &url);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen.connections.load(Ordering::SeqCst) <= 2);
+    assert_eq!(seen.requests.lock().unwrap().len(), 6);
+}

@@ -203,6 +203,15 @@ impl Document {
         self.slots.len() - self.free.len()
     }
 
+    /// The nodes that were created after `mark` was 0 or returned from here, in
+    /// that order, and what to pass next time. This leaves out those that took
+    /// the place of nodes that are gone.
+    pub fn created_since(&self, mark: usize) -> (Vec<NodeId>, usize) {
+        let slots = self.slots.iter().enumerate().skip(mark).filter(|(_, slot)| slot.node.is_some());
+        let id = |index: usize, generation| NodeId { index: index as u32, generation };
+        (slots.map(|(index, slot)| id(index, slot.generation)).collect(), self.slots.len())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.first_child(self.root).is_none()
     }

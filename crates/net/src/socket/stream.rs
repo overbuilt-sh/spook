@@ -7,22 +7,11 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::runtime::Runtime;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
 use url::Url;
-
-/// Where everything here runs.
-pub fn runtime() -> &'static Runtime {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.worker_threads(1).thread_name("sockets").enable_all();
-        builder.build().expect("a program without threads or sockets cannot load anything")
-    })
-}
 
 pub enum Stream {
     Plain(TcpStream),
@@ -33,8 +22,8 @@ fn encryption() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     let make = || {
         let mut roots = RootCertStore::empty();
-        match crate::http::trusted() {
-            Some(certificate) => _ = roots.add(CertificateDer::from(certificate)),
+        match crate::transport::trusted() {
+            Some(certificate) => _ = roots.add(certificate),
             None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
         }
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -53,7 +42,7 @@ pub async fn connect(url: &Url) -> Result<Stream, Error> {
     let network = |error: &dyn std::fmt::Display| Error::Network(error.to_string());
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
     let port = url.port_or_known_default().unwrap_or(80);
-    let stream = if crate::http::is_here(host) {
+    let stream = if crate::transport::is_here(host) {
         TcpStream::connect(("127.0.0.1", port)).await
     } else {
         TcpStream::connect((host, port)).await

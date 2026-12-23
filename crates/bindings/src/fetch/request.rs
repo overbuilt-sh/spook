@@ -2,7 +2,7 @@
 
 use super::body::{BODY, Body, from_init};
 use super::headers::{self, Guard, Headers};
-use crate::embedder::{Credentials, Mode, Redirect, ReferrerPolicy};
+use crate::embedder::{CacheMode, Credentials, Mode, Priority, Redirect, ReferrerPolicy};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
@@ -20,9 +20,10 @@ pub struct RequestState {
     /// "about:client", "no-referrer" or an address.
     pub referrer: String,
     pub referrer_policy: ReferrerPolicy,
-    cache: String,
+    pub cache: CacheMode,
     pub integrity: String,
-    keepalive: bool,
+    pub keepalive: bool,
+    pub priority: Priority,
     pub signal: Value,
 }
 
@@ -53,6 +54,16 @@ const CREDENTIALS: &[(&str, Credentials)] = &[
     ("include", Credentials::Include),
     ("omit", Credentials::Omit),
 ];
+const CACHE_MODES: &[(&str, CacheMode)] = &[
+    ("default", CacheMode::Default),
+    ("no-store", CacheMode::NoStore),
+    ("reload", CacheMode::Reload),
+    ("no-cache", CacheMode::NoCache),
+    ("force-cache", CacheMode::ForceCache),
+    ("only-if-cached", CacheMode::OnlyIfCached),
+];
+const PRIORITIES: &[(&str, Priority)] =
+    &[("high", Priority::High), ("low", Priority::Low), ("auto", Priority::Auto)];
 const REDIRECTS: &[(&str, Redirect)] =
     &[("follow", Redirect::Follow), ("error", Redirect::Error), ("manual", Redirect::Manual)];
 
@@ -94,6 +105,8 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
     let mode = mode.or(from.as_ref().map(|r| r.mode)).unwrap_or(Mode::Cors);
     let given = cx.member_string(init, "credentials")?;
     let credentials = choice(cx, given, CREDENTIALS)?.or(from.as_ref().map(|r| r.credentials));
+    let given = cx.member_string(init, "priority")?;
+    let priority = choice(cx, given, PRIORITIES)?;
     let given = cx.member_string(init, "redirect")?;
     let redirect = choice(cx, given, REDIRECTS)?.or(from.as_ref().map(|r| r.redirect));
     let method = match cx.member_string(init, "method")? {
@@ -129,7 +142,11 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
             None => return cx.type_error("There is no such referrer policy"),
         },
     };
-    let cache = text(cx, "cache", known.map_or("default", |r| &r.cache))?;
+    let given = cx.member_string(init, "cache")?;
+    let cache = choice(cx, given, CACHE_MODES)?.or(known.map(|r| r.cache)).unwrap_or_default();
+    if cache == CacheMode::OnlyIfCached && mode != Mode::SameOrigin {
+        return cx.type_error("Only requests to the same origin can do without the network");
+    }
     let integrity = text(cx, "integrity", known.map_or("", |r| &r.integrity))?;
     let keepalive = match cx.member(init, "keepalive")? {
         Some(value) => cx.vm.to_boolean(value),
@@ -196,6 +213,7 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
         cache,
         integrity,
         keepalive,
+        priority: priority.or(known.map(|r| r.priority)).unwrap_or_default(),
         signal,
     })
 }
@@ -246,7 +264,7 @@ pub const REQUEST: Interface = interface("Request")
         }),
         Get("cache", |cx| {
             let state = cx.state::<RequestState>()?;
-            cx.new_string(&state.cache)
+            cx.new_string(name_of(CACHE_MODES, &state.cache))
         }),
         Get("redirect", |cx| {
             let state = cx.state::<RequestState>()?;
@@ -276,7 +294,6 @@ pub const REQUEST: Interface = interface("Request")
                     headers,
                     body,
                     referrer: state.referrer.clone(),
-                    cache: state.cache.clone(),
                     integrity: state.integrity.clone(),
                     ..*state
                 },

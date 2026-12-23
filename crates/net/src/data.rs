@@ -25,7 +25,7 @@ pub fn fetch(url: &Url) -> Result<Response, Error> {
     Ok(Response::found(url.clone(), &kind, body))
 }
 
-fn percent_decode(mut bytes: impl Iterator<Item = u8> + Clone) -> Vec<u8> {
+pub fn percent_decode(mut bytes: impl Iterator<Item = u8> + Clone) -> Vec<u8> {
     let digit = |byte: u8| char::from(byte).to_digit(16);
     let mut out = Vec::new();
     while let Some(byte) = bytes.next() {

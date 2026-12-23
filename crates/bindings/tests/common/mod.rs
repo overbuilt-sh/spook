@@ -1,8 +1,8 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, SessionAreas,
-    StorageArea, World, open,
+    Embedder, Input, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest,
+    SessionAreas, StorageArea, World, open,
 };
 use spook_databases::Databases;
 use spook_dom::{Document, NodeId};
@@ -233,7 +233,7 @@ impl Page {
             state: None,
             policies: Arc::default(),
         };
-        open(&mut vm, &world, origin, Some(markup));
+        open(&mut vm, &world, origin, Input::Whole(markup.to_owned()));
         Self { vm, world, host }
     }
 

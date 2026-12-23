@@ -20,15 +20,18 @@
 //! There is no process isolation or sandbox yet. Do not use this for anything
 //! sensitive.
 
+mod ahead;
 mod backgrounds;
 mod controls;
 mod geometry;
 mod hits;
 mod images;
+mod link_header;
 mod loader;
 mod network;
 mod page;
 mod paint;
+mod prefetch;
 mod profile;
 mod shapes;
 mod sheets;

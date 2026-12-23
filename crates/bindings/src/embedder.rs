@@ -9,8 +9,8 @@ use spook_databases::Databases;
 use spook_dom::{Element, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+pub use spook_net::{CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind};
 use spook_net::{Cookies, Place};
-pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
 use spook_text::OutlineCommand;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -89,6 +89,15 @@ pub struct PictureSource {
     pub is_from_style: bool,
 }
 
+/// How to prepare for requests to a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connect {
+    /// Open a connection for requests that send cookies, or that do not.
+    Fully { with_credentials: bool },
+    /// Find out where it is.
+    OnlyName,
+}
+
 impl From<Url> for PictureSource {
     fn from(url: Url) -> Self {
         Self {
@@ -119,6 +128,18 @@ impl PictureSource {
                 .attr("referrerpolicy")
                 .and_then(ReferrerPolicy::from_name)
                 .unwrap_or_default(),
+        }
+    }
+
+    /// `from` says where it is asked for.
+    pub fn request(&self, from: Request) -> Request {
+        Request {
+            mode: if self.cors.is_some() { Mode::Cors } else { Mode::NoCors },
+            credentials: self.cors.unwrap_or_default(),
+            referrer_policy: self.referrer_policy.or(from.referrer_policy),
+            destination: self.destination,
+            is_from_set: self.is_from_set,
+            ..from
         }
     }
 }
@@ -174,6 +195,20 @@ pub trait Embedder {
     fn request(&self, id: u64, request: Request);
 
     fn cancel(&self, id: u64);
+
+    /// Starts to load something that will be asked for in the same way later.
+    fn preload(&self, _request: Request) {}
+
+    /// Whether that worked, or `None` while it is on its way.
+    fn preload_state(&self, _request: &Request) -> Option<bool> {
+        Some(false)
+    }
+
+    /// Starts to load a page that the user may go to next.
+    fn prefetch(&self, _request: Request) {}
+
+    /// Prepares for requests to a server.
+    fn connect(&self, _url: &Url, _how: Connect) {}
 
     /// Loads something while the script waits, for this long at most.
     fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String>;

@@ -129,7 +129,7 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
         let Some(element) = document.element(node) else { continue };
         let content = match element.name.as_str() {
             "style" if is_css(element) => Some(Content::Inline(document.text_content(node))),
-            "link" if is_stylesheet(element) && is_css(element) => {
+            "link" if is_external(element) => {
                 element.attr("href").and_then(|href| resolve(base, href)).map(Content::External)
             }
             _ => None,
@@ -220,16 +220,9 @@ pub fn gather(
     })
 }
 
-/// The elements that have external sheets, and the addresses of those, to load
-/// them ahead of time.
-pub fn addresses<'a>(
-    document: &'a Document,
-    base: Option<&Url>,
-) -> impl Iterator<Item = (&'a spook_dom::Element, Url)> {
-    find(document, document.root(), base).into_iter().filter_map(|(node, source)| match source.content {
-        Content::External(url) => Some((document.element(node)?, url)),
-        Content::Inline(_) => None,
-    })
+/// Whether a `<link>` asks for a style sheet.
+pub fn is_external(element: &spook_dom::Element) -> bool {
+    is_stylesheet(element) && is_css(element)
 }
 
 enum State {

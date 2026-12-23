@@ -11,14 +11,27 @@ workspace = true
 
 [dependencies]
 spook-policy.workspace = true
+brotli-decompressor.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
 httparse.workspace = true
+httpdate.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 percent-encoding.workspace = true
 psl.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+ruzstd.workspace = true
 sha1.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
-ureq.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
+rcgen.workspace = true

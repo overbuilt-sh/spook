@@ -60,6 +60,8 @@ pub struct Tokenizer {
     /// Whether the last text added ends in a carriage return, which a newline
     /// may still complete.
     after_return: bool,
+    /// The same for the end of all input.
+    ends_in_return: bool,
     /// Whether a token needed to see past the limit.
     starved: bool,
     /// How far lines were counted, how many there were before that, and where
@@ -89,6 +91,7 @@ impl Tokenizer {
             counted: (0, 0, 0),
             script_start: (0, 0),
             after_return: false,
+            ends_in_return: false,
         }
     }
 
@@ -141,6 +144,13 @@ impl Tokenizer {
         self.input.insert_str(at, &text);
         self.limit = at + text.len();
         self.limit
+    }
+
+    /// Adds text at the end of all input.
+    pub fn append(&mut self, text: &str) {
+        let other = std::mem::replace(&mut self.after_return, self.ends_in_return);
+        self.insert(usize::MAX, text);
+        self.ends_in_return = std::mem::replace(&mut self.after_return, other);
     }
 
     pub fn set_limit(&mut self, limit: Option<usize>) {
