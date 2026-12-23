@@ -1,0 +1,165 @@
+use super::Vm;
+use crate::heap::{Flags, Kind, ObjectId};
+use crate::string::JsString;
+use crate::value::Value;
+
+/// Why JavaScript code stopped without a result.
+#[derive(Clone, Copy, Debug)]
+pub enum Error {
+    /// It threw this value.
+    Exception(Value),
+    /// The host interrupted it, or it ran out of memory. Scripts cannot catch this.
+    Terminated,
+}
+
+pub type JsResult<T = Value> = Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Error,
+    Type,
+    Range,
+    Syntax,
+    Reference,
+    Eval,
+    Uri,
+    Aggregate,
+    Suppressed,
+}
+
+/// Stack frames listed in an error's `stack`.
+const STACK_FRAMES: usize = 16;
+
+impl Vm {
+    pub(crate) fn error_prototype(&self, kind: ErrorKind) -> ObjectId {
+        let intrinsics = self.intrinsics();
+        match kind {
+            ErrorKind::Error => intrinsics.error_prototype,
+            ErrorKind::Type => intrinsics.type_error_prototype,
+            ErrorKind::Range => intrinsics.range_error_prototype,
+            ErrorKind::Syntax => intrinsics.syntax_error_prototype,
+            ErrorKind::Reference => intrinsics.reference_error_prototype,
+            ErrorKind::Eval => intrinsics.eval_error_prototype,
+            ErrorKind::Uri => intrinsics.uri_error_prototype,
+            ErrorKind::Aggregate => intrinsics.aggregate_error_prototype,
+            ErrorKind::Suppressed => intrinsics.suppressed_error_prototype,
+        }
+    }
+
+    /// Makes an error object of the current realm.
+    pub(crate) fn new_error(&mut self, kind: ErrorKind, message: &str) -> ObjectId {
+        let prototype = self.error_prototype(kind);
+        let trace = self.stack_trace().into();
+        let error = self.heap.new_object(Some(prototype), Kind::Error(trace));
+        let message = self.new_string(message);
+        self.heap.put(error, self.names.message, message, Flags::HIDDEN);
+        error
+    }
+
+    pub(crate) fn throw<T>(&mut self, kind: ErrorKind, message: &str) -> JsResult<T> {
+        let error = self.new_error(kind, message);
+        Err(Error::Exception(error.into()))
+    }
+
+    pub fn throw_type<T>(&mut self, message: &str) -> JsResult<T> {
+        self.throw(ErrorKind::Type, message)
+    }
+
+    pub fn throw_range<T>(&mut self, message: &str) -> JsResult<T> {
+        self.throw(ErrorKind::Range, message)
+    }
+
+    pub(crate) fn throw_reference<T>(&mut self, message: &str) -> JsResult<T> {
+        self.throw(ErrorKind::Reference, message)
+    }
+
+    /// Records where this was called in a hidden `stack` property.
+    pub(crate) fn add_stack(&mut self, error: ObjectId) {
+        let text = self.stack_trace();
+        let value = self.heap.new_string(JsString::from(text.as_str()));
+        self.heap.put(error, self.names.stack, value.into(), Flags::HIDDEN);
+    }
+
+    /// The running functions, innermost first, one per line.
+    pub(crate) fn stack_trace(&self) -> String {
+        let mut out = String::new();
+        for frame in self.frames.iter().rev().take(STACK_FRAMES) {
+            let code = &frame.code;
+            let (line, column) = code.source.position(code.offset_at(frame.pc.saturating_sub(1)));
+            let name = self.heap[code.name].text.to_string();
+            let place = format!("{}:{line}:{column}", code.source.name);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            if name.is_empty() {
+                out.push_str(&format!("    at {place}"));
+            } else {
+                out.push_str(&format!("    at {name} ({place})"));
+            }
+        }
+        out
+    }
+
+    /// Describes a thrown value for a log, without running any script.
+    pub fn describe_exception(&mut self, value: Value) -> String {
+        let Value::Object(id) = value else { return self.describe(value) };
+        let text = |vm: &mut Self, key| {
+            let mut next = Some(id);
+            while let Some(object) = next {
+                if let Some(Value::String(s)) = vm.heap.own_value(object, key) {
+                    return Some(vm.heap.string(s).to_string());
+                }
+                next = vm.heap.prototype(object);
+            }
+            None
+        };
+        let names = self.names;
+        let (name, message) = (text(self, names.name), text(self, names.message));
+        let stack = match &self.heap[id].kind {
+            Kind::Error(trace) if self.heap.own_value(id, names.stack).is_none() => Some(trace.to_string()),
+            _ => text(self, names.stack),
+        };
+        if message.is_none() && stack.is_none() {
+            return self.describe(value);
+        }
+        let mut out = name.unwrap_or_else(|| "Error".to_owned());
+        if let Some(message) = message.filter(|m| !m.is_empty()) {
+            out.push_str(": ");
+            out.push_str(&message);
+        }
+        if let Some(stack) = stack.filter(|s| !s.is_empty()) {
+            out.push('\n');
+            out.push_str(&stack);
+        }
+        out
+    }
+
+    /// A short form of any value for messages. Runs no script.
+    pub fn describe(&mut self, value: Value) -> String {
+        match value {
+            Value::Undefined | Value::Empty => "undefined".to_owned(),
+            Value::Null => "null".to_owned(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => crate::numeric::number_to_string(n),
+            Value::String(s) => {
+                let s = self.heap.string(s);
+                let short = s.slice(0, 80).to_string();
+                if s.len() > 80 { format!("\"{short}...\"") } else { format!("\"{short}\"") }
+            }
+            Value::Symbol(atom) => format!("Symbol({})", self.heap[atom].text),
+            Value::BigInt(id) => format!("{}n", self.heap[id]),
+            Value::Object(id) if self.heap[id].is_callable() => {
+                match self.heap.own_value(id, self.names.name) {
+                    Some(Value::String(s)) if self.heap.string_len(s) > 0 => {
+                        format!("function {}", self.heap.string(s))
+                    }
+                    _ => "function".to_owned(),
+                }
+            }
+            Value::Object(id) => match self.heap[id].kind {
+                Kind::Array { .. } => "[object Array]".to_owned(),
+                _ => "#<Object>".to_owned(),
+            },
+        }
+    }
+}

@@ -1,0 +1,542 @@
+//! The syntax tree: flat arenas addressed by small ids, so that neither
+//! dropping nor sharing a deeply nested program recurses.
+
+use std::ops::{Index, IndexMut};
+
+use super::names::{Name, Names};
+use super::scope::{Scope, ScopeId};
+
+macro_rules! id {
+    ($($name:ident),*) => { $(
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct $name(pub u32);
+    )* };
+}
+id!(ExprId, StmtId, PatternId, FunctionId, ClassId);
+
+#[derive(Debug, Default)]
+pub struct Ast {
+    pub names: Names,
+    exprs: Vec<(Expr, u32)>,
+    stmts: Vec<(Stmt, u32)>,
+    patterns: Vec<(Pattern, u32)>,
+    pub functions: Vec<Function>,
+    pub classes: Vec<Class>,
+    pub scopes: Vec<Scope>,
+    pub module: ModuleInfo,
+}
+
+impl Ast {
+    pub fn add_expr(&mut self, expr: Expr, at: u32) -> ExprId {
+        self.exprs.push((expr, at));
+        ExprId(self.exprs.len() as u32 - 1)
+    }
+
+    pub fn add_stmt(&mut self, stmt: Stmt, at: u32) -> StmtId {
+        self.stmts.push((stmt, at));
+        StmtId(self.stmts.len() as u32 - 1)
+    }
+
+    pub fn add_pattern(&mut self, pattern: Pattern, at: u32) -> PatternId {
+        self.patterns.push((pattern, at));
+        PatternId(self.patterns.len() as u32 - 1)
+    }
+
+    /// Source offsets of nodes.
+    pub fn expr_at(&self, id: ExprId) -> u32 {
+        self.exprs[id.0 as usize].1
+    }
+
+    pub fn stmt_at(&self, id: StmtId) -> u32 {
+        self.stmts[id.0 as usize].1
+    }
+
+    pub fn pattern_at(&self, id: PatternId) -> u32 {
+        self.patterns[id.0 as usize].1
+    }
+
+    pub fn unparenthesized(&self, mut id: ExprId) -> ExprId {
+        while let Expr::Paren(inner) = self[id] {
+            id = inner;
+        }
+        id
+    }
+
+    /// `IsAnonymousFunctionDefinition`
+    pub fn is_anonymous_function(&self, id: ExprId) -> bool {
+        match &self[self.unparenthesized(id)] {
+            Expr::Function(f) => self[*f].name.is_none(),
+            Expr::Class(c) => self[*c].name.is_none(),
+            _ => false,
+        }
+    }
+}
+
+macro_rules! index {
+    ($($id:ident, $out:ty, $field:ident $(, $tuple:tt)?;)*) => { $(
+        impl Index<$id> for Ast {
+            type Output = $out;
+            fn index(&self, id: $id) -> &$out { &self.$field[id.0 as usize]$(.$tuple)? }
+        }
+        impl IndexMut<$id> for Ast {
+            fn index_mut(&mut self, id: $id) -> &mut $out { &mut self.$field[id.0 as usize]$(.$tuple)? }
+        }
+    )* };
+}
+index! {
+    ExprId, Expr, exprs, 0;
+    StmtId, Stmt, stmts, 0;
+    PatternId, Pattern, patterns, 0;
+    FunctionId, Function, functions;
+    ClassId, Class, classes;
+    ScopeId, Scope, scopes;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+    BitNot,
+    Plus,
+    Minus,
+    Typeof,
+    Void,
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Exp,
+    Shl,
+    Shr,
+    UShr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    Ne,
+    StrictEq,
+    StrictNe,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    InstanceOf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogicalOp {
+    And,
+    Or,
+    Coalesce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Binary(BinaryOp),
+    Logical(LogicalOp),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Element {
+    Hole,
+    Expr(ExprId),
+    Spread(ExprId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyName {
+    Static(Name),
+    Computed(ExprId),
+    Private(Name),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    Method,
+    Get,
+    Set,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Property {
+    /// Also `{ a }`, and `{ a = 1 }` while it may still become a pattern.
+    Value {
+        name: PropertyName,
+        value: ExprId,
+    },
+    Method {
+        name: PropertyName,
+        function: FunctionId,
+        kind: MethodKind,
+    },
+    Spread(ExprId),
+    /// `__proto__: value`
+    Proto(ExprId),
+}
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Ident(Name),
+    This,
+    NewTarget,
+    ImportMeta,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Name),
+    BigInt(Name),
+    Regex {
+        pattern: Name,
+        flags: Name,
+    },
+    Template {
+        quasis: Vec<Name>,
+        exprs: Vec<ExprId>,
+    },
+    TaggedTemplate {
+        tag: ExprId,
+        quasis: Vec<(Option<Name>, Name)>,
+        exprs: Vec<ExprId>,
+    },
+    Array(Vec<Element>),
+    Object(Vec<Property>),
+    Function(FunctionId),
+    Class(ClassId),
+    Unary(UnaryOp, ExprId),
+    Update {
+        target: ExprId,
+        increment: bool,
+        prefix: bool,
+    },
+    Binary(BinaryOp, ExprId, ExprId),
+    PrivateIn(Name, ExprId),
+    Logical(LogicalOp, ExprId, ExprId),
+    /// Only a plain assignment can have a destructuring target.
+    Assign {
+        op: AssignOp,
+        target: PatternId,
+        value: ExprId,
+    },
+    Conditional(ExprId, ExprId, ExprId),
+    Call {
+        callee: ExprId,
+        arguments: Vec<Element>,
+        optional: bool,
+    },
+    New {
+        callee: ExprId,
+        arguments: Vec<Element>,
+    },
+    Member {
+        object: ExprId,
+        name: Name,
+        optional: bool,
+    },
+    PrivateMember {
+        object: ExprId,
+        name: Name,
+        optional: bool,
+    },
+    Index {
+        object: ExprId,
+        index: ExprId,
+        optional: bool,
+    },
+    SuperMember(Name),
+    SuperIndex(ExprId),
+    SuperCall(Vec<Element>),
+    ImportCall {
+        specifier: ExprId,
+        options: Option<ExprId>,
+    },
+    /// Everything a `?.` inside short-circuits.
+    OptionalChain(ExprId),
+    Sequence(Vec<ExprId>),
+    Yield {
+        argument: Option<ExprId>,
+        delegate: bool,
+    },
+    Await(ExprId),
+    Paren(ExprId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PatternElement {
+    pub target: PatternId,
+    pub default: Option<ExprId>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    /// A name being declared.
+    Binding(Name),
+    /// An assignment to an existing variable or property.
+    Target(ExprId),
+    Array {
+        items: Vec<Option<PatternElement>>,
+        rest: Option<PatternId>,
+    },
+    Object {
+        properties: Vec<(PropertyName, PatternElement)>,
+        rest: Option<PatternId>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarKind {
+    Var,
+    Let,
+    Const,
+    Using,
+    AwaitUsing,
+}
+
+#[derive(Clone, Debug)]
+pub enum ForInit {
+    None,
+    Expr(ExprId),
+    Declaration(StmtId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ForTarget {
+    Assign(PatternId),
+    Declare { kind: VarKind, pattern: PatternId, initializer: Option<ExprId> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Case {
+    pub test: Option<ExprId>,
+    pub body: Vec<StmtId>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Empty,
+    Expr(ExprId),
+    Declare {
+        kind: VarKind,
+        declarations: Vec<(PatternId, Option<ExprId>)>,
+    },
+    /// `annex_b` functions in blocks also assign a `var` of the same name.
+    Function {
+        function: FunctionId,
+        annex_b: bool,
+    },
+    Class(ClassId),
+    Return(Option<ExprId>),
+    If {
+        test: ExprId,
+        consequent: StmtId,
+        alternate: Option<StmtId>,
+    },
+    For {
+        scope: ScopeId,
+        init: ForInit,
+        test: Option<ExprId>,
+        update: Option<ExprId>,
+        body: StmtId,
+    },
+    ForIn {
+        scope: ScopeId,
+        target: ForTarget,
+        object: ExprId,
+        body: StmtId,
+    },
+    ForOf {
+        scope: ScopeId,
+        target: ForTarget,
+        iterable: ExprId,
+        body: StmtId,
+        is_await: bool,
+    },
+    While {
+        test: ExprId,
+        body: StmtId,
+    },
+    DoWhile {
+        body: StmtId,
+        test: ExprId,
+    },
+    Break(Option<Name>),
+    Continue(Option<Name>),
+    Throw(ExprId),
+    Try {
+        block: StmtId,
+        catch: Option<Catch>,
+        finalizer: Option<StmtId>,
+    },
+    Switch {
+        scope: ScopeId,
+        discriminant: ExprId,
+        cases: Vec<Case>,
+    },
+    Labeled(Name, StmtId),
+    Block {
+        scope: ScopeId,
+        body: Vec<StmtId>,
+    },
+    With {
+        scope: ScopeId,
+        object: ExprId,
+        body: StmtId,
+    },
+    ExportDefault(ExprId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Catch {
+    pub scope: ScopeId,
+    pub parameter: Option<PatternId>,
+    pub body: StmtId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FunctionKind {
+    /// The top level of a script, module or eval.
+    Script,
+    Module,
+    Eval,
+    Normal,
+    Arrow,
+    Method,
+    Getter,
+    Setter,
+    Constructor,
+    DerivedConstructor,
+    /// Runs field initializers or a static block with `this` as the target.
+    ClassInit,
+}
+
+#[derive(Clone, Debug)]
+pub enum Body {
+    Statements(Vec<StmtId>),
+    Expr(ExprId),
+    /// Field definitions, for `ClassInit` functions.
+    Fields(Vec<FieldInit>),
+    /// A class without an explicit constructor.
+    DefaultConstructor,
+}
+
+#[derive(Clone, Debug)]
+pub enum FieldInit {
+    Field { name: FieldName, value: Option<ExprId>, at: u32 },
+    StaticBlock(FunctionId),
+    PrivateMethod { name: Name, kind: MethodKind, binding: Name },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum FieldName {
+    Static(Name),
+    Private(Name),
+    /// The class scope binding that holds the evaluated key.
+    Computed(Name),
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: Option<Name>,
+    pub kind: FunctionKind,
+    pub is_async: bool,
+    pub is_generator: bool,
+    pub strict: bool,
+    /// A function expression whose own name is in scope inside it.
+    pub binds_own_name: bool,
+    pub params: Vec<PatternElement>,
+    pub rest: Option<PatternId>,
+    pub body: Body,
+    pub scope: ScopeId,
+    /// Differs from `scope` when parameters have expressions.
+    pub body_scope: ScopeId,
+    pub start: u32,
+    pub end: u32,
+    /// A declaration, which exists before the statements around it have run.
+    pub is_hoisted: bool,
+    /// Where a sloppy direct `eval` in the function puts its variables.
+    pub eval_vars: Option<ScopeId>,
+}
+
+impl Function {
+    pub fn is_arrow(&self) -> bool {
+        self.kind == FunctionKind::Arrow
+    }
+
+    pub fn has_simple_params(&self, ast: &Ast) -> bool {
+        self.rest.is_none()
+            && self.params.iter().all(|p| p.default.is_none() && matches!(ast[p.target], Pattern::Binding(_)))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Member {
+    Method {
+        name: PropertyName,
+        function: FunctionId,
+        kind: MethodKind,
+        is_static: bool,
+    },
+    /// A private instance method, kept in the class scope until instances get it.
+    PrivateMethod {
+        name: Name,
+        function: FunctionId,
+        binding: Name,
+    },
+    /// Evaluates a computed field key and keeps it in the class scope.
+    FieldKey {
+        key: ExprId,
+        binding: Name,
+    },
+    /// An `accessor` field: a getter and setter over private storage.
+    Accessor {
+        name: PropertyName,
+        storage: Name,
+        is_static: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Class {
+    pub name: Option<Name>,
+    pub scope: ScopeId,
+    pub heritage: Option<ExprId>,
+    pub constructor: FunctionId,
+    pub members: Vec<Member>,
+    pub instance_init: Option<FunctionId>,
+    pub static_init: Option<FunctionId>,
+    pub private_names: Vec<Name>,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportName {
+    Name(Name),
+    Namespace,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportEntry {
+    pub request: u32,
+    pub name: ImportName,
+    pub local: Name,
+}
+
+/// What a module imports and exports, from its syntax alone.
+#[derive(Clone, Debug, Default)]
+pub struct ModuleInfo {
+    /// Specifiers with their `type` attribute, if any.
+    pub requests: Vec<(Name, Option<Name>)>,
+    pub imports: Vec<ImportEntry>,
+    /// Exported name to local name.
+    pub local_exports: Vec<(Name, Name)>,
+    pub indirect_exports: Vec<(Name, u32, ImportName)>,
+    pub star_exports: Vec<u32>,
+    pub has_top_level_await: bool,
+}

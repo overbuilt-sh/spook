@@ -1,0 +1,342 @@
+use crate::syntax::ast::{BinaryOp, MethodKind};
+
+/// How a finished `yield` was resumed, as pushed above the value sent in.
+pub const RESUME_NEXT: f64 = 0.0;
+pub const RESUME_THROW: f64 = 1.0;
+pub const RESUME_RETURN: f64 = 2.0;
+
+/// Why a `finally` block runs. Larger numbers stand for jumps out of the `try`.
+pub const FINALLY_NORMAL: i32 = 0;
+pub const FINALLY_THROW: i32 = 1;
+
+/// One instruction of the stack machine.
+///
+/// Comments show the operand stack before and after, top last. Jump targets
+/// are absolute instruction indices. Iterators live in three locals from
+/// `slot`: the object, its `next` method, and whether it is finished.
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Const(u32),
+    Int(i32),
+    Undefined,
+    Null,
+    True,
+    False,
+    Empty,
+
+    /// `a -> `
+    Pop,
+    /// `a -> a a`
+    Dup,
+    /// `a b -> a b a b`
+    Dup2,
+    /// `a b -> b a`
+    Swap,
+    /// `a b c -> c a b`
+    Rot3,
+    /// `a b c d -> d a b c`
+    Rot4,
+    /// `a b -> b`
+    Nip,
+
+    LoadLocal(u32),
+    /// `a -> `
+    StoreLocal(u32),
+    LoadEnv {
+        depth: u16,
+        slot: u32,
+    },
+    /// `a -> `
+    StoreEnv {
+        depth: u16,
+        slot: u32,
+    },
+    /// An imported variable.
+    LoadReference {
+        depth: u16,
+        slot: u32,
+    },
+    /// Throws unless the top of the stack is initialized. Names the variable.
+    CheckInitialized(u32),
+    /// The same for `this` in derived constructors.
+    CheckThis,
+    /// Throws because of an assignment to a constant.
+    ThrowConstant(u32),
+    /// Enters a new environment filled from a template.
+    PushEnv(u32),
+    PopEnv,
+    /// Replaces the environment by a copy, for the next loop iteration.
+    CopyEnv,
+
+    LoadGlobal(u32),
+    LoadGlobalOrUndefined(u32),
+    /// `a -> `
+    StoreGlobal(u32),
+    /// `a -> `
+    InitGlobalLexical(u32),
+    DeclareGlobalVar(u32),
+    /// `function -> `
+    DeclareGlobalFunction(u32),
+    DeclareEvalVar {
+        depth: u16,
+        name: u32,
+    },
+
+    /// Looks a name up in `with` objects. `-> object | Empty`
+    ResolveDynamic(u32),
+    /// `object -> value`
+    LoadDynamic(u32),
+    /// `object -> function this`
+    LoadDynamicCallee(u32),
+    /// `object value -> `
+    StoreDynamic(u32),
+    /// `object -> bool`
+    DeleteDynamic(u32),
+    /// `name -> bool`, for names that are not variables of a function.
+    DeleteGlobal(u32),
+
+    LoadThis,
+    LoadCallee,
+    LoadNewTarget,
+    LoadGlobalThis,
+
+    /// `object -> value`
+    GetProperty(u32),
+    /// `object -> function object`
+    GetMethod(u32),
+    /// `object value -> value`
+    SetProperty(u32),
+    /// `object key -> value`
+    GetIndex,
+    /// `object key -> function object`
+    GetIndexMethod,
+    /// `object key value -> value`
+    SetIndex,
+    /// `object key -> object key`, with the key ready for repeated use.
+    PrepareIndex,
+    /// `object key -> bool`
+    DeleteIndex,
+    /// `function -> base`: where `super.name` in the function is looked up.
+    SuperBase,
+    /// `this key base -> value`
+    GetSuper,
+    /// `this key base value -> value`
+    SetSuper,
+    /// `object name -> value`
+    GetPrivate,
+    /// `object name value -> value`
+    SetPrivate,
+    /// `object name -> bool`
+    HasPrivate,
+    /// `object name value -> object`
+    DefinePrivate,
+    /// `object name function -> object`
+    DefinePrivateMethod(MethodKind),
+    NewPrivateName(u32),
+
+    NewObject,
+    NewArray,
+    /// `object value -> object`
+    DefineField(u32),
+    /// `object key value -> object`
+    DefineIndex,
+    /// `object key function -> object`, also making `object` the home object.
+    DefineMethod {
+        kind: MethodKind,
+        enumerable: bool,
+    },
+    /// `object key name -> object`: a getter and setter for a private field.
+    DefineAccessorField,
+    /// `object value -> object`
+    SetPrototype,
+    /// `object source -> object`
+    CopyProperties,
+    /// `source key... -> rest`
+    ObjectRest(u32),
+    /// `array value -> array`
+    ArrayPush,
+    ArrayHole,
+    /// `array iterable -> array`
+    ArraySpread,
+    /// `a -> key`
+    ToPropertyKey,
+
+    Closure(u32),
+    /// `key function -> key function`, or with `under`, `key class prototype`.
+    NameFromKey {
+        under: bool,
+    },
+    /// `superclass -> prototype-parent constructor-parent`
+    ClassHeritage,
+    ClassDefaults,
+    /// `prototype-parent constructor-parent -> constructor prototype`
+    CreateClass(u32),
+    /// `constructor prototype function -> constructor prototype`
+    SetInstanceInit,
+    /// `object function -> object function`: sets the home object.
+    SetHome,
+
+    /// `function this argument... -> value`
+    Call(u32),
+    /// `function this array -> value`
+    CallSpread,
+    /// `function argument... -> object`
+    New(u32),
+    /// `function array -> object`
+    NewSpread,
+    /// `active-function -> parent`
+    SuperConstructor,
+    /// `parent new.target array -> object`
+    SuperCall,
+    /// Passes all arguments on to the parent constructor.
+    DefaultSuperCall,
+    /// `object this -> object`: throws if `this` was initialized already.
+    CheckSuperOnce,
+    /// `this constructor -> this initializer this`, or jumps without one: `-> this`
+    LoadFieldInit(u32),
+    /// A call that is `eval` if the function turns out to be. Has an eval scope.
+    CallEval {
+        count: u16,
+        scope: u32,
+    },
+    CallEvalSpread(u32),
+    /// `value this -> result` of a derived constructor.
+    Not,
+    Negate,
+    ToNumber,
+    ToNumeric,
+    BitNot,
+    Typeof,
+    Increment,
+    Decrement,
+    /// Adds one to a local in place.
+    IncrementLocal(u32),
+    ToString,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Binary(BinaryOp),
+    Lt,
+    StrictEq,
+
+    Jump(u32),
+    /// Jumps backwards. A safe point for collection and interruption.
+    Loop(u32),
+    /// `a -> `
+    JumpIfFalse(u32),
+    /// `a -> `
+    JumpIfTrue(u32),
+    /// `a -> a`, or falls through: `a -> `
+    JumpIfFalseKeep(u32),
+    JumpIfTrueKeep(u32),
+    JumpUnlessNullishKeep(u32),
+    /// `a -> a`, or falls through if undefined: `a -> `
+    JumpUnlessUndefinedKeep(u32),
+    /// `nullish -> ` when jumping, otherwise `a -> a`
+    JumpIfNullishPop(u32),
+    /// `nullish this -> ` when jumping, otherwise `function this -> function this`
+    JumpIfCalleeNullish(u32),
+    /// `Empty -> ` when jumping, otherwise `a -> a`
+    JumpIfEmptyPop(u32),
+    /// `Empty a -> a` when jumping, otherwise `object a -> object a`
+    JumpIfBaseEmpty(u32),
+    /// `a b -> `: jumps unless the comparison holds.
+    JumpUnless {
+        op: BinaryOp,
+        target: u32,
+    },
+
+    Return,
+    /// `value this -> `: returns from the constructor of a derived class.
+    ReturnDerived,
+    Throw,
+    /// `message -> `
+    ThrowError(ErrorCode),
+    /// Catches exceptions at the target: `-> exception`
+    PushTry(u32),
+    PopTry,
+    /// Continues throwing if the `finally` in these two locals was entered by a throw.
+    EndFinally(u32),
+    /// Throws a TypeError for undefined and null.
+    CheckCoercible,
+
+    /// `iterable -> `
+    GetIterator(u32),
+    GetAsyncIterator(u32),
+    /// Pushes the next value or jumps.
+    IteratorStep {
+        slot: u16,
+        target: u32,
+    },
+    /// Pushes the next value, or undefined once finished.
+    IteratorValue(u32),
+    /// Pushes an array with the remaining values.
+    IteratorRest(u32),
+    IteratorClose(u32),
+    /// `exception -> !`: closes the iterator, ignoring errors, and rethrows.
+    IteratorCloseThrow(u32),
+    /// Calls `next`. `-> result`
+    IteratorNext(u32),
+    /// Calls `return`. `-> result | Empty`
+    IteratorReturn(u32),
+    /// `result -> value`, or jumps when done.
+    IteratorResult {
+        slot: u16,
+        target: u32,
+    },
+    /// Throws unless the top is an object.
+    CheckObject,
+    /// `a -> object`
+    ToObject,
+    /// `object -> `
+    GetForIn(u32),
+    ForInStep {
+        slot: u16,
+        target: u32,
+    },
+
+    /// Makes the generator object and returns it to the caller.
+    InitialYield,
+    /// `value -> value how`
+    Yield,
+    /// The same, passing an iterator result through as it is.
+    YieldResult,
+    /// `value how -> value`: jumps on next, throws on throw, falls through on return.
+    AfterYield(u32),
+    /// `value -> value`
+    Await,
+    /// One step of `yield*`, with the resumption in `slot + 3` (how) and `slot + 4`.
+    /// `-> result | Empty`
+    DelegateCall(u32),
+    /// `result -> result`, or jumps with the final value: `result -> value`
+    DelegateDone(u32),
+    /// `result -> value`
+    IteratorResultValue,
+
+    CreateArguments,
+    CreateRest(u32),
+    TemplateObject(u32),
+    RegExp(u32),
+    /// `specifier options -> promise`
+    ImportCall,
+    ImportMeta,
+
+    NewDisposableStack,
+    /// `value -> `: remembers a `using` value in the stack in the local.
+    AddDisposable {
+        slot: u32,
+        is_async: bool,
+    },
+    /// Disposes of the resources in `slot`, with the pending completion in
+    /// `slot + 1`. Pushes something to await, or Empty when finished.
+    DisposeStep(u32),
+    /// `exception -> `
+    DisposeError(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    DeleteSuper,
+    AssignToCall,
+}

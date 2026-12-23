@@ -1,0 +1,547 @@
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+
+use super::map::MapData;
+use super::shape::{Flags, ShapeId};
+use super::{Atom, BigIntId, EnvironmentId, ObjectId, StringId};
+use crate::compiler::Code;
+use crate::hash::FastMap;
+use crate::host::HostClass;
+use crate::regexp::Program;
+use crate::string::JsString;
+use crate::value::Value;
+use crate::vm::{NativeFunction, SavedFrame};
+
+/// Array holes beyond this many are kept in a map instead.
+const MAX_GAP: usize = 1 << 12;
+
+/// Properties whose key is an array index.
+#[derive(Debug)]
+pub enum Elements {
+    /// Holes are `Value::Empty`. All elements share one set of flags.
+    Dense(Vec<Value>, Flags),
+    Sparse(BTreeMap<u32, (Value, Flags)>),
+}
+
+impl Default for Elements {
+    fn default() -> Self {
+        Self::Dense(Vec::new(), Flags::ALL)
+    }
+}
+
+impl Elements {
+    pub fn from_vec(values: Vec<Value>) -> Self {
+        Self::Dense(values, Flags::ALL)
+    }
+
+    #[inline]
+    pub fn get(&self, index: u32) -> Option<(Value, Flags)> {
+        match self {
+            Self::Dense(values, flags) => {
+                values.get(index as usize).filter(|v| !v.is_empty()).map(|v| (*v, *flags))
+            }
+            Self::Sparse(map) => map.get(&index).copied(),
+        }
+    }
+
+    /// Adds or replaces an element together with its flags.
+    pub fn insert(&mut self, index: u32, value: Value, flags: Flags) {
+        if let Self::Dense(values, dense_flags) = self {
+            let at = index as usize;
+            if (flags == *dense_flags || (values.is_empty() && !flags.is_accessor()))
+                && at <= values.len() + MAX_GAP.max(values.len())
+            {
+                *dense_flags = flags;
+                if at >= values.len() {
+                    values.resize(at, Value::Empty);
+                    values.push(value);
+                } else {
+                    values[at] = value;
+                }
+                return;
+            }
+        }
+        self.sparse().insert(index, (value, flags));
+    }
+
+    /// Converts to the sparse form.
+    pub fn sparse(&mut self) -> &mut BTreeMap<u32, (Value, Flags)> {
+        if let Self::Dense(values, flags) = self {
+            let flags = *flags;
+            let present = values.iter().enumerate().filter(|(_, v)| !v.is_empty());
+            let map = present.map(|(i, v)| (i as u32, (*v, flags))).collect();
+            *self = Self::Sparse(map);
+        }
+        match self {
+            Self::Sparse(map) => map,
+            Self::Dense(..) => unreachable!("just converted"),
+        }
+    }
+
+    pub fn remove(&mut self, index: u32) {
+        match self {
+            Self::Dense(values, _) => {
+                if index as usize + 1 == values.len() {
+                    values.pop();
+                } else if let Some(value) = values.get_mut(index as usize) {
+                    *value = Value::Empty;
+                }
+            }
+            Self::Sparse(map) => {
+                map.remove(&index);
+            }
+        }
+    }
+
+    /// Present indices in ascending order.
+    pub fn indices(&self) -> Vec<u32> {
+        match self {
+            Self::Dense(values, _) => {
+                values.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32).collect()
+            }
+            Self::Sparse(map) => map.keys().copied().collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Dense(values, _) => values.iter().all(|v| v.is_empty()),
+            Self::Sparse(map) => map.is_empty(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Object {
+    pub shape: ShapeId,
+    pub slots: Vec<Value>,
+    pub elements: Elements,
+    pub kind: Kind,
+    pub extensible: bool,
+    /// Some shape has this object as its prototype.
+    pub is_prototype: bool,
+}
+
+impl Default for Object {
+    fn default() -> Self {
+        Self::new(ShapeId::DANGLING, Kind::Ordinary)
+    }
+}
+
+impl Object {
+    pub fn new(shape: ShapeId, kind: Kind) -> Self {
+        Self {
+            shape,
+            slots: Vec::new(),
+            elements: Elements::default(),
+            kind,
+            extensible: true,
+            is_prototype: false,
+        }
+    }
+
+    /// Whether property lookups must go through the object's own rules, so that
+    /// they cannot be cached.
+    pub fn is_exotic(&self) -> bool {
+        matches!(self.kind, Kind::Proxy(_) | Kind::Host(_) | Kind::Namespace(_) | Kind::TypedArray(_))
+    }
+
+    pub fn is_callable(&self) -> bool {
+        match &self.kind {
+            Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => true,
+            Kind::Proxy(proxy) => proxy.callable,
+            _ => false,
+        }
+    }
+}
+
+/// What an object is beyond its properties: its internal slots.
+#[derive(Debug, Default)]
+pub enum Kind {
+    #[default]
+    Ordinary,
+    Array {
+        length: u32,
+        length_writable: bool,
+    },
+    Closure(Box<Closure>),
+    Native(Box<Native>),
+    Bound(Box<Bound>),
+    /// With the functions that were running when it was made.
+    Error(Rc<str>),
+    Boolean(bool),
+    Number(f64),
+    String(StringId),
+    Symbol(Atom),
+    BigInt(BigIntId),
+    Date(f64),
+    RegExp(Box<RegExp>),
+    Map(Box<MapData>),
+    Set(Box<MapData>),
+    WeakMap(Box<FastMap<WeakKey, Value>>),
+    WeakSet(Box<FastMap<WeakKey, Value>>),
+    WeakRef(Option<WeakKey>),
+    FinalizationRegistry(Box<FinalizationRegistry>),
+    Promise(Box<Promise>),
+    Proxy(Proxy),
+    Generator(Box<Coroutine>),
+    ArrayBuffer(Box<Buffer>),
+    TypedArray(Box<View>),
+    DataView(Box<View>),
+    /// Sloppy functions share parameters with `arguments`; others have no mapping.
+    Arguments(Option<Box<MappedArguments>>),
+    /// The getter and setter of one accessor property. Never visible to scripts.
+    Accessor {
+        get: Value,
+        set: Value,
+    },
+    /// An imported variable. Never visible to scripts.
+    Reference {
+        environment: EnvironmentId,
+        slot: u32,
+    },
+    Namespace(Box<Namespace>),
+    ArrayIterator(Box<ArrayIterator>),
+    StringIterator {
+        string: StringId,
+        position: usize,
+    },
+    MapIterator(MapIterator),
+    RegExpStringIterator(Box<RegExpStringIterator>),
+    ForIn(Box<ForIn>),
+    /// An `Iterator.prototype` helper such as `map`.
+    IteratorHelper(Box<IteratorHelper>),
+    /// Wraps another iterator: its object and its `next` method.
+    WrappedIterator {
+        iterator: Value,
+        next: Value,
+    },
+    AsyncFromSyncIterator {
+        iterator: Value,
+        next: Value,
+    },
+    DisposableStack(Box<DisposableStack>),
+    /// `JSON.rawJSON`
+    RawJson,
+    Host(Host),
+}
+
+#[derive(Debug)]
+pub struct Closure {
+    pub code: Rc<Code>,
+    pub environment: Option<EnvironmentId>,
+    pub home: Option<ObjectId>,
+    /// Runs on each new instance, for class constructors with fields.
+    pub instance_init: Option<ObjectId>,
+    pub realm: u32,
+}
+
+pub struct Native {
+    pub function: NativeFunction,
+    pub is_constructor: bool,
+    /// Values the function closes over.
+    pub captures: Vec<Value>,
+    pub realm: u32,
+}
+
+impl std::fmt::Debug for Native {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Native").field("captures", &self.captures).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub struct Bound {
+    pub target: ObjectId,
+    pub this: Value,
+    pub arguments: Vec<Value>,
+}
+
+#[derive(Debug)]
+pub struct RegExp {
+    pub source: JsString,
+    pub flags: JsString,
+    pub program: Rc<Program>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeakKey {
+    Object(ObjectId),
+    Symbol(Atom),
+}
+
+impl From<WeakKey> for Value {
+    fn from(key: WeakKey) -> Self {
+        match key {
+            WeakKey::Object(id) => Self::Object(id),
+            WeakKey::Symbol(atom) => Self::Symbol(atom),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FinalizationRegistry {
+    pub cleanup: Value,
+    pub cells: Vec<FinalizationCell>,
+    /// Held values of targets that are gone, waiting for the callback.
+    pub ready: Vec<Value>,
+}
+
+#[derive(Debug)]
+pub struct FinalizationCell {
+    pub target: WeakKey,
+    pub held: Value,
+    pub token: Option<WeakKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromiseState {
+    Pending,
+    Fulfilled,
+    Rejected,
+}
+
+#[derive(Debug)]
+pub struct Promise {
+    pub state: PromiseState,
+    pub result: Value,
+    pub reactions: Vec<Reaction>,
+    pub is_handled: bool,
+}
+
+/// `PromiseCapability`
+#[derive(Clone, Copy, Debug)]
+pub struct Capability {
+    pub promise: Value,
+    pub resolve: Value,
+    pub reject: Value,
+}
+
+/// What to do when a promise settles.
+#[derive(Clone, Copy, Debug)]
+pub enum Reaction {
+    Then {
+        capability: Option<Capability>,
+        on_fulfilled: Value,
+        on_rejected: Value,
+    },
+    /// Resume an async function or generator.
+    Await(ObjectId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Proxy {
+    /// `None` once revoked.
+    pub parts: Option<(ObjectId, ObjectId)>,
+    pub callable: bool,
+    pub constructor: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoroutineState {
+    Start,
+    Suspended,
+    Running,
+    /// An async generator that is waiting before it answers a `return`.
+    AwaitingReturn,
+    Done,
+}
+
+/// The value sent into, or the way out of, a suspended function.
+#[derive(Clone, Copy, Debug)]
+pub enum Completion {
+    Normal(Value),
+    Throw(Value),
+    Return(Value),
+}
+
+impl Completion {
+    pub fn value(self) -> Value {
+        match self {
+            Self::Normal(v) | Self::Throw(v) | Self::Return(v) => v,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoroutineKind {
+    Generator,
+    Async,
+    AsyncGenerator,
+}
+
+/// A generator, or the running state of an async function.
+#[derive(Debug)]
+pub struct Coroutine {
+    pub kind: CoroutineKind,
+    pub state: CoroutineState,
+    pub frame: Option<Box<SavedFrame>>,
+    /// The promise of an async function.
+    pub promise: Option<ObjectId>,
+    /// Requests to an async generator, oldest first.
+    pub queue: VecDeque<(Completion, Capability)>,
+}
+
+/// Bytes shared by every view on them, and by the host or WebAssembly.
+pub type SharedBytes = Rc<RefCell<Vec<u8>>>;
+
+#[derive(Debug)]
+pub struct Buffer {
+    /// `None` once detached.
+    pub bytes: Option<SharedBytes>,
+    /// Set for resizable buffers.
+    pub max_length: Option<usize>,
+    pub is_shared: bool,
+    pub is_immutable: bool,
+    /// The host manages the memory, so scripts may not detach it.
+    pub is_pinned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElementType {
+    I8,
+    U8,
+    U8Clamped,
+    I16,
+    U16,
+    I32,
+    U32,
+    F16,
+    F32,
+    F64,
+    I64,
+    U64,
+}
+
+/// A typed array or `DataView`.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub buffer: ObjectId,
+    pub offset: usize,
+    /// In elements. `None` follows the length of a resizable buffer.
+    pub length: Option<usize>,
+    pub element: ElementType,
+}
+
+#[derive(Debug)]
+pub struct MappedArguments {
+    pub environment: EnvironmentId,
+    /// The parameter slot of each argument that is still connected.
+    pub slots: Vec<Option<u32>>,
+}
+
+#[derive(Debug)]
+pub struct Namespace {
+    pub module: u32,
+    /// Sorted by name.
+    pub exports: Vec<(Atom, EnvironmentId, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IterationKind {
+    Keys,
+    Values,
+    Entries,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayIterator {
+    /// `None` once finished.
+    pub target: Option<ObjectId>,
+    pub index: u64,
+    pub kind: IterationKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MapIterator {
+    pub map: Option<ObjectId>,
+    pub position: usize,
+    pub kind: IterationKind,
+    pub is_set: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RegExpStringIterator {
+    pub regexp: ObjectId,
+    pub string: StringId,
+    pub global: bool,
+    pub unicode: bool,
+    pub done: bool,
+}
+
+/// The state of a `for-in` loop.
+#[derive(Debug)]
+pub struct ForIn {
+    pub object: Option<ObjectId>,
+    pub keys: Vec<super::PropertyKey>,
+    pub position: usize,
+    pub visited: crate::hash::FastSet<super::PropertyKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelperKind {
+    Map,
+    Filter,
+    Take,
+    Drop,
+    FlatMap,
+    Concat,
+    Zip,
+}
+
+#[derive(Debug)]
+pub struct IteratorHelper {
+    pub kind: HelperKind,
+    pub iterator: Value,
+    pub next: Value,
+    pub function: Value,
+    /// Calls so far, or what is left to take or drop.
+    pub counter: f64,
+    /// The iterator `flatMap` or `concat` is inside of.
+    pub inner: Option<(Value, Value)>,
+    /// What `concat` still has to visit, as iterable and method pairs, or the state of `zip`.
+    pub rest: Vec<Value>,
+    pub mode: u8,
+    pub started: bool,
+    pub running: bool,
+    pub done: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct DisposableStack {
+    pub is_async: bool,
+    pub disposed: bool,
+    pub resources: Vec<Resource>,
+    /// An `await using` of null still has to wait once.
+    pub needs_await: bool,
+    pub has_awaited: bool,
+}
+
+/// One value to dispose of and how.
+#[derive(Clone, Copy, Debug)]
+pub struct Resource {
+    pub value: Value,
+    pub method: Value,
+    pub is_async: bool,
+    /// Pass the value as argument instead of as `this`.
+    pub as_argument: bool,
+    /// The method is a synchronous one used by an `await using`.
+    pub ignores_result: bool,
+}
+
+/// An object the host defines, such as a DOM node.
+#[derive(Clone)]
+pub struct Host {
+    pub class: Rc<dyn HostClass>,
+    /// Whatever the host needs to find its side of the object.
+    pub id: u64,
+    pub data: Option<Rc<dyn Any>>,
+}
+
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Host({})", self.id)
+    }
+}

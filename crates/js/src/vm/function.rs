@@ -1,0 +1,315 @@
+//! Functions and classes as objects: creation, names, `super` and private members.
+
+use super::*;
+use crate::heap::{Atom, AtomKind, Closure};
+use crate::syntax::ast::MethodKind;
+
+impl Vm {
+    /// A function object without any properties, to run a program's top level.
+    pub(crate) fn bare_closure(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> Value {
+        let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
+        self.heap.new_object(None, Kind::Closure(Box::new(closure))).into()
+    }
+
+    pub(crate) fn new_function(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> ObjectId {
+        let intrinsics = self.intrinsics();
+        let prototype = match (code.is_generator, code.is_async) {
+            (false, false) => intrinsics.function_prototype,
+            (false, true) => intrinsics.async_function_prototype,
+            (true, false) => intrinsics.generator_function_prototype,
+            (true, true) => intrinsics.async_generator_function_prototype,
+        };
+        let has_prototype = code.is_generator || code.is_constructor();
+        let (length, name) = (code.length, code.name);
+        let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
+        let function = self.heap.new_object(Some(prototype), Kind::Closure(Box::new(closure)));
+        let names = self.names;
+        self.heap.add_property(function, names.length, Value::from(length), Flags::CONFIGURABLE);
+        let name = self.heap.key_value(name.into());
+        self.heap.add_property(function, names.name, name, Flags::CONFIGURABLE);
+        if has_prototype {
+            // Most functions never need it, so it is made on first use.
+            self.heap.add_property(function, names.prototype, Value::Empty, Flags::WRITABLE);
+        }
+        function
+    }
+
+    /// Creates a class from its constructor. Returns it and its `prototype`.
+    pub(crate) fn new_class(
+        &mut self,
+        code: Rc<Code>,
+        environment: Option<EnvironmentId>,
+        parent: Value,
+        prototype_parent: Value,
+    ) -> [Value; 2] {
+        let names = self.names;
+        let prototype = self.heap.new_object(prototype_parent.as_object(), Kind::Ordinary);
+        let (length, name) = (code.length, code.name);
+        let closure =
+            Closure { code, environment, home: Some(prototype), instance_init: None, realm: self.realm };
+        let class = self.heap.new_object(parent.as_object(), Kind::Closure(Box::new(closure)));
+        self.heap.add_property(class, names.length, Value::from(length), Flags::CONFIGURABLE);
+        let name = self.heap.key_value(name.into());
+        self.heap.add_property(class, names.name, name, Flags::CONFIGURABLE);
+        self.heap.add_property(class, names.prototype, prototype.into(), Flags::NONE);
+        self.heap.add_property(prototype, names.constructor, class.into(), Flags::HIDDEN);
+        [class.into(), prototype.into()]
+    }
+
+    /// Checks what follows `extends`. Returns the parent of the new prototype.
+    pub(crate) fn class_parent(&mut self, parent: Value) -> JsResult {
+        if parent == Value::Null {
+            return Ok(Value::Null);
+        }
+        let Value::Object(object) = parent else { return self.bad_parent(parent) };
+        if !self.is_constructor(parent) {
+            return self.bad_parent(parent);
+        }
+        let prototype = self.get(object, self.names.prototype)?;
+        if prototype.is_object() || prototype == Value::Null {
+            return Ok(prototype);
+        }
+        self.throw_type("Class extends value does not have valid prototype property")
+    }
+
+    fn bad_parent(&mut self, parent: Value) -> JsResult {
+        let what = self.describe(parent);
+        self.throw_type(&format!("Class extends value {what} is not a constructor or null"))
+    }
+
+    /// `SetFunctionName`
+    pub(crate) fn name_function(&mut self, function: Value, key: Value, prefix: &str) -> JsResult<()> {
+        let Value::Object(function) = function else { return Ok(()) };
+        let name = match key {
+            Value::Symbol(atom) => {
+                let text = self.heap[atom].text.clone();
+                match self.heap[atom].kind {
+                    AtomKind::Symbol { has_description: true, .. } => {
+                        let mut out = crate::string::StringBuilder::new();
+                        out.push_str("[");
+                        out.push(&text);
+                        out.push_str("]");
+                        out.finish()
+                    }
+                    AtomKind::Symbol { .. } => JsString::empty(),
+                    _ => text,
+                }
+            }
+            key => self.to_js_string(key)?,
+        };
+        let name = if prefix.is_empty() {
+            name
+        } else {
+            let mut out = crate::string::StringBuilder::new();
+            out.push_str(prefix);
+            out.push(&name);
+            out.finish()
+        };
+        let name = self.new_js_string(name);
+        self.heap.put(function, self.names.name, name, Flags::CONFIGURABLE);
+        Ok(())
+    }
+
+    /// Sets the object whose prototype `super` refers to.
+    pub(crate) fn set_home(&mut self, function: Value, home: Value) {
+        if let Value::Object(function) = function
+            && let Kind::Closure(closure) = &mut self.heap[function].kind
+        {
+            closure.home = home.as_object();
+        }
+    }
+
+    // `super`.
+
+    /// `GetSuperBase`
+    pub(crate) fn home_prototype(&mut self, function: Value) -> JsResult<Option<ObjectId>> {
+        let home = match function {
+            Value::Object(f) => match &self.heap[f].kind {
+                Kind::Closure(closure) => closure.home,
+                _ => None,
+            },
+            _ => None,
+        };
+        home.map_or(Ok(None), |home| self.get_prototype_of(home))
+    }
+
+    pub(crate) fn get_super(&mut self, this: Value, key: Value, base: Value) -> JsResult {
+        let key = self.to_property_key(key)?;
+        match base {
+            Value::Object(prototype) => self.get_with(prototype, key, this),
+            _ => self.get_value(Value::Null, key),
+        }
+    }
+
+    pub(crate) fn set_super(
+        &mut self,
+        this: Value,
+        key: Value,
+        base: Value,
+        value: Value,
+        strict: bool,
+    ) -> JsResult<()> {
+        let key = self.to_property_key(key)?;
+        let Value::Object(prototype) = base else {
+            return self.throw_type("Cannot set properties of null");
+        };
+        if !self.set_with(prototype, key, value, this)? && strict {
+            return self.throw_read_only(key, this);
+        }
+        Ok(())
+    }
+
+    /// The constructor that `super()` calls in `function`.
+    pub(crate) fn super_constructor(&mut self, function: Value) -> JsResult {
+        let parent = match function {
+            Value::Object(function) => self.get_prototype_of(function)?,
+            _ => None,
+        };
+        Ok(parent.into())
+    }
+
+    pub(crate) fn check_super_constructor(&mut self, parent: Value) -> JsResult<()> {
+        if !self.is_constructor(parent) {
+            return self.throw_type("Super constructor is not a constructor");
+        }
+        Ok(())
+    }
+
+    // Private members are properties whose keys scripts cannot get hold of.
+
+    fn private_member(&mut self, object: Value, name: Value) -> JsResult<(ObjectId, Atom, usize, Flags)> {
+        let Value::Symbol(name) = name else { return self.throw_type("Not a private name") };
+        if let Value::Object(object) = object
+            && let Some((slot, flags)) = self.heap.find_property(object, name)
+        {
+            return Ok((object, name, slot, flags));
+        }
+        let name = self.heap[name].text.to_string();
+        self.throw_type(&format!(
+            "Cannot access private member {name} of an object whose class did not declare it"
+        ))
+    }
+
+    pub(crate) fn get_private(&mut self, object: Value, name: Value) -> JsResult {
+        let (id, name, slot, flags) = self.private_member(object, name)?;
+        let value = self.heap[id].slots[slot];
+        if !flags.is_accessor() {
+            return Ok(value);
+        }
+        if let Value::Object(pair) = value
+            && let Kind::Accessor { get, .. } = self.heap[pair].kind
+            && !get.is_undefined()
+        {
+            return self.call(get, object, &[]);
+        }
+        let name = self.heap[name].text.to_string();
+        self.throw_type(&format!("'{name}' was defined without a getter"))
+    }
+
+    pub(crate) fn set_private(&mut self, object: Value, name: Value, value: Value) -> JsResult<()> {
+        let (id, name, slot, flags) = self.private_member(object, name)?;
+        if flags.writable() {
+            self.heap[id].slots[slot] = value;
+            return Ok(());
+        }
+        if flags.is_accessor()
+            && let Value::Object(pair) = self.heap[id].slots[slot]
+            && let Kind::Accessor { set, .. } = self.heap[pair].kind
+            && !set.is_undefined()
+        {
+            self.call(set, object, &[value])?;
+            return Ok(());
+        }
+        let name = self.heap[name].text.to_string();
+        self.throw_type(&format!("Private member '{name}' is not writable"))
+    }
+
+    pub(crate) fn add_private(
+        &mut self,
+        object: Value,
+        name: Value,
+        value: Value,
+        flags: Flags,
+    ) -> JsResult<()> {
+        let (Value::Object(object), Value::Symbol(name)) = (object, name) else { return Ok(()) };
+        if self.heap.find_property(object, name).is_some() {
+            return self.throw_type("Cannot initialize the same private member twice on one object");
+        }
+        if !self.heap[object].extensible {
+            return self.throw_type("Cannot add a private member to an object that is not extensible");
+        }
+        self.heap.add_property(object, name, value, flags);
+        Ok(())
+    }
+
+    pub(crate) fn add_private_method(
+        &mut self,
+        object: Value,
+        name: Value,
+        function: Value,
+        kind: MethodKind,
+    ) -> JsResult<()> {
+        let prefix = match kind {
+            MethodKind::Method => "",
+            MethodKind::Get => "get ",
+            MethodKind::Set => "set ",
+        };
+        self.name_function(function, name, prefix)?;
+        self.set_home_if_unset(function, object);
+        let new = match kind {
+            MethodKind::Method => return self.add_private(object, name, function, Flags::NONE),
+            MethodKind::Get => (function, Value::Undefined),
+            MethodKind::Set => (Value::Undefined, function),
+        };
+        let (Value::Object(id), Value::Symbol(atom)) = (object, name) else { return Ok(()) };
+        // The other half may be there already.
+        if let Some((slot, _)) = self.heap.find_property(id, atom)
+            && let Value::Object(pair) = self.heap[id].slots[slot]
+            && let Kind::Accessor { get, set } = &mut self.heap[pair].kind
+        {
+            let half = if kind == MethodKind::Get { get } else { set };
+            if half.is_undefined() {
+                *half = function;
+                return Ok(());
+            }
+        }
+        let pair = self.heap.new_object(None, Kind::Accessor { get: new.0, set: new.1 });
+        self.add_private(object, name, pair.into(), Flags::ACCESSOR)
+    }
+
+    fn set_home_if_unset(&mut self, function: Value, home: Value) {
+        if let Value::Object(id) = function
+            && let Kind::Closure(closure) = &self.heap[id].kind
+            && closure.home.is_none()
+        {
+            self.set_home(function, home);
+        }
+    }
+
+    /// Defines the getter and setter of an `accessor` field.
+    pub(crate) fn define_accessor_field(
+        &mut self,
+        target: Value,
+        key: Value,
+        storage: Value,
+    ) -> JsResult<()> {
+        let Value::Object(object) = target else { return Ok(()) };
+        let get = self.new_closure(accessor_get, 0, vec![storage]);
+        let set = self.new_closure(accessor_set, 1, vec![storage]);
+        self.name_function(get, key, "get ")?;
+        self.name_function(set, key, "set ")?;
+        let key = self.to_property_key(key)?;
+        self.put_accessor(object, key, get, set, Flags::CONFIGURABLE);
+        Ok(())
+    }
+}
+
+fn accessor_get(vm: &mut Vm, call: &Call) -> JsResult {
+    vm.get_private(call.this, call.capture(vm, 0))
+}
+
+fn accessor_set(vm: &mut Vm, call: &Call) -> JsResult {
+    let value = call.arg(vm, 0);
+    vm.set_private(call.this, call.capture(vm, 0), value)?;
+    Ok(Value::Undefined)
+}

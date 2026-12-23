@@ -1,0 +1,321 @@
+//! Calling functions of all kinds.
+
+use super::*;
+use crate::heap::{Coroutine, CoroutineKind, CoroutineState, MappedArguments, Native};
+use crate::syntax::ast::FunctionKind;
+
+/// The most arguments one call can have.
+pub(crate) const MAX_ARGUMENTS: usize = 1 << 18;
+
+/// A host function that can hold state of its own.
+pub type HostFunction = dyn Fn(&mut Vm, &Call) -> JsResult;
+
+/// A function implemented by the engine or the host.
+#[derive(Clone)]
+pub enum NativeFunction {
+    Pointer(fn(&mut Vm, &Call) -> JsResult),
+    Shared(Rc<HostFunction>),
+}
+
+/// What a native function was called with. The arguments stay on the VM's
+/// stack, so they are safe from collection.
+#[derive(Clone, Copy, Debug)]
+pub struct Call {
+    pub this: Value,
+    /// Undefined unless called with `new`.
+    pub new_target: Value,
+    pub callee: ObjectId,
+    first: usize,
+    count: usize,
+}
+
+impl Call {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn is_construct(&self) -> bool {
+        !self.new_target.is_undefined()
+    }
+
+    /// The argument at `index`, or undefined.
+    #[inline]
+    pub fn arg(&self, vm: &Vm, index: usize) -> Value {
+        if index < self.count { vm.stack[self.first + index] } else { Value::Undefined }
+    }
+
+    pub fn args(&self, vm: &Vm) -> Vec<Value> {
+        vm.stack[self.first..self.first + self.count].to_vec()
+    }
+
+    /// The arguments from `start` on.
+    pub fn args_from(&self, vm: &Vm, start: usize) -> Vec<Value> {
+        vm.stack[self.first + start.min(self.count)..self.first + self.count].to_vec()
+    }
+
+    /// A value the native function closes over.
+    pub(crate) fn capture(&self, vm: &Vm, index: usize) -> Value {
+        match &vm.heap[self.callee].kind {
+            Kind::Native(native) => native.captures.get(index).copied().unwrap_or_default(),
+            _ => Value::Undefined,
+        }
+    }
+
+    pub(crate) fn set_capture(&self, vm: &mut Vm, index: usize, value: Value) {
+        if let Kind::Native(native) = &mut vm.heap[self.callee].kind
+            && let Some(capture) = native.captures.get_mut(index)
+        {
+            *capture = value;
+        }
+    }
+}
+
+impl Vm {
+    /// Calls `function` with the given `this` and arguments.
+    pub fn call(&mut self, function: Value, this: Value, arguments: &[Value]) -> JsResult {
+        if self.entries == 0 {
+            return self.enter(|vm| vm.call(function, this, arguments));
+        }
+        self.check_native_stack()?;
+        self.stack.push(function);
+        self.stack.push(this);
+        self.stack.extend_from_slice(arguments);
+        let result = self.call_on_stack(arguments.len(), Value::Undefined)?;
+        Ok(self.keep(result))
+    }
+
+    /// `new function(...arguments)`, with a separate `new.target`.
+    pub(crate) fn construct(&mut self, function: Value, arguments: &[Value], new_target: Value) -> JsResult {
+        self.check_native_stack()?;
+        self.stack.push(function);
+        self.stack.push(Value::Empty);
+        self.stack.extend_from_slice(arguments);
+        let result = self.call_on_stack(arguments.len(), new_target)?;
+        Ok(self.keep(result))
+    }
+
+    fn call_on_stack(&mut self, count: usize, new_target: Value) -> JsResult {
+        let depth = self.frames.len();
+        let height = self.stack.len() - count - 2;
+        let result = match self.begin_call(count, new_target) {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => self.run(depth, None),
+            Err(error) => Err(error),
+        };
+        self.stack.truncate(height);
+        result
+    }
+
+    /// Starts the call whose function, `this` and `count` arguments are on the
+    /// stack. Returns the result of a native function and removes them, or
+    /// pushes a frame for the interpreter to run.
+    pub(crate) fn begin_call(&mut self, mut count: usize, new_target: Value) -> JsResult<Option<Value>> {
+        loop {
+            let first = self.stack.len() - count;
+            let callee = self.stack[first - 2];
+            let Value::Object(function) = callee else { return self.not_callable(callee, new_target) };
+            match &self.heap[function].kind {
+                Kind::Closure(_) => {
+                    self.push_frame(function, count, new_target)?;
+                    return Ok(None);
+                }
+                Kind::Native(native) => {
+                    let Native { function: native_function, is_constructor, realm, .. } = &**native;
+                    if !new_target.is_undefined() && !is_constructor {
+                        return self.not_callable(callee, new_target);
+                    }
+                    let call =
+                        Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                    let outer = std::mem::replace(&mut self.realm, *realm);
+                    let result = match native_function {
+                        NativeFunction::Pointer(f) => f(self, &call),
+                        NativeFunction::Shared(f) => {
+                            let f = Rc::clone(f);
+                            f(self, &call)
+                        }
+                    };
+                    self.realm = outer;
+                    let result = result?;
+                    self.stack.truncate(first - 2);
+                    return Ok(Some(result));
+                }
+                Kind::Bound(bound) => {
+                    let target = Value::Object(bound.target);
+                    self.stack[first - 2] = target;
+                    if new_target.is_undefined() {
+                        self.stack[first - 1] = bound.this;
+                    }
+                    let arguments = bound.arguments.clone();
+                    count += arguments.len();
+                    self.stack.splice(first..first, arguments);
+                    // `new` on the bound function itself means `new` on the target.
+                    if new_target == callee {
+                        return self.begin_call(count, target);
+                    }
+                }
+                Kind::Proxy(proxy) if proxy.callable => {
+                    if !new_target.is_undefined() && !proxy.constructor {
+                        return self.not_callable(callee, new_target);
+                    }
+                    self.check_native_stack()?;
+                    let this = self.stack[first - 1];
+                    let arguments = self.stack[first..].to_vec();
+                    let result = if new_target.is_undefined() {
+                        self.proxy_call(function, this, &arguments)?
+                    } else {
+                        self.proxy_construct(function, &arguments, new_target)?
+                    };
+                    self.stack.truncate(first - 2);
+                    return Ok(Some(result));
+                }
+                _ => return self.not_callable(callee, new_target),
+            }
+        }
+    }
+
+    #[cold]
+    fn not_callable<T>(&mut self, callee: Value, new_target: Value) -> JsResult<T> {
+        let what = self.describe(callee);
+        let kind = if new_target.is_undefined() { "function" } else { "constructor" };
+        self.throw_type(&format!("{what} is not a {kind}"))
+    }
+
+    fn push_frame(&mut self, function: ObjectId, count: usize, new_target: Value) -> JsResult<()> {
+        let Kind::Closure(closure) = &self.heap[function].kind else { return Ok(()) };
+        let code = Rc::clone(&closure.code);
+        let (environment, realm) = (closure.environment, closure.realm);
+        let base = self.stack.len() - count;
+        let is_construct = !new_target.is_undefined();
+        if self.frames.len() >= self.limits.frames || self.stack.len() > MAX_STACK {
+            return self.throw_range("Maximum call stack size exceeded");
+        }
+        let caller_realm = std::mem::replace(&mut self.realm, realm);
+        if is_construct {
+            if !code.is_constructor() {
+                self.realm = caller_realm;
+                return self.not_callable(function.into(), new_target);
+            }
+            if code.kind != FunctionKind::DerivedConstructor {
+                let this = self.create_from(new_target, |i| i.object_prototype, Kind::Ordinary);
+                match this {
+                    Ok(this) => self.stack[base - 1] = this.into(),
+                    Err(error) => {
+                        self.realm = caller_realm;
+                        return Err(error);
+                    }
+                }
+            }
+        } else if code.is_class_constructor() {
+            let name = self.heap[code.name].text.to_string();
+            let error = self.throw_type(&format!("Class constructor {name} cannot be invoked without 'new'"));
+            self.realm = caller_realm;
+            return error;
+        } else if !code.strict {
+            match self.stack[base - 1] {
+                Value::Object(_) => {}
+                this if this.is_nullish() => {
+                    self.stack[base - 1] = self.realms[realm as usize].global_this.into();
+                }
+                this => self.stack[base - 1] = self.to_object(this)?.into(),
+            }
+        }
+
+        let mut arguments = Vec::new();
+        if code.keeps_arguments {
+            arguments = self.stack[base..].to_vec();
+        }
+        self.stack.truncate(base + code.param_count as usize);
+        self.stack.resize(base + code.local_count as usize, Value::Undefined);
+        let coroutine = (code.is_async && !code.is_generator).then(|| self.new_async_coroutine());
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            environment,
+            new_target,
+            arguments,
+            handlers: Vec::new(),
+            coroutine,
+            returns_promise: coroutine.is_some(),
+            is_construct,
+            caller_realm,
+        });
+        Ok(())
+    }
+
+    fn new_async_coroutine(&mut self) -> ObjectId {
+        let promise = self.new_promise();
+        self.heap.new_object(
+            None,
+            Kind::Generator(Box::new(Coroutine {
+                kind: CoroutineKind::Async,
+                state: CoroutineState::Running,
+                frame: None,
+                promise: Some(promise),
+                queue: VecDeque::new(),
+            })),
+        )
+    }
+
+    // Making functions.
+
+    pub(crate) fn new_native(
+        &mut self,
+        function: NativeFunction,
+        name: Value,
+        length: u32,
+        is_constructor: bool,
+        captures: Vec<Value>,
+    ) -> ObjectId {
+        let prototype = self.intrinsics().function_prototype;
+        let native = Native { function, is_constructor, captures, realm: self.realm };
+        let object = self.heap.new_object(Some(prototype), Kind::Native(Box::new(native)));
+        self.heap.add_property(object, self.names.length, Value::from(length), Flags::CONFIGURABLE);
+        self.heap.add_property(object, self.names.name, name, Flags::CONFIGURABLE);
+        object
+    }
+
+    /// An anonymous built-in function that closes over values.
+    pub(crate) fn new_closure(
+        &mut self,
+        function: fn(&mut Vm, &Call) -> JsResult,
+        length: u32,
+        captures: Vec<Value>,
+    ) -> Value {
+        let name = self.new_string("");
+        self.new_native(NativeFunction::Pointer(function), name, length, false, captures).into()
+    }
+
+    /// `CreateMappedArgumentsObject` and `CreateUnmappedArgumentsObject`
+    pub(crate) fn create_arguments(&mut self) -> Value {
+        let Some(frame) = self.frames.last() else { return Value::Undefined };
+        let (arguments, environment) = (frame.arguments.clone(), frame.environment);
+        let code = Rc::clone(&frame.code);
+        let callee = self.stack[frame.base - 2];
+        let count = arguments.len();
+        let mapped = match (&code.mapped_params, environment) {
+            (Some(slots), Some(environment)) => {
+                let slots: Vec<_> = slots.iter().copied().take(count).collect();
+                slots.iter().any(Option::is_some).then(|| Box::new(MappedArguments { environment, slots }))
+            }
+            _ => None,
+        };
+        let prototype = self.intrinsics().object_prototype;
+        let object = self.heap.new_object(Some(prototype), Kind::Arguments(mapped));
+        self.heap[object].elements = crate::heap::Elements::from_vec(arguments);
+        self.heap.put(object, self.names.length, Value::from(count), Flags::HIDDEN);
+        let values = self.intrinsics().array_values;
+        self.heap.put(object, self.names.sym_iterator, values.into(), Flags::HIDDEN);
+        if code.mapped_params.is_some() {
+            self.heap.put(object, self.names.callee, callee, Flags::HIDDEN);
+        } else {
+            let thrower = self.intrinsics().throw_type_error.into();
+            self.put_accessor(object, self.names.callee, thrower, thrower, Flags::NONE);
+        }
+        object.into()
+    }
+}

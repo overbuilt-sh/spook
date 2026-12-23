@@ -1,0 +1,19 @@
+[package]
+name = "spook-js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "JavaScript: parser, bytecode compiler, interpreter and built-ins"
+
+[lints]
+workspace = true
+
+[dependencies]
+icu_casemap.workspace = true
+icu_locale_core.workspace = true
+icu_properties.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+unicode-ident.workspace = true
+unicode-normalization.workspace = true

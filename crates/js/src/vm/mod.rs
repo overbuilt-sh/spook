@@ -1,0 +1,364 @@
+//! The virtual machine: runs bytecode and implements the semantics that the
+//! interpreter and the built-ins share.
+
+mod call;
+mod convert;
+mod coroutine;
+mod embed;
+mod error;
+mod eval;
+mod function;
+mod interpreter;
+mod iterator;
+mod jobs;
+mod module;
+mod names;
+mod object;
+mod operator;
+mod property;
+mod realm;
+mod scope;
+
+use std::any::Any;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+pub use call::{Call, NativeFunction};
+pub use coroutine::SavedFrame;
+pub use embed::Persistent;
+pub(crate) use error::ErrorKind;
+pub use error::{Error, JsResult};
+pub(crate) use eval::DynamicFunction;
+pub(crate) use iterator::IteratorRecord;
+pub(crate) use jobs::Job;
+pub use module::ModuleId;
+pub(crate) use names::Names;
+pub(crate) use object::{Descriptor, PreferredType};
+pub(crate) use operator::{power, wrap_bigint};
+pub use property::{Property, Slot};
+pub(crate) use realm::{Intrinsics, Lexical, Realm};
+
+use crate::compiler::Code;
+use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
+use crate::host::Hooks;
+use crate::stack::StackLimit;
+use crate::string::JsString;
+use crate::value::Value;
+
+/// What a runtime may use. Exceeding the stack throws a `RangeError`;
+/// exceeding the heap terminates the script.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub heap_bytes: usize,
+    /// Native stack for nested calls between scripts and built-ins.
+    pub native_stack_bytes: usize,
+    /// Nested script calls.
+    pub frames: usize,
+    /// Whether `Atomics.wait` may block the thread.
+    pub can_block: bool,
+    /// Collect at every n-th opportunity, to find missing roots. 0 is off.
+    pub stress_gc: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            heap_bytes: 2 << 30,
+            native_stack_bytes: 1 << 20,
+            frames: 10_000,
+            can_block: false,
+            stress_gc: 0,
+        }
+    }
+}
+
+/// Values the operand stack may hold.
+const MAX_STACK: usize = 4 << 20;
+/// How often a running script looks whether it should stop.
+const TICKS: u32 = 10_000;
+const MIN_COLLECT: usize = 16 << 20;
+
+/// An exception handler of a running function.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Handler {
+    target: u32,
+    /// Operand stack height, from the frame's base.
+    height: u32,
+    environment: Option<EnvironmentId>,
+}
+
+/// A running function. On the stack below `base` are the function and `this`.
+#[derive(Debug)]
+pub(crate) struct Frame {
+    pub code: Rc<Code>,
+    pub pc: usize,
+    pub base: usize,
+    pub environment: Option<EnvironmentId>,
+    pub new_target: Value,
+    /// All arguments, if the function needs more than its parameters.
+    pub arguments: Vec<Value>,
+    pub handlers: Vec<Handler>,
+    /// The generator or async function this is a part of.
+    pub coroutine: Option<ObjectId>,
+    /// An async function that has not suspended yet: its caller gets the promise.
+    pub returns_promise: bool,
+    pub is_construct: bool,
+    /// The realm to go back to.
+    pub caller_realm: u32,
+}
+
+/// A JavaScript runtime: a heap, one or more global objects, and a job queue.
+///
+/// Not thread-safe: it stays on the thread that made it.
+pub struct Vm {
+    pub(crate) heap: Heap,
+    pub(crate) names: Names,
+    pub(crate) stack: Vec<Value>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) realms: Vec<Realm>,
+    /// The realm of the running function.
+    pub(crate) realm: u32,
+    pub(crate) jobs: VecDeque<Job>,
+    pub(crate) modules: module::Modules,
+    /// Values the host holds on to.
+    pub(crate) persistent: Vec<Option<Value>>,
+    pub(crate) free_persistent: Vec<u32>,
+    /// Rejected promises that nobody handles, until reported.
+    pub(crate) rejections: Vec<ObjectId>,
+    pub(crate) hooks: Box<dyn Hooks>,
+    /// Whatever the host wants its native functions to reach.
+    pub(crate) host_data: Option<Box<dyn Any>>,
+    pub(crate) limits: Limits,
+    pub(crate) native_stack: StackLimit,
+    /// Calls from the host that are in progress.
+    entries: u32,
+    ticks: u32,
+    collections: u32,
+    collect_at: usize,
+    stress: u32,
+    terminated: bool,
+    /// Promises of `Atomics.waitAsync` with the memory and position they wait for.
+    pub(crate) waiters: Vec<(crate::heap::SharedBytes, usize, ObjectId)>,
+    /// Objects being converted to strings by `join`, to stop at cycles.
+    pub(crate) joining: Vec<ObjectId>,
+}
+
+impl Vm {
+    pub fn new(hooks: Box<dyn Hooks>, limits: Limits) -> Self {
+        let mut heap = Heap::new();
+        let names = Names::new(&mut heap);
+        let mut vm = Self {
+            heap,
+            names,
+            stack: Vec::with_capacity(1024),
+            frames: Vec::with_capacity(64),
+            realms: Vec::new(),
+            realm: 0,
+            jobs: VecDeque::new(),
+            modules: module::Modules::default(),
+            persistent: Vec::new(),
+            free_persistent: Vec::new(),
+            rejections: Vec::new(),
+            hooks,
+            host_data: None,
+            limits,
+            native_stack: StackLimit::new(limits.native_stack_bytes),
+            entries: 0,
+            ticks: TICKS,
+            collections: 0,
+            collect_at: MIN_COLLECT,
+            stress: 0,
+            terminated: false,
+            waiters: Vec::new(),
+            joining: Vec::new(),
+        };
+        vm.create_realm();
+        vm
+    }
+
+    /// Adds a realm with fresh built-ins. Returns its index.
+    pub fn create_realm(&mut self) -> u32 {
+        let outer = self.realm;
+        self.realm = self.realms.len() as u32;
+        self.realms.push(Realm {
+            global: ObjectId::DANGLING,
+            global_this: ObjectId::DANGLING,
+            intrinsics: Intrinsics::new(),
+            lexicals: Vec::new(),
+            lexical_names: Default::default(),
+            regexp_slots: Vec::new(),
+            last_match: None,
+            last_input: None,
+            scripted: Vec::new(),
+        });
+        crate::builtins::set_up_realm(self);
+        std::mem::replace(&mut self.realm, outer)
+    }
+
+    #[inline]
+    pub(crate) fn intrinsics(&self) -> &Intrinsics {
+        &self.realms[self.realm as usize].intrinsics
+    }
+
+    pub(crate) fn intrinsics_mut(&mut self) -> &mut Intrinsics {
+        &mut self.realms[self.realm as usize].intrinsics
+    }
+
+    /// The global object of the current realm.
+    pub fn global(&self) -> ObjectId {
+        self.realms[self.realm as usize].global
+    }
+
+    /// Runs `f` as an entry from the host, which is where native stack use is measured from.
+    pub(crate) fn enter<T>(&mut self, f: impl FnOnce(&mut Self) -> JsResult<T>) -> JsResult<T> {
+        if self.entries == 0 {
+            self.native_stack = StackLimit::new(self.limits.native_stack_bytes);
+            self.terminated = false;
+        }
+        self.entries += 1;
+        let result = f(self);
+        self.entries -= 1;
+        result
+    }
+
+    pub(crate) fn check_native_stack(&mut self) -> JsResult<()> {
+        if self.native_stack.is_exceeded() {
+            return self.throw_range("Maximum call stack size exceeded");
+        }
+        Ok(())
+    }
+
+    /// Counts work done. Every loop that a script can make long has to call this.
+    #[inline]
+    pub(crate) fn tick(&mut self) -> JsResult<()> {
+        self.ticks -= 1;
+        if self.ticks == 0 { self.check_interrupt() } else { Ok(()) }
+    }
+
+    #[cold]
+    pub(crate) fn check_interrupt(&mut self) -> JsResult<()> {
+        self.ticks = TICKS;
+        self.terminated |= self.hooks.should_interrupt()
+            || self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2);
+        if self.terminated {
+            self.ticks = 1;
+            return Err(Error::Terminated);
+        }
+        Ok(())
+    }
+
+    /// Makes the running script stop as soon as possible.
+    pub(crate) fn terminate(&mut self) -> Error {
+        self.terminated = true;
+        self.ticks = 1;
+        Error::Terminated
+    }
+
+    // Collection.
+
+    #[inline]
+    pub(crate) fn should_collect(&self) -> bool {
+        self.heap.allocated >= self.collect_at || self.limits.stress_gc > 0
+    }
+
+    /// Collects if it is time. All values in use must be on the stack, in
+    /// `Heap::recent` or otherwise reachable.
+    pub(crate) fn safe_point(&mut self) -> JsResult<()> {
+        if self.limits.stress_gc > 0 && self.heap.allocated < self.collect_at {
+            self.stress += 1;
+            if !self.stress.is_multiple_of(self.limits.stress_gc) {
+                return Ok(());
+            }
+        }
+        self.collect();
+        if self.heap.live > self.limits.heap_bytes {
+            self.terminated = true;
+            self.ticks = 1;
+            return Err(Error::Terminated);
+        }
+        Ok(())
+    }
+
+    /// Frees all unreachable memory.
+    pub fn collect_garbage(&mut self) {
+        if self.entries == 0 {
+            self.heap.recent.clear();
+        }
+        self.collect();
+    }
+
+    fn collect(&mut self) {
+        self.collections = self.collections.wrapping_add(1).max(1);
+        let Self {
+            heap,
+            stack,
+            frames,
+            realms,
+            jobs,
+            modules,
+            persistent,
+            rejections,
+            names,
+            joining,
+            waiters,
+            ..
+        } = self;
+        let registries = heap.collect(self.collections, |m| {
+            m.values(stack);
+            frames.iter().for_each(|f| f.trace(m));
+            realms.iter().for_each(|r| r.trace(m));
+            jobs.iter().for_each(|j| j.trace(m));
+            modules.trace(m);
+            persistent.iter().flatten().for_each(|v| m.value(*v));
+            rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
+            waiters.iter().for_each(|(.., p)| m.object(*p));
+            names.all().into_iter().for_each(|n| m.atom(n));
+        });
+        self.collect_at = MIN_COLLECT.max(self.heap.live / 2);
+        for registry in registries {
+            self.jobs.push_back(Job::Finalize(registry));
+        }
+    }
+
+    // Making values.
+
+    pub fn new_string(&mut self, text: &str) -> Value {
+        Value::String(self.heap.new_string(JsString::from(text)))
+    }
+
+    pub fn new_js_string(&mut self, text: JsString) -> Value {
+        Value::String(self.heap.new_string(text))
+    }
+
+    /// An empty object, like `{}`.
+    pub fn new_object(&mut self) -> ObjectId {
+        let prototype = self.intrinsics().object_prototype;
+        self.heap.new_object(Some(prototype), Kind::Ordinary)
+    }
+
+    pub fn new_array(&mut self, values: Vec<Value>) -> ObjectId {
+        let prototype = self.intrinsics().array_prototype;
+        self.heap.allocated += values.len() * size_of::<Value>();
+        let length = values.len() as u32;
+        let array = self.heap.new_object(Some(prototype), Kind::Array { length, length_writable: true });
+        self.heap[array].elements = crate::heap::Elements::from_vec(values);
+        array
+    }
+
+    /// Adds a plain property to an object that is known to be ordinary.
+    pub(crate) fn put_value(&mut self, object: ObjectId, name: &str, value: Value) {
+        let key = self.heap.intern(&JsString::from(name));
+        self.heap.put(object, key, value, Flags::ALL);
+    }
+}
+
+impl Trace for Frame {
+    fn trace(&self, m: &mut Marker<'_>) {
+        m.code(&self.code);
+        self.environment.iter().for_each(|e| m.environment(*e));
+        m.value(self.new_target);
+        m.values(&self.arguments);
+        self.handlers.iter().filter_map(|h| h.environment).for_each(|e| m.environment(e));
+        self.coroutine.iter().for_each(|c| m.object(*c));
+    }
+}
