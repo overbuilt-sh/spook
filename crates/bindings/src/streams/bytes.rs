@@ -10,7 +10,6 @@ use crate::webidl::{Cx, Interface, interface};
 use spook_js::{Error, JsResult, ObjectId, Shape, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 /// A typed array or `DataView` that a script gave.
 pub struct View {
@@ -283,7 +282,7 @@ fn fill(cx: &Cx, state: &Controller, bytes: &Bytes, pull_into: &mut PullInto) ->
         let start = pull_into.offset + pull_into.filled;
         let source = cx.vm.array_buffer_bytes(entry.buffer.into());
         if let (Some(source), Some(target)) = (source, &target)
-            && !Rc::ptr_eq(&source, target)
+            && !source.is_same(target)
             && let Some(source) = source.borrow().get(entry.offset..entry.offset + count)
             && let Some(target) = target.borrow_mut().get_mut(start..start + count)
         {

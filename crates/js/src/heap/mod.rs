@@ -6,6 +6,7 @@
 mod arena;
 mod gc;
 mod map;
+mod memory;
 mod object;
 mod shape;
 
@@ -14,6 +15,8 @@ use std::ops::{Index, IndexMut};
 pub use arena::{Arena, Handle};
 pub use gc::{Marker, Trace};
 pub use map::{MapData, MapKey};
+pub(crate) use memory::Waiting;
+pub use memory::{Memory, SharedBytes, SharedMemory};
 pub use object::*;
 pub use shape::{Flags, Shape, ShapeId};
 

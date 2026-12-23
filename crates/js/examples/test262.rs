@@ -18,16 +18,20 @@
 //! They count as not passing.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use spook_js::{Call, Error, Hooks, HostClass, JsResult, Limits, ModuleSource, ObjectId, Value, Vm};
+use spook_js::{
+    Call, Error, Hooks, HostClass, JsResult, Limits, ModuleSource, ObjectId, Persistent, SharedMemory, Value,
+    Vm,
+};
 
 /// Features that are not implemented, with the reason.
 const UNSUPPORTED: &[(&str, &str)] = &[
@@ -427,8 +431,7 @@ fn skip_reason(metadata: &Metadata) -> Option<String> {
     if let Some((feature, reason)) = unsupported {
         return Some(format!("{feature}: {reason}"));
     }
-    let needs_agents = metadata.includes.iter().any(|i| i == "atomicsHelper.js");
-    needs_agents.then(|| "agents: the engine has no threads".to_owned())
+    None
 }
 
 /// The specifier of a module that has a source object.
@@ -437,13 +440,15 @@ const MODULE_SOURCE: &str = "<module source>";
 /// Loads modules from files and stops tests that take too long.
 struct TestHooks {
     deadline: Instant,
+    /// Set when the test is over, for its agents.
+    is_over: Arc<AtomicBool>,
     /// What `<module source>` stands for.
     module_source: Rc<Cell<Option<ObjectId>>>,
 }
 
 impl Hooks for TestHooks {
     fn should_interrupt(&mut self) -> bool {
-        Instant::now() > self.deadline
+        Instant::now() > self.deadline || self.is_over.load(Ordering::Relaxed)
     }
 
     fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
@@ -473,8 +478,36 @@ impl Hooks for TestHooks {
     }
 }
 
+/// What the functions of a test need.
 #[derive(Default)]
-struct Printed(Vec<String>);
+struct TestData {
+    printed: Vec<String>,
+    /// Functions to call later, for `setTimeout`.
+    timers: Vec<(Instant, Persistent)>,
+    agents: Agents,
+}
+
+/// Scripts of a test that run on other threads.
+#[derive(Default)]
+struct Agents {
+    /// Gives each its memory. Sending blocks until it was received.
+    broadcasts: Vec<SyncSender<Arc<SharedMemory>>>,
+    /// For the agent itself.
+    received: Option<Receiver<Arc<SharedMemory>>>,
+    is_leaving: bool,
+    reports: Arc<Mutex<VecDeque<String>>>,
+    is_over: Arc<AtomicBool>,
+    timeout: Duration,
+}
+
+/// Stops the agents of a test at its end.
+struct StopAgents(Arc<AtomicBool>);
+
+impl Drop for StopAgents {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 fn run_mode(
     options: &Options,
@@ -486,7 +519,13 @@ fn run_mode(
 ) -> Result<(), (Status, String)> {
     let module_source = Rc::new(Cell::new(None));
     let deadline = Instant::now() + options.timeout;
-    let hooks = TestHooks { deadline, module_source: Rc::clone(&module_source) };
+    let agents = Agents { timeout: options.timeout, ..Agents::default() };
+    let _stop = StopAgents(Arc::clone(&agents.is_over));
+    let hooks = TestHooks {
+        deadline,
+        is_over: Arc::clone(&agents.is_over),
+        module_source: Rc::clone(&module_source),
+    };
     let mut vm = Vm::new(
         Box::new(hooks),
         Limits {
@@ -495,8 +534,11 @@ fn run_mode(
             ..Limits::default()
         },
     );
-    vm.set_host_data(Box::new(Printed::default()));
+    vm.set_host_data(Box::new(TestData { agents, ..TestData::default() }));
     add_test_object(&mut vm);
+    if metadata.includes.iter().any(|name| name == "atomicsHelper.js") {
+        add_set_timeout(&mut vm);
+    }
     let _kept = metadata.features.iter().any(|f| f == "source-phase-imports-module-source").then(|| {
         let object = new_module_source(&mut vm);
         module_source.set(Some(object));
@@ -539,14 +581,11 @@ fn run_mode(
         vm.run_script(source, &address).map(drop)
     };
     if result.is_ok() {
-        let uncaught = vm.run_jobs();
-        if let Some(error) = uncaught.first() {
-            result = Err(Error::Exception(*error));
-        }
+        result = run_events(&mut vm);
     }
     finish(&mut vm, result, metadata.negative.as_deref())?;
     if is_async && metadata.negative.is_none() {
-        let printed = vm.host_data::<Printed>().map(|p| std::mem::take(&mut p.0)).unwrap_or_default();
+        let printed = vm.host_data::<TestData>().map(|d| std::mem::take(&mut d.printed)).unwrap_or_default();
         return match printed.iter().find(|line| line.starts_with("Test262:Async")) {
             Some(line) if line == "Test262:AsyncTestComplete" => Ok(()),
             Some(line) => Err((Status::Fail, line.clone())),
@@ -558,6 +597,31 @@ fn run_mode(
         };
     }
     Ok(())
+}
+
+/// Runs jobs, timers and what waits for other agents until nothing is left.
+fn run_events(vm: &mut Vm) -> Result<(), Error> {
+    loop {
+        vm.settle_waiters();
+        if let Some(error) = vm.run_jobs().first() {
+            return Err(Error::Exception(*error));
+        }
+        let now = Instant::now();
+        let Some(data) = vm.host_data::<TestData>() else { return Ok(()) };
+        let is_done = data.agents.is_leaving || data.printed.iter().any(|l| l.starts_with("Test262:Async"));
+        let due = data.timers.iter().position(|(due, _)| *due <= now).map(|at| data.timers.remove(at));
+        let is_waiting = !data.timers.is_empty();
+        if let Some((_, callback)) = due {
+            let function = vm.persistent_value(&callback);
+            vm.release(callback);
+            vm.call(function, Value::Undefined, &[])?;
+            continue;
+        }
+        if is_done || !(is_waiting || vm.has_waiters()) || vm.hooks().should_interrupt() {
+            return Ok(());
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
 }
 
 /// Compares how a script ended with how it should have.
@@ -606,13 +670,119 @@ fn new_module_source(vm: &mut Vm) -> ObjectId {
     vm.new_module_source("Module", prototype)
 }
 
+fn add_set_timeout(vm: &mut Vm) {
+    let global = vm.global();
+    vm.define_function(global, "setTimeout", 2, |vm, call| {
+        let delay = vm.to_number(call.arg(vm, 1))?.clamp(0.0, 1e6);
+        let due = Instant::now() + Duration::from_secs_f64(delay / 1000.0);
+        let callback = vm.persist(call.arg(vm, 0));
+        if let Some(data) = vm.host_data::<TestData>() {
+            data.timers.push((due, callback));
+            data.timers.sort_by_key(|(due, _)| *due);
+        }
+        Ok(Value::Undefined)
+    });
+}
+
+/// Defines what tests and their agents both have in `$262.agent`.
+fn new_agent_object(vm: &mut Vm) -> ObjectId {
+    let object = vm.new_object();
+    vm.define_function(object, "sleep", 1, |vm, call| {
+        let time = vm.to_number(call.arg(vm, 0))?.clamp(0.0, 1e6);
+        std::thread::sleep(Duration::from_secs_f64(time / 1000.0));
+        Ok(Value::Undefined)
+    });
+    vm.define_function(object, "monotonicNow", 0, |_, _| {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Ok(Value::Number(START.elapsed().as_secs_f64() * 1000.0))
+    });
+    object
+}
+
+/// `$262.agent` of a test.
+fn add_agents(vm: &mut Vm, object: ObjectId) {
+    let agent = new_agent_object(vm);
+    vm.define_function(agent, "start", 1, |vm, call| {
+        let source = vm.to_js_string(call.arg(vm, 0))?.to_string();
+        let Some(data) = vm.host_data::<TestData>() else { return Ok(Value::Undefined) };
+        let (sender, receiver) = sync_channel(0);
+        data.agents.broadcasts.push(sender);
+        let agents = Agents {
+            received: Some(receiver),
+            reports: Arc::clone(&data.agents.reports),
+            is_over: Arc::clone(&data.agents.is_over),
+            timeout: data.agents.timeout,
+            ..Agents::default()
+        };
+        std::thread::spawn(move || run_agent(&source, agents));
+        Ok(Value::Undefined)
+    });
+    vm.define_function(agent, "broadcast", 1, |vm, call| {
+        let Some(memory) = vm.shared_memory(call.arg(vm, 0)) else {
+            return vm.throw_type("Only a SharedArrayBuffer can be broadcast");
+        };
+        if let Some(data) = vm.host_data::<TestData>() {
+            // An agent that ended early has reported why.
+            data.agents.broadcasts.iter().for_each(|agent| drop(agent.send(Arc::clone(&memory))));
+        }
+        Ok(Value::Undefined)
+    });
+    vm.define_function(agent, "getReport", 0, |vm, _| {
+        let data = vm.host_data::<TestData>();
+        let report = data.and_then(|d| d.agents.reports.lock().ok()?.pop_front());
+        Ok(report.map_or(Value::Null, |report| vm.new_string(&report)))
+    });
+    let name = vm.key("agent");
+    vm.define_value(object, name, agent.into(), spook_js::Flags::ALL);
+}
+
+fn run_agent(source: &str, agents: Agents) {
+    let hooks = TestHooks {
+        deadline: Instant::now() + agents.timeout,
+        is_over: Arc::clone(&agents.is_over),
+        module_source: Rc::default(),
+    };
+    let mut vm = Vm::new(Box::new(hooks), Limits { can_block: true, ..Limits::default() });
+    let reports = Arc::clone(&agents.reports);
+    vm.set_host_data(Box::new(TestData { agents, ..TestData::default() }));
+    let agent = new_agent_object(&mut vm);
+    vm.define_function(agent, "receiveBroadcast", 1, |vm, call| {
+        let received = vm.host_data::<TestData>().and_then(|d| d.agents.received.as_ref()?.recv().ok());
+        let Some(memory) = received else { return Ok(Value::Undefined) };
+        let buffer = vm.new_shared_array_buffer(memory);
+        vm.call(call.arg(vm, 0), Value::Undefined, &[buffer.into()])
+    });
+    vm.define_function(agent, "report", 1, |vm, call| {
+        let text = vm.to_js_string(call.arg(vm, 0))?.to_string();
+        if let Some(Ok(mut reports)) = vm.host_data::<TestData>().map(|d| d.agents.reports.lock()) {
+            reports.push_back(text);
+        }
+        Ok(Value::Undefined)
+    });
+    vm.define_function(agent, "leaving", 0, |vm, _| {
+        if let Some(data) = vm.host_data::<TestData>() {
+            data.agents.is_leaving = true;
+        }
+        Ok(Value::Undefined)
+    });
+    let (global, object, name) = (vm.global(), vm.new_object(), vm.key("agent"));
+    vm.define_value(object, name, agent.into(), spook_js::Flags::ALL);
+    let name = vm.key("$262");
+    vm.define_value(global, name, object.into(), spook_js::Flags::HIDDEN);
+    let result = vm.run_script(source, "agent").map(drop).and_then(|()| run_events(&mut vm));
+    if let Err(Error::Exception(error)) = result {
+        let text = vm.describe_exception(error);
+        reports.lock().into_iter().for_each(|mut reports| reports.push_back(text.clone()));
+    }
+}
+
 /// Defines `print` and `$262` in the current realm. Returns `$262`.
 fn add_test_object(vm: &mut Vm) -> ObjectId {
     let global = vm.global();
     vm.define_function(global, "print", 1, |vm, call| {
         let text = vm.to_js_string(call.arg(vm, 0))?.to_string();
-        if let Some(printed) = vm.host_data::<Printed>() {
-            printed.0.push(text);
+        if let Some(data) = vm.host_data::<TestData>() {
+            data.printed.push(text);
         }
         Ok(Value::Undefined)
     });
@@ -635,6 +805,7 @@ fn add_test_object(vm: &mut Vm) -> ObjectId {
         vm.collect_garbage();
         Ok(Value::Undefined)
     });
+    add_agents(vm, object);
     let (name, all) = (vm.key("IsHTMLDDA"), vm.new_host_object(Some(Rc::new(All)), 0, None, None));
     vm.make_undetectable(all);
     vm.define_value(object, name, all.into(), spook_js::Flags::ALL);

@@ -72,6 +72,29 @@ impl Default for Limits {
     }
 }
 
+/// Where something waits for `Atomics.notify`.
+#[derive(Debug)]
+pub(crate) enum Wait {
+    Shared(crate::heap::Waiting),
+    /// At a position in memory that no other thread can use.
+    Local(crate::heap::SharedBytes, usize),
+}
+
+impl Wait {
+    pub fn is_woken(&self) -> bool {
+        matches!(self, Self::Shared(waiting) if waiting.is_woken())
+    }
+}
+
+/// A promise of `Atomics.waitAsync`.
+#[derive(Debug)]
+pub(crate) struct AsyncWaiter {
+    pub wait: Wait,
+    /// `None` waits for ever.
+    pub end: Option<std::time::Instant>,
+    pub promise: ObjectId,
+}
+
 /// Values the operand stack may hold.
 const MAX_STACK: usize = 4 << 20;
 /// How often a running script looks whether it should stop.
@@ -145,8 +168,7 @@ pub struct Vm {
     collect_at: usize,
     stress: u32,
     terminated: bool,
-    /// Promises of `Atomics.waitAsync` with the memory and position they wait for.
-    pub(crate) waiters: Vec<(crate::heap::SharedBytes, usize, ObjectId)>,
+    pub(crate) waiters: Vec<AsyncWaiter>,
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
     pub(crate) intl: crate::intl::Defaults,
@@ -340,7 +362,7 @@ impl Vm {
             jobs.iter().for_each(|j| j.trace(m));
             persistent.iter().flatten().for_each(|v| m.value(*v));
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
-            waiters.iter().for_each(|(.., p)| m.object(*p));
+            waiters.iter().for_each(|w| m.object(w.promise));
             names.all().into_iter().for_each(|n| m.atom(n));
             hooks.trace_roots(&mut crate::host::Tracer(m));
             // The others stay if anything uses them.

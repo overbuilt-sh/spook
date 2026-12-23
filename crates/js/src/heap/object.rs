@@ -1,8 +1,8 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use super::map::MapData;
+use super::memory::Memory;
 use super::shape::{Flags, ShapeId};
 use super::{Atom, BigIntId, EnvironmentId, ObjectId, StringId};
 use crate::compiler::Code;
@@ -409,13 +409,10 @@ pub struct Coroutine {
     pub queue: VecDeque<(Completion, Capability)>,
 }
 
-/// Bytes shared by every view on them, and by the host or WebAssembly.
-pub type SharedBytes = Rc<RefCell<Vec<u8>>>;
-
 #[derive(Debug)]
 pub struct Buffer {
     /// `None` once detached.
-    pub bytes: Option<SharedBytes>,
+    pub bytes: Option<Memory>,
     /// Set for resizable buffers.
     pub max_length: Option<usize>,
     /// Set for buffers that stay as they are if their memory grows.
@@ -428,7 +425,7 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn length(&self) -> usize {
-        self.fixed_length.unwrap_or_else(|| self.bytes.as_ref().map_or(0, |bytes| bytes.borrow().len()))
+        self.fixed_length.unwrap_or_else(|| self.bytes.as_ref().map_or(0, Memory::size))
     }
 }
 

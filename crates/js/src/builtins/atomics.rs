@@ -1,12 +1,13 @@
-//! `Atomics`. A runtime has a single thread, so the operations are ordinary
-//! ones, and nothing could wake a thread that blocks in `wait`.
+//! `Atomics`. Memory that several threads can use has a lock, so the
+//! operations are ordinary ones that hold it: see `heap/memory.rs`.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::buffer::Element;
 use super::*;
-use crate::heap::{ElementType, View};
+use crate::heap::{ElementType, Memory, View, Waiting};
+use crate::vm::{AsyncWaiter, Wait};
 
 pub(super) fn set_up(vm: &mut Vm) {
     let atomics = vm.new_object();
@@ -24,7 +25,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("load", 2, |vm, call| {
                 let (view, index) = position(vm, call, false, false)?;
                 revalidate(vm, &view, index)?;
-                let bits = read(vm, &view, index);
+                let bits = access(vm, &view, index, |_| None);
                 Ok(value_of(vm, view.element, bits))
             }),
             ("notify", 3, notify),
@@ -50,7 +51,8 @@ pub(super) fn set_up(vm: &mut Vm) {
                     (value, vm.to_element(view.element, value)?)
                 };
                 revalidate(vm, &view, index)?;
-                write(vm, &view, index, view.element.encode(element));
+                let bits = u64::from_le_bytes(view.element.encode(element));
+                access(vm, &view, index, |_| Some(bits));
                 Ok(value)
             }),
             ("sub", 3, |vm, call| update(vm, call, u64::wrapping_sub)),
@@ -111,27 +113,21 @@ fn revalidate(vm: &mut Vm, view: &View, index: usize) -> JsResult<()> {
     }
 }
 
-/// The bits of an element, zero-extended.
-fn read(vm: &Vm, view: &View, index: usize) -> u64 {
+/// Reads the bits of an element, zero-extended, and writes others if `change`
+/// gives some. Nothing comes between the two.
+fn access(vm: &Vm, view: &View, index: usize, change: impl FnOnce(u64) -> Option<u64>) -> u64 {
     let size = view.element.size();
     let at = view.offset + index * size;
+    let Some(buffer) = vm.buffer_bytes(view.buffer) else { return 0 };
+    let mut buffer = buffer.borrow_mut();
+    let Some(part) = buffer.get_mut(at..at + size) else { return 0 };
     let mut bytes = [0; 8];
-    if let Some(buffer) = vm.buffer_bytes(view.buffer)
-        && let Some(part) = buffer.borrow().get(at..at + size)
-    {
-        bytes[..size].copy_from_slice(part);
+    bytes[..size].copy_from_slice(part);
+    let old = u64::from_le_bytes(bytes);
+    if let Some(new) = change(old) {
+        part.copy_from_slice(&new.to_le_bytes()[..size]);
     }
-    u64::from_le_bytes(bytes)
-}
-
-fn write(vm: &Vm, view: &View, index: usize, bytes: [u8; 8]) {
-    let size = view.element.size();
-    let at = view.offset + index * size;
-    if let Some(buffer) = vm.buffer_bytes(view.buffer)
-        && let Some(part) = buffer.borrow_mut().get_mut(at..at + size)
-    {
-        part.copy_from_slice(&bytes[..size]);
-    }
+    old
 }
 
 fn value_of(vm: &mut Vm, element: ElementType, bits: u64) -> Value {
@@ -154,8 +150,7 @@ fn update(vm: &mut Vm, call: &Call, combine: fn(u64, u64) -> u64) -> JsResult {
     let (view, index) = position(vm, call, false, true)?;
     let operand = operand(vm, &view, call.arg(vm, 2))?;
     revalidate(vm, &view, index)?;
-    let old = read(vm, &view, index);
-    write(vm, &view, index, combine(old, operand).to_le_bytes());
+    let old = access(vm, &view, index, |old| Some(combine(old, operand)));
     Ok(value_of(vm, view.element, old))
 }
 
@@ -164,11 +159,8 @@ fn compare_exchange(vm: &mut Vm, call: &Call) -> JsResult {
     let expected = operand(vm, &view, call.arg(vm, 2))?;
     let replacement = operand(vm, &view, call.arg(vm, 3))?;
     revalidate(vm, &view, index)?;
-    let old = read(vm, &view, index);
     let mask = u64::MAX >> (64 - 8 * view.element.size());
-    if old == expected & mask {
-        write(vm, &view, index, replacement.to_le_bytes());
-    }
+    let old = access(vm, &view, index, |old| (old == expected & mask).then_some(replacement));
     Ok(value_of(vm, view.element, old))
 }
 
@@ -179,37 +171,49 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     } else {
         Element::Number(f64::from(vm.to_int32(call.arg(vm, 2))?))
     };
-    let expected = u64::from_le_bytes(view.element.encode(value));
+    let expected = view.element.encode(value);
     let timeout = vm.to_number(call.arg(vm, 3))?;
     if !is_async && !vm.limits.can_block {
         return vm.throw_type("Atomics.wait cannot be called in this context");
     }
-    let mask = u64::MAX >> (64 - 8 * view.element.size());
-    let mut result = None;
-    if read(vm, &view, index) != expected & mask {
-        result = Some("not-equal");
-    } else if timeout <= 0.0 {
-        result = Some("timed-out");
-    }
-    if !is_async {
-        if result.is_none() {
-            vm.sleep(timeout)?;
+    // NaN stands for no limit, and the clock cannot tell some others from none.
+    let limit = Duration::try_from_secs_f64(timeout.max(0.0) / 1000.0).ok().filter(|_| !timeout.is_nan());
+    let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let size = view.element.size();
+    let at = view.offset + index * size;
+    let waiting = match vm.buffer_bytes(view.buffer) {
+        Some(Memory::Shared(memory)) => memory.wait(at, &expected[..size]).map(Wait::Shared),
+        Some(Memory::Local(bytes)) if bytes.borrow().get(at..at + size) == Some(&expected[..size]) => {
+            Some(Wait::Local(Rc::clone(bytes), at))
         }
-        return Ok(vm.new_string(result.unwrap_or("timed-out")));
+        _ => None,
+    };
+    let result = match waiting {
+        None => Err("not-equal"),
+        Some(_) if timeout <= 0.0 => Err("timed-out"),
+        Some(waiting) => Ok(waiting),
+    };
+    if !is_async {
+        let text = match result {
+            Ok(Wait::Shared(waiting)) => block(vm, waiting, end)?,
+            Ok(Wait::Local(..)) => {
+                vm.sleep(timeout)?;
+                "timed-out"
+            }
+            Err(text) => text,
+        };
+        return Ok(vm.new_string(text));
     }
     let object = vm.new_object();
+    vm.heap.put(object, vm.names.async_, result.is_ok().into(), Flags::ALL);
     let value = match result {
-        Some(text) => vm.new_string(text),
-        None => {
+        Err(text) => vm.new_string(text),
+        Ok(wait) => {
             let promise = vm.new_promise();
-            if let Some(bytes) = vm.buffer_bytes(view.buffer) {
-                let bytes = Rc::clone(bytes);
-                vm.waiters.push((bytes, view.offset + index * view.element.size(), promise));
-            }
+            vm.waiters.push(AsyncWaiter { wait, end, promise });
             promise.into()
         }
     };
-    vm.heap.put(object, vm.names.async_, result.is_none().into(), Flags::ALL);
     vm.heap.put(object, vm.names.value, value, Flags::ALL);
     Ok(object.into())
 }
@@ -221,7 +225,7 @@ impl Vm {
     }
 
     /// Waits for so many milliseconds, or for ever if that is infinite. Nothing
-    /// can wake a sleeping runtime but the time and its host.
+    /// can wake a runtime from that but the time and its host.
     pub fn sleep(&mut self, milliseconds: f64) -> JsResult<()> {
         let start = Instant::now();
         loop {
@@ -235,27 +239,82 @@ impl Vm {
         }
     }
 
-    /// Wakes up to `count` of those that wait for a position in shared memory.
+    /// Wakes up to `count` of those that wait for a position in shared memory
+    /// of this thread, which WebAssembly has.
     /// Returns how many there were.
     pub fn wake(&mut self, bytes: &crate::heap::SharedBytes, at: usize, count: f64) -> f64 {
         let mut woken = 0.0;
         while woken < count {
-            let waiter = self.waiters.iter().position(|(b, a, _)| Rc::ptr_eq(b, bytes) && *a == at);
-            let Some(waiter) = waiter else { break };
-            let (.., promise) = self.waiters.remove(waiter);
+            let is_there =
+                |w: &AsyncWaiter| matches!(&w.wait, Wait::Local(b, a) if Rc::ptr_eq(b, bytes) && *a == at);
+            let Some(waiter) = self.waiters.iter().position(is_there) else { break };
+            let waiter = self.waiters.remove(waiter);
             let ok = self.new_string("ok");
-            self.resolve_promise(promise, ok);
+            self.resolve_promise(waiter.promise, ok);
             woken += 1.0;
         }
         woken
     }
 }
 
+/// Blocks the thread until something wakes it or the time is over.
+fn block(vm: &mut Vm, waiting: Waiting, end: Option<Instant>) -> JsResult<&'static str> {
+    // The host may want to stop the script meanwhile.
+    const STEP: Duration = Duration::from_millis(5);
+    loop {
+        vm.check_interrupt()?;
+        let left = end.map_or(STEP, |end| end.saturating_duration_since(Instant::now()));
+        if waiting.is_woken() || left.is_zero() {
+            return Ok(outcome(waiting));
+        }
+        std::thread::park_timeout(left.min(STEP));
+    }
+}
+
+fn outcome(waiting: Waiting) -> &'static str {
+    if waiting.stop() { "ok" } else { "timed-out" }
+}
+
 fn notify(vm: &mut Vm, call: &Call) -> JsResult {
     let (view, index) = position(vm, call, true, false)?;
     let count = call.arg(vm, 2);
     let count = if count.is_undefined() { f64::INFINITY } else { vm.to_integer(count)?.max(0.0) };
-    let Some(bytes) = vm.buffer_bytes(view.buffer).cloned() else { return Ok(Value::Number(0.0)) };
     let at = view.offset + index * view.element.size();
-    Ok(Value::Number(vm.wake(&bytes, at, count)))
+    match vm.buffer_bytes(view.buffer).cloned() {
+        Some(Memory::Shared(memory)) => {
+            let woken = memory.notify(at, count);
+            vm.settle_waiters();
+            Ok(Value::Number(woken))
+        }
+        Some(Memory::Local(bytes)) => Ok(Value::Number(vm.wake(&bytes, at, count))),
+        None => Ok(Value::Number(0.0)),
+    }
+}
+
+impl Vm {
+    /// Resolves the promises of `Atomics.waitAsync` that another thread woke or
+    /// whose time is over. For the host to call when it runs tasks.
+    pub fn settle_waiters(&mut self) {
+        let now = Instant::now();
+        let is_done = |w: &AsyncWaiter| w.wait.is_woken() || w.end.is_some_and(|end| end <= now);
+        while let Some(index) = self.waiters.iter().position(is_done) {
+            let waiter = self.waiters.remove(index);
+            let text = match waiter.wait {
+                Wait::Shared(waiting) => outcome(waiting),
+                Wait::Local(..) => "timed-out",
+            };
+            let text = self.new_string(text);
+            self.resolve_promise(waiter.promise, text);
+        }
+    }
+
+    /// Whether promises of `Atomics.waitAsync` are pending.
+    pub fn has_waiters(&self) -> bool {
+        !self.waiters.is_empty()
+    }
+
+    /// When the first of the waiting promises is out of time.
+    pub fn next_timeout(&self) -> Option<Instant> {
+        self.waiters.iter().filter_map(|w| w.end).min()
+    }
 }

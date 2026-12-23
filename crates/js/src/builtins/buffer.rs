@@ -3,11 +3,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 
 use super::*;
-use crate::heap::{Buffer, ElementType, SharedBytes, View};
+use crate::heap::{Buffer, ElementType, Memory, SharedMemory, View};
 use crate::numeric::{f16_to_f64, f64_to_f16, to_int32};
 
 pub(super) fn set_up(vm: &mut Vm) {
@@ -120,7 +121,7 @@ impl Vm {
     }
 
     /// The memory of a buffer, unless it is detached.
-    pub(super) fn buffer_bytes(&self, id: ObjectId) -> Option<&SharedBytes> {
+    pub(super) fn buffer_bytes(&self, id: ObjectId) -> Option<&Memory> {
         self.buffer(id)?.bytes.as_ref()
     }
 
@@ -128,7 +129,7 @@ impl Vm {
     /// or reaches beyond its buffer.
     #[inline]
     pub(super) fn view_length(&self, view: &View) -> Option<usize> {
-        let available = self.buffer_bytes(view.buffer)?.borrow().len().checked_sub(view.offset)?;
+        let available = self.buffer_bytes(view.buffer)?.size().checked_sub(view.offset)?;
         match view.length {
             Some(length) => (length * view.element.size() <= available).then_some(length),
             None => Some(available / view.element.size()),
@@ -161,11 +162,36 @@ impl Vm {
         let prototype = self.intrinsics().array_buffer_prototype;
         self.heap.new_object(Some(prototype), new_buffer(bytes))
     }
+
+    /// The memory of a `SharedArrayBuffer`, to give to other threads.
+    pub fn shared_memory(&self, value: Value) -> Option<Arc<SharedMemory>> {
+        match self.buffer_bytes(value.as_object()?)? {
+            Memory::Shared(memory) => Some(Arc::clone(memory)),
+            Memory::Local(_) => None,
+        }
+    }
+
+    /// A `SharedArrayBuffer` over memory that may come from another thread.
+    pub fn new_shared_array_buffer(&mut self, memory: Arc<SharedMemory>) -> ObjectId {
+        let prototype = self.intrinsics().shared_array_buffer_prototype;
+        self.heap.new_object(Some(prototype), new_shared_buffer(memory))
+    }
+}
+
+fn new_shared_buffer(memory: Arc<SharedMemory>) -> Kind {
+    Kind::ArrayBuffer(Box::new(Buffer {
+        max_length: memory.max_length,
+        bytes: Some(Memory::Shared(memory)),
+        fixed_length: None,
+        is_shared: true,
+        is_immutable: false,
+        is_pinned: false,
+    }))
 }
 
 fn new_buffer(bytes: Vec<u8>) -> Kind {
     Kind::ArrayBuffer(Box::new(Buffer {
-        bytes: Some(Rc::new(RefCell::new(bytes))),
+        bytes: Some(Memory::Local(Rc::new(RefCell::new(bytes)))),
         max_length: None,
         fixed_length: None,
         is_shared: false,
@@ -194,10 +220,13 @@ fn construct(vm: &mut Vm, call: &Call, is_shared: bool) -> JsResult {
         return vm.throw_range("Invalid array buffer max length");
     }
     let bytes = vm.zeroed(length)?;
+    if is_shared {
+        let memory = Arc::new(SharedMemory::new(bytes, max_length));
+        return Ok(vm.heap.new_object(Some(prototype), new_shared_buffer(memory)).into());
+    }
     let object = vm.heap.new_object(Some(prototype), new_buffer(bytes));
     if let Some(buffer) = vm.buffer_mut(object) {
         buffer.max_length = max_length;
-        buffer.is_shared = is_shared;
     }
     Ok(object.into())
 }
@@ -340,10 +369,16 @@ fn resize(vm: &mut Vm, id: ObjectId, length: usize) -> JsResult<()> {
         // Checks the limits.
         vm.zeroed(length - current)?;
     }
+    let is_shared = vm.buffer(id).is_some_and(|b| b.is_shared);
     if let Some(bytes) = vm.buffer_bytes(id) {
-        bytes.borrow_mut().resize(length, 0);
+        let mut bytes = bytes.borrow_mut();
+        // Another thread may have been faster.
+        if !(is_shared && length < bytes.len()) {
+            bytes.resize(length, 0);
+            return Ok(());
+        }
     }
-    Ok(())
+    if is_shared { vm.throw_range("A SharedArrayBuffer cannot shrink") } else { Ok(()) }
 }
 
 fn slice(vm: &mut Vm, call: &Call, is_shared: bool) -> JsResult {
@@ -439,7 +474,7 @@ fn transfer(vm: &mut Vm, call: &Call, how: Transfer) -> JsResult {
 
 impl Vm {
     /// Takes the memory away from an `ArrayBuffer`.
-    pub(crate) fn detach(&mut self, id: ObjectId) -> Option<SharedBytes> {
+    pub(crate) fn detach(&mut self, id: ObjectId) -> Option<Memory> {
         self.buffer_mut(id)?.bytes.take()
     }
 }

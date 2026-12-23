@@ -22,9 +22,8 @@
 //! ```
 //!
 //! Follows ES2025 and most of what was accepted since, and ECMA-402 (`Intl`)
-//! as far as it is done: see `builtins/intl`. Not supported yet: decorators
-//! and sharing memory between threads. `arguments` of a
-//! function is null unless its own code mentions it.
+//! as far as it is done: see `builtins/intl`. Not supported yet: decorators.
+//! `arguments` of a function is null unless its own code mentions it.
 
 // Operations like ToNumber keep the names of the specification.
 #![allow(clippy::wrong_self_convention)]
@@ -44,7 +43,7 @@ mod temporal;
 mod value;
 mod vm;
 
-pub use heap::{Atom, Flags, ObjectId, PropertyKey, SharedBytes};
+pub use heap::{Atom, Flags, Memory, ObjectId, PropertyKey, SharedBytes, SharedMemory};
 pub use host::{CodeFrom, CodeGuard, Hooks, HostClass, HostData, ModuleSource, NoHooks, Tracer};
 pub use string::{JsString, StringBuilder};
 pub use value::Value;

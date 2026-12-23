@@ -2,7 +2,7 @@
 //! handles that keep values alive, jobs and errors nobody caught.
 
 use super::*;
-use crate::heap::{Host, PropertyKey};
+use crate::heap::{Host, Memory, PropertyKey};
 use crate::host::{HostClass, HostData};
 
 /// What an object is besides its properties, for copying it.
@@ -269,8 +269,8 @@ impl Vm {
 
     /// The memory behind a typed array, `DataView` or `ArrayBuffer`, and the
     /// start and length in bytes of the part it shows.
-    pub fn buffer_source_range(&self, value: Value) -> Option<(crate::heap::SharedBytes, usize, usize)> {
-        let empty = || (crate::heap::SharedBytes::default(), 0, 0);
+    pub fn buffer_source_range(&self, value: Value) -> Option<(Memory, usize, usize)> {
+        let empty = || (Memory::default(), 0, 0);
         match &self.heap[value.as_object()?].kind {
             Kind::ArrayBuffer(buffer) => {
                 let Some(bytes) = buffer.bytes.clone() else { return Some(empty()) };
@@ -439,7 +439,7 @@ impl Vm {
     }
 
     /// The memory of an `ArrayBuffer`, shared with scripts.
-    pub fn array_buffer_bytes(&self, value: Value) -> Option<crate::heap::SharedBytes> {
+    pub fn array_buffer_bytes(&self, value: Value) -> Option<Memory> {
         match &self.heap[value.as_object()?].kind {
             Kind::ArrayBuffer(buffer) => buffer.bytes.clone(),
             _ => None,
@@ -464,7 +464,7 @@ impl Vm {
         // The memory may grow without this.
         let fixed_length = (is_shared && max_length.is_none()).then(|| bytes.borrow().len());
         let buffer = crate::heap::Buffer {
-            bytes: Some(bytes),
+            bytes: Some(Memory::Local(bytes)),
             max_length,
             fixed_length,
             is_shared,

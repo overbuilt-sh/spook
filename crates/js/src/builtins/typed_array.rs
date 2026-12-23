@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use super::buffer::Element;
 use super::*;
-use crate::heap::{ElementType, IterationKind, View};
+use crate::heap::{Buffer, ElementType, IterationKind, View};
 use crate::numeric::{number_to_string, string_to_number};
 use crate::vm::Intrinsics;
 
@@ -282,10 +282,8 @@ impl Vm {
         if index >= self.view_length(view)? {
             return None;
         }
-        let element = {
-            let bytes = self.buffer_bytes(view.buffer)?.borrow();
-            view.element.read(bytes.get(view.offset + index * view.element.size()..)?)?
-        };
+        let at = view.offset + index * view.element.size();
+        let element = self.buffer_bytes(view.buffer)?.read(|bytes| view.element.read(bytes.get(at..)?))?;
         Some(match element {
             Element::Number(n) => Value::Number(n),
             element => self.element_value(element),
@@ -304,8 +302,15 @@ impl Vm {
         let element = self.to_element(view.element, value)?;
         if let Some(index) = index
             && self.view_length(&view).is_some_and(|length| index < length)
+            && let Some(Buffer { bytes: Some(bytes), is_immutable: false, .. }) = self.buffer(view.buffer)
         {
-            write_all(self, &view, index, &[element]);
+            let (size, encoded) = (view.element.size(), view.element.encode(element));
+            let at = view.offset + index * size;
+            bytes.write(|bytes| {
+                if let Some(place) = bytes.get_mut(at..at + size) {
+                    place.copy_from_slice(&encoded[..size]);
+                }
+            });
         }
         Ok(())
     }

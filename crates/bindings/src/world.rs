@@ -803,6 +803,9 @@ impl World {
             if self.is_stopped() || self.is_closing() {
                 return None;
             }
+            if vm.next_timeout().is_some_and(|end| end <= Instant::now()) {
+                self.task(vm, |cx| cx.vm.settle_waiters());
+            }
             // What came first runs first.
             let next = self.tasks.borrow().front().map(|task| task.since);
             let ran_timer = crate::html::timers::run_due(self, vm, next);
@@ -818,7 +821,10 @@ impl World {
             crate::html::policy::collect(self);
             if is_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
-                return next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
+                let timer =
+                    next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
+                let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));
+                return timer.into_iter().chain(timeout).min();
             }
             if Instant::now() > end {
                 return Some(Duration::ZERO);

@@ -517,3 +517,41 @@ fn released_realms_go_with_their_functions() {
     assert_eq!(vm.create_realm(), realm);
     assert_eq!(vm.in_realm(realm, |vm| run_in(vm, "typeof x + [1, 2].map(x => x * 2)")), "undefined2,4");
 }
+
+#[test]
+fn threads_share_memory() {
+    let limits = Limits { can_block: true, ..Limits::default() };
+    let mut vm = Vm::new(Box::new(NoHooks), limits);
+    let buffer = vm.run_script("var sab = new SharedArrayBuffer(8), view = new Int32Array(sab); sab", "test");
+    let memory = vm.shared_memory(buffer.expect("runs")).expect("is shared");
+    let other = std::thread::spawn(move || {
+        let mut vm = Vm::new(Box::new(NoHooks), limits);
+        let buffer = vm.new_shared_array_buffer(memory);
+        let (global, name) = (vm.global(), vm.key("sab"));
+        vm.define_value(global, name, buffer.into(), Flags::ALL);
+        let source = "const view = new Int32Array(sab); Atomics.store(view, 1, 1); Atomics.wait(view, 0, 0)";
+        let result = vm.run_script(source, "other").expect("runs");
+        vm.to_js_string(result).expect("is a string").to_string()
+    });
+    // Goes on until the other thread waits.
+    let source = "while (!Atomics.load(view, 1) || !Atomics.notify(view, 0)); 'woken'";
+    assert!(vm.run_script(source, "test").is_ok());
+    assert_eq!(other.join().expect("does not panic"), "ok");
+}
+
+#[test]
+fn async_waits_end() {
+    let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+    let source = "var log = [], view = new Int32Array(new SharedArrayBuffer(8));
+        for (const [at, time] of [[0, 1], [1, Infinity]])
+            Atomics.waitAsync(view, at, 0, time).value.then(v => log.push(at + v));
+        Atomics.notify(view, 1)";
+    vm.run_script(source, "test").expect("runs");
+    let end = vm.next_timeout().expect("one has a timeout");
+    std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+    vm.settle_waiters();
+    assert!(vm.run_jobs().is_empty());
+    assert!(!vm.has_waiters());
+    let log = vm.run_script("log.join()", "test").expect("runs");
+    assert_eq!(vm.to_js_string(log).expect("is a string").to_string(), "1ok,0timed-out");
+}
