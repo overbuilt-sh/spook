@@ -26,7 +26,7 @@ pub struct BoxNode {
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
     /// Whether the content is centered vertically.
-    pub is_button: bool,
+    pub is_centered: bool,
     pub cache: Cache,
 }
 
@@ -135,7 +135,7 @@ impl BoxNode {
             replaced: None,
             picture: None,
             marker: None,
-            is_button: false,
+            is_centered: false,
             cache: Cache::default(),
         }
     }
@@ -238,7 +238,7 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
-            is_button: !flex && matches!(source, Source::Element(id) if is_button(self.document, id)),
+            is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             cache: Cache::default(),
         }
     }
@@ -498,14 +498,11 @@ fn as_inline_block(style: &ComputedStyle) -> Rc<ComputedStyle> {
     style.into()
 }
 
-fn is_button(document: &Document, id: NodeId) -> bool {
-    document.element(id).is_some_and(|element| match element.name.as_str() {
-        "button" => true,
-        "input" => element.attr("type").is_some_and(|kind| {
-            ["button", "submit", "reset"].iter().any(|button| kind.eq_ignore_ascii_case(button))
-        }),
-        _ => false,
-    })
+/// Whether an element centers its content vertically: buttons and the controls
+/// with a single line do.
+fn is_centered(document: &Document, id: NodeId) -> bool {
+    let is_control = |name| matches!(name, "button" | "input" | "select");
+    document.element(id).is_some_and(|element| is_control(element.name.as_str()))
 }
 
 /// Whether all children of a box become items.

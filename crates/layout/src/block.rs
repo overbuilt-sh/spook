@@ -304,7 +304,7 @@ impl Layout<'_> {
             height = height.max(contents.height);
         }
         let width = width - contents.removed;
-        if node.is_button && contents.height < height {
+        if node.is_centered && contents.height < height {
             center(&mut contents, height);
         }
 

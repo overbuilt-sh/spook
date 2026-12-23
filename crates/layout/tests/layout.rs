@@ -760,3 +760,14 @@ fn clamped_boxes_in_each_other_are_not_exponential() {
     let css = "div{line-clamp:auto;max-height:50px;font:10px/10px a}";
     assert_eq!(boxes(css, &format!("<section id=t>{html}</section>"), "t").len(), 1);
 }
+
+#[test]
+fn controls_with_one_line_center_their_text() {
+    let css =
+        "*{margin:0;font:10px/10px a} input,select,textarea{display:block;border:0;padding:0;height:30px}";
+    let top = |body: &str| texts(css, body)[0][1];
+    assert_eq!(top("<input value=a>"), 10.0);
+    assert_eq!(top("<input type=password placeholder=a>"), 10.0);
+    assert_eq!(top("<select><option>a</select>"), 10.0);
+    assert_eq!(top("<textarea>a</textarea>"), 0.0);
+}

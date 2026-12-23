@@ -121,7 +121,7 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
     match &node.content {
-        _ if node.is_button => true,
+        _ if node.is_centered => true,
         BoxContent::Inlines(_) => false,
         BoxContent::Blocks(blocks) => {
             blocks.iter().filter(|b| !b.style.position.leaves_flow()).any(|block| {
