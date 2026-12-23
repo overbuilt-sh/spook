@@ -1,18 +1,70 @@
-# spook
+<div align="center">
 
-A web engine written from scratch in Rust, and a small browser on top of it.
+<img src="apps/browser/assets/spook.svg" width="112" alt="">
+
+# Spook
+
+**A new web browser engine, written from scratch in Rust.**
+
+No Chromium. No WebKit. No Gecko.<br>
+Our own HTML, CSS, layout, JavaScript and web APIs, with a small browser on top.
+
+[![CI](https://github.com/overbuilt-sh/spook/actions/workflows/ci.yml/badge.svg)](https://github.com/overbuilt-sh/spook/actions/workflows/ci.yml)
+
+<img src="docs/images/overbuilt.png" width="860" alt="overbuilt.sh in Spook: a headline above a line drawing of a machine with gears, ramps and dominoes">
+
+<sub>[overbuilt.sh](https://overbuilt.sh), a React app with live SVG animation, drawn by Spook.</sub>
+
+</div>
+
+## Why another engine?
+
+Nearly every browser you can install runs on one of three engines, and most of them on the same one. Whoever controls
+the engine has the last word on what the web can do. An open web needs more than three answers to that.
+
+Spook starts from the standards rather than from someone else's code:
+
+- **Independent.** Nothing from Blink, WebKit or Gecko, and no borrowed JavaScript engine. CI
+  [enforces it](deny.toml).
+- **Written in Rust.** Browsers run strangers' code all day, so memory safety is where we begin. Unsafe code is denied
+  across the workspace, with a single exception in the browser's window code.
+- **Honest about progress.** The public suites that other browsers use decide what works. Every automated test counts,
+  even those for features we have not started, and no test is ever special-cased.
+- **Easy to embed.** The engine is a library, and the browser is just one application that uses it.
+
+## Where it stands
+
+Spook is young and moving fast. It runs real React apps, and it is not ready to be your daily browser.
+
+| Suite | Passing | |
+|---|---|---|
+| [Test262](https://github.com/tc39/test262), for JavaScript | **85.6%** | 46,341 of 54,111 |
+| [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **34.2%** | 25,101 of 73,471 |
+
+From our own runners on 23 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
+[here is why](docs/decisions/0003-conformance.md), and here are the [results by area](tests/wpt/summary.md).
+
+> [!WARNING]
+> Do not use Spook for anything sensitive yet. There is no sandbox, and sites are not isolated from each other.
+
+## Try it
+
+You need [Rust](https://rustup.rs). CI builds and tests on macOS and Linux.
 
 ```sh
-cargo run --release -p spook-browser -- example.com
-cargo run --release -p spook-headless -- example.com page.png
-cargo test
-cargo run --release -p spook-engine --example bench
+git clone https://github.com/overbuilt-sh/spook
+cd spook
+cargo run --release -p spook-browser -- overbuilt.sh
 ```
 
-In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, `R` to reload,
-`[` and `]` for history, and `1` to `9` to switch tabs.
+Or turn a page into a picture, without a window:
 
-**Not safe for sensitive use.** There is no sandbox or process isolation yet.
+```sh
+cargo run --release -p spook-headless -- overbuilt.sh page.png
+```
+
+Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, `R` to reload, `[` and `]` for history,
+and `1` to `9` to switch tabs.
 
 ## How it fits together
 
@@ -37,13 +89,25 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Works today
 
-HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions, shadow trees,
-block and inline layout, flexbox, grid, tables, columns, floats, positioning and stacking, containment, clipping to shapes, masks, opacity,
-transforms, filters, blend modes, shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
-text from right to left, word breaking and letter case, line clamping, text decorations, web fonts and system fonts with their features and colors, links, history and tabs,
-scripts and modules, workers, events, forms and text input, frames, dialogs and popovers, `fetch` with CORS, streams, cookies, storage
-and 2D canvas.
+- **Layout:** block and inline, flexbox, grid, tables, columns, floats, positioning, containment
+- **Style:** most selectors, `:has()`, nesting, custom properties, math functions, media and feature queries, shadow trees
+- **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, images, SVG shapes, 2D canvas
+- **Text:** web and system fonts with their features and colors, right-to-left text, word breaking, decorations
+- **JavaScript:** modules, workers, promises, generators, `Intl` in 531 locales
+- **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage
+- **Browser:** tabs, history, links, and logins that survive a restart
 
 ## Not yet
 
-Animations and transitions, scrolling inside boxes, vertical text.
+Scrolling inside boxes, animations and transitions, vertical text, `Temporal`, WebAssembly, IndexedDB, audio and video,
+extensions, and a process for each site. Much of this is being built right now.
+
+## Working on Spook
+
+```sh
+cargo test
+cargo run --release -p spook-engine --example bench
+```
+
+The [decision records](docs/decisions) explain why things are the way they are. A page that breaks in Spook makes a
+good [issue](https://github.com/overbuilt-sh/spook/issues): include its address and what you expected to see.
