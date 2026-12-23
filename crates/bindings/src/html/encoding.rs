@@ -5,13 +5,13 @@ use super::structured_clone::new_buffer;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_encoding::{Decoder, Encoding};
-use spook_js::{JsResult, JsString};
+use spook_js::{JsResult, JsString, Value};
 use std::cell::{Cell, RefCell};
 
 pub fn new_bytes(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
-    let buffer = new_buffer(cx, bytes)?;
-    let constructor = cx.vm.builtin("Uint8Array")?;
-    cx.vm.construct_object(constructor, &[buffer])
+    let length = bytes.len();
+    let buffer = new_buffer(cx, bytes)?.as_object();
+    Ok(buffer.map_or(Value::Undefined, |buffer| cx.vm.new_view("Uint8Array", buffer, 0, length).into()))
 }
 
 pub const TEXT_ENCODER: Interface =
@@ -38,10 +38,10 @@ pub const TEXT_ENCODER: Interface =
         }),
     ]);
 
-struct TextDecoder {
+pub struct TextDecoder {
     encoding: Encoding,
-    fatal: bool,
-    ignore_bom: bool,
+    pub fatal: bool,
+    pub ignore_bom: bool,
     decoder: RefCell<Decoder>,
     /// Whether the text began already, so that a byte order mark is none.
     has_begun: Cell<bool>,
@@ -49,8 +49,14 @@ struct TextDecoder {
 
 impl State for TextDecoder {}
 
-pub const TEXT_DECODER: Interface = interface("TextDecoder")
-    .constructor(0, |cx| {
+impl TextDecoder {
+    pub fn new(encoding: Encoding, fatal: bool, ignore_bom: bool) -> Self {
+        let decoder = RefCell::new(Decoder::new(encoding, fatal));
+        Self { encoding, fatal, ignore_bom, decoder, has_begun: Cell::new(false) }
+    }
+
+    /// What a constructor gets: a label and options.
+    pub fn from_arguments(cx: &mut Cx) -> JsResult<Self> {
         let label = cx.string_or(0, "utf-8")?;
         let options = cx.dict(1)?;
         let (fatal, ignore_bom) = (cx.member_bool(options, "fatal")?, cx.member_bool(options, "ignoreBOM")?);
@@ -60,12 +66,35 @@ pub const TEXT_DECODER: Interface = interface("TextDecoder")
                 cx.vm.new_error_named("RangeError", &format!("The encoding '{label}' is not known")).into(),
             ));
         };
-        let decoder = RefCell::new(Decoder::new(encoding, fatal));
-        cx.construct(TextDecoder { encoding, fatal, ignore_bom, decoder, has_begun: Cell::new(false) })
+        Ok(Self::new(encoding, fatal, ignore_bom))
+    }
+
+    pub fn name(&self) -> String {
+        self.encoding.name().to_ascii_lowercase()
+    }
+
+    /// The text of a piece, after which others may come.
+    pub fn decode(&self, cx: &mut Cx, bytes: &[u8], goes_on: bool) -> JsResult<String> {
+        let text = self.decoder.borrow_mut().decode(bytes, !goes_on);
+        let has_begun = self.has_begun.get();
+        self.has_begun.set(goes_on && text.as_ref().is_some_and(|text| has_begun || !text.is_empty()));
+        let Some(mut text) = text else { return cx.type_error("The bytes are not valid in this encoding") };
+        let has_marks = matches!(self.encoding, Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be);
+        if has_marks && !has_begun && !self.ignore_bom && text.starts_with('\u{FEFF}') {
+            text.remove(0);
+        }
+        Ok(text)
+    }
+}
+
+pub const TEXT_DECODER: Interface = interface("TextDecoder")
+    .constructor(0, |cx| {
+        let decoder = TextDecoder::from_arguments(cx)?;
+        cx.construct(decoder)
     })
     .members(&[
         Get("encoding", |cx| {
-            let name = cx.state::<TextDecoder>()?.encoding.name().to_ascii_lowercase();
+            let name = cx.state::<TextDecoder>()?.name();
             cx.new_string(&name)
         }),
         Get("fatal", |cx| Ok(cx.state::<TextDecoder>()?.fatal.into())),
@@ -76,13 +105,8 @@ pub const TEXT_DECODER: Interface = interface("TextDecoder")
             let Some(bytes) = bytes else { return cx.type_error("The argument is not a buffer") };
             let options = cx.dict(1)?;
             let goes_on = cx.member_bool(options, "stream")?;
-            let text = state.decoder.borrow_mut().decode(&bytes, !goes_on);
-            let has_begun = state.has_begun.get();
-            state.has_begun.set(goes_on && text.as_ref().is_some_and(|text| has_begun || !text.is_empty()));
-            let Some(text) = text else { return cx.type_error("The bytes are not valid in this encoding") };
-            let has_marks = matches!(state.encoding, Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be);
-            let skips = has_marks && !has_begun && !state.ignore_bom;
-            cx.new_string(text.strip_prefix('\u{FEFF}').filter(|_| skips).unwrap_or(&text))
+            let text = state.decode(cx, &bytes, goes_on)?;
+            cx.new_string(&text)
         }),
     ]);
 

@@ -10,6 +10,7 @@ mod embedder;
 mod fetch;
 mod html;
 mod region;
+mod streams;
 mod url_api;
 mod webidl;
 mod window;
@@ -217,6 +218,21 @@ const INTERFACES: &[&Interface] = &[
     &url_api::SEARCH_PARAMS,
     &html::encoding::TEXT_ENCODER,
     &html::encoding::TEXT_DECODER,
+    &streams::readable::READABLE_STREAM,
+    &streams::controller::DEFAULT_CONTROLLER,
+    &streams::bytes::BYTE_CONTROLLER,
+    &streams::byob::BYOB_REQUEST,
+    &streams::reader::DEFAULT_READER,
+    &streams::reader::BYOB_READER,
+    &streams::writable::WRITABLE_STREAM,
+    &streams::writable::WRITABLE_CONTROLLER,
+    &streams::writer::WRITER,
+    &streams::transform::TRANSFORM_STREAM,
+    &streams::transform::TRANSFORM_CONTROLLER,
+    &streams::strategy::BYTE_LENGTH,
+    &streams::strategy::COUNT,
+    &streams::text::TEXT_ENCODER_STREAM,
+    &streams::text::TEXT_DECODER_STREAM,
     &html::navigator::PERFORMANCE,
     &window::WINDOW,
 ];

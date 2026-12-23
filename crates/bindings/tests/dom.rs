@@ -22,7 +22,7 @@ fn every_name_in_the_tables_exists() {
             if (/^[A-Z]/.test(name) && typeof window[name] === 'function' && window[name].prototype) {
                 const p = window[name].prototype;
                 for (const key of Object.getOwnPropertyNames(p)) {
-                    try { p[key] } catch (e) { if (!(e instanceof TypeError)) console.log(name, key, e) }
+                    try { Promise.resolve(p[key]).catch(() => {}) } catch (e) { if (!(e instanceof TypeError)) console.log(name, key, e) }
                 }
             }
         }",

@@ -286,10 +286,6 @@ fn primitive(cx: &mut Cx, part: &Part) -> JsResult {
 
 /// An `ArrayBuffer` with these bytes.
 pub fn new_buffer(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
-    let constructor = cx.vm.builtin("ArrayBuffer")?;
-    let buffer = cx.vm.construct_object(constructor, &[bytes.len().into()])?;
-    if let Some(memory) = cx.vm.array_buffer_bytes(buffer) {
-        *memory.borrow_mut() = bytes;
-    }
-    Ok(buffer)
+    cx.vm.add_external_bytes(bytes.len());
+    Ok(cx.vm.new_array_buffer(bytes).into())
 }

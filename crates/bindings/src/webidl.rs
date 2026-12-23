@@ -41,6 +41,8 @@ pub enum Member {
     /// `iterable<T>` on something indexed.
     IterableList,
     Iterable(Pairs),
+    /// `for await` works on it, by calling this as `values`.
+    AsyncIterable(Op),
     /// Like `Iterable`, but of single values.
     SetLike(Pairs),
 }
@@ -289,7 +291,7 @@ pub fn install(vm: &mut Vm, interfaces: &'static [&'static Interface]) -> (Vec<O
 
 const ACCESSOR: Flags = Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0);
 
-fn define(
+pub fn define(
     vm: &mut Vm,
     target: ObjectId,
     name: &str,
@@ -414,6 +416,14 @@ fn install_member(
                         vm.define_value(target, key, function, Flags::ALL);
                     }
                 }
+            }
+        }
+        Member::AsyncIterable(op) => {
+            define(vm, target, "values", 0, move |vm, call| invoke(vm, call, id, 0, op));
+            let key = vm.key("values");
+            if let Ok(function) = vm.get(target, key) {
+                let key = vm.symbol_async_iterator();
+                vm.define_value(target, key, function, Flags::HIDDEN);
             }
         }
         Member::Iterable(pairs) | Member::SetLike(pairs) => {

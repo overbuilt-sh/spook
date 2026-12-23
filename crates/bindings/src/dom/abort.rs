@@ -3,7 +3,7 @@
 use super::events;
 use crate::webidl::Member::{Get, Handler, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{Tracer, Value};
+use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -11,7 +11,9 @@ struct Signal {
     /// The reason, once aborted.
     reason: Cell<Option<Value>>,
     /// What to do then, with the values it needs.
-    algorithms: RefCell<Vec<(Vec<Value>, crate::world::Action)>>,
+    algorithms: RefCell<Vec<(u64, Vec<Value>, crate::world::Action)>>,
+    /// How many of these there were.
+    count: Cell<u64>,
     dependents: RefCell<Vec<Value>>,
     /// Signals that abort this one.
     sources: RefCell<Vec<Value>>,
@@ -20,7 +22,7 @@ struct Signal {
 impl State for Signal {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.reason.get().unwrap_or_default());
-        self.algorithms.borrow().iter().flat_map(|(values, _)| values).for_each(|v| tracer.value(*v));
+        self.algorithms.borrow().iter().flat_map(|(_, values, _)| values).for_each(|v| tracer.value(*v));
         self.dependents.borrow().iter().for_each(|v| tracer.value(*v));
         self.sources.borrow().iter().for_each(|v| tracer.value(*v));
     }
@@ -112,14 +114,34 @@ pub fn reason(cx: &Cx, signal: Value) -> Option<Value> {
 }
 
 /// Runs something once the signal aborts, with values that stay alive until then.
-pub fn on_abort(cx: &Cx, signal: Value, values: Vec<Value>, run: impl FnOnce(&mut Cx, &[Value]) + 'static) {
+/// Returns a number for [`forget`].
+pub fn on_abort(
+    cx: &Cx,
+    signal: Value,
+    values: Vec<Value>,
+    run: impl FnOnce(&mut Cx, &[Value]) + 'static,
+) -> Option<u64> {
+    let signal = cx.state_of::<Signal>(signal)?;
+    let id = signal.count.get();
+    signal.count.set(id + 1);
+    signal.algorithms.borrow_mut().push((id, values, Box::new(run)));
+    Some(id)
+}
+
+/// Says that something need not run any more.
+pub fn forget(cx: &Cx, signal: Value, id: u64) {
     if let Some(signal) = cx.state_of::<Signal>(signal) {
-        signal.algorithms.borrow_mut().push((values, Box::new(run)));
+        signal.algorithms.borrow_mut().retain(|(known, ..)| *known != id);
     }
 }
 
+/// A signal that only the browser aborts.
+pub fn new_signal(cx: &mut Cx) -> JsResult {
+    cx.create("AbortSignal", Signal::default())
+}
+
 /// <https://dom.spec.whatwg.org/#abortsignal-signal-abort>
-fn abort(cx: &mut Cx, signal: Value, reason: Value) {
+pub fn abort(cx: &mut Cx, signal: Value, reason: Value) {
     let mut all = vec![signal];
     let mut next = 0;
     // First every signal knows, then each tells others.
@@ -138,7 +160,7 @@ fn abort(cx: &mut Cx, signal: Value, reason: Value) {
     cx.hold(&[reason]);
     for signal in all {
         let Some(state) = cx.state_of::<Signal>(signal) else { continue };
-        for (values, run) in state.algorithms.take() {
+        for (_, values, run) in state.algorithms.take() {
             cx.hold(&values);
             run(cx, &values);
         }
