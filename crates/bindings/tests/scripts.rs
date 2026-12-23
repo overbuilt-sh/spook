@@ -44,6 +44,22 @@ fn modules_import_each_other() {
 }
 
 #[test]
+fn modules_resolve_and_preload() {
+    let markup = "<script type=importmap>{\"imports\": {\"b\": \"./b.js\"}}</script>
+        <link rel=modulepreload href=b.js onload=\"console.log('loaded')\">
+        <link rel=modulepreload href=missing.js onerror=\"console.log('failed')\">
+        <script type=module>
+            addEventListener('load', () => {
+                const names = ['b', './x.js?a', 'bare'].map(name => {
+                    try { return import.meta.resolve(name).replace(/.*\\//, '') } catch (e) { return e.name }
+                });
+                console.log(names.join());
+            });
+        </script>";
+    assert_eq!(output(markup, &[("b.js", "")]), "loaded\nfailed\nb.js,x.js?a,TypeError");
+}
+
+#[test]
 fn inserted_scripts_run() {
     let markup = "<body><script>
         const s = document.createElement('script');

@@ -426,6 +426,16 @@ pub fn preload_module(cx: &mut Cx, url: &Url) {
     request_module(cx, address, None, true);
 }
 
+/// Whether a module that was preloaded arrived, or `None` if it is on its way.
+pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
+    let scripts = &cx.world.scripts;
+    match scripts.preloaded.borrow().get(url.as_str()) {
+        Some(source) => source.as_ref().map(Result::is_ok),
+        // Something imported it since.
+        None => Some(!scripts.failed.borrow().contains(url.as_str())),
+    }
+}
+
 fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload: bool) {
     let document = cx.world.window(cx.vm).document.get();
     let client = cx.world.info(document).url.borrow().clone();

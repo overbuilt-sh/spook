@@ -11,6 +11,7 @@ use url::Url;
 enum What {
     Picture(Url),
     Sheet,
+    Module(Url),
 }
 
 /// Elements that will get a `load` or `error` event.
@@ -79,6 +80,8 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
         && let Some(url) = mutation::attr(cx, node, "href").and_then(|h| cx.world.resolve(node, &h))
     {
         super::script::preload_module(cx, &url);
+        cx.world.loads.wait(node, What::Module(url));
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
 
@@ -100,6 +103,7 @@ pub fn progress(cx: &mut Cx) {
                 Picture::Failed => Some(false),
                 Picture::Loaded(..) => Some(true),
             },
+            What::Module(url) => super::script::module_state(cx, url),
             What::Sheet => cx.world.embedder.sheet_state(node),
         };
         match result {

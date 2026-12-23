@@ -501,6 +501,18 @@ impl Vm {
         let address = self.modules[id].address.clone();
         let url = self.new_string(&address);
         self.put_value(meta, "url", url);
+        // <https://html.spec.whatwg.org/multipage/webappapis.html#hostgetimportmetaproperties>
+        let resolve = self.new_function_from("resolve", 1, move |vm, call| {
+            let specifier = {
+                let given = call.arg(vm, 0);
+                vm.to_js_string(given)?.to_string()
+            };
+            match vm.hooks.resolve_module(&specifier, &address) {
+                Ok(found) => Ok(vm.new_string(&found)),
+                Err(message) => vm.throw_type(&message),
+            }
+        });
+        self.put_value(meta, "resolve", resolve.into());
         self.modules[id].meta = Some(meta);
         Ok(meta.into())
     }
