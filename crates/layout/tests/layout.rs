@@ -535,3 +535,58 @@ fn empty_list_items_have_a_line() {
         [[0.0, 0.0, 20.0, 20.0], [20.0, 0.0, 10.0, 20.0]]
     );
 }
+
+/// Boxes of the elements `a`, `b`, `c` and `d` in a table without any spacing.
+fn table(css: &str, body: &str) -> Vec<[f32; 4]> {
+    let css = format!("table{{border-spacing:0}} td{{padding:0}} {css}");
+    ["a", "b", "c", "d"].iter().flat_map(|id| boxes(&css, &format!("<table>{body}</table>"), id)).collect()
+}
+
+const FOUR: &str = "<tr><td id=a>a<td id=b>bbb<tr><td id=c>c<td id=d>d";
+
+#[test]
+fn table_columns() {
+    let widths = |css: &str| table(css, FOUR).iter().map(|b| b[2]).collect::<Vec<_>>();
+    assert_eq!(widths(""), [10.0, 30.0, 10.0, 30.0]);
+    // What is left over goes by the width of the content.
+    assert_eq!(widths("table{width:80px}"), [20.0, 60.0, 20.0, 60.0]);
+    assert_eq!(widths("table{width:100px} #c{width:75%}"), [70.0, 30.0, 70.0, 30.0]);
+    assert_eq!(widths("table{width:100px;table-layout:fixed} #b{width:20px}"), [80.0, 20.0, 80.0, 20.0]);
+    assert_eq!(widths("table{width:5px} #a{width:50px}"), [10.0, 30.0, 10.0, 30.0]);
+}
+
+#[test]
+fn table_rows_and_spans() {
+    let spans = "<tr><td id=a rowspan=2>a<td id=b>b<tr><td id=c>c<tr><td id=d colspan=2>dddd";
+    assert_eq!(
+        table("#a{height:60px}", spans),
+        [[0.0, 0.0, 20.0, 60.0], [20.0, 0.0, 20.0, 30.0], [20.0, 30.0, 20.0, 30.0], [0.0, 60.0, 40.0, 20.0]]
+    );
+    let y = |css: &str| table(css, FOUR).iter().map(|b| [b[1], b[3]]).collect::<Vec<_>>();
+    assert_eq!(y("table{height:80px}"), [[0.0, 40.0], [0.0, 40.0], [40.0, 40.0], [40.0, 40.0]]);
+    assert_eq!(y("#c{visibility:hidden} tr{visibility:collapse}")[3], [0.0, 0.0]);
+    let place =
+        |align: &str| texts(&format!("td{{padding:0;vertical-align:{align};height:60px}}"), FOUR_ROW)[0][1];
+    assert_eq!([place("top"), place("middle"), place("bottom")], [0.0, 20.0, 40.0]);
+}
+
+const FOUR_ROW: &str = "<table style='border-spacing:0'><tr><td>a";
+
+#[test]
+fn table_borders_and_captions() {
+    let css = "table{border-collapse:collapse} td{border:2px solid} #b{border:6px solid}";
+    let found = table(css, FOUR);
+    assert_eq!(found[0], [1.0, 3.0, 14.0, 26.0]);
+    let captioned = "<caption id=a>a</caption><tr><td id=b>bb";
+    assert_eq!(table("", captioned), [[0.0, 0.0, 20.0, 20.0], [0.0, 20.0, 20.0, 20.0]]);
+    let below = table("caption{caption-side:bottom}", captioned);
+    assert_eq!(below, [[0.0, 20.0, 20.0, 20.0], [0.0, 0.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn missing_table_parts_are_added() {
+    let cells = "<p id=a style='display:table-cell'>a</p> <p id=b style='display:table-cell'>b</p>";
+    assert_eq!(boxes("p{margin:0}", cells, "b"), [[10.0, 0.0, 10.0, 20.0]]);
+    let row = "<div style='display:table'>x<p id=a style='display:table-row'>a</p></div>";
+    assert_eq!(texts("", row).iter().map(|t| t[1]).collect::<Vec<_>>(), [0.0, 20.0]);
+}

@@ -3,6 +3,7 @@
 use crate::block::Cache;
 use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
+use crate::table::{self, Captioned, Table};
 use crate::{Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::{
@@ -22,6 +23,8 @@ pub struct BoxNode {
     pub picture: Option<Rc<str>>,
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
+    /// Whether the content is centered vertically.
+    pub is_button: bool,
     pub cache: Cache,
 }
 
@@ -38,6 +41,10 @@ pub enum BoxContent {
     Inlines(Vec<InlineItem>),
     Flex(Vec<Rc<BoxNode>>),
     Grid(Vec<Rc<BoxNode>>),
+    Table(Box<Table>),
+    Captioned(Box<Captioned>),
+    /// What is in a part of a table, until it moves to the table itself.
+    Parts(Vec<Rc<BoxNode>>),
 }
 
 pub enum InlineItem {
@@ -71,9 +78,11 @@ impl InlineItem {
     }
 }
 
-enum Item {
+pub enum Item {
     Inline(InlineItem),
     Block(Rc<BoxNode>),
+    /// A part of a table.
+    Part(Rc<BoxNode>),
 }
 
 pub fn build(
@@ -116,7 +125,16 @@ pub fn build(
 
 impl BoxNode {
     pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, content: BoxContent) -> Self {
-        Self { node, style, content, replaced: None, picture: None, marker: None, cache: Cache::default() }
+        Self {
+            node,
+            style,
+            content,
+            replaced: None,
+            picture: None,
+            marker: None,
+            is_button: false,
+            cache: Cache::default(),
+        }
     }
 }
 
@@ -180,15 +198,18 @@ impl Builder<'_> {
         if has_letter {
             self.letter = None;
         }
+        if style.display.is_table() && replaced.is_none() {
+            return table::table(self.document, Some(id), style, items);
+        }
         let content = if flex {
-            let mut items = wrap_inlines(items, style);
+            let mut items = wrap_inlines(self.document, items, style);
             items.sort_by_key(|item| item.style.flex.order);
             match style.display {
                 Display::Grid | Display::InlineGrid => BoxContent::Grid(items),
                 _ => BoxContent::Flex(items),
             }
         } else {
-            contents(items, style)
+            contents(self.document, items, style)
         };
         let picture = picture.flatten();
         BoxNode {
@@ -198,6 +219,7 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
+            is_button: !flex && matches!(source, Source::Element(id) if is_button(self.document, id)),
             cache: Cache::default(),
         }
     }
@@ -225,6 +247,7 @@ impl Builder<'_> {
         items: &mut Vec<Item>,
     ) {
         let document = self.document;
+        let first = items.len();
         self.counters.descend();
         match source {
             Source::Element(id) => {
@@ -248,6 +271,10 @@ impl Builder<'_> {
             Source::Generated(id) => self.generated(id, style, items),
         }
         self.counters.ascend();
+        if style.display == Display::Inline {
+            let inside = items.split_off(first);
+            items.extend(table::wrap_parts(document, inside, style, true));
+        }
     }
 
     fn child(
@@ -281,7 +308,11 @@ impl Builder<'_> {
                     false => InlineItem::Float(node),
                 }));
             }
-            Display::Inline if self.replaced(source, style).is_some() => {
+            // Pictures cannot be part of a table, or be one.
+            display
+                if (display == Display::Inline || display.is_table() || display.is_table_part())
+                    && self.replaced(source, style).is_some() =>
+            {
                 // Laid out as a unit, like an inline-block.
                 self.letter = None;
                 let node = self.container(source, &as_inline_block(style));
@@ -297,11 +328,15 @@ impl Builder<'_> {
                 open.pop();
                 items.push(Item::Inline(InlineItem::Close { end: true }));
             }
-            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable => {
                 self.letter = None;
                 items.push(Item::Inline(InlineItem::Atomic(self.container(source, style).into())));
             }
-            Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex | Display::Grid => {
+            display if display.is_table_part() => {
+                self.letter = None;
+                items.push(Item::Part(self.container(source, style).into()));
+            }
+            _ => {
                 items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
                 let block = self.container(source, style);
                 // What follows is no longer on the first line.
@@ -420,7 +455,7 @@ impl Builder<'_> {
         }
         let content = content.into_iter().filter_map(|item| match item {
             Item::Inline(item) => Some(item),
-            Item::Block(_) => None,
+            Item::Block(_) | Item::Part(_) => None,
         });
         Some(Marker { style, content: content.collect() })
     }
@@ -430,6 +465,16 @@ fn as_inline_block(style: &ComputedStyle) -> Rc<ComputedStyle> {
     let mut style = style.clone();
     style.display = Display::InlineBlock;
     style.into()
+}
+
+fn is_button(document: &Document, id: NodeId) -> bool {
+    document.element(id).is_some_and(|element| match element.name.as_str() {
+        "button" => true,
+        "input" => element.attr("type").is_some_and(|kind| {
+            ["button", "submit", "reset"].iter().any(|button| kind.eq_ignore_ascii_case(button))
+        }),
+        _ => false,
+    })
 }
 
 /// Whether all children of a box become items.
@@ -470,23 +515,31 @@ fn carry(block: BoxNode, inline: &Rc<ComputedStyle>) -> BoxNode {
     BoxNode::new(None, style.into(), BoxContent::Blocks(vec![block.into()]))
 }
 
-fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
+pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
+    match parent.display {
+        Display::Row => return table::cells(document, items, parent),
+        display if display.is_row_group() => return table::rows(document, items, parent),
+        Display::ColumnGroup | Display::Column => return table::columns(items),
+        _ => {}
+    }
+    let items = table::wrap_parts(document, items, parent, false);
     let visible = |item: &Item| match item {
         Item::Inline(item) => !item.is_aside() && matters(item),
-        Item::Block(_) => false,
+        Item::Block(_) | Item::Part(_) => false,
     };
     if items.iter().all(|i| matches!(i, Item::Inline(_))) && items.iter().any(visible) {
         let inlines = items.into_iter().filter_map(|i| match i {
             Item::Inline(item) => Some(item),
-            Item::Block(_) => None,
+            Item::Block(_) | Item::Part(_) => None,
         });
         return BoxContent::Inlines(inlines.collect());
     }
-    BoxContent::Blocks(wrap_inlines(items, parent))
+    BoxContent::Blocks(wrap_inlines(document, items, parent))
 }
 
 /// Wraps runs of inline content in anonymous blocks.
-fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>> {
+fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>> {
+    let items = table::wrap_parts(document, items, parent, false);
     let mut anonymous = ComputedStyle::inheriting(parent);
     anonymous.display = Display::Block;
     anonymous.ellipsis = parent.ellipsis && !holds_items(parent.display);
@@ -507,7 +560,7 @@ fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>
     for item in items {
         match item {
             Item::Inline(item) => run.push(item),
-            Item::Block(block) => {
+            Item::Block(block) | Item::Part(block) => {
                 flush(&mut run, &mut blocks);
                 blocks.push(block);
             }

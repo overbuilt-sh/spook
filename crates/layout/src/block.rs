@@ -86,6 +86,8 @@ impl Space {
 #[derive(Clone, Copy)]
 pub struct Measured {
     pub height: f32,
+    /// What it would be without a given height.
+    pub natural: f32,
     pub baseline: Option<f32>,
 }
 
@@ -129,6 +131,8 @@ pub struct LaidOut {
     pub margin: Edges<f32>,
     /// `margin.bottom` joined with those of the last children.
     bottom: MarginStrut,
+    /// The height that the content takes up, borders included.
+    pub natural: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
 }
@@ -147,6 +151,8 @@ pub struct Contents {
     pub height: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// How much narrower the box gets without columns that were removed.
+    pub removed: f32,
 }
 
 impl Layout<'_> {
@@ -186,7 +192,7 @@ impl Layout<'_> {
         let given = space.available.unwrap_or(containing_width);
         let available = (given - margin.left - margin.right - horizontal).max(0.0);
         let width = match space.exact_width {
-            Some(exact) => (exact - horizontal).max(0.0),
+            Some(exact) => (exact - horizontal).max(self.least_width(node)),
             None => self.content_width(node, (containing_width, containing_height), available, sizing),
         };
 
@@ -218,7 +224,8 @@ impl Layout<'_> {
         let before = flow.enter(margin.left + inset.left, inset.top);
         let mut bottom = MarginStrut::new(margin.bottom);
         // Anonymous boxes are transparent to percentages.
-        let height_basis = if node.node.is_none() { containing_height } else { fixed_height };
+        let transparent = node.node.is_none() && style.display == Display::Block;
+        let height_basis = if transparent { containing_height } else { fixed_height };
         let mut contents = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
@@ -229,6 +236,7 @@ impl Layout<'_> {
                 let bottom = open_bottom.then_some(&mut bottom);
                 self.stack(blocks, style, (width, height_basis), open_top, bottom, flow)
             }
+            _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
         if isolated {
             // Floats only count for the box that keeps them all inside.
@@ -245,7 +253,15 @@ impl Layout<'_> {
             contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
             contents.first_baseline = Some(above);
         }
-        let height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
+        let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
+        if matches!(node.content, BoxContent::Table(_)) {
+            // Rows are never cut off.
+            height = height.max(contents.height);
+        }
+        let width = width - contents.removed;
+        if node.is_button && contents.height < height {
+            center(&mut contents, height);
+        }
 
         for fragment in &mut contents.fragments {
             fragment.rect = fragment.rect.translate(inset.left, inset.top);
@@ -272,6 +288,7 @@ impl Layout<'_> {
             },
             margin,
             bottom,
+            natural: contents.height + vertical,
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
         }
@@ -291,6 +308,11 @@ impl Layout<'_> {
         if let Some(natural) = &node.replaced {
             return natural.used_width(style, (Some(basis.0), basis.1), &inset, Some(available));
         }
+        if let BoxContent::Captioned(parts) = &node.content {
+            let own = self.captioned_width(parts, basis, available);
+            let stretches = sizing == Sizing::Stretch && style.is_item;
+            return if stretches { own.max(available) } else { own };
+        }
         let specified = |size: &Size| match size {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
@@ -298,12 +320,22 @@ impl Layout<'_> {
             size => content_size(size, Some(basis.0), inset.left + inset.right, style),
         };
         let width = specified(&style.width).unwrap_or_else(|| match sizing {
-            Sizing::Stretch => available,
-            Sizing::ShrinkToFit => self.fit_content(node, available),
+            // Tables only stretch as items.
+            Sizing::Stretch if !style.display.is_table() || style.is_item => available,
+            _ => self.fit_content(node, available),
         });
         width
             .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
             .max(specified(&style.min_width).unwrap_or(0.0))
+            .max(self.least_width(node))
+    }
+
+    /// What a box never gets narrower than, whatever its style says.
+    fn least_width(&self, node: &BoxNode) -> f32 {
+        match &node.content {
+            BoxContent::Table(_) => self.intrinsic(node, Intrinsic::Min),
+            _ => 0.0,
+        }
     }
 
     /// The margins that end up at the top of a box, those of its first children
@@ -372,7 +404,7 @@ impl Layout<'_> {
                     }
                 }
             }
-            BoxContent::Flex(_) | BoxContent::Grid(_) => through = false,
+            _ => through = false,
         }
         let margins = Margins { top, bottom, through, floats };
         node.cache.margins.set(Some((situation, margins)));
@@ -593,6 +625,9 @@ impl Layout<'_> {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },
+            (BoxContent::Table(table), _) => self.table_intrinsic(table, intrinsic, node.style.is_item),
+            (BoxContent::Captioned(parts), _) => self.captioned_intrinsic(parts, intrinsic),
+            (BoxContent::Parts(_), _) => 0.0,
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
@@ -654,8 +689,19 @@ impl Layout<'_> {
         };
         let width = content(inset)
             .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(&style.min_width).unwrap_or(0.0));
+            .max(specified(&style.min_width).unwrap_or(0.0))
+            .max(self.least_width(node));
         width + inset + margin.left + margin.right
+    }
+}
+
+/// Centers the content of a button:
+/// <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
+fn center(contents: &mut Contents, height: f32) {
+    let offset = (height - contents.height) / 2.0;
+    contents.fragments.iter_mut().for_each(|fragment| fragment.shift([0.0, offset]));
+    for baseline in [&mut contents.first_baseline, &mut contents.last_baseline] {
+        *baseline = baseline.map(|baseline| baseline + offset);
     }
 }
 

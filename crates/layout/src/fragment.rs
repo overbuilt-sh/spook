@@ -1,4 +1,5 @@
 use crate::boxes::BoxNode;
+use crate::table::Segment;
 use spook_css::{ComputedStyle, Display, Edges, Overflow};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
@@ -35,6 +36,10 @@ pub enum FragmentContent {
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
     },
+    /// Part of a table that is only seen in these places, those of its cells.
+    Track(Rc<[Rect]>),
+    /// The collapsed borders of a table.
+    Lines(Rc<[Segment]>),
     /// Marks where an absolutely positioned box would go by itself. Layout
     /// replaces all of these before it is done.
     OutOfFlow(OutOfFlow),
@@ -88,6 +93,11 @@ impl Fragment {
         self.rect = self.rect.translate(x, y);
     }
 
+    /// Whether this is a whole box, which others can be positioned in.
+    pub fn is_box(&self) -> bool {
+        matches!(self.content, FragmentContent::Box | FragmentContent::Track(_))
+    }
+
     fn is_replaced(&self) -> bool {
         matches!(self.content, FragmentContent::Replaced { .. })
     }
@@ -100,7 +110,7 @@ impl Fragment {
     /// The transform of the box and what is in it, around its top left corner.
     pub fn transform(&self) -> Option<[f32; 6]> {
         let transform = self.style.transform.as_ref()?;
-        let is_box = matches!(self.content, FragmentContent::Box) && self.style.display != Display::Inline;
+        let is_box = self.is_box() && self.style.display != Display::Inline;
         (is_box || self.is_replaced()).then(|| transform.matrix(self.rect.width, self.rect.height))
     }
 

@@ -306,7 +306,10 @@ impl Layout<'_> {
             let outer = margin.top + laid.fragment.rect.height + margin.bottom;
             // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
             let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
-            let baseline = laid.last_baseline.filter(|_| !scrolls);
+            let baseline = match node.style.display {
+                Display::InlineTable => laid.first_baseline,
+                _ => laid.last_baseline.filter(|_| !scrolls),
+            };
             Atomic {
                 width: margin.left + laid.fragment.rect.width + margin.right,
                 height: outer,

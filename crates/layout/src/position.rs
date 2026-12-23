@@ -106,7 +106,7 @@ impl Layout<'_> {
         if let Some(clip) = fragment.clip() {
             around.flow_end = around.flow_end.min(y + clip.rect.y + clip.rect.height);
         }
-        if matches!(fragment.content, FragmentContent::Box) && fragment.style.contains_absolute() {
+        if fragment.is_box() && fragment.style.contains_absolute() {
             let area = padding_box(fragment).translate(x, y);
             self.contain(&mut around, area, fragment.style.contains_fixed());
         }

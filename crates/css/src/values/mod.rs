@@ -123,6 +123,16 @@ pub enum Display {
     InlineFlex,
     Grid,
     InlineGrid,
+    Table,
+    InlineTable,
+    RowGroup,
+    HeaderGroup,
+    FooterGroup,
+    Row,
+    Cell,
+    ColumnGroup,
+    Column,
+    Caption,
     /// No box of its own; children take its place.
     Contents,
 }
@@ -135,8 +145,24 @@ impl Display {
             Self::Inline | Self::InlineBlock => Self::Block,
             Self::InlineFlex => Self::Flex,
             Self::InlineGrid => Self::Grid,
+            Self::InlineTable => Self::Table,
+            other if other.is_table_part() => Self::Block,
             other => other,
         }
+    }
+
+    /// Whether this only makes sense inside of a table.
+    pub fn is_table_part(self) -> bool {
+        self.is_row_group()
+            || matches!(self, Self::Row | Self::Cell | Self::ColumnGroup | Self::Column | Self::Caption)
+    }
+
+    pub fn is_row_group(self) -> bool {
+        matches!(self, Self::RowGroup | Self::HeaderGroup | Self::FooterGroup)
+    }
+
+    pub fn is_table(self) -> bool {
+        matches!(self, Self::Table | Self::InlineTable)
     }
 }
 

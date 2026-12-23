@@ -15,7 +15,7 @@ mod values;
 
 pub use cascade::{
     ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Parts, StyleEngine, StyleMap,
-    Viewport,
+    TableStyle, Viewport,
 };
 pub use selectors::{SelectorList, Specificity, parse_selector_list};
 pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet_at};

@@ -57,6 +57,8 @@ pub struct ComputedStyle {
     // Inherited.
     pub color: Color,
     pub font_size: f32,
+    /// Whether the size comes from a keyword, however far up.
+    pub keyword_size: bool,
     pub font_weight: u16,
     pub font_style: FontStyle,
     pub font_family: Rc<[FontFamily]>,
@@ -70,6 +72,7 @@ pub struct ComputedStyle {
     pub quotes: Option<Quotes>,
     pub visible: bool,
     pub text_indent: LengthPercentage,
+    pub table: TableStyle,
     /// Whether the mouse can hit this.
     pub pointer_events: bool,
     // Decorations are not inherited in the spec, but they do apply to
@@ -127,6 +130,8 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub border_box: bool,
+    /// Whether only the first row decides how wide the columns are.
+    pub fixed_table: bool,
     /// `top`, `right`, `bottom` and `left`.
     pub inset: Edges<Size>,
     pub flex: FlexStyle,
@@ -135,6 +140,19 @@ pub struct ComputedStyle {
     pub generated: Rc<GeneratedStyle>,
     /// Styles of the element's pseudo-elements.
     pub parts: Option<Rc<Parts>>,
+}
+
+/// What a table passes on to its parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TableStyle {
+    pub collapse: bool,
+    /// Between cells, horizontally and vertically.
+    pub spacing: [f32; 2],
+    pub caption_bottom: bool,
+    /// Whether `visibility: collapse` takes a row or column away.
+    pub collapsed: bool,
+    /// Whether empty cells show no borders and backgrounds.
+    pub hide_empty: bool,
 }
 
 /// The styles of pseudo-elements that some rule mentions.
@@ -200,6 +218,7 @@ impl Default for ComputedStyle {
         Self {
             color: Color::BLACK,
             font_size: 16.0,
+            keyword_size: true,
             font_weight: 400,
             font_style: FontStyle::Normal,
             font_family,
@@ -212,6 +231,7 @@ impl Default for ComputedStyle {
             quotes: None,
             visible: true,
             text_indent: LengthPercentage::ZERO,
+            table: TableStyle::default(),
             pointer_events: true,
             underline: false,
             line_through: false,
@@ -253,6 +273,7 @@ impl Default for ComputedStyle {
             max_width: Size::Auto,
             max_height: Size::Auto,
             border_box: false,
+            fixed_table: false,
             inset: Edges::all(Size::Auto),
             flex: FlexStyle::default(),
             grid,
@@ -328,6 +349,7 @@ impl ComputedStyle {
         Self {
             color: parent.color,
             font_size: parent.font_size,
+            keyword_size: parent.keyword_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
             font_family: parent.font_family.clone(),
@@ -340,6 +362,7 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             visible: parent.visible,
             text_indent: parent.text_indent.clone(),
+            table: parent.table,
             pointer_events: parent.pointer_events,
             underline: parent.underline,
             line_through: parent.line_through,
@@ -391,6 +414,17 @@ impl ComputedStyle {
             |p: Longhand| matches!(p, Longhand::FontFamily | Longhand::FontWeight | Longhand::FontStyle);
         for declaration in declarations.iter().filter(|d| is_font(d.property)) {
             style.apply(declaration, &context);
+        }
+        // Sizes that come from keywords are smaller for monospaced fonts.
+        let is_mono = |style: &Self| *style.font_family == [FontFamily::Monospace];
+        let size = declarations.iter().rev().find(|d| d.property == Longhand::FontSize);
+        let resets = size.is_some_and(|size| matches!(size.value, Value::KeywordSize(_) | Value::Initial));
+        let before = !resets && is_mono(parent);
+        if style.keyword_size && before != is_mono(&style) {
+            style.font_size *= if before { 16.0 / 13.0 } else { 13.0 / 16.0 };
+            if root_font_size.is_none() {
+                context.root_font_size = style.font_size;
+            }
         }
         context.font = style.font();
         context.measured = OnceCell::new();
@@ -509,6 +543,10 @@ impl ComputedStyle {
                 | Longhand::WhiteSpace
                 | Longhand::ListStyle
                 | Longhand::ListInside
+                | Longhand::BorderCollapse
+                | Longhand::BorderSpacing
+                | Longhand::CaptionSide
+                | Longhand::EmptyCells
                 | Longhand::ListImage
                 | Longhand::Quotes
                 | Longhand::Visibility
@@ -557,7 +595,16 @@ impl ComputedStyle {
             (Longhand::BorderColor(side), _) => *self.border_color.side(side) = color(),
             (Longhand::FontSize, _) => {
                 let parent = context.parent.font_size;
+                self.keyword_size = match value {
+                    Value::KeywordSize(_) => true,
+                    Value::Length(Length::Em(_) | Length::Percent(_)) | Value::Smaller | Value::Larger => {
+                        context.parent.keyword_size
+                    }
+                    Value::Length(_) => false,
+                    _ => true,
+                };
                 self.font_size = match value {
+                    Value::KeywordSize(size) => *size,
                     Value::Length(l) => context.length(l, parent).resolve(parent),
                     Value::Smaller => parent / 1.2,
                     Value::Larger => parent * 1.2,
@@ -591,6 +638,14 @@ impl ComputedStyle {
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
             (Longhand::ListInside, Value::Flag(inside)) => self.list_inside = *inside,
+            (Longhand::BorderCollapse, Value::Flag(collapse)) => self.table.collapse = *collapse,
+            (Longhand::CaptionSide, Value::Flag(bottom)) => self.table.caption_bottom = *bottom,
+            (Longhand::EmptyCells, Value::Flag(hide)) => self.table.hide_empty = *hide,
+            (Longhand::TableLayout, Value::Flag(fixed)) => self.fixed_table = *fixed,
+            (Longhand::BorderSpacing, Value::Spacing(spacing)) => {
+                let pixels = |l: &Length| context.length(l, font_size).resolve(0.0).max(0.0);
+                self.table.spacing = spacing.each_ref().map(pixels);
+            }
             (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
@@ -626,7 +681,10 @@ impl ComputedStyle {
             (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
             (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
             (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.ellipsis = *ellipsis,
-            (Longhand::Visibility, Value::Flag(visible)) => self.visible = *visible,
+            (Longhand::Visibility, value) => {
+                self.visible = *value == Value::Flag(true);
+                self.table.collapsed = *value == Value::Auto;
+            }
             (Longhand::Position, Value::Position(position)) => self.position = *position,
             (Longhand::ZIndex, Value::Number(n)) => self.z_index = Some(*n as i32),
             (Longhand::ZIndex, _) => self.z_index = None,
@@ -814,7 +872,10 @@ impl ComputedStyle {
             Longhand::Display => self.display = from.display,
             Longhand::Color => self.color = from.color,
             Longhand::BackgroundColor => self.background_color = from.background_color,
-            Longhand::FontSize => self.font_size = from.font_size,
+            Longhand::FontSize => {
+                self.font_size = from.font_size;
+                self.keyword_size = from.keyword_size;
+            }
             Longhand::FontWeight => self.font_weight = from.font_weight,
             Longhand::FontStyle => self.font_style = from.font_style,
             Longhand::FontFamily => self.font_family = from.font_family.clone(),
@@ -828,6 +889,11 @@ impl ComputedStyle {
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::ListStyle => self.list_style = from.list_style.clone(),
             Longhand::ListInside => self.list_inside = from.list_inside,
+            Longhand::BorderCollapse => self.table.collapse = from.table.collapse,
+            Longhand::BorderSpacing => self.table.spacing = from.table.spacing,
+            Longhand::CaptionSide => self.table.caption_bottom = from.table.caption_bottom,
+            Longhand::EmptyCells => self.table.hide_empty = from.table.hide_empty,
+            Longhand::TableLayout => self.fixed_table = from.fixed_table,
             Longhand::ListImage => self.list_image = from.list_image.clone(),
             Longhand::Quotes => self.quotes = from.quotes.clone(),
             Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
@@ -853,7 +919,10 @@ impl ComputedStyle {
             Longhand::OverflowX => self.overflow_x = from.overflow_x,
             Longhand::OverflowY => self.overflow_y = from.overflow_y,
             Longhand::TextOverflow => self.ellipsis = from.ellipsis,
-            Longhand::Visibility => self.visible = from.visible,
+            Longhand::Visibility => {
+                self.visible = from.visible;
+                self.table.collapsed = from.table.collapsed;
+            }
             Longhand::Position => self.position = from.position,
             Longhand::ZIndex => self.z_index = from.z_index,
             Longhand::Clip => self.clip = from.clip.clone(),

@@ -396,3 +396,34 @@ fn absurd_values_do_no_harm() {
         page.element_id_at(60.0, 60.0);
     }
 }
+
+#[test]
+fn draws_collapsed_borders_and_row_backgrounds() {
+    let mut page = Page::new(200.0, 100.0);
+    let table = "<body style='margin:0'><table style='border-collapse:collapse;background:yellow'>
+        <tr style='background:lime'><td style='border:4px solid red;padding:0;width:30px;height:30px'>
+        <td style='border:10px solid blue;padding:0;width:30px'></table>";
+    page.load_html(table, None);
+    assert_eq!(pixel(&mut page, 1, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 20, 20), [0, 255, 0, 255]);
+    // The wider border wins where two meet.
+    assert_eq!(pixel(&mut page, 38, 20), [0, 0, 255, 255]);
+    let table = "<body style='margin:0'><table cellspacing=10 cellpadding=0 style='background:yellow'>
+        <tr style='background:lime'><td width=30 height=30><td width=30></table>";
+    page.load_html(table, None);
+    assert_eq!(pixel(&mut page, 20, 20), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 45, 20), [255, 255, 0, 255]);
+}
+
+#[test]
+fn absurd_tables_do_no_harm() {
+    let nested = "<table style='height:100%'><tr><td style='height:100%'>".repeat(100);
+    let spans = "<tr>".to_owned() + &"<td colspan=1000 rowspan=65534>x".repeat(300);
+    let collapse = "<table style='border-collapse:collapse' border=1>";
+    let many = "<table><tr>".to_owned() + &"<td>".repeat(20_000);
+    for html in [nested, format!("<table>{spans}"), format!("{collapse}{}", spans.repeat(3)), many] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(&html, None);
+        pixel(&mut page, 5, 5);
+    }
+}

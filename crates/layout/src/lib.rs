@@ -4,7 +4,7 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: table layout, scrolling inside boxes, and right-to-left text.
+//! Known gaps: scrolling inside boxes, and right-to-left text.
 
 mod block;
 mod boxes;
@@ -16,9 +16,11 @@ mod grid;
 mod inline;
 mod position;
 mod replaced;
+mod table;
 
 pub use fragment::{Clip, Fragment, FragmentContent, Rect};
 pub use replaced::{Natural, svg_size};
+pub use table::Segment;
 
 use spook_css::{CounterStyles, StyleMap, Viewport};
 use spook_dom::{Document, NodeId};

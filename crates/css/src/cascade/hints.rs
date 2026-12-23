@@ -3,16 +3,34 @@
 
 use crate::syntax::parse_declarations;
 use crate::values::Declaration;
-use spook_dom::Element;
+use spook_dom::{Document, Element, NodeId};
 use std::fmt::Write;
 
 /// The declarations that an element's attributes stand for.
-pub fn hints(element: &Element) -> Vec<Declaration> {
+pub fn hints(document: &Document, id: NodeId, element: &Element) -> Vec<Declaration> {
     let mut css = String::new();
     let tag = element.name.as_str();
     let embedded = matches!(tag, "img" | "iframe" | "embed" | "object" | "video");
     let is_image = embedded || (tag == "input" && element.attr("type") == Some("image"));
     let is_cell = matches!(tag, "td" | "th");
+    if is_cell {
+        // The table decides how much room there is around the content.
+        let around = std::iter::successors(document.parent(id), |id| document.parent(*id)).take(3);
+        if let Some(table) = around.filter_map(|id| document.element(id)).find(|e| e.name == "table") {
+            if let Some(padding) = table.attr("cellpadding").and_then(dimension) {
+                let _ = write!(css, "padding:{padding};");
+            }
+            css += match table.attr("rules").unwrap_or("").to_ascii_lowercase().as_str() {
+                "none" | "groups" | "rows" => "border:1px none;",
+                "cols" => "border:1px none;border-left-style:solid;border-right-style:solid;",
+                "all" => "border:1px solid;",
+                _ if table.attr("border").is_some_and(|border| table_border(border) > 0) => {
+                    "border:1px inset gray;"
+                }
+                _ => "",
+            };
+        }
+    }
     for attribute in &element.attributes {
         let value = attribute.value.trim();
         let _ = match attribute.name.as_str() {
@@ -40,6 +58,17 @@ pub fn hints(element: &Element) -> Vec<Declaration> {
                 Some(size) => write!(css, "border:{size} solid;"),
                 None => Ok(()),
             },
+            "border" if tag == "table" => {
+                write!(css, "border-width:{}px;", table_border(value))
+            }
+            "bordercolor" if tag == "table" => color(&mut css, "border-color", value),
+            "cellspacing" if tag == "table" => match dimension(value) {
+                Some(size) => write!(css, "border-spacing:{size};"),
+                None => Ok(()),
+            },
+            "align" if tag == "caption" && value.eq_ignore_ascii_case("bottom") => {
+                write!(css, "caption-side:bottom;")
+            }
             "bgcolor" if is_cell || matches!(tag, "body" | "table" | "tr" | "thead" | "tbody" | "tfoot") => {
                 color(&mut css, "background-color", value)
             }
@@ -86,6 +115,15 @@ pub fn hints(element: &Element) -> Vec<Declaration> {
         };
     }
     if css.is_empty() { Vec::new() } else { parse_declarations(&css) }
+}
+
+/// The `border` attribute of a table. Anything that is not a number is `1`.
+fn table_border(value: &str) -> u32 {
+    let value = value.trim_start();
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let number = digits[..end].parse().unwrap_or(1);
+    if value.starts_with('-') && number > 0 { 1 } else { number }
 }
 
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values>

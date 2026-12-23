@@ -121,13 +121,13 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 pub fn height_matters(node: &BoxNode) -> bool {
     match &node.content {
         BoxContent::Inlines(_) => false,
-        BoxContent::Flex(_) | BoxContent::Grid(_) => true,
         BoxContent::Blocks(blocks) => {
             blocks.iter().filter(|b| !b.style.position.leaves_flow()).any(|block| {
                 let style = &block.style;
                 [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
             })
         }
+        _ => true,
     }
 }
 
@@ -337,7 +337,11 @@ impl Layout<'_> {
             return *measured;
         }
         let laid = self.block(node, space);
-        let measured = Measured { height: laid.fragment.rect.height, baseline: laid.first_baseline };
+        let measured = Measured {
+            height: laid.fragment.rect.height,
+            natural: laid.natural,
+            baseline: laid.first_baseline,
+        };
         node.cache.measured.borrow_mut().push((space, measured));
         measured
     }

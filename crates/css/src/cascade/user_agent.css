@@ -2,11 +2,22 @@
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
 fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend,
-main, menu, nav, ol, p, pre, search, section, summary, ul, optgroup, option,
-table, caption, thead, tbody, tfoot, tr, td, th { display: block }
+main, menu, nav, ol, p, pre, search, section, summary, ul, optgroup, option { display: block }
+
+table { display: table; box-sizing: border-box; border-spacing: 2px; text-indent: 0 }
+caption { display: table-caption }
+thead { display: table-header-group; vertical-align: middle; border-color: inherit }
+tbody { display: table-row-group; vertical-align: middle; border-color: inherit }
+tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit }
+table > tr { vertical-align: middle }
+tr { display: table-row; vertical-align: inherit; border-color: inherit }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px }
+colgroup { display: table-column-group }
+col { display: table-column }
+
 
 area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
-source, track, audio, colgroup, col, dialog,
+source, track, audio, dialog,
 select > :not(:first-child), [hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
@@ -34,8 +45,6 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 a:link { color: #0000ee; text-decoration: underline }
 code, kbd, samp, tt, pre, textarea { font-family: monospace }
-code, kbd, samp, tt, pre { font-size: 13px }
-pre code { font-size: 1em }
 pre, textarea { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }
@@ -63,3 +72,20 @@ button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
 input { min-width: 140px }
 input[type="submit" i], input[type="button" i], input[type="reset" i],
 input[type="checkbox" i], input[type="radio" i] { min-width: 13px }
+
+table[rules="none" i], table[rules="groups" i], table[rules="rows" i], table[rules="cols" i],
+table[rules="all" i] { border-style: hidden; border-collapse: collapse }
+table[border] { border-style: outset }
+table[frame="void" i] { border-style: hidden }
+table[frame="above" i] { border-style: outset hidden hidden }
+table[frame="below" i] { border-style: hidden hidden outset }
+table[frame="hsides" i] { border-style: outset hidden }
+table[frame="lhs" i] { border-style: hidden hidden hidden outset }
+table[frame="rhs" i] { border-style: hidden outset hidden hidden }
+table[frame="vsides" i] { border-style: hidden outset }
+table[frame="box" i], table[frame="border" i] { border-style: outset }
+table[rules="groups" i] > colgroup { border-left: 1px solid; border-right: 1px solid }
+table[rules="groups" i] > thead, table[rules="groups" i] > tbody,
+table[rules="groups" i] > tfoot { border-top: 1px solid; border-bottom: 1px solid }
+table[rules="rows" i] > tr, table[rules="rows" i] > thead > tr, table[rules="rows" i] > tbody > tr,
+table[rules="rows" i] > tfoot > tr { border-top: 1px solid; border-bottom: 1px solid }

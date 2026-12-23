@@ -225,7 +225,7 @@ impl StyleEngine {
     ) -> ComputedStyle {
         let Context { document, viewport, ref active, ref substitutions, units } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
-        let hints = hints(element);
+        let hints = hints(document, id, element);
         let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, false, 0, Specificity::default(), 0);

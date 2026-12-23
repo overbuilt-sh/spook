@@ -11,7 +11,7 @@ use spook_css::background::{BoxArea, Shadow};
 use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList, Radii, TextRun};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment};
 use std::collections::HashMap;
 
 /// Finds a picture, if it has loaded.
@@ -98,7 +98,9 @@ fn kind(fragment: &Fragment) -> Kind {
         _ if style.is_item => Kind::Atomic,
         _ if style.float != Float::None => Kind::Float,
         (_, Display::Inline) => Kind::Inline,
-        (_, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid) => Kind::Atomic,
+        (_, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable) => {
+            Kind::Atomic
+        }
         _ => Kind::Block,
     }
 }
@@ -132,7 +134,7 @@ impl<'a> Painter<'a> {
             around.flow =
                 Some(self.clip(fragment, false, around.flow, clip.rect.translate(x, y), clip.radii));
         }
-        if matches!(fragment.content, FragmentContent::Box) && fragment.style.contains_absolute() {
+        if fragment.is_box() && fragment.style.contains_absolute() {
             around.absolute = around.flow;
             if fragment.style.contains_fixed() {
                 (around.fixed, around.holds_fixed) = (around.flow, true);
@@ -553,6 +555,42 @@ impl<'a> Painter<'a> {
                     color: style.color,
                     blur: 0.0,
                 });
+            }
+            FragmentContent::Track(cells) => {
+                let visible = style.background.is_visible();
+                if style.background_color.a == 0 && !visible {
+                    return;
+                }
+                self.use_clip(around.flow);
+                let (radii, color) = (Radii::default(), style.background_color);
+                for cell in cells.iter() {
+                    let cell = sides(cell.translate(rect.x, rect.y));
+                    self.list.items.push(DisplayItem::Rect { rect: cell, radii, color });
+                    if visible {
+                        self.list.items.push(DisplayItem::PushClip { rect: cell, radii });
+                        self.layers_of(placed, &Areas { fragment, border_box: rect }, None);
+                        self.list.items.push(DisplayItem::Pop);
+                    }
+                }
+            }
+            FragmentContent::Lines(segments) => {
+                self.use_clip(around.flow);
+                for Segment { rect: line, horizontal, border } in segments.iter() {
+                    let area = sides(line.translate(rect.x, rect.y));
+                    let width = border.width;
+                    let style = match border.style {
+                        BorderStyle::Inset => BorderStyle::Ridge,
+                        BorderStyle::Outset => BorderStyle::Groove,
+                        style => style,
+                    };
+                    self.list.items.push(DisplayItem::Border {
+                        rect: area,
+                        radii: Radii::default(),
+                        widths: if *horizontal { [width, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, width] },
+                        colors: [border.color; 4],
+                        styles: [style; 4],
+                    });
+                }
             }
             FragmentContent::OutOfFlow(_) => {}
         }

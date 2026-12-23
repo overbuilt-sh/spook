@@ -45,6 +45,11 @@ pub enum Longhand {
     ListStyle,
     /// Whether markers are part of the text.
     ListInside,
+    BorderCollapse,
+    BorderSpacing,
+    CaptionSide,
+    EmptyCells,
+    TableLayout,
     ListImage,
     Content,
     Quotes,
@@ -200,6 +205,10 @@ pub enum Value {
     Transform(Option<Rc<Transform<Length>>>),
     TransformOrigin(Rc<[Length; 3]>),
     ObjectFit(ObjectFit),
+    /// `medium` and the like, for a font that is not monospaced.
+    KeywordSize(f32),
+    /// Horizontal and vertical.
+    Spacing([Length; 2]),
     ObjectPosition(Rc<[Length; 2]>),
     /// What announced changes do already.
     WillChange {
@@ -417,6 +426,11 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "list-style" => vec![Longhand::ListStyle, Longhand::ListInside, Longhand::ListImage],
         "list-style-type" => vec![Longhand::ListStyle],
         "list-style-position" => vec![Longhand::ListInside],
+        "border-collapse" => vec![Longhand::BorderCollapse],
+        "border-spacing" => vec![Longhand::BorderSpacing],
+        "caption-side" => vec![Longhand::CaptionSide],
+        "empty-cells" => vec![Longhand::EmptyCells],
+        "table-layout" => vec![Longhand::TableLayout],
         "list-style-image" => vec![Longhand::ListImage],
         "content" => vec![Longhand::Content],
         "quotes" => vec![Longhand::Quotes],
@@ -648,11 +662,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Visibility => keyword(
             &mut cursor,
-            &[
-                ("visible", Value::Flag(true)),
-                ("hidden", Value::Flag(false)),
-                ("collapse", Value::Flag(false)),
-            ],
+            &[("visible", Value::Flag(true)), ("hidden", Value::Flag(false)), ("collapse", Value::Auto)],
         )?,
         Longhand::BorderWidth(_) => border_width(&mut cursor)?,
         Longhand::BorderStyle(_) => border_style(&mut cursor)?,
@@ -696,6 +706,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         )?,
         Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
         Longhand::ListInside => list_position(&mut cursor)?,
+        Longhand::BorderCollapse => flag(&mut cursor, "collapse", "separate")?,
+        Longhand::CaptionSide => flag(&mut cursor, "bottom", "top")?,
+        Longhand::EmptyCells => flag(&mut cursor, "hide", "show")?,
+        Longhand::TableLayout => flag(&mut cursor, "fixed", "auto")?,
+        Longhand::BorderSpacing => border_spacing(&mut cursor)?,
         Longhand::ListImage => list_image(&mut cursor)?,
         Longhand::BoxSizing => keyword(
             &mut cursor,
@@ -1208,6 +1223,25 @@ fn distribute(cursor: &mut Cursor) -> Option<Value> {
 }
 
 /// Tables are laid out as plain blocks for now.
+/// One of two keywords, the first of which counts as true.
+fn flag(cursor: &mut Cursor, yes: &str, no: &str) -> Option<Value> {
+    keyword(cursor, &[(yes, Value::Flag(true)), (no, Value::Flag(false))])
+}
+
+fn border_spacing(cursor: &mut Cursor) -> Option<Value> {
+    let mut one = || {
+        cursor.skip_whitespace();
+        non_negative_length(cursor).filter(|length| match length {
+            Length::Percent(_) => false,
+            Length::Calc(calc) => !calc.has_percentage(),
+            _ => true,
+        })
+    };
+    let across = one()?;
+    let down = one().unwrap_or_else(|| across.clone());
+    Some(Value::Spacing([across, down]))
+}
+
 fn display(mut cursor: Cursor) -> Option<Value> {
     let mut words = Vec::new();
     while let Some(token) = cursor.next() {
@@ -1225,12 +1259,20 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
         "inline-grid" | "inline grid" => Display::InlineGrid,
-        "inline-block" | "inline-table" => Display::InlineBlock,
+        "inline-block" | "inline flow-root" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,
-        "block" | "table" | "table-row" | "table-cell" | "table-row-group" | "table-header-group"
-        | "table-footer-group" | "table-caption" | "block flow" => Display::Block,
-        "table-column" | "table-column-group" => Display::None,
+        "block" | "block flow" => Display::Block,
+        "table" | "block table" => Display::Table,
+        "inline-table" | "inline table" => Display::InlineTable,
+        "table-row-group" => Display::RowGroup,
+        "table-header-group" => Display::HeaderGroup,
+        "table-footer-group" => Display::FooterGroup,
+        "table-row" => Display::Row,
+        "table-cell" => Display::Cell,
+        "table-column-group" => Display::ColumnGroup,
+        "table-column" => Display::Column,
+        "table-caption" => Display::Caption,
         _ => return None,
     }))
 }
@@ -1356,7 +1398,7 @@ fn font(mut cursor: Cursor) -> Parsed {
 }
 
 fn font_size(cursor: &mut Cursor) -> Option<Value> {
-    let px = |n| Value::Length(Length::Px(n));
+    let px = Value::KeywordSize;
     non_negative(cursor).or_else(|| {
         keyword(
             cursor,
