@@ -1,5 +1,6 @@
 use super::ComputedStyle;
 use super::custom::Substitutions;
+use super::hints::hints;
 
 use crate::selectors::{Selector, Specificity, matches};
 use crate::syntax::{MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
@@ -132,6 +133,7 @@ impl StyleEngine {
             .chain(std::iter::once(&self.universal))
             .flatten();
 
+        let hints = hints(element);
         let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
         // Importance reverses the order of origins.
         let layer = |origin, important| match (origin, important) {
@@ -141,7 +143,9 @@ impl StyleEngine {
             (Origin::UserAgent, true) => 3,
         };
         type Key = (u8, bool, Specificity, usize);
-        let mut matched: Vec<(Key, &Declaration)> = Vec::new();
+        // Attributes give way to any style sheet of the page.
+        let weakest = (layer(Origin::Author, false), false, Specificity::default(), 0);
+        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
         for &index in candidates {
             let rule = &self.rules[index];
             if active[index] && matches(&rule.selector, document, id) {

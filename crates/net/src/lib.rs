@@ -56,10 +56,68 @@ impl std::error::Error for Error {}
 pub fn fetch(url: &Url, initiator: Option<&Url>) -> Result<Response, Error> {
     match url.scheme() {
         "http" | "https" => http(url),
+        "data" => data(url),
         "file" if initiator.is_none_or(|i| i.scheme() == "file") => file(url),
         "file" => Err(Error::LocalFileBlocked),
         scheme => Err(Error::UnsupportedScheme(scheme.to_owned())),
     }
+}
+
+/// <https://fetch.spec.whatwg.org/#data-urls>
+fn data(url: &Url) -> Result<Response, Error> {
+    let invalid = || Error::Network("this data is broken".to_owned());
+    let (kind, body) = url.path().split_once(',').ok_or_else(invalid)?;
+    let query = url.query().map(|query| format!("?{query}")).unwrap_or_default();
+    let body = percent_decode(body.as_bytes().iter().chain(query.as_bytes()).copied());
+    let mut parts = kind.split(';').map(|part| part.trim().to_ascii_lowercase());
+    let mime_type = parts.next().filter(|kind| !kind.is_empty()).unwrap_or_else(|| "text/plain".to_owned());
+    let (mut charset, mut encoded) = (None, false);
+    for part in parts {
+        encoded = part == "base64";
+        charset = part.strip_prefix("charset=").map(str::to_owned).or(charset);
+    }
+    let body = if encoded { base64(&body).ok_or_else(invalid)? } else { body };
+    Ok(Response { url: url.clone(), status: 200, mime_type, charset, body })
+}
+
+fn percent_decode(mut bytes: impl Iterator<Item = u8> + Clone) -> Vec<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut out = Vec::new();
+    while let Some(byte) = bytes.next() {
+        let mut ahead = bytes.clone();
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (ahead.next().and_then(digit), ahead.next().and_then(digit))
+        {
+            out.push((high * 16 + low) as u8);
+            bytes = ahead;
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for byte in text.iter().filter(|b| !b.is_ascii_whitespace() && **b != b'=') {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = buffer << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>, Error> {
@@ -74,6 +132,7 @@ fn file(url: &Url) -> Result<Response, Error> {
     let mime_type = match path.extension().and_then(|e| e.to_str()) {
         Some("html" | "htm") => "text/html",
         Some("css") => "text/css",
+        Some("svg") => "image/svg+xml",
         Some("txt" | "md") => "text/plain",
         _ => "",
     };

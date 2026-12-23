@@ -155,6 +155,25 @@ fn only_containing_blocks_clip_absolute_boxes() {
 }
 
 #[test]
+fn draws_images() {
+    // Two pixels, red and blue.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("<body style='margin:0'><img src='{png}' width=100 height=50>"), None);
+    page.wait();
+    assert_eq!(pixel(&mut page, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 90, 40), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 101, 10), [255; 4]);
+    let svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='lime'/></svg>";
+    page.load_html(
+        &format!("<body style='margin:0'><img src=\"{svg}\"><img src='data:image/png,broken'>"),
+        None,
+    );
+    page.wait();
+    assert_eq!(pixel(&mut page, 5, 5), [0, 255, 0, 255]);
+}
+
+#[test]
 fn rejects_buffers_of_the_wrong_size() {
     let mut page = Page::new(10.0, 10.0);
     assert!(!page.render(&mut [0; 399], 10, 10, 1.0));

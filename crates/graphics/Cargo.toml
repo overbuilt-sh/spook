@@ -13,3 +13,4 @@ workspace = true
 spook-css.workspace = true
 spook-text.workspace = true
 tiny-skia.workspace = true
+image.workspace = true

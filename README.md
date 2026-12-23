@@ -32,9 +32,10 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 
 ## Works today
 
-HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math
-functions, block and inline layout, flexbox, positioning and stacking, clipping, opacity, SVG shapes, lists, borders and rounded corners, system fonts with fallback, links, history and tabs.
+HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,
+block and inline layout, flexbox, positioning and stacking, clipping, opacity, images, SVG shapes, lists, borders and
+rounded corners, system fonts with fallback, links, history and tabs.
 
 ## Not yet
 
-JavaScript, images, grid, tables, floats, scrolling inside boxes, form input, right-to-left text, emoji.
+JavaScript, background images, grid, tables, floats, scrolling inside boxes, form input, right-to-left text, emoji.

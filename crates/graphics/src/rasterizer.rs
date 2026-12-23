@@ -1,10 +1,10 @@
 use crate::canvas::Canvas;
 use crate::shapes::{Border, rounded};
-use crate::{DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke};
+use crate::{Bitmap, DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke};
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
-use tiny_skia::{FillRule, Path, PathBuilder, PixmapMut, Transform};
+use tiny_skia::{FillRule, FilterQuality, Path, PathBuilder, Pattern, PixmapMut, SpreadMode, Transform};
 
 const MAX_CACHED_GLYPHS: usize = 20_000;
 
@@ -45,6 +45,7 @@ impl Rasterizer {
                 DisplayItem::Path { path, transform, fill, even_odd, stroke } => {
                     draw_path(&mut canvas, path, *transform, *fill, *even_odd, *stroke);
                 }
+                DisplayItem::Image { bitmap, rect, tile } => draw_image(&mut canvas, bitmap, *rect, *tile),
                 DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
                 DisplayItem::PushOpacity(opacity) => {
                     canvas.push_opacity(*opacity, &list.items[index + 1..]);
@@ -137,6 +138,36 @@ fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {
         let paint = canvas.paint(color, true);
         canvas.fill_path(&path, &paint, FillRule::Winding, transform);
     }
+}
+
+fn draw_image(canvas: &mut Canvas, bitmap: &Bitmap, rect: [f32; 4], tile: [f32; 4]) {
+    let (area, transform, [left, top, right, bottom]) = if canvas.is_upright() {
+        let area = canvas.snap(rect);
+        if !canvas.shows(area) {
+            return;
+        }
+        (area, Transform::identity(), if tile == rect { area } else { canvas.snap(tile) })
+    } else {
+        let corners = |[x, y, width, height]: [f32; 4]| [x, y, x + width, y + height];
+        (corners(rect), canvas.transform, corners(tile))
+    };
+    let scale = canvas.transform.sx.hypot(canvas.transform.ky);
+    let (width, height) = (right - left, bottom - top);
+    let shrink = if canvas.is_upright() { 1.0 } else { scale };
+    let picture = bitmap.level((width / bitmap.width()).max(height / bitmap.height()) * shrink);
+    let (sx, sy) = (width / picture.width() as f32, height / picture.height() as f32);
+    if !(sx > 0.0 && sy > 0.0) {
+        return;
+    }
+    let exact = canvas.is_upright() && sx == 1.0 && sy == 1.0;
+    let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+    // Repeating would blend each edge with the opposite one.
+    let once = area[0] >= left && area[1] >= top && area[2] <= right && area[3] <= bottom;
+    let spread = if once { SpreadMode::Pad } else { SpreadMode::Repeat };
+    let place = Transform::from_row(sx, 0.0, 0.0, sy, left, top);
+    canvas.fill_shader(area, transform, |alpha| {
+        Some(Pattern::new(picture.as_ref(), spread, quality, alpha, place))
+    });
 }
 
 fn device_radii(canvas: &Canvas, radii: Radii) -> Radii {

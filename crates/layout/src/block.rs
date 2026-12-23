@@ -165,9 +165,7 @@ impl Layout<'_> {
 
         let vertical = inset.top + inset.bottom;
         let specified = |size: &Size| content_size(size, containing_height, vertical, style);
-        let natural_height = node
-            .replaced
-            .map(|(natural, height)| if natural > 0.0 { height * width / natural } else { height });
+        let natural_height = node.replaced.map(|natural| natural.height_for(width));
         let min_height = specified(&style.min_height).unwrap_or(0.0);
         let max_height = specified(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
@@ -212,7 +210,10 @@ impl Layout<'_> {
                 rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
                 border,
                 ends: [true; 2],
-                content: FragmentContent::Box,
+                content: match node.replaced {
+                    Some(_) => FragmentContent::Replaced(Rect { x: inset.left, y: inset.top, width, height }),
+                    None => FragmentContent::Box,
+                },
                 children: contents.fragments,
             },
             margin,
@@ -233,22 +234,17 @@ impl Layout<'_> {
         sizing: Sizing,
     ) -> f32 {
         let style = &node.style;
-        let Edges { top, right, bottom, left } = inset(style, basis.0);
+        let inset = inset(style, basis.0);
+        if let Some(natural) = &node.replaced {
+            return natural.used_width(style, (Some(basis.0), basis.1), &inset, Some(available));
+        }
         let specified = |size: &Size| match size {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(self.intrinsic(node, Intrinsic::Max)),
             Size::FitContent => Some(self.fit_content(node, available)),
-            size => content_size(size, Some(basis.0), left + right, style),
+            size => content_size(size, Some(basis.0), inset.left + inset.right, style),
         };
-        let natural = || {
-            let (width, height) = node.replaced?;
-            // A picture's missing side follows from the other and its proportions.
-            Some(match content_size(&style.height, basis.1, top + bottom, style) {
-                Some(fixed) if height > 0.0 => fixed * width / height,
-                _ => width,
-            })
-        };
-        let width = specified(&style.width).or_else(natural).unwrap_or_else(|| match sizing {
+        let width = specified(&style.width).unwrap_or_else(|| match sizing {
             Sizing::Stretch => available,
             Sizing::ShrinkToFit => self.fit_content(node, available),
         });
@@ -359,10 +355,9 @@ impl Layout<'_> {
                 .fold(0.0, f32::max)
         };
         let width = match (&node.content, node.replaced) {
-            (_, Some((width, height))) => match content_size(&node.style.height, None, 0.0, &node.style) {
-                Some(fixed) if height > 0.0 => fixed * width / height,
-                _ => width,
-            },
+            (_, Some(natural)) => {
+                natural.used_width(&node.style, (None, None), &inset(&node.style, 0.0), None)
+            }
             (BoxContent::Inlines(items), _) => {
                 self.intrinsic_inline(items, node.style.text_indent.resolve(0.0), intrinsic)
             }

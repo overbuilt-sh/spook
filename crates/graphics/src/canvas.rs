@@ -7,7 +7,7 @@ use crate::shapes::rounded;
 use crate::{DisplayItem, Radii};
 use spook_css::Color;
 use tiny_skia::{
-    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke, Transform,
+    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Shader, Stroke, Transform,
 };
 
 /// Groups nested deeper than this lose some accuracy instead of memory.
@@ -247,7 +247,9 @@ impl<'a> Canvas<'a> {
                 count += 1;
             };
             match item {
-                DisplayItem::Rect { rect, .. } | DisplayItem::Border { rect, .. } => add(*rect, 1.0),
+                DisplayItem::Rect { rect, .. }
+                | DisplayItem::Border { rect, .. }
+                | DisplayItem::Image { rect, .. } => add(*rect, 1.0),
                 DisplayItem::Text { shaped, origin: [x, y], size, .. } => {
                     add([*x, *y, shaped.width, 0.0], 2.0 * size);
                 }
@@ -312,6 +314,24 @@ impl<'a> Canvas<'a> {
             if let Some(rect) = Rect::from_ltrb(left - x, top - y, right - x, bottom - y) {
                 target.fill_rect(rect, paint, Transform::identity(), mask);
             }
+        });
+    }
+
+    /// Fills an area with what `shader` makes for a mapping from the shader's
+    /// coordinates. `transform` applies to both the area and the shader.
+    pub fn fill_shader<'s>(
+        &mut self,
+        [left, top, right, bottom]: Bounds,
+        transform: Transform,
+        shader: impl FnOnce(f32) -> Option<Shader<'s>>,
+    ) {
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else { return };
+        let Some(shader) = shader(self.alpha) else { return };
+        let bounds = self.device_bounds(transform, [left, top, right - left, bottom - top]);
+        let paint = Paint { shader, anti_alias: !transform.is_identity(), ..Paint::default() };
+        let path = PathBuilder::from_rect(rect);
+        self.draw(bounds, |target, [x, y], mask| {
+            target.fill_path(&path, &paint, FillRule::Winding, transform.post_translate(-x, -y), mask);
         });
     }
 

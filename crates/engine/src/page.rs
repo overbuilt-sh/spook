@@ -1,11 +1,13 @@
+use crate::images::{self, Image, Images};
 use crate::loader::{self, Loaded};
 use crate::paint::{self, Painting};
-use spook_css::{StyleEngine, Viewport, parse_stylesheet};
+use spook_css::{Display, StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Rasterizer;
 use spook_layout::{Fragment, LayoutTree, layout};
 use spook_net::Url;
 use spook_text::Fonts;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -42,6 +44,7 @@ struct Shown {
     url: Option<Url>,
     base: Option<Url>,
     title: String,
+    images: Images,
     /// `None` when something changed since the last layout.
     frame: Option<Frame>,
 }
@@ -200,10 +203,14 @@ impl Page {
     /// Takes in finished background work. Returns true if the page changed and
     /// should be drawn again.
     pub fn poll(&mut self) -> bool {
-        let Some(navigation) = &self.loading else { return false };
+        let changed = self.shown.images.poll();
+        if changed {
+            self.shown.frame = None;
+        }
+        let Some(navigation) = &self.loading else { return changed };
         let loaded = match navigation.result.try_recv() {
             Ok(loaded) => loaded,
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => return changed,
             Err(TryRecvError::Disconnected) => {
                 self.loading = None;
                 return true;
@@ -213,13 +220,19 @@ impl Page {
         true
     }
 
-    /// Waits for the navigation in progress, for hosts without an event loop.
+    /// Waits for the navigation in progress and for pictures, for hosts without an event loop.
     pub fn wait(&mut self) {
         if let Some(navigation) = &self.loading {
             match navigation.result.recv() {
                 Ok(loaded) => self.finish(loaded),
                 Err(_) => self.loading = None,
             }
+        }
+        // Pictures are only asked for by a layout that needs them.
+        self.frame();
+        while self.shown.images.wait() {
+            self.shown.frame = None;
+            self.frame();
         }
     }
 
@@ -416,11 +429,22 @@ impl Page {
     }
 
     fn frame(&mut self) -> &Frame {
-        let Shown { document, styles, frame, .. } = &mut self.shown;
+        let Shown { document, styles, frame, images, url, base, .. } = &mut self.shown;
         frame.get_or_insert_with(|| {
             let styles = styles.style(document, self.viewport);
-            let tree = layout(document, &styles, self.viewport, &*self.fonts);
-            let painting = paint::paint(document, &tree);
+            let mut pictures: HashMap<NodeId, Image> = HashMap::new();
+            for (node, style) in &styles {
+                let source = document.element(*node).and_then(images::source);
+                if let Some(source) = source.filter(|_| style.display != Display::None)
+                    && let Some(target) = loader::resolve(base.as_ref(), source)
+                    && let Some(image) = images.get(&target, url.as_ref(), self.waker.as_ref())
+                {
+                    pictures.insert(*node, image);
+                }
+            }
+            let sizes = |node| pictures.get(&node).map(Image::natural_size);
+            let tree = layout(document, &styles, self.viewport, &*self.fonts, &sizes);
+            let painting = paint::paint(document, &tree, &pictures);
             Frame { tree, painting }
         })
     }
@@ -443,7 +467,16 @@ impl Shown {
             .and_then(|n| document.element(n)?.attr("href"))
             .and_then(|href| loader::resolve(url.as_ref(), href))
             .or_else(|| url.clone());
-        Self { id, document, styles: StyleEngine::new(&sheets), url, base, title, frame: None }
+        Self {
+            id,
+            document,
+            styles: StyleEngine::new(&sheets),
+            url,
+            base,
+            title,
+            images: Images::default(),
+            frame: None,
+        }
     }
 }
 

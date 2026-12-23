@@ -3,6 +3,7 @@
 mod computed;
 mod custom;
 mod engine;
+mod hints;
 
 pub use computed::{ComputedStyle, Edges};
 pub use custom::{has_references, is_valid};

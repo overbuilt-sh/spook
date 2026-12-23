@@ -25,6 +25,8 @@ impl Rect {
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     Box,
+    /// A picture, in an area relative to the border box.
+    Replaced(Rect),
     Text {
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
@@ -94,7 +96,8 @@ impl Fragment {
     /// <https://drafts.csswg.org/css-overflow/#overflow-properties>
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
-        let is_box = matches!(self.content, FragmentContent::Box) && style.display != Display::Inline;
+        let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced(_))
+            && style.display != Display::Inline;
         if !style.clips_overflow() || !is_box {
             return None;
         }

@@ -1,6 +1,8 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
+use crate::Pictures;
 use crate::block::Cache;
+use crate::replaced::{Natural, embedded_size};
 use spook_css::{
     ComputedStyle, Display, Edges, LengthPercentage, ListStyle, Overflow, Position, Size, StyleMap,
 };
@@ -12,7 +14,7 @@ pub struct BoxNode {
     pub style: Rc<ComputedStyle>,
     pub content: BoxContent,
     /// The natural size of an element drawn as a picture.
-    pub replaced: Option<(f32, f32)>,
+    pub replaced: Option<Natural>,
     /// List item marker text.
     pub marker: Option<String>,
     pub cache: Cache,
@@ -54,7 +56,7 @@ enum Item {
     Block(Rc<BoxNode>),
 }
 
-pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
+pub fn build(document: &Document, styles: &StyleMap, pictures: Pictures) -> Option<BoxNode> {
     let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
@@ -71,7 +73,7 @@ pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
             propagated = Some((node, Rc::new(style)));
         }
     }
-    let builder = Builder { document, styles, propagated };
+    let builder = Builder { document, styles, pictures, propagated };
     (style.display != Display::None).then(|| builder.container(root, style))
 }
 
@@ -84,6 +86,7 @@ impl BoxNode {
 struct Builder<'a> {
     document: &'a Document,
     styles: &'a StyleMap,
+    pictures: Pictures<'a>,
     /// The element whose overflow applies to the window, and its style without it.
     propagated: Option<(NodeId, Rc<ComputedStyle>)>,
 }
@@ -96,7 +99,7 @@ impl Builder<'_> {
         };
         let mut items = Vec::new();
         let mut flex = matches!(style.display, Display::Flex | Display::InlineFlex);
-        let replaced = self.document.element(id).filter(|e| e.name == "svg").map(svg_size);
+        let replaced = self.replaced(id);
         if replaced.is_some() {
             flex = false;
         } else if let Some(text) = self.document.element(id).and_then(|e| replacement_text(e, true)) {
@@ -116,6 +119,11 @@ impl Builder<'_> {
             contents(items, style)
         };
         BoxNode { node: Some(id), style: style.clone(), content, replaced, marker, cache: Cache::default() }
+    }
+
+    /// The natural size of an element that shows a picture or the like.
+    fn replaced(&self, id: NodeId) -> Option<Natural> {
+        (self.pictures)(id).or_else(|| embedded_size(self.document.element(id)?))
     }
 
     /// Every child element becomes an item, even an inline one, and so does
@@ -164,6 +172,13 @@ impl Builder<'_> {
                 Display::Contents => self.children(child, style, open, items),
                 _ if style.position.leaves_flow() => {
                     items.push(Item::Inline(InlineItem::OutOfFlow(self.container(child, style).into())));
+                }
+                Display::Inline if self.replaced(child).is_some() => {
+                    // Laid out as a unit, like an inline-block.
+                    let mut style = (**style).clone();
+                    style.display = Display::InlineBlock;
+                    let node = self.container(child, &style.into());
+                    items.push(Item::Inline(InlineItem::Atomic(node.into())));
                 }
                 Display::Inline => {
                     items.push(Item::Inline(InlineItem::Open {
@@ -248,25 +263,6 @@ fn alphabetic(index: i32, first: u8) -> String {
         n /= 26;
     }
     digits.iter().rev().collect()
-}
-
-/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
-fn svg_size(element: &Element) -> (f32, f32) {
-    let length = |name: &str| {
-        let value = element.attr(name)?.trim();
-        value.strip_suffix("px").unwrap_or(value).parse::<f32>().ok().filter(|n| *n >= 0.0 && n.is_finite())
-    };
-    let ratio = element.attr("viewbox").and_then(|v| {
-        let mut size = v.split([' ', ',']).filter(|n| !n.is_empty()).skip(2).map(str::parse::<f32>);
-        let (width, height) = (size.next()?.ok()?, size.next()?.ok()?);
-        (width > 0.0 && height > 0.0).then_some(width / height)
-    });
-    match (length("width"), length("height"), ratio) {
-        (Some(width), Some(height), _) => (width, height),
-        (Some(width), None, Some(ratio)) => (width, width / ratio),
-        (None, Some(height), Some(ratio)) => (height * ratio, height),
-        (width, height, _) => (width.unwrap_or(300.0), height.unwrap_or(150.0)),
-    }
 }
 
 /// Stand-in text for elements that are not drawn from their children.

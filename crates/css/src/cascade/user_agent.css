@@ -6,7 +6,7 @@ main, menu, nav, ol, p, pre, search, section, summary, ul, optgroup, option,
 table, caption, thead, tbody, tfoot, tr, td, th { display: block }
 
 area, base, datalist, head, link, meta, noembed, noframes, param, script, style, template, title,
-source, track, audio, video, canvas, iframe, object, embed, colgroup, col, dialog,
+source, track, audio, colgroup, col, dialog,
 select > :not(:first-child), [hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
@@ -44,7 +44,9 @@ sub { vertical-align: sub }
 sup { vertical-align: super }
 mark { background-color: yellow; color: black }
 center, caption, th { text-align: center }
-svg { display: inline-block }
+svg, img, iframe, object, embed, video, canvas { display: inline-block }
+iframe { border: 2px inset }
+video, svg { overflow: hidden }
 nobr { white-space: nowrap }
 hr { border: 1px solid gray; margin: .5em 0; color: gray }
 

@@ -24,6 +24,7 @@ harfrust = "0.16"
 skrifa = "0.50"
 tiny-skia = "0.12"
 unicode-linebreak = "0.1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 png = "0.18"
 softbuffer = "0.4"
 ureq = "3.6"

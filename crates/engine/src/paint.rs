@@ -5,6 +5,7 @@
 //! page come first, then their text, then whatever is positioned.
 
 use crate::hits::{Clip, HitMap, Space};
+use crate::images::Image;
 use spook_css::{Color, Display, Position};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList};
@@ -18,7 +19,7 @@ pub struct Painting {
     pub hits: HitMap,
 }
 
-pub fn paint(document: &Document, tree: &LayoutTree) -> Painting {
+pub fn paint(document: &Document, tree: &LayoutTree, pictures: &HashMap<NodeId, Image>) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
         return Painting { background: Color::WHITE, list, hits: HitMap::default() };
@@ -31,6 +32,7 @@ pub fn paint(document: &Document, tree: &LayoutTree) -> Painting {
         .or_else(|| root.children.iter().find(is_body).filter(|f| f.style.background_color.a > 0));
     let mut painter = Painter {
         document,
+        pictures,
         canvas: source.and_then(|f| f.node),
         list,
         hits: HitMap::default(),
@@ -88,6 +90,7 @@ fn kind(fragment: &Fragment) -> Kind {
 
 struct Painter<'a> {
     document: &'a Document,
+    pictures: &'a HashMap<NodeId, Image>,
     /// The element whose background covers the whole canvas instead.
     canvas: Option<NodeId>,
     list: DisplayList,
@@ -275,6 +278,25 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Draws what an element shows in place of its children.
+    fn picture(&mut self, placed: Placed<'a>, content: Rect) {
+        let Placed { fragment, around, .. } = placed;
+        let Some(node) = fragment.node else { return };
+        let area = [content.x, content.y, content.width, content.height];
+        self.use_clip(around.flow);
+        let items = &mut self.list.items;
+        if let Some(image) = self.pictures.get(&node) {
+            image.draw(area, items);
+        } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
+            let clip =
+                fragment.clip().map(|_| DisplayItem::PushClip { rect: area, radii: Default::default() });
+            let clips = usize::from(clip.is_some());
+            items.extend(clip);
+            spook_svg::render(self.document, node, area, fragment.style.color, items);
+            items.extend((0..clips).map(|_| DisplayItem::Pop));
+        }
+    }
+
     /// Paints a box itself, without its children.
     fn decorate(&mut self, placed: Placed<'a>) {
         let Placed { fragment, x, y, around } = placed;
@@ -288,7 +310,7 @@ impl<'a> Painter<'a> {
             self.hits.add(area, node, around.flow, self.space);
         }
         match &fragment.content {
-            FragmentContent::Box => {
+            FragmentContent::Box | FragmentContent::Replaced(_) => {
                 let radii = fragment.corner_radii();
                 let shown = self.canvas.is_none() || fragment.node != self.canvas;
                 if style.background_color.a > 0 && shown && rect.width > 0.0 && rect.height > 0.0 {
@@ -311,13 +333,8 @@ impl<'a> Painter<'a> {
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
                 }
-                let is_svg = |n: &NodeId| self.document.element(*n).is_some_and(|e| e.name == "svg");
-                if let Some(svg) = fragment.node.filter(is_svg) {
-                    self.use_clip(around.flow);
-                    let items = &mut self.list.items;
-                    items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-                    spook_svg::render(self.document, svg, area, style.color, items);
-                    items.push(DisplayItem::Pop);
+                if let FragmentContent::Replaced(content) = &fragment.content {
+                    self.picture(placed, content.translate(rect.x, rect.y));
                 }
             }
             FragmentContent::Text { shaped, metrics } => {

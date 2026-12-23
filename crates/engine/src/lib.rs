@@ -21,6 +21,7 @@
 //! sensitive.
 
 mod hits;
+mod images;
 mod loader;
 mod page;
 mod paint;

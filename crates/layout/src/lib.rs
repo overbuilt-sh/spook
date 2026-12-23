@@ -13,12 +13,17 @@ mod flex;
 mod fragment;
 mod inline;
 mod position;
+mod replaced;
 
 pub use fragment::{Clip, Fragment, FragmentContent, Rect};
+pub use replaced::{Natural, svg_size};
 
 use spook_css::{StyleMap, Viewport};
-use spook_dom::Document;
+use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
+
+/// The natural size of the picture that an element shows, if it has loaded.
+pub type Pictures<'a> = &'a dyn Fn(NodeId) -> Option<Natural>;
 
 pub struct LayoutTree {
     /// The root element's fragment, or `None` if it generates no box.
@@ -32,8 +37,9 @@ pub fn layout(
     styles: &StyleMap,
     viewport: Viewport,
     shaper: &dyn TextShaper,
+    pictures: Pictures,
 ) -> LayoutTree {
-    let Some(root) = boxes::build(document, styles) else {
+    let Some(root) = boxes::build(document, styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
     let layout = block::Layout { shaper };

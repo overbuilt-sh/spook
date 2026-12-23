@@ -1,6 +1,8 @@
+use crate::Bitmap;
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineCap {
@@ -29,7 +31,7 @@ pub struct Stroke {
 pub type Radii = [[f32; 2]; 4];
 
 /// Rectangles are `[x, y, width, height]` in CSS pixels.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum DisplayItem {
     Rect {
         rect: [f32; 4],
@@ -59,6 +61,12 @@ pub enum DisplayItem {
         even_odd: bool,
         stroke: Option<Stroke>,
     },
+    /// Fills `rect` with copies of a picture. `tile` is where one of them goes.
+    Image {
+        bitmap: Arc<Bitmap>,
+        rect: [f32; 4],
+        tile: [f32; 4],
+    },
     /// Shows only what is inside a rectangle, until the matching [`Self::Pop`].
     PushClip {
         rect: [f32; 4],
@@ -73,7 +81,7 @@ pub enum DisplayItem {
     Pop,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct DisplayList {
     pub items: Vec<DisplayItem>,
 }

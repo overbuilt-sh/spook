@@ -1,6 +1,6 @@
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, layout};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, layout};
 use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
 use std::rc::Rc;
 
@@ -24,7 +24,9 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let viewport = Viewport { width: 200.0, height: 100.0 };
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
     let styles = StyleEngine::new(&sheets).style(&doc, viewport);
-    let tree = layout(&doc, &styles, viewport, &FixedFont);
+    // Every image is 40 by 20.
+    let picture = |n| doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0));
+    let tree = layout(&doc, &styles, viewport, &FixedFont, &picture);
     (doc, tree)
 }
 
@@ -43,7 +45,8 @@ fn boxes(css: &str, body: &str, id: &str) -> Vec<[f32; 4]> {
     let (doc, tree) = run(css, body);
     let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some(id));
     let mut out = Vec::new();
-    let pick = |f: &Fragment| f.node.is_some_and(is) && matches!(f.content, FragmentContent::Box);
+    let is_box = |f: &Fragment| matches!(f.content, FragmentContent::Box | FragmentContent::Replaced(_));
+    let pick = |f: &Fragment| f.node.is_some_and(is) && is_box(f);
     collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut out);
     out
 }
@@ -248,6 +251,22 @@ fn text_indent_and_justify() {
     let words = texts("p{text-align:justify;width:190px}", "<p>aaaa bbbb cccc dddddddd eeee");
     assert_eq!(words[2], [150.0, 0.0, 40.0, 20.0]);
     assert_eq!(words[4][0], 90.0);
+}
+
+#[test]
+fn image_sizes() {
+    let size = |css: &str| boxes(&format!("img{{{css}}}"), "<p><img id=t>", "t")[0][2..].to_vec();
+    assert_eq!(size(""), [40.0, 20.0]);
+    assert_eq!(size("width:100px"), [100.0, 50.0]);
+    assert_eq!(size("height:50%;width:auto"), [40.0, 20.0]);
+    assert_eq!(size("height:10px"), [20.0, 10.0]);
+    assert_eq!(size("max-width:20px"), [20.0, 10.0]);
+    assert_eq!(size("min-height:30px"), [60.0, 30.0]);
+    assert_eq!(size("max-width:20px;min-height:30px"), [20.0, 30.0]);
+    assert_eq!(size("width:100px;padding:5px;box-sizing:border-box"), [100.0, 55.0]);
+    assert_eq!(boxes("", "<p><img id=t width=80>", "t")[0][2..], [80.0, 40.0]);
+    assert_eq!(boxes("img{width:20px}", "<p><img id=t width=80>", "t")[0][2..], [20.0, 10.0]);
+    assert_eq!(boxes("", "<p><iframe id=t>", "t")[0][2..], [304.0, 154.0]);
 }
 
 #[test]
