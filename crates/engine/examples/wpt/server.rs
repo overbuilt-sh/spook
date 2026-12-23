@@ -188,7 +188,11 @@ impl Site {
             return Some(Response::new(200, "text/javascript", REPORT.into()));
         }
         // Joining also resolved any "..", so nothing outside the checkout is served.
-        let relative = Url::parse(&format!("file://{}", request.url.path())).ok()?.to_file_path().ok()?;
+        let path = match request.url.path() {
+            "/resources/WebIDLParser.js" => "/resources/webidl2/lib/webidl2.js",
+            path => path,
+        };
+        let relative = Url::parse(&format!("file://{path}")).ok()?.to_file_path().ok()?;
         let path = self.root.join(relative.strip_prefix("/").ok()?);
         let (file, mut response) = match std::fs::read(&path) {
             Ok(body) => {
