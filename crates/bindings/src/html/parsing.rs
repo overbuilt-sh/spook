@@ -259,7 +259,7 @@ fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> Js
     Ok(Value::Undefined)
 }
 
-fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
+pub fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
     let document = cx.world.document.borrow();
     if !document.kind(node).xml {
         return Ok(spook_html::serialize_children(&document, node, &|_| false));
