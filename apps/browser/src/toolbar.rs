@@ -232,7 +232,8 @@ fn address(browser: &Browser, page: &Page, limit: usize) -> String {
         (None, None) => "<i>Type an address</i>".to_owned(),
         // The path only shows while editing.
         (None, Some(url)) => {
-            let insecure = if url.scheme() == "http" { "<i style='margin-right:6px'>Not secure</i>" } else { "" };
+            let insecure =
+                if url.scheme() == "http" { "<i style='margin-right:6px'>Not secure</i>" } else { "" };
             let name = match host_of(Some(url)) {
                 "" => url.path_segments().and_then(|mut s| s.next_back()).unwrap_or(url.as_str()),
                 host => host,
