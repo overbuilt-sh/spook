@@ -229,6 +229,9 @@ impl Lines<'_> {
                 piece => add(&mut leaves, &mut boxes, Some(piece), *gap, current, base),
             }
         }
+        // At the end of the line, these are where more text would start.
+        let is_aside = |leaf: &&mut Leaf| matches!(leaf.piece, None | Some(Piece::OutOfFlow { .. }));
+        leaves.iter_mut().rev().take_while(is_aside).for_each(|leaf| leaf.level = base);
         // What is still open goes on.
         let mut going_on = Vec::new();
         if current.is_some_and(|index| boxes[index].first.is_none()) {

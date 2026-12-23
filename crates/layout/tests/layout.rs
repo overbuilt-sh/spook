@@ -916,3 +916,27 @@ fn text_controls_stretch_as_items() {
     assert!(width("display:flex;flex-direction:column", "") > natural);
     assert!(width("display:grid", "") > natural);
 }
+
+#[test]
+fn vertical_blocks_follow_each_other_across() {
+    let body = "<div id=v><p id=a>ab</p><p id=b>c</p></div>";
+    let css = |mode: &str| format!("#v{{writing-mode:{mode};width:100px;height:60px}} p{{margin:0}}");
+    assert_eq!(boxes(&css("vertical-rl"), body, "a"), [[80.0, 0.0, 20.0, 60.0]]);
+    assert_eq!(boxes(&css("vertical-rl"), body, "b"), [[60.0, 0.0, 20.0, 60.0]]);
+    assert_eq!(boxes(&css("vertical-lr"), body, "b"), [[20.0, 0.0, 20.0, 60.0]]);
+    // Lines go down, or up.
+    assert_eq!(texts(&css("sideways-rl"), body)[0], [80.0, 0.0, 20.0, 20.0]);
+    assert_eq!(texts(&css("sideways-lr"), body)[0], [0.0, 40.0, 20.0, 20.0]);
+}
+
+#[test]
+fn turned_boxes_fit_their_lines() {
+    // The lines are as long as they need to be, or as the window is high.
+    let css = "#t{writing-mode:vertical-rl;margin:1px 2px 3px 4px;border:1px solid}";
+    assert_eq!(boxes(css, "<div id=t>abc</div>", "t"), [[4.0, 1.0, 22.0, 32.0]]);
+    let css = "#t{writing-mode:vertical-rl;float:left;margin-inline-start:5px;padding-block-start:7px}";
+    assert_eq!(boxes(css, "<div id=t>abc</div>", "t"), [[0.0, 5.0, 27.0, 30.0]]);
+    let css = "#p{position:relative;height:90px;width:80px;writing-mode:vertical-rl}\
+               #t{position:absolute;right:10px;top:20px;bottom:30px;width:15px;writing-mode:horizontal-tb}";
+    assert_eq!(boxes(css, "<div id=p><div id=t></div></div>", "t"), [[55.0, 20.0, 15.0, 40.0]]);
+}

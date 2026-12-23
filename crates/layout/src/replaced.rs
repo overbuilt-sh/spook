@@ -20,6 +20,11 @@ impl Natural {
         Self { width: Some(width), height: Some(height), ratio }
     }
 
+    /// The same picture on its side.
+    pub fn turned(self) -> Self {
+        Self { width: self.height, height: self.width, ratio: self.ratio.map(|ratio| 1.0 / ratio) }
+    }
+
     /// The width of the content area. `available` is `None` when measuring.
     pub fn used_width(
         &self,

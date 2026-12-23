@@ -23,6 +23,7 @@ mod position;
 mod replaced;
 mod shapes;
 mod table;
+mod turn;
 
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{Clip, Cut, Fragment, FragmentContent, Rect, TextLine, TextLines};
@@ -30,9 +31,10 @@ pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 
-use spook_css::{CounterStyles, StyleMap, Viewport};
+use spook_css::{CounterStyles, StyleMap, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
+use std::cell::Cell;
 
 /// Which picture something shows.
 #[derive(Clone, Copy, Debug)]
@@ -62,11 +64,26 @@ pub fn layout(
     shaper: &dyn TextShaper,
     pictures: Pictures,
 ) -> LayoutTree {
-    let Some(root) = boxes::build(document, root, styles, counter_styles, pictures) else {
+    let Some((root, has_vertical)) = boxes::build(document, root, styles, counter_styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
-    let layout = block::Layout { shaper, retries: Default::default(), cutting: Default::default() };
-    let (mut root, bottom) = layout.root(&root, viewport);
-    let end = layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(viewport));
+    let writing = root.style.writing;
+    let window = [viewport.width, viewport.height];
+    let layout = block::Layout {
+        shaper,
+        window,
+        room: Cell::new(f32::INFINITY),
+        retries: Default::default(),
+        cutting: Default::default(),
+    };
+    let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
+    let page = page.turned(window, WritingMode::HorizontalTb, writing);
+    let (mut root, bottom) = layout.root(&root, [page.width, page.height]);
+    layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(page, writing));
+    if has_vertical {
+        turn::upright(&mut root, writing, [page.width, page.height]);
+    }
+    let bottom = if writing.is_vertical() { 0.0 } else { bottom };
+    let end = position::end(&root, 0.0, 0.0, position::Reach::default());
     LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height) }
 }

@@ -48,6 +48,9 @@ pub struct GlyphRun {
     pub face: FaceId,
     /// How large it is, relative to the size of the font.
     pub scale: f32,
+    /// Whether the glyphs stand upright in a vertical line. Seen from the line,
+    /// they lie on their left side.
+    pub upright: bool,
     pub glyphs: Vec<Glyph>,
 }
 

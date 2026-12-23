@@ -534,7 +534,7 @@ impl Cutter {
         let most = parts.keys().next_back().map_or(last, |at| last.max(*at));
         let (whole, before) = match fragment.cut.take() {
             _ if is_whole => (None, 0.0),
-            Some(Cut { whole, above }) => (Some(whole), above),
+            Some(Cut { whole, at: [_, above] }) => (Some(whole), above),
             None => {
                 let mut whole = fragment.clone();
                 (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
@@ -565,7 +565,7 @@ impl Cutter {
                     ..fragment.rect
                 },
                 children,
-                cut: whole.clone().map(|whole| Cut { whole, above: before + above }),
+                cut: whole.clone().map(|whole| Cut { whole, at: [0.0, before + above] }),
                 ..fragment.clone()
             };
             if index > first {
@@ -691,7 +691,7 @@ impl Layout<'_> {
             })),
         };
         for child in &mut strip.children {
-            self.settle(child, 0.0, 0.0, Surroundings::unknown());
+            self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
         }
         self.cutting.set(was_cutting);
 

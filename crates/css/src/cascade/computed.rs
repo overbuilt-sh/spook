@@ -16,10 +16,12 @@ use crate::values::shape::ClipPath;
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
+use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
+    WritingMode, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -58,6 +60,14 @@ impl<T: Clone> Edges<T> {
         }
     }
 
+    /// Moves everything to where text in a writing mode sees it.
+    fn turn(&mut self, writing: WritingMode) {
+        let old = self.clone();
+        for side in 0..4 {
+            *self.side(side) = old.get(writing.side(side)).clone();
+        }
+    }
+
     fn side(&mut self, side: u8) -> &mut T {
         match side {
             0 => &mut self.top,
@@ -85,6 +95,7 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     /// Whether text runs from right to left.
     pub rtl: bool,
+    pub writing: WritingMode,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub text: TextStyle,
@@ -192,6 +203,8 @@ pub struct ComputedStyle {
     pub generated: Rc<GeneratedStyle>,
     /// Styles of the element's pseudo-elements.
     pub parts: Option<Rc<Parts>>,
+    /// The style on the page, if this one is turned.
+    pub upright: Option<Rc<Self>>,
 }
 
 /// What a table passes on to its parts.
@@ -283,6 +296,7 @@ impl Default for ComputedStyle {
             font_family,
             line_height: LineHeight::Normal,
             rtl: false,
+            writing: WritingMode::HorizontalTb,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
             text: TextStyle::default(),
@@ -361,6 +375,7 @@ impl Default for ComputedStyle {
             grid,
             generated,
             parts: None,
+            upright: None,
         }
     }
 }
@@ -385,6 +400,9 @@ pub struct FontRequest {
     /// Added after every letter and every space.
     pub letter_spacing: f32,
     pub word_spacing: f32,
+    /// Which letters stand upright, if this is for vertical lines that are
+    /// aligned at their middle.
+    pub vertical: Option<Orientation>,
 }
 
 /// Measures a unit of a font, in pixels. The height of a line is that of
@@ -460,6 +478,7 @@ impl ComputedStyle {
             font_family: parent.font_family.clone(),
             line_height: parent.line_height,
             rtl: parent.rtl,
+            writing: parent.writing,
             text_align: parent.text_align,
             white_space: parent.white_space,
             text: parent.text.clone(),
@@ -513,12 +532,15 @@ impl ComputedStyle {
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
-        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Direction) {
-            style.apply(winner, &context);
+        for property in [Longhand::Direction, Longhand::WritingMode] {
+            if let Some(winner) = declarations.iter().rev().find(|d| d.property == property) {
+                style.apply(winner, &context);
+            }
         }
-        if style.rtl && declarations.iter().any(|d| d.logical) {
+        let (writing, rtl) = (style.writing, style.rtl);
+        if (rtl || writing.is_vertical()) && declarations.iter().any(|d| d.logical) {
             let mirror = declarations.iter().map(|d| match d.logical {
-                true => Cow::Owned(d.mirrored()),
+                true => Cow::Owned(d.placed(writing, rtl)),
                 false => Cow::Borrowed(*d),
             });
             mirrored = mirror.collect::<Vec<_>>();
@@ -590,6 +612,9 @@ impl ComputedStyle {
             style.was_inline = display != style.display;
             style.display = display;
         }
+        if style.display == Display::Inline && style.writing != parent.writing {
+            style.display = Display::InlineBlock;
+        }
         style.blockifies = match style.display {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
             Display::Contents => parent.blockifies,
@@ -611,6 +636,37 @@ impl ComputedStyle {
         style
     }
 
+    /// The physical property that a logical one stands for here.
+    pub fn placed_name<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        placed_name(name, self.writing, self.rtl)
+    }
+
+    /// The style as text in this writing mode sees it: its lines go from left
+    /// to right and from top to bottom. What only matters for painting stays.
+    pub fn turned(self: &Rc<Self>, writing: WritingMode) -> Rc<Self> {
+        let upright = self.upright.as_ref().unwrap_or(self);
+        if !writing.is_vertical() {
+            return upright.clone();
+        }
+        let mut style = Self::clone(upright);
+        style.margin.turn(writing);
+        style.padding.turn(writing);
+        style.border_width.turn(writing);
+        style.border_style.turn(writing);
+        style.border_color.turn(writing);
+        style.inset.turn(writing);
+        std::mem::swap(&mut style.width, &mut style.height);
+        std::mem::swap(&mut style.min_width, &mut style.min_height);
+        std::mem::swap(&mut style.max_width, &mut style.max_height);
+        std::mem::swap(&mut style.overflow_x, &mut style.overflow_y);
+        style.contain_intrinsic.reverse();
+        style.aspect_ratio.ratio = style.aspect_ratio.ratio.map(|ratio| 1.0 / ratio);
+        // Upright letters always go from top to bottom.
+        style.rtl &= !(style.writing.stacks_letters() && style.text.orientation == Orientation::Upright);
+        style.upright = Some(upright.clone());
+        Rc::new(style)
+    }
+
     pub fn font(&self) -> FontRequest {
         FontRequest {
             families: self.font_family.clone(),
@@ -621,6 +677,8 @@ impl ComputedStyle {
             size: self.font_size,
             letter_spacing: self.text.letter_spacing.resolve(self.font_size),
             word_spacing: self.text.word_spacing.resolve(self.font_size),
+            vertical: Some(self.text.orientation)
+                .filter(|value| self.writing.stacks_letters() && *value != Orientation::Sideways),
         }
     }
 
@@ -877,6 +935,9 @@ impl ComputedStyle {
                 self.line_height = LineHeight::Px(length().resolve(font_size).max(0.0))
             }
             (Longhand::Direction, Value::Flag(rtl)) => self.rtl = *rtl,
+            (Longhand::WritingMode, Value::WritingMode(writing)) => self.writing = *writing,
+            (Longhand::TextOrientation, Value::Orientation(value)) => self.text.orientation = *value,
+            (Longhand::TextCombine, Value::Flag(all)) => self.text.combines = *all,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
@@ -1301,6 +1362,9 @@ impl ComputedStyle {
             Longhand::FontFamily => self.font_family = from.font_family.clone(),
             Longhand::LineHeight => self.line_height = from.line_height,
             Longhand::Direction => self.rtl = from.rtl,
+            Longhand::WritingMode => self.writing = from.writing,
+            Longhand::TextOrientation => self.text.orientation = from.text.orientation,
+            Longhand::TextCombine => self.text.combines = from.text.combines,
             Longhand::UnicodeBidi => self.unicode_bidi = from.unicode_bidi,
             Longhand::TextAlign => self.text_align = from.text_align,
             Longhand::DecorationLine

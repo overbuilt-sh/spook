@@ -5,7 +5,6 @@
 //!
 //! Known gaps: containers, scopes and `::first-line`. Declarations and rules that
 //! use them are dropped, as the specs require for anything unsupported.
-//! Flow-relative properties assume horizontal text.
 
 mod cascade;
 mod cssom;
@@ -25,7 +24,7 @@ pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, align,
-    background, clamp, color_space, columns, content, decoration, filter, font, grid, image, shape, svg,
-    text,
+    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
+    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, shape,
+    svg, text, writing,
 };

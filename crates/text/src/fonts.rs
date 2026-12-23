@@ -5,11 +5,14 @@ use crate::{
     FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape};
+use icu_properties::CodePointMapData;
+use icu_properties::props::VerticalOrientation;
 use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, HintOptions, PathSink, RasterTarget, ScalerFont};
 use spook_css::font::{
     BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Synthesis,
 };
+use spook_css::writing::Orientation;
 use spook_css::{Color, FontFamily, FontStyle};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,7 +30,7 @@ const SLANT: f32 = 0.25;
 const BOLD: f32 = 1.0 / 32.0;
 
 type Options = Option<Rc<FontOptions>>;
-type WordKey = (usize, [u32; 3], Option<bool>);
+type WordKey = (usize, [u32; 3], Option<bool>, Option<Orientation>);
 type ListKey = (Rc<[FontFamily]>, Look, Options);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -410,12 +413,12 @@ impl Cache {
     ) -> ShapedText {
         let Some(primary) = self.primary(selection) else { return ShapedText::default() };
         // Split where the face changes. Marks and joiners stay with their base.
-        let mut runs: Vec<(FaceId, usize)> = Vec::new();
+        let mut runs: Vec<(FaceId, usize, bool)> = Vec::new();
         for (at, c) in text.char_indices() {
             let is_unseen = matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}');
             let joins = is_unseen || c.is_control();
             let face = match runs.last() {
-                Some((face, _)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
+                Some((face, ..)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
                 None if is_unseen => primary,
                 // Followed by the request for a picture.
                 _ if text[at + c.len_utf8()..].starts_with('\u{fe0f}') => {
@@ -427,15 +430,20 @@ impl Cache {
                 }
                 _ => self.face_for(database, selection, c).unwrap_or(primary),
             };
-            if runs.last().is_none_or(|(last, _)| *last != face) {
-                runs.push((face, at));
+            let upright = match (request.vertical, runs.last()) {
+                (None, _) => false,
+                (_, Some((.., upright))) if joins || is_mark(c) => *upright,
+                (Some(orientation), _) => orientation == Orientation::Upright || is_upright(c),
+            };
+            if runs.last().is_none_or(|(last, _, side)| *last != face || *side != upright) {
+                runs.push((face, at, upright));
             }
         }
         let options = request.options.as_deref();
         let mut shaped = ShapedText::default();
-        for (id, _) in runs.iter().filter(|(id, _)| *id != primary) {
+        for (id, ..) in runs.iter().filter(|(id, ..)| *id != primary) {
             let Some(face) = self.get(*id) else { continue };
-            let metrics = metrics(face, request.size);
+            let metrics = placed_metrics(face, request);
             let [above, below] = &mut shaped.fallback;
             *above = above.max(metrics.ascent + metrics.line_gap / 2.0);
             *below = below.max(metrics.descent + metrics.line_gap / 2.0);
@@ -443,11 +451,12 @@ impl Cache {
         for step in 0..runs.len() {
             // Glyphs go from left to right, wherever the text starts.
             let index = if rtl == Some(true) { runs.len() - 1 - step } else { step };
-            let (id, start) = &runs[index];
+            let (id, start, upright) = &runs[index];
             let text = &text[*start..runs.get(index + 1).map_or(text.len(), |r| r.1)];
             let Some(face) = self.get(*id) else { continue };
+            let first = shaped.runs.len();
             match options.and_then(|options| made_up_caps(face, options)) {
-                None => shape_run(face, *id, request, (text, rtl), 1.0, &mut shaped),
+                None => shape_run(face, *id, request, (text, rtl, *upright), 1.0, &mut shaped),
                 Some(capitals) => {
                     let is_small = |c: char| is_mark(c) || c.is_lowercase() || (capitals && c.is_uppercase());
                     let mut rest = text;
@@ -461,19 +470,53 @@ impl Cache {
                                 face,
                                 *id,
                                 request,
-                                (&part.to_uppercase(), rtl),
+                                (&part.to_uppercase(), rtl, *upright),
                                 SMALL_CAPS,
                                 &mut shaped,
                             );
                         } else {
-                            shape_run(face, *id, request, (part, rtl), 1.0, &mut shaped);
+                            shape_run(face, *id, request, (part, rtl, *upright), 1.0, &mut shaped);
                         }
                     }
+                }
+            }
+            if request.vertical.is_some() {
+                let sink = if *upright { 0.0 } else { sink(self.get(primary), request.size) };
+                for run in &mut shaped.runs[first..] {
+                    run.upright = *upright;
+                    run.glyphs.iter_mut().for_each(|glyph| glyph.y += sink);
                 }
             }
         }
         shaped
     }
+}
+
+/// Whether a letter stands upright between those of Chinese or Japanese:
+/// <https://www.unicode.org/reports/tr50/>
+fn is_upright(c: char) -> bool {
+    // Known gap: some should only do so if the font has a form for it.
+    CodePointMapData::<VerticalOrientation>::new().get(c) != VerticalOrientation::Rotated
+}
+
+/// How far the baseline of letters that lie on their side is below the middle.
+fn sink(face: Option<&Face>, size: f32) -> f32 {
+    face.map_or(0.0, |face| {
+        let metrics = metrics(face, size);
+        (metrics.ascent - metrics.descent) / 2.0
+    })
+}
+
+/// The metrics from the baseline that lines are aligned at, which is in the
+/// middle of vertical ones.
+fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
+    let mut metrics = metrics(face, request.size);
+    if request.vertical.is_some() {
+        metrics.underline[0] += (metrics.ascent - metrics.descent) / 2.0;
+        metrics.ascent = (metrics.ascent + metrics.descent) / 2.0;
+        metrics.descent = metrics.ascent;
+    }
+    metrics
 }
 
 fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
@@ -623,7 +666,7 @@ fn shape_run(
     face: &Face,
     id: FaceId,
     request: &FontRequest,
-    (text, rtl): (&str, Option<bool>),
+    (text, rtl, upright): (&str, Option<bool>, bool),
     scale: f32,
     shaped: &mut ShapedText,
 ) {
@@ -632,6 +675,9 @@ fn shape_run(
     buffer.guess_segment_properties();
     if let Some(rtl) = rtl {
         buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+    }
+    if upright {
+        buffer.set_direction(Direction::TopToBottom);
     }
     let features = features(face, request);
     if shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new().features(&features)).is_err() {
@@ -655,14 +701,16 @@ fn shape_run(
         if is_reversed {
             shaped.width += std::mem::take(&mut extra);
         }
-        glyphs.push(Glyph {
-            id: info.glyph_id,
-            x: shaped.width + position.x_offset as f32 * scale,
-            y: -position.y_offset as f32 * scale,
-        });
-        shaped.width += position.x_advance as f32 * scale + extra;
+        let offset = [position.x_offset, position.y_offset].map(|offset| offset as f32 * scale);
+        let (x, y, advance) = match upright {
+            // Down is along the line, and left is below it.
+            true => (-offset[1], -offset[0], -position.y_advance),
+            false => (offset[0], -offset[1], position.x_advance),
+        };
+        glyphs.push(Glyph { id: info.glyph_id, x: shaped.width + x, y });
+        shaped.width += advance as f32 * scale + extra;
     }
-    shaped.runs.push(GlyphRun { face: id, scale: run_scale, glyphs });
+    shaped.runs.push(GlyphRun { face: id, scale: run_scale, upright, glyphs });
 }
 
 /// The space that goes after a character on top of its own width.
@@ -698,14 +746,14 @@ impl TextShaper for Fonts {
                 underline: [size * 0.1, size / 16.0],
             };
         };
-        metrics(face, request.size)
+        placed_metrics(face, request)
     }
 
     fn shape_in(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText> {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
         let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
-        let key = (selection, spacing, rtl);
+        let key = (selection, spacing, rtl, request.vertical);
         let list = cache.word_list(key);
         if let Some(shaped) = cache.words[list].get(text) {
             return shaped.clone();

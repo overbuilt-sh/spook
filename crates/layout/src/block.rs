@@ -11,7 +11,7 @@ use crate::shapes::Outline;
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
-use spook_css::{Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
+use spook_css::{Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign};
 use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -73,6 +73,9 @@ pub struct Space {
     pub ignore_height: bool,
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
+    /// For a box whose content is turned: whether its width and height
+    /// are given.
+    pub turned: Option<[bool; 2]>,
 }
 
 impl Space {
@@ -87,6 +90,7 @@ impl Space {
             available: None,
             ignore_height: false,
             rtl: false,
+            turned: None,
         }
     }
 }
@@ -148,6 +152,10 @@ pub struct LaidOut {
 
 pub struct Layout<'a> {
     pub shaper: &'a dyn TextShaper,
+    /// The size of the window.
+    pub window: [f32; 2],
+    /// How high the boxes around the current one can be at most.
+    pub room: Cell<f32>,
     /// How many boxes around the current one may be laid out again.
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
@@ -170,14 +178,14 @@ pub struct Contents {
 
 impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
-    pub fn root(&self, node: &BoxNode, viewport: Viewport) -> (Fragment, f32) {
+    pub fn root(&self, node: &BoxNode, [width, height]: [f32; 2]) -> (Fragment, f32) {
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
-        let mut space = Space::new(viewport.width, Some(viewport.height), sizing, true);
+        let mut space = Space::new(width, Some(height), sizing, true);
         space.rtl = node.style.rtl;
         let mut laid = self.block(node, space);
         laid.fragment.rect.x = match float {
-            Float::Right => viewport.width - laid.margin.right - laid.fragment.rect.width,
+            Float::Right => width - laid.margin.right - laid.fragment.rect.width,
             _ => laid.margin.left,
         };
         laid.fragment.rect.y = laid.margin.top;
@@ -197,8 +205,11 @@ impl Layout<'_> {
     /// `outer` has the floats around the box. It is at the parent's content
     /// area horizontally, and at the top of this box vertically.
     fn block_in(&self, node: &BoxNode, space: Space, outer: Option<&mut Flow>) -> LaidOut {
-        let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
+        if let (BoxContent::Turned(..), None) = (&node.content, space.turned) {
+            return self.turned(node, space);
+        }
         let style = &node.style;
+        let Space { width: containing_width, height: containing_height, sizing, isolated, .. } = space;
         let border = style.border_width;
         let inset = inset(style, containing_width);
         let mut margin = style.margin.map(|m| m.resolve(containing_width).unwrap_or(0.0));
@@ -279,6 +290,11 @@ impl Layout<'_> {
         let transparent = node.node.is_none() && style.display == Display::Block;
         let height_basis = if transparent { containing_height } else { fixed_height };
         let columns = columns_of(node);
+        let room = self.room.get();
+        self.room.set(
+            if style.overflow_y.scrolls() { fixed_height.unwrap_or(max_height) } else { max_height }
+                .min(room),
+        );
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
                 let limit = fixed_height.unwrap_or(max_height);
@@ -295,6 +311,7 @@ impl Layout<'_> {
             }
             _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
+        self.room.set(room);
         if isolated && style.clamp.is_none() {
             // Floats only count for the box that keeps them all inside.
             let all = Clear { left: true, right: true };
@@ -351,6 +368,7 @@ impl Layout<'_> {
                 || style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()
+                || matches!(node.content, BoxContent::Turned(..))
                 || style.containment(false).height,
             below: inset.bottom,
             spans: None,
@@ -418,7 +436,10 @@ impl Layout<'_> {
     #[inline(never)]
     fn emptied_height(&self, node: &BoxNode, width: f32, limits: (f32, f32)) -> Option<f32> {
         let style = &node.style;
-        if node.replaced.is_some() || !style.containment(false).height {
+        if node.replaced.is_some()
+            || matches!(node.content, BoxContent::Turned(..))
+            || !style.containment(false).height
+        {
             return None;
         }
         let height = style.contain_intrinsic[1].unwrap_or_else(|| match &node.content {
@@ -441,6 +462,9 @@ impl Layout<'_> {
         let inset = inset(style, basis.0);
         if let Some(natural) = &node.replaced {
             return natural.used_width(style, (Some(basis.0), basis.1), &inset, Some(available));
+        }
+        if let BoxContent::Turned(inner, _) = &node.content {
+            return self.turned_content(node, inner, basis, available, sizing);
         }
         if let BoxContent::Captioned(parts) = &node.content {
             let own = self.captioned_width(parts, basis, available);
@@ -807,7 +831,8 @@ impl Layout<'_> {
                 .map(|b| self.outer_intrinsic(b, intrinsic))
                 .fold(0.0, f32::max)
         };
-        let emptied = node.replaced.is_none() && node.style.containment(false).width;
+        let is_turned = matches!(node.content, BoxContent::Turned(..));
+        let emptied = node.replaced.is_none() && !is_turned && node.style.containment(false).width;
         let width = match (&node.content, node.replaced) {
             _ if emptied => node.style.contain_intrinsic[0].unwrap_or_else(|| match &node.content {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
@@ -826,6 +851,7 @@ impl Layout<'_> {
             },
             (BoxContent::Table(table), _) => self.table_intrinsic(table, intrinsic, node.style.is_item),
             (BoxContent::Captioned(parts), _) => self.captioned_intrinsic(parts, intrinsic),
+            (BoxContent::Turned(inner, _), _) => self.turned_width(node, inner),
             (BoxContent::Parts(_), _) => 0.0,
             (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {
@@ -971,7 +997,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || !style.flex.align_content.is_normal()
         || style.breaks.spans
         || columns_of(node).is_some()
-        || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
+        || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_) | BoxContent::Turned(..))
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a

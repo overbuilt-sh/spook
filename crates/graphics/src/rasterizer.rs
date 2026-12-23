@@ -342,7 +342,7 @@ impl Rasterizer {
             let t = canvas.transform;
             for run in &shaped.runs {
                 let size = size * run.scale;
-                let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
+                let em = em(t, size, run.upright);
                 for glyph in &run.glyphs {
                     let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                     let y = if canvas.is_upright() { y.round() } else { y };
@@ -380,7 +380,7 @@ impl Rasterizer {
     fn crossings(&mut self, fonts: &Fonts, text: &TextRun, [_, y, _, thickness]: [f32; 4]) -> Vec<[f32; 2]> {
         let TextRun { shaped, origin, size } = text;
         let mut found = Vec::new();
-        for run in &shaped.runs {
+        for run in shaped.runs.iter().filter(|run| !run.upright) {
             let size = size * run.scale;
             for glyph in &run.glyphs {
                 let outline = self
@@ -429,7 +429,7 @@ impl Rasterizer {
         let mut soft = Vec::new();
         for run in &shaped.runs {
             let size = size * run.scale;
-            let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
+            let em = em(t, size, run.upright);
             // Large glyphs have no use for it.
             let pixels = (size * t.sy).abs();
             let pixels = (upright && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
@@ -444,6 +444,12 @@ impl Rasterizer {
                         }
                         // Known gap: pictures have no shadow.
                         Colored::Picture(..) if shadow.is_some() => {}
+                        colored if run.upright => {
+                            let quarter = Transform::from_row(0.0, -1.0, 1.0, 0.0, 0.0, 0.0);
+                            canvas.transform = t.pre_translate(at[0], at[1]).pre_concat(quarter);
+                            draw_colored(canvas, colored, [0.0; 2], size, color);
+                            canvas.transform = t;
+                        }
                         colored => draw_colored(canvas, colored, at, size, color),
                     }
                     continue;
@@ -480,6 +486,16 @@ impl Rasterizer {
                 canvas.fill_mask(&mask, [region[0], region[1]], color);
             }
         }
+    }
+}
+
+/// From the units of a glyph to pixels, except for its place. Glyphs that are
+/// upright in a vertical line lie on their left side in the line itself.
+fn em(t: Transform, size: f32, upright: bool) -> Transform {
+    let [x, y] = [[t.sx * size, t.ky * size], [t.kx * size, t.sy * size]];
+    match upright {
+        true => Transform::from_row(-y[0], -y[1], x[0], x[1], 0.0, 0.0),
+        false => Transform::from_row(x[0], x[1], y[0], y[1], 0.0, 0.0),
     }
 }
 

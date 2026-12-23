@@ -96,10 +96,12 @@ fn grow(rows: &mut [Row], extra: f32) {
 }
 
 impl Layout<'_> {
-    /// Lays out what is in a table, or in the box around one and its captions.
+    /// Lays out what is in a table, or in the box around one and its captions,
+    /// or in a box that is turned.
     pub fn table_contents(&self, node: &BoxNode, space: &Space, width: f32, height: f32) -> Contents {
         match &node.content {
             BoxContent::Table(table) => self.table(table, &node.style, width, height),
+            BoxContent::Turned(inner, _) => self.turned_contents(node, inner, space, width, height),
             BoxContent::Captioned(parts) => {
                 self.captioned(parts, (space.width, space.height), width, space.exact_height)
             }

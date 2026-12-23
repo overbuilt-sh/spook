@@ -857,6 +857,7 @@ impl Embedder for View {
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let styled = self.styled();
         let style = styled.styles.get(&node)?;
+        let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
             let parts = style.parts.as_ref();
             let part = match pseudo.trim_start_matches(':') {

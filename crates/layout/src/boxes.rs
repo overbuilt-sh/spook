@@ -5,12 +5,13 @@ use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
 use crate::table::{self, Captioned, Table};
+use crate::turn::{change, inner_style, outer_style};
 use crate::{Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::text::TextTransform;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
-    StyleMap, TextAlign, UnicodeBidi, WhiteSpace,
+    StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
@@ -48,6 +49,9 @@ pub enum BoxContent {
     Grid(Vec<Rc<BoxNode>>),
     Table(Box<Table>),
     Captioned(Box<Captioned>),
+    /// The content of a box whose writing mode is not the one around it, which
+    /// comes second.
+    Turned(Box<BoxNode>, WritingMode),
     /// What is in a part of a table, until it moves to the table itself.
     Parts(Vec<Rc<BoxNode>>),
 }
@@ -97,13 +101,15 @@ pub enum Item {
     Part(Rc<BoxNode>),
 }
 
+/// Makes the box of the root element and all in it. Also returns whether any
+/// text is vertical.
 pub fn build(
     document: &Document,
     root: NodeId,
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     pictures: Pictures,
-) -> Option<BoxNode> {
+) -> Option<(BoxNode, bool)> {
     let root = document.children(root).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
@@ -112,20 +118,37 @@ pub fn build(
         .and_then(|body| Some((body, styles.get(&body)?)));
     // The window clips and scrolls in place of the root element, or else the body:
     // <https://drafts.csswg.org/css-overflow/#overflow-propagation>
-    let mut propagated = None;
+    let mut adjusted = Vec::new();
     for (node, style) in std::iter::once((root, style)).chain(body) {
         let contained = style.is_contained() || styles[&root].is_contained();
-        if propagated.is_none() && style.clips_overflow() && (node == root || !contained) {
+        if adjusted.is_empty() && style.clips_overflow() && (node == root || !contained) {
             let mut style = (**style).clone();
             (style.overflow_x, style.overflow_y) = (Overflow::Visible, Overflow::Visible);
-            propagated = Some((node, Rc::new(style)));
+            adjusted.push((node, Rc::new(style)));
         }
+    }
+    // The writing mode of the body is that of the page:
+    // <https://drafts.csswg.org/css-writing-modes/#principal-flow>
+    let mut writing = style.writing;
+    if let Some((_, body)) = body
+        && (body.writing, body.rtl) != (style.writing, style.rtl)
+        && !body.is_contained()
+        && !style.is_contained()
+    {
+        let known = adjusted.iter().position(|(node, _)| *node == root);
+        let mut own = (**known.map_or(style, |known| &adjusted[known].1)).clone();
+        (own.writing, own.rtl) = (body.writing, body.rtl);
+        adjusted.retain(|(node, _)| *node != root);
+        adjusted.push((root, Rc::new(own)));
+        writing = body.writing;
     }
     let mut builder = Builder {
         document,
         styles,
         pictures,
-        propagated,
+        adjusted,
+        writing,
+        has_vertical: writing.is_vertical(),
         counters: Counters::new(document, styles),
         counter_styles,
         letter: None,
@@ -134,7 +157,8 @@ pub fn build(
         return None;
     }
     builder.counters.enter(Some(root), style);
-    Some(builder.container(Source::Element(root), style))
+    let root = builder.container(Source::Element(root), style);
+    Some((root, builder.has_vertical))
 }
 
 impl BoxNode {
@@ -157,8 +181,11 @@ struct Builder<'a> {
     document: &'a Document,
     styles: &'a StyleMap,
     pictures: Pictures<'a>,
-    /// The element whose overflow applies to the window, and its style without it.
-    propagated: Option<(NodeId, Rc<ComputedStyle>)>,
+    /// The styles of elements whose overflow or writing mode is the window's.
+    adjusted: Vec<(NodeId, Rc<ComputedStyle>)>,
+    /// How the boxes that are being made see the page.
+    writing: WritingMode,
+    has_vertical: bool,
     counters: Counters<'a>,
     counter_styles: &'a CounterStyles,
     /// The style for the first letter of the block around, until it is found.
@@ -203,14 +230,51 @@ impl Builder<'_> {
     }
 
     fn container(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
-        let id = source.node();
-        let style = match (&self.propagated, source) {
-            (Some((node, style)), Source::Element(id)) if *node == id => &style.clone(),
-            _ => style,
+        if style.writing == self.writing && self.adjusted.is_empty() {
+            return self.straight(source, style);
+        }
+        self.turned(source, style)
+    }
+
+    /// The same for one that may have a writing mode of its own.
+    #[inline(never)]
+    fn turned(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
+        self.has_vertical |= style.writing.is_vertical();
+        let adjusted = match source {
+            Source::Element(id) => self.adjusted.iter().find(|(node, _)| *node == id),
+            Source::Generated(_) => None,
         };
+        let style = &adjusted.map_or(style, |(_, style)| style).turned(self.writing);
+        if style.writing == self.writing {
+            return self.straight(source, style);
+        }
+        if style.display.is_table_part() && style.display != Display::Cell {
+            let writing = self.writing;
+            return self.straight(source, &change(style, |style| style.writing = writing));
+        }
+        if self.replaced(source, style).is_some() {
+            return self.straight(source, style);
+        }
+        let around = std::mem::replace(&mut self.writing, style.writing);
+        if style.display.is_table() {
+            let inner = self.straight(source, &style.turned(style.writing));
+            self.writing = around;
+            BoxNode::new(None, outer_style(style), BoxContent::Turned(inner.into(), around))
+        } else {
+            let mut inner = self.straight(source, &inner_style(style));
+            self.writing = around;
+            let node = inner.node.take();
+            BoxNode::new(node, style.clone(), BoxContent::Turned(inner.into(), around))
+        }
+    }
+
+    /// Makes the box of an element that has the writing mode around it.
+    fn straight(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
+        let id = source.node();
         let mut items = Vec::new();
         let mut flex = holds_items(style.display);
         let own_letter = style.parts.as_ref().and_then(|parts| parts.first_letter.clone()).filter(|_| !flex);
+        let own_letter = own_letter.map(|letter| letter.turned(self.writing));
         let has_letter = own_letter.is_some();
         if flex || has_letter {
             self.letter = own_letter;
@@ -229,6 +293,22 @@ impl Builder<'_> {
         if has_letter {
             self.letter = None;
         }
+        self.filled(source, style, items, flex, (replaced, picture.flatten()), marker)
+    }
+
+    /// Makes a box from what is in it. While that is collected, its own place
+    /// on the stack stays small.
+    #[inline(never)]
+    fn filled(
+        &self,
+        source: Source,
+        style: &Rc<ComputedStyle>,
+        items: Vec<Item>,
+        flex: bool,
+        (replaced, picture): (Option<Natural>, Option<Rc<str>>),
+        marker: Option<Marker>,
+    ) -> BoxNode {
+        let id = source.node();
         if style.display.is_table() && replaced.is_none() {
             return table::table(self.document, Some(id), style, items);
         }
@@ -242,7 +322,6 @@ impl Builder<'_> {
         } else {
             contents(self.document, items, style)
         };
-        let picture = picture.flatten();
         BoxNode {
             node: Some(id),
             style: style.clone(),
@@ -266,6 +345,7 @@ impl Builder<'_> {
         let contained = |natural: Natural| {
             let containment = style.containment(true);
             let [width, height] = style.contain_intrinsic.map(|size| Some(size.unwrap_or(0.0)));
+            let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
             Natural {
                 width: if containment.width { width } else { natural.width },
                 height: if containment.height { height } else { natural.height },
@@ -329,6 +409,12 @@ impl Builder<'_> {
         open: &mut OpenBoxes,
         items: &mut Vec<Item>,
     ) {
+        let turned;
+        let mut style = style;
+        if self.writing.is_vertical() {
+            turned = style.turned(self.writing);
+            style = &turned;
+        }
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
         let generates = element.is_some() || style.generated.content.is_some();
@@ -519,10 +605,8 @@ impl Builder<'_> {
     }
 }
 
-fn as_inline_block(style: &ComputedStyle) -> Rc<ComputedStyle> {
-    let mut style = style.clone();
-    style.display = Display::InlineBlock;
-    style.into()
+fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+    change(style, |style| style.display = Display::InlineBlock)
 }
 
 /// Whether an element centers its content vertically: buttons and the controls

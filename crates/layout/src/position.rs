@@ -10,8 +10,9 @@ use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
+use crate::turn::turn;
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Edges, Position, Size, Viewport};
+use spook_css::{ComputedStyle, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
 
@@ -55,57 +56,141 @@ pub struct Surroundings {
     /// Containing blocks for `position: absolute` and `fixed`.
     absolute: Rect,
     fixed: Rect,
-    /// Whether lines in those two start on the right.
-    absolute_rtl: bool,
-    fixed_rtl: bool,
-    /// How far down content can show, in each of the two and in the flow.
-    absolute_end: f32,
-    flow_end: f32,
-    fixed_to_window: bool,
+    /// Whether lines in those two start on the right, and blocks at the bottom.
+    absolute_ends: [bool; 2],
+    fixed_ends: [bool; 2],
     /// Whether the two are known yet.
     is_known: [bool; 2],
-    /// Whether this stays put when the page scrolls.
-    pinned: bool,
+    /// How the boxes here see the page.
+    writing: WritingMode,
 }
 
 impl Surroundings {
-    pub fn new(viewport: Viewport) -> Self {
-        let window = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
-        let far = f32::INFINITY;
+    pub fn new(window: Rect, writing: WritingMode) -> Self {
         Self {
             absolute: window,
             fixed: window,
-            absolute_rtl: false,
-            fixed_rtl: false,
-            absolute_end: far,
-            flow_end: far,
-            fixed_to_window: true,
+            absolute_ends: [false; 2],
+            fixed_ends: [false; 2],
             is_known: [true; 2],
-            pinned: false,
+            writing,
         }
     }
 
     /// For content whose place on the page is not known yet. What is not
     /// positioned in one of its own boxes stays a placeholder.
-    pub fn unknown() -> Self {
-        Self { is_known: [false; 2], ..Self::new(Viewport { width: 0.0, height: 0.0 }) }
+    pub fn unknown(writing: WritingMode) -> Self {
+        Self { is_known: [false; 2], ..Self::new(Rect::default(), writing) }
     }
+
+    /// Makes a box the containing block. `is_same` is whether its own writing
+    /// mode is the one here.
+    fn contain(&mut self, area: Rect, style: &ComputedStyle, is_same: bool) {
+        let ends = match is_same {
+            true => [style.rtl, false],
+            false => turn_ends([style.rtl, false], style.writing, self.writing),
+        };
+        (self.absolute, self.absolute_ends) = (area, ends);
+        self.is_known[0] = true;
+        if style.contains_fixed() {
+            (self.fixed, self.fixed_ends) = (area, ends);
+            self.is_known[1] = true;
+        }
+    }
+
+    /// The same as another writing mode sees it, from the corner of a box.
+    #[inline(never)]
+    fn turned(self, corner: Rect, writing: WritingMode) -> Self {
+        let from = self.writing;
+        let turned = |rect: Rect| {
+            let rect = rect.translate(-corner.x, -corner.y);
+            rect.turned([corner.width, corner.height], from, writing)
+        };
+        let ends = |ends: [bool; 2]| turn_ends(ends, from, writing);
+        Self {
+            absolute: turned(self.absolute),
+            fixed: turned(self.fixed),
+            absolute_ends: ends(self.absolute_ends),
+            fixed_ends: ends(self.fixed_ends),
+            is_known: self.is_known,
+            writing,
+        }
+    }
+}
+
+/// Whether each axis starts at its end, as another writing mode sees it.
+fn turn_ends([right, bottom]: [bool; 2], from: WritingMode, to: WritingMode) -> [bool; 2] {
+    let ends = turn(Edges { top: bottom, right: !right, bottom: !bottom, left: right }, from, to);
+    [ends.left, ends.top]
+}
+
+/// What the end of a page depends on. Rectangles are in page coordinates.
+#[derive(Clone, Copy)]
+pub struct Reach {
+    /// How far down content can show, in the containing block for
+    /// `position: absolute` and in the flow.
+    absolute: f32,
+    flow: f32,
+    fixed_to_window: bool,
+    /// Whether this stays put when the page scrolls.
+    pinned: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self { absolute: f32::INFINITY, flow: f32::INFINITY, fixed_to_window: true, pinned: false }
+    }
+}
+
+/// How far down the page anything in a fragment goes, whose parent is at `x`,
+/// `y`.
+pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
+    let style = &fragment.style;
+    match style.position {
+        Position::Fixed => around.pinned |= around.fixed_to_window,
+        Position::Absolute => around.flow = around.absolute,
+        _ => {}
+    }
+    let rect = fragment.rect.translate(x, y);
+    let mut end = if around.pinned { 0.0 } else { (rect.y + rect.height).min(around.flow) };
+    if fragment.children.is_empty() && style.transform.is_none() {
+        return end;
+    }
+    if let Some(clip) = fragment.clip() {
+        around.flow = around.flow.min(y + clip.rect.y + clip.rect.height);
+    }
+    if matches!(fragment.content, FragmentContent::Box | FragmentContent::Track(_)) {
+        if style.contains_absolute() {
+            around.absolute = around.flow;
+        }
+        if style.contains_fixed() {
+            around.fixed_to_window = false;
+        }
+    }
+    for child in &fragment.children {
+        end = end.max(self::end(child, rect.x, rect.y, around));
+    }
+    if let Some([_, b, _, d, _, f]) = fragment.transform()
+        && end > 0.0
+    {
+        // The lowest corner of what was found so far.
+        let height = (end - rect.y).max(0.0);
+        end = rect.y + f + (b * rect.width).max(0.0) + (d * height).max(0.0);
+    }
+    end
 }
 
 impl Layout<'_> {
     /// Replaces the placeholders in `fragment`, whose parent is at `x`, `y`.
-    /// Returns how far down the page anything reaches.
-    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) -> f32 {
+    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
             if !around.is_known[usize::from(node.style.position == Position::Fixed)] {
-                return 0.0;
+                return;
             }
-            let (mut containing, rtl) = if node.style.position == Position::Fixed {
-                around.pinned |= around.fixed_to_window;
-                (around.fixed, around.fixed_rtl)
+            let (mut containing, ends) = if node.style.position == Position::Fixed {
+                (around.fixed, around.fixed_ends)
             } else {
-                around.flow_end = around.absolute_end;
-                (around.absolute, around.absolute_rtl)
+                (around.absolute, around.absolute_ends)
             };
             let mut place = fragment.rect.translate(x, y);
             if let Some([across, down]) = area {
@@ -118,52 +203,32 @@ impl Layout<'_> {
                 (containing.y, containing.height) = edges(place.y, *down, containing.y, containing.height);
                 place = containing;
             }
-            let mut laid = self.absolute(node, (containing, rtl), place, *align);
+            let mut laid = self.absolute(node, (containing, ends), place, *align);
             laid.shift([-x, -y]);
             *fragment = laid;
         }
         let rect = fragment.rect.translate(x, y);
-        let mut end = if around.pinned { 0.0 } else { (rect.y + rect.height).min(around.flow_end) };
-        if let Some(clip) = fragment.clip() {
-            around.flow_end = around.flow_end.min(y + clip.rect.y + clip.rect.height);
-        }
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = padding_box(fragment).translate(x, y);
-            self.contain(&mut around, area, &fragment.style);
+            around.contain(area, &fragment.style, fragment.style.writing == around.writing);
         }
+        let mut corner = [rect.x, rect.y];
+        if fragment.style.writing != around.writing && !fragment.children.is_empty() {
+            around = around.turned(rect, fragment.style.writing);
+            corner = [0.0; 2];
+        }
+        let [x, y] = corner;
         let split = split_boxes(&fragment.children);
         for child in &mut fragment.children {
             let mut around = around;
             if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
-                self.contain(&mut around, area.translate(rect.x, rect.y), &child.style);
-                let mut child_end = 0.0f32;
+                around.contain(area.translate(x, y), &child.style, true);
                 for inner in &mut child.children {
-                    let (x, y) = (rect.x + child.rect.x, rect.y + child.rect.y);
-                    child_end = child_end.max(self.settle(inner, x, y, around));
+                    self.settle(inner, x + child.rect.x, y + child.rect.y, around);
                 }
-                end = end.max(child_end);
                 continue;
             }
-            end = end.max(self.settle(child, rect.x, rect.y, around));
-        }
-        if let Some([_, b, _, d, _, f]) = fragment.transform()
-            && end > 0.0
-        {
-            // The lowest corner of what was found so far.
-            let height = (end - rect.y).max(0.0);
-            end = rect.y + f + (b * rect.width).max(0.0) + (d * height).max(0.0);
-        }
-        end
-    }
-
-    fn contain(&self, around: &mut Surroundings, area: Rect, style: &ComputedStyle) {
-        (around.absolute, around.absolute_rtl) = (area, style.rtl);
-        around.absolute_end = around.flow_end;
-        around.is_known[0] = true;
-        if style.contains_fixed() {
-            (around.fixed, around.fixed_rtl) = (area, style.rtl);
-            around.fixed_to_window = false;
-            around.is_known[1] = true;
+            self.settle(child, x, y, around);
         }
     }
 
@@ -173,7 +238,7 @@ impl Layout<'_> {
     fn absolute(
         &self,
         node: &BoxNode,
-        (containing, rtl): (Rect, bool),
+        (containing, ends): (Rect, [bool; 2]),
         place: Rect,
         align: [f32; 2],
     ) -> Fragment {
@@ -246,7 +311,7 @@ impl Layout<'_> {
             margins: [&style.margin.left, &style.margin.right],
             basis: width,
             keep_start: true,
-            reverse: rtl,
+            reverse: ends[0],
         };
         let y = Line {
             start: top,
@@ -258,7 +323,7 @@ impl Layout<'_> {
             margins: [&style.margin.top, &style.margin.bottom],
             basis: width,
             keep_start: false,
-            reverse: false,
+            reverse: ends[1],
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment

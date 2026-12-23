@@ -1,8 +1,9 @@
 use crate::boxes::BoxNode;
 use crate::columns::Breaking;
 use crate::table::Segment;
+use crate::turn::turn;
 use spook_css::decoration::LineStyle;
-use spook_css::{Color, ComputedStyle, Display, Edges, Overflow};
+use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, WritingMode};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
@@ -122,8 +123,8 @@ pub struct Fragment {
 pub struct Cut {
     /// All of it, without its children.
     pub whole: Rc<Fragment>,
-    /// How much of it is above this piece.
-    pub above: f32,
+    /// Where this piece starts in it.
+    pub at: [f32; 2],
 }
 
 impl Fragment {
@@ -152,18 +153,28 @@ impl Fragment {
         (is_box || self.is_replaced()).then(|| transform.matrix(self.rect.width, self.rect.height))
     }
 
-    pub fn corner_radii(&self) -> [[f32; 2]; 4] {
-        let height = self.cut.as_ref().map_or(self.rect.height, |cut| cut.whole.rect.height);
-        let mut radii = self.style.corner_radii(self.rect.width, height);
-        if let Some(cut) = &self.cut {
-            let is_last = cut.above + self.rect.height >= height - 0.01;
-            for (radius, kept) in radii.iter_mut().zip([cut.above <= 0.0, cut.above <= 0.0, is_last, is_last])
-            {
-                *radius = if kept { *radius } else { [0.0; 2] };
-            }
+    /// The sides of the box that this has, and not another piece of it.
+    pub fn own_sides(&self) -> Edges<bool> {
+        let [left, right] = self.ends;
+        let mut sides = Edges { top: true, right, bottom: true, left };
+        if self.style.writing.is_vertical() {
+            sides = turn(sides, self.style.writing, WritingMode::HorizontalTb);
         }
-        let [start, end] = self.ends;
-        for (radius, kept) in radii.iter_mut().zip([start, end, end, start]) {
+        if let Some(Cut { whole, at: [x, y] }) = &self.cut {
+            sides.left &= *x <= 0.0;
+            sides.top &= *y <= 0.0;
+            sides.right &= x + self.rect.width >= whole.rect.width - 0.01;
+            sides.bottom &= y + self.rect.height >= whole.rect.height - 0.01;
+        }
+        sides
+    }
+
+    pub fn corner_radii(&self) -> [[f32; 2]; 4] {
+        let whole = self.cut.as_ref().map_or(self.rect, |cut| cut.whole.rect);
+        let mut radii = self.style.corner_radii(whole.width, whole.height);
+        let Edges { top, right, bottom, left } = self.own_sides();
+        let kept = [top && left, top && right, bottom && right, bottom && left];
+        for (radius, kept) in radii.iter_mut().zip(kept) {
             if !kept {
                 *radius = [0.0; 2];
             }

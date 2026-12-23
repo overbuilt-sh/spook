@@ -15,4 +15,5 @@ brotli-decompressor.workspace = true
 flate2.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
+icu_properties.workspace = true
 skrifa.workspace = true

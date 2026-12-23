@@ -600,6 +600,11 @@ impl Layout<'_> {
             laid.fragment.rect.y = margin.top;
             laid.fragment.shift(relative_offset(&node.style, width, height, block.rtl));
             let outer = margin.top + laid.fragment.rect.height + margin.bottom;
+            let is_flipped = block.writing.is_flipped();
+            let is_central = block.font().vertical.is_some();
+            if is_flipped {
+                laid.fragment.rect.y = outer - laid.fragment.rect.y - laid.fragment.rect.height;
+            }
             // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
             let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
             let baseline = match node.style.display {
@@ -609,7 +614,12 @@ impl Layout<'_> {
             Atomic {
                 width: margin.left + laid.fragment.rect.width + margin.right,
                 height: outer,
-                baseline: baseline.map_or(outer, |b| margin.top + b),
+                baseline: match baseline {
+                    Some(baseline) if is_flipped => outer - margin.top - baseline,
+                    Some(baseline) => margin.top + baseline,
+                    None if is_central => outer / 2.0,
+                    None => outer,
+                },
                 align: node.style.vertical_align.clone(),
                 level: 0,
                 fragment: Some(laid.fragment),
@@ -1149,6 +1159,7 @@ impl Lines<'_> {
                         false if after => (0.0, bottom),
                         false => (0.0, top),
                     };
+                    let y = if self.block.writing.is_flipped() { 2.0 * top + height - y } else { y };
                     let width = if node.style.was_inline { 0.0 } else { self.width };
                     let align = [f32::from(base % 2), 0.0];
                     siblings.push(placeholder(&node, Rect { x, y, width, height: 0.0 }, align));
@@ -1186,6 +1197,11 @@ impl Lines<'_> {
         }
         self.open = going_on.unwrap_or(open);
 
+        let mut own_baseline = own_baseline;
+        if self.block.writing.is_flipped() {
+            flip(&mut fragments, 2.0 * top + height);
+            own_baseline = 2.0 * top + height - own_baseline;
+        }
         let from = self.contents.fragments.len();
         self.contents.fragments.append(&mut fragments);
         if self.layout.cutting.get() {
@@ -1355,9 +1371,11 @@ impl Lines<'_> {
     /// that its end is known.
     fn close(&self, open: &mut OpenBox, end: f32, last: bool) -> Fragment {
         let style = &open.style;
-        let above = open.metrics.ascent + style.padding.top.resolve(self.width) + style.border_width.top;
-        let below =
-            open.metrics.descent + style.padding.bottom.resolve(self.width) + style.border_width.bottom;
+        let is_flipped = self.block.writing.is_flipped();
+        let top = style.padding.top.resolve(self.width) + style.border_width.top;
+        let bottom = style.padding.bottom.resolve(self.width) + style.border_width.bottom;
+        let (top, bottom) = if is_flipped { (bottom, top) } else { (top, bottom) };
+        let (above, below) = (open.metrics.ascent + top, open.metrics.descent + bottom);
         let rect = Rect {
             x: open.start,
             y: open.baseline - above,
@@ -1381,8 +1399,20 @@ impl Lines<'_> {
             content: FragmentContent::Box,
             children,
         };
-        fragment.shift(relative_offset(style, self.width, self.height, self.block.rtl));
+        let [x, y] = relative_offset(style, self.width, self.height, self.block.rtl);
+        fragment.shift([x, if is_flipped { -y } else { y }]);
         fragment
+    }
+}
+
+/// Turns a line over, whose top and bottom add up to `ends`: the letters are
+/// upside down to the way that the lines follow each other.
+fn flip(fragments: &mut [Fragment], ends: f32) {
+    for fragment in fragments {
+        fragment.rect.y = ends - fragment.rect.y - fragment.rect.height;
+        if fragment.style.display == Display::Inline && matches!(fragment.content, FragmentContent::Box) {
+            flip(&mut fragment.children, fragment.rect.height);
+        }
     }
 }
 

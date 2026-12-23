@@ -12,7 +12,7 @@ use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::image;
-use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport};
+use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
@@ -721,17 +721,27 @@ impl<'a> Painter<'a, '_> {
                 // All of the box is there, but only this piece of it shows.
                 const FAR: f32 = 1e5;
                 let whole = &*cut.whole;
-                let is_first = cut.above <= 0.0;
-                let is_last = cut.above + rect.height >= whole.rect.height - 0.01;
-                let top = if is_first { rect.y - FAR } else { rect.y };
-                let bottom = rect.y + rect.height + if is_last { FAR } else { 0.0 };
-                if rect.height <= 0.0 && !(is_first && is_last) {
+                let own = fragment.own_sides();
+                if rect.height <= 0.0 && !(own.top && own.bottom)
+                    || rect.width <= 0.0 && !(own.left && own.right)
+                {
                     return;
                 }
                 self.use_clip(around.flow);
-                let clip = [rect.x - FAR, top, rect.width + 2.0 * FAR, bottom - top];
+                let beyond = own.map(|is_own| if *is_own { FAR } else { 0.0 });
+                let clip = [
+                    rect.x - beyond.left,
+                    rect.y - beyond.top,
+                    rect.width + beyond.left + beyond.right,
+                    rect.height + beyond.top + beyond.bottom,
+                ];
                 self.list.items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
-                self.decorate(Placed { fragment: whole, x: rect.x, y: rect.y - cut.above, around });
+                self.decorate(Placed {
+                    fragment: whole,
+                    x: rect.x - cut.at[0],
+                    y: rect.y - cut.at[1],
+                    around,
+                });
                 self.list.items.push(DisplayItem::Pop);
             }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
@@ -785,6 +795,13 @@ impl<'a> Painter<'a, '_> {
             }
             FragmentContent::Text { shaped, metrics, lines, .. } => {
                 self.use_clip(around.flow);
+                let turn = text_turn(style.writing, rect);
+                let rect = if turn.is_some() {
+                    Rect { x: 0.0, y: 0.0, width: rect.height, height: rect.width }
+                } else {
+                    rect
+                };
+                self.list.items.extend(turn.map(DisplayItem::PushTransform));
                 let baseline = rect.y + metrics.ascent;
                 let run =
                     TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
@@ -794,6 +811,7 @@ impl<'a> Painter<'a, '_> {
                     None => Default::default(),
                 };
                 for shadow in style.text_shadows.iter().flat_map(|list| list.iter()).rev() {
+                    let shadow = &seen_from(style.writing, *shadow);
                     self.text_lines(below, across, &run, Some(shadow));
                     self.text_lines(above, across, &run, Some(shadow));
                     self.list.items.push(DisplayItem::Text {
@@ -813,6 +831,7 @@ impl<'a> Painter<'a, '_> {
                     blur: None,
                 });
                 self.text_lines(above, across, &run, None);
+                self.list.items.extend(turn.map(|_| DisplayItem::Pop));
             }
             FragmentContent::Track(cells) => {
                 let visible = style.background.is_visible();
@@ -885,6 +904,27 @@ impl<'a> Painter<'a, '_> {
             });
         }
     }
+}
+
+/// The way from a line to the page, if it is vertical. The rectangle is that of
+/// some text on it.
+fn text_turn(writing: WritingMode, rect: Rect) -> Option<[f32; 6]> {
+    match writing {
+        WritingMode::HorizontalTb => None,
+        WritingMode::SidewaysLr => Some([0.0, -1.0, 1.0, 0.0, rect.x, rect.y + rect.height]),
+        _ => Some([0.0, 1.0, -1.0, 0.0, rect.x + rect.width, rect.y]),
+    }
+}
+
+/// A shadow that falls to the same side of the page, seen from a line.
+fn seen_from(writing: WritingMode, shadow: Shadow) -> Shadow {
+    let [x, y] = shadow.offset;
+    let offset = match writing {
+        WritingMode::HorizontalTb => [x, y],
+        WritingMode::SidewaysLr => [-y, x],
+        _ => [y, -x],
+    };
+    Shadow { offset, ..shadow }
 }
 
 /// All text in a box, other than that of positioned boxes in it.

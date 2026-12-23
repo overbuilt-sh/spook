@@ -20,10 +20,14 @@ pub mod shape;
 pub mod svg;
 pub mod text;
 pub mod transform;
+pub mod writing;
 
 pub use color::Color;
-pub use property::{Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, wide_keyword};
+pub use property::{
+    Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
+};
 pub use text::{TextStyle, WhiteSpace};
+pub use writing::WritingMode;
 
 use crate::syntax::Cursor;
 use align::Alignment;

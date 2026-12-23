@@ -19,6 +19,7 @@ use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
+use super::writing::{Orientation, WritingMode};
 use super::{
     AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
     Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, VerticalAlign,
@@ -184,6 +185,9 @@ pub enum Longhand {
     TextIndent,
     /// Whether text runs from right to left.
     Direction,
+    WritingMode,
+    TextOrientation,
+    TextCombine,
     UnicodeBidi,
     Svg(SvgProperty),
     /// Any custom property. The value holds its name.
@@ -236,6 +240,8 @@ pub enum Value {
     FontFamily(Rc<[FontFamily]>),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
+    WritingMode(WritingMode),
+    Orientation(Orientation),
     UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
@@ -326,15 +332,17 @@ pub struct Declaration {
     pub property: Longhand,
     pub value: Value,
     pub important: bool,
-    /// Whether this is about the start or the end of lines, given for text
-    /// that runs from left to right.
+    /// Whether this depends on where lines and blocks start, given for text
+    /// that runs from left to right in lines from top to bottom.
     pub logical: bool,
 }
 
 impl Declaration {
-    /// What a logical one means where text runs from right to left.
-    pub fn mirrored(&self) -> Self {
-        let side = |side: u8| if side % 2 == 1 { 4 - side } else { side };
+    /// What a logical one means for text that is written this way.
+    pub fn placed(&self, writing: WritingMode, rtl: bool) -> Self {
+        let side = |side: u8| writing.side(if rtl && side % 2 == 1 { 4 - side } else { side });
+        // The left and the right corner of either end.
+        let corner = |corner: u8| writing.corner(if rtl { corner ^ 1 } else { corner });
         let property = match self.property {
             Longhand::Margin(at) => Longhand::Margin(side(at)),
             Longhand::Padding(at) => Longhand::Padding(side(at)),
@@ -342,18 +350,59 @@ impl Declaration {
             Longhand::BorderStyle(at) => Longhand::BorderStyle(side(at)),
             Longhand::BorderColor(at) => Longhand::BorderColor(side(at)),
             Longhand::Inset(at) => Longhand::Inset(side(at)),
-            // The left and the right corner of either end.
-            Longhand::BorderRadius(at) => Longhand::BorderRadius(at ^ 1),
+            Longhand::BorderRadius(at) => Longhand::BorderRadius(corner(at)),
+            property if writing.is_vertical() => across(property),
             property => property,
         };
         let value = match &self.value {
-            Value::Float(Float::Left) => Value::Float(Float::Right),
-            Value::Float(Float::Right) => Value::Float(Float::Left),
-            Value::Clear(clear) => Value::Clear(Clear { left: clear.right, right: clear.left }),
+            Value::Float(Float::Left) if rtl => Value::Float(Float::Right),
+            Value::Float(Float::Right) if rtl => Value::Float(Float::Left),
+            Value::Clear(clear) if rtl => Value::Clear(Clear { left: clear.right, right: clear.left }),
             value => value.clone(),
         };
         Self { property, value, important: self.important, logical: false }
     }
+}
+
+/// The property for the other axis.
+fn across(property: Longhand) -> Longhand {
+    match property {
+        Longhand::Width => Longhand::Height,
+        Longhand::Height => Longhand::Width,
+        Longhand::MinWidth => Longhand::MinHeight,
+        Longhand::MinHeight => Longhand::MinWidth,
+        Longhand::MaxWidth => Longhand::MaxHeight,
+        Longhand::MaxHeight => Longhand::MaxWidth,
+        Longhand::OverflowX => Longhand::OverflowY,
+        Longhand::OverflowY => Longhand::OverflowX,
+        Longhand::ContainIntrinsicWidth => Longhand::ContainIntrinsicHeight,
+        Longhand::ContainIntrinsicHeight => Longhand::ContainIntrinsicWidth,
+        property => property,
+    }
+}
+
+/// The physical property that a logical one stands for, by name.
+pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> {
+    if !is_logical(name, &[]) {
+        return Cow::Borrowed(name);
+    }
+    let straight = physical(name);
+    let targets = longhands(&straight).unwrap_or_default();
+    let [target] = targets[..] else { return straight };
+    let declaration = Declaration { property: target, value: Value::Auto, important: false, logical: true };
+    let is_named =
+        |other: &str| longhands(other).is_some_and(|all| all == [declaration.placed(writing, rtl).property]);
+    let parts: Vec<&str> = straight.split('-').collect();
+    let swap = |from: &str, to: &str| {
+        parts.iter().map(|part| if *part == from { to } else { part }).collect::<Vec<_>>().join("-")
+    };
+    let sides =
+        SIDES.iter().filter(|side| parts.contains(side)).flat_map(|from| SIDES.map(|to| swap(from, to)));
+    let sizes = [swap("width", "height"), swap("height", "width"), swap("x", "y"), swap("y", "x")];
+    let corners = ["top-left", "top-right", "bottom-right", "bottom-left"];
+    let corners = corners.map(|corner| format!("border-{corner}-radius"));
+    let found = sides.chain(sizes).chain(corners).find(|name| is_named(name));
+    found.map_or(straight, Cow::Owned)
 }
 
 const GRID_TEMPLATE: [Longhand; 3] =
@@ -397,6 +446,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border-radius" => border_radius(cursor),
         "overflow" => start_and_end(cursor, &targets, overflow),
         "contain-intrinsic-size" => start_and_end(cursor, &targets, contain::intrinsic_size),
+        "glyph-orientation-vertical" => glyph_orientation(cursor),
         "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
             start_and_end(cursor, &targets, length_or_auto)
         }
@@ -493,6 +543,19 @@ fn custom(cursor: Cursor) -> Option<Value> {
     })
 }
 
+/// <https://drafts.csswg.org/css-writing-modes/#glyph-orientation>
+fn glyph_orientation(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
+    let orientation = match cursor.next()? {
+        Token::Ident(word) if word.eq_ignore_ascii_case("auto") => Orientation::Mixed,
+        Token::Number(0.0) => Orientation::Upright,
+        Token::Number(90.0) => Orientation::Sideways,
+        Token::Dimension(0.0, unit) if unit == "deg" => Orientation::Upright,
+        Token::Dimension(90.0, unit) if unit == "deg" => Orientation::Sideways,
+        _ => return None,
+    };
+    cursor.is_empty().then(|| vec![(Longhand::TextOrientation, Value::Orientation(orientation))])
+}
+
 /// Whether a declaration depends on where lines start.
 fn is_logical(name: &str, value: &[Token]) -> bool {
     let has = |text: &str, part: &str| {
@@ -505,11 +568,12 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
     if name.eq_ignore_ascii_case("float") || name.eq_ignore_ascii_case("clear") {
         return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
     }
-    has(name, "-inline") || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
+    ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
+        || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
-/// right. Lines always go from top to bottom for now.
+/// right in lines from top to bottom.
 fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
         "border-start-start-radius" => "border-top-left-radius",
@@ -635,6 +699,11 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-justify" => vec![Longhand::TextJustify],
         "text-align-last" => vec![Longhand::TextAlignLast],
         "direction" => vec![Longhand::Direction],
+        "writing-mode" | "-webkit-writing-mode" => vec![Longhand::WritingMode],
+        "text-orientation" | "-webkit-text-orientation" | "glyph-orientation-vertical" => {
+            vec![Longhand::TextOrientation]
+        }
+        "text-combine-upright" | "-webkit-text-combine" => vec![Longhand::TextCombine],
         "unicode-bidi" => vec![Longhand::UnicodeBidi],
         "list-style" => vec![Longhand::ListStyle, Longhand::ListInside, Longhand::ListImage],
         "list-style-type" => vec![Longhand::ListStyle],
@@ -1069,6 +1138,35 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         )?,
         Longhand::Direction => {
             keyword(&mut cursor, &[("ltr", Value::Flag(false)), ("rtl", Value::Flag(true))])?
+        }
+        Longhand::WritingMode => keyword(
+            &mut cursor,
+            &[
+                ("horizontal-tb", Value::WritingMode(WritingMode::HorizontalTb)),
+                ("vertical-rl", Value::WritingMode(WritingMode::VerticalRl)),
+                ("vertical-lr", Value::WritingMode(WritingMode::VerticalLr)),
+                ("sideways-rl", Value::WritingMode(WritingMode::SidewaysRl)),
+                ("sideways-lr", Value::WritingMode(WritingMode::SidewaysLr)),
+                // From SVG 1.1.
+                ("lr", Value::WritingMode(WritingMode::HorizontalTb)),
+                ("lr-tb", Value::WritingMode(WritingMode::HorizontalTb)),
+                ("rl", Value::WritingMode(WritingMode::HorizontalTb)),
+                ("rl-tb", Value::WritingMode(WritingMode::HorizontalTb)),
+                ("tb", Value::WritingMode(WritingMode::VerticalRl)),
+                ("tb-rl", Value::WritingMode(WritingMode::VerticalRl)),
+            ],
+        )?,
+        Longhand::TextOrientation => keyword(
+            &mut cursor,
+            &[
+                ("mixed", Value::Orientation(Orientation::Mixed)),
+                ("upright", Value::Orientation(Orientation::Upright)),
+                ("sideways", Value::Orientation(Orientation::Sideways)),
+                ("sideways-right", Value::Orientation(Orientation::Sideways)),
+            ],
+        )?,
+        Longhand::TextCombine => {
+            keyword(&mut cursor, &[("none", Value::Flag(false)), ("all", Value::Flag(true))])?
         }
         Longhand::UnicodeBidi => keyword(
             &mut cursor,

@@ -12,10 +12,11 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
+use crate::values::writing::Orientation;
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, VerticalAlign, longhands,
-    parse_property, placed,
+    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, VerticalAlign,
+    WritingMode, longhands, parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -592,6 +593,19 @@ impl ComputedStyle {
                 LineHeight::Px(n) => px(n),
             },
             "direction" => word(if self.rtl { "rtl" } else { "ltr" }),
+            "writing-mode" => word(match self.writing {
+                WritingMode::HorizontalTb => "horizontal-tb",
+                WritingMode::VerticalRl => "vertical-rl",
+                WritingMode::VerticalLr => "vertical-lr",
+                WritingMode::SidewaysRl => "sideways-rl",
+                WritingMode::SidewaysLr => "sideways-lr",
+            }),
+            "text-orientation" => word(match self.text.orientation {
+                Orientation::Mixed => "mixed",
+                Orientation::Upright => "upright",
+                Orientation::Sideways => "sideways",
+            }),
+            "text-combine-upright" => on(self.text.combines, "all", "none"),
             "unicode-bidi" => word(match self.unicode_bidi {
                 UnicodeBidi::Normal => "normal",
                 UnicodeBidi::Embed => "embed",
@@ -918,7 +932,6 @@ impl ComputedStyle {
                 "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
                 | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",
-                "writing-mode" => "horizontal-tb",
                 _ => return None,
             }
             .to_owned(),
