@@ -1,0 +1,147 @@
+//! When pages go on, and when the window is drawn.
+//!
+//! Systems hand out all messages before they ask for a drawing, and a busy page
+//! sends itself the next message while it handles one. So a message only notes
+//! that there is something to do. Pages get one turn in each round of the event
+//! loop, and in between there is always room for a frame.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// The least time from one frame to the next.
+const SHORTEST: Duration = Duration::from_millis(8);
+/// The same while pages have more to do.
+const FRAME: Duration = Duration::from_millis(16);
+/// The longest that busy pages keep a frame waiting.
+const LONGEST: Duration = Duration::from_millis(100);
+
+pub struct Frames {
+    /// Whether pages have something to do.
+    is_woken: Arc<AtomicBool>,
+    /// Whether there is something new to show.
+    is_stale: bool,
+    /// Whether a frame was asked for that did not come yet, as in a window that
+    /// is hidden.
+    is_asked: bool,
+    /// When the last frame began, and how long it took.
+    last: Option<(Instant, Duration)>,
+}
+
+/// What to do at the end of a round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Draw,
+    /// Wait for something to happen, or for this time.
+    Wait(Option<Instant>),
+}
+
+impl Frames {
+    /// Pages set `is_woken` when they have something to do.
+    pub fn new(is_woken: Arc<AtomicBool>) -> Self {
+        Self { is_woken, is_stale: false, is_asked: false, last: None }
+    }
+
+    /// Notes that there is something to show, though not at once.
+    pub fn changed(&mut self) {
+        self.is_stale = true;
+    }
+
+    /// Ends a round of the event loop. `poll` gives pages a turn, and returns
+    /// whether that changed what there is to see.
+    pub fn turn(&mut self, poll: impl FnOnce() -> bool) -> Next {
+        if self.is_woken.swap(false, Ordering::AcqRel) {
+            self.is_stale |= poll();
+        }
+        if !self.is_stale || self.is_asked {
+            return Next::Wait(None);
+        }
+        let due = self.due(self.is_woken.load(Ordering::Acquire));
+        match due.filter(|due| *due > Instant::now()) {
+            Some(due) => Next::Wait(Some(due)),
+            None => {
+                self.is_asked = true;
+                Next::Draw
+            }
+        }
+    }
+
+    /// When the next frame can be drawn, or `None` for the first. Drawing takes
+    /// no more than half of the time from pages that are busy.
+    fn due(&self, is_busy: bool) -> Option<Instant> {
+        let (start, took) = self.last?;
+        Some(start + if is_busy { FRAME.max(took + took.min(LONGEST)) } else { SHORTEST })
+    }
+
+    /// Notes that everything was drawn, from `start` until now.
+    pub fn drawn(&mut self, start: Instant) {
+        (self.is_stale, self.is_asked) = (false, false);
+        self.last = Some((start, start.elapsed()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread::sleep;
+
+    const WORK: Duration = Duration::from_millis(2);
+
+    #[test]
+    fn busy_pages_do_not_put_frames_off() {
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let mut frames = Frames::new(is_woken.clone());
+        // Each turn asks for the next one, as pages do while they load.
+        let work = |frames: &mut Frames| {
+            frames.turn(|| {
+                sleep(WORK);
+                is_woken.store(true, Ordering::Release);
+                true
+            })
+        };
+        assert_eq!(work(&mut frames), Next::Draw);
+        let (mut turns, mut drawn) = (0, 0);
+        while drawn < 10 {
+            let start = Instant::now();
+            frames.drawn(start);
+            // The next one comes once it is due, and pages have turns until then.
+            loop {
+                turns += 1;
+                match work(&mut frames) {
+                    Next::Draw => break,
+                    Next::Wait(due) => assert!(due.is_some_and(|due| due <= start + 2 * FRAME)),
+                }
+            }
+            assert!(start.elapsed() >= FRAME);
+            drawn += 1;
+        }
+        assert!(turns >= 2 * drawn, "{turns} turns");
+    }
+
+    #[test]
+    fn slow_frames_leave_time_for_pages() {
+        let mut frames = Frames::new(Arc::default());
+        let start = Instant::now();
+        let slow = Duration::from_millis(40);
+        frames.last = Some((start, slow));
+        assert_eq!(frames.due(true), Some(start + 2 * slow));
+        assert_eq!(frames.due(false), Some(start + SHORTEST));
+        frames.last = Some((start, Duration::from_secs(1)));
+        assert_eq!(frames.due(true), Some(start + Duration::from_secs(1) + LONGEST));
+    }
+
+    #[test]
+    fn nothing_new_needs_no_frame() {
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let mut frames = Frames::new(is_woken.clone());
+        assert_eq!(frames.turn(|| false), Next::Wait(None));
+        // Nobody woke the pages, so they get no turn.
+        assert_eq!(frames.turn(|| unreachable!()), Next::Wait(None));
+        frames.changed();
+        assert_eq!(frames.turn(|| unreachable!()), Next::Draw);
+        // Once is enough, however long it takes to come.
+        assert_eq!(frames.turn(|| unreachable!()), Next::Wait(None));
+        frames.drawn(Instant::now());
+        assert_eq!(frames.turn(|| unreachable!()), Next::Wait(None));
+    }
+}

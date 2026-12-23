@@ -2,20 +2,23 @@
 
 mod browser;
 mod data;
+mod frames;
 mod keys;
 mod title_bar;
 mod toolbar;
 
 use browser::{Browser, Command, Edit};
+use frames::{Frames, Next};
 use spook_engine::{Modifiers, MouseCursor, parse_address};
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
@@ -29,6 +32,7 @@ struct App {
     context: softbuffer::Context<OwnedDisplayHandle>,
     view: Option<View>,
     browser: Browser,
+    frames: Frames,
     modifiers: ModifiersState,
     cursor: (f32, f32),
     /// When the title bar was last pressed.
@@ -51,8 +55,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let event_loop = EventLoop::new()?;
     let proxy = event_loop.create_proxy();
+    let is_woken = Arc::new(AtomicBool::new(true));
+    let frames = Frames::new(is_woken.clone());
     let mut browser = Browser::new(
         Arc::new(move || {
+            is_woken.store(true, Ordering::Release);
             // This only fails once the event loop is gone.
             let _ = proxy.send_event(());
         }),
@@ -72,6 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         context: softbuffer::Context::new(event_loop.owned_display_handle())?,
         view: None,
         browser,
+        frames,
         modifiers: ModifiersState::empty(),
         cursor: (0.0, 0.0),
         grabbed: None,
@@ -117,10 +125,12 @@ impl App {
         let Some(view) = &mut self.view else { return Ok(()) };
         let size = view.window.inner_size();
         let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            self.frames.drawn(Instant::now());
             return Ok(());
         };
         self.pixels.resize(size.width as usize * size.height as usize * 4, 0);
         let scale = view.window.scale_factor() as f32;
+        let start = Instant::now();
         self.browser.draw(&mut self.pixels, size.width, size.height, scale);
 
         view.surface.resize(width, height)?;
@@ -130,6 +140,7 @@ impl App {
         }
         view.window.pre_present_notify();
         buffer.present()?;
+        self.frames.drawn(start);
         Ok(())
     }
 
@@ -285,34 +296,34 @@ impl ApplicationHandler for App {
         }
     }
 
-    /// Woken by a page that finished loading.
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
-        if self.browser.poll() {
-            self.redraw();
-        }
-    }
-
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            self.next_frame = None;
-            self.redraw();
-        }
-    }
+    /// Only ends the wait. What there is to do comes at the end of the round,
+    /// as systems draw nothing before the last message.
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {}
 
     /// Some systems end the process right after this.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.browser.save();
     }
 
-    /// Keeps the progress line moving, and otherwise sleeps.
+    /// Lets pages go on, keeps the progress line moving, and otherwise sleeps.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(if self.browser.page().is_loading() {
-            // Other events in the meantime must not put the frame off.
-            ControlFlow::WaitUntil(*self.next_frame.get_or_insert_with(|| Instant::now() + FRAME))
-        } else {
+        let now = Instant::now();
+        if self.browser.page().is_loading() && self.next_frame.is_none_or(|next| next <= now) {
+            self.frames.changed();
+            self.next_frame = Some(now + FRAME);
+        }
+        let due = match self.frames.turn(|| self.browser.poll()) {
+            Next::Draw => {
+                self.redraw();
+                None
+            }
+            Next::Wait(due) => due,
+        };
+        if !self.browser.page().is_loading() {
             self.next_frame = None;
-            ControlFlow::Wait
-        });
+        }
+        let next = due.into_iter().chain(self.next_frame).min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
