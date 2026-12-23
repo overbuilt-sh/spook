@@ -248,3 +248,30 @@ fn old_encodings() {
     assert!(text(&mut page).contains("a=%C7%D1%26%23128512%3B"), "{}", text(&mut page));
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
+
+#[test]
+fn scripts_change_style_sheets() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style id=s>p { color: red } @media print { p { color: lime } }</style><style id=e></style>
+        <p>a</p><div id=h></div><script>
+        const color = element => getComputedStyle(element).color.slice(4, -1);
+        const p = document.querySelector('p'), found = [s.sheet.cssRules.length, color(p)];
+        e.sheet.insertRule('p { color: rgb(1, 1, 1) }');
+        found.push(color(p));
+        e.sheet.cssRules[0].style.color = 'rgb(2, 2, 2)';
+        found.push(color(p));
+        const made = new CSSStyleSheet();
+        made.replaceSync('p { color: rgb(3, 3, 3) } :host { color: rgb(4, 4, 4) }');
+        document.adoptedStyleSheets.push(made);
+        found.push(color(p));
+        h.attachShadow({ mode: 'open' }).adoptedStyleSheets = [made];
+        found.push(color(h));
+        document.adoptedStyleSheets = [];
+        e.sheet.disabled = true;
+        found.push(color(p));
+        document.title = found.join('; ');
+        </script>";
+    page.load_html(html, None);
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
+    assert_eq!(page.title(), "2; 255, 0, 0; 1, 1, 1; 2, 2, 2; 3, 3, 3; 4, 4, 4; 255, 0, 0");
+}

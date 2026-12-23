@@ -196,6 +196,22 @@ pub trait Embedder {
     /// while that is not known yet.
     fn sheet_state(&self, node: NodeId) -> Option<bool>;
 
+    /// The style sheet of an element, once it is loaded.
+    fn sheet(&self, _node: NodeId) -> Option<std::rc::Rc<crate::ScriptSheet>> {
+        None
+    }
+
+    /// The elements in a tree that have style sheets.
+    fn sheets(&self, _root: NodeId) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    /// Tells that a script has changed a style sheet.
+    fn rules_changed(&self, _sheet: &std::rc::Rc<crate::ScriptSheet>) {}
+
+    /// Applies style sheets to a tree after those of its elements.
+    fn adopt_sheets(&self, _root: NodeId, _sheets: Vec<std::rc::Rc<crate::ScriptSheet>>) {}
+
     // Layout. Asking brings it up to date.
 
     /// The viewport's size.

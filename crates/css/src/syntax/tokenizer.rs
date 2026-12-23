@@ -33,9 +33,31 @@ pub enum Token {
 }
 
 pub fn tokenize(css: &str) -> Vec<Token> {
+    read(css, &mut |_| {})
+}
+
+/// Also says at which byte each token starts.
+pub fn tokenize_with_starts(css: &str) -> (Vec<Token>, Vec<usize>) {
+    let mut offsets: Vec<usize> = Vec::new();
+    let tokens = read(css, &mut |position| offsets.push(position));
+    // So far these count characters.
+    if !css.is_ascii() {
+        let mut bytes = css.char_indices().map(|(byte, _)| byte).enumerate();
+        for offset in &mut offsets {
+            *offset = bytes.find(|(index, _)| index == offset).map_or(css.len(), |(_, byte)| byte);
+        }
+    }
+    (tokens, offsets)
+}
+
+fn read(css: &str, started: &mut dyn FnMut(usize)) -> Vec<Token> {
     let mut tokenizer = Tokenizer { chars: css.chars().collect(), position: 0, in_ranges: false };
     let mut tokens = Vec::new();
-    while let Some(token) = tokenizer.next_token() {
+    loop {
+        tokenizer.skip_comments();
+        let position = tokenizer.position;
+        let Some(token) = tokenizer.next_token() else { return tokens };
+        started(position);
         match &token {
             Token::Ident(name) if name.eq_ignore_ascii_case("unicode-range") => tokenizer.in_ranges = true,
             Token::Semicolon | Token::OpenCurly | Token::CloseCurly => tokenizer.in_ranges = false,
@@ -43,7 +65,6 @@ pub fn tokenize(css: &str) -> Vec<Token> {
         }
         tokens.push(token);
     }
-    tokens
 }
 
 struct Tokenizer {
@@ -90,7 +111,7 @@ impl Tokenizer {
             || (self.peek(sign) == Some('.') && self.at(sign + 1, |c| c.is_ascii_digit()))
     }
 
-    fn next_token(&mut self) -> Option<Token> {
+    fn skip_comments(&mut self) {
         while self.peek(0) == Some('/') && self.peek(1) == Some('*') {
             self.position += 2;
             while self.peek(0).is_some() && !(self.peek(0) == Some('*') && self.peek(1) == Some('/')) {
@@ -98,6 +119,9 @@ impl Tokenizer {
             }
             self.position = (self.position + 2).min(self.chars.len());
         }
+    }
+
+    fn next_token(&mut self) -> Option<Token> {
         let c = self.peek(0)?;
         if c.is_ascii_whitespace() {
             while self.at(0, |c| c.is_ascii_whitespace()) {

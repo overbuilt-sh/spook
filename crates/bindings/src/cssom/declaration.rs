@@ -1,16 +1,17 @@
 //! <https://drafts.csswg.org/cssom/#the-cssstyledeclaration-interface>
 
+use super::sheets::RuleObject;
 use crate::dom::collection::is_inherited;
 use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
-use spook_css::{DeclarationText, declaration_texts, is_property, value_text};
+use spook_css::{DeclarationText, declaration_texts, is_property, value_text, write_declarations};
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
 
 struct Declaration {
-    /// The object of the element.
+    /// The object of the element or the rule.
     element: Value,
     /// For computed values: which pseudo-element they are of, if any.
     computed: Option<Option<String>>,
@@ -28,6 +29,13 @@ pub fn inline_style(cx: &mut Cx) -> JsResult {
         let element = cx.this;
         cx.create("CSSStyleDeclaration", Declaration { element, computed: None })
     })
+}
+
+/// `style` of a rule
+pub fn rule_style(cx: &mut Cx) -> JsResult {
+    let rule = cx.this;
+    cx.state::<RuleObject>()?;
+    cx.cached("style", |cx| cx.create("CSSStyleDeclaration", Declaration { element: rule, computed: None }))
 }
 
 /// `getComputedStyle(element, pseudo)`
@@ -280,6 +288,9 @@ impl Declaration {
     }
 
     fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
+        if let Some(state) = cx.state_of::<RuleObject>(self.element) {
+            return state.rule.declarations.borrow().clone();
+        }
         let text = self.node(cx).and_then(|node| {
             let document = cx.world.document.borrow();
             document.element(node)?.style_attribute().map(str::to_owned)
@@ -339,20 +350,17 @@ impl Declaration {
     }
 
     fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
+        if let Some(state) = cx.state_of::<RuleObject>(self.element) {
+            *state.rule.declarations.borrow_mut() = list.to_vec();
+            state.changed(cx);
+            return;
+        }
         if let Some(node) = self.node(cx) {
             let outer = cx.world.is_styling.replace(true);
-            mutation::set_attr(cx, node, "style", &serialize(list));
+            mutation::set_attr(cx, node, "style", &write_declarations(list));
             cx.world.is_styling.set(outer);
         }
     }
-}
-
-/// <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
-fn serialize(list: &[DeclarationText]) -> String {
-    let one = |d: &DeclarationText| {
-        format!("{}: {}{};", d.name, d.value, if d.important { " !important" } else { "" })
-    };
-    list.iter().map(one).collect::<Vec<_>>().join(" ")
 }
 
 fn name_argument(cx: &mut Cx) -> JsResult<String> {
@@ -368,7 +376,11 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
             "cssText",
             |cx| {
                 let state = cx.state::<Declaration>()?;
-                let text = if state.computed.is_some() { String::new() } else { serialize(&state.list(cx)) };
+                let text = if state.computed.is_some() {
+                    String::new()
+                } else {
+                    write_declarations(&state.list(cx))
+                };
                 cx.new_string(&text)
             },
             |cx| {
@@ -412,7 +424,10 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
             state.set(cx, &name, "", false)?;
             cx.new_string(&old)
         }),
-        Get("parentRule", |_| Ok(Value::Null)),
+        Get("parentRule", |cx| {
+            let owner = cx.state::<Declaration>()?.element;
+            Ok(if cx.is(owner, "CSSRule") { owner } else { Value::Null })
+        }),
         ArrayLike,
     ]);
 

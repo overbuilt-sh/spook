@@ -1,0 +1,318 @@
+//! <https://drafts.csswg.org/cssom/#css-rules>
+
+use super::lists;
+use super::shared::Rule;
+use super::sheet::{SheetObject, delete, insert};
+use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_css::{RuleKind, import_text, keyframe_selector_text, media_text, selector_text};
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::Cell;
+use std::rc::Rc;
+
+pub struct RuleObject {
+    pub rule: Rc<Rule>,
+    /// The object of the sheet that it is or was in.
+    pub sheet: Value,
+    pub is_removed: Cell<bool>,
+}
+
+impl State for RuleObject {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.sheet);
+    }
+}
+
+pub fn interface_name(kind: RuleKind) -> &'static str {
+    match kind {
+        RuleKind::Style => "CSSStyleRule",
+        RuleKind::Import => "CSSImportRule",
+        RuleKind::Media => "CSSMediaRule",
+        RuleKind::Supports => "CSSSupportsRule",
+        RuleKind::Layer => "CSSLayerBlockRule",
+        RuleKind::LayerStatement => "CSSLayerStatementRule",
+        RuleKind::FontFace => "CSSFontFaceRule",
+        RuleKind::CounterStyle => "CSSCounterStyleRule",
+        RuleKind::FontPaletteValues => "CSSFontPaletteValuesRule",
+        RuleKind::Keyframes => "CSSKeyframesRule",
+        RuleKind::Keyframe => "CSSKeyframeRule",
+        RuleKind::NestedDeclarations => "CSSNestedDeclarations",
+    }
+}
+
+fn type_number(kind: RuleKind) -> i32 {
+    match kind {
+        RuleKind::Style => 1,
+        RuleKind::Import => 3,
+        RuleKind::Media => 4,
+        RuleKind::FontFace => 5,
+        RuleKind::Keyframes => 7,
+        RuleKind::Keyframe => 8,
+        RuleKind::CounterStyle => 11,
+        RuleKind::Supports => 12,
+        _ => 0,
+    }
+}
+
+impl RuleObject {
+    pub fn new(rule: Rc<Rule>, sheet: Value) -> Self {
+        Self { rule, sheet, is_removed: Cell::new(false) }
+    }
+
+    /// Lets the page show what has changed in the rule.
+    pub fn changed(&self, cx: &mut Cx) {
+        self.rule.touch();
+        if let Some(sheet) = cx.state_of::<SheetObject>(self.sheet) {
+            sheet.changed(cx);
+        }
+    }
+}
+
+fn prelude(cx: &mut Cx) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    let text = state.rule.prelude.borrow().clone();
+    cx.new_string(&text)
+}
+
+fn set_prelude(cx: &mut Cx, text: String) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    *state.rule.prelude.borrow_mut() = text;
+    state.changed(cx);
+    Ok(Value::Undefined)
+}
+
+/// The value of a descriptor.
+fn descriptor(cx: &mut Cx, name: &str) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    let value = state.rule.declarations.borrow().iter().find(|d| d.name == name).map(|d| d.value.clone());
+    cx.new_string(&value.unwrap_or_default())
+}
+
+fn rules(cx: &mut Cx) -> JsResult {
+    let state = cx.state::<RuleObject>()?;
+    cx.cached("cssRules", |cx| lists::rule_list(cx, state.sheet, Some(state.rule.clone())))
+}
+
+fn sheet_of(cx: &mut Cx, state: &RuleObject) -> JsResult<Rc<SheetObject>> {
+    match cx.state_of::<SheetObject>(state.sheet) {
+        Some(sheet) => Ok(sheet),
+        None => cx.type_error("The style sheet is gone"),
+    }
+}
+
+const STYLE: crate::webidl::Member = Attr("style", crate::cssom::declaration::rule_style, |cx| {
+    let text = cx.string(0)?;
+    let state = cx.state::<RuleObject>()?;
+    *state.rule.declarations.borrow_mut() = spook_css::declaration_texts(&text);
+    state.changed(cx);
+    Ok(Value::Undefined)
+});
+
+const INSERT: crate::webidl::Member = Method("insertRule", 1, |cx| {
+    let text = cx.string(0)?;
+    let index = if cx.has(1) { cx.ulong(1)? } else { 0 };
+    let state = cx.state::<RuleObject>()?;
+    let sheet = sheet_of(cx, &state)?;
+    insert(cx, &sheet, Some(&state.rule), &text, index)
+});
+
+const DELETE: crate::webidl::Member = Method("deleteRule", 1, |cx| {
+    let index = cx.ulong(0)?;
+    let state = cx.state::<RuleObject>()?;
+    let sheet = sheet_of(cx, &state)?;
+    delete(cx, &sheet, Some(&state.rule), index)
+});
+
+pub const RULE: Interface = interface("CSSRule").members(&[
+    Const("STYLE_RULE", 1.0),
+    Const("CHARSET_RULE", 2.0),
+    Const("IMPORT_RULE", 3.0),
+    Const("MEDIA_RULE", 4.0),
+    Const("FONT_FACE_RULE", 5.0),
+    Const("PAGE_RULE", 6.0),
+    Const("KEYFRAMES_RULE", 7.0),
+    Const("KEYFRAME_RULE", 8.0),
+    Const("MARGIN_RULE", 9.0),
+    Const("NAMESPACE_RULE", 10.0),
+    Const("COUNTER_STYLE_RULE", 11.0),
+    Const("SUPPORTS_RULE", 12.0),
+    Const("FONT_FEATURE_VALUES_RULE", 14.0),
+    Attr(
+        "cssText",
+        |cx| {
+            let text = cx.state::<RuleObject>()?.rule.text();
+            cx.new_string(&text)
+        },
+        // By the specification this does nothing.
+        |_| Ok(Value::Undefined),
+    ),
+    Get("type", |cx| Ok(type_number(cx.state::<RuleObject>()?.rule.kind).into())),
+    Get("parentRule", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let Some(parent) = state.rule.parent() else { return Ok(Value::Null) };
+        let sheet = sheet_of(cx, &state)?;
+        sheet.rule(cx, state.sheet, &parent)
+    }),
+    Get("parentStyleSheet", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        Ok(if state.is_removed.get() { Value::Null } else { state.sheet })
+    }),
+]);
+
+pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").members(&[
+    Attr("selectorText", prelude, |cx| {
+        let text = cx.string(0)?;
+        let state = cx.state::<RuleObject>()?;
+        let mut around = state.rule.parent();
+        while let Some(rule) = around.take_if(|rule| rule.kind != RuleKind::Style) {
+            around = rule.parent();
+        }
+        let parent = around.map(|rule| rule.prelude.borrow().clone());
+        match selector_text(&text, parent.as_deref()) {
+            Some(text) => set_prelude(cx, text),
+            None => Ok(Value::Undefined),
+        }
+    }),
+    STYLE,
+    Get("cssRules", rules),
+    INSERT,
+    DELETE,
+]);
+
+pub const GROUPING_RULE: Interface =
+    interface("CSSGroupingRule").extends("CSSRule").members(&[Get("cssRules", rules), INSERT, DELETE]);
+
+pub const CONDITION_RULE: Interface =
+    interface("CSSConditionRule").extends("CSSGroupingRule").members(&[Get("conditionText", prelude)]);
+
+pub const MEDIA_RULE: Interface =
+    interface("CSSMediaRule").extends("CSSConditionRule").members(&[Attr("media", lists::media, |cx| {
+        let text = media_text(&cx.string_not_null(0)?);
+        set_prelude(cx, text)
+    })]);
+
+pub const SUPPORTS_RULE: Interface =
+    interface("CSSSupportsRule").extends("CSSConditionRule").members(&[Get("matches", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let matches = spook_css::supports(&state.rule.prelude.borrow());
+        Ok(matches.into())
+    })]);
+
+pub const LAYER_BLOCK_RULE: Interface =
+    interface("CSSLayerBlockRule").extends("CSSGroupingRule").members(&[Get("name", prelude)]);
+
+pub const LAYER_STATEMENT_RULE: Interface =
+    interface("CSSLayerStatementRule").extends("CSSRule").members(&[Get("nameList", |cx| {
+        cx.cached("nameList", |cx| {
+            let names = cx.state::<RuleObject>()?.rule.prelude.borrow().clone();
+            let names: Vec<Value> = names.split(',').map(|name| cx.vm.new_string(name.trim())).collect();
+            let array = cx.vm.new_array(names);
+            cx.freeze(array)?;
+            Ok(array.into())
+        })
+    })]);
+
+pub const IMPORT_RULE: Interface = interface("CSSImportRule").extends("CSSRule").members(&[
+    Get("href", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let address = import_text(&state.rule.prelude.borrow()).unwrap_or_default().address;
+        cx.new_string(&address)
+    }),
+    Get("media", lists::media),
+    // What is imported applies, but is not kept as rules.
+    Get("styleSheet", |_| Ok(Value::Null)),
+    Get("layerName", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let layer = import_text(&state.rule.prelude.borrow()).unwrap_or_default().layer;
+        cx.nullable(layer.as_deref())
+    }),
+    Get("supportsText", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let condition = import_text(&state.rule.prelude.borrow()).unwrap_or_default().supports;
+        cx.nullable(condition.as_deref())
+    }),
+]);
+
+pub const FONT_FACE_RULE: Interface = interface("CSSFontFaceRule").extends("CSSRule").members(&[STYLE]);
+
+pub const NESTED_DECLARATIONS: Interface =
+    interface("CSSNestedDeclarations").extends("CSSRule").members(&[STYLE]);
+
+pub const COUNTER_STYLE_RULE: Interface = interface("CSSCounterStyleRule").extends("CSSRule").members(&[
+    Get("name", prelude),
+    Get("system", |cx| descriptor(cx, "system")),
+    Get("symbols", |cx| descriptor(cx, "symbols")),
+    Get("additiveSymbols", |cx| descriptor(cx, "additive-symbols")),
+    Get("negative", |cx| descriptor(cx, "negative")),
+    Get("prefix", |cx| descriptor(cx, "prefix")),
+    Get("suffix", |cx| descriptor(cx, "suffix")),
+    Get("range", |cx| descriptor(cx, "range")),
+    Get("pad", |cx| descriptor(cx, "pad")),
+    Get("speakAs", |cx| descriptor(cx, "speak-as")),
+    Get("fallback", |cx| descriptor(cx, "fallback")),
+]);
+
+pub const FONT_PALETTE_RULE: Interface = interface("CSSFontPaletteValuesRule").extends("CSSRule").members(&[
+    Get("name", prelude),
+    Get("fontFamily", |cx| descriptor(cx, "font-family")),
+    Get("basePalette", |cx| descriptor(cx, "base-palette")),
+    Get("overrideColors", |cx| descriptor(cx, "override-colors")),
+]);
+
+pub const KEYFRAME_RULE: Interface = interface("CSSKeyframeRule").extends("CSSRule").members(&[
+    Attr("keyText", prelude, |cx| {
+        let text = cx.string(0)?;
+        match keyframe_selector_text(&text) {
+            Some(text) => set_prelude(cx, text),
+            None => cx.throw("SyntaxError", "The keyframe selector is not valid"),
+        }
+    }),
+    STYLE,
+]);
+
+/// Where the last keyframe with a selector is.
+fn find_keyframe(cx: &mut Cx) -> JsResult<Option<usize>> {
+    let Some(selector) = keyframe_selector_text(&cx.string(0)?) else { return Ok(None) };
+    let state = cx.state::<RuleObject>()?;
+    let index = state.rule.rules.borrow().iter().rposition(|rule| *rule.prelude.borrow() == selector);
+    Ok(index)
+}
+
+/// <https://drafts.csswg.org/css-animations/#interface-csskeyframesrule>
+pub const KEYFRAMES_RULE: Interface =
+    interface("CSSKeyframesRule").extends("CSSRule").class(|| Rc::new(lists::KEYFRAMES)).members(&[
+        Attr("name", prelude, |cx| {
+            let name = cx.string(0)?;
+            set_prelude(cx, name)
+        }),
+        Get("cssRules", rules),
+        Get("length", |cx| Ok(cx.state::<RuleObject>()?.rule.rules.borrow().len().into())),
+        Method("appendRule", 1, |cx| {
+            let text = cx.string(0)?;
+            let state = cx.state::<RuleObject>()?;
+            let found = spook_css::rule_text(&format!("@keyframes a {{ {text} }}"));
+            if let Some(found) = found.and_then(|mut rule| rule.rules.pop()) {
+                let rule = Rule::new(found);
+                rule.set_parent(Some(&state.rule));
+                state.rule.rules.borrow_mut().push(rule);
+                state.changed(cx);
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("deleteRule", 1, |cx| {
+            if let Some(index) = find_keyframe(cx)? {
+                let state = cx.state::<RuleObject>()?;
+                let sheet = sheet_of(cx, &state)?;
+                delete(cx, &sheet, Some(&state.rule), index as u32)?;
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("findRule", 1, |cx| {
+            let Some(index) = find_keyframe(cx)? else { return Ok(Value::Null) };
+            let state = cx.state::<RuleObject>()?;
+            let found = state.rule.rules.borrow().get(index).cloned();
+            let sheet = sheet_of(cx, &state)?;
+            found.map_or(Ok(Value::Null), |rule| sheet.rule(cx, state.sheet, &rule))
+        }),
+        ArrayLike,
+    ]);

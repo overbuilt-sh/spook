@@ -2,6 +2,7 @@
 
 use crate::loader::resolve;
 use crate::network::{Network, Signal};
+use spook_bindings::ScriptSheet;
 use spook_css::{
     StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
 };
@@ -9,6 +10,7 @@ use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Request, Response, Url};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicIsize;
@@ -52,7 +54,22 @@ pub struct LoadedSheet {
     /// The shadow root that it is in, if any.
     shadow: Option<NodeId>,
     source: Source,
-    texts: Option<Vec<StyleText>>,
+    loaded: Option<Loaded>,
+}
+
+/// The texts of a sheet and, before it, of those that it imports.
+struct Loaded {
+    texts: Vec<StyleText>,
+    /// Set for what came from elsewhere.
+    main: Option<Main>,
+}
+
+/// A sheet as a server sent it, for scripts to look into.
+#[derive(Clone)]
+struct Main {
+    css: Arc<str>,
+    base: Option<Url>,
+    is_readable: bool,
 }
 
 /// What loading a sheet and those it imports needs.
@@ -66,7 +83,8 @@ struct Loading {
 }
 
 impl Source {
-    fn load(self, loading: &Loading) -> Option<Vec<StyleText>> {
+    fn load(self, loading: &Loading) -> Option<Loaded> {
+        let mut main = None;
         let texts = match &self.content {
             Content::Inline(css) => {
                 // The page itself reports this, and once is enough.
@@ -85,10 +103,16 @@ impl Source {
                     referrer_policy: self.referrer_policy,
                     ..loading.network.request(url.clone())
                 };
-                load_stylesheet(request, loading, &[])?
+                let texts = load_stylesheet(request, loading, &[])?;
+                main = texts.last().map(|StyleText { css, base, .. }| {
+                    let is_own = |url: &Url| loading.network.is_own(url);
+                    let is_readable = self.cors.is_some() || is_own(url) && base.as_ref().is_none_or(is_own);
+                    Main { css: css.as_str().into(), base: base.clone(), is_readable }
+                });
+                texts
             }
         };
-        Some(wrap(texts, &[media_rule(&self.media)]))
+        Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), main })
     }
 }
 
@@ -187,10 +211,10 @@ pub fn gather(
             .collect();
         tasks
             .into_iter()
-            .map(|(node, source, texts)| {
-                let texts = texts.unwrap_or_else(|task| task?.join().ok()?);
+            .map(|(node, source, loaded)| {
+                let loaded = loaded.unwrap_or_else(|task| task?.join().ok()?);
                 let shadow = shadow_of(document, node);
-                LoadedSheet { node, shadow, source, texts }
+                LoadedSheet { node, shadow, source, loaded }
             })
             .collect()
     })
@@ -209,8 +233,8 @@ pub fn addresses<'a>(
 }
 
 enum State {
-    Loading(Receiver<Option<Vec<StyleText>>>),
-    Ready(Rc<[Stylesheet]>),
+    Loading(Receiver<Option<Loaded>>),
+    Ready(Rc<[Stylesheet]>, Option<Main>),
     Failed,
 }
 
@@ -219,11 +243,26 @@ struct Sheet {
     shadow: Option<NodeId>,
     source: Source,
     state: State,
+    /// Once a script has asked for it.
+    script: Option<Rc<ScriptSheet>>,
+}
+
+impl Sheet {
+    /// What applies, if it is there.
+    fn rules(&self) -> Option<Rc<[Stylesheet]>> {
+        let State::Ready(rules, _) = &self.state else { return None };
+        match &self.script {
+            Some(script) if script.is_changed() => Some(script.parsed()),
+            _ => Some(rules.clone()),
+        }
+    }
 }
 
 /// The sheets of a document that is shown, which scripts may change.
 pub struct Sheets {
     sheets: Vec<Sheet>,
+    /// Those that scripts gave to a document or a shadow root.
+    adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
     loading: Loading,
     signal: Arc<Signal>,
     engine: Option<Rc<StyleEngine>>,
@@ -235,13 +274,23 @@ impl Sheets {
     pub fn new(loaded: Vec<LoadedSheet>, encoding: Encoding, network: Network, signal: Arc<Signal>) -> Self {
         let sheets = loaded
             .into_iter()
-            .map(|LoadedSheet { node, shadow, source, texts }| {
-                let state = ready(texts, &network);
-                Sheet { node, shadow, source, state }
+            .map(|LoadedSheet { node, shadow, source, loaded }| Sheet {
+                node,
+                shadow,
+                source,
+                state: ready(loaded, &network),
+                script: None,
             })
             .collect();
         let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
-        Self { sheets, loading: Loading { network, encoding, budget }, signal, engine: None, generation: 0 }
+        Self {
+            sheets,
+            adopted: Vec::new(),
+            loading: Loading { network, encoding, budget },
+            signal,
+            engine: None,
+            generation: 0,
+        }
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
@@ -259,12 +308,14 @@ impl Sheets {
             }
             // Many shadow trees have the same style sheet.
             let twin = self.sheets.iter().filter(|_| shadow.is_some()).find_map(|sheet| match &sheet.state {
-                State::Ready(sheets) if sheet.source == source => Some(sheets.clone()),
+                State::Ready(rules, main) if sheet.source == source => {
+                    Some(State::Ready(rules.clone(), main.clone()))
+                }
                 _ => None,
             });
-            if let Some(sheets) = twin {
+            if let Some(state) = twin {
                 changed = true;
-                self.sheets.push(Sheet { node, shadow, source, state: State::Ready(sheets) });
+                self.sheets.push(Sheet { node, shadow, source, state, script: None });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
@@ -284,8 +335,9 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, shadow, source, state });
+            self.sheets.push(Sheet { node, shadow, source, state, script: None });
         }
+        self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
             self.changed();
         }
@@ -302,7 +354,7 @@ impl Sheets {
         for sheet in &mut self.sheets {
             if let State::Loading(result) = &sheet.state {
                 sheet.state = match result.try_recv() {
-                    Ok(texts) => ready(texts, &self.loading.network),
+                    Ok(loaded) => ready(loaded, &self.loading.network),
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
@@ -329,33 +381,86 @@ impl Sheets {
             Some(State::Loading(_)) => None,
             Some(State::Failed) => Some(false),
             // Those that are of another kind have nothing to wait for.
-            Some(State::Ready(_)) | None => Some(true),
+            Some(State::Ready(..)) | None => Some(true),
         }
     }
 
-    pub fn engine(&mut self) -> Rc<StyleEngine> {
-        let sheets = &self.sheets;
-        let engine = self.engine.get_or_insert_with(|| {
-            let of = |shadow: Option<NodeId>| {
-                let own = sheets.iter().filter(move |sheet| sheet.shadow == shadow);
-                own.filter_map(|sheet| match &sheet.state {
-                    State::Ready(sheets) => Some(sheets.iter()),
-                    _ => None,
-                })
-                .flatten()
-            };
-            let mut shadows: Vec<(NodeId, Vec<&Stylesheet>)> = Vec::new();
-            for (shadow, sheet) in sheets.iter().filter_map(|sheet| Some((sheet.shadow?, sheet))) {
-                let State::Ready(parsed) = &sheet.state else { continue };
-                // Those of a tree follow each other, unless trees are nested.
-                match shadows.iter_mut().rev().find(|(root, _)| *root == shadow) {
-                    Some((_, all)) => all.extend(parsed.iter()),
-                    None => shadows.push((shadow, parsed.iter().collect())),
+    /// A sheet for scripts to look into and change.
+    pub fn script(&mut self, node: NodeId) -> Option<Rc<ScriptSheet>> {
+        let sheet = self.sheets.iter_mut().find(|sheet| sheet.node == node)?;
+        let State::Ready(rules, main) = &sheet.state else { return None };
+        let make = || {
+            let source = &sheet.source;
+            let (text, base, address) = match &source.content {
+                Content::Inline(css) => (css.as_str(), source.base.clone(), None),
+                Content::External(url) => {
+                    let main = main.as_ref();
+                    let base = main.and_then(|main| main.base.clone());
+                    (main.map_or("", |main| &main.css), base, Some(url.clone()))
                 }
+            };
+            let is_readable = main.as_ref().is_none_or(|main| main.is_readable);
+            // The last is the sheet itself.
+            let imported = rules.split_last().map_or(&[][..], |(_, imported)| imported).into();
+            ScriptSheet::loaded(text.into(), source.media.clone(), base, address, is_readable, imported)
+        };
+        Some(sheet.script.get_or_insert_with(make).clone())
+    }
+
+    /// The elements in a tree that have a sheet.
+    pub fn nodes(&self, shadow: Option<NodeId>) -> Vec<NodeId> {
+        let has_sheet = |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.state, State::Ready(..));
+        self.sheets.iter().filter(has_sheet).map(|sheet| sheet.node).collect()
+    }
+
+    pub fn rules_changed(&mut self, script: &Rc<ScriptSheet>) {
+        let is_it = |other: &Rc<ScriptSheet>| Rc::ptr_eq(script, other);
+        let is_used = self.sheets.iter().any(|sheet| sheet.script.as_ref().is_some_and(is_it))
+            || self.adopted.iter().any(|(_, sheets)| sheets.iter().any(is_it));
+        if is_used {
+            self.changed();
+        }
+    }
+
+    pub fn adopt(&mut self, root: NodeId, sheets: Vec<Rc<ScriptSheet>>) {
+        match self.adopted.iter_mut().find(|(known, _)| *known == root) {
+            Some((_, old)) => {
+                if old.len() == sheets.len() && old.iter().zip(&sheets).all(|(a, b)| Rc::ptr_eq(a, b)) {
+                    return;
+                }
+                *old = sheets;
             }
-            Rc::new(StyleEngine::with_shadows(of(None), shadows))
+            None if sheets.is_empty() => return,
+            None => self.adopted.push((root, sheets)),
+        }
+        self.changed();
+    }
+
+    /// `root` is the document.
+    pub fn engine(&mut self, root: NodeId) -> Rc<StyleEngine> {
+        if let Some(engine) = &self.engine {
+            return engine.clone();
+        }
+        let own = self.sheets.iter().filter_map(|sheet| Some((sheet.shadow, sheet.rules()?)));
+        // Those come after the ones of elements, in each tree.
+        let adopted = self.adopted.iter().flat_map(|(tree, sheets)| {
+            let shadow = Some(*tree).filter(|tree| *tree != root);
+            sheets.iter().map(move |sheet| (shadow, sheet.parsed()))
         });
-        engine.clone()
+        let all: Vec<(Option<NodeId>, Rc<[Stylesheet]>)> = own.chain(adopted).collect();
+        let page = all.iter().filter(|(shadow, _)| shadow.is_none()).flat_map(|(_, rules)| rules.iter());
+        let mut shadows: Vec<(NodeId, Vec<&Stylesheet>)> = Vec::new();
+        let mut places: HashMap<NodeId, usize> = HashMap::new();
+        for (shadow, rules) in all.iter().filter_map(|(shadow, rules)| Some(((*shadow)?, rules))) {
+            let place = *places.entry(shadow).or_insert_with(|| {
+                shadows.push((shadow, Vec::new()));
+                shadows.len() - 1
+            });
+            shadows[place].1.extend(rules.iter());
+        }
+        let engine = Rc::new(StyleEngine::with_shadows(page, shadows));
+        self.engine = Some(engine.clone());
+        engine
     }
 }
 
@@ -365,8 +470,8 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
     document.host(root).map(|_| root)
 }
 
-fn ready(texts: Option<Vec<StyleText>>, network: &Network) -> State {
-    let Some(texts) = texts else { return State::Failed };
+fn ready(loaded: Option<Loaded>, network: &Network) -> State {
+    let Some(Loaded { texts, main }) = loaded else { return State::Failed };
     let parse = |style: &StyleText| {
         let absolute = |address: &str| {
             let base = style.base.as_ref()?;
@@ -378,7 +483,7 @@ fn ready(texts: Option<Vec<StyleText>>, network: &Network) -> State {
         };
         parse_stylesheet_at(&style.css, &absolute)
     };
-    State::Ready(texts.iter().map(parse).collect())
+    State::Ready(texts.iter().map(parse).collect(), main)
 }
 
 /// What a style sheet says about its own encoding:

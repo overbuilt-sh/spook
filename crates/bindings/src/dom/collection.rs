@@ -403,7 +403,7 @@ pub fn is_inherited(vm: &mut Vm, object: ObjectId, key: PropertyKey) -> bool {
 
 pub struct Indexed;
 
-fn context(vm: &mut Vm, object: ObjectId) -> Option<Cx<'_>> {
+pub fn context(vm: &mut Vm, object: ObjectId) -> Option<Cx<'_>> {
     let world = world_of(vm)?;
     let mut cx = Cx::new(vm, &world);
     cx.this = object.into();

@@ -70,6 +70,11 @@ impl Network {
         Self { cookies, policies, place: self.place.clone(), accept_language, ..Self::default() }
     }
 
+    /// Whether an address has the origin of the page.
+    pub fn is_own(&self, url: &Url) -> bool {
+        lock(&self.client).as_ref().is_some_and(|client| client.origin() == url.origin())
+    }
+
     pub fn set_client(&self, client: Option<Url>) {
         *lock(&self.client) = client;
     }

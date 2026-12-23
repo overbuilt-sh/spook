@@ -20,6 +20,7 @@ mod window;
 mod workers;
 mod world;
 
+pub use cssom::sheets::ScriptSheet;
 pub use embedder::{
     Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect, Redirect,
     Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
@@ -233,6 +234,26 @@ const MAIN: &[&Interface] = &[
     &workers::WORKER_LOCATION,
     &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
+    &cssom::sheets::STYLE_SHEET,
+    &cssom::sheets::SHEET,
+    &cssom::sheets::SHEET_LIST,
+    &cssom::sheets::RULE_LIST,
+    &cssom::sheets::MEDIA_LIST,
+    &cssom::sheets::RULE,
+    &cssom::sheets::STYLE_RULE,
+    &cssom::sheets::GROUPING_RULE,
+    &cssom::sheets::CONDITION_RULE,
+    &cssom::sheets::MEDIA_RULE,
+    &cssom::sheets::SUPPORTS_RULE,
+    &cssom::sheets::LAYER_BLOCK_RULE,
+    &cssom::sheets::LAYER_STATEMENT_RULE,
+    &cssom::sheets::IMPORT_RULE,
+    &cssom::sheets::FONT_FACE_RULE,
+    &cssom::sheets::NESTED_DECLARATIONS,
+    &cssom::sheets::COUNTER_STYLE_RULE,
+    &cssom::sheets::FONT_PALETTE_RULE,
+    &cssom::sheets::KEYFRAME_RULE,
+    &cssom::sheets::KEYFRAMES_RULE,
     &cssom::media::MEDIA_QUERY_LIST,
     &cssom::geometry::POINT_READ_ONLY,
     &cssom::geometry::POINT,

@@ -1,7 +1,8 @@
 //! <https://dom.spec.whatwg.org/#shadow-trees>
 
 use super::mutation;
-use crate::webidl::Member::{Get, Handler, Method};
+use crate::cssom::sheets;
+use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_dom::{Document, NodeData, NodeId, ShadowOptions};
 use spook_js::{JsResult, Value};
@@ -33,6 +34,8 @@ pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
         }),
         Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
+        Get("styleSheets", sheets::sheet_list),
+        Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),
         Handler("onslotchange"),
     ])
     .mixins(&[crate::html::parsing::SHADOW_MARKUP]);

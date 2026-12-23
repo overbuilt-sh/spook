@@ -3,6 +3,7 @@
 
 use super::collection::{self, Owner};
 use super::{element, events, mutation, names, parent_node, range, traversal};
+use crate::cssom::sheets;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{cookies, focus, handlers, parsing, script};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
@@ -443,6 +444,8 @@ pub const DOCUMENT: Interface = interface("Document")
                 Ok(all)
             })
         }),
+        Get("styleSheets", sheets::sheet_list),
+        Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),
         Get("images", |cx| elements(cx, "images", |e| e.is_html("img"))),
         Get("embeds", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
         Get("plugins", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),

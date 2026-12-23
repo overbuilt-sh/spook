@@ -13,7 +13,7 @@ use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect, Region, Request,
-    Response, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
+    Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
@@ -460,7 +460,7 @@ impl View {
         {
             return old.clone();
         }
-        let engine = sheets.engine();
+        let engine = sheets.engine(self.root);
         web_fonts.select(&engine, viewport);
         let styles = engine.style(&document, (self.root, self.container()), viewport, &|font, unit| {
             self.fonts.unit(font, unit)
@@ -874,6 +874,24 @@ impl Embedder for View {
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
         self.update_sheets();
         self.sheets.borrow().state(node)
+    }
+
+    fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {
+        self.update_sheets();
+        self.sheets.borrow_mut().script(node)
+    }
+
+    fn sheets(&self, root: NodeId) -> Vec<NodeId> {
+        self.update_sheets();
+        self.sheets.borrow().nodes(Some(root).filter(|root| *root != self.root))
+    }
+
+    fn rules_changed(&self, sheet: &Rc<ScriptSheet>) {
+        self.sheets.borrow_mut().rules_changed(sheet);
+    }
+
+    fn adopt_sheets(&self, root: NodeId, sheets: Vec<Rc<ScriptSheet>>) {
+        self.sheets.borrow_mut().adopt(root, sheets);
     }
 
     fn viewport(&self) -> [f64; 2] {

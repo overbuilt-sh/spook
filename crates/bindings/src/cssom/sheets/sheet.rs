@@ -1,0 +1,326 @@
+//! <https://drafts.csswg.org/cssom/#the-cssstylesheet-interface>
+
+use super::lists;
+use super::rule::RuleObject;
+use super::shared::{Rule, ScriptSheet};
+use crate::webidl::Member::{Async, Attr, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_css::{RuleKind, inner_rule_text, media_text, rule_text};
+use spook_dom::NodeId;
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub struct SheetObject {
+    pub sheet: Rc<ScriptSheet>,
+    /// The element that it is of.
+    owner: Value,
+    /// The objects of its rules, by the address of the rule.
+    rules: RefCell<HashMap<*const Rule, (Rc<Rule>, Value)>>,
+    /// Whether `replace` is at work.
+    is_locked: Cell<bool>,
+}
+
+impl State for SheetObject {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.owner);
+        self.rules.borrow().values().for_each(|(_, object)| tracer.value(*object));
+    }
+}
+
+impl SheetObject {
+    fn new(sheet: Rc<ScriptSheet>, owner: Value) -> Self {
+        Self { sheet, owner, rules: RefCell::default(), is_locked: Cell::new(false) }
+    }
+
+    /// The object of a rule. `this` is that of the sheet.
+    pub fn rule(&self, cx: &mut Cx, this: Value, rule: &Rc<Rule>) -> JsResult {
+        let key = Rc::as_ptr(rule);
+        if let Some((_, object)) = self.rules.borrow().get(&key) {
+            return Ok(cx.vm.keep(*object));
+        }
+        let name = super::rule::interface_name(rule.kind);
+        let object = cx.create(name, RuleObject::new(rule.clone(), this))?;
+        self.rules.borrow_mut().insert(key, (rule.clone(), object));
+        Ok(object)
+    }
+
+    /// Lets the page show what has changed.
+    pub fn changed(&self, cx: &mut Cx) {
+        self.sheet.touch();
+        if let Some(node) = self.sheet.constructor.or(cx.node_of(self.owner)) {
+            cx.view_of(node).rules_changed(&self.sheet);
+        }
+    }
+}
+
+/// The style sheet of `<style>` or `<link>`, or null if it has none.
+pub fn of_element(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    object_for(cx, node)
+}
+
+pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
+    let Some(sheet) = cx.view_of(node).sheet(node) else { return Ok(Value::Null) };
+    let owner = cx.wrap(node)?;
+    let outer = std::mem::replace(&mut cx.this, owner);
+    let known = cx.platform().and_then(|platform| {
+        let cache = platform.cache.borrow();
+        cache.iter().find(|(name, _)| *name == "sheet").map(|(_, value)| *value)
+    });
+    let is_it = |known: &Value| {
+        cx.state_of::<SheetObject>(*known).is_some_and(|state| Rc::ptr_eq(&state.sheet, &sheet))
+    };
+    let result = match known.filter(is_it) {
+        Some(known) => Ok(cx.vm.keep(known)),
+        None => {
+            let object = cx.create("CSSStyleSheet", SheetObject::new(sheet, owner));
+            if let Ok(object) = object {
+                cx.set_cached("sheet", object);
+            }
+            object
+        }
+    };
+    cx.this = outer;
+    result
+}
+
+/// `disabled` of `<style>`
+pub fn is_disabled(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    Ok(cx.view_of(node).sheet(node).is_some_and(|sheet| sheet.is_disabled()).into())
+}
+
+pub fn set_disabled(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if let Some(sheet) = cx.view_of(node).sheet(node) {
+        sheet.set_disabled(cx.bool(0));
+        sheet.touch();
+        cx.view_of(node).rules_changed(&sheet);
+    }
+    Ok(Value::Undefined)
+}
+
+/// The sheet, if scripts of this page may look into it.
+fn readable(cx: &mut Cx) -> JsResult<Rc<SheetObject>> {
+    let state = cx.state::<SheetObject>()?;
+    if !state.sheet.is_readable {
+        return cx.throw("SecurityError", "The style sheet is from another origin");
+    }
+    Ok(state)
+}
+
+fn changeable(cx: &mut Cx) -> JsResult<Rc<SheetObject>> {
+    let state = readable(cx)?;
+    if state.is_locked.get() {
+        return cx.throw("NotAllowedError", "The style sheet is being replaced");
+    }
+    Ok(state)
+}
+
+/// Puts a rule into a sheet, or into one of its rules:
+/// <https://drafts.csswg.org/cssom/#insert-a-css-rule>
+pub fn insert(
+    cx: &mut Cx,
+    state: &SheetObject,
+    group: Option<&Rc<Rule>>,
+    text: &str,
+    index: u32,
+) -> JsResult {
+    let found = match group {
+        None => rule_text(text),
+        Some(group) => {
+            let mut around = Some(group.clone());
+            while let Some(rule) = around.take_if(|rule| rule.kind != RuleKind::Style) {
+                around = rule.parent();
+            }
+            let selectors = around.map(|rule| rule.prelude.borrow().clone());
+            inner_rule_text(text, selectors.as_deref())
+        }
+    };
+    let Some(found) = found else { return cx.throw("SyntaxError", "The rule is not valid") };
+    let index = index as usize;
+    if found.kind == RuleKind::Import && state.sheet.constructor.is_some() {
+        return cx.throw("SyntaxError", "Style sheets that scripts make cannot import others");
+    }
+    let count = group.map_or_else(|| state.sheet.rules().len(), |group| group.rules.borrow().len());
+    if index > count {
+        return cx.throw("IndexSizeError", "There are not that many rules");
+    }
+    if group.is_none() {
+        let is_import = |rule: &Rc<Rule>| rule.kind == RuleKind::Import;
+        let is_early = |rule: &Rc<Rule>| is_import(rule) || rule.kind == RuleKind::LayerStatement;
+        let fits = {
+            let rules = state.sheet.rules();
+            match found.kind {
+                RuleKind::Import => rules[..index].iter().all(is_early),
+                RuleKind::LayerStatement => true,
+                _ => !rules[index..].iter().any(is_import),
+            }
+        };
+        if !fits {
+            return cx.throw("HierarchyRequestError", "Imports have to come first");
+        }
+    }
+    let rule = Rule::new(found);
+    match group {
+        None => state.sheet.rules_mut().insert(index, rule),
+        Some(group) => {
+            rule.set_parent(Some(group));
+            group.rules.borrow_mut().insert(index, rule);
+            group.touch();
+        }
+    }
+    state.changed(cx);
+    Ok(index.into())
+}
+
+pub fn delete(cx: &mut Cx, state: &SheetObject, group: Option<&Rc<Rule>>, index: u32) -> JsResult {
+    let index = index as usize;
+    let count = group.map_or_else(|| state.sheet.rules().len(), |group| group.rules.borrow().len());
+    if index >= count {
+        return cx.throw("IndexSizeError", "There is no such rule");
+    }
+    let old = match group {
+        None => state.sheet.rules_mut().remove(index),
+        Some(group) => {
+            let old = group.rules.borrow_mut().remove(index);
+            group.touch();
+            old
+        }
+    };
+    old.set_parent(None);
+    let known = state.rules.borrow_mut().remove(&Rc::as_ptr(&old));
+    if let Some(removed) = known.and_then(|(_, object)| cx.state_of::<RuleObject>(object)) {
+        removed.is_removed.set(true);
+    }
+    state.changed(cx);
+    Ok(Value::Undefined)
+}
+
+/// <https://drafts.csswg.org/cssom/#dom-cssstylesheet-replace>
+fn constructed(cx: &mut Cx) -> JsResult<Rc<SheetObject>> {
+    let state = cx.state::<SheetObject>()?;
+    if state.sheet.constructor.is_none() || state.is_locked.get() {
+        return cx.throw("NotAllowedError", "This style sheet cannot be replaced now");
+    }
+    Ok(state)
+}
+
+fn replace(cx: &mut Cx, state: &SheetObject, text: &str) {
+    state.rules.borrow_mut().clear();
+    state.sheet.replace(text);
+    state.changed(cx);
+}
+
+pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
+    Get("type", |cx| cx.new_string("text/css")),
+    Get("href", |cx| {
+        let state = cx.state::<SheetObject>()?;
+        cx.nullable(state.sheet.address.as_ref().map(url::Url::as_str))
+    }),
+    Get("ownerNode", |cx| {
+        let state = cx.state::<SheetObject>()?;
+        let node = cx.node_of(state.owner);
+        let sheet = node.and_then(|node| cx.view_of(node).sheet(node));
+        let is_current = sheet.is_some_and(|sheet| Rc::ptr_eq(&sheet, &state.sheet));
+        Ok(if is_current { state.owner } else { Value::Null })
+    }),
+    Get("parentStyleSheet", |_| Ok(Value::Null)),
+    Get("title", |cx| {
+        let state = cx.state::<SheetObject>()?;
+        let title = cx.node_of(state.owner).and_then(|node| crate::dom::mutation::attr(cx, node, "title"));
+        cx.nullable(title.as_deref().filter(|title| !title.is_empty()))
+    }),
+    Attr("media", lists::media, lists::set_media),
+    Attr(
+        "disabled",
+        |cx| Ok(cx.state::<SheetObject>()?.sheet.is_disabled().into()),
+        |cx| {
+            let state = cx.state::<SheetObject>()?;
+            state.sheet.set_disabled(cx.bool(0));
+            state.changed(cx);
+            Ok(Value::Undefined)
+        },
+    ),
+]);
+
+pub const SHEET: Interface = interface("CSSStyleSheet")
+    .extends("StyleSheet")
+    .constructor(0, |cx| {
+        let document = cx.window().document.get();
+        let options = cx.dict(0)?;
+        let mut base = cx.world.base_url(document);
+        if let Some(address) = cx.member_string(options, "baseURL")? {
+            let Ok(url) = base.join(&address) else {
+                return cx.throw("NotAllowedError", "The base URL is not valid");
+            };
+            base = url;
+        }
+        let is_disabled = cx.member_bool(options, "disabled")?;
+        let media = match cx.member(options, "media")? {
+            None => String::new(),
+            Some(list) => match lists::media_of(cx, list) {
+                Some(media) => media,
+                None => media_text(&cx.text(list)?),
+            },
+        };
+        let sheet = ScriptSheet::constructed(document, base, media, is_disabled);
+        cx.construct(SheetObject::new(sheet, Value::Null))
+    })
+    .members(&[
+        Get("ownerRule", |_| Ok(Value::Null)),
+        Get("cssRules", rules),
+        Get("rules", rules),
+        Method("insertRule", 1, |cx| {
+            let text = cx.string(0)?;
+            let index = if cx.has(1) { cx.ulong(1)? } else { 0 };
+            let state = changeable(cx)?;
+            insert(cx, &state, None, &text, index)
+        }),
+        Method("deleteRule", 1, |cx| {
+            let index = cx.ulong(0)?;
+            let state = changeable(cx)?;
+            delete(cx, &state, None, index)
+        }),
+        Async("replace", 1, |cx| {
+            let text = cx.string(0)?;
+            let state = constructed(cx)?;
+            state.is_locked.set(true);
+            let promise = cx.vm.new_host_promise();
+            cx.queue(vec![cx.this, promise.into()], move |cx, values| {
+                if let Some(state) = cx.state_of::<SheetObject>(values[0]) {
+                    replace(cx, &state, &text);
+                    state.is_locked.set(false);
+                }
+                cx.vm.settle_promise(promise, Ok(values[0]));
+            });
+            Ok(promise.into())
+        }),
+        Method("replaceSync", 1, |cx| {
+            let text = cx.string(0)?;
+            let state = constructed(cx)?;
+            replace(cx, &state, &text);
+            Ok(Value::Undefined)
+        }),
+        // These are old names: <https://drafts.csswg.org/cssom/#legacy-css-style-sheet-members>
+        Method("addRule", 0, |cx| {
+            let selector = cx.string_or(0, "undefined")?;
+            let block = cx.string_or(1, "undefined")?;
+            let state = changeable(cx)?;
+            let index = if cx.has(2) { cx.ulong(2)? } else { state.sheet.rules().len() as u32 };
+            insert(cx, &state, None, &format!("{selector} {{ {block} }}"), index)?;
+            Ok((-1).into())
+        }),
+        Method("removeRule", 0, |cx| {
+            let index = if cx.has(0) { cx.ulong(0)? } else { 0 };
+            let state = changeable(cx)?;
+            delete(cx, &state, None, index)
+        }),
+    ]);
+
+fn rules(cx: &mut Cx) -> JsResult {
+    readable(cx)?;
+    cx.cached("cssRules", |cx| lists::rule_list(cx, cx.this, None))
+}

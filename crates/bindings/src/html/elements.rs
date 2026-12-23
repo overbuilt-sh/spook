@@ -4,7 +4,7 @@
 use super::overlays::{self, popover};
 use super::trusted_types::{self, Kind};
 use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
-use crate::cssom::{declaration, view};
+use crate::cssom::{declaration, sheets, view};
 use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
@@ -539,7 +539,7 @@ pub const LINK: Interface = html(
         Reflect("charset", "charset", Str),
         Reflect("rev", "rev", Str),
         Reflect("target", "target", Str),
-        Get("sheet", |_| Ok(Value::Null)),
+        Get("sheet", sheets::of_element),
     ],
 );
 
@@ -933,8 +933,8 @@ pub const STYLE: Interface = html(
     &[
         Reflect("media", "media", Str),
         Reflect("type", "type", Str),
-        Attr("disabled", |_| Ok(Value::FALSE), |_| Ok(Value::Undefined)),
-        Get("sheet", |_| Ok(Value::Null)),
+        Attr("disabled", sheets::is_disabled, sheets::set_disabled),
+        Get("sheet", sheets::of_element),
     ],
 );
 

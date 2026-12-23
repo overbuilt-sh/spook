@@ -1,0 +1,17 @@
+//! Style sheets for scripts: <https://drafts.csswg.org/cssom/#css-style-sheets>
+//!
+//! The engine loads and applies style sheets without any of this. Once a
+//! script asks for one, both share a [`ScriptSheet`], and after the script has
+//! changed that, the engine applies it instead of what was loaded.
+
+mod adopted;
+mod lists;
+mod rule;
+mod shared;
+mod sheet;
+
+pub use adopted::{adopted, set_adopted};
+pub use lists::{MEDIA_LIST, RULE_LIST, SHEET_LIST, sheet_list};
+pub use rule::*;
+pub use shared::ScriptSheet;
+pub use sheet::{SHEET, STYLE_SHEET, is_disabled, of_element, set_disabled};

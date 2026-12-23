@@ -1,0 +1,233 @@
+//! What scripts and the engine share.
+
+use spook_css::{
+    DeclarationText, RuleKind, RuleText, Stylesheet, parse_stylesheet_at, rule_texts, write_rule,
+};
+use spook_dom::NodeId;
+use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::rc::{Rc, Weak};
+use url::Url;
+
+/// A rule, and those in it.
+pub struct Rule {
+    pub kind: RuleKind,
+    pub prelude: RefCell<String>,
+    pub declarations: RefCell<Vec<DeclarationText>>,
+    pub rules: RefCell<Vec<Rc<Rule>>>,
+    parent: RefCell<Weak<Rule>>,
+    /// Those of a sheet are parsed one by one, so that adding one does not
+    /// take longer the more there are.
+    parsed: RefCell<Option<Stylesheet>>,
+    /// The text it had, until a script changes it.
+    source: RefCell<Option<String>>,
+}
+
+impl Rule {
+    pub fn new(text: RuleText) -> Rc<Self> {
+        let rule = Rc::new(Self {
+            kind: text.kind,
+            prelude: text.prelude.into(),
+            declarations: text.declarations.into(),
+            rules: RefCell::default(),
+            parent: RefCell::default(),
+            parsed: RefCell::default(),
+            source: Some(text.source).filter(|source| !source.is_empty()).into(),
+        });
+        let rules: Vec<Rc<Self>> = text.rules.into_iter().map(Self::new).collect();
+        rules.iter().for_each(|inner| inner.set_parent(Some(&rule)));
+        *rule.rules.borrow_mut() = rules;
+        rule
+    }
+
+    pub fn parent(&self) -> Option<Rc<Self>> {
+        self.parent.borrow().upgrade()
+    }
+
+    pub fn set_parent(&self, parent: Option<&Rc<Self>>) {
+        *self.parent.borrow_mut() = parent.map(Rc::downgrade).unwrap_or_default();
+    }
+
+    /// Whether a style rule is around it.
+    pub fn is_nested(&self) -> bool {
+        self.parent().is_some_and(|parent| parent.kind == RuleKind::Style || parent.is_nested())
+    }
+
+    /// Forgets the text of the rule and of those around it.
+    pub fn touch(&self) {
+        self.source.take();
+        self.parsed.take();
+        if let Some(parent) = self.parent() {
+            parent.touch();
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let rules: Vec<String> = self.rules.borrow().iter().map(|rule| rule.text()).collect();
+        write_rule(self.kind, &self.prelude.borrow(), &self.declarations.borrow(), &rules)
+    }
+}
+
+/// A style sheet that a script made or asked for.
+pub struct ScriptSheet {
+    /// The document whose script made it with `new`.
+    pub constructor: Option<NodeId>,
+    /// What addresses in there are relative to.
+    pub base: Option<Url>,
+    /// Where it was loaded from.
+    pub address: Option<Url>,
+    /// Whether scripts of the page may see what is in there.
+    pub is_readable: bool,
+    media: RefCell<String>,
+    disabled: Cell<bool>,
+    /// The text, until somebody asks for its rules.
+    text: RefCell<Rc<str>>,
+    rules: RefCell<Option<Vec<Rc<Rule>>>>,
+    /// What it imports.
+    imported: Rc<[Stylesheet]>,
+    parsed: RefCell<Option<Rc<[Stylesheet]>>>,
+    is_changed: Cell<bool>,
+}
+
+impl ScriptSheet {
+    /// A sheet that was loaded, with what `imported` got it.
+    pub fn loaded(
+        text: Rc<str>,
+        media: String,
+        base: Option<Url>,
+        address: Option<Url>,
+        is_readable: bool,
+        imported: Rc<[Stylesheet]>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            constructor: None,
+            base,
+            address,
+            is_readable,
+            media: Self::usable_media(&media).into(),
+            disabled: Cell::new(false),
+            text: text.into(),
+            rules: RefCell::default(),
+            imported,
+            parsed: RefCell::default(),
+            is_changed: Cell::new(false),
+        })
+    }
+
+    pub(super) fn constructed(document: NodeId, base: Url, media: String, disabled: bool) -> Rc<Self> {
+        Rc::new(Self {
+            constructor: Some(document),
+            base: Some(base),
+            address: None,
+            is_readable: true,
+            media: Self::usable_media(&media).into(),
+            disabled: Cell::new(disabled),
+            text: RefCell::new("".into()),
+            rules: RefCell::default(),
+            imported: Rc::new([]),
+            parsed: RefCell::default(),
+            is_changed: Cell::new(true),
+        })
+    }
+
+    /// Whether it is no longer what was loaded.
+    pub fn is_changed(&self) -> bool {
+        self.is_changed.get()
+    }
+
+    /// The rules that apply. The same object as before if none changed.
+    pub fn parsed(&self) -> Rc<[Stylesheet]> {
+        let known = self.parsed.borrow().clone();
+        known.unwrap_or_else(|| {
+            let parsed = self.parse();
+            *self.parsed.borrow_mut() = Some(parsed.clone());
+            parsed
+        })
+    }
+
+    fn parse(&self) -> Rc<[Stylesheet]> {
+        if self.disabled.get() {
+            return Rc::new([]);
+        }
+        let media = self.media.borrow();
+        let media = media.trim();
+        let absolute = |address: &str| Some(self.base.as_ref()?.join(address).ok()?.to_string());
+        let parse = |text: &str| match media {
+            "" => parse_stylesheet_at(text, &absolute),
+            media => parse_stylesheet_at(&format!("@media {media} {{\n{text}\n}}"), &absolute),
+        };
+        let imported = self.imported.iter().cloned();
+        let rules = self.rules.borrow();
+        let Some(rules) = rules.as_ref() else {
+            return imported.chain([parse(&self.text.borrow())]).collect();
+        };
+        let own = rules.iter().map(|rule| {
+            let mut parsed = rule.parsed.borrow_mut();
+            let parse = || match rule.source.borrow().as_deref() {
+                Some(source) => parse(source),
+                None => parse(&rule.text()),
+            };
+            parsed.get_or_insert_with(parse).clone()
+        });
+        imported.chain(own).collect()
+    }
+
+    pub fn rules(&self) -> Ref<'_, Vec<Rc<Rule>>> {
+        drop(self.rules_mut());
+        Ref::map(self.rules.borrow(), |rules| rules.as_ref().unwrap_or(const { &Vec::new() }))
+    }
+
+    pub fn rules_mut(&self) -> RefMut<'_, Vec<Rc<Rule>>> {
+        RefMut::map(self.rules.borrow_mut(), |rules| rules.get_or_insert_with(|| self.split()))
+    }
+
+    /// Finds the rules in the text.
+    fn split(&self) -> Vec<Rc<Rule>> {
+        // The rules have it from now on.
+        let mut rules = rule_texts(&self.text.replace("".into()));
+        // Imports only count before anything else.
+        let is_early = |rule: &RuleText| matches!(rule.kind, RuleKind::Import | RuleKind::LayerStatement);
+        let first = rules.iter().position(|rule| !is_early(rule)).unwrap_or(rules.len());
+        let mut index = 0;
+        rules.retain(|rule| {
+            index += 1;
+            rule.kind != RuleKind::Import || (index <= first && self.constructor.is_none())
+        });
+        rules.into_iter().map(Rule::new).collect()
+    }
+
+    /// Takes a text in place of the rules.
+    pub(super) fn replace(&self, text: &str) {
+        self.rules.take();
+        *self.text.borrow_mut() = text.into();
+    }
+
+    /// A media query that can be put around rules. Others never match.
+    pub(super) fn usable_media(media: &str) -> String {
+        if media.contains(['{', '}', ';']) { "not all".to_owned() } else { media.to_owned() }
+    }
+
+    pub fn media(&self) -> String {
+        self.media.borrow().clone()
+    }
+
+    pub(super) fn set_media(&self, media: String) {
+        *self.media.borrow_mut() = media;
+        for rule in self.rules.borrow().iter().flatten() {
+            rule.parsed.take();
+        }
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.get()
+    }
+
+    pub(super) fn set_disabled(&self, disabled: bool) {
+        self.disabled.set(disabled);
+    }
+
+    /// Says that the rules are others now.
+    pub(super) fn touch(&self) {
+        self.is_changed.set(true);
+        self.parsed.take();
+    }
+}

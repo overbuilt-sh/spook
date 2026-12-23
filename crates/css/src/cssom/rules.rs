@@ -1,0 +1,557 @@
+//! The rules of a style sheet as scripts see them:
+//! <https://drafts.csswg.org/cssom/#css-rules>
+
+use super::{DeclarationText, checked, declarations_in, media_text, write_string, write_tokens};
+use crate::selectors::{SelectorList, parse_nested_selectors, parse_selectors, uses_has};
+use crate::syntax::{Cursor, Token, tokenize, tokenize_with_starts};
+use std::fmt::Write;
+use std::rc::Rc;
+
+/// How deeply rules may nest before their contents are ignored.
+const MAX_DEPTH: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleKind {
+    Style,
+    Import,
+    Media,
+    Supports,
+    Layer,
+    /// `@layer a, b;`
+    LayerStatement,
+    FontFace,
+    CounterStyle,
+    FontPaletteValues,
+    Keyframes,
+    Keyframe,
+    /// Declarations of a style rule that come after a rule in it.
+    NestedDeclarations,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleText {
+    pub kind: RuleKind,
+    /// What is before the block: selectors, a condition or a name.
+    pub prelude: String,
+    pub declarations: Vec<DeclarationText>,
+    pub rules: Vec<RuleText>,
+    /// The rule as it was written. Those inside of others do not have it.
+    pub source: String,
+}
+
+/// The parts of `@import`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportText {
+    pub address: String,
+    /// Empty for a layer without a name.
+    pub layer: Option<String>,
+    pub supports: Option<String>,
+    pub media: String,
+}
+
+/// What a rule is in.
+#[derive(Clone, Default)]
+struct Around {
+    parent: Option<Rc<SelectorList>>,
+    has: bool,
+    depth: usize,
+}
+
+/// The rules of a style sheet that are valid.
+pub fn rule_texts(css: &str) -> Vec<RuleText> {
+    let (tokens, starts) = tokenize_with_starts(css);
+    let mut cursor = Cursor::new(&tokens);
+    let mut rules = Vec::new();
+    let place = |cursor: &Cursor| {
+        let index = tokens.len() - cursor.tokens().len();
+        starts.get(index).copied().unwrap_or(css.len())
+    };
+    loop {
+        while matches!(cursor.peek(), Some(Token::Whitespace | Token::HtmlComment)) {
+            cursor.next();
+        }
+        if cursor.is_empty() {
+            return rules;
+        }
+        let start = place(&cursor);
+        if let Some(mut rule) = read_rule(&mut cursor, &Around::default()) {
+            rule.source = css.get(start..place(&cursor)).unwrap_or_default().to_owned();
+            rules.push(rule);
+        }
+    }
+}
+
+/// The rule that is all of a text, if it is one:
+/// <https://drafts.csswg.org/css-syntax/#parse-a-rule>
+pub fn rule_text(css: &str) -> Option<RuleText> {
+    whole_rule(css, &Around::default())
+}
+
+/// The same for a rule inside of another one. `parent` has the selectors of
+/// the style rule around it, if there is one. Then the text can also be only
+/// declarations.
+pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
+    let Some(parent) = parent else { return whole_rule(css, &Around { depth: 1, ..Around::default() }) };
+    let around = Around { depth: 1, ..inside(parent)? };
+    whole_rule(css, &around).or_else(|| {
+        let tokens = tokenize(css);
+        let (declarations, rules) = read_block(Cursor::new(&tokens), &around);
+        (rules.is_empty() && !declarations.is_empty()).then(|| nested(declarations))
+    })
+}
+
+fn inside(parent: &str) -> Option<Around> {
+    let tokens = tokenize(parent);
+    let parent = parse_selectors(Cursor::new(&tokens))?;
+    Some(Around { parent: Some(parent.into()), has: uses_has(Cursor::new(&tokens)), depth: 0 })
+}
+
+fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
+    let tokens = tokenize(css);
+    let mut cursor = Cursor::new(&tokens);
+    cursor.skip_whitespace();
+    let mut rule = read_rule(&mut cursor, around)?;
+    cursor.skip_whitespace();
+    css.trim().clone_into(&mut rule.source);
+    cursor.is_empty().then_some(rule)
+}
+
+/// The selectors of a style rule as scripts see them, or `None` if they are
+/// not valid.
+/// `parent` is as in [`inner_rule_text`].
+pub fn selector_text(selectors: &str, parent: Option<&str>) -> Option<String> {
+    let tokens = tokenize(selectors);
+    let cursor = Cursor::new(&tokens);
+    match parent {
+        Some(parent) => {
+            let around = inside(parent)?;
+            parse_nested_selectors(cursor, &around.parent?, around.has)?;
+        }
+        None => _ = parse_selectors(cursor)?,
+    }
+    Some(write_selectors(cursor, parent.is_some()))
+}
+
+/// A selector of a rule in `@keyframes`, such as `from, 50%`.
+pub fn keyframe_selector_text(selector: &str) -> Option<String> {
+    write_keyframe_selector(Cursor::new(&tokenize(selector)))
+}
+
+/// Reads a rule, and nothing else of the text around it.
+fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
+    let is_nested = around.parent.is_some();
+    let depth = around.depth + 1;
+    if let Some(Token::AtKeyword(name)) = cursor.peek() {
+        cursor.next();
+        let mut prelude = cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
+        prelude.trim();
+        if cursor.next() != Some(&Token::OpenCurly) {
+            let (kind, prelude) = match name.as_str() {
+                "layer" if !prelude.is_empty() => (RuleKind::LayerStatement, write_tokens(prelude.tokens())),
+                "import" if !is_nested && around.depth == 0 => {
+                    (RuleKind::Import, write_import(&import_parts(prelude)?))
+                }
+                _ => return None,
+            };
+            return Some(rule(kind, prelude));
+        }
+        let block = cursor.block(&Token::CloseCurly);
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let text = write_tokens(prelude.tokens());
+        let (kind, prelude) = match name.as_str() {
+            "media" => (RuleKind::Media, media_text(&text)),
+            "supports" => (RuleKind::Supports, text),
+            "layer" => (RuleKind::Layer, text),
+            "font-face" | "counter-style" | "font-palette-values" | "keyframes" | "-webkit-keyframes"
+                if is_nested =>
+            {
+                return None;
+            }
+            "font-face" => (RuleKind::FontFace, String::new()),
+            "counter-style" => (RuleKind::CounterStyle, text),
+            "font-palette-values" => (RuleKind::FontPaletteValues, text),
+            "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
+                [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut found = rule(kind, prelude);
+        match kind {
+            RuleKind::Keyframes => found.rules = read_keyframes(block),
+            RuleKind::Media | RuleKind::Supports | RuleKind::Layer => {
+                let (declarations, rules) = read_block(block, &Around { depth, ..around.clone() });
+                if !declarations.is_empty() {
+                    found.rules.push(nested(declarations));
+                }
+                found.rules.extend(rules);
+            }
+            _ => found.declarations = read_descriptors(block),
+        }
+        return Some(found);
+    }
+    let prelude = cursor.take_until(|t| *t == Token::OpenCurly || is_nested && *t == Token::Semicolon);
+    if cursor.next() != Some(&Token::OpenCurly) {
+        return None;
+    }
+    let block = cursor.block(&Token::CloseCurly);
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let selectors = match &around.parent {
+        Some(parent) => parse_nested_selectors(prelude, parent, around.has),
+        None => parse_selectors(prelude),
+    }?;
+    let has = around.has || uses_has(prelude);
+    let mut found = rule(RuleKind::Style, write_selectors(prelude, is_nested));
+    (found.declarations, found.rules) =
+        read_block(block, &Around { parent: Some(selectors.into()), has, depth });
+    Some(found)
+}
+
+fn rule(kind: RuleKind, prelude: String) -> RuleText {
+    RuleText { kind, prelude, declarations: Vec::new(), rules: Vec::new(), source: String::new() }
+}
+
+fn nested(declarations: Vec<DeclarationText>) -> RuleText {
+    RuleText { declarations, ..rule(RuleKind::NestedDeclarations, String::new()) }
+}
+
+/// Reads the declarations at the start of a block, and the rules after them.
+fn read_block(mut cursor: Cursor, around: &Around) -> (Vec<DeclarationText>, Vec<RuleText>) {
+    let (mut first, mut rules) = (Vec::new(), Vec::new());
+    // Those since the last rule.
+    let mut declarations = cursor;
+    let mut has_rules = false;
+    loop {
+        cursor.skip_whitespace();
+        if around.parent.is_some() && (cursor.eat(&Token::Semicolon) || skip_declaration(&mut cursor)) {
+            continue;
+        }
+        let length = declarations.tokens().len() - cursor.tokens().len();
+        let found = declarations_in(Cursor::new(&declarations.tokens()[..length]));
+        match (has_rules, found.is_empty()) {
+            (_, true) => {}
+            (false, _) => first = found,
+            (true, _) => rules.push(nested(found)),
+        }
+        if cursor.is_empty() {
+            return (first, rules);
+        }
+        if !cursor.eat(&Token::HtmlComment)
+            && let Some(rule) = read_rule(&mut cursor, around)
+        {
+            has_rules = true;
+            rules.push(rule);
+        }
+        declarations = cursor;
+    }
+}
+
+/// Goes past what looks like a declaration, and not like a rule.
+fn skip_declaration(cursor: &mut Cursor) -> bool {
+    let Some(Token::Ident(name)) = cursor.peek() else { return false };
+    let mut ahead = *cursor;
+    let is_custom = name.starts_with("--");
+    ahead.take_until(|t| *t == Token::Semicolon || !is_custom && *t == Token::OpenCurly);
+    if ahead.peek() == Some(&Token::OpenCurly) {
+        return false;
+    }
+    *cursor = ahead;
+    true
+}
+
+fn read_keyframes(mut cursor: Cursor) -> Vec<RuleText> {
+    let mut rules = Vec::new();
+    while !cursor.is_empty() {
+        let selector = cursor.take_until(|t| *t == Token::OpenCurly);
+        if cursor.next().is_none() {
+            break;
+        }
+        let block = cursor.block(&Token::CloseCurly);
+        if let Some(selector) = write_keyframe_selector(selector) {
+            let mut declarations = declarations_in(block);
+            declarations.retain(|d| !d.important);
+            rules.push(RuleText { declarations, ..rule(RuleKind::Keyframe, selector) });
+        }
+    }
+    rules
+}
+
+fn write_keyframe_selector(cursor: Cursor) -> Option<String> {
+    let one = |mut part: Cursor| {
+        part.trim();
+        match part.tokens() {
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("from") => Some("0%".to_owned()),
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("to") => Some("100%".to_owned()),
+            [Token::Percentage(n)] if (0.0..=100.0).contains(n) => Some(write_tokens(part.tokens())),
+            _ => None,
+        }
+    };
+    Some(cursor.split_commas().into_iter().map(one).collect::<Option<Vec<_>>>()?.join(", "))
+}
+
+/// The declarations in a rule such as `@font-face`, which have names of their
+/// own.
+fn read_descriptors(mut cursor: Cursor) -> Vec<DeclarationText> {
+    let mut found: Vec<DeclarationText> = Vec::new();
+    while !cursor.is_empty() {
+        let mut item = cursor.take_until(|t| *t == Token::Semicolon);
+        cursor.next();
+        item.trim();
+        let Some(Token::Ident(name)) = item.next() else { continue };
+        item.skip_whitespace();
+        if !item.eat(&Token::Colon) {
+            continue;
+        }
+        item.trim();
+        let name = name.to_ascii_lowercase();
+        let value = if name.starts_with("font-family") { checked(&name, item) } else { None };
+        let value = value.unwrap_or_else(|| write_tokens(item.tokens()));
+        if !value.is_empty() {
+            found.retain(|d| d.name != name);
+            found.push(DeclarationText { name, value, important: false });
+        }
+    }
+    found
+}
+
+/// <https://drafts.csswg.org/cssom/#serializing-selectors>
+fn write_selectors(cursor: Cursor, is_nested: bool) -> String {
+    let one = |mut part: Cursor| {
+        part.trim();
+        let is_relative = matches!(part.peek(), Some(Token::Delim('>' | '+' | '~')));
+        let mut out = if is_nested && is_relative { "&".to_owned() } else { String::new() };
+        write_selector(part, &mut out);
+        out
+    };
+    cursor.split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+fn write_selector(mut cursor: Cursor, out: &mut String) {
+    while let Some(token) = cursor.next() {
+        match token {
+            Token::Whitespace => {
+                cursor.skip_whitespace();
+                if !cursor.is_empty() && !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            Token::Delim(c @ ('>' | '+' | '~')) => {
+                out.truncate(out.trim_end().len());
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push(*c);
+                out.push(' ');
+                cursor.skip_whitespace();
+            }
+            Token::OpenSquare => write_attribute(cursor.block(&Token::CloseSquare), out),
+            Token::Colon => {
+                let is_single = !cursor.eat(&Token::Colon);
+                let name = match cursor.next() {
+                    Some(Token::Ident(name)) => name.to_ascii_lowercase(),
+                    Some(Token::Function(name)) => {
+                        _ = write!(
+                            out,
+                            "{}{}(",
+                            if is_single { ":" } else { "::" },
+                            name.to_ascii_lowercase()
+                        );
+                        let inside = cursor.block(&Token::CloseParen);
+                        if name.to_ascii_lowercase().starts_with("nth-") {
+                            out.push_str(&write_tokens(inside.tokens()));
+                        } else {
+                            out.push_str(&write_selectors(inside, false));
+                        }
+                        out.push(')');
+                        continue;
+                    }
+                    _ => continue,
+                };
+                // These once had only one colon.
+                let is_old = ["before", "after", "first-line", "first-letter"].contains(&name.as_str());
+                out.push_str(if is_single && !is_old { ":" } else { "::" });
+                out.push_str(&name);
+            }
+            other => out.push_str(&write_tokens(std::slice::from_ref(other))),
+        }
+    }
+}
+
+fn write_attribute(mut inside: Cursor, out: &mut String) {
+    out.push('[');
+    let mut has_operator = false;
+    while let Some(token) = inside.next() {
+        match token {
+            Token::Whitespace => {}
+            Token::Ident(value) | Token::String(value) if has_operator => {
+                write_string(value, out);
+                inside.trim();
+                if let Some(Token::Ident(flag)) = inside.next() {
+                    _ = write!(out, " {}", flag.to_ascii_lowercase());
+                }
+            }
+            other => {
+                has_operator |= *other == Token::Delim('=');
+                out.push_str(&write_tokens(std::slice::from_ref(other)));
+            }
+        }
+    }
+    out.push(']');
+}
+
+/// The parts of an import, from what [`RuleText::prelude`] has.
+pub fn import_text(prelude: &str) -> Option<ImportText> {
+    import_parts(Cursor::new(&tokenize(prelude)))
+}
+
+fn import_parts(mut cursor: Cursor) -> Option<ImportText> {
+    cursor.trim();
+    let address = match cursor.next()? {
+        Token::String(address) | Token::Url(address) => address.clone(),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            let mut inside = cursor.block(&Token::CloseParen);
+            inside.trim();
+            let Some(Token::String(address)) = inside.next() else { return None };
+            address.clone()
+        }
+        _ => return None,
+    };
+    let mut parts = ImportText { address, ..ImportText::default() };
+    cursor.skip_whitespace();
+    match cursor.peek() {
+        Some(Token::Ident(word)) if word.eq_ignore_ascii_case("layer") => {
+            cursor.next();
+            parts.layer = Some(String::new());
+        }
+        Some(Token::Function(name)) if name.eq_ignore_ascii_case("layer") => {
+            cursor.next();
+            parts.layer = Some(write_tokens(cursor.block(&Token::CloseParen).tokens()));
+        }
+        _ => {}
+    }
+    cursor.skip_whitespace();
+    if matches!(cursor.peek(), Some(Token::Function(name)) if name.eq_ignore_ascii_case("supports")) {
+        cursor.next();
+        parts.supports = Some(write_tokens(cursor.block(&Token::CloseParen).tokens()));
+    }
+    parts.media = media_text(&write_tokens(cursor.tokens()));
+    Some(parts)
+}
+
+fn write_import(import: &ImportText) -> String {
+    let mut out = "url(".to_owned();
+    write_string(&import.address, &mut out);
+    out.push(')');
+    match import.layer.as_deref() {
+        Some("") => out.push_str(" layer"),
+        Some(name) => _ = write!(out, " layer({name})"),
+        None => {}
+    }
+    if let Some(condition) = &import.supports {
+        _ = write!(out, " supports({condition})");
+    }
+    if !import.media.is_empty() {
+        _ = write!(out, " {}", import.media);
+    }
+    out
+}
+
+/// <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+pub fn write_declarations(list: &[DeclarationText]) -> String {
+    let one = |d: &DeclarationText| {
+        format!("{}: {}{};", d.name, d.value, if d.important { " !important" } else { "" })
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// Puts a rule together from its parts. `rules` has the texts of those in it.
+/// <https://drafts.csswg.org/cssom/#serialize-a-css-rule>
+pub fn write_rule(
+    kind: RuleKind,
+    prelude: &str,
+    declarations: &[DeclarationText],
+    rules: &[String],
+) -> String {
+    let declarations = write_declarations(declarations);
+    let name = match kind {
+        RuleKind::Import => return format!("@import {prelude};"),
+        RuleKind::LayerStatement => return format!("@layer {prelude};"),
+        RuleKind::NestedDeclarations => return declarations,
+        RuleKind::Style | RuleKind::Keyframe => "",
+        RuleKind::Media => "@media",
+        RuleKind::Supports => "@supports",
+        RuleKind::Layer => "@layer",
+        RuleKind::FontFace => "@font-face",
+        RuleKind::CounterStyle => "@counter-style",
+        RuleKind::FontPaletteValues => "@font-palette-values",
+        RuleKind::Keyframes => "@keyframes",
+    };
+    let mut out = name.to_owned();
+    if !prelude.is_empty() {
+        let space = if name.is_empty() { "" } else { " " };
+        out.push_str(space);
+        match kind {
+            RuleKind::Keyframes => out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())])),
+            _ => out.push_str(prelude),
+        }
+    }
+    let is_group =
+        matches!(kind, RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::Keyframes);
+    if !is_group && rules.is_empty() {
+        out.push_str(" { ");
+        out.push_str(&declarations);
+        out.push_str(if declarations.is_empty() { "}" } else { " }" });
+        return out;
+    }
+    out.push_str(" {\n");
+    let own = (!declarations.is_empty()).then_some(&declarations);
+    for text in own.into_iter().chain(rules) {
+        for line in text.lines() {
+            _ = writeln!(out, "  {line}");
+        }
+    }
+    out.push('}');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(rule: &RuleText) -> String {
+        let rules: Vec<String> = rule.rules.iter().map(write).collect();
+        write_rule(rule.kind, &rule.prelude, &rule.declarations, &rules)
+    }
+
+    #[test]
+    fn rules_are_written_in_one_way() {
+        for (css, text) in [
+            ("a>b , C  d{COLOR:red}", "a > b, C d { color: red; }"),
+            ("a[href=x i]:HOVER:before{}", "a[href=\"x\" i]:hover::before { }"),
+            ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n + 1) { }"),
+            ("@media (MIN-width:1px){a{top:0}}", "@media (min-width: 1px) {\n  a { top: 0px; }\n}"),
+            ("@layer a,b;", "@layer a, b;"),
+            ("@import 'x' layer(a) print;", "@import url(\"x\") layer(a) print;"),
+            (
+                "@keyframes k{from{top:0}50%,to{top:1px}}",
+                "@keyframes k {\n  0% { top: 0px; }\n  50%, 100% { top: 1px; }\n}",
+            ),
+            ("a{top:0;> b{left:0}right:0}", "a {\n  top: 0px;\n  & > b { left: 0px; }\n  right: 0px;\n}"),
+        ] {
+            assert_eq!(rule_text(css).map(|rule| write(&rule)).as_deref(), Some(text));
+        }
+        assert_eq!(rule_text("a{} b{}"), None);
+        assert_eq!(rule_text("a::{}"), None);
+    }
+
+    #[test]
+    fn rules_know_their_source() {
+        let rules = rule_texts("/* é */ a{x:y} @unknown {} \n b { top : 0 }  ");
+        let sources: Vec<&str> = rules.iter().map(|rule| rule.source.trim()).collect();
+        assert_eq!(sources, ["a{x:y}", "b { top : 0 }"]);
+    }
+}

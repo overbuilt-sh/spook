@@ -1,7 +1,13 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod rules;
 mod shapes;
+
+pub use rules::{
+    ImportText, RuleKind, RuleText, import_text, inner_rule_text, keyframe_selector_text, rule_text,
+    rule_texts, selector_text, write_declarations, write_rule,
+};
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
@@ -44,8 +50,10 @@ pub struct DeclarationText {
 /// The valid declarations in a `style` attribute. The last one for a property
 /// counts.
 pub fn declaration_texts(css: &str) -> Vec<DeclarationText> {
-    let tokens = tokenize(css);
-    let mut cursor = Cursor::new(&tokens);
+    declarations_in(Cursor::new(&tokenize(css)))
+}
+
+fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
     let mut found: Vec<DeclarationText> = Vec::new();
     while !cursor.is_empty() {
         let mut item = cursor.take_until(|t| *t == Token::Semicolon);
