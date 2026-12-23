@@ -1,159 +1,108 @@
-//! <https://svgwg.org/svg2-draft/paths.html#PathData>
+//! Outlines from path data: <https://svgwg.org/svg2-draft/paths.html#PathData>
 
+use spook_css::path::{Pen, Segment, segments};
 use spook_text::OutlineCommand;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 type Point = [f32; 2];
 
-struct Scanner<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl Scanner<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.position).copied()
-    }
-
-    fn skip_separators(&mut self) {
-        while self.peek().is_some_and(|b| b.is_ascii_whitespace() || b == b',') {
-            self.position += 1;
-        }
-    }
-
-    /// Numbers may touch: `1.5.5-2` is three of them.
-    fn number(&mut self) -> Option<f32> {
-        self.skip_separators();
-        let start = self.position;
-        let mut end = start;
-        let at = |i: usize| self.bytes.get(i).copied();
-        if matches!(at(end), Some(b'+' | b'-')) {
-            end += 1;
-        }
-        let (mut digits, mut point) = (false, false);
-        loop {
-            match at(end) {
-                Some(b'0'..=b'9') => digits = true,
-                Some(b'.') if !point => point = true,
-                _ => break,
-            }
-            end += 1;
-        }
-        if !digits {
-            return None;
-        }
-        if matches!(at(end), Some(b'e' | b'E')) {
-            let sign = usize::from(matches!(at(end + 1), Some(b'+' | b'-')));
-            if at(end + 1 + sign).is_some_and(|b| b.is_ascii_digit()) {
-                end += 1 + sign;
-                while at(end).is_some_and(|b| b.is_ascii_digit()) {
-                    end += 1;
-                }
-            }
-        }
-        self.position = end;
-        let value: f32 = std::str::from_utf8(&self.bytes[start..end]).ok()?.parse().ok()?;
-        Some(value.clamp(-1e6, 1e6))
-    }
-
-    /// Arc flags are single digits that need no separator.
-    fn flag(&mut self) -> Option<bool> {
-        self.skip_separators();
-        let flag = match self.peek()? {
-            b'0' => false,
-            b'1' => true,
-            _ => return None,
-        };
-        self.position += 1;
-        Some(flag)
-    }
-
-    fn point(&mut self, origin: Point) -> Option<Point> {
-        Some([origin[0] + self.number()?, origin[1] + self.number()?])
-    }
-}
-
 /// Parses path data. An error ends the path there, keeping what came before.
 pub fn parse_path(data: &str) -> Vec<OutlineCommand> {
     let mut commands = Vec::new();
-    let mut scanner = Scanner { bytes: data.as_bytes(), position: 0 };
-    let _ = parse(&mut scanner, &mut commands);
+    outline(segments(data), &mut commands, |_| {});
     commands
 }
 
-fn parse(scanner: &mut Scanner, out: &mut Vec<OutlineCommand>) -> Option<()> {
-    let mut current: Point = [0.0; 2];
-    let mut start = current;
+/// Adds the outline of path data, and calls `after` with its length after each
+/// of the commands.
+pub fn outline(
+    segments: impl IntoIterator<Item = Segment>,
+    out: &mut Vec<OutlineCommand>,
+    mut after: impl FnMut(usize),
+) {
+    let mut pen = Pen::default();
     // The previous control point, for the smooth curve commands.
     let mut cubic_control = None;
     let mut quad_control = None;
-    let mut command = 0;
-    loop {
-        scanner.skip_separators();
-        let next = scanner.peek()?;
-        if next.is_ascii_alphabetic() {
-            scanner.position += 1;
-            command = next;
-        } else if matches!(command, 0 | b'z' | b'Z') {
-            return None;
-        }
-        if out.is_empty() && !matches!(command, b'm' | b'M') {
-            return None;
-        }
-        let origin = if command.is_ascii_lowercase() { current } else { [0.0; 2] };
+    for segment in segments {
+        let from = pen.at;
+        let segment = pen.absolute(segment);
+        let n = segment.values();
+        let to = pen.at;
         let reflect = |control: Option<Point>| {
-            control.map_or(current, |c: Point| [2.0 * current[0] - c[0], 2.0 * current[1] - c[1]])
+            control.map_or(from, |c: Point| [2.0 * from[0] - c[0], 2.0 * from[1] - c[1]])
         };
         let (mut new_cubic, mut new_quad) = (None, None);
-        match command.to_ascii_uppercase() {
-            b'M' => {
-                current = scanner.point(origin)?;
-                start = current;
-                out.push(OutlineCommand::Move(current));
-                // Further pairs are lines.
-                command = if command == b'm' { b'l' } else { b'L' };
+        match segment.command {
+            b'M' => out.push(OutlineCommand::Move(to)),
+            b'L' | b'H' | b'V' => out.push(OutlineCommand::Line(to)),
+            b'C' => {
+                new_cubic = Some([n[2], n[3]]);
+                out.push(OutlineCommand::Cubic([n[0], n[1]], [n[2], n[3]], to));
             }
-            b'L' => {
-                current = scanner.point(origin)?;
-                out.push(OutlineCommand::Line(current));
+            b'S' => {
+                new_cubic = Some([n[0], n[1]]);
+                out.push(OutlineCommand::Cubic(reflect(cubic_control), [n[0], n[1]], to));
             }
-            b'H' => {
-                current[0] = origin[0] + scanner.number()?;
-                out.push(OutlineCommand::Line(current));
+            b'Q' => {
+                new_quad = Some([n[0], n[1]]);
+                out.push(OutlineCommand::Quad([n[0], n[1]], to));
             }
-            b'V' => {
-                current[1] = origin[1] + scanner.number()?;
-                out.push(OutlineCommand::Line(current));
-            }
-            shape @ (b'C' | b'S') => {
-                let first = if shape == b'C' { scanner.point(origin)? } else { reflect(cubic_control) };
-                let second = scanner.point(origin)?;
-                current = scanner.point(origin)?;
-                new_cubic = Some(second);
-                out.push(OutlineCommand::Cubic(first, second, current));
-            }
-            shape @ (b'Q' | b'T') => {
-                let control = if shape == b'Q' { scanner.point(origin)? } else { reflect(quad_control) };
-                current = scanner.point(origin)?;
+            b'T' => {
+                let control = reflect(quad_control);
                 new_quad = Some(control);
-                out.push(OutlineCommand::Quad(control, current));
+                out.push(OutlineCommand::Quad(control, to));
             }
             b'A' => {
-                let radii = [scanner.number()?.abs(), scanner.number()?.abs()];
-                let rotation = scanner.number()?.to_radians();
-                let (large, sweep) = (scanner.flag()?, scanner.flag()?);
-                let end = scanner.point(origin)?;
-                arc(current, end, radii, rotation, large, sweep, out);
-                current = end;
+                let radii = [n[0].abs(), n[1].abs()];
+                arc(from, to, radii, n[2].to_radians(), n[3] != 0.0, n[4] != 0.0, out);
             }
-            b'Z' => {
-                out.push(OutlineCommand::Close);
-                current = start;
-            }
-            _ => return None,
+            _ => out.push(OutlineCommand::Close),
         }
         (cubic_control, quad_control) = (new_cubic, new_quad);
+        after(out.len());
     }
+}
+
+/// The same path with nothing but lines, cubic curves and ends.
+pub fn normalized(data: &str) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut add = |command, numbers: &[f32]| out.extend(Segment::new(command, numbers));
+    let mut from = [0.0; 2];
+    for command in parse_path(data) {
+        match command {
+            OutlineCommand::Move(to) => {
+                add(b'M', &to);
+                from = to;
+            }
+            OutlineCommand::Line(to) => {
+                add(b'L', &to);
+                from = to;
+            }
+            OutlineCommand::Quad(control, to) => {
+                let [_, a, b, _] = crate::measure::raise(from, control, to);
+                add(b'C', &[a[0], a[1], b[0], b[1], to[0], to[1]]);
+                from = to;
+            }
+            OutlineCommand::Cubic(a, b, to) => {
+                add(b'C', &[a[0], a[1], b[0], b[1], to[0], to[1]]);
+                from = to;
+            }
+            // What follows starts with a point of its own, or where this does.
+            OutlineCommand::Close => add(b'Z', &[]),
+        }
+    }
+    out
+}
+
+/// The command that a path is at after a distance.
+pub fn segment_at(data: &str, distance: f32) -> Option<Segment> {
+    let all: Vec<Segment> = segments(data).collect();
+    let (mut path, mut ends) = (Vec::new(), Vec::new());
+    outline(all.iter().copied(), &mut path, |end| ends.push(end));
+    let is_there = |end: &usize| crate::Track::new(&path[..*end]).length() >= distance;
+    let index = ends.iter().position(is_there).unwrap_or(all.len().checked_sub(1)?);
+    all.get(index).copied()
 }
 
 /// <https://svgwg.org/svg2-draft/implnote.html#ArcConversionEndpointToCenter>

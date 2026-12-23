@@ -15,6 +15,7 @@ pub mod filter;
 pub mod font;
 pub mod grid;
 pub mod image;
+pub mod path;
 mod property;
 pub mod shape;
 pub mod svg;

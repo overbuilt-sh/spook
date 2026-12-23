@@ -3,7 +3,7 @@
 use super::Side::{self, Both, Height, Width};
 use super::animated::{self, Kind};
 use super::list::{self, ListKind};
-use super::{queries, values};
+use super::{path, queries, values};
 use crate::html::elements::{COMMON, CROSS_ORIGIN, LINK_PARTS, REFERRER_POLICY, REL_LIST};
 use crate::html::handlers;
 use crate::webidl::Member::{self, Animated, Attr, Const, Get, Method, Reflect};
@@ -269,7 +269,11 @@ pub const USE: Interface = interface("SVGUseElement")
     ])
     .mixins(&[HREF]);
 pub const SWITCH: Interface = interface("SVGSwitchElement").extends("SVGGraphicsElement");
-pub const PATH: Interface = interface("SVGPathElement").extends("SVGGeometryElement");
+pub const PATH: Interface = interface("SVGPathElement").extends("SVGGeometryElement").members(&[
+    Method("getPathData", 0, path::get),
+    Method("setPathData", 1, path::set),
+    Method("getPathSegmentAtLength", 1, path::segment_at),
+]);
 pub const RECTANGLE: Interface = interface("SVGRectElement").extends("SVGGeometryElement").members(&[
     length("x", Width, "0", true),
     length("y", Height, "0", true),

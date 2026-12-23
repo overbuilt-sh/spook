@@ -345,6 +345,7 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 comma(&mut body)?;
             }
             let Token::String(data) = body.next()? else { return None };
+            super::path::checked(data)?;
             BasicShape::Path { even_odd: even_odd.unwrap_or(false), data: data.as_str().into() }
         }
         "shape" => return shape(body),

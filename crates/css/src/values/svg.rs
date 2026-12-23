@@ -5,7 +5,7 @@
 //! from what they are at first.
 
 use super::property::{Value, color, keyword, length, non_negative_length, number};
-use super::{Color, Length, LengthPercentage};
+use super::{Color, Length, LengthPercentage, path};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -420,7 +420,11 @@ fn path(mut cursor: Cursor) -> Option<SvgValue<Length>> {
     }
     body.trim();
     let [Token::String(data)] = body.tokens() else { return None };
-    Some(SvgValue::Path { even_odd: false, data: data.as_str().into() })
+    let segments = path::checked(data)?;
+    Some(match segments.is_empty() {
+        true => SvgValue::Word("none"),
+        false => SvgValue::Path { even_odd: false, data: path::text(&segments).into() },
+    })
 }
 
 /// The `d` attribute, which has no `path()` around it.
@@ -559,7 +563,13 @@ impl SvgStyle {
                 format!("url({}) {}", (write.string)(address), color(other))
             }
             Some(SvgValue::Url(address)) => format!("url({})", (write.string)(address)),
-            Some(SvgValue::Path { data, .. }) => format!("path({})", (write.string)(data)),
+            Some(SvgValue::Path { data, .. }) => {
+                let segments = path::absolute(path::segments(data));
+                match segments.is_empty() {
+                    true => "none".to_owned(),
+                    false => format!("path({})", (write.string)(&path::text(&segments))),
+                }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ pub mod animated;
 pub mod elements;
 pub mod filters;
 pub mod list;
+pub mod path;
 pub mod queries;
 pub mod values;
 
