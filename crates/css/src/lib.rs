@@ -19,4 +19,5 @@ pub use syntax::{Stylesheet, parse_stylesheet};
 pub use values::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float, FontFamily, FontStyle,
     LengthPercentage, LineHeight, ListStyle, Overflow, Position, Size, TextAlign, VerticalAlign, WhiteSpace,
+    grid,
 };

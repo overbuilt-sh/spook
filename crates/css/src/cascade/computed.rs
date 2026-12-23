@@ -1,5 +1,6 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
+use crate::values::grid::{GridLine, GridStyle};
 use crate::values::{
     BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
     LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, Value,
@@ -69,9 +70,9 @@ pub struct ComputedStyle {
     pub(super) custom: CustomProperties,
     // Not inherited.
     pub display: Display,
-    /// Whether children become blocks, as they do in a flex container.
+    /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
-    /// Whether this is itself a child of a flex container.
+    /// Whether this is itself a child of a flex or grid container.
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
@@ -108,22 +109,26 @@ pub struct ComputedStyle {
     /// `top`, `right`, `bottom` and `left`.
     pub inset: Edges<Size>,
     pub flex: FlexStyle,
+    /// Shared, as most elements have nothing to do with grids.
+    pub grid: Rc<GridStyle>,
 }
 
 thread_local! {
     /// Parts of the initial style that would otherwise be allocated for every
     /// element.
-    static SHARED: (Rc<[FontFamily]>, CustomProperties) = (Rc::new([FontFamily::Serif]), Rc::default());
+    static SHARED: (Rc<[FontFamily]>, CustomProperties, Rc<GridStyle>) =
+        (Rc::new([FontFamily::Serif]), Rc::default(), Rc::default());
 }
 
 impl Default for ComputedStyle {
     fn default() -> Self {
+        let (font_family, custom, grid) = SHARED.with(Clone::clone);
         Self {
             color: Color::BLACK,
             font_size: 16.0,
             font_weight: 400,
             font_style: FontStyle::Normal,
-            font_family: SHARED.with(|(families, _)| families.clone()),
+            font_family,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
@@ -133,7 +138,7 @@ impl Default for ComputedStyle {
             pointer_events: true,
             underline: false,
             line_through: false,
-            custom: SHARED.with(|(_, custom)| custom.clone()),
+            custom,
             display: Display::Inline,
             blockifies: false,
             is_item: false,
@@ -164,6 +169,7 @@ impl Default for ComputedStyle {
             border_box: false,
             inset: Edges::all(Size::Auto),
             flex: FlexStyle::default(),
+            grid,
         }
     }
 }
@@ -324,7 +330,7 @@ impl ComputedStyle {
             style.display = display;
         }
         style.blockifies = match style.display {
-            Display::Flex | Display::InlineFlex => true,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
             Display::Contents => parent.blockifies,
             _ => false,
         };
@@ -535,9 +541,40 @@ impl ComputedStyle {
             (Longhand::AlignItems, Value::Align(align)) => self.flex.align_items = *align,
             (Longhand::AlignSelf, Value::Align(align)) => self.flex.align_self = Some(*align),
             (Longhand::AlignSelf, Value::Auto) => self.flex.align_self = None,
+            (Longhand::JustifyItems, Value::Align(align)) => self.flex.justify_items = *align,
+            (Longhand::JustifySelf, Value::Align(align)) => self.flex.justify_self = Some(*align),
+            (Longhand::JustifySelf, Value::Auto) => self.flex.justify_self = None,
+            (Longhand::GridTemplateColumns, Value::GridTemplate(template)) => {
+                self.grid_mut().columns = template.map(&|l| context.length(l, font_size));
+            }
+            (Longhand::GridTemplateRows, Value::GridTemplate(template)) => {
+                self.grid_mut().rows = template.map(&|l| context.length(l, font_size));
+            }
+            (Longhand::GridTemplateAreas, Value::GridAreas(areas)) => {
+                self.grid_mut().areas = (**areas).clone();
+            }
+            (Longhand::GridAutoColumns, Value::GridTracks(tracks)) => {
+                self.grid_mut().auto_columns =
+                    tracks.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+            }
+            (Longhand::GridAutoRows, Value::GridTracks(tracks)) => {
+                self.grid_mut().auto_rows =
+                    tracks.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+            }
+            (Longhand::GridAutoFlow, Value::GridFlow { by_column, dense }) => {
+                let grid = self.grid_mut();
+                (grid.by_column, grid.dense) = (*by_column, *dense);
+            }
+            (Longhand::GridLine(edge), Value::GridLine(line)) => {
+                *grid_edge(self.grid_mut(), edge) = line.clone();
+            }
             // The parser never pairs a property with another property's value.
             _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
         }
+    }
+
+    fn grid_mut(&mut self) -> &mut GridStyle {
+        Rc::make_mut(&mut self.grid)
     }
 
     fn copy(&mut self, property: Longhand, from: &Self) {
@@ -607,6 +644,27 @@ impl ComputedStyle {
             Longhand::ColumnGap => self.flex.column_gap = from.flex.column_gap.clone(),
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
+            Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
+            Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
+            Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),
+            Longhand::GridTemplateRows => self.grid_mut().rows = from.grid.rows.clone(),
+            Longhand::GridTemplateAreas => self.grid_mut().areas = from.grid.areas.clone(),
+            Longhand::GridAutoColumns => self.grid_mut().auto_columns = from.grid.auto_columns.clone(),
+            Longhand::GridAutoRows => self.grid_mut().auto_rows = from.grid.auto_rows.clone(),
+            Longhand::GridAutoFlow => {
+                let grid = self.grid_mut();
+                (grid.by_column, grid.dense) = (from.grid.by_column, from.grid.dense);
+            }
+            Longhand::GridLine(edge) => {
+                let line = grid_edge(&mut (*from.grid).clone(), edge).clone();
+                *grid_edge(self.grid_mut(), edge) = line;
+            }
         }
     }
+}
+
+/// Edges count as in [`Longhand::GridLine`].
+fn grid_edge(grid: &mut GridStyle, edge: u8) -> &mut GridLine {
+    let lines = if edge < 2 { &mut grid.row } else { &mut grid.column };
+    &mut lines[usize::from(edge % 2)]
 }

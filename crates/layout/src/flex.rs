@@ -82,7 +82,7 @@ struct Container<'a> {
 }
 
 /// Space before the first of `count` things, and extra space between them.
-fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
+pub fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
     let n = count as f32;
     match how {
         Distribute::Center => (free / 2.0, 0.0),
@@ -118,10 +118,10 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 }
 
 /// Whether being given a height changes anything inside a box.
-fn height_matters(node: &BoxNode) -> bool {
+pub fn height_matters(node: &BoxNode) -> bool {
     match &node.content {
         BoxContent::Inlines(_) => false,
-        BoxContent::Flex(_) => true,
+        BoxContent::Flex(_) | BoxContent::Grid(_) => true,
         BoxContent::Blocks(blocks) => {
             blocks.iter().filter(|b| !b.style.position.leaves_flow()).any(|block| {
                 let style = &block.style;
@@ -279,7 +279,9 @@ impl Layout<'_> {
             (vertical, height, &style.height, &style.min_height, &style.width)
         };
         let align = style.flex.align_self.unwrap_or(container.style.flex.align_items);
-        let stretch = align == Align::Stretch && *cross_size == Size::Auto && cross.auto == [false; 2];
+        let stretch = matches!(align, Align::Stretch | Align::Normal)
+            && *cross_size == Size::Auto
+            && cross.auto == [false; 2];
 
         if !row {
             // Heights depend on the width, so that comes first.
@@ -330,7 +332,7 @@ impl Layout<'_> {
         }
     }
 
-    fn measure(&self, node: &BoxNode, space: Space) -> Measured {
+    pub fn measure(&self, node: &BoxNode, space: Space) -> Measured {
         if let Some((_, measured)) = node.cache.measured.borrow().iter().find(|(s, _)| *s == space) {
             return *measured;
         }
@@ -470,7 +472,7 @@ fn align_cross(item: &mut Item, line: f32, ascent: f32) {
         0.0
     } else {
         match item.align {
-            Align::Stretch | Align::Start => 0.0,
+            Align::Normal | Align::Stretch | Align::Start => 0.0,
             Align::Center => spare / 2.0,
             Align::End => spare,
             Align::Baseline => match ascent {

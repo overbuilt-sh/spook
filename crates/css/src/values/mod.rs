@@ -2,6 +2,7 @@
 
 mod calc;
 mod color;
+pub mod grid;
 mod property;
 
 pub use color::Color;
@@ -114,6 +115,8 @@ pub enum Display {
     ListItem,
     Flex,
     InlineFlex,
+    Grid,
+    InlineGrid,
     /// No box of its own; children take its place.
     Contents,
 }
@@ -125,6 +128,7 @@ impl Display {
         match self {
             Self::Inline | Self::InlineBlock => Self::Block,
             Self::InlineFlex => Self::Flex,
+            Self::InlineGrid => Self::Grid,
             other => other,
         }
     }
@@ -264,7 +268,7 @@ impl WhiteSpace {
     }
 }
 
-/// Properties of flex containers and their items.
+/// Properties of flex containers and their items. Grids share most of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlexStyle {
     pub column: bool,
@@ -273,10 +277,12 @@ pub struct FlexStyle {
     pub justify_content: Distribute,
     pub align_content: Distribute,
     pub align_items: Align,
+    pub justify_items: Align,
     pub row_gap: LengthPercentage,
     pub column_gap: LengthPercentage,
     /// `None` is `auto`: the container decides.
     pub align_self: Option<Align>,
+    pub justify_self: Option<Align>,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Size,
@@ -289,12 +295,14 @@ impl Default for FlexStyle {
             column: false,
             reverse: false,
             wrap: FlexWrap::NoWrap,
-            justify_content: Distribute::Start,
+            justify_content: Distribute::Stretch,
             align_content: Distribute::Stretch,
-            align_items: Align::Stretch,
+            align_items: Align::Normal,
+            justify_items: Align::Normal,
             row_gap: LengthPercentage::ZERO,
             column_gap: LengthPercentage::ZERO,
             align_self: None,
+            justify_self: None,
             grow: 0.0,
             shrink: 1.0,
             basis: Size::Auto,
@@ -313,6 +321,8 @@ pub enum FlexWrap {
 /// How one item sits in the space it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
+    /// Like `stretch`, except that pictures in a grid keep their size.
+    Normal,
     Stretch,
     Start,
     Center,

@@ -20,12 +20,13 @@ pub struct BoxNode {
     pub cache: Cache,
 }
 
-/// A block container holds either blocks or inline content, never both. A flex
-/// container only holds items.
+/// A block container holds either blocks or inline content, never both. A flex or
+/// grid container only holds items.
 pub enum BoxContent {
     Blocks(Vec<Rc<BoxNode>>),
     Inlines(Vec<InlineItem>),
     Flex(Vec<Rc<BoxNode>>),
+    Grid(Vec<Rc<BoxNode>>),
 }
 
 pub enum InlineItem {
@@ -106,7 +107,7 @@ impl Builder<'_> {
             _ => style,
         };
         let mut items = Vec::new();
-        let mut flex = matches!(style.display, Display::Flex | Display::InlineFlex);
+        let mut flex = holds_items(style.display);
         let replaced = self.replaced(id);
         if replaced.is_some() {
             flex = false;
@@ -122,7 +123,10 @@ impl Builder<'_> {
         let content = if flex {
             let mut items = wrap_inlines(items, style);
             items.sort_by_key(|item| item.style.flex.order);
-            BoxContent::Flex(items)
+            match style.display {
+                Display::Grid | Display::InlineGrid => BoxContent::Grid(items),
+                _ => BoxContent::Flex(items),
+            }
         } else {
             contents(items, style)
         };
@@ -209,10 +213,10 @@ impl Builder<'_> {
                     open.pop();
                     items.push(Item::Inline(InlineItem::Close { end: true }));
                 }
-                Display::InlineBlock | Display::InlineFlex => {
+                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
                     items.push(Item::Inline(InlineItem::Atomic(self.container(child, style).into())));
                 }
-                Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex => {
+                Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex | Display::Grid => {
                     items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
                     let block = self.container(child, style);
                     items.push(Item::Block(open.iter().rev().fold(block, |b, (_, s)| carry(b, s)).into()));
@@ -260,6 +264,11 @@ impl Builder<'_> {
             _ => format!("{index}."),
         })
     }
+}
+
+/// Whether all children of a box become items.
+fn holds_items(display: Display) -> bool {
+    matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
 }
 
 fn alphabetic(index: i32, first: u8) -> String {
@@ -328,7 +337,7 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
 fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>> {
     let mut anonymous = ComputedStyle::inheriting(parent);
     anonymous.display = Display::Block;
-    anonymous.ellipsis = parent.ellipsis && !matches!(parent.display, Display::Flex | Display::InlineFlex);
+    anonymous.ellipsis = parent.ellipsis && !holds_items(parent.display);
     let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();

@@ -2,6 +2,7 @@
 //! cascade only ever sees longhands.
 
 use super::calc;
+use super::grid::{self, Areas, GridLine, Template, Track};
 use super::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
     LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
@@ -57,6 +58,16 @@ pub enum Longhand {
     RowGap,
     ColumnGap,
     Order,
+    JustifyItems,
+    JustifySelf,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridTemplateAreas,
+    GridAutoColumns,
+    GridAutoRows,
+    GridAutoFlow,
+    /// Row start and end, then column start and end.
+    GridLine(u8),
     Inset(u8),
     Position,
     ZIndex,
@@ -127,6 +138,14 @@ pub enum Value {
     FlexWrap(FlexWrap),
     Align(Align),
     Distribute(Distribute),
+    GridTemplate(Rc<Template<Length>>),
+    GridTracks(Rc<[Track<Length>]>),
+    GridAreas(Rc<Areas>),
+    GridFlow {
+        by_column: bool,
+        dense: bool,
+    },
+    GridLine(GridLine),
 }
 
 /// A whole declaration that waits for its `var()`s.
@@ -142,6 +161,10 @@ pub struct Declaration {
     pub value: Value,
     pub important: bool,
 }
+
+const GRID_TEMPLATE: [Longhand; 3] =
+    [Longhand::GridTemplateRows, Longhand::GridTemplateColumns, Longhand::GridTemplateAreas];
+const GRID_AUTO: [Longhand; 3] = [Longhand::GridAutoRows, Longhand::GridAutoColumns, Longhand::GridAutoFlow];
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
@@ -194,6 +217,14 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "flex" => flex(cursor),
         "flex-flow" => flex_flow(cursor),
         "gap" | "grid-gap" => gap(cursor),
+        "place-content" => place(cursor, &targets, distribute),
+        "place-items" | "place-self" => place(cursor, &targets, align),
+        "grid-row" | "grid-column" | "grid-area" => {
+            let lines = grid::grid_lines(cursor, targets.len());
+            lines.map(|lines| targets.into_iter().zip(lines.into_iter().map(Value::GridLine)).collect())
+        }
+        "grid-template" => grid::whole(cursor).map(grid_whole),
+        "grid" => grid_shorthand(cursor),
         "background" => background(cursor),
         "font" => font(cursor),
         "list-style" => list_style_shorthand(cursor),
@@ -328,6 +359,26 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "row-gap" | "grid-row-gap" => vec![Longhand::RowGap],
         "column-gap" | "grid-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
+        "justify-items" => vec![Longhand::JustifyItems],
+        "justify-self" => vec![Longhand::JustifySelf],
+        "place-content" => vec![Longhand::AlignContent, Longhand::JustifyContent],
+        "place-items" => vec![Longhand::AlignItems, Longhand::JustifyItems],
+        "place-self" => vec![Longhand::AlignSelf, Longhand::JustifySelf],
+        "grid-template-columns" => vec![Longhand::GridTemplateColumns],
+        "grid-template-rows" => vec![Longhand::GridTemplateRows],
+        "grid-template-areas" => vec![Longhand::GridTemplateAreas],
+        "grid-auto-columns" => vec![Longhand::GridAutoColumns],
+        "grid-auto-rows" => vec![Longhand::GridAutoRows],
+        "grid-auto-flow" => vec![Longhand::GridAutoFlow],
+        "grid-row-start" => vec![Longhand::GridLine(0)],
+        "grid-row-end" => vec![Longhand::GridLine(1)],
+        "grid-column-start" => vec![Longhand::GridLine(2)],
+        "grid-column-end" => vec![Longhand::GridLine(3)],
+        "grid-row" => vec![Longhand::GridLine(0), Longhand::GridLine(1)],
+        "grid-column" => vec![Longhand::GridLine(2), Longhand::GridLine(3)],
+        "grid-area" => [0, 2, 1, 3].map(Longhand::GridLine).to_vec(),
+        "grid-template" => GRID_TEMPLATE.to_vec(),
+        "grid" => GRID_TEMPLATE.into_iter().chain(GRID_AUTO).collect(),
         "position" => vec![Longhand::Position],
         "clip" => vec![Longhand::Clip],
         "z-index" => vec![Longhand::ZIndex],
@@ -497,7 +548,22 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::RowGap | Longhand::ColumnGap => gap_length(&mut cursor)?,
         Longhand::JustifyContent | Longhand::AlignContent => distribute(&mut cursor)?,
         Longhand::AlignItems => align(&mut cursor)?,
-        Longhand::AlignSelf => {
+        Longhand::JustifyItems => {
+            keyword(&mut cursor, &[("legacy", Value::Align(Align::Normal))]).or_else(|| align(&mut cursor))?
+        }
+        Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {
+            Value::GridTemplate(grid::template(&mut cursor)?.into())
+        }
+        Longhand::GridTemplateAreas => Value::GridAreas(grid::areas(&mut cursor)?.into()),
+        Longhand::GridAutoColumns | Longhand::GridAutoRows => {
+            Value::GridTracks(grid::auto_tracks(&mut cursor)?.into())
+        }
+        Longhand::GridAutoFlow => {
+            let (by_column, dense) = grid::flow(&mut cursor)?;
+            Value::GridFlow { by_column, dense }
+        }
+        Longhand::GridLine(_) => Value::GridLine(grid::grid_line(&mut cursor)?),
+        Longhand::AlignSelf | Longhand::JustifySelf => {
             keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| align(&mut cursor))?
         }
     };
@@ -683,6 +749,10 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
 }
 
 fn non_negative(cursor: &mut Cursor) -> Option<Value> {
+    non_negative_length(cursor).map(Value::Length)
+}
+
+pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     let mut ahead = *cursor;
     let length = length(&mut ahead)?;
     // Math functions are clamped later instead.
@@ -701,7 +771,7 @@ fn non_negative(cursor: &mut Cursor) -> Option<Value> {
         return None;
     }
     *cursor = ahead;
-    Some(Value::Length(length))
+    Some(length)
 }
 
 fn radius(cursor: &mut Cursor) -> Option<Length> {
@@ -865,6 +935,59 @@ fn gap(mut cursor: Cursor) -> Parsed {
     cursor.is_empty().then(|| vec![(Longhand::RowGap, row), (Longhand::ColumnGap, column)])
 }
 
+/// Two alignments, or one for both directions.
+fn place(mut cursor: Cursor, targets: &[Longhand], parse: fn(&mut Cursor) -> Option<Value>) -> Parsed {
+    let value = |cursor: &mut Cursor| keyword(cursor, &[("auto", Value::Auto)]).or_else(|| parse(cursor));
+    let first = value(&mut cursor)?;
+    cursor.skip_whitespace();
+    let second = if cursor.is_empty() { first.clone() } else { value(&mut cursor)? };
+    let takes_auto = targets[0] == Longhand::AlignSelf;
+    let valid = cursor.is_empty() && (takes_auto || (first != Value::Auto && second != Value::Auto));
+    valid.then(|| targets.iter().copied().zip([first, second]).collect())
+}
+
+fn grid_whole(whole: grid::Whole) -> Vec<(Longhand, Value)> {
+    vec![
+        (Longhand::GridTemplateRows, Value::GridTemplate(whole.rows.into())),
+        (Longhand::GridTemplateColumns, Value::GridTemplate(whole.columns.into())),
+        (Longhand::GridTemplateAreas, Value::GridAreas(whole.areas.into())),
+    ]
+}
+
+/// <https://drafts.csswg.org/css-grid/#grid-shorthand>
+fn grid_shorthand(cursor: Cursor) -> Parsed {
+    if let Some(whole) = grid::whole(cursor) {
+        let mut values = grid_whole(whole);
+        values.extend(GRID_AUTO.map(|property| (property, Value::Initial)));
+        return Some(values);
+    }
+    let mut after = cursor;
+    let mut before = after.take_until(|t| *t == Token::Delim('/'));
+    after.next()?;
+    let mut by_row = before;
+    let by_column = grid::auto_flow(&mut by_row).is_none();
+    // The side with `auto-flow` has implicit tracks, the other a template.
+    let (mut auto, fixed) = if by_column { (after, &mut before) } else { (before, &mut after) };
+    let dense = grid::auto_flow(&mut auto)?;
+    let tracks = if auto.is_empty() {
+        Value::Initial
+    } else {
+        Value::GridTracks(grid::auto_tracks(&mut auto).filter(|_| auto.is_empty())?.into())
+    };
+    let template = Value::GridTemplate(grid::template(fixed).filter(|_| fixed.is_empty())?.into());
+    let pair = |value, by_column| if by_column { (Value::Initial, value) } else { (value, Value::Initial) };
+    let (auto_rows, auto_columns) = pair(tracks, by_column);
+    let (rows, columns) = pair(template, !by_column);
+    Some(vec![
+        (Longhand::GridTemplateRows, rows),
+        (Longhand::GridTemplateColumns, columns),
+        (Longhand::GridTemplateAreas, Value::Initial),
+        (Longhand::GridAutoRows, auto_rows),
+        (Longhand::GridAutoColumns, auto_columns),
+        (Longhand::GridAutoFlow, Value::GridFlow { by_column, dense }),
+    ])
+}
+
 /// Skips the words that refine an alignment. They are not supported, but the
 /// alignment they refine is.
 fn skip_modifier(cursor: &mut Cursor) {
@@ -878,10 +1001,12 @@ fn align(cursor: &mut Cursor) -> Option<Value> {
     keyword(
         cursor,
         &[
-            ("normal", Value::Align(Align::Stretch)),
+            ("normal", Value::Align(Align::Normal)),
             ("stretch", Value::Align(Align::Stretch)),
             ("start", Value::Align(Align::Start)),
             ("self-start", Value::Align(Align::Start)),
+            ("left", Value::Align(Align::Start)),
+            ("right", Value::Align(Align::End)),
             ("flex-start", Value::Align(Align::Start)),
             ("center", Value::Align(Align::Center)),
             ("end", Value::Align(Align::End)),
@@ -913,7 +1038,7 @@ fn distribute(cursor: &mut Cursor) -> Option<Value> {
     )
 }
 
-/// Grid and table containers are laid out as plain blocks for now.
+/// Tables are laid out as plain blocks for now.
 fn display(mut cursor: Cursor) -> Option<Value> {
     let mut words = Vec::new();
     while let Some(token) = cursor.next() {
@@ -929,13 +1054,13 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline" => Display::Inline,
         "flex" | "block flex" => Display::Flex,
         "inline-flex" | "inline flex" => Display::InlineFlex,
-        "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
+        "grid" | "block grid" => Display::Grid,
+        "inline-grid" | "inline grid" => Display::InlineGrid,
+        "inline-block" | "inline-table" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,
-        "block" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
-        | "table-header-group" | "table-footer-group" | "table-caption" | "block grid" | "block flow" => {
-            Display::Block
-        }
+        "block" | "table" | "table-row" | "table-cell" | "table-row-group" | "table-header-group"
+        | "table-footer-group" | "table-caption" | "block flow" => Display::Block,
         "table-column" | "table-column-group" => Display::None,
         _ => return None,
     }))

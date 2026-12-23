@@ -221,6 +221,7 @@ impl Layout<'_> {
         let mut contents = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, fixed_height, (min_height, max_height)),
+            BoxContent::Grid(items) => self.grid(items, style, width, fixed_height, (min_height, max_height)),
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
@@ -356,7 +357,7 @@ impl Layout<'_> {
                     }
                 }
             }
-            BoxContent::Flex(_) => through = false,
+            BoxContent::Flex(_) | BoxContent::Grid(_) => through = false,
         }
         let margins = Margins { top, bottom, through, floats };
         node.cache.margins.set(Some((situation, margins)));
@@ -571,6 +572,7 @@ impl Layout<'_> {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },
+            (BoxContent::Grid(items), _) => self.grid_width(items, &node.style, intrinsic),
             (BoxContent::Flex(items), _) => {
                 let flex = &node.style.flex;
                 if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
@@ -656,7 +658,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || style.overflow_x.scrolls()
         || style.overflow_y.scrolls()
         || node.replaced.is_some()
-        || matches!(node.content, BoxContent::Flex(_))
+        || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a

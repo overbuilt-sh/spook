@@ -321,6 +321,75 @@ fn clearance_and_new_contexts() {
     assert_eq!(texts(&css, html)[0][..2], [50.0, 15.0]);
 }
 
+/// The boxes of all `<i>` in a grid 200 pixels wide.
+fn grid(css: &str, items: usize) -> Vec<[f32; 4]> {
+    let html: String = (0..items).map(|i| format!("<i id=t{i}>aa</i>")).collect();
+    let css = format!("#g{{display:grid;{css}");
+    (0..items).map(|i| boxes(&css, &format!("<div id=g>{html}</div>"), &format!("t{i}"))[0]).collect()
+}
+
+#[test]
+fn grid_tracks() {
+    let columns = |css: &str, items| -> Vec<[f32; 2]> {
+        grid(&format!("grid-template-columns:{css}}}"), items).iter().map(|b| [b[0], b[2]]).collect()
+    };
+    assert_eq!(columns("50px 25% 1fr", 3), [[0.0, 50.0], [50.0, 50.0], [100.0, 100.0]]);
+    assert_eq!(columns("1fr 3fr", 2), [[0.0, 50.0], [50.0, 150.0]]);
+    assert_eq!(columns("auto 1fr", 2), [[0.0, 20.0], [20.0, 180.0]]);
+    assert_eq!(columns("auto auto", 2), [[0.0, 100.0], [100.0, 100.0]]);
+    assert_eq!(columns("minmax(120px,1fr) 1fr", 2), [[0.0, 120.0], [120.0, 80.0]]);
+    assert_eq!(columns("fit-content(10px) min-content", 2), [[0.0, 20.0], [20.0, 20.0]]);
+    assert_eq!(columns("repeat(2,30px)", 3), [[0.0, 30.0], [30.0, 30.0], [0.0, 30.0]]);
+    let gap = ";column-gap:10px";
+    let fill = format!("repeat(auto-fill,minmax(60px,1fr)){gap}");
+    assert_eq!(columns(&fill, 2), [[0.0, 60.0], [70.0, 60.0]]);
+    let fit = format!("repeat(auto-fit,minmax(60px,1fr)){gap}");
+    assert_eq!(columns(&fit, 2), [[0.0, 95.0], [105.0, 95.0]]);
+}
+
+#[test]
+fn grid_placement() {
+    let base = "grid-template-columns:repeat(4,50px);grid-auto-rows:20px}";
+    let place = |css: &str| {
+        let boxes = grid(&format!("{base}{css}"), 3);
+        boxes.iter().map(|b| [b[0] / 50.0, b[1] / 20.0, b[2] / 50.0, b[3] / 20.0]).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        place("#t0{grid-column:2/4}"),
+        [[1.0, 0.0, 2.0, 1.0], [3.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 1.0]]
+    );
+    assert_eq!(place("#t0{grid-area:1/-2/span 2/-1}")[..2], [[3.0, 0.0, 1.0, 2.0], [0.0, 0.0, 1.0, 1.0]]);
+    assert_eq!(
+        place("#t0{grid-column:span 3} #t1{grid-column:span 2}")[1..],
+        [[0.0, 1.0, 2.0, 1.0], [2.0, 1.0, 1.0, 1.0]]
+    );
+    assert_eq!(
+        place("#g{grid-auto-flow:dense} #t0{grid-column:span 3} #t1{grid-column:span 2}")[2],
+        [3.0, 0.0, 1.0, 1.0]
+    );
+    // Named areas and lines, and a row before the first.
+    let areas = "#g{grid-template-areas:'a a . b' 'c c c b'} #t0{grid-area:b} #t1{grid-area:c} #t2{grid-row:-4;grid-column:b-start}";
+    assert_eq!(place(areas), [[3.0, 1.0, 1.0, 2.0], [0.0, 2.0, 3.0, 1.0], [3.0, 0.0, 1.0, 1.0]]);
+}
+
+#[test]
+fn grid_alignment() {
+    let place = |css: &str| grid(&format!("height:100px;grid-template:50px / 100px;{css}}}"), 1)[0];
+    assert_eq!(place(""), [0.0, 0.0, 100.0, 50.0]);
+    assert_eq!(place("place-items:center end"), [80.0, 15.0, 20.0, 20.0]);
+    assert_eq!(place("place-content:center"), [50.0, 25.0, 100.0, 50.0]);
+    assert_eq!(place("grid-template:auto / auto"), [0.0, 0.0, 200.0, 100.0]);
+    // A shrink-to-fit grid is as wide as its tracks.
+    assert_eq!(
+        boxes(
+            "#t{display:inline-grid;grid:auto/auto 30px;gap:5px}",
+            "<div id=t><i>aaa</i><i>b</i></div>",
+            "t"
+        )[0][2],
+        65.0
+    );
+}
+
 #[test]
 fn page_height() {
     assert_eq!(run("", "a").1.height, 100.0);

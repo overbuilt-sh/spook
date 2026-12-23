@@ -87,7 +87,7 @@ fn kind(fragment: &Fragment) -> Kind {
         _ if style.is_item => Kind::Atomic,
         _ if style.float != Float::None => Kind::Float,
         (_, Display::Inline) => Kind::Inline,
-        (_, Display::InlineBlock | Display::InlineFlex) => Kind::Atomic,
+        (_, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid) => Kind::Atomic,
         _ => Kind::Block,
     }
 }

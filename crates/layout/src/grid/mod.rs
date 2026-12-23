@@ -1,0 +1,478 @@
+//! Grids: <https://drafts.csswg.org/css-grid/>
+//!
+//! Known gaps: subgrids and masonry layout.
+
+mod place;
+mod tracks;
+
+use crate::Rect;
+use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, inset};
+use crate::boxes::BoxNode;
+use crate::flex::{distribute, height_matters};
+use crate::position::{placeholder, relative_offset};
+use place::{Explicit, Place, Placement, place};
+use spook_css::grid::{Breadth, GridLine, GridStyle, MAX_TRACKS, Template, Track};
+use spook_css::{Align, ComputedStyle, Distribute, LengthPercentage, Position, Size};
+use std::ops::Range;
+use std::rc::Rc;
+use tracks::{Demand, Room, size_tracks};
+
+/// Tracks with their positions, each a start and an end.
+struct Lanes {
+    tracks: Vec<[f32; 2]>,
+    /// From the first line to the last.
+    size: f32,
+}
+
+impl Lanes {
+    fn new(sizes: &[f32], collapsed: &[bool], gap: f32, how: Distribute, room: Option<f32>) -> Self {
+        let count = collapsed.iter().filter(|c| !**c).count();
+        let size = sizes.iter().sum::<f32>() + gap * count.saturating_sub(1) as f32;
+        let (mut at, between) = distribute(how, room.map_or(0.0, |room| room - size), count);
+        let mut tracks = Vec::with_capacity(sizes.len());
+        let mut started = false;
+        for (size, collapsed) in sizes.iter().zip(collapsed) {
+            if !collapsed {
+                at += if started { gap + between } else { 0.0 };
+                started = true;
+            }
+            tracks.push([at, at + size]);
+            at += size;
+        }
+        Self { tracks, size }
+    }
+
+    fn span(&self, range: &Range<usize>) -> [f32; 2] {
+        [self.tracks[range.start][0], self.tracks[range.end - 1][1]]
+    }
+
+    fn length(&self, range: &Range<usize>) -> f32 {
+        let [start, end] = self.span(range);
+        end - start
+    }
+}
+
+/// How often `repeat(auto-fill)` fits. `least` is whether to fill the space
+/// rather than stay inside it.
+fn repetitions(template: &Template<LengthPercentage>, room: Option<f32>, gap: f32, least: bool) -> usize {
+    let (Some(repeated), Some(room)) = (&template.repeated, room) else { return 1 };
+    let size = |track: &Track<LengthPercentage>| {
+        let fixed = |breadth: &Breadth<LengthPercentage>| match breadth {
+            Breadth::Fixed(length) => Some(length.resolve(room)),
+            _ => None,
+        };
+        let (min, max) = (fixed(&track.min), fixed(&track.max));
+        max.map(|max| max.max(min.unwrap_or(0.0))).or(min).unwrap_or(0.0) + gap
+    };
+    let others = template.before.tracks.iter().chain(&template.after.tracks).map(size).sum::<f32>();
+    let one = repeated.section.tracks.iter().map(size).sum::<f32>().max(1.0);
+    let count = (room + gap - others) / one;
+    let count = if least { (count - 0.001).ceil() } else { (count + 0.001).floor() };
+    (count.max(1.0) as usize).min(MAX_TRACKS)
+}
+
+/// The sizing functions of all tracks, those outside the template included.
+fn all_tracks(
+    explicit: &Explicit,
+    auto: &[Track<LengthPercentage>],
+    before: usize,
+    count: usize,
+) -> Vec<Track<LengthPercentage>> {
+    let implicit = |index: i32| match auto.len() {
+        0 => Track::AUTO,
+        n => auto[index.rem_euclid(n as i32) as usize].clone(),
+    };
+    let known = explicit.tracks.len() as i32;
+    let track = |index: usize| match index as i32 - before as i32 {
+        index if index < 0 => implicit(index),
+        index if index < known => explicit.tracks[index as usize].clone(),
+        index => implicit(index - known),
+    };
+    (0..count).map(track).collect()
+}
+
+/// Which tracks vanish because `auto-fit` made them and nothing uses them.
+fn collapsed(explicit: &Explicit, before: usize, count: usize, places: &[Place], axis: usize) -> Vec<bool> {
+    let range = explicit.collapsing.start + before..explicit.collapsing.end + before;
+    let mut collapsed: Vec<bool> = (0..count).map(|index| range.contains(&index)).collect();
+    if !range.is_empty() {
+        for place in places {
+            collapsed[place[axis].clone()].fill(false);
+        }
+    }
+    collapsed
+}
+
+struct Item<'a> {
+    index: usize,
+    node: &'a Rc<BoxNode>,
+    place: Place,
+    align: Align,
+    justify: Align,
+}
+
+/// Everything about a grid that does not depend on its size.
+struct Grid<'a> {
+    items: Vec<Item<'a>>,
+    rows: Explicit,
+    columns: Explicit,
+    placement: Placement,
+}
+
+fn lines(style: &GridStyle) -> [&[GridLine; 2]; 2] {
+    [&style.row, &style.column]
+}
+
+impl<'a> Grid<'a> {
+    fn new(nodes: &'a [Rc<BoxNode>], style: &ComputedStyle, repeats: [usize; 2]) -> Self {
+        let grid = &style.grid;
+        let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true);
+        let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false);
+        let inside = || nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
+        let wanted: Vec<_> = inside().map(|(_, node)| lines(&node.style.grid)).collect();
+        let mut placement = place(&wanted, [&rows, &columns], grid.by_column, grid.dense);
+        let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
+            let own = &node.style.flex;
+            let replaced = node.replaced.is_some();
+            // Pictures do not stretch unless they are told to.
+            let used = |align| if align == Align::Normal && replaced { Align::Start } else { align };
+            Item {
+                index,
+                node,
+                place,
+                align: used(own.align_self.unwrap_or(style.flex.align_items)),
+                justify: used(own.justify_self.unwrap_or(style.flex.justify_items)),
+            }
+        });
+        Self { items: items.collect(), rows, columns, placement }
+    }
+
+    fn collapsed(&self, axis: usize) -> Vec<bool> {
+        let explicit = if axis == 0 { &self.rows } else { &self.columns };
+        let places: Vec<Place> = self.items.iter().map(|item| item.place.clone()).collect();
+        collapsed(explicit, self.placement.before[axis], self.placement.count[axis], &places, axis)
+    }
+}
+
+/// Whether an item's automatic least size is that of its content:
+/// <https://drafts.csswg.org/css-grid/#min-size-auto>
+fn needs_content(tracks: &[Track<LengthPercentage>], span: &Range<usize>) -> bool {
+    let spanned = &tracks[span.clone()];
+    let flexible = |track: &Track<_>| matches!(track.max, Breadth::Fraction(_));
+    spanned.iter().any(|track| track.min == Breadth::Auto)
+        && (spanned.len() == 1 || !spanned.iter().any(flexible))
+}
+
+/// The most that tracks of a fixed size have to offer.
+fn fixed_limit(tracks: &[Track<LengthPercentage>], span: &Range<usize>, room: Option<f32>) -> f32 {
+    let size = |track: &Track<LengthPercentage>| match &track.max {
+        Breadth::Fixed(length) if room.is_some() || !length.has_percentage() => {
+            length.resolve(room.unwrap_or(0.0))
+        }
+        _ => f32::INFINITY,
+    };
+    tracks[span.clone()].iter().map(size).sum()
+}
+
+impl Layout<'_> {
+    /// Lays out a grid container's items. `limits` are the least and greatest
+    /// height of its content box, for when `height` is up to the content.
+    pub fn grid(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        width: f32,
+        height: Option<f32>,
+        limits: (f32, f32),
+    ) -> Contents {
+        let flex = &style.flex;
+        let column_gap = flex.column_gap.resolve(width);
+        let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
+        let most = Some(limits.1).filter(|most| most.is_finite());
+        let least = Some(limits.0).filter(|least| *least > 0.0);
+        let fills = height.is_none() && most.is_none();
+        let row_repeats = repetitions(&style.grid.rows, height.or(most).or(least), row_gap, fills);
+        let column_repeats = repetitions(&style.grid.columns, Some(width), column_gap, false);
+        let grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
+        let Placement { before, count, .. } = grid.placement;
+
+        let hidden = grid.collapsed(1);
+        let sizes = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, &hidden);
+        let columns = Lanes::new(&sizes, &hidden, column_gap, flex.justify_content, Some(width));
+
+        // Rows follow from how high the items are at the width they got.
+        let tracks = all_tracks(&grid.rows, &style.grid.auto_rows, before[0], count[0]);
+        let spaces: Vec<Space> =
+            grid.items.iter().map(|item| self.item_space(item, columns.length(&item.place[1]))).collect();
+        let measured: Vec<_> =
+            grid.items.iter().zip(&spaces).map(|(item, space)| self.measure(item.node, *space)).collect();
+        let margins: Vec<[f32; 2]> = grid
+            .items
+            .iter()
+            .map(|item| {
+                let basis = columns.length(&item.place[1]);
+                let margin = &item.node.style.margin;
+                [&margin.top, &margin.bottom].map(|m| m.resolve(basis).unwrap_or(0.0))
+            })
+            .collect();
+        // Items that share a baseline are pushed down to meet the lowest.
+        let baseline =
+            |index: usize| margins[index][0] + measured[index].baseline.unwrap_or(measured[index].height);
+        let mut lowest = vec![0.0f32; count[0]];
+        for (index, item) in grid.items.iter().enumerate().filter(|(_, item)| item.align == Align::Baseline) {
+            let row = &mut lowest[item.place[0].start];
+            *row = row.max(baseline(index));
+        }
+        let shims: Vec<f32> = (0..grid.items.len())
+            .map(|index| match grid.items[index].align {
+                Align::Baseline => lowest[grid.items[index].place[0].start] - baseline(index),
+                _ => 0.0,
+            })
+            .collect();
+        let spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[0].clone()).collect();
+        let hidden = grid.collapsed(0);
+        let rows_in = |room: Room| {
+            let known = if let Room::Exactly(size) = room { Some(size) } else { None };
+            let demand = |index: usize, demand: Demand| {
+                let node = &grid.items[index].node;
+                let around = margins[index][0] + margins[index][1] + shims[index];
+                let content = measured[index].height + around;
+                if demand != Demand::Least {
+                    return content;
+                }
+                let style = &node.style;
+                let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
+                if !auto(&style.height) || node.replaced.is_some() {
+                    return content;
+                }
+                let inset = inset(style, columns.length(&grid.items[index].place[1]));
+                let vertical = inset.top + inset.bottom;
+                if let Some(min) = content_size(&style.min_height, None, vertical, style) {
+                    return min + vertical + around;
+                }
+                if style.overflow_y.scrolls() || !needs_content(&tracks, &spans[index]) {
+                    return vertical + around;
+                }
+                content.min(fixed_limit(&tracks, &spans[index], known).max(vertical + around))
+            };
+            let gap = flex.row_gap.resolve(known.unwrap_or(0.0));
+            let stretch = flex.align_content == Distribute::Stretch;
+            (size_tracks(&tracks, &hidden, room, gap, stretch, &spans, &demand), gap)
+        };
+        let total = |(sizes, gap): &(Vec<f32>, f32)| {
+            sizes.iter().sum::<f32>() + gap * hidden.iter().filter(|h| !**h).count().saturating_sub(1) as f32
+        };
+        let mut rows = rows_in(height.map_or(Room::Max, Room::Exactly));
+        let used_height = height.unwrap_or_else(|| {
+            let natural = total(&rows);
+            let used = natural.min(limits.1).max(limits.0);
+            // Flexible and relative rows can only settle now.
+            let relative = |track: &Track<LengthPercentage>| {
+                [&track.min, &track.max].iter().any(|b| matches!(b, Breadth::Fixed(l) if l.has_percentage()))
+            };
+            if used > natural || tracks.iter().any(relative) || flex.row_gap.has_percentage() {
+                rows = rows_in(Room::Exactly(used.max(natural)));
+            }
+            used
+        });
+        let (sizes, row_gap) = rows;
+        let rows = Lanes::new(&sizes, &hidden, row_gap, flex.align_content, Some(used_height));
+
+        let mut contents = Contents { height: used_height, ..Contents::default() };
+        let mut fragments = Vec::with_capacity(nodes.len());
+        let first_row = spans.iter().map(|span| span.start).min();
+        let mut first: Option<(bool, f32)> = None;
+        for (index, item) in grid.items.iter().enumerate() {
+            let ([left, right], [top, bottom]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
+            let area = Rect { x: left, y: top, width: right - left, height: bottom - top };
+            let laid = self.grid_item(item, spaces[index], area, shims[index]);
+            if Some(item.place[0].start) == first_row {
+                // The first row decides, and in it those aligned by baseline.
+                let aligned = item.align == Align::Baseline;
+                let at = laid.first_baseline.map(|b| b + laid.fragment.rect.y);
+                let at = at.unwrap_or(laid.fragment.rect.y + laid.fragment.rect.height);
+                if first.is_none_or(|(known, _)| aligned && !known) {
+                    first = Some((aligned, at));
+                }
+            }
+            let mut fragment = laid.fragment;
+            fragment.shift(relative_offset(&item.node.style, area.width, Some(area.height)));
+            fragments.push((item.index, fragment));
+        }
+        contents.first_baseline = first.map(|(_, baseline)| baseline);
+        contents.last_baseline = contents.first_baseline;
+
+        let whole = Rect { x: 0.0, y: 0.0, width, height: used_height };
+        for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
+            let own = &node.style.flex;
+            let factor = |align: Align| match align {
+                Align::Center => 0.5,
+                Align::End => 1.0,
+                _ => 0.0,
+            };
+            let align = [
+                factor(own.justify_self.unwrap_or(flex.justify_items)),
+                factor(own.align_self.unwrap_or(flex.align_items)),
+            ];
+            let mut fragment = placeholder(node, whole, align);
+            let [row, column] = lines(&node.style.grid);
+            let edges = |explicit: &Explicit, lanes: &Lanes, wanted: &[GridLine; 2], axis: usize| {
+                explicit.bounds(wanted).map(|line| {
+                    // Lines that do not exist count as `auto`.
+                    let line = usize::try_from(line? + before[axis] as i32).ok()?;
+                    (line <= lanes.tracks.len()).then_some(line)
+                })
+            };
+            let rows = (edges(&grid.rows, &rows, row, 0), &rows);
+            let columns = (edges(&grid.columns, &columns, column, 1), &columns);
+            let contains = match node.style.position {
+                Position::Fixed => style.contains_fixed(),
+                _ => style.contains_absolute(),
+            };
+            if contains
+                && (rows.0, columns.0) != ([None; 2], [None; 2])
+                && let crate::FragmentContent::OutOfFlow(out) = &mut fragment.content
+            {
+                let at = |([start, end], lanes): ([Option<usize>; 2], &Lanes)| {
+                    let start = start.map(|line| match lanes.tracks.get(line) {
+                        Some(track) => track[0],
+                        None => lanes.tracks.last().map_or(0.0, |track| track[1]),
+                    });
+                    let end = end.map(|line| match line {
+                        0 => lanes.tracks.first().map_or(0.0, |track| track[0]),
+                        line => lanes.tracks[line - 1][1],
+                    });
+                    [start, end]
+                };
+                out.area = Some([at(columns), at(rows)]);
+            }
+            fragments.push((index, fragment));
+        }
+        // Painting follows the order of the items.
+        fragments.sort_by_key(|(index, _)| *index);
+        contents.fragments = fragments.into_iter().map(|(_, fragment)| fragment).collect();
+        contents
+    }
+
+    /// The natural width of a grid.
+    pub fn grid_width(&self, nodes: &[Rc<BoxNode>], style: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
+        let gap = style.flex.column_gap.resolve(0.0);
+        let fixed = |size: &Size| content_size(size, None, 0.0, style);
+        let (most, least) = (fixed(&style.max_width), fixed(&style.min_width));
+        let repeats = repetitions(&style.grid.columns, most.or(least), gap, most.is_none());
+        let grid = Grid::new(nodes, style, [1, repeats]);
+        let hidden = grid.collapsed(1);
+        let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
+        let sizes = self.column_sizes(&grid, style, room, gap, &hidden);
+        Lanes::new(&sizes, &hidden, gap, Distribute::Start, None).size
+    }
+
+    fn column_sizes(
+        &self,
+        grid: &Grid,
+        style: &ComputedStyle,
+        room: Room,
+        gap: f32,
+        hidden: &[bool],
+    ) -> Vec<f32> {
+        let Placement { before, count, .. } = grid.placement;
+        let tracks = all_tracks(&grid.columns, &style.grid.auto_columns, before[1], count[1]);
+        let spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[1].clone()).collect();
+        let known = if let Room::Exactly(size) = room { Some(size) } else { None };
+        let demand = |index: usize, demand: Demand| {
+            let node = grid.items[index].node;
+            match demand {
+                Demand::Min => self.outer_intrinsic(node, Intrinsic::Min),
+                Demand::Max => self.outer_intrinsic(node, Intrinsic::Max),
+                Demand::Least => {
+                    let style = &node.style;
+                    let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
+                    if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
+                        let set = !auto(&style.width) || node.replaced.is_some();
+                        return self.outer_width(node, |inset| match set {
+                            true => content_size(&style.width, None, inset, style)
+                                .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
+                            false => 0.0,
+                        });
+                    }
+                    let nothing = self.outer_width(node, |_| 0.0);
+                    if style.overflow_x.scrolls() || !needs_content(&tracks, &spans[index]) {
+                        return nothing;
+                    }
+                    let content = self.outer_intrinsic(node, Intrinsic::Min);
+                    content.min(fixed_limit(&tracks, &spans[index], known).max(nothing))
+                }
+            }
+        };
+        let stretch = style.flex.justify_content == Distribute::Stretch;
+        size_tracks(&tracks, hidden, room, gap, stretch, &spans, &demand)
+    }
+
+    /// The width of an item in an area of this width, while its height is up
+    /// to its content.
+    fn item_space(&self, item: &Item, width: f32) -> Space {
+        let style = &item.node.style;
+        let inset = inset(style, width);
+        let margins = [&style.margin.left, &style.margin.right];
+        let taken: f32 = margins.iter().filter_map(|m| m.resolve(width)).sum();
+        let horizontal = inset.left + inset.right;
+        let stretch = matches!(item.justify, Align::Stretch | Align::Normal)
+            && margins.iter().all(|margin| **margin != Size::Auto);
+        let sizing = if stretch { Sizing::Stretch } else { Sizing::ShrinkToFit };
+        let available = (width - taken - horizontal).max(0.0);
+        let content = self.content_width(item.node, (width, None), available, sizing);
+        let mut space = Space::new(width, None, Sizing::ShrinkToFit, true);
+        space.exact_width = Some(content + horizontal);
+        space
+    }
+
+    /// Lays out an item for good and puts it in its area.
+    fn grid_item(&self, item: &Item, mut space: Space, area: Rect, shim: f32) -> crate::block::LaidOut {
+        let style = &item.node.style;
+        let inset = inset(style, area.width);
+        let vertical = inset.top + inset.bottom;
+        let margin = &style.margin;
+        let sides = [&margin.left, &margin.right, &margin.top, &margin.bottom];
+        let [left, right, top, bottom] = sides.map(|m| m.resolve(area.width));
+        let mut stretched = None;
+        if matches!(item.align, Align::Stretch | Align::Normal)
+            && style.height == Size::Auto
+            && top.is_some()
+            && bottom.is_some()
+            && item.node.replaced.is_none()
+        {
+            let limit = |size: &Size| content_size(size, Some(area.height), vertical, style);
+            let room = area.height - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - vertical;
+            let height = room
+                .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
+                .max(limit(&style.min_height).unwrap_or(0.0));
+            stretched = Some(height + vertical);
+        }
+        let relative = [&style.height, &style.min_height, &style.max_height];
+        if height_matters(item.node) || relative.iter().any(|size| size.has_percentage()) {
+            space.height = Some(area.height);
+            space.exact_height = stretched;
+        }
+        let mut laid = self.block(item.node, space);
+        if let Some(height) = stretched {
+            laid.fragment.rect.height = height;
+        }
+        let rect = &mut laid.fragment.rect;
+        let position = |[before, after]: [Option<f32>; 2], align: Align, room: f32| {
+            let spare = room - before.unwrap_or(0.0) - after.unwrap_or(0.0);
+            match (before, after) {
+                (None, None) => spare.max(0.0) / 2.0,
+                (None, _) => spare.max(0.0),
+                (Some(before), None) => before,
+                (Some(before), Some(_)) => match align {
+                    Align::Center => before + spare / 2.0,
+                    Align::End => before + spare,
+                    _ => before,
+                },
+            }
+        };
+        rect.x = area.x + position([left, right], item.justify, area.width - rect.width);
+        rect.y = area.y + shim + position([top, bottom], item.align, area.height - rect.height);
+        laid
+    }
+}

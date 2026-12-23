@@ -39,7 +39,7 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
         rect: area,
         border: Edges::default(),
         ends: [true; 2],
-        content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align }),
+        content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align, area: None }),
         children: Vec::new(),
     }
 }
@@ -78,15 +78,26 @@ impl Layout<'_> {
     /// Replaces the placeholders in `fragment`, whose parent is at `x`, `y`.
     /// Returns how far down the page anything reaches.
     pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) -> f32 {
-        if let FragmentContent::OutOfFlow(OutOfFlow { node, align }) = &fragment.content {
-            let containing = if node.style.position == Position::Fixed {
+        if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
+            let mut containing = if node.style.position == Position::Fixed {
                 around.pinned |= around.fixed_to_window;
                 around.fixed
             } else {
                 around.flow_end = around.absolute_end;
                 around.absolute
             };
-            let mut laid = self.absolute(node, containing, fragment.rect.translate(x, y), *align);
+            let mut place = fragment.rect.translate(x, y);
+            if let Some([across, down]) = area {
+                let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
+                    let start = start.map_or(from, |at| origin + at);
+                    let end = end.map_or(from + length, |at| origin + at);
+                    (start, (end - start).max(0.0))
+                };
+                (containing.x, containing.width) = edges(place.x, *across, containing.x, containing.width);
+                (containing.y, containing.height) = edges(place.y, *down, containing.y, containing.height);
+                place = containing;
+            }
+            let mut laid = self.absolute(node, containing, place, *align);
             laid.shift([-x, -y]);
             *fragment = laid;
         }
