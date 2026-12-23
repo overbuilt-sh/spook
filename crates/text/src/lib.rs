@@ -10,7 +10,7 @@ mod database;
 mod fonts;
 
 pub use fonts::Fonts;
-pub use spook_css::FontRequest;
+pub use spook_css::{FontRequest, FontUnit};
 use std::rc::Rc;
 
 /// Distances from the baseline in pixels, all positive.
@@ -21,6 +21,7 @@ pub struct FontMetrics {
     pub line_gap: f32,
     /// The height of a lowercase letter.
     pub x_height: f32,
+    pub cap_height: f32,
 }
 
 /// A font face as known to the [`TextShaper`] that returned it.
@@ -51,9 +52,16 @@ pub trait TextShaper {
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText>;
 
-    /// The sizes of `1ex` and `1ch`.
-    fn units(&self, font: &FontRequest) -> [f32; 2] {
-        [self.metrics(font).x_height, self.shape(font, "0").width]
+    /// The size of a unit like `1ex`.
+    fn unit(&self, font: &FontRequest, unit: FontUnit) -> f32 {
+        let metrics = self.metrics(font);
+        match unit {
+            FontUnit::X => metrics.x_height,
+            FontUnit::Zero => self.shape(font, "0").width,
+            FontUnit::Capital => metrics.cap_height,
+            FontUnit::Ideograph => self.shape(font, "水").width,
+            FontUnit::Line => metrics.ascent + metrics.descent + metrics.line_gap,
+        }
     }
 }
 

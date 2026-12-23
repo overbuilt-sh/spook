@@ -11,10 +11,9 @@ use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    Length, LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign,
+    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign,
     TextStyle, Value, VerticalAlign, WhiteSpace,
 };
-use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// One value per side of a box.
@@ -324,24 +323,32 @@ pub struct FontRequest {
     pub word_spacing: f32,
 }
 
-/// Measures `1ex` and `1ch` in a font, in pixels.
-pub type FontUnits<'a> = &'a dyn Fn(&FontRequest) -> [f32; 2];
+/// Measures a unit of a font, in pixels. The height of a line is that of
+/// `line-height: normal`.
+pub type FontUnits<'a> = &'a dyn Fn(&FontRequest, FontUnit) -> f32;
 
 struct Context<'a> {
     parent: &'a ComputedStyle,
-    /// The font that `ex` and `ch` are measured in, and the result.
+    /// The font that units are measured in.
     font: FontRequest,
-    measured: OnceCell<[f32; 2]>,
+    line_height: LineHeight,
     units: FontUnits<'a>,
     root_font_size: f32,
+    /// `None` for the root element itself.
+    root: Option<&'a ComputedStyle>,
     viewport: Viewport,
 }
 
 impl Context<'_> {
-    fn font_units(&self) -> [f32; 2] {
-        *self.measured.get_or_init(|| {
-            (self.units)(&FontRequest { letter_spacing: 0.0, word_spacing: 0.0, ..self.font.clone() })
-        })
+    fn font_unit(&self, unit: FontUnit, font: &FontRequest, line: LineHeight) -> f32 {
+        match (unit, line) {
+            (FontUnit::Line, LineHeight::Number(n)) => n * font.size,
+            (FontUnit::Line, LineHeight::Px(height)) => height,
+            _ => {
+                let font = FontRequest { letter_spacing: 0.0, word_spacing: 0.0, ..font.clone() };
+                (self.units)(&font, unit)
+            }
+        }
     }
 
     /// Resolves everything but percentages.
@@ -351,8 +358,11 @@ impl Context<'_> {
             Length::Px(n) => n,
             Length::Em(n) => n * font_size,
             Length::Rem(n) => n * self.root_font_size,
-            Length::Ex(n) => n * self.font_units()[0],
-            Length::Ch(n) => n * self.font_units()[1],
+            Length::Font(n, unit) => n * self.font_unit(unit, &self.font, self.line_height),
+            Length::RootFont(n, unit) => match self.root {
+                Some(root) => n * self.font_unit(unit, &root.font(), root.line_height),
+                None => n * self.font_unit(unit, &self.font, self.line_height),
+            },
             Length::Vw(n) => n * width / 100.0,
             Length::Vh(n) => n * height / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
@@ -403,11 +413,11 @@ impl ComputedStyle {
     }
 
     /// `declarations` must be in ascending order of precedence.
-    /// `root_font_size` is `None` when computing the root element itself.
+    /// `root` is `None` when computing the root element itself.
     pub(super) fn compute(
         declarations: &[&Declaration],
         parent: &Self,
-        root_font_size: Option<f32>,
+        root: Option<&Self>,
         viewport: Viewport,
         substitutions: &Substitutions,
         units: FontUnits,
@@ -425,9 +435,10 @@ impl ComputedStyle {
         let mut context = Context {
             parent,
             font: parent.font(),
-            measured: OnceCell::new(),
+            line_height: parent.line_height,
             units,
-            root_font_size: root_font_size.unwrap_or(16.0),
+            root_font_size: root.map_or(16.0, |root| root.font_size),
+            root,
             viewport,
         };
         // Font size first, as `em` lengths depend on it, then color for
@@ -436,7 +447,7 @@ impl ComputedStyle {
             if let Some(winner) = declarations.iter().rev().find(|d| d.property == pass) {
                 style.apply(winner, &context);
             }
-            if root_font_size.is_none() {
+            if root.is_none() {
                 context.root_font_size = style.font_size;
             }
         }
@@ -452,18 +463,27 @@ impl ComputedStyle {
         let before = !resets && is_mono(parent);
         if style.keyword_size && before != is_mono(&style) {
             style.font_size *= if before { 16.0 / 13.0 } else { 13.0 / 16.0 };
-            if root_font_size.is_none() {
+            if root.is_none() {
                 context.root_font_size = style.font_size;
             }
         }
         context.font = style.font();
-        context.measured = OnceCell::new();
+        // The unit `lh` is that of the parent in `line-height` itself.
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::LineHeight) {
+            context.line_height = match parent.line_height {
+                LineHeight::Number(n) => LineHeight::Px(n * parent.font_size),
+                other => other,
+            };
+            style.apply(winner, &context);
+        }
+        context.line_height = style.line_height;
         // Border colors follow `color` until something sets them.
         style.border_color = Edges::all(style.color);
         style.border_width = Edges::all(MEDIUM_BORDER);
         for declaration in declarations {
             let property = declaration.property;
-            if !matches!(property, Longhand::FontSize | Longhand::Color) && !is_font(property) {
+            let is_done = matches!(property, Longhand::FontSize | Longhand::Color | Longhand::LineHeight);
+            if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
             }
         }
@@ -476,11 +496,7 @@ impl ComputedStyle {
         if style.is_item || style.position.leaves_flow() {
             style.float = Float::None;
         }
-        if style.is_item
-            || style.position.leaves_flow()
-            || style.float != Float::None
-            || root_font_size.is_none()
-        {
+        if style.is_item || style.position.leaves_flow() || style.float != Float::None || root.is_none() {
             let display = style.display.blockify();
             style.was_inline = display != style.display;
             style.display = display;

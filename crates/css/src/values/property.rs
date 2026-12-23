@@ -13,7 +13,8 @@ use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily,
-    FontStyle, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
+    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign,
+    WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -1066,8 +1067,16 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "px" => Length::Px(*n),
             "em" => Length::Em(*n),
             "rem" => Length::Rem(*n),
-            "ex" => Length::Ex(*n),
-            "ch" => Length::Ch(*n),
+            "ex" => Length::Font(*n, FontUnit::X),
+            "ch" => Length::Font(*n, FontUnit::Zero),
+            "cap" => Length::Font(*n, FontUnit::Capital),
+            "ic" => Length::Font(*n, FontUnit::Ideograph),
+            "lh" => Length::Font(*n, FontUnit::Line),
+            "rex" => Length::RootFont(*n, FontUnit::X),
+            "rch" => Length::RootFont(*n, FontUnit::Zero),
+            "rcap" => Length::RootFont(*n, FontUnit::Capital),
+            "ric" => Length::RootFont(*n, FontUnit::Ideograph),
+            "rlh" => Length::RootFont(*n, FontUnit::Line),
             "vw" | "svw" | "lvw" | "dvw" => Length::Vw(*n),
             "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
             "vmin" => Length::Vmin(*n),
@@ -1096,8 +1105,8 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     if let Length::Px(n)
     | Length::Em(n)
     | Length::Rem(n)
-    | Length::Ex(n)
-    | Length::Ch(n)
+    | Length::Font(n, _)
+    | Length::RootFont(n, _)
     | Length::Vw(n)
     | Length::Vh(n)
     | Length::Vmin(n)

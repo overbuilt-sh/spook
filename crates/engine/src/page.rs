@@ -431,7 +431,7 @@ impl Page {
         let Shown { document, styles, frame, images, url, base, .. } = &mut self.shown;
         frame.get_or_insert_with(|| {
             let counter_styles = styles.counter_styles(self.viewport);
-            let styles = styles.style(document, self.viewport, &|font| self.fonts.units(font));
+            let styles = styles.style(document, self.viewport, &|font, unit| self.fonts.unit(font, unit));
             let pictures = Pictures::new(document, images, |images, address| {
                 let target = loader::resolve(base.as_ref(), address)?;
                 images.get(&target, url.as_ref(), self.waker.as_ref())

@@ -202,16 +202,16 @@ impl StyleEngine {
         };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
-        let mut root_font_size = None;
+        let mut root: Option<Rc<ComputedStyle>> = None;
         // Tree order guarantees that a parent is styled before its children.
         for id in document.descendants(document.root()) {
             if document.element(id).is_none() {
                 continue;
             }
             let parent = document.parent(id).and_then(|p| styles.get(&p)).unwrap_or(&initial);
-            let style = self.style_element(&context, id, parent, root_font_size);
-            root_font_size.get_or_insert(style.font_size);
-            styles.insert(id, Rc::new(style));
+            let style = Rc::new(self.style_element(&context, id, parent, root.as_deref()));
+            root.get_or_insert_with(|| style.clone());
+            styles.insert(id, style);
         }
         styles
     }
@@ -221,7 +221,7 @@ impl StyleEngine {
         context: &Context,
         id: NodeId,
         parent: &ComputedStyle,
-        root_font_size: Option<f32>,
+        root: Option<&ComputedStyle>,
     ) -> ComputedStyle {
         let Context { document, viewport, ref active, ref substitutions, units } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
@@ -237,10 +237,11 @@ impl StyleEngine {
         }
         let own = |d| key(Origin::Author, d, true, UNLAYERED, Specificity::default(), 0);
         matched.extend(inline.iter().map(|d| (own(d.important), d)));
-        let compute = |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root| {
-            ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
-        };
-        let mut style = compute(&mut matched, parent, root_font_size);
+        let compute =
+            |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root: Option<&ComputedStyle>| {
+                ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
+            };
+        let mut style = compute(&mut matched, parent, root);
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for index in self.pseudo_elements.candidates(element) {
@@ -254,7 +255,7 @@ impl StyleEngine {
             }
         }
         if parts.iter().any(|part| !part.is_empty()) {
-            let root = Some(root_font_size.unwrap_or(style.font_size));
+            let root = Some(root.unwrap_or(&style));
             let styles = PARTS.iter().zip(&mut parts).map(|(part, matched)| {
                 // Without content there is no box, whatever else is set.
                 let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)

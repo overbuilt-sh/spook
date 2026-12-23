@@ -13,7 +13,7 @@ fn find(doc: &Document, id: &str) -> NodeId {
 /// Styles `html` with `css` and returns the style of `#t`.
 fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
-    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, VIEWPORT, &|font| [font.size / 2.0; 2])
+    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, VIEWPORT, &|font, _| font.size / 2.0)
         [&find(&doc, "t")]
         .clone()
 }
@@ -56,6 +56,15 @@ fn units() {
     assert_eq!(style.height, Size::Fixed(LengthPercentage::Px(300.0)));
     assert_eq!(style.padding.left, LengthPercentage::Percent(10.0));
     assert_eq!(style.max_width, Size::Fixed(LengthPercentage::Px(400.0)));
+    // Lines are those of the parent in `line-height` itself.
+    let style = style_of(
+        "html{font:10px/3 a} #p{line-height:2} #t{font-size:20px;line-height:1.5lh;width:2lh;height:2rlh;\
+         padding-top:1cap}",
+        "<p id=p><b id=t>",
+    );
+    assert_eq!(style.width, Size::Fixed(LengthPercentage::Px(60.0)));
+    assert_eq!(style.height, Size::Fixed(LengthPercentage::Px(60.0)));
+    assert_eq!(style.padding.top, LengthPercentage::Px(10.0));
 }
 
 #[test]
@@ -326,7 +335,7 @@ fn imports_come_first() {
 fn addresses_are_relative_to_their_style_sheet() {
     let sheet = parse_stylesheet_at("#t{list-style:url(a.png)}", &|address| Some(format!("x/{address}")));
     let doc = spook_html::parse("<p id=t>");
-    let styles = StyleEngine::new([&sheet]).style(&doc, VIEWPORT, &|font| [font.size; 2]);
+    let styles = StyleEngine::new([&sheet]).style(&doc, VIEWPORT, &|font, _| font.size);
     assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
 }
 

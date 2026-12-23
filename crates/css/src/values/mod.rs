@@ -28,10 +28,10 @@ pub enum Length {
     Px(f32),
     Em(f32),
     Rem(f32),
-    /// The height of an `x`.
-    Ex(f32),
-    /// The width of a `0`.
-    Ch(f32),
+    /// A size that depends on the font of the element.
+    Font(f32, FontUnit),
+    /// The same for the root element.
+    RootFont(f32, FontUnit),
     Vw(f32),
     Vh(f32),
     Vmin(f32),
@@ -40,13 +40,33 @@ pub enum Length {
     Calc(Rc<Calc>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontUnit {
+    /// `ex`, the height of an `x`.
+    X,
+    /// `ch`, the width of a `0`.
+    Zero,
+    /// `cap`, the height of a capital letter.
+    Capital,
+    /// `ic`, the width of an ideograph.
+    Ideograph,
+    /// `lh`, the height of a line.
+    Line,
+}
+
 /// Reads a length in a media query, where only the initial font size and no
 /// element is known.
 pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
     let absolute = |length: &Length| match *length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => n * 16.0,
-        Length::Ex(n) | Length::Ch(n) => n * 8.0,
+        Length::Font(n, unit) | Length::RootFont(n, unit) => {
+            n * match unit {
+                FontUnit::X | FontUnit::Zero => 8.0,
+                FontUnit::Capital | FontUnit::Ideograph => 16.0,
+                FontUnit::Line => 19.2,
+            }
+        }
         _ => 0.0,
     };
     Some(match property::length(cursor)? {

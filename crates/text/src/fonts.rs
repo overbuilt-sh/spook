@@ -226,6 +226,7 @@ impl TextShaper for Fonts {
                 descent: size * 0.2,
                 line_gap: 0.0,
                 x_height: size / 2.0,
+                cap_height: size * 0.8,
             };
         };
         let font = &cache.faces[face.0 as usize].font;
@@ -237,6 +238,7 @@ impl TextShaper for Fonts {
             descent: -line.descender.to_f32() * scale,
             line_gap: line.line_gap.to_f32().max(0.0) * scale,
             x_height: metrics.x_height.map_or(0.5 * request.size, |x| x.to_f32() * scale),
+            cap_height: metrics.cap_height.unwrap_or(line.ascender).to_f32() * scale,
         }
     }
 
