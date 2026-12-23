@@ -490,6 +490,9 @@ impl Placement {
         let (width, height) = (self.tile[2] - self.tile[0], self.tile[3] - self.tile[1]);
         let (sx, sy) = (width / picture.width() as f32, height / picture.height() as f32);
         let exact = self.transform.is_identity() && sx == 1.0 && sy == 1.0;
+        if exact && area == [left, top, left + width, top + height] {
+            return canvas.draw_pixmap(picture, [left as i32, top as i32]);
+        }
         let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
         // Repeating would blend each edge with the opposite one.
         let once = area[0] >= left && area[1] >= top && area[2] <= left + width && area[3] <= top + height;

@@ -488,6 +488,9 @@ impl<'a> Canvas<'a> {
         let bounds = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
         self.draw(bounds, |target, origin, mask| {
             let (x, y) = ((x - origin[0]) as i32, (y - origin[1]) as i32);
+            if mask.is_none() && paint.opacity == 1.0 {
+                return put_over(target, pixmap, x, y);
+            }
             target.draw_pixmap(x, y, pixmap.as_ref(), &paint, Transform::identity(), mask);
         });
     }
@@ -625,5 +628,34 @@ fn blend_mode(mode: BlendMode) -> tiny_skia::BlendMode {
         BlendMode::Color => Skia::Color,
         BlendMode::Luminosity => Skia::Luminosity,
         BlendMode::PlusLighter => Skia::Plus,
+    }
+}
+
+/// Draws a picture over another, pixel for pixel. Most pixels are either solid
+/// or not there at all.
+fn put_over(target: &mut PixmapMut, picture: &Pixmap, x: i32, y: i32) {
+    let [across, down] = [target.width(), target.height()].map(|side| side as i32);
+    let (left, right) = (x.max(0), (x + picture.width() as i32).min(across));
+    let (top, bottom) = (y.max(0), (y + picture.height() as i32).min(down));
+    if left >= right {
+        return;
+    }
+    let (stride, own) = (across as usize * 4, picture.width() as usize * 4);
+    let (first, length) = ((left - x) as usize * 4, (right - left) as usize * 4);
+    for row in top..bottom {
+        let from = &picture.data()[(row - y) as usize * own + first..][..length];
+        let to = &mut target.data_mut()[row as usize * stride + left as usize * 4..][..length];
+        for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+            match from[3] {
+                0 => {}
+                255 => *to = *from,
+                alpha => {
+                    let rest = 255 - u16::from(alpha);
+                    for (to, from) in to.iter_mut().zip(from) {
+                        *to = from.saturating_add(((u16::from(*to) * rest + 127) / 255) as u8);
+                    }
+                }
+            }
+        }
     }
 }
