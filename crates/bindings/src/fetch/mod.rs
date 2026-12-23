@@ -9,48 +9,72 @@ pub mod xhr;
 
 use crate::dom::abort;
 use crate::embedder::{Credentials, Mode, Request};
+use crate::streams::readable;
 use crate::webidl::Cx;
 use request::RequestState;
-use spook_js::{JsResult, Value};
+use spook_js::{Error, JsResult, Value};
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub fn fetch(cx: &mut Cx) -> JsResult {
     let state = request::from_arguments(cx)?;
     let promise = cx.vm.new_host_promise();
     let signal = state.signal;
     if let Some(reason) = abort::reason(cx, signal) {
+        if let stream @ Value::Object(_) = state.body.known_stream() {
+            readable::cancel(cx, stream, reason);
+        }
         cx.vm.settle_promise(promise, Err(reason));
         return Ok(promise.into());
     }
-    let request = to_request(cx, &state);
-    let id = cx.request(request, vec![promise.into()], false, |cx, values, result| {
-        let Some(promise) = values[0].as_object() else { return };
-        let made = match result {
-            Ok(response) => response::object(cx, response),
-            Err(reason) => cx.type_error(&format!("Failed to fetch: {reason}")),
-        };
-        match made {
-            Ok(response) => cx.vm.settle_promise(promise, Ok(response)),
-            Err(spook_js::Error::Exception(error)) => cx.vm.settle_promise(promise, Err(error)),
-            Err(_) => {}
+    let mut request = to_request(cx, &state);
+    let id = Rc::new(Cell::new(None));
+    let sent = id.clone();
+    let stream = state.body.known_stream();
+    abort::on_abort(cx, signal, vec![promise.into(), signal, stream], move |cx, values| {
+        if let Some(id) = id.get() {
+            cx.world.cancel(id);
         }
-    });
-    abort::on_abort(cx, signal, vec![promise.into(), signal], move |cx, values| {
-        cx.world.cancel(id);
         let reason = abort::reason(cx, values[1]).unwrap_or_default();
-        if let Some(promise) = values[0].as_object() {
-            cx.vm.settle_promise(promise, Err(reason));
+        body::settle(cx, values[0], Err(Error::Exception(reason)));
+        if !values[2].is_undefined() {
+            readable::cancel(cx, values[2], reason);
         }
     });
+    let has_body = !state.body.is_none();
+    // The network takes only all of a body at once.
+    state.body.read(cx, vec![promise.into(), signal], move |cx, values, bytes| match bytes {
+        _ if abort::is_aborted(cx, values[1]) => {}
+        Ok(bytes) => {
+            request.body = has_body.then_some(bytes);
+            sent.set(Some(send(cx, request, values[0])));
+        }
+        Err(_) => {
+            let error = cx.type_error("Failed to fetch: the body of the request failed");
+            body::settle(cx, values[0], error);
+        }
+    })?;
     Ok(promise.into())
 }
 
+fn send(cx: &mut Cx, request: Request, promise: Value) -> u64 {
+    let method = request.method.clone();
+    cx.request(request, vec![promise], false, move |cx, values, result| {
+        let made = match result {
+            Ok(response) => response::object(cx, response, &method),
+            Err(reason) => cx.type_error(&format!("Failed to fetch: {reason}")),
+        };
+        body::settle(cx, values[0], made);
+    })
+}
+
+/// The request without its body.
 fn to_request(cx: &Cx, state: &RequestState) -> Request {
     let document = cx.window().document.get();
     let client = cx.world.info(document).client();
     let mut request = Request::get(state.url.clone(), client);
     request.method.clone_from(&state.method);
     request.headers = headers::list(cx, state.headers);
-    request.body = state.body.bytes();
     request.mode = state.mode;
     request.credentials = state.credentials;
     request.redirect = state.redirect;
@@ -73,6 +97,9 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
     request.method = "POST".to_owned();
     request.credentials = Credentials::Include;
     let data = cx.arg(1);
+    if readable::is_readable(cx, data) {
+        return cx.type_error("A stream cannot go on without the page");
+    }
     if !data.is_nullish() {
         let (bytes, kind) = body::extract(cx, data)?;
         if bytes.len() > 64 * 1024 {

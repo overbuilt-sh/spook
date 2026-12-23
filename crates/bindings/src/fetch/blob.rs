@@ -1,8 +1,10 @@
 //! <https://w3c.github.io/FileAPI/>
 
+use super::body::{decoded, text_of};
 use crate::embedder::{Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
+use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
@@ -83,8 +85,17 @@ pub const BLOB: Interface = interface("Blob")
             let kind = clean_type(&cx.string_or(2, "")?);
             object(cx, Blob { bytes: blob.bytes[start..end].into(), kind, ..Blob::default() })
         }),
+        Method("stream", 0, |cx| {
+            let bytes = cx.state::<Blob>()?.bytes.clone();
+            readable::from_bytes(cx, bytes)
+        }),
+        Method("textStream", 0, |cx| {
+            let bytes = cx.state::<Blob>()?.bytes.clone();
+            let stream = readable::from_bytes(cx, bytes)?;
+            decoded(cx, stream)
+        }),
         Async("text", 0, |cx| {
-            let text = String::from_utf8_lossy(&cx.state::<Blob>()?.bytes).into_owned();
+            let text = text_of(&cx.state::<Blob>()?.bytes);
             cx.new_string(&text)
         }),
         Async("arrayBuffer", 0, |cx| {

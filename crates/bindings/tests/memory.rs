@@ -35,6 +35,23 @@ const SCRIPT: &str = "
     seen.push([...new FormData(f)].join(';'), [...new URLSearchParams('a=1&b=2').keys()].join());
     seen.push(structuredClone([{ a: [1n, new Date(0)] }])[0].a.length);
     seen.push(root.querySelector('own-own').shadowRoot.innerHTML, getComputedStyle(root).display);
+    const all = async s => { const list = []; for await (const c of s) list.push(c); return list };
+    const push = (name, s) => all(s).then(l => seen.push(name + l.map(c => c.length ?? c.n)), e => seen.push(name + e));
+    const count = { pull(c) { this.n = (this.n ?? 0) + 1; c.enqueue({ n: this.n }); if (this.n > 5) c.close() } };
+    const [one, two] = new ReadableStream({ ...count }).tee();
+    push('one', one.pipeThrough(new TransformStream({ transform: (c, t) => t.enqueue({ n: c.n * 2 }) })));
+    push('two', two);
+    push('from', ReadableStream.from([['a'], ['b', 'c']]));
+    push('text', new Blob(['x'.repeat(100000)]).stream().pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream()));
+    const [left, right] = new ReadableStream({ type: 'bytes', autoAllocateChunkSize: 8, n: 0,
+        pull(c) { c.byobRequest.view[0] = this.n; c.byobRequest.respond(1); if (++this.n > 3) c.close() } }).tee();
+    push('left', left);
+    (async r => { let v = new Uint8Array(4), s = ''; for (;;) { const { value, done } = await r.read(v); if (done) break;
+        s += value.join('') + ','; v = new Uint8Array(value.buffer) } seen.push('right' + s) })(right.getReader({ mode: 'byob' }));
+    const body = new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(3)); c.close() } }));
+    body.clone().arrayBuffer().then(b => seen.push('clone' + b.byteLength));
+    body.textStream().pipeTo(new WritableStream({ write(c) { seen.push('sink' + c.length) } }), { signal }).catch(e => seen.push(e));
+    new ReadableStream().pipeTo(new WritableStream(), { signal }).catch(e => seen.push('stopped ' + e.name));
     root.style.color = 'red';
     seen.push(root.cloneNode(true).querySelectorAll('*').length, document.createTreeWalker(root).nextNode().id);
     globalThis.done = () => seen.sort().join('|');
@@ -57,6 +74,11 @@ fn flow() -> String {
 fn collecting_at_any_time_changes_nothing() {
     let expected = flow();
     assert!(expected.contains("frame") && expected.contains("TimeoutError"), "{expected}");
+    for part in
+        ["one2,4,6,8,10,12", "two1,2,3,4,5,6", "from1,2", "left1,1,1,1", "right0,1,2,3,", "clone3", "sink3"]
+    {
+        assert!(expected.contains(part), "{part} in {expected}");
+    }
     for stress in [1, 7] {
         STRESS.set(stress);
         assert_eq!(flow(), expected);

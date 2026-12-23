@@ -1,6 +1,6 @@
 //! <https://fetch.spec.whatwg.org/#request-class>
 
-use super::body::{BODY, Body, extract};
+use super::body::{BODY, Body, from_init};
 use super::headers::{self, Guard, Headers};
 use crate::embedder::{Credentials, Mode, Redirect};
 use crate::webidl::Member::{Get, Method};
@@ -29,6 +29,7 @@ pub struct RequestState {
 impl State for RequestState {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.headers);
+        self.body.trace(tracer);
         tracer.value(self.signal);
     }
 }
@@ -147,21 +148,34 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
             }
         }
     }
+    let given = cx.member_string(init, "duplex")?;
+    let duplex = choice(cx, given, &[("half", ())])?;
     let body = match cx.member(init, "body")?.filter(|b| *b != Value::Null) {
         Some(_) if matches!(method.as_str(), "GET" | "HEAD") => {
             return cx.type_error("This method cannot have a body");
         }
         Some(body) => {
-            let (bytes, kind) = extract(cx, body)?;
+            let (body, kind) = from_init(cx, body, keepalive)?;
             add_type(cx, list, kind)?;
-            Body::new(Some(bytes))
+            if body.is_from_script && duplex.is_none() {
+                return cx.type_error("A stream needs the option 'duplex'");
+            }
+            body
         }
         None => match known {
-            Some(request) if request.body.is_used() => return cx.type_error("The body was read already"),
-            Some(request) => Body::new(request.body.take()),
-            None => Body::new(None),
+            Some(request) if !request.body.is_none() => {
+                if matches!(method.as_str(), "GET" | "HEAD") {
+                    return cx.type_error("This method cannot have a body");
+                }
+                request.body.check_usable(cx)?;
+                request.body.proxy(cx)?
+            }
+            _ => Body::new(None),
         },
     };
+    if body.is_from_script && !matches!(mode, Mode::SameOrigin | Mode::Cors) {
+        return cx.type_error("A stream needs another mode");
+    }
     Ok(RequestState {
         url,
         method,
@@ -241,19 +255,18 @@ pub const REQUEST: Interface = interface("Request")
         Get("duplex", |cx| cx.new_string("half")),
         Method("clone", 0, |cx| {
             let state = cx.state::<RequestState>()?;
-            if state.body.is_used() {
-                return cx.type_error("The body was read already");
-            }
+            state.body.check_usable(cx)?;
             let guard = if state.mode == Mode::NoCors { Guard::RequestNoCors } else { Guard::Request };
             let list = headers::list(cx, state.headers);
             let headers = headers::object(cx, list, guard)?;
+            let body = state.body.copy(cx)?;
             cx.create(
                 "Request",
                 RequestState {
                     url: state.url.clone(),
                     method: state.method.clone(),
                     headers,
-                    body: state.body.copy(),
+                    body,
                     referrer: state.referrer.clone(),
                     referrer_policy: state.referrer_policy.clone(),
                     cache: state.cache.clone(),

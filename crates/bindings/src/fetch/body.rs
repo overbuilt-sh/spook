@@ -4,48 +4,142 @@ use super::blob::{self, Blob};
 use super::headers;
 use super::request::RequestState;
 use super::response::ResponseState;
-use crate::html::encoding::new_bytes;
+use crate::html::encoding::{TextDecoder, new_bytes};
 use crate::html::form_data::{Entry, FormData, to_multipart};
 use crate::html::structured_clone::new_buffer;
+use crate::streams::collect::collect;
+use crate::streams::readable;
+use crate::streams::transform::{self, Transformer};
 use crate::url_api::Params;
 use crate::webidl::Cx;
-use crate::webidl::Member::{self, Async, Get};
-use spook_js::{JsResult, Value};
+use crate::webidl::Member::{self, Async, Get, Method};
+use spook_encoding::Encoding;
+use spook_js::{Error, JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// Bytes that are there already, or a stream. Neither if there is no body.
 #[derive(Default)]
 pub struct Body {
     bytes: RefCell<Option<Rc<[u8]>>>,
+    /// Undefined until a script asks for it.
+    stream: Cell<Value>,
+    /// Whether the bytes were read without a stream.
     used: Cell<bool>,
+    /// Whether a script made the stream, so that nobody knows what will come.
+    pub is_from_script: bool,
 }
 
 impl Body {
     pub fn new(bytes: Option<Vec<u8>>) -> Rc<Self> {
-        Rc::new(Self { bytes: RefCell::new(bytes.map(Rc::from)), used: Cell::new(false) })
+        Rc::new(Self { bytes: RefCell::new(bytes.map(Rc::from)), ..Self::default() })
     }
 
-    pub fn bytes(&self) -> Option<Vec<u8>> {
-        self.bytes.borrow().as_ref().map(|b| b.to_vec())
+    fn of_stream(stream: Value, is_from_script: bool) -> Rc<Self> {
+        Rc::new(Self { stream: Cell::new(stream), is_from_script, ..Self::default() })
     }
 
-    pub fn is_used(&self) -> bool {
-        self.used.get()
+    pub fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.stream.get());
+        tracer.add_bytes(self.bytes.borrow().as_ref().map_or(0, |bytes| bytes.len()));
     }
 
-    pub fn copy(&self) -> Rc<Self> {
-        Rc::new(Self { bytes: RefCell::new(self.bytes.borrow().clone()), used: Cell::new(false) })
+    pub fn is_none(&self) -> bool {
+        self.stream.get().is_undefined() && self.bytes.borrow().is_none()
     }
 
-    /// Gives the bytes to something else, after which nothing can read them here.
-    pub fn take(&self) -> Option<Vec<u8>> {
-        let bytes = self.bytes();
+    fn is_used(&self, cx: &Cx) -> bool {
+        self.used.get() || readable::is_disturbed(cx, self.stream.get())
+    }
+
+    /// The stream, or undefined if there is none yet.
+    pub fn known_stream(&self) -> Value {
+        self.stream.get()
+    }
+
+    /// <https://fetch.spec.whatwg.org/#body-unusable>
+    pub fn check_usable(&self, cx: &mut Cx) -> JsResult<()> {
+        if self.is_used(cx) || readable::is_locked(cx, self.stream.get()) {
+            return cx.type_error("The body was read already, or something else reads it");
+        }
+        Ok(())
+    }
+
+    /// The bytes, which are taken away, unless there is a stream.
+    fn take(&self) -> Option<Rc<[u8]>> {
+        let bytes = self.bytes.borrow_mut().as_mut().map(std::mem::take);
         self.used.set(bytes.is_some());
         bytes
     }
+
+    fn stream(&self, cx: &mut Cx) -> JsResult {
+        let bytes = self.bytes.take();
+        if let Some(bytes) = bytes {
+            let stream = readable::from_bytes(cx, bytes)?;
+            self.stream.set(stream);
+            if self.used.get() {
+                readable::use_up(cx, stream)?;
+            }
+        }
+        Ok(self.stream.get())
+    }
+
+    /// <https://fetch.spec.whatwg.org/#concept-body-clone>
+    pub fn copy(&self, cx: &mut Cx) -> JsResult<Rc<Self>> {
+        if self.stream.get().is_undefined() {
+            let bytes = self.bytes.borrow().clone();
+            return Ok(Rc::new(Self { bytes: RefCell::new(bytes), ..Self::default() }));
+        }
+        let [first, second] = readable::tee(cx, self.stream.get(), true)?;
+        self.stream.set(first);
+        Ok(Self::of_stream(second, self.is_from_script))
+    }
+
+    /// A body with what is in this one, which cannot be used any more.
+    /// <https://streams.spec.whatwg.org/#readablestream-create-a-proxy>
+    pub fn proxy(&self, cx: &mut Cx) -> JsResult<Rc<Self>> {
+        let stream = self.stream.get();
+        if stream.is_undefined() {
+            return Ok(Rc::new(Self { bytes: RefCell::new(self.take()), ..Self::default() }));
+        }
+        let identity = transform::create(cx, Transformer::IDENTITY)?;
+        let stream = readable::pipe_through(cx, stream, identity)?;
+        Ok(Self::of_stream(stream, self.is_from_script))
+    }
+
+    /// Calls `f` with all of the bytes, now or later, or with an error. The values
+    /// are kept until then.
+    pub fn read(
+        &self,
+        cx: &mut Cx,
+        values: Vec<Value>,
+        f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
+    ) -> JsResult<()> {
+        let stream = self.stream.get();
+        if stream.is_undefined() {
+            let bytes = self.take().unwrap_or_default();
+            f(cx, &values, Ok(bytes.to_vec()));
+            return Ok(());
+        }
+        collect(cx, stream, values, f)
+    }
 }
 
-/// The bytes of a `BodyInit`, and what type they have by themselves:
+/// A body for a `BodyInit`, and what type it has by itself.
+pub fn from_init(cx: &mut Cx, value: Value, keepalive: bool) -> JsResult<(Rc<Body>, Option<String>)> {
+    if !readable::is_readable(cx, value) {
+        let (bytes, kind) = extract(cx, value)?;
+        return Ok((Body::new(Some(bytes)), kind));
+    }
+    if keepalive {
+        return cx.type_error("A stream cannot go on without the page");
+    }
+    let body = Body::of_stream(value, true);
+    body.check_usable(cx)?;
+    Ok((body, None))
+}
+
+/// The bytes of a `BodyInit` that is no stream, and what type they have:
 /// <https://fetch.spec.whatwg.org/#concept-bodyinit-extract>
 pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Vec<u8>, Option<String>)> {
     if let Some(blob) = cx.state_of::<Blob>(value) {
@@ -57,7 +151,7 @@ pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Vec<u8>, Option<String>)>
     }
     if let Some(form) = cx.state_of::<FormData>(value) {
         let entries = form.0.borrow().clone();
-        let (bytes, boundary) = to_multipart(cx, &entries, spook_encoding::Encoding::Utf8);
+        let (bytes, boundary) = to_multipart(cx, &entries, Encoding::Utf8);
         return Ok((bytes, Some(format!("multipart/form-data; boundary={boundary}"))));
     }
     if let Some(params) = cx.state_of::<Params>(value) {
@@ -79,13 +173,28 @@ fn this_body(cx: &mut Cx) -> JsResult<(Rc<Body>, String)> {
     Ok((body, kind))
 }
 
-/// The bytes, which can be had only once.
-fn consume(cx: &mut Cx) -> JsResult<(Vec<u8>, String)> {
+/// <https://fetch.spec.whatwg.org/#concept-body-consume-body>
+fn consume(cx: &mut Cx, convert: fn(&mut Cx, Vec<u8>, &str) -> JsResult) -> JsResult {
     let (body, kind) = this_body(cx)?;
-    if body.is_used() {
-        return cx.type_error("The body was read already");
+    body.check_usable(cx)?;
+    let promise = cx.vm.new_host_promise();
+    body.read(cx, vec![promise.into()], move |cx, values, result| {
+        let result = result.map_err(Error::Exception).and_then(|bytes| convert(cx, bytes, &kind));
+        settle(cx, values[0], result);
+    })?;
+    Ok(promise.into())
+}
+
+/// Leaves the promise pending if the script was stopped.
+pub fn settle(cx: &mut Cx, promise: Value, result: JsResult) {
+    let result = match result {
+        Ok(value) => Ok(value),
+        Err(Error::Exception(reason)) => Err(reason),
+        Err(Error::Terminated) => return,
+    };
+    if let Value::Object(promise) = promise {
+        cx.vm.settle_promise(promise, result);
     }
-    Ok((body.take().unwrap_or_default(), kind))
 }
 
 pub fn text_of(bytes: &[u8]) -> String {
@@ -100,67 +209,75 @@ pub fn parse_json(cx: &mut Cx, bytes: &[u8]) -> JsResult {
 }
 
 pub const BODY: &[Member] = &[
-    // There are no streams yet.
-    Get("body", |_| Ok(Value::Null)),
-    Get("bodyUsed", |cx| Ok(this_body(cx)?.0.is_used().into())),
-    Async("text", 0, |cx| {
-        let (bytes, _) = consume(cx)?;
-        cx.new_string(&text_of(&bytes))
+    Get("body", |cx| {
+        let body = this_body(cx)?.0;
+        if body.is_none() { Ok(Value::Null) } else { body.stream(cx) }
     }),
-    Async("json", 0, |cx| {
-        let (bytes, _) = consume(cx)?;
-        parse_json(cx, &bytes)
-    }),
-    Async("arrayBuffer", 0, |cx| {
-        let (bytes, _) = consume(cx)?;
-        new_buffer(cx, bytes)
-    }),
-    Async("bytes", 0, |cx| {
-        let (bytes, _) = consume(cx)?;
-        new_bytes(cx, bytes)
-    }),
+    Get("bodyUsed", |cx| Ok(this_body(cx)?.0.is_used(cx).into())),
+    Async("text", 0, |cx| consume(cx, |cx, bytes, _| cx.new_string(&text_of(&bytes)))),
+    Async("json", 0, |cx| consume(cx, |cx, bytes, _| parse_json(cx, &bytes))),
+    Async("arrayBuffer", 0, |cx| consume(cx, |cx, bytes, _| new_buffer(cx, bytes))),
+    Async("bytes", 0, |cx| consume(cx, |cx, bytes, _| new_bytes(cx, bytes))),
     Async("blob", 0, |cx| {
-        let (bytes, kind) = consume(cx)?;
-        blob::object(cx, Blob { bytes: bytes.into(), kind: blob::clean_type(&kind), ..Blob::default() })
+        consume(cx, |cx, bytes, kind| {
+            blob::object(cx, Blob { bytes: bytes.into(), kind: blob::clean_type(kind), ..Blob::default() })
+        })
     }),
-    Async("formData", 0, |cx| {
-        let (bytes, kind) = consume(cx)?;
-        let essence = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        let entries = match essence.as_str() {
-            "application/x-www-form-urlencoded" => {
-                let pairs = url::form_urlencoded::parse(&bytes).into_owned();
-                Some(pairs.map(|(name, value)| (name, Entry::Text(value))).collect())
-            }
-            "multipart/form-data" => match boundary_of(&kind).and_then(|b| parse_multipart(&bytes, &b)) {
-                Some(parts) => {
-                    let mut entries = Vec::new();
-                    for part in parts {
-                        let entry = match part.file {
-                            Some(name) => {
-                                let blob = Blob {
-                                    bytes: part.bytes.into(),
-                                    kind: part.kind,
-                                    name: Some(name),
-                                    ..Blob::default()
-                                };
-                                Entry::File(blob::object(cx, blob)?)
-                            }
-                            None => Entry::Text(String::from_utf8_lossy(&part.bytes).into_owned()),
-                        };
-                        entries.push((part.name, entry));
-                    }
-                    Some(entries)
-                }
-                None => None,
-            },
-            _ => None,
-        };
-        match entries {
-            Some(entries) => cx.create("FormData", FormData(RefCell::new(entries))),
-            None => cx.type_error("The body is not form data"),
+    Async("formData", 0, |cx| consume(cx, form_data)),
+    Method("textStream", 0, |cx| {
+        let body = this_body(cx)?.0;
+        body.check_usable(cx)?;
+        if body.is_none() {
+            return readable::from_bytes(cx, Rc::default());
         }
+        let stream = body.stream(cx)?;
+        decoded(cx, stream)
     }),
 ];
+
+/// The text of a stream of bytes, as a stream.
+pub fn decoded(cx: &mut Cx, stream: Value) -> JsResult {
+    let decoder = Rc::new(TextDecoder::new(Encoding::Utf8, false, false));
+    let decoder = transform::create(cx, Transformer::Decode(decoder))?;
+    readable::pipe_through(cx, stream, decoder)
+}
+
+fn form_data(cx: &mut Cx, bytes: Vec<u8>, kind: &str) -> JsResult {
+    let essence = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let entries = match essence.as_str() {
+        "application/x-www-form-urlencoded" => {
+            let pairs = url::form_urlencoded::parse(&bytes).into_owned();
+            Some(pairs.map(|(name, value)| (name, Entry::Text(value))).collect())
+        }
+        "multipart/form-data" => match boundary_of(kind).and_then(|b| parse_multipart(&bytes, &b)) {
+            Some(parts) => {
+                let mut entries = Vec::new();
+                for part in parts {
+                    let entry = match part.file {
+                        Some(name) => {
+                            let blob = Blob {
+                                bytes: part.bytes.into(),
+                                kind: part.kind,
+                                name: Some(name),
+                                ..Blob::default()
+                            };
+                            Entry::File(blob::object(cx, blob)?)
+                        }
+                        None => Entry::Text(String::from_utf8_lossy(&part.bytes).into_owned()),
+                    };
+                    entries.push((part.name, entry));
+                }
+                Some(entries)
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    match entries {
+        Some(entries) => cx.create("FormData", FormData(RefCell::new(entries))),
+        None => cx.type_error("The body is not form data"),
+    }
+}
 
 fn boundary_of(kind: &str) -> Option<String> {
     kind.split(';').skip(1).find_map(|parameter| {

@@ -1,6 +1,6 @@
 //! <https://fetch.spec.whatwg.org/#response-class>
 
-use super::body::{BODY, Body, extract};
+use super::body::{BODY, Body, from_init};
 use super::headers::{self, Guard};
 use super::request::add_type;
 use crate::embedder::{Response, ResponseKind};
@@ -23,11 +23,12 @@ pub struct ResponseState {
 impl State for ResponseState {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.headers);
+        self.body.trace(tracer);
     }
 }
 
-/// The object for something that came from the network.
-pub fn object(cx: &mut Cx, response: Response) -> JsResult {
+/// The object for what the network answered to a request with this method.
+pub fn object(cx: &mut Cx, response: Response, method: &str) -> JsResult {
     let mut url = response.url;
     url.set_fragment(None);
     let hidden = |kind: &'static str| {
@@ -52,7 +53,7 @@ pub fn object(cx: &mut Cx, response: Response) -> JsResult {
                 !matches!(name.to_ascii_lowercase().as_str(), "set-cookie" | "set-cookie2")
             };
             let list = response.headers.into_iter().filter(is_shown).collect();
-            let has_body = !matches!(response.status, 101 | 103 | 204 | 205 | 304);
+            let has_body = method != "HEAD" && !matches!(response.status, 101 | 103 | 204 | 205 | 304);
             ResponseState {
                 kind: if kind == ResponseKind::Cors { "cors" } else { "basic" },
                 url: url.into(),
@@ -68,7 +69,7 @@ pub fn object(cx: &mut Cx, response: Response) -> JsResult {
 }
 
 /// A response that a script makes: <https://fetch.spec.whatwg.org/#initialize-a-response>
-fn from_script(cx: &mut Cx, body: Option<(Vec<u8>, Option<String>)>) -> JsResult<ResponseState> {
+fn from_script(cx: &mut Cx, body: Option<(Rc<Body>, Option<String>)>) -> JsResult<ResponseState> {
     let init = cx.dict(1)?;
     let status = match cx.member(init, "status")? {
         Some(status) => cx.vm.to_uint32(status)? as u16,
@@ -87,15 +88,14 @@ fn from_script(cx: &mut Cx, body: Option<(Vec<u8>, Option<String>)>) -> JsResult
     if let Some(given) = cx.member(init, "headers")? {
         headers::fill(cx, headers, given)?;
     }
-    let mut bytes = None;
-    if let Some((content, kind)) = body {
+    let mut content = Body::new(None);
+    if let Some((body, kind)) = body {
         if matches!(status, 204 | 205 | 304) {
             return cx.type_error("A response with this status has no body");
         }
         add_type(cx, headers, kind)?;
-        bytes = Some(content);
+        content = body;
     }
-    let body = Body::new(bytes);
     Ok(ResponseState {
         kind: "default",
         url: String::new(),
@@ -103,14 +103,14 @@ fn from_script(cx: &mut Cx, body: Option<(Vec<u8>, Option<String>)>) -> JsResult
         status,
         status_text,
         headers,
-        body,
+        body: content,
     })
 }
 
 pub const RESPONSE: Interface = interface("Response")
     .constructor(0, |cx| {
         let body = cx.arg(0);
-        let body = if body.is_nullish() { None } else { Some(extract(cx, body)?) };
+        let body = if body.is_nullish() { None } else { Some(from_init(cx, body, false)?) };
         let state = from_script(cx, body)?;
         cx.construct(state)
     })
@@ -162,7 +162,7 @@ pub const RESPONSE: Interface = interface("Response")
                 return cx.type_error("The value cannot be written as JSON");
             }
             let bytes = cx.text(text)?.into_bytes();
-            let state = from_script(cx, Some((bytes, Some("application/json".to_owned()))))?;
+            let state = from_script(cx, Some((Body::new(Some(bytes)), Some("application/json".to_owned()))))?;
             cx.create("Response", state)
         }),
         Get("type", |cx| {
@@ -183,13 +183,11 @@ pub const RESPONSE: Interface = interface("Response")
         Get("headers", |cx| Ok(cx.state::<ResponseState>()?.headers)),
         Method("clone", 0, |cx| {
             let state = cx.state::<ResponseState>()?;
-            if state.body.is_used() {
-                return cx.type_error("The body was read already");
-            }
+            state.body.check_usable(cx)?;
             let list = headers::list(cx, state.headers);
             let guard = if state.kind == "default" { Guard::Response } else { Guard::Immutable };
             let headers = headers::object(cx, list, guard)?;
-            let body = state.body.copy();
+            let body = state.body.copy(cx)?;
             let (url, status_text) = (state.url.clone(), state.status_text.clone());
             cx.create("Response", ResponseState { url, status_text, headers, body, ..*state })
         }),
