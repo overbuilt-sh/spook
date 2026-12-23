@@ -9,6 +9,7 @@
 
 mod block;
 mod boxes;
+mod clamp;
 mod flex;
 mod floats;
 mod fragment;

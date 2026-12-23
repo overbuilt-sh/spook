@@ -1,5 +1,6 @@
 //! Floats: <https://drafts.csswg.org/css2/visuren.html#floats>
 
+use crate::clamp::{Around, Clamp};
 use spook_css::Clear;
 
 struct FloatBox {
@@ -23,6 +24,8 @@ pub struct Flow {
     settled: usize,
     /// The lowest edges of the floats on the left and right.
     bottoms: [f32; 2],
+    /// Set if only some of the content shows.
+    pub clamp: Option<Clamp>,
 }
 
 impl Default for Flow {
@@ -33,6 +36,7 @@ impl Default for Flow {
             last_top: f32::NEG_INFINITY,
             settled: 0,
             bottoms: [f32::NEG_INFINITY; 2],
+            clamp: None,
         }
     }
 }
@@ -47,6 +51,36 @@ impl Flow {
 
     pub fn leave(&mut self, before: [f32; 2]) {
         self.origin = before;
+    }
+
+    /// Whether content no longer shows, as there was enough of it.
+    pub fn is_done(&self) -> bool {
+        self.clamp.as_ref().is_some_and(|clamp| clamp.done)
+    }
+
+    /// Tells about a box with this content area, if anyone wants to know. The
+    /// limits are those of its height.
+    pub fn enter_clamped(&mut self, limits: [f32; 2], inset: f32, margin: f32) -> bool {
+        let limits = limits.map(|height| height + self.origin[1]);
+        let clamp = self.clamp.as_mut();
+        clamp.map(|clamp| clamp.enter(Around { limits, inset, margin })).is_some()
+    }
+
+    /// Takes note of a line that ends at `bottom`.
+    pub fn line(&mut self, bottom: f32) {
+        let bottom = bottom + self.origin[1];
+        if let Some(clamp) = &mut self.clamp {
+            clamp.line(bottom);
+        }
+    }
+
+    /// Takes note of a block that ends at `bottom`, if there has been no line
+    /// since `progress`.
+    pub fn block(&mut self, bottom: f32, progress: u32) {
+        let bottom = bottom + self.origin[1];
+        if let Some(clamp) = self.clamp.as_mut().filter(|clamp| clamp.progress() == progress) {
+            clamp.block(bottom);
+        }
     }
 
     pub fn is_empty(&self) -> bool {

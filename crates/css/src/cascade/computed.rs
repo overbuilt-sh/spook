@@ -2,6 +2,7 @@ use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::syntax::{Cursor, Token};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
+use crate::values::clamp::{Continue, LineClamp};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
@@ -121,6 +122,10 @@ pub struct ComputedStyle {
     pub isolated: bool,
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
     pub mask: Option<Rc<BackgroundStyle>>,
+    pub clamp: Option<Rc<LineClamp>>,
+    /// Whether `display` is `-webkit-box`, and whether that is vertical.
+    legacy_box: bool,
+    vertical_box: bool,
     contain: Containment,
     content_visibility: ContentVisibility,
     /// The width and height of the content if it does not count.
@@ -275,6 +280,9 @@ impl Default for ComputedStyle {
             isolated: false,
             clip_path: None,
             mask: None,
+            clamp: None,
+            legacy_box: false,
+            vertical_box: false,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
             contain_intrinsic: [None; 2],
@@ -492,6 +500,7 @@ impl ComputedStyle {
                 *style.border_width.side(side) = 0.0;
             }
         }
+        style.settle_clamp();
         style.is_item = parent.blockifies;
         if style.is_item || style.position.leaves_flow() {
             style.float = Float::None;
@@ -775,7 +784,19 @@ impl ComputedStyle {
                 self.underline = *underline;
                 self.line_through = *line_through;
             }
-            (Longhand::Display, Value::Display(display)) => self.display = *display,
+            (Longhand::Display, Value::Display(display)) => {
+                (self.display, self.legacy_box) = (*display, false);
+            }
+            (Longhand::Display, Value::LegacyBox { inline }) => {
+                self.display = if *inline { Display::InlineFlex } else { Display::Flex };
+                self.legacy_box = true;
+            }
+            (Longhand::BoxOrient, Value::Flag(vertical)) => self.vertical_box = *vertical,
+            (Longhand::MaxLines, Value::MaxLines(lines)) => self.clamp_mut().lines = *lines,
+            (Longhand::BlockEllipsis, Value::BlockEllipsis(ellipsis)) => {
+                self.clamp_mut().ellipsis.clone_from(ellipsis);
+            }
+            (Longhand::Continue, Value::Continue(mode)) => self.clamp_mut().mode = *mode,
             (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = align.clone(),
             (Longhand::VerticalAlign, Value::Raise(length)) => {
                 self.vertical_align = VerticalAlign::Raise(context.length(length, font_size));
@@ -948,6 +969,24 @@ impl ComputedStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
     }
 
+    fn clamp_mut(&mut self) -> &mut LineClamp {
+        Rc::make_mut(self.clamp.get_or_insert_default())
+    }
+
+    /// <https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp>
+    fn settle_clamp(&mut self) {
+        let boxed = self.legacy_box && self.vertical_box;
+        let mode = self.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
+        if mode == Continue::Auto || (mode == Continue::Legacy && !boxed) {
+            self.clamp = None;
+            self.flex.column |= boxed;
+        } else if boxed {
+            // These are blocks after all.
+            let inline = self.display == Display::InlineFlex;
+            self.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
+        }
+    }
+
     fn outline_mut(&mut self) -> &mut Outline {
         Rc::make_mut(self.outline.get_or_insert_default())
     }
@@ -966,7 +1005,17 @@ impl ComputedStyle {
 
     fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
-            Longhand::Display => self.display = from.display,
+            Longhand::Display => (self.display, self.legacy_box) = (from.display, from.legacy_box),
+            Longhand::BoxOrient => self.vertical_box = from.vertical_box,
+            Longhand::MaxLines => {
+                self.clamp_mut().lines = from.clamp.as_ref().and_then(|clamp| clamp.lines);
+            }
+            Longhand::BlockEllipsis => {
+                self.clamp_mut().ellipsis = from.clamp.as_ref().and_then(|clamp| clamp.ellipsis.clone());
+            }
+            Longhand::Continue => {
+                self.clamp_mut().mode = from.clamp.as_ref().map_or(Continue::Auto, |clamp| clamp.mode);
+            }
             Longhand::Color => self.color = from.color,
             Longhand::BackgroundColor => self.background_color = from.background_color,
             Longhand::FontSize => {

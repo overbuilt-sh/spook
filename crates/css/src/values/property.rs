@@ -3,6 +3,7 @@
 
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::calc;
+use super::clamp::{self, Continue};
 use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
@@ -128,6 +129,10 @@ pub enum Longhand {
     Scale,
     BackfaceVisibility,
     Isolation,
+    MaxLines,
+    BlockEllipsis,
+    Continue,
+    BoxOrient,
     ClipPath,
     Contain,
     ContentVisibility,
@@ -236,6 +241,13 @@ pub enum Value {
     ObjectPosition(Rc<[Length; 2]>),
     /// `None` for `none`.
     ClipPath(Option<Rc<ClipPath<Length>>>),
+    MaxLines(Option<u32>),
+    BlockEllipsis(Option<Rc<str>>),
+    Continue(Continue),
+    /// `-webkit-box`, or `-webkit-inline-box`.
+    LegacyBox {
+        inline: bool,
+    },
     Contain(Containment),
     ContentVisibility(ContentVisibility),
     ContainIntrinsic(Option<Length>),
@@ -316,6 +328,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
+        "line-clamp" => clamp::line_clamp(cursor, false),
+        "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
         "flex-flow" => flex_flow(cursor),
         "text-wrap" => text_wrap(cursor),
         "gap" | "grid-gap" => gap(cursor),
@@ -556,6 +570,13 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "scale" => vec![Longhand::Scale],
         "backface-visibility" | "-webkit-backface-visibility" => vec![Longhand::BackfaceVisibility],
         "isolation" => vec![Longhand::Isolation],
+        "line-clamp" | "-webkit-line-clamp" => {
+            vec![Longhand::MaxLines, Longhand::BlockEllipsis, Longhand::Continue]
+        }
+        "max-lines" => vec![Longhand::MaxLines],
+        "block-ellipsis" => vec![Longhand::BlockEllipsis],
+        "continue" => vec![Longhand::Continue],
+        "-webkit-box-orient" => vec![Longhand::BoxOrient],
         "clip-path" | "-webkit-clip-path" => vec![Longhand::ClipPath],
         "contain" => vec![Longhand::Contain],
         "content-visibility" => vec![Longhand::ContentVisibility],
@@ -670,6 +691,18 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::WillChange => return will_change(cursor),
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
         Longhand::Contain => return contain::contain(cursor),
+        Longhand::MaxLines => clamp::max_lines(&mut cursor)?,
+        Longhand::BlockEllipsis => clamp::block_ellipsis(&mut cursor)?,
+        Longhand::Continue => clamp::continues(&mut cursor)?,
+        Longhand::BoxOrient => keyword(
+            &mut cursor,
+            &[
+                ("horizontal", Value::Flag(false)),
+                ("inline-axis", Value::Flag(false)),
+                ("vertical", Value::Flag(true)),
+                ("block-axis", Value::Flag(true)),
+            ],
+        )?,
         Longhand::ContentVisibility => contain::content_visibility(&mut cursor)?,
         Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight => {
             contain::intrinsic_size(&mut cursor)?
@@ -1501,6 +1534,8 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         }
     }
     Some(Value::Display(match words.join(" ").as_str() {
+        "-webkit-box" => return Some(Value::LegacyBox { inline: false }),
+        "-webkit-inline-box" => return Some(Value::LegacyBox { inline: true }),
         "none" => Display::None,
         "contents" => Display::Contents,
         "inline" => Display::Inline,

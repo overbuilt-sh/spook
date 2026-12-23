@@ -8,6 +8,7 @@ mod transform;
 
 use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
+use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
@@ -327,7 +328,8 @@ impl Layout<'_> {
 
     /// Cuts a word that is wider than `room`, and returns the part that is left
     /// for the next lines: <https://drafts.csswg.org/css-text/#overflow-wrap-property>
-    fn cut(&self, chunk: &mut Chunk, room: f32, basis: f32) -> Option<Chunk> {
+    /// `any` is for words that would rather stay whole.
+    fn cut(&self, chunk: &mut Chunk, room: f32, basis: f32, any: bool) -> Option<Chunk> {
         let mut x = 0.0;
         // Whether there is something to leave on this line, and the last place
         // to cut, as a piece and a part of its text.
@@ -336,7 +338,7 @@ impl Layout<'_> {
         for (index, piece) in chunk.pieces.iter().enumerate() {
             let end = x + advance(piece, basis);
             match piece {
-                Piece::Text { text, style, .. } if text::cuts_words(style) => {
+                Piece::Text { text, style, .. } if any || text::cuts_words(style) => {
                     if some {
                         found = Some((index, 0));
                     }
@@ -410,10 +412,24 @@ impl Layout<'_> {
 
     /// The width that makes lines about equally long without adding any:
     /// <https://drafts.csswg.org/css-text-4/#text-wrap-style>
-    fn balanced(&self, chunks: &[Chunk], width: f32, indent: f32) -> f32 {
+    fn balanced(&self, mut chunks: &[Chunk], width: f32, block: &Style, clamp: Option<&Clamp>) -> f32 {
+        let indent = block.text_indent.resolve(width);
+        let mut ellipsis = 0.0;
+        // Only lines that show count.
+        if let Some(clamp) = clamp
+            && let Some(left) = clamp.left()
+        {
+            let shown = shown(chunks, width, indent, left);
+            if shown < chunks.len() || clamp.more {
+                let text = clamp.ellipsis.as_deref().unwrap_or_default();
+                ellipsis = self.shaper.shape(&block.font(), text).width;
+            }
+            chunks = &chunks[..shown];
+        }
         let count = |limit: f32| {
             let (mut lines, mut used, mut solid) = (1, indent, false);
-            for chunk in chunks {
+            for (index, chunk) in chunks.iter().enumerate() {
+                let limit = if index + 1 == chunks.len() { limit - ellipsis } else { limit };
                 if solid && used + chunk.width - chunk.trailing > limit + 0.01 {
                     (lines, used, solid) = (lines + 1, 0.0, false);
                 }
@@ -509,6 +525,9 @@ impl Layout<'_> {
                 fragment: Some(laid.fragment),
             }
         };
+        if flow.is_done() {
+            return Contents::default();
+        }
         let chunks = self.chunks(items, width, false, &atomic);
         self.fill(chunks, width, height, block, flow)
     }
@@ -537,7 +556,10 @@ impl Layout<'_> {
             indent,
             contents,
             open: Vec::new(),
+            ellipsis: None,
         };
+        // How many chunks are left that make a line exist.
+        let mut left = chunks.iter().filter(|chunk| chunk.solid).count();
         let mut line: Vec<Chunk> = Vec::new();
         // Floats that did not fit beside the current line.
         let mut waiting: Vec<Rc<BoxNode>> = Vec::new();
@@ -546,12 +568,13 @@ impl Layout<'_> {
         let mut tall = line_height;
         let mut solid = false;
         let limit = match block.text.balance && flow.is_empty() {
-            true => self.balanced(&chunks, width, indent),
+            true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
             false => f32::INFINITY,
         };
         let mut chunks = chunks.into_iter().peekable();
         // What is left of a word that was cut.
         let mut rest = None;
+        let mut is_rest = false;
         while let Some(mut chunk) = rest.take().or_else(|| chunks.next()) {
             for float in std::mem::take(&mut chunk.floats) {
                 let room = lines.edges.1 - lines.edges.0 - (used - trailing);
@@ -563,6 +586,7 @@ impl Layout<'_> {
                 lines.contents.fragments.push(self.float(&float, top, width, height, flow));
                 lines.edges = flow.free(top, tall, width);
             }
+            left -= usize::from(chunk.solid && !std::mem::take(&mut is_rest));
             self.tabs(&mut chunk, used, width, Some(block));
             let mut needed = chunk.width - chunk.trailing;
             if let Some(hyphen) = chunk.hyphen {
@@ -581,7 +605,10 @@ impl Layout<'_> {
                 tall = tall.max(height);
             }
             if solid && used + needed > (lines.edges.1 - lines.edges.0).min(limit) + 0.01 {
-                lines.finish(std::mem::take(&mut line), false);
+                if lines.end(&mut line, false, true, flow) {
+                    lines.leave_out(std::iter::once(chunk).chain(chunks));
+                    return lines.contents;
+                }
                 lines.next(&mut waiting, line_height, flow);
                 used = 0.0;
                 tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
@@ -597,7 +624,7 @@ impl Layout<'_> {
             if !solid && chunk.cuts {
                 let room = lines.edges.1 - lines.edges.0 - used;
                 if chunk.width - chunk.trailing > room + 0.01 {
-                    rest = self.cut(&mut chunk, room, width);
+                    rest = self.cut(&mut chunk, room, width, false);
                 }
             }
             used += chunk.width;
@@ -606,14 +633,18 @@ impl Layout<'_> {
             let forced = chunk.forced;
             line.push(chunk);
             if forced || rest.is_some() {
-                lines.finish(std::mem::take(&mut line), forced);
+                is_rest = rest.is_some();
+                if lines.end(&mut line, forced, is_rest || left > 0, flow) {
+                    lines.leave_out(rest.into_iter().chain(chunks));
+                    return lines.contents;
+                }
                 lines.next(&mut waiting, line_height, flow);
                 (used, trailing, tall) = (0.0, 0.0, line_height);
                 solid = false;
             }
         }
         if !line.is_empty() {
-            lines.finish(line, true);
+            lines.end(&mut line, true, false, flow);
         }
         lines.next(&mut waiting, line_height, flow);
         lines.contents
@@ -705,6 +736,8 @@ struct Lines<'a> {
     contents: Contents,
     /// Inline boxes that continue onto the next line.
     open: Vec<OpenBox>,
+    /// Goes at the end of the next line, where the content is cut off.
+    ellipsis: Option<Rc<ShapedText>>,
 }
 
 impl Lines<'_> {
@@ -787,6 +820,50 @@ impl Lines<'_> {
         (groups, levels, height)
     }
 
+    /// Ends a line. `more` is whether anything follows in this block. Returns
+    /// whether that is hidden: <https://drafts.csswg.org/css-overflow-4/#block-ellipsis>
+    fn end(&mut self, line: &mut Vec<Chunk>, last: bool, more: bool, flow: &mut Flow) -> bool {
+        let solid = line.iter().any(|chunk| chunk.solid);
+        if solid
+            && let Some(clamp) = flow.clamp.as_ref().filter(|clamp| clamp.is_last() && (more || clamp.more))
+            && let Some(text) = clamp.ellipsis.as_ref().filter(|text| !text.is_empty())
+        {
+            let ellipsis = self.layout.shaper.shape(&self.block.font(), text);
+            let room = self.edges.1 - self.edges.0 - self.indent - ellipsis.width;
+            let width = |line: &[Chunk]| {
+                let trailing = line.last().map_or(0.0, |chunk| chunk.trailing);
+                line.iter().map(|chunk| chunk.width).sum::<f32>() - trailing
+            };
+            while line.len() > 1 && width(line) > room + 0.01 {
+                line.pop();
+            }
+            if let [chunk] = line.as_mut_slice()
+                && chunk.width - chunk.trailing > room + 0.01
+            {
+                self.layout.cut(chunk, room, self.width, true);
+            }
+            if let Some(chunk) = line.last_mut() {
+                chunk.hyphen = None;
+            }
+            self.ellipsis = Some(ellipsis);
+        }
+        self.finish(std::mem::take(line), last);
+        if solid {
+            flow.line(self.contents.height);
+        }
+        flow.is_done()
+    }
+
+    /// Hides chunks. Only what is not part of the lines may still show.
+    fn leave_out(&mut self, chunks: impl Iterator<Item = Chunk>) {
+        let place = Rect { x: 0.0, y: self.contents.height, width: self.width, height: 0.0 };
+        for piece in chunks.flat_map(|chunk| chunk.pieces) {
+            if let Piece::OutOfFlow(node) = piece {
+                self.contents.fragments.push(placeholder(&node, place, [0.0; 2]));
+            }
+        }
+    }
+
     /// Starts another line, after placing the floats that waited for it.
     fn next(&mut self, waiting: &mut Vec<Rc<BoxNode>>, line_height: f32, flow: &mut Flow) {
         let top = self.contents.height;
@@ -812,6 +889,19 @@ impl Lines<'_> {
         }
         if self.block.ellipsis {
             self.truncate(&mut pieces);
+        }
+        if let Some(shaped) = self.ellipsis.take() {
+            // It is not part of any box on the line.
+            let mut open = self.open.len();
+            for piece in &pieces {
+                match piece {
+                    Piece::Open { .. } => open += 1,
+                    Piece::Close { .. } => open = open.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            pieces.extend((0..open).map(|_| Piece::Close { style: self.block.clone(), end: false }));
+            pieces.push(Piece::Text { text: "…".into(), shaped, node: None, style: self.block.clone() });
         }
         let top = self.contents.height;
         let (groups, levels, height) = self.levels(&pieces);
@@ -1115,4 +1205,23 @@ fn final_spaces(piece: &Piece) -> usize {
         Piece::Text { text, .. } => text.len() - text.trim_end_matches(' ').len(),
         _ => 0,
     }
+}
+
+/// How many chunks go on this many lines.
+fn shown(chunks: &[Chunk], width: f32, indent: f32, mut lines: u32) -> usize {
+    let (mut used, mut solid) = (indent, false);
+    for (index, chunk) in chunks.iter().enumerate() {
+        if solid && used + chunk.width - chunk.trailing > width + 0.01 {
+            (lines, used, solid) = (lines.saturating_sub(1), 0.0, false);
+        }
+        if lines == 0 {
+            return index;
+        }
+        used += chunk.width;
+        solid |= chunk.solid;
+        if chunk.forced {
+            (lines, used, solid) = (lines - 1, 0.0, false);
+        }
+    }
+    chunks.len()
 }

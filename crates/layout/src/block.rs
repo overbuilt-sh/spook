@@ -1,11 +1,13 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
+use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::{Fragment, FragmentContent, Rect};
+use spook_css::clamp::LineClamp;
 use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
 use spook_text::TextShaper;
 use std::cell::{Cell, RefCell};
@@ -245,6 +247,17 @@ impl Layout<'_> {
         let mut own = Flow::default();
         let flow = outer.unwrap_or(&mut own);
         let before = flow.enter(margin.left + inset.left, inset.top);
+        let inside = match &style.clamp {
+            Some(clamp) if isolated => {
+                let limit = fixed_height.unwrap_or(max_height.max(min_height));
+                flow.clamp = self.clamp(node, clamp, (width, fixed_height), limit);
+                false
+            }
+            _ => {
+                let limits = fixed_height.map_or([min_height, max_height], |height| [height; 2]);
+                flow.enter_clamped(limits, inset.bottom, margin.bottom)
+            }
+        };
         let mut bottom = MarginStrut::new(margin.bottom);
         // Anonymous boxes are transparent to percentages.
         let transparent = node.node.is_none() && style.display == Display::Block;
@@ -261,12 +274,15 @@ impl Layout<'_> {
             }
             _ => self.table_contents(node, &space, width, fixed_height.unwrap_or(min_height)),
         };
-        if isolated {
+        if isolated && style.clamp.is_none() {
             // Floats only count for the box that keeps them all inside.
             let all = Clear { left: true, right: true };
             contents.height = contents.height.max(flow.end(all).unwrap_or(0.0));
         }
         flow.leave(before);
+        if let Some(clamp) = flow.clamp.as_mut().filter(|_| inside) {
+            clamp.leave();
+        }
         if style.containment(false).layout {
             (contents.first_baseline, contents.last_baseline) = (None, None);
         }
@@ -321,6 +337,38 @@ impl Layout<'_> {
             first_baseline,
             last_baseline: contents.last_baseline.map(|b| b + inset.top),
         }
+    }
+
+    /// Where to cut off the content of a box, if it has to be. `limit` is the
+    /// height it can have.
+    #[inline(never)]
+    fn clamp(
+        &self,
+        node: &BoxNode,
+        clamp: &LineClamp,
+        basis: (f32, Option<f32>),
+        limit: f32,
+    ) -> Option<Clamp> {
+        if let Some(lines) = clamp.lines {
+            return Some(Clamp::lines(lines, clamp.ellipsis.clone()));
+        }
+        // Boxes in boxes would be laid out again and again.
+        let depth = self.retries.get();
+        if !limit.is_finite() || depth > 2 {
+            return None;
+        }
+        let mut flow = Flow::default();
+        flow.clamp = Some(Clamp::count(limit));
+        self.retries.set(depth + 1);
+        match &node.content {
+            BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),
+            BoxContent::Blocks(blocks) => {
+                self.stack(blocks, &node.style, basis, false, None, &mut flow);
+            }
+            _ => {}
+        }
+        self.retries.set(depth);
+        Some(Clamp::parts(flow.clamp?.fitting()?, clamp.ellipsis.clone()))
     }
 
     /// The height of the content of a box that is sized as if it were empty:
@@ -487,8 +535,18 @@ impl Layout<'_> {
         let mut pending = MarginStrut::default();
         // Whether nothing so far separates `pending` from the parent's top.
         let mut at_top = open_top;
-        for block in blocks {
+        // The last block that shows anything, if that matters.
+        let last = flow.clamp.as_ref().and_then(|_| blocks.iter().rposition(|block| shows(block)));
+        let after = flow.clamp.as_ref().is_some_and(|clamp| clamp.more);
+        for (index, block) in blocks.iter().enumerate() {
             let style = &block.style;
+            if flow.is_done() && !style.position.leaves_flow() {
+                continue;
+            }
+            let progress = flow.clamp.as_mut().map_or(0, |clamp| {
+                clamp.more = after || last.is_some_and(|last| last > index);
+                clamp.progress()
+            });
             let here = if at_top { y } else { y + pending.resolve() };
             if style.position.leaves_flow() {
                 let mut place = Rect { x: 0.0, y: here, width, height: 0.0 };
@@ -535,6 +593,7 @@ impl Layout<'_> {
                 contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;
                 pending = laid.bottom;
+                flow.block(y, progress);
             }
             laid.fragment.shift(relative_offset(style, width, height));
             contents.fragments.push(laid.fragment);
@@ -783,6 +842,14 @@ impl Layout<'_> {
     }
 }
 
+/// Whether a block takes part in deciding where clamped content ends.
+fn shows(block: &BoxNode) -> bool {
+    let nothing = matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty());
+    !block.style.position.leaves_flow()
+        && block.style.float == Float::None
+        && (!nothing || block.replaced.is_some() || block.style.height != Size::Auto)
+}
+
 /// Centers the content of a button:
 /// <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
 fn center(contents: &mut Contents, height: f32) {
@@ -814,6 +881,7 @@ fn establishes_context(node: &BoxNode) -> bool {
         || style.overflow_y.scrolls()
         || node.replaced.is_some()
         || style.contains_fixed() && (style.containment(false).layout || style.containment(false).paint)
+        || style.clamp.is_some()
         || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
 }
 

@@ -89,3 +89,5 @@ table[rules="groups" i] > thead, table[rules="groups" i] > tbody,
 table[rules="groups" i] > tfoot { border-top: 1px solid; border-bottom: 1px solid }
 table[rules="rows" i] > tr, table[rules="rows" i] > thead > tr, table[rules="rows" i] > tbody > tr,
 table[rules="rows" i] > tfoot > tr { border-top: 1px solid; border-bottom: 1px solid }
+
+fieldset, input, select, textarea { line-clamp: none !important }

@@ -725,3 +725,37 @@ fn contained_boxes_hold_what_is_positioned() {
     let css = ".o{margin:20px;contain:layout} #t{position:fixed;top:1px;left:2px;width:3px;height:4px}";
     assert_eq!(boxes(css, html, "t"), [[22.0, 21.0, 3.0, 4.0]]);
 }
+
+#[test]
+fn content_is_cut_off_after_some_lines() {
+    let height = |css: &str, html: &str| {
+        let css = format!("body{{margin:0;font:10px/10px a}} p{{margin:0}} {css}");
+        boxes(&css, &format!("<div id=t>{html}</div>"), "t")[0][3]
+    };
+    let lines = "a<br>b<br>c<br>d<br>e";
+    assert_eq!(height("", lines), 50.0);
+    assert_eq!(height("#t{line-clamp:2}", lines), 20.0);
+    assert_eq!(height("#t{line-clamp:9}", lines), 50.0);
+    assert_eq!(height("#t{line-clamp:0}", lines), 50.0);
+    // Lines of blocks inside count, those of other formatting contexts do not.
+    assert_eq!(height("#t{line-clamp:3}", "<p>a<br>b</p><p>c<br>d</p>"), 30.0);
+    let inner = "<p style=display:flow-root>a<br>b</p><p>c<br>d</p>";
+    assert_eq!(height("#t{line-clamp:1}", inner), 30.0);
+    // The old property needs the old kind of box.
+    assert_eq!(height("#t{-webkit-line-clamp:2}", lines), 50.0);
+    let old = "#t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}";
+    assert_eq!(height(old, lines), 20.0);
+    // As many lines as there is room for.
+    assert_eq!(height("#t{line-clamp:auto;max-height:35px}", lines), 30.0);
+    assert_eq!(
+        height("#t{line-clamp:auto;max-height:35px} p{padding-bottom:8px}", "<p>a<br>b<br>c</p>"),
+        28.0
+    );
+}
+
+#[test]
+fn clamped_boxes_in_each_other_are_not_exponential() {
+    let html = "<div>".repeat(40) + "a<br>b<br>c<br>d" + &"</div>".repeat(40);
+    let css = "div{line-clamp:auto;max-height:50px;font:10px/10px a}";
+    assert_eq!(boxes(css, &format!("<section id=t>{html}</section>"), "t").len(), 1);
+}
