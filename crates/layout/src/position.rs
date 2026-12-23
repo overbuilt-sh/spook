@@ -206,6 +206,7 @@ impl Layout<'_> {
             let mut laid = self.absolute(node, (containing, ends), place, *align);
             laid.shift([-x, -y]);
             *fragment = laid;
+            self.placed.set(self.placed.get() + 1);
         }
         let rect = fragment.rect.translate(x, y);
         if fragment.is_box() && fragment.style.contains_absolute() {

@@ -10,8 +10,8 @@ pub mod transform;
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
+use crate::breaks::LineSpan;
 use crate::clamp::Clamp;
-use crate::columns::LineSpan;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};

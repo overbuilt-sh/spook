@@ -122,6 +122,8 @@ pub struct Breaks {
     pub inside: Break,
     /// Whether it goes across all columns.
     pub spans: bool,
+    /// Whether every piece gets borders and padding of its own.
+    pub clones: bool,
 }
 
 /// How many lines stay together at the end and the start of a column.
@@ -169,6 +171,9 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
             keyword(cursor, &words).map(Value::ColumnFill)
         }
         Longhand::ColumnSpan => keyword(cursor, &[("none", Value::Flag(false)), ("all", Value::Flag(true))]),
+        Longhand::DecorationBreak => {
+            keyword(cursor, &[("slice", Value::Flag(false)), ("clone", Value::Flag(true))])
+        }
         Longhand::BreakInside => keyword(cursor, &BREAKS[..5]).map(Value::Break),
         _ => keyword(cursor, &BREAKS).map(Value::Break),
     }

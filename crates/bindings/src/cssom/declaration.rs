@@ -91,6 +91,7 @@ const COMPUTED: &[&str] = &[
     "border-top-style",
     "border-top-width",
     "bottom",
+    "box-decoration-break",
     "box-shadow",
     "box-sizing",
     "break-after",

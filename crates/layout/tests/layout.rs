@@ -957,3 +957,36 @@ fn combined_text_takes_the_place_of_one_letter() {
     let css = "#v{writing-mode:vertical-rl;width:20px;text-combine-upright:digits 2}";
     assert_eq!(boxes(css, "<div id=v>12</div>", "v"), [[0.0, 0.0, 20.0, 20.0]]);
 }
+
+#[test]
+fn columns_in_columns() {
+    // What does not fit in the rest of the outer column goes on in the next.
+    let css = "#a{columns:2;column-gap:0;width:200px;height:100px;column-fill:auto} p{margin:0;height:70px}
+               #b{columns:2;column-gap:0;column-fill:auto} #t{height:80px}";
+    let body = "<div id=a><p></p><div id=b><div id=t></div></div></div>";
+    assert_eq!(
+        boxes(css, body, "t"),
+        [[0.0, 70.0, 50.0, 30.0], [50.0, 70.0, 50.0, 30.0], [100.0, 0.0, 50.0, 20.0]]
+    );
+    // Rows further on can have more room.
+    let whole = format!("{css} #t{{break-inside:avoid}}");
+    let body = "<div id=a><p></p><div id=b><h1 style='height:5px;margin:0'></h1><div id=t></div></div></div>";
+    assert_eq!(boxes(&whole, body, "t"), [[100.0, 0.0, 50.0, 80.0]]);
+}
+
+#[test]
+fn pieces_of_boxes() {
+    let css = "#a{columns:2;column-gap:0;width:200px;height:100px;column-fill:auto}
+               #t{border:10px solid;height:120px;box-decoration-break:clone}";
+    assert_eq!(
+        boxes(css, "<div id=a><div id=t></div></div>", "t"),
+        [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 60.0]]
+    );
+    // Relative positions change nothing about where a box is cut.
+    let css = "#a{columns:2;column-gap:0;width:200px;height:100px;column-fill:auto}
+               #t{position:relative;top:30px;height:150px}";
+    assert_eq!(
+        boxes(css, "<div id=a><div id=t></div></div>", "t"),
+        [[0.0, 30.0, 100.0, 100.0], [100.0, 30.0, 100.0, 50.0]]
+    );
+}

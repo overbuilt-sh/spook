@@ -1,8 +1,9 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
+use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::Clamp;
-use crate::columns::{Breaking, LineSpan, columns_of};
+use crate::columns::{Strips, columns_of};
 use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
@@ -160,6 +161,10 @@ pub struct Layout<'a> {
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
+    /// How often columns in others can still be filled.
+    pub fills: Cell<u32>,
+    /// How many absolutely positioned boxes have found their place.
+    pub placed: Cell<usize>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -172,6 +177,8 @@ pub struct Contents {
     pub last_baseline: Option<f32>,
     /// Where the lines are, if someone needs to know.
     pub lines: Vec<LineSpan>,
+    /// Columns that do not know their place yet.
+    pub columns: Option<Box<Strips>>,
     /// How much narrower the box gets without columns that were removed.
     pub removed: f32,
 }
@@ -360,14 +367,25 @@ impl Layout<'_> {
             lines: std::mem::take(&mut contents.lines),
             stacks: node.is_plain(),
             grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
-            solid: columns.is_some()
-                || style.overflow_x.is_user_scrollable()
+            solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()
                 || matches!(node.content, BoxContent::Turned(..))
                 || style.containment(false).height,
-            below: inset.bottom,
-            spans: None,
+            edges: [inset.top, inset.bottom],
+            clones: style.breaks.clones
+                && matches!(
+                    node.content,
+                    BoxContent::Blocks(_)
+                        | BoxContent::Inlines(_)
+                        | BoxContent::Flex(_)
+                        | BoxContent::Grid(_)
+                ),
+            columns: contents.columns.take().map(|mut strips| {
+                strips.origin = [inset.left, inset.top];
+                strips
+            }),
+            ..Breaking::default()
         });
         LaidOut {
             fragment: Fragment {
@@ -697,7 +715,7 @@ impl Layout<'_> {
                 pending = laid.bottom;
                 flow.block(y, progress);
             }
-            laid.fragment.shift(relative_offset(style, width, height, parent.rtl));
+            laid.fragment.relate(relative_offset(style, width, height, parent.rtl));
             contents.fragments.push(laid.fragment);
         }
         match outer_bottom {
@@ -797,7 +815,7 @@ impl Layout<'_> {
         let outline = Outline::new(&node.style, &fragment, margin, width).map(Rc::new);
         let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
-        fragment.shift(relative_offset(&node.style, width, height, rtl));
+        fragment.relate(relative_offset(&node.style, width, height, rtl));
         fragment
     }
 

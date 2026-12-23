@@ -1108,6 +1108,7 @@ impl ComputedStyle {
             }
             (Longhand::ColumnWrap, Value::ColumnWrap(wrap)) => self.columns_mut().wrap = *wrap,
             (Longhand::ColumnFill, Value::ColumnFill(fill)) => self.columns_mut().fill = *fill,
+            (Longhand::DecorationBreak, Value::Flag(clones)) => self.breaks.clones = *clones,
             (Longhand::ColumnSpan, Value::Flag(spans)) => self.breaks.spans = *spans,
             (Longhand::ColumnRuleWidth, _) => {
                 self.columns_mut().rule.width = length().resolve(0.0).max(0.0);
@@ -1459,6 +1460,7 @@ impl ComputedStyle {
             Longhand::ColumnHeight => self.columns_mut().height = from.columns().height,
             Longhand::ColumnWrap => self.columns_mut().wrap = from.columns().wrap,
             Longhand::ColumnFill => self.columns_mut().fill = from.columns().fill,
+            Longhand::DecorationBreak => self.breaks.clones = from.breaks.clones,
             Longhand::ColumnSpan => self.breaks.spans = from.breaks.spans,
             Longhand::ColumnRuleWidth => self.columns_mut().rule.width = from.columns().rule.width,
             Longhand::ColumnRuleStyle => self.columns_mut().rule.style = from.columns().rule.style,

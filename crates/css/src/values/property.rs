@@ -143,6 +143,7 @@ pub enum Longhand {
     ColumnWrap,
     ColumnFill,
     ColumnSpan,
+    DecorationBreak,
     ColumnRuleWidth,
     ColumnRuleStyle,
     ColumnRuleColor,
@@ -781,6 +782,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "column-height" => vec![Longhand::ColumnHeight],
         "column-wrap" => vec![Longhand::ColumnWrap],
         "column-fill" | "-webkit-column-fill" => vec![Longhand::ColumnFill],
+        "box-decoration-break" | "-webkit-box-decoration-break" => vec![Longhand::DecorationBreak],
         "column-span" | "-webkit-column-span" => vec![Longhand::ColumnSpan],
         "column-rule-width" | "-webkit-column-rule-width" => vec![Longhand::ColumnRuleWidth],
         "column-rule-style" | "-webkit-column-rule-style" => vec![Longhand::ColumnRuleStyle],
@@ -939,6 +941,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::ColumnWrap
         | Longhand::ColumnFill
         | Longhand::ColumnSpan
+        | Longhand::DecorationBreak
         | Longhand::BreakBefore
         | Longhand::BreakAfter
         | Longhand::BreakInside

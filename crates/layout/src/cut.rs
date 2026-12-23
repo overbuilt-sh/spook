@@ -1,0 +1,143 @@
+//! Cuts boxes in pieces that go where a plan has made room for them.
+
+use crate::breaks::{LineSpan, SLACK, is_solid};
+use crate::fragment::{Cut, FragmentContent};
+use crate::{Fragment, Rect};
+use spook_css::Overflow;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Boxes are no longer cut once there are this many pieces.
+const MAX_PIECES: usize = 200_000;
+
+/// Cuts boxes in pieces.
+pub struct Cutter {
+    /// Where each piece starts.
+    starts: Vec<f32>,
+    pieces: usize,
+}
+
+impl Cutter {
+    pub fn new(starts: Vec<f32>) -> Self {
+        Self { starts, pieces: 0 }
+    }
+
+    fn index(&self, y: f32) -> usize {
+        self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1)
+    }
+
+    /// The pieces of a box whose parent starts at `top`, each with its index
+    /// and relative to where that starts. `line` is where its line does.
+    pub fn cut(
+        &mut self,
+        mut fragment: Fragment,
+        top: f32,
+        line: Option<f32>,
+        out: &mut Vec<(usize, Fragment)>,
+    ) {
+        let start = top + fragment.rect.y;
+        let end = start + fragment.rect.height;
+        let first = self.index(line.unwrap_or(start));
+        // Columns that were too deep to be filled can only stay together.
+        let is_waiting = fragment.breaking.as_ref().is_some_and(|breaking| breaking.columns.is_some());
+        if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces > MAX_PIECES {
+            fragment.rect.y = start - self.starts[first];
+            out.push((first, fragment));
+            return;
+        }
+        let last = self.index(end - 3.0 * SLACK).max(first);
+        let mut parts: BTreeMap<usize, (Vec<Fragment>, Vec<LineSpan>)> = BTreeMap::new();
+        let lines = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.lines));
+        let mut lines = lines.unwrap_or_default().into_iter().peekable();
+        let clips = fragment.style.overflow_y != Overflow::Visible;
+        let holds_absolute = fragment.style.contains_absolute();
+        let clones = fragment.breaking.as_ref().is_some_and(|breaking| breaking.clones);
+        let mut found = Vec::new();
+        for (index, child) in std::mem::take(&mut fragment.children).into_iter().enumerate() {
+            while lines.next_if(|line| line.children.end <= index).is_some() {}
+            let line = lines.peek().filter(|line| line.children.contains(&index));
+            let clips = clips && (holds_absolute || !child.style.position.leaves_flow());
+            self.cut(child, start, line.map(|line| start + line.top), &mut found);
+            for (at, piece) in found.drain(..) {
+                if clips && !(first..=last).contains(&at) {
+                    continue;
+                }
+                let (children, spans) = parts.entry(at).or_default();
+                let count = children.len();
+                children.push(piece);
+                let Some(line) = line else { continue };
+                let from = self.starts[at];
+                let (top, bottom) = (start + line.top - from, start + line.bottom - from);
+                match spans.last_mut().filter(|span| (span.top - top).abs() < SLACK / 2.0) {
+                    Some(span) => span.children.end = count + 1,
+                    None => spans.push(LineSpan { children: count..count + 1, top, bottom }),
+                }
+            }
+        }
+        let is_whole = first == last && parts.keys().all(|at| *at == first);
+        let cells = match &fragment.content {
+            FragmentContent::Track(cells) => Some(cells.clone()),
+            _ => None,
+        };
+        // What is positioned can be above the box as well.
+        let least = parts.keys().next().map_or(first, |at| first.min(*at));
+        let most = parts.keys().next_back().map_or(last, |at| last.max(*at));
+        let (whole, before) = match fragment.cut.take() {
+            _ if is_whole || clones => (None, 0.0),
+            Some(Cut { whole, at: [_, above] }) => (Some(whole), above),
+            None => {
+                let mut whole = fragment.clone();
+                (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
+                (Some(Rc::new(whole)), 0.0)
+            }
+        };
+        self.pieces += most - least + 1;
+        for index in least..=most {
+            let from = self.starts[index];
+            let (mut children, mut spans) = parts.remove(&index).unwrap_or_default();
+            let is_outside = !(first..=last).contains(&index);
+            if is_outside && children.is_empty() {
+                continue;
+            }
+            let y = if index == first { start - from } else { 0.0 };
+            let until = match self.starts.get(index + 1) {
+                Some(next) if index < last => next - from,
+                _ => end - from,
+            };
+            children.iter_mut().for_each(|child| child.rect.y -= y);
+            for span in &mut spans {
+                (span.top, span.bottom) = (span.top - y, span.bottom - y);
+            }
+            let above = (from + y - start).max(0.0);
+            let mut piece = Fragment {
+                rect: Rect {
+                    y,
+                    height: if is_outside { 0.0 } else { (until - y).max(0.0) },
+                    ..fragment.rect
+                },
+                children,
+                cut: whole.clone().map(|whole| Cut { whole, at: [0.0, before + above] }),
+                ..fragment.clone()
+            };
+            if index != first && !clones {
+                piece.border.top = 0.0;
+            }
+            if index != last && !clones {
+                piece.border.bottom = 0.0;
+            }
+            if let Some(cells) = &cells {
+                let height = piece.rect.height;
+                let shown = cells.iter().filter_map(|cell| {
+                    let (top, bottom) =
+                        ((cell.y - above).max(0.0), (cell.y + cell.height - above).min(height));
+                    (bottom > top).then_some(Rect { y: top, height: bottom - top, ..*cell })
+                });
+                piece.content = FragmentContent::Track(shown.collect());
+            }
+            if let Some(breaking) = &mut piece.breaking {
+                breaking.lines = spans;
+            }
+            out.push((index, piece));
+        }
+    }
+}

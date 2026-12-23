@@ -1,5 +1,5 @@
 use crate::boxes::BoxNode;
-use crate::columns::Breaking;
+use crate::breaks::Breaking;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
@@ -130,6 +130,15 @@ pub struct Cut {
 impl Fragment {
     pub(crate) fn shift(&mut self, [x, y]: [f32; 2]) {
         self.rect = self.rect.translate(x, y);
+    }
+
+    /// Moves a relatively positioned box. One that is yet to be cut only moves
+    /// after that.
+    pub(crate) fn relate(&mut self, by: [f32; 2]) {
+        match &mut self.breaking {
+            Some(breaking) => breaking.moved = by,
+            None => self.shift(by),
+        }
     }
 
     /// Whether this is a whole box, which others can be positioned in.

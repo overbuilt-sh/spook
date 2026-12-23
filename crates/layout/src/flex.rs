@@ -258,7 +258,7 @@ impl Layout<'_> {
                     (item.cross.position, item.main.position)
                 };
                 fragment.rect = Rect { x, y, ..fragment.rect };
-                fragment.shift(relative_offset(&item.node.style, width, height, style.rtl));
+                fragment.relate(relative_offset(&item.node.style, width, height, style.rtl));
                 if contents.first_baseline.is_none() {
                     contents.first_baseline = laid.first_baseline.map(|b| b + y);
                 }

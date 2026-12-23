@@ -315,7 +315,7 @@ impl Layout<'_> {
                 }
             }
             let mut fragment = laid.fragment;
-            fragment.shift(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
+            fragment.relate(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);

@@ -794,6 +794,7 @@ impl ComputedStyle {
                 ColumnFill::Balance => "balance",
                 ColumnFill::BalanceAll => "balance-all",
             }),
+            "box-decoration-break" => on(self.breaks.clones, "clone", "slice"),
             "column-span" => word(if self.breaks.spans { "all" } else { "none" }),
             "column-rule-width" => px(self.columns().rule.width),
             "column-rule-style" => word(border_style(self.columns().rule.style)),

@@ -10,9 +10,11 @@
 mod bidi;
 mod block;
 mod boxes;
+mod breaks;
 mod clamp;
 mod columns;
 mod controls;
+mod cut;
 mod flex;
 mod floats;
 mod fragment;
@@ -75,6 +77,8 @@ pub fn layout(
         room: Cell::new(f32::INFINITY),
         retries: Default::default(),
         cutting: Default::default(),
+        fills: Default::default(),
+        placed: Default::default(),
     };
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);
