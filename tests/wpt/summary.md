@@ -1,6 +1,6 @@
 | Area | Passing | pass | fail | blank | script | crash | timeout | error |
 |---|---|---|---|---|---|---|---|---|
-| **All** | 22.1% | 14567 | 9684 | 228 | 41441 | 0 | 0 | 0 |
+| **All** | 22.2% | 14651 | 9600 | 228 | 41441 | 0 | 0 | 0 |
 | FileAPI | 0.0% | 0 | 0 | 0 | 78 | 0 | 0 | 0 |
 | IndexedDB | 0.0% | 0 | 0 | 0 | 233 | 0 | 0 | 0 |
 | WebCryptoAPI | 0.0% | 0 | 0 | 0 | 138 | 0 | 0 | 0 |
@@ -46,16 +46,16 @@
 | credential-management | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
 | css/CSS2 | 86.1% | 5527 | 476 | 1 | 419 | 0 | 0 | 0 |
 | css/WOFF2 | 88.6% | 264 | 34 | 0 | 0 | 0 | 0 | 0 |
-| css/compositing | 7.1% | 6 | 49 | 0 | 29 | 0 | 0 | 0 |
+| css/compositing | 54.8% | 46 | 9 | 0 | 29 | 0 | 0 | 0 |
 | css/css-align | 8.3% | 30 | 56 | 0 | 277 | 0 | 0 | 0 |
 | css/css-anchor-position | 5.1% | 29 | 115 | 0 | 424 | 0 | 0 | 0 |
 | css/css-animations | 7.6% | 17 | 13 | 0 | 194 | 0 | 0 | 0 |
 | css/css-backgrounds | 63.6% | 420 | 72 | 6 | 162 | 0 | 0 | 0 |
-| css/css-borders | 17.1% | 78 | 180 | 0 | 198 | 0 | 0 | 0 |
+| css/css-borders | 17.5% | 80 | 178 | 0 | 198 | 0 | 0 | 0 |
 | css/css-box | 3.1% | 3 | 37 | 0 | 56 | 0 | 0 | 0 |
 | css/css-break | 17.0% | 240 | 1059 | 4 | 110 | 0 | 0 | 0 |
-| css/css-cascade | 13.8% | 22 | 22 | 1 | 115 | 0 | 0 | 0 |
-| css/css-color | 68.8% | 274 | 37 | 0 | 87 | 0 | 0 | 0 |
+| css/css-cascade | 14.4% | 23 | 21 | 1 | 115 | 0 | 0 | 0 |
+| css/css-color | 69.1% | 275 | 36 | 0 | 87 | 0 | 0 | 0 |
 | css/css-color-adjust | 9.5% | 4 | 14 | 0 | 24 | 0 | 0 | 0 |
 | css/css-color-hdr | 0.0% | 0 | 18 | 0 | 7 | 0 | 0 | 0 |
 | css/css-conditional | 26.5% | 129 | 37 | 0 | 320 | 0 | 0 | 0 |
@@ -69,7 +69,7 @@
 | css/css-exclusions | 0.0% | 0 | 4 | 0 | 8 | 0 | 0 | 0 |
 | css/css-flexbox | 48.8% | 710 | 254 | 15 | 475 | 0 | 0 | 0 |
 | css/css-font-loading | 0.0% | 0 | 0 | 0 | 40 | 0 | 0 | 0 |
-| css/css-fonts | 25.1% | 146 | 210 | 4 | 221 | 0 | 0 | 0 |
+| css/css-fonts | 25.5% | 148 | 208 | 4 | 221 | 0 | 0 | 0 |
 | css/css-forced-color-adjust | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
 | css/css-forms | 11.1% | 3 | 10 | 0 | 14 | 0 | 0 | 0 |
 | css/css-gaps | 5.0% | 34 | 535 | 5 | 108 | 0 | 0 | 0 |
@@ -82,7 +82,7 @@
 | css/css-link-params | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
 | css/css-lists | 51.5% | 134 | 34 | 0 | 92 | 0 | 0 | 0 |
 | css/css-logical | 1.1% | 1 | 4 | 0 | 87 | 0 | 0 | 0 |
-| css/css-masking | 39.6% | 200 | 111 | 6 | 188 | 0 | 0 | 0 |
+| css/css-masking | 40.4% | 204 | 107 | 6 | 188 | 0 | 0 | 0 |
 | css/css-mixins | 0.0% | 0 | 0 | 0 | 68 | 0 | 0 | 0 |
 | css/css-motion-path | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
 | css/css-multicol | 23.2% | 171 | 332 | 1 | 234 | 0 | 0 | 0 |
@@ -117,7 +117,7 @@
 | css/css-ui | 7.2% | 79 | 40 | 1 | 973 | 0 | 0 | 0 |
 | css/css-values | 19.1% | 106 | 86 | 0 | 364 | 0 | 0 | 0 |
 | css/css-variables | 70.6% | 178 | 5 | 0 | 69 | 0 | 0 | 0 |
-| css/css-view-transitions | 0.4% | 2 | 1 | 0 | 560 | 0 | 0 | 0 |
+| css/css-view-transitions | 0.2% | 1 | 2 | 0 | 560 | 0 | 0 | 0 |
 | css/css-viewport | 10.2% | 16 | 91 | 5 | 45 | 0 | 0 | 0 |
 | css/css-will-change | 60.4% | 32 | 11 | 0 | 10 | 0 | 0 | 0 |
 | css/css-writing-modes | 16.9% | 217 | 920 | 1 | 143 | 0 | 0 | 0 |
@@ -126,12 +126,12 @@
 | css/cssom-view | 0.0% | 0 | 1 | 0 | 258 | 0 | 0 | 0 |
 | css/fetching | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | css/fill-stroke | 0.0% | 0 | 1 | 0 | 10 | 0 | 0 | 0 |
-| css/filter-effects | 33.1% | 159 | 192 | 9 | 121 | 0 | 0 | 0 |
+| css/filter-effects | 38.9% | 187 | 164 | 9 | 121 | 0 | 0 | 0 |
 | css/geometry | 0.0% | 0 | 0 | 0 | 31 | 0 | 0 | 0 |
 | css/mediaqueries | 33.0% | 32 | 17 | 0 | 48 | 0 | 0 | 0 |
 | css/motion | 1.9% | 3 | 93 | 0 | 62 | 0 | 0 | 0 |
-| css/printing | 66.7% | 28 | 5 | 1 | 8 | 0 | 0 | 0 |
-| css/selectors | 9.4% | 54 | 74 | 5 | 444 | 0 | 0 | 0 |
+| css/printing | 69.0% | 29 | 4 | 1 | 8 | 0 | 0 | 0 |
+| css/selectors | 9.7% | 56 | 72 | 5 | 444 | 0 | 0 | 0 |
 | cssom | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | custom-elements | 0.0% | 0 | 0 | 0 | 241 | 0 | 0 | 0 |
 | delegated-ink | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
@@ -177,7 +177,7 @@
 | gyroscope | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
 | hr-time | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
 | hsts | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| html | 3.2% | 332 | 281 | 37 | 9784 | 0 | 0 | 0 |
+| html | 3.2% | 335 | 278 | 37 | 9784 | 0 | 0 | 0 |
 | html-aam | 0.0% | 0 | 0 | 0 | 37 | 0 | 0 | 0 |
 | html-media-capture | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | html-ruby-extensions | 54.8% | 46 | 38 | 0 | 0 | 0 | 0 | 0 |
@@ -288,7 +288,7 @@
 | streams | 0.0% | 0 | 0 | 0 | 104 | 0 | 0 | 0 |
 | subapps | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
 | subresource-integrity | 0.0% | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
-| svg | 7.5% | 100 | 202 | 24 | 1016 | 0 | 0 | 0 |
+| svg | 7.5% | 101 | 201 | 24 | 1016 | 0 | 0 | 0 |
 | svg-aam | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
 | timing-entrytypes-registry | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | touch-events | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
