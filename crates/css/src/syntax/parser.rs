@@ -4,6 +4,7 @@ use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
 use crate::selectors::{SelectorList, parse_selectors};
 use crate::values::counter_style::{CounterStyle, counter_style};
+use crate::values::font::{self, FontFace};
 use crate::values::{Declaration, parse_property};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -28,6 +29,13 @@ pub struct Stylesheet {
     /// the outermost: <https://drafts.csswg.org/css-cascade/#layering>
     pub(crate) layers: Vec<Vec<String>>,
     pub(crate) counter_styles: Vec<CounterStyleRule>,
+    pub(crate) font_faces: Vec<FontFaceRule>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FontFaceRule {
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub face: Rc<FontFace>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +176,12 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         }
                         continue;
                     }
+                    "font-face" => {
+                        if let Some(face) = font::font_face(block) {
+                            sheet.font_faces.push(FontFaceRule { media: inner.media, face: face.into() });
+                        }
+                        continue;
+                    }
                     "layer" => {
                         let mut empty = prelude;
                         empty.trim();
@@ -218,7 +232,9 @@ fn supports(prelude: Cursor) -> bool {
             body.trim();
             Some(parse_selectors(body).is_some_and(|list| list.0.len() == 1))
         }
-        Some("font-tech" | "font-format" | "at-rule") => Some(false),
+        Some("font-tech") => Some(font::is_known_tech(body)),
+        Some("font-format") => Some(font::is_known_format(body)),
+        Some("at-rule") => Some(false),
         Some(_) => None,
     };
     Condition::parse(prelude, &test).and_then(|c| c.evaluate(&|supported| *supported)) == Some(true)

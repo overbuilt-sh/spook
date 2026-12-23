@@ -8,6 +8,7 @@ use crate::loader;
 use crate::network::{Network, Session, Signal, Storage, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
+use crate::web_fonts::WebFonts;
 use spook_bindings::{Embedder, Navigation, Picture as PictureState, Rect, Request, Response, SharedSurface};
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
@@ -36,7 +37,7 @@ pub struct Message {
 }
 
 /// Identifies what there is to see.
-pub type Stamp = (u64, u64, u64, u64, Interaction, Viewport, f32);
+pub type Stamp = (u64, u64, [u64; 2], u64, Interaction, Viewport, f32);
 
 type Answer = (u64, Result<Response, String>);
 
@@ -61,6 +62,7 @@ pub struct View {
     /// Whether the parser may still add style sheets without saying so.
     pub is_parsing: Cell<bool>,
     images: RefCell<Images>,
+    web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
@@ -84,6 +86,8 @@ pub struct View {
 struct Basis {
     document: u64,
     sheets: u64,
+    /// Lengths can depend on the size of letters.
+    fonts: u64,
     viewport: Viewport,
 }
 
@@ -131,6 +135,12 @@ impl View {
         let (sender, answers) = channel();
         Self {
             document: Rc::new(RefCell::new(document)),
+            web_fonts: RefCell::new(WebFonts::new(
+                fonts.clone(),
+                url.clone(),
+                network.clone(),
+                signal.clone(),
+            )),
             fonts,
             session,
             storage,
@@ -166,9 +176,10 @@ impl View {
 
     // Work in the background.
 
-    /// Takes in style sheets and pictures that have loaded.
+    /// Takes in style sheets, pictures and fonts that have loaded.
     pub fn receive(&self) {
         self.images.borrow_mut().poll();
+        self.web_fonts.borrow_mut().poll();
         self.sheets.borrow_mut().poll();
     }
 
@@ -186,7 +197,7 @@ impl View {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.images.borrow().is_pending() || self.has_pending_sheets()
+        self.images.borrow().is_pending() || self.web_fonts.borrow().is_pending() || self.has_pending_sheets()
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -223,8 +234,9 @@ impl View {
     pub fn stamp(&self) -> Stamp {
         let document = self.document.borrow();
         let (sheets, images) = (self.sheets.borrow().generation, self.images.borrow().generation);
+        let loaded = [images, self.web_fonts.borrow().generation];
         let (viewport, scroll) = (self.viewport.get(), self.scroll.get());
-        (document.version(), sheets, images, self.drawings.get(), document.interaction(), viewport, scroll)
+        (document.version(), sheets, loaded, self.drawings.get(), document.interaction(), viewport, scroll)
     }
 
     fn styled(&self) -> Rc<Styled> {
@@ -232,7 +244,9 @@ impl View {
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
         let viewport = self.viewport.get();
-        let basis = Basis { document: document.version(), sheets: sheets.generation, viewport };
+        let mut web_fonts = self.web_fonts.borrow_mut();
+        let fonts = web_fonts.generation;
+        let basis = Basis { document: document.version(), sheets: sheets.generation, fonts, viewport };
         let interaction = document.interaction();
         let mut styled = self.styled.borrow_mut();
         let old = styled.as_ref().filter(|styled| styled.basis == basis);
@@ -242,7 +256,9 @@ impl View {
             return old.clone();
         }
         let engine = sheets.engine();
+        web_fonts.select(&engine, viewport);
         let styles = engine.style(&document, viewport, &|font, unit| self.fonts.unit(font, unit));
+        web_fonts.start();
         if let Some(old) = old
             && old.styles == styles
         {
@@ -284,8 +300,11 @@ impl View {
         };
         let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
         let viewport = self.viewport.get();
+        let mut web_fonts = self.web_fonts.borrow_mut();
+        web_fonts.activate();
         let tree = layout(document, &styled.styles, &styled.counter_styles, viewport, &*self.fonts, &sizes);
         let painting = paint::paint(document, &tree, viewport, &find, &self.fonts);
+        web_fonts.start();
         let places = OnceCell::new();
         let frame = Rc::new(Frame { styled, images: generation, focused, tree, painting, places });
         *self.frame.borrow_mut() = Some(frame.clone());
@@ -593,6 +612,7 @@ impl Embedder for View {
     }
 
     fn fonts(&self) -> Rc<Fonts> {
+        self.web_fonts.borrow().activate();
         self.fonts.clone()
     }
 

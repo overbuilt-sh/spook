@@ -6,7 +6,7 @@ mod tokenizer;
 
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
-pub(crate) use parser::CounterStyleRule;
+pub(crate) use parser::{CounterStyleRule, FontFaceRule};
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_stylesheet, parse_stylesheet_at,
 };

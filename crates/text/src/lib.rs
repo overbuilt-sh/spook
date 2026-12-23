@@ -3,15 +3,18 @@
 //! Layout depends on the [`TextShaper`] trait, not on system fonts, so layout
 //! tests can use fixed metrics and give the same answer on every machine.
 //!
-//! Known gaps: bidirectional reordering, color glyphs, synthetic bold and
-//! italic, and web fonts.
+//! Known gaps: bidirectional reordering and color glyphs.
 
 mod database;
 mod fonts;
+mod web;
+mod woff;
 
+pub use database::FontData;
 pub use fonts::Fonts;
 pub use spook_css::{FontRequest, FontUnit};
 use std::rc::Rc;
+pub use web::WebFace;
 
 /// Distances from the baseline in pixels, all positive.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,12 +45,17 @@ pub struct Glyph {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
     pub face: FaceId,
+    /// How large it is, relative to the size of the font.
+    pub scale: f32,
     pub glyphs: Vec<Glyph>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
     pub width: f32,
+    /// How far fonts other than the first one ask lines to extend above and
+    /// below the baseline.
+    pub fallback: [f32; 2],
     pub runs: Vec<GlyphRun>,
 }
 
@@ -76,4 +84,18 @@ pub enum OutlineCommand {
     Quad([f32; 2], [f32; 2]),
     Cubic([f32; 2], [f32; 2], [f32; 2]),
     Close,
+}
+
+impl OutlineCommand {
+    /// The same further to the right.
+    fn moved(self, by: f32) -> Self {
+        let at = |[x, y]: [f32; 2]| [x + by, y];
+        match self {
+            Self::Move(to) => Self::Move(at(to)),
+            Self::Line(to) => Self::Line(at(to)),
+            Self::Quad(a, to) => Self::Quad(at(a), at(to)),
+            Self::Cubic(a, b, to) => Self::Cubic(at(a), at(b), at(to)),
+            Self::Close => Self::Close,
+        }
+    }
 }

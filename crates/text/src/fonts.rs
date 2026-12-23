@@ -1,7 +1,11 @@
-use crate::database::FontDatabase;
-use crate::{FaceId, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper};
+use crate::database::{FontDatabase, Look};
+use crate::web::{self, WebFace};
+use crate::{
+    FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
+};
 use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
+use spook_css::font::{FeatureGroup, FontFace, FontOptions, Setting, Synthesis};
 use spook_css::{FontFamily, FontStyle};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,11 +14,36 @@ use std::rc::Rc;
 /// Words kept before the cache starts over.
 const MAX_CACHED_WORDS: usize = 50_000;
 
-type FaceKey = (usize, u16);
-type WordKey = (usize, [u32; 3]);
-type Recent = (Rc<[FontFamily]>, u16, FontStyle, usize);
+/// How large the capitals are that stand in for small ones.
+const SMALL_CAPS: f32 = 0.7;
+/// How far slanted letters lean, for each unit up.
+const SLANT: f32 = 0.25;
+/// How much wider bold strokes are, in ems.
+const BOLD: f32 = 1.0 / 32.0;
 
-/// The system's fonts, with caches for one thread.
+type Options = Option<Rc<FontOptions>>;
+type WordKey = (usize, [u32; 3]);
+type ListKey = (Rc<[FontFamily]>, Look, Options);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    System(usize),
+    /// The number of a [`WebFace`].
+    Web(usize),
+}
+
+/// A font as it is drawn.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FaceKey {
+    source: Source,
+    look: Look,
+    variations: Vec<Setting<u32>>,
+    /// Whether weight and style must come from the font itself.
+    plain: [bool; 2],
+}
+
+/// The system's fonts and those of the current page, with caches for one
+/// thread.
 pub struct Fonts {
     database: &'static FontDatabase,
     cache: RefCell<Cache>,
@@ -22,28 +51,51 @@ pub struct Fonts {
 
 #[derive(Default)]
 struct Cache {
-    faces: Vec<Face>,
+    /// Those that are no longer needed are `None`.
+    faces: Vec<Option<Face>>,
     face_ids: HashMap<FaceKey, Option<FaceId>>,
-    lists: HashMap<(Rc<[FontFamily]>, u16, FontStyle), usize>,
+    lists: HashMap<ListKey, usize>,
     /// The last few selections, which nearly every request repeats.
-    recent: [Option<Recent>; 4],
+    recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
     selections: Vec<Selection>,
     /// Shaped words by selection, size and spacing.
     words: HashMap<WordKey, HashMap<Box<str>, Rc<ShapedText>>>,
     word_count: usize,
+
+    /// Those of the current page, and how many of them have loaded.
+    web: Vec<Rc<WebFace>>,
+    web_done: usize,
+    next_web: usize,
 }
 
 struct Face {
     font: Font,
     scaler: ScalerFont,
+    /// Changes to the letters that the font cannot do itself.
+    is_bold: bool,
+    is_slanted: bool,
+    has_small_caps: [bool; 2],
+    rule: Option<Rc<FontFace>>,
+}
+
+impl Face {
+    fn adjust(&self) -> f32 {
+        self.rule.as_ref().map_or(1.0, |rule| rule.size_adjust)
+    }
+}
+
+/// A font to try.
+enum Candidate {
+    Ready(FaceId),
+    Web(Rc<WebFace>, Option<FaceId>),
 }
 
 /// The faces one kind of request resolves to.
 struct Selection {
-    weight: u16,
-    style: FontStyle,
-    faces: Vec<FaceId>,
+    look: Look,
+    options: Options,
+    faces: Vec<Candidate>,
     fallbacks: HashMap<char, Option<FaceId>>,
 }
 
@@ -61,78 +113,204 @@ impl Fonts {
     /// The outline of a glyph, or `None` if it has nothing to draw.
     pub fn outline(&self, face: FaceId, glyph: u32) -> Option<Vec<OutlineCommand>> {
         let cache = self.cache.borrow();
-        let face = cache.faces.get(face.0 as usize)?;
-        let mut sink = Sink { scale: 1.0 / f32::from(face.font.units_per_em()), commands: Vec::new() };
+        let face = cache.faces.get(face.0 as usize)?.as_ref()?;
+        let slant = if face.is_slanted { SLANT } else { 0.0 };
+        let mut sink = Sink { scale: 1.0 / f32::from(face.font.units_per_em()), slant, commands: Vec::new() };
         face.scaler.outline(GlyphId::new(glyph))?.draw(DrawMemory::Scratch, &mut sink).ok()?;
+        if face.is_bold {
+            // Two copies next to each other have wider strokes.
+            let moved = |by: f32| sink.commands.iter().map(move |command| command.moved(by));
+            sink.commands = moved(-BOLD / 2.0).chain(moved(BOLD / 2.0)).collect();
+        }
         (!sink.commands.is_empty()).then_some(sink.commands)
+    }
+
+    /// Finds an installed font by its full name.
+    pub fn local(name: &str) -> Option<FontData> {
+        FontDatabase::global().local(name)
+    }
+
+    /// Makes the font of a rule known. Pass it to [`Self::use_web_faces`]
+    /// before text can use it.
+    pub fn web_face(&self, rule: Rc<FontFace>) -> Rc<WebFace> {
+        let mut cache = self.cache.borrow_mut();
+        cache.next_web += 1;
+        Rc::new(WebFace::new(rule, cache.next_web))
+    }
+
+    /// Sets the fonts of the page that is laid out next, in the order of their
+    /// rules.
+    pub fn use_web_faces(&self, faces: &[Rc<WebFace>]) {
+        let mut cache = self.cache.borrow_mut();
+        let done = faces.iter().filter(|face| face.is_done()).count();
+        let ids = |faces: &[Rc<WebFace>]| faces.iter().map(|face| face.id).collect::<Vec<_>>();
+        if done != cache.web_done || faces.len() != cache.web.len() || ids(faces) != ids(&cache.web) {
+            cache.web = faces.to_vec();
+            cache.web_done = done;
+            // What any name means could be different now.
+            cache.lists.clear();
+            cache.recent = Default::default();
+            cache.selections.clear();
+            cache.words.clear();
+            cache.word_count = 0;
+        }
+    }
+
+    /// Frees fonts that no page uses anymore.
+    pub fn forget(&self, faces: &[Rc<WebFace>]) {
+        let mut cache = self.cache.borrow_mut();
+        let Cache { faces: all, face_ids, .. } = &mut *cache;
+        face_ids.retain(|key, id| {
+            let gone = faces.iter().any(|face| key.source == Source::Web(face.id));
+            if let Some(id) = id.filter(|_| gone) {
+                all[id.0 as usize] = None;
+            }
+            !gone
+        });
     }
 }
 
 impl Cache {
-    fn face(&mut self, database: &FontDatabase, key: FaceKey) -> Option<FaceId> {
+    fn face(&mut self, key: FaceKey, load: impl FnOnce(&FaceKey) -> Option<Face>) -> Option<FaceId> {
         if let Some(id) = self.face_ids.get(&key) {
             return *id;
         }
-        let id = database.font(key.0, key.1).map(|font| {
-            let scaler = ScalerFont::unhinted(font.clone(), None);
-            self.faces.push(Face { font, scaler });
+        let id = load(&key).map(|face| {
+            self.faces.push(Some(face));
             FaceId(self.faces.len() as u32 - 1)
         });
         self.face_ids.insert(key, id);
         id
     }
 
+    fn system_face(
+        &mut self,
+        database: &FontDatabase,
+        index: usize,
+        look: Look,
+        options: &Options,
+    ) -> Option<FaceId> {
+        self.face(face_key(Source::System(index), look, options), |key| {
+            load(&database.data(index)?, key, database.looks(index), None)
+        })
+    }
+
+    fn web_face(&mut self, web: &WebFace, look: Look, options: &Options) -> Option<FaceId> {
+        let data = web.data()?;
+        let rule = &web.rule;
+        self.face(face_key(Source::Web(web.id), look, options), |key| {
+            let is_slanted = rule.style != FontStyle::Normal;
+            load(&data, key, (own_weight(&data), is_slanted), Some(rule.clone()))
+        })
+    }
+
     fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
-        let same = |(families, weight, style, _): &&Recent| {
-            Rc::ptr_eq(families, &request.families) && *weight == request.weight && *style == request.style
+        let same = |((families, look, options), _): &&(ListKey, usize)| {
+            let same_options = match (options, &request.options) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            };
+            Rc::ptr_eq(families, &request.families) && *look == look_of(request) && same_options
         };
-        if let Some((.., index)) = self.recent.iter().flatten().find(same) {
+        if let Some((_, index)) = self.recent.iter().flatten().find(same) {
             return *index;
         }
-        let index = self.find_selection(database, request);
-        self.recent[self.next_recent] =
-            Some((request.families.clone(), request.weight, request.style, index));
+        let key = (request.families.clone(), look_of(request), request.options.clone());
+        let index = self.find_selection(database, &key);
+        self.recent[self.next_recent] = Some((key, index));
         self.next_recent = (self.next_recent + 1) % self.recent.len();
         index
     }
 
-    fn find_selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
-        let key = (request.families.clone(), request.weight, request.style);
-        if let Some(index) = self.lists.get(&key) {
+    fn find_selection(&mut self, database: &FontDatabase, key: &ListKey) -> usize {
+        if let Some(index) = self.lists.get(key) {
             return *index;
         }
-        let faces = database
-            .select(&request.families, request.weight, request.style)
-            .into_iter()
-            .filter_map(|face| self.face(database, (face, request.weight)))
-            .collect();
-        self.selections.push(Selection {
-            weight: request.weight,
-            style: request.style,
-            faces,
-            fallbacks: HashMap::new(),
-        });
-        self.lists.insert(key, self.selections.len() - 1);
+        let (families, look, options) = key;
+        let look = *look;
+        let mut faces = Vec::new();
+        let mut system = Vec::new();
+        let default = [FontFamily::Serif, FontFamily::SansSerif];
+        for family in families.iter().chain(&default) {
+            if let FontFamily::Named(name) = family
+                && !self.web.is_empty()
+            {
+                let found: Vec<_> = web::select(&self.web, name, look).cloned().collect();
+                if !found.is_empty() {
+                    for web in found {
+                        let face = self.web_face(&web, look, options);
+                        faces.push(Candidate::Web(web, face));
+                    }
+                    continue;
+                }
+            }
+            if let Some(index) = database.select(family, look)
+                && !system.contains(&index)
+            {
+                system.push(index);
+                faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
+            }
+        }
+        if system.is_empty()
+            && let Some(index) = database.first()
+        {
+            faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
+        }
+        self.selections.push(Selection { look, options: options.clone(), faces, fallbacks: HashMap::new() });
+        self.lists.insert(key.clone(), self.selections.len() - 1);
         self.selections.len() - 1
     }
 
+    fn get(&self, face: FaceId) -> Option<&Face> {
+        self.faces.get(face.0 as usize)?.as_ref()
+    }
+
     fn covers(&self, face: FaceId, c: char) -> bool {
-        self.faces[face.0 as usize].font.charmap().map_unicode(c).is_some()
+        self.get(face).is_some_and(|face| face.font.charmap().map_unicode(c).is_some())
+    }
+
+    /// The font that metrics come from:
+    /// <https://drafts.csswg.org/css-fonts/#first-available-font>
+    fn primary(&self, selection: usize) -> Option<FaceId> {
+        self.selections[selection].faces.iter().find_map(|candidate| match candidate {
+            Candidate::Ready(face) => Some(*face),
+            Candidate::Web(web, face) => {
+                if !web.rule.is_for(' ') {
+                    return None;
+                }
+                web.want();
+                *face
+            }
+        })
     }
 
     /// The first face with a glyph for `c`.
     fn face_for(&mut self, database: &FontDatabase, selection: usize, c: char) -> Option<FaceId> {
         let chosen = &self.selections[selection];
-        if let Some(face) = chosen.faces.iter().find(|f| self.covers(**f, c)) {
-            return Some(*face);
+        let covering = chosen.faces.iter().find_map(|candidate| {
+            let face = match candidate {
+                Candidate::Ready(face) => Some(*face),
+                Candidate::Web(web, face) => {
+                    if !web.rule.is_for(c) {
+                        return None;
+                    }
+                    web.want();
+                    *face
+                }
+            };
+            face.filter(|face| self.covers(*face, c))
+        });
+        if covering.is_some() {
+            return covering;
         }
         if let Some(face) = chosen.fallbacks.get(&c) {
             return *face;
         }
-        let (weight, style) = (chosen.weight, chosen.style);
-        let found = database
-            .fallbacks(weight, style)
-            .find_map(|face| self.face(database, (face, weight)).filter(|id| self.covers(*id, c)));
+        let (look, options) = (chosen.look, chosen.options.clone());
+        let found = database.fallbacks(look).find_map(|face| {
+            self.system_face(database, face, look, &options).filter(|id| self.covers(*id, c))
+        });
         self.selections[selection].fallbacks.insert(c, found);
         found
     }
@@ -144,57 +322,213 @@ impl Cache {
         request: &FontRequest,
         text: &str,
     ) -> ShapedText {
-        let Some(primary) = self.selections[selection].faces.first().copied() else {
-            return ShapedText::default();
-        };
+        let Some(primary) = self.primary(selection) else { return ShapedText::default() };
         // Split where the face changes. Marks and joiners stay with their base.
         let mut runs: Vec<(FaceId, usize)> = Vec::new();
         for (at, c) in text.char_indices() {
-            let joins = c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}');
+            let is_unseen = matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}');
+            let joins = is_unseen || c.is_control();
             let face = match runs.last() {
                 Some((face, _)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
+                None if is_unseen => primary,
                 _ => self.face_for(database, selection, c).unwrap_or(primary),
             };
             if runs.last().is_none_or(|(last, _)| *last != face) {
                 runs.push((face, at));
             }
         }
-        // Letters that are spaced out do not join.
-        let ligatures = [b"liga", b"clig", b"dlig", b"hlig", b"calt"];
-        let off = ligatures.map(|tag| Feature::new(Tag::new(tag), 0, ..));
-        let features = if request.letter_spacing == 0.0 { &[][..] } else { &off[..] };
-        let is_spaced = request.letter_spacing != 0.0 || request.word_spacing != 0.0;
+        let options = request.options.as_deref();
         let mut shaped = ShapedText::default();
-        for (index, (face, start)) in runs.iter().enumerate() {
-            let end = runs.get(index + 1).map_or(text.len(), |r| r.1);
-            let font = &self.faces[face.0 as usize].font;
-            let mut buffer = Buffer::new();
-            buffer.push_str(&text[*start..end]);
-            buffer.guess_segment_properties();
-            if shape(&ShaperFont::new(font), &mut buffer, ShapeOptions::new().features(features)).is_err() {
-                continue;
-            }
-            let scale = request.size / f32::from(font.units_per_em());
-            let mut glyphs = Vec::with_capacity(buffer.len());
-            let infos = buffer.glyph_infos();
-            for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
-                glyphs.push(Glyph {
-                    id: info.glyph_id,
-                    x: shaped.width + position.x_offset as f32 * scale,
-                    y: -position.y_offset as f32 * scale,
-                });
-                shaped.width += position.x_advance as f32 * scale;
-                let ends = infos.get(index + 1).is_none_or(|next| next.cluster != info.cluster);
-                if is_spaced && ends {
-                    let c =
-                        text[*start..end].get(info.cluster as usize..).and_then(|rest| rest.chars().next());
-                    shaped.width += c.map_or(0.0, |c| spacing(request, c));
+        for (id, _) in runs.iter().filter(|(id, _)| *id != primary) {
+            let Some(face) = self.get(*id) else { continue };
+            let metrics = metrics(face, request.size);
+            let [above, below] = &mut shaped.fallback;
+            *above = above.max(metrics.ascent + metrics.line_gap / 2.0);
+            *below = below.max(metrics.descent + metrics.line_gap / 2.0);
+        }
+        for (index, (id, start)) in runs.iter().enumerate() {
+            let text = &text[*start..runs.get(index + 1).map_or(text.len(), |r| r.1)];
+            let Some(face) = self.get(*id) else { continue };
+            match options.and_then(|options| made_up_caps(face, options)) {
+                None => shape_run(face, *id, request, text, 1.0, &mut shaped),
+                Some(capitals) => {
+                    let is_small = |c: char| is_mark(c) || c.is_lowercase() || (capitals && c.is_uppercase());
+                    let mut rest = text;
+                    while let Some(first) = rest.chars().next() {
+                        let small = is_small(first);
+                        let end = rest.find(|c| is_small(c) != small).unwrap_or(rest.len());
+                        let (part, after) = rest.split_at(end);
+                        rest = after;
+                        if small {
+                            shape_run(face, *id, request, &part.to_uppercase(), SMALL_CAPS, &mut shaped);
+                        } else {
+                            shape_run(face, *id, request, part, 1.0, &mut shaped);
+                        }
+                    }
                 }
             }
-            shaped.runs.push(GlyphRun { face: *face, glyphs });
         }
         shaped
     }
+}
+
+fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
+    let options = options.as_deref();
+    FaceKey {
+        source,
+        look,
+        variations: options.map(|options| options.variations.clone()).unwrap_or_default(),
+        plain: options.map_or([false; 2], |options| {
+            [Synthesis::Weight, Synthesis::Style].map(|kind| options.plain[kind as usize])
+        }),
+    }
+}
+
+fn look_of(request: &FontRequest) -> Look {
+    Look { weight: request.weight, style: request.style, stretch: request.stretch }
+}
+
+/// Sets a font up to look as it should. `own` is the weight that it has, and
+/// whether it is slanted.
+fn load(
+    data: &FontData,
+    key: &FaceKey,
+    (weight, is_slanted): (u16, bool),
+    rule: Option<Rc<FontFace>>,
+) -> Option<Face> {
+    let font = data.font()?;
+    let axis = |name: &[u8; 4]| font.axes().get_by_tag(Tag::new(name));
+    let heaviest = axis(b"wght").map_or(weight, |_| u16::MAX);
+    let range = |pick: fn(&FontFace) -> Option<[u16; 2]>| rule.as_deref().and_then(pick);
+    let heaviest = range(|rule| rule.weight).map_or(heaviest, |[_, limit]| limit);
+    let look = key.look;
+    let is_slant_wanted = look.style != FontStyle::Normal;
+    let is_bold = look.weight >= 600 && heaviest < 600 && !key.plain[0];
+    let leans =
+        is_slant_wanted && !is_slanted && axis(b"ital").is_none() && axis(b"slnt").is_none() && !key.plain[1];
+    let slant =
+        if is_slant_wanted { [("ital", 1.0), ("slnt", -14.0)] } else { [("ital", 0.0), ("slnt", 0.0)] };
+    let own = rule.as_ref().map_or(&[][..], |rule| &rule.variations);
+    let named = own
+        .iter()
+        .chain(&key.variations)
+        .filter_map(|(name, value)| Some((std::str::from_utf8(name).ok()?, f32::from_bits(*value))));
+    let within = |range: Option<[u16; 2]>, wanted: u16| {
+        f32::from(range.map_or(wanted, |[low, high]| wanted.clamp(low, high)))
+    };
+    let mut settings = vec![
+        ("wght", within(range(|rule| rule.weight), look.weight)),
+        ("wdth", within(range(|rule| rule.stretch), look.stretch)),
+    ];
+    settings.extend(slant);
+    for (name, value) in named {
+        settings.retain(|(known, _)| *known != name);
+        settings.push((name, value));
+    }
+    let font = font.instance_builder().variations(settings).build();
+    Some(Face {
+        scaler: ScalerFont::unhinted(font.clone(), None),
+        font,
+        is_bold,
+        is_slanted: leans,
+        has_small_caps: [*b"smcp", *b"c2sc"].map(|name| data.has_feature(name)),
+        rule,
+    })
+}
+
+/// The weight that a font says it has.
+fn own_weight(data: &FontData) -> u16 {
+    data.font().map_or(400, |font| font.default_attributes().weight.value() as u16)
+}
+
+/// Whether small capitals have to be made from large ones, and if so, whether
+/// that includes letters that are large already.
+fn made_up_caps(face: &Face, options: &FontOptions) -> Option<bool> {
+    let caps = &options.features[FeatureGroup::Caps as usize];
+    let asks = |name: &[u8; 4]| caps.iter().any(|(feature, _)| feature == name);
+    let small = (asks(b"smcp") || asks(b"pcap")) && !face.has_small_caps[0];
+    (small && !options.plain[Synthesis::SmallCaps as usize]).then(|| asks(b"c2sc") || asks(b"c2pc"))
+}
+
+fn metrics(face: &Face, size: f32) -> FontMetrics {
+    let font = &face.font;
+    let metrics = font.metrics();
+    let line = metrics.h_line().unwrap_or_default();
+    let size = size * face.adjust();
+    let scale = size / f32::from(font.units_per_em());
+    let instead = |pick: fn(&FontFace) -> Option<f32>| face.rule.as_deref().and_then(pick).map(|n| n * size);
+    FontMetrics {
+        ascent: instead(|rule| rule.ascent).unwrap_or(line.ascender.to_f32() * scale),
+        descent: instead(|rule| rule.descent).unwrap_or(-line.descender.to_f32() * scale),
+        line_gap: instead(|rule| rule.line_gap).unwrap_or(line.line_gap.to_f32().max(0.0) * scale),
+        x_height: metrics.x_height.map_or(0.5 * size, |x| x.to_f32() * scale),
+        cap_height: metrics.cap_height.unwrap_or(line.ascender).to_f32() * scale,
+        underline: font.style_metrics().underline.map_or([0.1 * size, size / 16.0], |line| {
+            [-line.position.to_f32() * scale, line.thickness.to_f32() * scale]
+        }),
+    }
+}
+
+/// Everything that is on or off, from the weakest to the strongest:
+/// <https://drafts.csswg.org/css-fonts/#feature-variation-precedence>
+fn features(face: &Face, request: &FontRequest) -> Vec<Feature> {
+    let mut features = Vec::new();
+    let mut add = |all: &[Setting<u32>]| {
+        features.extend(all.iter().map(|(name, value)| Feature::new(Tag::new(name), *value, ..)));
+    };
+    if let Some(rule) = &face.rule {
+        add(&rule.features);
+    }
+    let (settings, variants) = match request.options.as_deref() {
+        Some(options) => {
+            options.features.split_last().map_or((&[][..], &[][..]), |(last, all)| (&last[..], all))
+        }
+        None => (&[][..], &[][..]),
+    };
+    variants.iter().for_each(|all| add(all));
+    if request.letter_spacing != 0.0 {
+        // Letters that are spaced out do not join.
+        add(&[(*b"liga", 0), (*b"clig", 0), (*b"dlig", 0), (*b"hlig", 0), (*b"calt", 0)]);
+    }
+    add(settings);
+    features
+}
+
+/// Shapes text in one font, and adds it at the end.
+fn shape_run(
+    face: &Face,
+    id: FaceId,
+    request: &FontRequest,
+    text: &str,
+    scale: f32,
+    shaped: &mut ShapedText,
+) {
+    let mut buffer = Buffer::new();
+    buffer.push_str(text);
+    buffer.guess_segment_properties();
+    let features = features(face, request);
+    if shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new().features(&features)).is_err() {
+        return;
+    }
+    let is_spaced = request.letter_spacing != 0.0 || request.word_spacing != 0.0;
+    let run_scale = scale * face.adjust();
+    let scale = request.size * run_scale / f32::from(face.font.units_per_em());
+    let mut glyphs = Vec::with_capacity(buffer.len());
+    let infos = buffer.glyph_infos();
+    for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
+        glyphs.push(Glyph {
+            id: info.glyph_id,
+            x: shaped.width + position.x_offset as f32 * scale,
+            y: -position.y_offset as f32 * scale,
+        });
+        shaped.width += position.x_advance as f32 * scale;
+        let ends = infos.get(index + 1).is_none_or(|next| next.cluster != info.cluster);
+        if is_spaced && ends {
+            let c = text.get(info.cluster as usize..).and_then(|rest| rest.chars().next());
+            shaped.width += c.map_or(0.0, |c| spacing(request, c));
+        }
+    }
+    shaped.runs.push(GlyphRun { face: id, scale: run_scale, glyphs });
 }
 
 /// The space that goes after a character on top of its own width.
@@ -219,7 +553,7 @@ impl TextShaper for Fonts {
     fn metrics(&self, request: &FontRequest) -> FontMetrics {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
-        let Some(face) = cache.selections[selection].faces.first() else {
+        let Some(face) = cache.primary(selection).and_then(|face| cache.get(face)) else {
             let size = request.size;
             return FontMetrics {
                 ascent: size * 0.8,
@@ -230,23 +564,7 @@ impl TextShaper for Fonts {
                 underline: [size * 0.1, size / 16.0],
             };
         };
-        let font = &cache.faces[face.0 as usize].font;
-        let metrics = font.metrics();
-        let line = metrics.h_line().unwrap_or_default();
-        let scale = request.size / f32::from(font.units_per_em());
-        FontMetrics {
-            ascent: line.ascender.to_f32() * scale,
-            descent: -line.descender.to_f32() * scale,
-            line_gap: line.line_gap.to_f32().max(0.0) * scale,
-            x_height: metrics.x_height.map_or(0.5 * request.size, |x| x.to_f32() * scale),
-            cap_height: metrics.cap_height.unwrap_or(line.ascender).to_f32() * scale,
-            underline: font
-                .style_metrics()
-                .underline
-                .map_or([0.1 * request.size, request.size / 16.0], |line| {
-                    [-line.position.to_f32() * scale, line.thickness.to_f32() * scale]
-                }),
-        }
+        metrics(face, request.size)
     }
 
     fn shape(&self, request: &FontRequest, text: &str) -> Rc<ShapedText> {
@@ -270,12 +588,13 @@ impl TextShaper for Fonts {
 /// Converts font units with y up to ems with y down.
 struct Sink {
     scale: f32,
+    slant: f32,
     commands: Vec<OutlineCommand>,
 }
 
 impl Sink {
     fn point(&self, x: f32, y: f32) -> [f32; 2] {
-        [x * self.scale, -y * self.scale]
+        [(x + y * self.slant) * self.scale, -y * self.scale]
     }
 }
 

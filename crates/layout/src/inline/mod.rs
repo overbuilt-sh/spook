@@ -308,7 +308,7 @@ impl Layout<'_> {
                         width += stop;
                     }
                 }
-                *shaped = Rc::new(ShapedText { width, runs: Vec::new() });
+                *shaped = Rc::new(ShapedText { width, ..ShapedText::default() });
             }
             x += advance(piece, basis);
         }
@@ -801,7 +801,14 @@ impl Lines<'_> {
                     let parent = stack[stack.len() - 1];
                     levels.push(self.align(&atomic.align, parent, extent, metrics, None, &mut groups));
                 }
-                Piece::Text { .. } | Piece::OutOfFlow(_) => {}
+                Piece::Text { shaped, style, .. } => {
+                    // Each font that is used counts.
+                    if let ([above, below], LineHeight::Normal) = (shaped.fallback, style.line_height) {
+                        let Level { group, shift, .. } = stack[stack.len() - 1];
+                        groups[group].include(shift, above, below);
+                    }
+                }
+                Piece::OutOfFlow(_) => {}
             }
         }
         // Boxes aligned to the edges only matter if they are taller than the rest.
@@ -829,7 +836,9 @@ impl Lines<'_> {
             && let Some(clamp) = flow.clamp.as_ref().filter(|clamp| clamp.is_last() && (more || clamp.more))
             && let Some(text) = clamp.ellipsis.as_ref().filter(|text| !text.is_empty())
         {
-            let ellipsis = self.layout.shaper.shape(&self.block.font(), text);
+            let mut ellipsis = self.layout.shaper.shape(&self.block.font(), text);
+            // It does not make the line higher.
+            Rc::make_mut(&mut ellipsis).fallback = [0.0; 2];
             let room = self.edges.1 - self.edges.0 - self.indent - ellipsis.width;
             let width = |line: &[Chunk]| {
                 let trailing = line.last().map_or(0.0, |chunk| chunk.trailing);

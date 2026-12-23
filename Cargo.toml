@@ -23,6 +23,8 @@ spook-engine = { path = "crates/engine" }
 
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
 getrandom = "0.4"
+brotli-decompressor = "6"
+flate2 = "1"
 harfrust = "0.16"
 # Both follow the Unicode version of Test262, which is 17.
 icu_casemap = "~2.2.0"

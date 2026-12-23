@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 spook-css.workspace = true
+brotli-decompressor.workspace = true
+flate2.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
 skrifa.workspace = true

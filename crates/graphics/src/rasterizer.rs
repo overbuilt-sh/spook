@@ -244,8 +244,9 @@ impl Rasterizer {
         let mut builder = PathBuilder::new();
         for TextRun { shaped, origin, size } in runs {
             let t = canvas.transform;
-            let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
             for run in &shaped.runs {
+                let size = size * run.scale;
+                let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
                 for glyph in &run.glyphs {
                     let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                     let y = if canvas.is_upright() { y.round() } else { y };
@@ -271,6 +272,7 @@ impl Rasterizer {
         let TextRun { shaped, origin, size } = text;
         let mut found = Vec::new();
         for run in &shaped.runs {
+            let size = size * run.scale;
             for glyph in &run.glyphs {
                 let outline = self
                     .glyphs
@@ -315,8 +317,9 @@ impl Rasterizer {
         let paint = canvas.paint(color, true);
         let t = canvas.transform;
         let mut soft = Vec::new();
-        let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
         for run in &shaped.runs {
+            let size = size * run.scale;
+            let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
             for glyph in &run.glyphs {
                 let outline = self
                     .glyphs

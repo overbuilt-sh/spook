@@ -1,6 +1,8 @@
 //! The process-wide font index and its loaded faces.
 
-use skrifa::Font;
+use crate::woff;
+use skrifa::raw::{FontRef, TableProvider};
+use skrifa::{Font, Tag};
 use spook_css::{FontFamily, FontStyle};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,12 +10,41 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 type SharedData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
+/// A font in memory, ready to use on any thread.
+#[derive(Clone)]
+pub struct FontData {
+    data: SharedData,
+    index: u32,
+}
+
+impl FontData {
+    /// Reads a font from the web in any format. `None` if it is broken.
+    pub fn unpack(data: Vec<u8>) -> Option<Self> {
+        let font = Self { data: Arc::new(woff::unpack(data)?), index: 0 };
+        let has_glyphs = Font::new(font.data.clone(), 0)?.num_glyphs() > 0;
+        has_glyphs.then_some(font)
+    }
+
+    pub fn font(&self) -> Option<Font> {
+        Font::new(self.data.clone(), self.index)
+    }
+
+    /// Whether the font can change letters in this way.
+    pub fn has_feature(&self, name: [u8; 4]) -> bool {
+        let find = || {
+            let font = FontRef::from_index((*self.data).as_ref(), self.index).ok()?;
+            let features = font.gsub().ok()?.feature_list().ok()?;
+            Some(features.feature_records().iter().any(|record| record.feature_tag() == Tag::new(&name)))
+        };
+        find().unwrap_or(false)
+    }
+}
+
 pub struct FontDatabase {
     faces: Vec<fontdb::FaceInfo>,
     /// Lowercase family name to indices into `faces`.
     families: HashMap<String, Vec<usize>>,
     files: Mutex<HashMap<PathBuf, SharedData>>,
-    fonts: Mutex<HashMap<(usize, u16), Option<Font>>>,
 }
 
 /// Concrete families to try for each generic one, on macOS and then Linux.
@@ -71,56 +102,60 @@ impl FontDatabase {
                     }
                 }
             }
-            Self { faces, families, files: Mutex::default(), fonts: Mutex::default() }
+            Self { faces, families, files: Mutex::default() }
         })
     }
 
-    /// The faces to try for a request, best first, without the fallbacks.
-    pub fn select(&self, families: &[FontFamily], weight: u16, style: FontStyle) -> Vec<usize> {
-        let mut selected = Vec::new();
-        let default = [FontFamily::Serif, FontFamily::SansSerif];
-        for family in families.iter().chain(&default) {
-            let name;
-            let names: &[&str] = match family {
-                FontFamily::Named(named) => {
-                    name = named.to_lowercase();
-                    &[name.as_str()]
-                }
-                _ => generic(family),
-            };
-            // A generic family is the first of its candidates that exists.
-            let face = names.iter().find_map(|n| self.best_in_family(n, weight, style));
-            selected.extend(face.filter(|f| !selected.contains(f)));
-        }
-        if selected.is_empty() && !self.faces.is_empty() {
-            selected.push(0);
-        }
-        selected
+    /// The best face of a family, or of the first of the candidates for a
+    /// generic one that exists.
+    pub fn select(&self, family: &FontFamily, look: Look) -> Option<usize> {
+        let name;
+        let names: &[&str] = match family {
+            FontFamily::Named(named) => {
+                name = named.to_lowercase();
+                &[name.as_str()]
+            }
+            _ => generic(family),
+        };
+        names.iter().find_map(|name| self.best_in_family(name, look))
     }
 
-    pub fn fallbacks(&self, weight: u16, style: FontStyle) -> impl Iterator<Item = usize> {
-        FALLBACK.iter().filter_map(move |name| self.best_in_family(name, weight, style))
+    /// Any face at all.
+    pub fn first(&self) -> Option<usize> {
+        (!self.faces.is_empty()).then_some(0)
+    }
+
+    /// Finds a face by its full or its PostScript name.
+    pub fn local(&self, name: &str) -> Option<FontData> {
+        let plain = |name: &str| name.replace([' ', '-'], "").to_lowercase();
+        let wanted = plain(name);
+        let named = |face: &fontdb::FaceInfo| plain(&face.post_script_name) == wanted;
+        let face = self.faces.iter().position(named);
+        self.data(face.or_else(|| self.best_in_family(&name.to_lowercase(), Look::default()))?)
+    }
+
+    /// The weight of a face, and whether it is slanted.
+    pub fn looks(&self, face: usize) -> (u16, bool) {
+        self.faces.get(face).map_or((400, false), |f| (f.weight.0, f.style != fontdb::Style::Normal))
+    }
+
+    pub fn fallbacks(&self, look: Look) -> impl Iterator<Item = usize> {
+        FALLBACK.iter().filter_map(move |name| self.best_in_family(name, look))
     }
 
     /// <https://drafts.csswg.org/css-fonts/#font-style-matching>, by stretch,
     /// then style, then weight.
-    fn best_in_family(&self, name: &str, weight: u16, style: FontStyle) -> Option<usize> {
-        let italic = style == FontStyle::Italic;
+    fn best_in_family(&self, name: &str, look: Look) -> Option<usize> {
+        let italic = look.style == FontStyle::Italic;
         self.families.get(name)?.iter().copied().min_by_key(|index| {
             let face = &self.faces[*index];
-            let stretch = face.stretch.to_number().abs_diff(fontdb::Stretch::Normal.to_number());
+            let stretch = stretch_distance(percent(face.stretch), look.stretch);
             let wrong_style = (face.style != fontdb::Style::Normal) != italic;
-            (stretch, wrong_style, weight_distance(face.weight.0, weight))
+            (stretch, wrong_style, weight_distance(face.weight.0, look.weight))
         })
     }
 
-    /// Loads a face, set to `weight` if it is a variable font.
-    pub fn font(&self, face: usize, weight: u16) -> Option<Font> {
-        let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
-        fonts.entry((face, weight)).or_insert_with(|| self.load(face, weight)).clone()
-    }
-
-    fn load(&self, face: usize, weight: u16) -> Option<Font> {
+    pub fn data(&self, face: usize) -> Option<FontData> {
         let info = self.faces.get(face)?;
         let data: SharedData = match &info.source {
             fontdb::Source::Binary(data) => data.clone(),
@@ -136,14 +171,38 @@ impl FontDatabase {
                 }
             }
         };
-        let font = Font::new(data, info.index)?;
-        Some(font.instance_builder().variations([("wght", f32::from(weight))]).build())
+        Some(FontData { data, index: info.index })
     }
+}
+
+/// What a face should be like.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub weight: u16,
+    pub style: FontStyle,
+    /// In percent.
+    pub stretch: u16,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { weight: 400, style: FontStyle::Normal, stretch: 100 }
+    }
+}
+
+fn percent(stretch: fontdb::Stretch) -> u16 {
+    [50, 62, 75, 87, 100, 112, 125, 150, 200][usize::from(stretch.to_number().clamp(1, 9)) - 1]
+}
+
+/// Lower is better. Narrow requests prefer narrower faces, and wide ones wider.
+pub fn stretch_distance(face: u16, wanted: u16) -> (bool, u16) {
+    let preferred = if wanted <= 100 { face <= wanted } else { face >= wanted };
+    (!preferred, face.abs_diff(wanted))
 }
 
 /// Lower is better. Heavier requests prefer heavier faces and lighter ones
 /// lighter; 400 and 500 stand in for each other first.
-fn weight_distance(face: u16, wanted: u16) -> (u8, u16) {
+pub fn weight_distance(face: u16, wanted: u16) -> (u8, u16) {
     let distance = face.abs_diff(wanted);
     let preferred = match wanted {
         400..=500 => (wanted..=500).contains(&face) || face < wanted,

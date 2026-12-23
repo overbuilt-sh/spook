@@ -22,7 +22,7 @@ impl TextShaper for FixedFont {
     fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
         Rc::new(ShapedText {
             width: text.chars().count() as f32 * (font.size / 2.0 + font.letter_spacing),
-            runs: vec![],
+            ..ShapedText::default()
         })
     }
 }

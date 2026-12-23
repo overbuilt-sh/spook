@@ -10,6 +10,7 @@ use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
+use super::font::{self, FeatureGroup, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::shape::{self, ClipPath};
@@ -40,6 +41,10 @@ pub enum Longhand {
     FontWeight,
     FontStyle,
     FontFamily,
+    FontStretch,
+    FontFeatures(FeatureGroup),
+    FontVariations,
+    FontSynthesis(Synthesis),
     LineHeight,
     TextAlign,
     DecorationLine,
@@ -197,6 +202,8 @@ pub enum Value {
     Flag(bool),
     FontStyle(FontStyle),
     FontWeight(u16),
+    FontStretch(u16),
+    FontSettings(Vec<Setting<u32>>),
     Bolder,
     Lighter,
     Smaller,
@@ -366,6 +373,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "mask" => background::mask(cursor),
         "outline" => border(cursor, &targets),
         "font" => font(cursor),
+        "font-variant" => font_variant(cursor),
+        "font-synthesis" => font_synthesis(cursor),
         "list-style" => list_style_shorthand(cursor),
         _ => single(cursor, targets[0]).map(|value| vec![(targets[0], value)]),
     };
@@ -480,14 +489,34 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-weight" => vec![Longhand::FontWeight],
         "font-style" => vec![Longhand::FontStyle],
         "font-family" => vec![Longhand::FontFamily],
+        "font-stretch" | "font-width" => vec![Longhand::FontStretch],
+        "font-kerning" => vec![Longhand::FontFeatures(FeatureGroup::Kerning)],
+        "font-variant" => FeatureGroup::VARIANTS.map(Longhand::FontFeatures).to_vec(),
+        "font-variant-ligatures" => vec![Longhand::FontFeatures(FeatureGroup::Ligatures)],
+        "font-variant-caps" => vec![Longhand::FontFeatures(FeatureGroup::Caps)],
+        "font-variant-alternates" => vec![Longhand::FontFeatures(FeatureGroup::Alternates)],
+        "font-variant-numeric" => vec![Longhand::FontFeatures(FeatureGroup::Numeric)],
+        "font-variant-east-asian" => vec![Longhand::FontFeatures(FeatureGroup::EastAsian)],
+        "font-variant-position" => vec![Longhand::FontFeatures(FeatureGroup::Position)],
+        "font-feature-settings" => vec![Longhand::FontFeatures(FeatureGroup::Settings)],
+        "font-variation-settings" => vec![Longhand::FontVariations],
+        "font-synthesis" => SYNTHESIS.map(Longhand::FontSynthesis).to_vec(),
+        "font-synthesis-weight" => vec![Longhand::FontSynthesis(Synthesis::Weight)],
+        "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
+        "font-synthesis-small-caps" => vec![Longhand::FontSynthesis(Synthesis::SmallCaps)],
         "line-height" => vec![Longhand::LineHeight],
-        "font" => vec![
+        "font" => [
             Longhand::FontStyle,
             Longhand::FontWeight,
+            Longhand::FontStretch,
             Longhand::FontSize,
             Longhand::LineHeight,
             Longhand::FontFamily,
-        ],
+            Longhand::FontVariations,
+        ]
+        .into_iter()
+        .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
+        .collect(),
         "text-align" => vec![Longhand::TextAlign],
         "text-decoration" => vec![
             Longhand::DecorationLine,
@@ -677,6 +706,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
     let value = match property {
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
+        Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
+        Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
+        Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
+        Longhand::FontSynthesis(_) => {
+            keyword(&mut cursor, &[("auto", true), ("none", false)]).map(Value::Flag)?
+        }
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
         Longhand::DecorationColor => color(&mut cursor)?,
@@ -1724,8 +1759,28 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
 }
 
+const SYNTHESIS: [Synthesis; 3] = [Synthesis::Weight, Synthesis::Style, Synthesis::SmallCaps];
+
+fn font_synthesis(mut cursor: Cursor) -> Parsed {
+    let off = font::synthesis(&mut cursor).filter(|_| cursor.is_empty())?;
+    Some(SYNTHESIS.map(|kind| (Longhand::FontSynthesis(kind), Value::Flag(!off[kind as usize]))).to_vec())
+}
+
+fn font_variant(mut cursor: Cursor) -> Parsed {
+    let mut features = font::variant(&mut cursor).filter(|_| cursor.is_empty())?;
+    let value = |group: FeatureGroup| Value::FontSettings(std::mem::take(&mut features[group as usize]));
+    Some(
+        FeatureGroup::VARIANTS
+            .into_iter()
+            .map(Longhand::FontFeatures)
+            .zip(FeatureGroup::VARIANTS.map(value))
+            .collect(),
+    )
+}
+
 fn font(mut cursor: Cursor) -> Parsed {
-    let (mut style, mut weight) = (Value::Initial, Value::Initial);
+    let (mut style, mut weight, mut caps) = (Value::Initial, Value::Initial, Value::Initial);
+    let mut stretch = Value::Initial;
     let size = loop {
         cursor.skip_whitespace();
         if keyword(&mut cursor, &[("normal", Value::Initial)]).is_some() {
@@ -1733,6 +1788,10 @@ fn font(mut cursor: Cursor) -> Parsed {
             style = value;
         } else if let Some(value) = font_weight(&mut cursor) {
             weight = value;
+        } else if keyword(&mut cursor, &[("small-caps", ())]).is_some() {
+            caps = Value::FontSettings(vec![(*b"smcp", 1)]);
+        } else if let Some(value) = keyword(&mut cursor, &font::STRETCHES) {
+            stretch = Value::FontStretch(value);
         } else {
             break font_size(&mut cursor)?;
         }
@@ -1744,13 +1803,20 @@ fn font(mut cursor: Cursor) -> Parsed {
     } else {
         Value::Initial
     };
-    Some(vec![
+    let mut values = vec![
         (Longhand::FontStyle, style),
         (Longhand::FontWeight, weight),
+        (Longhand::FontStretch, stretch),
         (Longhand::FontSize, size),
         (Longhand::LineHeight, height),
         (Longhand::FontFamily, font_family(cursor)?),
-    ])
+        (Longhand::FontVariations, Value::Initial),
+    ];
+    values.extend(FeatureGroup::ALL.map(|group| {
+        let value = if group == FeatureGroup::Caps { caps.clone() } else { Value::Initial };
+        (Longhand::FontFeatures(group), value)
+    }));
+    Some(values)
 }
 
 fn font_size(cursor: &mut Cursor) -> Option<Value> {

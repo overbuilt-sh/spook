@@ -26,5 +26,5 @@ pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
     Position, Size, TextAlign, TextStyle, VerticalAlign, WhiteSpace, background, clamp, color_space, content,
-    decoration, filter, grid, image, shape, text,
+    decoration, filter, font, grid, image, shape, text,
 };

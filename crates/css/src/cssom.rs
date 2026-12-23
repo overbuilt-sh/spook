@@ -189,6 +189,7 @@ fn write_tokens(tokens: &[Token]) -> String {
             Token::Number(n) => out.push_str(&number(*n)),
             Token::Percentage(n) => _ = write!(out, "{}%", number(*n)),
             Token::Dimension(n, unit) => _ = write!(out, "{}{unit}", number(*n)),
+            Token::UnicodeRange(first, last) => _ = write!(out, "U+{first:X}-{last:X}"),
             Token::Whitespace => out.push(' '),
             Token::Colon => out.push(':'),
             Token::Semicolon => out.push(';'),

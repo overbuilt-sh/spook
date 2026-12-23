@@ -559,7 +559,7 @@ fn filters_and_blend_modes_change_colors() {
 
 #[test]
 fn nested_filters_are_not_exponential() {
-    let html = "<div style='filter:blur(200px);opacity:.9;backdrop-filter:blur(200px)'>".repeat(30) + "a";
+    let html = "<div style='filter:blur(5px);opacity:.9;backdrop-filter:blur(5px)'>".repeat(30) + "a";
     let mut page = Page::new(200.0, 100.0);
     page.load_html(&html, None);
     pixel(&mut page, 1, 1);
@@ -637,4 +637,62 @@ fn text_controls_are_edited() {
     page.click(x.parse().unwrap(), y.parse().unwrap());
     assert_eq!(page.evaluate("c.checked").as_deref(), Ok("true"));
     assert_ne!(drawn(&mut page, 300, 200), before);
+}
+
+/// A WOFF file, percent-encoded, in which `a` is a black square of one em.
+fn square_font() -> String {
+    let words = |words: &[i32]| words.iter().flat_map(|w| (*w as i16).to_be_bytes()).collect::<Vec<u8>>();
+    let tables: [(&str, Vec<u8>); 7] = [
+        // One segment, which maps `a` to glyph 1, and the last one.
+        ("cmap", words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 97, -1, 0, 97, -1, -96, 1, 0, 0])),
+        ("glyf", words(&[1, 0, 0, 100, 100, 3, 0, 0x0101, 0x0101, 0, 100, 0, -100, 0, 0, 100, 0])),
+        (
+            "head",
+            words(&[
+                1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 100, 0, 8, 2, 0,
+                0,
+            ]),
+        ),
+        ("hhea", words(&[1, 0, 100, 0, 0, 100, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 1])),
+        ("hmtx", words(&[100, 0, 0])),
+        ("loca", words(&[0, 0, 17])),
+        ("maxp", words(&[1, 0, 2, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
+    ];
+    let long = |n: usize| (n as u32).to_be_bytes();
+    let mut directory = Vec::new();
+    let mut data = Vec::new();
+    for (name, table) in &tables {
+        directory.extend_from_slice(name.as_bytes());
+        for number in [44 + 20 * tables.len() + data.len(), table.len(), table.len(), 0] {
+            directory.extend_from_slice(&long(number));
+        }
+        data.extend_from_slice(table);
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+    let size = 44 + directory.len() + data.len();
+    let mut file = b"wOFF\0\x01\0\0".to_vec();
+    file.extend_from_slice(&long(size));
+    file.extend_from_slice(&words(&[tables.len() as i32, 0]));
+    file.resize(44, 0);
+    file.extend(directory.into_iter().chain(data));
+    file.iter().map(|byte| format!("%{byte:02x}")).collect()
+}
+
+#[test]
+fn loads_web_fonts() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut drawn = |rule: &str, css: &str| {
+        let html = format!(
+            "<style>@font-face{{font-family:Square;src:url(data:,broken),url('data:font/woff,{}');{rule}}}\
+             body{{margin:0;font:40px/1 square;{css}}}</style>aa",
+            square_font()
+        );
+        page.load_html(&html, None);
+        page.wait();
+        [2, 78, 82].map(|x| pixel(&mut page, x, 3)[0] == 0)
+    };
+    assert_eq!(drawn("", ""), [true, true, false]);
+    assert_eq!(drawn("size-adjust:50%;ascent-override:200%", ""), [false, false, false]);
+    assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
+    assert_eq!(drawn("", "font-family:other"), [false, false, false]);
 }

@@ -32,6 +32,7 @@ mod paint;
 mod shapes;
 mod sheets;
 mod view;
+mod web_fonts;
 
 pub use page::{Page, Waker};
 pub use spook_bindings::input::{Key, Modifiers};

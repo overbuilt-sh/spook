@@ -27,6 +27,7 @@ dd { margin-left: 40px }
 ul, ol, menu { padding-left: 40px }
 ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
 li { display: list-item }
+li::marker { font-variant-numeric: tabular-nums; text-transform: none }
 ul, menu { list-style-type: disc }
 ol { list-style-type: decimal }
 ul ul, ol ul { list-style-type: circle }

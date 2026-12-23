@@ -437,3 +437,24 @@ fn text_decorations_apply_to_descendants() {
     assert_eq!(lines("b{text-decoration:underline underline}"), []);
     assert_eq!(lines("b{text-decoration:underline 1px 2px}"), []);
 }
+
+#[test]
+fn font_faces_read_their_descriptors() {
+    use spook_css::font::FontSource;
+    let sheet = parse_stylesheet(
+        "@font-face { font-family: 'My Font'; font-weight: 700 300; unicode-range: U+4??, u+1e3-1f0;
+           size-adjust: 150%; font-style: bogus;
+           src: url(a.eot) format(embedded-opentype), local(Some Font), url('b.woff2') format('woff2') }
+         @font-face { font-family: missing-source }
+         @media (min-width: 5000px) { @font-face { font-family: b; src: url(b) } }",
+    );
+    let engine = StyleEngine::new([&sheet]);
+    let faces: Vec<_> = engine.font_faces(Viewport { width: 800.0, height: 600.0 }).collect();
+    let [face] = faces[..] else { panic!("{faces:?}") };
+    assert_eq!(face.family, "my font");
+    assert_eq!(face.weight, Some([300, 700]));
+    assert_eq!(face.ranges, [[0x400, 0x4ff], [0x1e3, 0x1f0]]);
+    assert_eq!(face.size_adjust, 1.5);
+    let sources = [FontSource::Local("Some Font".into()), FontSource::Url("b.woff2".into())];
+    assert_eq!(face.sources, sources);
+}

@@ -14,6 +14,9 @@ pub enum Token {
     Number(f32),
     Percentage(f32),
     Dimension(f32, String),
+    /// The first and the last character of a range. Only exists in values of
+    /// `unicode-range`.
+    UnicodeRange(u32, u32),
     Whitespace,
     Colon,
     Semicolon,
@@ -30,9 +33,14 @@ pub enum Token {
 }
 
 pub fn tokenize(css: &str) -> Vec<Token> {
-    let mut tokenizer = Tokenizer { chars: css.chars().collect(), position: 0 };
+    let mut tokenizer = Tokenizer { chars: css.chars().collect(), position: 0, in_ranges: false };
     let mut tokens = Vec::new();
     while let Some(token) = tokenizer.next_token() {
+        match &token {
+            Token::Ident(name) if name.eq_ignore_ascii_case("unicode-range") => tokenizer.in_ranges = true,
+            Token::Semicolon | Token::OpenCurly | Token::CloseCurly => tokenizer.in_ranges = false,
+            _ => {}
+        }
         tokens.push(token);
     }
     tokens
@@ -41,6 +49,8 @@ pub fn tokenize(css: &str) -> Vec<Token> {
 struct Tokenizer {
     chars: Vec<char>,
     position: usize,
+    /// Whether this is the value of `unicode-range`.
+    in_ranges: bool,
 }
 
 fn is_name_start(c: char) -> bool {
@@ -101,6 +111,13 @@ impl Tokenizer {
                 return Some(Token::HtmlComment);
             }
         }
+        if self.in_ranges
+            && matches!(c, 'u' | 'U')
+            && self.peek(1) == Some('+')
+            && self.at(2, |c| c.is_ascii_hexdigit() || c == '?')
+        {
+            return Some(self.unicode_range());
+        }
         if self.starts_number() {
             return Some(self.number());
         }
@@ -160,6 +177,33 @@ impl Tokenizer {
         let c = self.peek(0).unwrap_or('\u{FFFD}');
         self.position = (self.position + 1).min(self.chars.len());
         c
+    }
+
+    /// Up to six digits. Question marks stand for any digit at the end.
+    fn hex_digits(&mut self, wild: bool) -> (u32, u32, bool) {
+        let (mut first, mut last, mut any) = (0, 0, false);
+        for _ in 0..6 {
+            let digit = self.peek(0).and_then(|c| c.to_digit(16)).filter(|_| !any);
+            if digit.is_none() && !(wild && self.peek(0) == Some('?')) {
+                break;
+            }
+            any |= digit.is_none();
+            first = first * 16 + digit.unwrap_or(0);
+            last = last * 16 + digit.unwrap_or(15);
+            self.position += 1;
+        }
+        (first, last, any)
+    }
+
+    /// <https://drafts.csswg.org/css-syntax/#consume-unicode-range-token>
+    fn unicode_range(&mut self) -> Token {
+        self.position += 2;
+        let (first, last, any) = self.hex_digits(true);
+        if !any && self.peek(0) == Some('-') && self.at(1, |c| c.is_ascii_hexdigit()) {
+            self.position += 1;
+            return Token::UnicodeRange(first, self.hex_digits(false).0);
+        }
+        Token::UnicodeRange(first, last)
     }
 
     fn number(&mut self) -> Token {

@@ -5,7 +5,10 @@ use super::{ComputedStyle, FontUnits};
 use super::CounterStyles;
 use super::computed::Parts;
 use crate::selectors::{Compound, PseudoElement, Selector, Specificity, Tree, matches};
-use crate::syntax::{CounterStyleRule, MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
+use crate::syntax::{
+    CounterStyleRule, FontFaceRule, MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet,
+};
+use crate::values::font::FontFace;
 use crate::values::{Declaration, Longhand, Value};
 use spook_dom::{Document, Element, NodeId};
 use std::collections::HashMap;
@@ -55,6 +58,7 @@ pub struct StyleEngine {
     pseudo_elements: Buckets,
     layers: Vec<LayerName>,
     counter_styles: Vec<CounterStyleRule>,
+    font_faces: Vec<FontFaceRule>,
     /// How strong each layer is.
     ranks: Vec<u32>,
 }
@@ -132,6 +136,7 @@ impl StyleEngine {
             pseudo_elements: Buckets::default(),
             layers: Vec::new(),
             counter_styles: Vec::new(),
+            font_faces: Vec::new(),
             ranks: Vec::new(),
         };
         engine.add(&parse_stylesheet(include_str!("user_agent.css")), Origin::UserAgent);
@@ -156,6 +161,7 @@ impl StyleEngine {
             })
             .collect();
         self.counter_styles.extend(sheet.counter_styles.iter().cloned());
+        self.font_faces.extend(sheet.font_faces.iter().cloned());
         for rule in &sheet.rules {
             for selector in &rule.selectors.0 {
                 let index = self.rules.len();
@@ -187,6 +193,12 @@ impl StyleEngine {
             }
         }
         styles
+    }
+
+    /// The web fonts for a window of this size, in the order of their rules.
+    pub fn font_faces(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontFace>> {
+        let applies = move |rule: &&FontFaceRule| rule.media.iter().all(|media| media.matches(viewport));
+        self.font_faces.iter().filter(applies).map(|rule| &rule.face)
     }
 
     /// Computes the style of every element in `document`.

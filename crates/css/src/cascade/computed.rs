@@ -7,6 +7,7 @@ use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
+use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::shape::ClipPath;
@@ -71,6 +72,10 @@ pub struct ComputedStyle {
     /// Whether the size comes from a keyword, however far up.
     pub keyword_size: bool,
     pub font_weight: u16,
+    /// In percent.
+    pub font_stretch: u16,
+    /// `None` is the default.
+    pub font_options: Option<Rc<FontOptions>>,
     pub font_style: FontStyle,
     pub font_family: Rc<[FontFamily]>,
     pub line_height: LineHeight,
@@ -253,6 +258,8 @@ impl Default for ComputedStyle {
             font_size: 16.0,
             keyword_size: true,
             font_weight: 400,
+            font_stretch: 100,
+            font_options: None,
             font_style: FontStyle::Normal,
             font_family,
             line_height: LineHeight::Normal,
@@ -343,6 +350,9 @@ pub struct FontRequest {
     pub families: Rc<[FontFamily]>,
     pub weight: u16,
     pub style: FontStyle,
+    /// How wide the letters are, in percent.
+    pub stretch: u16,
+    pub options: Option<Rc<FontOptions>>,
     /// Pixels per em.
     pub size: f32,
     /// Added after every letter and every space.
@@ -417,6 +427,8 @@ impl ComputedStyle {
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
             font_weight: parent.font_weight,
+            font_stretch: parent.font_stretch,
+            font_options: parent.font_options.clone(),
             font_style: parent.font_style,
             font_family: parent.font_family.clone(),
             line_height: parent.line_height,
@@ -478,8 +490,12 @@ impl ComputedStyle {
                 context.root_font_size = style.font_size;
             }
         }
-        let is_font =
-            |p: Longhand| matches!(p, Longhand::FontFamily | Longhand::FontWeight | Longhand::FontStyle);
+        let is_font = |p: Longhand| {
+            matches!(
+                p,
+                Longhand::FontFamily | Longhand::FontWeight | Longhand::FontStyle | Longhand::FontStretch
+            )
+        };
         for declaration in declarations.iter().filter(|d| is_font(d.property)) {
             style.apply(declaration, &context);
         }
@@ -555,6 +571,8 @@ impl ComputedStyle {
             families: self.font_family.clone(),
             weight: self.font_weight,
             style: self.font_style,
+            stretch: self.font_stretch,
+            options: self.font_options.clone(),
             size: self.font_size,
             letter_spacing: self.text.letter_spacing.resolve(self.font_size),
             word_spacing: self.text.word_spacing.resolve(self.font_size),
@@ -662,6 +680,10 @@ impl ComputedStyle {
                 | Longhand::FontWeight
                 | Longhand::FontStyle
                 | Longhand::FontFamily
+                | Longhand::FontStretch
+                | Longhand::FontFeatures(_)
+                | Longhand::FontVariations
+                | Longhand::FontSynthesis(_)
                 | Longhand::LineHeight
                 | Longhand::TextAlign
                 | Longhand::WhiteSpace
@@ -770,6 +792,18 @@ impl ComputedStyle {
                     550..750 => 400,
                     _ => 700,
                 };
+            }
+            (Longhand::FontStretch, Value::FontStretch(stretch)) => self.font_stretch = *stretch,
+            (Longhand::FontFeatures(group), Value::FontSettings(features)) => {
+                font::change(&mut self.font_options, |own| {
+                    own.features[group as usize].clone_from(features);
+                });
+            }
+            (Longhand::FontVariations, Value::FontSettings(variations)) => {
+                font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
+            }
+            (Longhand::FontSynthesis(kind), Value::Flag(on)) => {
+                font::change(&mut self.font_options, |own| own.plain[kind as usize] = !on);
             }
             (Longhand::FontStyle, Value::FontStyle(style)) => self.font_style = *style,
             (Longhand::FontFamily, Value::FontFamily(families)) => self.font_family = families.clone(),
@@ -1132,6 +1166,17 @@ impl ComputedStyle {
             }
             Longhand::FontWeight => self.font_weight = from.font_weight,
             Longhand::FontStyle => self.font_style = from.font_style,
+            Longhand::FontStretch => self.font_stretch = from.font_stretch,
+            Longhand::FontFeatures(_) | Longhand::FontVariations | Longhand::FontSynthesis(_) => {
+                let from = from.font_options.as_deref().cloned().unwrap_or_default();
+                font::change(&mut self.font_options, |own| match property {
+                    Longhand::FontFeatures(group) => {
+                        own.features[group as usize].clone_from(&from.features[group as usize]);
+                    }
+                    Longhand::FontSynthesis(kind) => own.plain[kind as usize] = from.plain[kind as usize],
+                    _ => own.variations = from.variations,
+                });
+            }
             Longhand::FontFamily => self.font_family = from.font_family.clone(),
             Longhand::LineHeight => self.line_height = from.line_height,
             Longhand::TextAlign => self.text_align = from.text_align,
