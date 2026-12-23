@@ -159,6 +159,20 @@ impl Vm {
         self.call(function, this, &[])
     }
 
+    /// Throws a `SyntaxError` unless the text can be the body of a function.
+    pub fn check_function(&mut self, parameters: &str, body: &str) -> JsResult<()> {
+        self.enter(|vm| {
+            let text = format!("function anonymous({parameters}\n) {{\n{body}\n}}");
+            match parse_function(&text, ParseOptions::new(Goal::Script, vm.native_stack)) {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    let source = Rc::new(Source::new("anonymous", text.as_str(), None));
+                    vm.throw_syntax(&error, &source)
+                }
+            }
+        })
+    }
+
     /// `CreateDynamicFunction`
     pub(crate) fn dynamic_function(
         &mut self,

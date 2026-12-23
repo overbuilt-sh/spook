@@ -5,6 +5,30 @@ use super::*;
 use crate::heap::{Host, PropertyKey};
 use crate::host::{HostClass, HostData};
 
+/// What an object is besides its properties, for copying it.
+#[derive(Clone, Debug)]
+pub enum Shape {
+    Ordinary,
+    Array(u32),
+    Boolean(bool),
+    Number(f64),
+    String(Value),
+    BigInt(Value),
+    Date(f64),
+    /// With its source and flags.
+    RegExp(JsString, JsString),
+    Map(Vec<(Value, Value)>),
+    Set(Vec<Value>),
+    Error,
+    ArrayBuffer,
+    /// A typed array or `DataView`: the name of its constructor, its buffer,
+    /// offset in bytes, and length in its own units if it does not follow the buffer.
+    View(&'static str, ObjectId, usize, Option<usize>),
+    Host,
+    /// Functions, promises and others that cannot be copied.
+    Other,
+}
+
 /// Keeps a value alive until it is given to [`Vm::release`].
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Persistent(u32);
@@ -201,6 +225,29 @@ impl Vm {
         }
     }
 
+    pub fn shape(&self, object: ObjectId) -> Shape {
+        match &self.heap[object].kind {
+            Kind::Ordinary | Kind::Arguments(_) => Shape::Ordinary,
+            Kind::Array { length, .. } => Shape::Array(*length),
+            Kind::Boolean(value) => Shape::Boolean(*value),
+            Kind::Number(value) => Shape::Number(*value),
+            Kind::String(value) => Shape::String(Value::String(*value)),
+            Kind::BigInt(value) => Shape::BigInt(Value::BigInt(*value)),
+            Kind::Date(time) => Shape::Date(*time),
+            Kind::RegExp(regexp) => Shape::RegExp(regexp.source.clone(), regexp.flags.clone()),
+            Kind::Map(map) => Shape::Map(map.entries.iter().flatten().copied().collect()),
+            Kind::Set(set) => Shape::Set(set.entries.iter().flatten().map(|(key, _)| *key).collect()),
+            Kind::Error(_) => Shape::Error,
+            Kind::ArrayBuffer(_) => Shape::ArrayBuffer,
+            Kind::TypedArray(view) => {
+                Shape::View(view.element.constructor_name(), view.buffer, view.offset, view.length)
+            }
+            Kind::DataView(view) => Shape::View("DataView", view.buffer, view.offset, view.length),
+            Kind::Host(_) => Shape::Host,
+            _ => Shape::Other,
+        }
+    }
+
     // Functions.
 
     /// A function that scripts can call. `length` is how many arguments it says it expects.
@@ -388,6 +435,10 @@ impl Vm {
         }
     }
 
+    pub fn is_promise(&self, value: Value) -> bool {
+        value.as_object().is_some_and(|object| matches!(self.heap[object].kind, Kind::Promise(_)))
+    }
+
     /// The result of a promise, or `None` while it is pending or for anything else.
     pub fn promise_result(&mut self, promise: ObjectId) -> Option<Result<Value, Value>> {
         let promise = self.promise(promise)?;
@@ -398,10 +449,10 @@ impl Vm {
         }
     }
 
-    /// The reasons of rejected promises that nothing has handled since the last
-    /// call. Hosts report these after running jobs.
-    pub fn take_unhandled_rejections(&mut self) -> Vec<Value> {
+    /// The rejected promises that nothing has handled since the last call, and
+    /// their reasons. Hosts report these after running jobs.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjectId, Value)> {
         let rejections = std::mem::take(&mut self.rejections);
-        rejections.into_iter().filter_map(|id| self.promise(id).map(|p| p.result)).collect()
+        rejections.into_iter().filter_map(|id| self.promise(id).map(|p| p.result).map(|r| (id, r))).collect()
     }
 }

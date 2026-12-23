@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 pub use call::{Call, NativeFunction};
 pub use coroutine::SavedFrame;
-pub use embed::Persistent;
+pub use embed::{Persistent, Shape};
 pub(crate) use error::ErrorKind;
 pub use error::{Error, JsResult};
 pub(crate) use eval::DynamicFunction;

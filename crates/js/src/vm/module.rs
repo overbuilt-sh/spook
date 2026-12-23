@@ -190,6 +190,11 @@ impl Vm {
         })
     }
 
+    /// Whether a module was asked for or loaded already.
+    pub fn has_module(&self, address: &str) -> bool {
+        self.modules.by_address.contains_key(&(address.to_owned(), None))
+    }
+
     /// Gives the runtime a module it was told is `Pending`. `kind` is the same
     /// as in the call to `Hooks::load_module`.
     pub fn provide_module(&mut self, address: &str, kind: Option<&str>, source: ModuleSource) {

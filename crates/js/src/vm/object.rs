@@ -765,7 +765,7 @@ impl Vm {
         matches!(value, Value::Object(id) if self.heap[id].is_callable())
     }
 
-    pub(crate) fn is_constructor(&self, value: Value) -> bool {
+    pub fn is_constructor(&self, value: Value) -> bool {
         let Value::Object(id) = value else { return false };
         match &self.heap[id].kind {
             Kind::Closure(c) => c.code.is_constructor(),

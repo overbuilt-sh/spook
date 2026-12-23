@@ -72,7 +72,7 @@ fn main() -> ExitCode {
             failed = true;
             eprintln!("Uncaught {}", vm.describe_exception(error));
         }
-        for reason in vm.take_unhandled_rejections() {
+        for (_, reason) in vm.take_unhandled_rejections() {
             failed = true;
             eprintln!("Uncaught (in promise) {}", vm.describe_exception(reason));
         }

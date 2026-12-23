@@ -37,6 +37,10 @@ impl ElementType {
         }
     }
 
+    pub fn constructor_name(self) -> &'static str {
+        super::typed_array::ELEMENTS.iter().find(|(_, e)| *e == self).map_or("Uint8Array", |(name, _)| name)
+    }
+
     pub fn is_bigint(self) -> bool {
         matches!(self, Self::I64 | Self::U64)
     }

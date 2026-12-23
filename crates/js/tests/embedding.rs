@@ -143,7 +143,8 @@ fn errors_nobody_caught_are_reported() {
     let report = vm.describe_exception(error);
     assert!(report.starts_with("TypeError: bad\n    at fail (app.js:1:25)\n    at app.js:3:1"), "{report}");
     vm.run_jobs();
-    let lost: Vec<_> = vm.take_unhandled_rejections().into_iter().map(|e| vm.describe_exception(e)).collect();
+    let lost: Vec<_> =
+        vm.take_unhandled_rejections().into_iter().map(|(_, e)| vm.describe_exception(e)).collect();
     assert_eq!(lost.len(), 1);
     assert!(lost[0].starts_with("Error: lost\n    at app.js:2:16"), "{}", lost[0]);
     let Err(Error::Exception(error)) = vm.run_script("let a = 1;\nlet b = ;", "bad.js") else {
