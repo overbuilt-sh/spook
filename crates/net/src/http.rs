@@ -362,7 +362,13 @@ mod tests {
             // Each connection answers once, though it seems to stay.
             for body in ["one", "two"] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let _ = stream.read(&mut [0; 4096]).unwrap();
+                // Closing with something unread would take the answer away too.
+                let mut got = Vec::new();
+                while !got.ends_with(if body == "one" { b"\r\n\r\n" } else { b"data" }) {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    got.push(byte[0]);
+                }
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{body}").unwrap();
             }
         });

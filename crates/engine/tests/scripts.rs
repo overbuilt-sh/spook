@@ -205,7 +205,7 @@ fn profiles_outlive_the_browser() {
     };
     let mut files = everything(&directory);
     files.extend(everything(&directory.join("storage")));
-    assert_eq!(files.len(), 4);
+    assert_eq!(files.len(), 5);
     #[cfg(unix)]
     for file in files {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
@@ -225,6 +225,45 @@ fn profiles_outlive_the_browser() {
     std::fs::write(cookies.join("precious"), "1").unwrap();
     drop(run("document.cookie = 'new=1; Max-Age=1000'"));
     assert!(cookies.join("precious").exists());
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn databases_outlive_the_browser() {
+    let url = serve(&[("/", HTML, "page")]);
+    let directory = std::env::temp_dir().join(format!("spook-databases-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let run = |script: &str| {
+        let mut page = Page::with_profile(200.0, 100.0, &directory).unwrap();
+        page.navigate(url.clone());
+        page.wait();
+        page.evaluate(script).unwrap();
+        page.wait();
+        (page.evaluate("JSON.stringify(result)"), page)
+    };
+    let (result, first) = run("var result, request = indexedDB.open('db', 3);
+        request.onupgradeneeded = () => request.result.createObjectStore('notes').put({ text: 'kept' }, [1, 'a']);
+        request.onsuccess = () => result = request.result.version");
+    assert_eq!(result.as_deref(), Ok("3"));
+    let bytes = first.site_data()[0].bytes;
+    assert!(bytes > 0);
+    drop(first);
+    let read = "var result, request = indexedDB.open('db');
+        request.onsuccess = () => { const names = [...request.result.objectStoreNames];
+            if (!names.length) return result = 'nothing';
+            const all = request.result.transaction('notes').objectStore('notes').openCursor();
+            all.onsuccess = () => result = [request.result.version, all.result.key, all.result.value] }";
+    let (result, second) = run(read);
+    assert_eq!(result.as_deref(), Ok(r#"[3,[1,"a"],{"text":"kept"}]"#));
+    #[cfg(unix)]
+    for private in [directory.clone(), directory.join("databases")] {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&private.metadata().unwrap().permissions());
+        assert_eq!(mode & 0o077, 0, "{}", private.display());
+    }
+    let site = second.site_data()[0].site.clone();
+    second.remove_site_data(&site);
+    drop(second);
+    assert_eq!(run(read).0.as_deref(), Ok(r#""nothing""#));
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

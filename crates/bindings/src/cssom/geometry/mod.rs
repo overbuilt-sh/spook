@@ -34,6 +34,44 @@ enum Shape {
     Matrix(Matrix, bool),
 }
 
+/// The interfaces of these, by their number in databases.
+const INTERFACES: [&str; 7] = [
+    "DOMPointReadOnly",
+    "DOMPoint",
+    "DOMRectReadOnly",
+    "DOMRect",
+    "DOMMatrixReadOnly",
+    "DOMMatrix",
+    "DOMQuad",
+];
+
+impl Stored {
+    /// The number of the interface, everything inside, and whether it is flat.
+    pub fn parts(&self) -> (u8, Vec<f64>, bool) {
+        let interface = INTERFACES.iter().position(|name| *name == self.interface).unwrap_or(0) as u8;
+        match &self.shape {
+            Shape::Point(point) => (interface, point.to_vec(), true),
+            Shape::Rect(rect) => (interface, vec![rect.x, rect.y, rect.width, rect.height], true),
+            Shape::Matrix(cells, is_flat) => (interface, cells.to_vec(), *is_flat),
+            Shape::Quad(points) => (interface, points.concat(), true),
+        }
+    }
+
+    pub fn from_parts(interface: u8, numbers: &[f64], is_flat: bool) -> Option<Self> {
+        let interface = *INTERFACES.get(usize::from(interface))?;
+        let shape = match interface {
+            "DOMPoint" | "DOMPointReadOnly" => Shape::Point(numbers.try_into().ok()?),
+            "DOMRect" | "DOMRectReadOnly" => {
+                let [x, y, width, height] = numbers.try_into().ok()?;
+                Shape::Rect(Rect { x, y, width, height })
+            }
+            "DOMQuad" => Shape::Quad(numbers.as_chunks().0.try_into().ok()?),
+            _ => Shape::Matrix(numbers.try_into().ok()?, is_flat),
+        };
+        Some(Self { interface, shape })
+    }
+}
+
 pub fn store(cx: &Cx, value: Value) -> Option<Stored> {
     let shape = if let Some(point) = cx.state_of::<Point>(value) {
         Shape::Point(point.at.get())

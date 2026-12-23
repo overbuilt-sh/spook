@@ -29,6 +29,7 @@ pub const EVERYWHERE: &[Member] = &[
     Get("languages", languages),
     Get("onLine", |_| Ok(Value::TRUE)),
     Get("hardwareConcurrency", |_| Ok(4.0.into())),
+    super::storage_manager::STORAGE,
     Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
 ];
 

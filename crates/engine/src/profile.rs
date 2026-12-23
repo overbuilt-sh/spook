@@ -4,6 +4,7 @@
 
 use crate::network::Session;
 use spook_bindings::StorageArea;
+use spook_databases::{Databases, file_name, key_of};
 use spook_net::Cookies;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -53,6 +54,7 @@ impl Profile {
     pub fn open(directory: &Path) -> io::Result<Self> {
         make_directory(directory)?;
         make_directory(&directory.join("storage"))?;
+        make_directory(&directory.join("databases"))?;
         let lock = private(OpenOptions::new().write(true).create(true).truncate(false))
             .open(directory.join("lock"))?;
         let writer = match lock.try_lock() {
@@ -104,31 +106,22 @@ impl Profile {
         }
     }
 
-    /// Where the data of an origin is. File names are limited to 255 bytes.
+    /// Where the data of an origin is.
     fn storage_file(&self, origin: &str) -> Option<PathBuf> {
-        let mut name = String::new();
-        for byte in origin.bytes() {
-            match byte {
-                b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' => name.push(byte.into()),
-                byte => name += &format!("%{byte:02x}"),
-            }
-        }
-        (name.len() <= 250).then(|| self.directory.join("storage").join(name))
+        file_name(origin).map(|name| self.directory.join("storage").join(name))
+    }
+
+    /// Where databases are kept, if this process may write there.
+    pub fn databases(&self) -> Databases {
+        let directory = self.directory.join("databases");
+        Databases::new(self.writer.as_ref().map(|_| &*directory))
     }
 
     /// How large the files of all storage keys are.
     pub fn storage_sizes(&self) -> HashMap<String, u64> {
         let files = fs::read_dir(self.directory.join("storage")).into_iter().flatten().flatten();
-        let known = |file: fs::DirEntry| {
-            let name = file.file_name().into_string().ok().filter(|name| !name.starts_with('~'))?;
-            let mut parts = name.split('%');
-            let mut key = parts.next()?.to_owned();
-            for part in parts {
-                key.push(u8::from_str_radix(part.get(..2)?, 16).ok()?.into());
-                key += &part[2..];
-            }
-            Some((key, file.metadata().ok()?.len()))
-        };
+        let known =
+            |file: fs::DirEntry| Some((key_of(file.file_name().to_str()?)?, file.metadata().ok()?.len()));
         files.filter_map(known).collect()
     }
 
@@ -272,6 +265,7 @@ impl Session {
         let cookies = Arc::new(profile.cookies());
         let mut session = Self::default();
         session.cookies = cookies;
+        session.databases = Arc::new(profile.databases());
         session.profile = Some(profile);
         session
     }
@@ -292,5 +286,6 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.save(true);
+        self.databases.finish();
     }
 }

@@ -9,6 +9,7 @@ mod dom;
 mod embedder;
 mod fetch;
 mod html;
+mod indexed_db;
 mod post;
 mod region;
 mod streams;
@@ -92,6 +93,19 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::TRACK_EVENT,
     &dom::ui_events::DEVICE_MOTION_EVENT,
     &dom::ui_events::DEVICE_ORIENTATION_EVENT,
+    &indexed_db::VERSION_CHANGE_EVENT,
+    &indexed_db::DOM_STRING_LIST,
+    &indexed_db::FACTORY,
+    &indexed_db::DATABASE,
+    &indexed_db::TRANSACTION,
+    &indexed_db::REQUEST,
+    &indexed_db::OPEN_REQUEST,
+    &indexed_db::OBJECT_STORE,
+    &indexed_db::INDEX,
+    &indexed_db::KEY_RANGE,
+    &indexed_db::RECORD,
+    &indexed_db::CURSOR,
+    &indexed_db::CURSOR_WITH_VALUE,
     &dom::node::NODE,
     &dom::attr::ATTR,
     &dom::attr::NAMED_NODE_MAP,
@@ -223,6 +237,7 @@ const MAIN: &[&Interface] = &[
     &html::navigator::CRYPTO,
     &html::storage::STORAGE,
     &html::cookies::COOKIE_STORE,
+    &html::storage_manager::STORAGE_MANAGER,
     &html::messaging::MESSAGE_CHANNEL,
     &html::messaging::MESSAGE_PORT,
     &html::broadcast::BROADCAST_CHANNEL,

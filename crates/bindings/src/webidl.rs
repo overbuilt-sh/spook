@@ -222,6 +222,12 @@ pub trait State: Any {
     fn module_source_name(&self) -> Option<&'static str> {
         None
     }
+
+    /// Where events go after this, if it is not a node:
+    /// <https://dom.spec.whatwg.org/#get-the-parent>
+    fn event_parent(&self) -> Option<Value> {
+        None
+    }
 }
 
 impl State for () {}

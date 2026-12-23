@@ -103,6 +103,8 @@ pub struct Event {
     in_passive: Cell<bool>,
     pub dispatching: Cell<bool>,
     initialized: Cell<bool>,
+    /// Whether a listener threw an exception.
+    pub has_thrown: Cell<bool>,
     pub trusted: Cell<bool>,
     path: RefCell<Vec<Step>>,
     pub time: f64,
@@ -138,6 +140,7 @@ impl Event {
             in_passive: Cell::new(false),
             dispatching: Cell::new(false),
             initialized: Cell::new(true),
+            has_thrown: Cell::new(false),
             trusted: Cell::new(false),
             path: RefCell::default(),
             time,
@@ -545,7 +548,16 @@ fn build_path(
     };
     let first = step(cx, target, target_node, Some(shown_target), first_related);
     event.path.borrow_mut().push(first);
-    let Some(mut node) = target_node else { return };
+    let Some(mut node) = target_node else {
+        let parent = |cx: &Cx, object| cx.world.platform(cx.vm, object).and_then(|p| p.state.event_parent());
+        let mut next = parent(cx, target);
+        while let Some(object) = next.filter(|object| object.is_object()) {
+            let next_step = step(cx, object, None, None, Value::Null);
+            event.path.borrow_mut().push(next_step);
+            next = parent(cx, object);
+        }
+        return;
+    };
     let mut current = target_node;
     let target_root = cx.world.document.borrow().root_of(node);
     while let Some(parent) = event_parent(cx, node, event, target_root) {
@@ -666,7 +678,9 @@ fn inner_invoke(
         if listener.handler {
             crate::html::handlers::run(cx, listener, event, object, current);
         } else {
-            call_listener(cx, listener.callback, current, object);
+            event
+                .has_thrown
+                .set(!call_listener(cx, listener.callback, current, object) || event.has_thrown.get());
         }
         event.in_passive.set(false);
         window.event.set(outer);
@@ -677,25 +691,27 @@ fn inner_invoke(
     found
 }
 
-/// Calls a function, or the `handleEvent` of an object.
-fn call_listener(cx: &mut Cx, callback: Value, current: Value, event: Value) {
+/// Calls a function, or the `handleEvent` of an object. Returns whether that
+/// went well.
+fn call_listener(cx: &mut Cx, callback: Value, current: Value, event: Value) -> bool {
     if cx.vm.is_function(callback) {
-        cx.call_back(callback, current, &[event]);
-        return;
+        return cx.call_back(callback, current, &[event]).is_some();
     }
     let key = cx.vm.key("handleEvent");
     let Some(function) = cx.vm.get_value(callback, key).map(Some).unwrap_or_else(|error| {
         cx.check(Err(error));
         None
     }) else {
-        return cx.checkpoint_if_done();
+        cx.checkpoint_if_done();
+        return false;
     };
     if cx.vm.is_function(function) {
-        cx.call_back(function, callback, &[event]);
+        cx.call_back(function, callback, &[event]).is_some()
     } else {
         let error: JsResult = cx.type_error("The listener has no handleEvent function");
         cx.check(error);
         cx.checkpoint_if_done();
+        false
     }
 }
 

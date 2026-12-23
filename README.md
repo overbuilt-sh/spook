@@ -94,12 +94,12 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, images, SVG shapes, 2D canvas
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
-- **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage
+- **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB
 - **Browser:** tabs, history, links, and logins that survive a restart
 
 ## Not yet
 
-Scrolling inside boxes, animations and transitions, WebAssembly, IndexedDB, audio and video,
+Scrolling inside boxes, animations and transitions, WebAssembly, audio and video,
 extensions, and a process for each site. Much of this is being built right now.
 
 ## Working on Spook

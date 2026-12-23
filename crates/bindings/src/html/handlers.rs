@@ -341,7 +341,7 @@ pub fn run(cx: &mut Cx, listener: &Listener, event: &Event, object: Value, curre
     let is_error = cx.is(object, "ErrorEvent") && *listener.kind == *"error" && is_global(cx, current);
     let arguments = if is_error { super::error::handler_arguments(event) } else { vec![object] };
     let result = cx.call_back(function, current, &arguments);
-    let Some(result) = result else { return };
+    let Some(result) = result else { return event.has_thrown.set(true) };
     if *listener.kind == *"beforeunload" && cx.is(object, "BeforeUnloadEvent") {
         if !result.is_nullish() {
             event.cancel();

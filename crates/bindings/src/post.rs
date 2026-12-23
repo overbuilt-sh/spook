@@ -91,6 +91,11 @@ impl Post {
         self.is_asleep.store(is_asleep, Ordering::Relaxed);
     }
 
+    /// Whether someone reads the letters soon.
+    pub fn is_attentive(&self) -> bool {
+        !self.is_stopped() && !self.is_asleep.load(Ordering::Relaxed)
+    }
+
     /// Sends something that is only of interest at the moment.
     pub fn send_if_awake(&self, letter: impl FnOnce(&Rc<World>, &mut Vm) + Send + 'static) {
         if !self.is_asleep.load(Ordering::Relaxed) {
