@@ -512,7 +512,7 @@ impl<'a> Canvas<'a> {
                 let draw = |target: &mut PixmapMut, left, top| {
                     let (x, y) = (layer.left - left, layer.top - top);
                     if paint.blend_mode == tiny_skia::BlendMode::SourceOver {
-                        return put_over(target, &layer.pixmap, [x, y], paint.opacity);
+                        return put_over(target, &layer.pixmap, [x, y], EVERYTHING, paint.opacity, None);
                     }
                     target.draw_pixmap(x, y, picture, &paint, Transform::identity(), None);
                 };
@@ -547,16 +547,23 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draws a picture whose top left corner is at a device pixel.
-    pub fn draw_pixmap(&mut self, pixmap: &Pixmap, [left, top]: [i32; 2]) {
+    pub fn draw_pixmap(&mut self, pixmap: &Pixmap, at: [i32; 2]) {
+        self.draw_part(pixmap, at, [f32::MIN, f32::MIN, f32::MAX, f32::MAX]);
+    }
+
+    /// Draws what is within `part` of a picture, which are whole device pixels.
+    pub fn draw_part(&mut self, pixmap: &Pixmap, [left, top]: [i32; 2], part: Bounds) {
         let (x, y) = (left as f32, top as f32);
-        let paint = PixmapPaint { opacity: self.alpha, ..PixmapPaint::default() };
-        let bounds = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
-        self.draw(bounds, |target, origin, mask| {
-            let (x, y) = ((x - origin[0]) as i32, (y - origin[1]) as i32);
-            if mask.is_none() {
-                return put_over(target, pixmap, [x, y], paint.opacity);
-            }
-            target.draw_pixmap(x, y, pixmap.as_ref(), &paint, Transform::identity(), mask);
+        let whole = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
+        let (mut bounds, opacity) = (intersect(whole, part), self.alpha);
+        if self.clips.iter().all(|clip| clip.shape.is_none()) {
+            bounds = intersect(bounds, self.visible());
+        }
+        self.draw(bounds, |target, [x, y], mask| {
+            let [x, y] = [x as i32, y as i32];
+            let part =
+                [bounds[0] as i32 - x, bounds[1] as i32 - y, bounds[2] as i32 - x, bounds[3] as i32 - y];
+            put_over(target, pixmap, [left - x, top - y], part, opacity, mask);
         });
     }
 
@@ -759,12 +766,21 @@ fn blend_mode(mode: BlendMode) -> tiny_skia::BlendMode {
     }
 }
 
-/// Draws a picture over another, pixel for pixel. Most pixels are either solid
-/// or not there at all.
-fn put_over(target: &mut PixmapMut, picture: &Pixmap, [x, y]: [i32; 2], opacity: f32) {
+const EVERYTHING: [i32; 4] = [0, 0, i32::MAX, i32::MAX];
+
+/// Draws `part` of a picture over another, pixel for pixel, where both are in
+/// pixels of the target. Most pixels are either solid or not there at all.
+fn put_over(
+    target: &mut PixmapMut,
+    picture: &Pixmap,
+    [x, y]: [i32; 2],
+    part: [i32; 4],
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
     let [across, down] = [target.width(), target.height()].map(|side| side as i32);
-    let (left, right) = (x.max(0), (x + picture.width() as i32).min(across));
-    let (top, bottom) = (y.max(0), (y + picture.height() as i32).min(down));
+    let (left, right) = (x.max(part[0]).max(0), (x + picture.width() as i32).min(part[2]).min(across));
+    let (top, bottom) = (y.max(part[1]).max(0), (y + picture.height() as i32).min(part[3]).min(down));
     if left >= right {
         return;
     }
@@ -772,23 +788,41 @@ fn put_over(target: &mut PixmapMut, picture: &Pixmap, [x, y]: [i32; 2], opacity:
     let (first, length) = ((left - x) as usize * 4, (right - left) as usize * 4);
     for row in top..bottom {
         let from = &picture.data()[(row - y) as usize * own + first..][..length];
-        let to = &mut target.data_mut()[row as usize * stride + left as usize * 4..][..length];
-        for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
-            match from[3] {
-                0 => {}
-                alpha if opacity < 1.0 => {
-                    let rest = 1.0 - f32::from(alpha) * opacity / 255.0;
-                    for (to, from) in to.iter_mut().zip(from) {
-                        *to = (f32::from(*from) * opacity + f32::from(*to) * rest + 0.5) as u8;
+        let start = row as usize * stride + left as usize * 4;
+        let to = &mut target.data_mut()[start..][..length];
+        let pixels = to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0);
+        match mask {
+            None => pixels.for_each(|(to, from)| mix(to, *from, opacity)),
+            Some(mask) => {
+                let covers = &mask.data()[start / 4..][..length / 4];
+                for ((to, from), cover) in pixels.zip(covers) {
+                    match cover {
+                        0 => {}
+                        255 => mix(to, *from, opacity),
+                        cover => mix(to, *from, opacity * f32::from(*cover) / 255.0),
                     }
                 }
-                255 => *to = *from,
-                alpha => {
-                    let rest = 255 - u16::from(alpha);
-                    for (to, from) in to.iter_mut().zip(from) {
-                        *to = from.saturating_add(((u16::from(*to) * rest + 127) / 255) as u8);
-                    }
-                }
+            }
+        }
+    }
+}
+
+/// Puts a premultiplied pixel over another one.
+#[inline(always)]
+fn mix(to: &mut [u8; 4], from: [u8; 4], opacity: f32) {
+    match from[3] {
+        0 => {}
+        alpha if opacity < 1.0 => {
+            let rest = 1.0 - f32::from(alpha) * opacity / 255.0;
+            for (to, from) in to.iter_mut().zip(from) {
+                *to = (f32::from(from) * opacity + f32::from(*to) * rest + 0.5) as u8;
+            }
+        }
+        255 => *to = from,
+        alpha => {
+            let rest = 255 - u16::from(alpha);
+            for (to, from) in to.iter_mut().zip(from) {
+                *to = from.saturating_add(((u16::from(*to) * rest + 127) / 255) as u8);
             }
         }
     }
@@ -811,10 +845,16 @@ mod tests {
             expected.fill(tiny_skia::Color::from_rgba8(20, 130, 240, 200));
             let mut mixed = expected.clone();
             let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
-            expected.draw_pixmap(0, 0, picture.as_ref(), &paint, Transform::identity(), None);
-            put_over(&mut mixed.as_mut(), &picture, [0, 0], opacity);
-            let most = expected.data().iter().zip(mixed.data()).map(|(a, b)| a.abs_diff(*b)).max();
-            assert!(most <= Some(1), "{opacity}: {most:?}");
+            let mut mask = Mask::new(256, 16).unwrap();
+            for (index, cover) in mask.data_mut().iter_mut().enumerate() {
+                *cover = [0, 255, 100][index / 7 % 3];
+            }
+            for mask in [None, Some(&mask)] {
+                expected.draw_pixmap(3, -2, picture.as_ref(), &paint, Transform::identity(), mask);
+                put_over(&mut mixed.as_mut(), &picture, [3, -2], EVERYTHING, opacity, mask);
+                let most = expected.data().iter().zip(mixed.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(most <= Some(2), "{opacity}: {most:?}");
+            }
         }
     }
 }

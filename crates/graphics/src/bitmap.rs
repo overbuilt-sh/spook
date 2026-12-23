@@ -1,16 +1,31 @@
 use image::{ImageReader, Limits};
 use std::io::Cursor;
-use std::sync::{Arc, OnceLock};
-use tiny_skia::{IntSize, Pixmap, PremultipliedColorU8};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use tiny_skia::{
+    FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform,
+};
 
 const MAX_SIDE: u32 = 16_384;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// The most pixels of a scaled copy that is kept.
+const MAX_SCALED: u64 = 4 * 1024 * 1024;
 
 /// A decoded picture.
 pub struct Bitmap {
     pub(crate) full: Arc<Pixmap>,
     /// Each half the size of the one before, for drawing the picture small.
     halves: OnceLock<Vec<Pixmap>>,
+    scaled: Mutex<Scaled>,
+}
+
+/// The size that a picture was drawn at last, and a copy of that size if a later
+/// frame needed it as well. Scaling takes much longer than copying.
+#[derive(Default)]
+struct Scaled {
+    size: [u32; 2],
+    /// The first frame with this size. All of that frame is drawn alike.
+    frame: u64,
+    copy: Option<Arc<Pixmap>>,
 }
 
 impl Bitmap {
@@ -34,11 +49,15 @@ impl Bitmap {
                 }
             }
         }
-        Some(Self { full: Pixmap::from_vec(pixels, size)?.into(), halves: OnceLock::new() })
+        Some(Self {
+            full: Pixmap::from_vec(pixels, size)?.into(),
+            halves: OnceLock::new(),
+            scaled: Mutex::default(),
+        })
     }
 
     pub(crate) fn of(picture: Pixmap) -> Self {
-        Self { full: picture.into(), halves: OnceLock::new() }
+        Self { full: picture.into(), halves: OnceLock::new(), scaled: Mutex::default() }
     }
 
     /// The size, and the pixels as RGBA that is not multiplied by the alpha.
@@ -56,6 +75,40 @@ impl Bitmap {
 
     pub fn height(&self) -> f32 {
         self.full.height() as f32
+    }
+
+    /// The picture in exactly this size, if an earlier frame had it
+    /// like that.
+    pub(crate) fn scaled(&self, size: [u32; 2], frame: u64) -> Option<Arc<Pixmap>> {
+        let [width, height] = size;
+        if size == [self.full.width(), self.full.height()] {
+            return Some(self.full.clone());
+        }
+        if u64::from(width) * u64::from(height) > MAX_SCALED {
+            return None;
+        }
+        let mut scaled = self.scaled.lock().unwrap_or_else(PoisonError::into_inner);
+        if scaled.size != size {
+            *scaled = Scaled { size, frame, copy: None };
+        }
+        if scaled.frame == frame {
+            return None;
+        }
+        if scaled.copy.is_none() {
+            let [across, down] = [width as f32 / self.width(), height as f32 / self.height()];
+            let from = self.level(across.max(down));
+            let place = Transform::from_scale(
+                width as f32 / from.width() as f32,
+                height as f32 / from.height() as f32,
+            );
+            let shader = Pattern::new(from.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, place);
+            let paint = Paint { shader, anti_alias: false, ..Paint::default() };
+            let mut picture = Pixmap::new(width, height)?;
+            let whole = Rect::from_xywh(0.0, 0.0, width as f32, height as f32)?;
+            picture.fill_rect(whole, &paint, Transform::identity(), None);
+            scaled.copy = Some(picture.into());
+        }
+        scaled.copy.clone()
     }
 
     /// The smallest version that still has a pixel for each one drawn, when

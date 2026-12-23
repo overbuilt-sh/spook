@@ -1154,4 +1154,6 @@ fn padding_and_empty_tracks_count_for_scrolling() {
         None,
     );
     assert_eq!(page.evaluate("[a.scrollWidth, a.scrollHeight].join()").unwrap(), "60,30");
+    page.load_html("<div id=a><p style='margin: 20px 0; height: 20px'></p></div>", None);
+    assert_eq!(page.evaluate("a.scrollHeight - a.clientHeight").unwrap(), "0");
 }

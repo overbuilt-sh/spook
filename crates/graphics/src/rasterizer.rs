@@ -36,6 +36,8 @@ const MAX_DEVIATION: f32 = 500.0;
 /// Draws display lists on the CPU. Keeps glyph outlines between frames.
 #[derive(Default)]
 pub struct Rasterizer {
+    /// Counts what was drawn.
+    frame: u64,
     /// By face, glyph, and the size that they are for if it matters.
     glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
@@ -68,6 +70,7 @@ impl Rasterizer {
     ) -> bool {
         let Some(mut target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
         target.fill(tiny_skia::Color::WHITE);
+        self.frame += 1;
         let mut canvas = Canvas::new(target, scale, scroll);
         let paint = canvas.paint(background, false);
         canvas.fill_rect(canvas.whole(), &paint);
@@ -144,7 +147,10 @@ impl Rasterizer {
                     if let Some(place) = Placement::new(canvas, *rect, tiling) {
                         let [width, height] = place.size;
                         let scale = (width / bitmap.width()).max(height / bitmap.height());
-                        place.fill(canvas, bitmap.level(scale));
+                        match place.whole_size().and_then(|size| bitmap.scaled(size, self.frame)) {
+                            Some(picture) => place.fill(canvas, &picture),
+                            None => place.fill(canvas, bitmap.level(scale)),
+                        }
                     }
                 }
                 DisplayItem::Surface { surface, rect } => {
@@ -730,6 +736,16 @@ impl Placement {
         visible.then_some(Self { area, tile, transform, gap, size })
     }
 
+    /// The size in pixels of a single copy that mostly shows.
+    fn whole_size(&self) -> Option<[u32; 2]> {
+        let Self { area, tile, size: [width, height], .. } = *self;
+        let is_single = area[0] >= tile[0] && area[1] >= tile[1] && area[2] <= tile[2] && area[3] <= tile[3];
+        let shown = (area[2] - area[0]) * (area[3] - area[1]);
+        let is_whole = width.fract() == 0.0 && height.fract() == 0.0;
+        let is_worth_it = is_single && is_whole && shown * 2.0 >= width * height;
+        (self.transform.is_identity() && is_worth_it).then_some([width as u32, height as u32])
+    }
+
     fn fill(&self, canvas: &mut Canvas, picture: &Pixmap) {
         let Self { area, tile, gap, .. } = *self;
         let (width, height) = (tile[2] - tile[0], tile[3] - tile[1]);
@@ -760,12 +776,12 @@ impl Placement {
         let (width, height) = (self.tile[2] - self.tile[0], self.tile[3] - self.tile[1]);
         let (sx, sy) = (width / picture.width() as f32, height / picture.height() as f32);
         let exact = self.transform.is_identity() && sx == 1.0 && sy == 1.0;
-        if exact && area == [left, top, left + width, top + height] {
-            return canvas.draw_pixmap(picture, [left as i32, top as i32]);
+        let once = area[0] >= left && area[1] >= top && area[2] <= left + width && area[3] <= top + height;
+        if exact && once {
+            return canvas.draw_part(picture, [left as i32, top as i32], area);
         }
         let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
         // Repeating would blend each edge with the opposite one.
-        let once = area[0] >= left && area[1] >= top && area[2] <= left + width && area[3] <= top + height;
         let spread = if once { SpreadMode::Pad } else { SpreadMode::Repeat };
         if !once {
             // Small numbers are more exact.
@@ -859,5 +875,40 @@ fn draw_border(
         let [x, y, width, height] = rect;
         let outer = [x, y, x + width, y + height];
         Border { outer, radii, widths, colors, styles }.draw(canvas, canvas.transform);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_copies_of_pictures_look_the_same() {
+        let mut full = Pixmap::new(300, 200).unwrap();
+        for (index, pixel) in full.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = [(index % 300 / 2) as u8, (index / 300) as u8, (index % 7 * 30) as u8, 255];
+        }
+        let picture = Bitmap::decode(&full.encode_png().unwrap()).unwrap();
+        // Cropped at the sides, moved by half a pixel, and with a round corner.
+        let items = [
+            DisplayItem::PushClip { rect: [10.0, 10.0, 80.0, 60.0], radii: [[9.0; 2]; 4] },
+            DisplayItem::Image {
+                bitmap: picture.into(),
+                rect: [10.0, 10.5, 80.0, 60.0],
+                tiling: Tiling::once([5.0, 10.5, 90.0, 60.0]),
+            },
+            DisplayItem::Pop,
+        ];
+        let draw = |frame| {
+            let mut picture = Pixmap::new(200, 160).unwrap();
+            let mut canvas = Canvas::new(picture.as_mut(), 2.0, [0.0; 2]);
+            Rasterizer { frame, ..Rasterizer::default() }.items(&mut canvas, &Fonts::default(), &items, &[]);
+            picture
+        };
+        let (first, second, third) = (draw(1), draw(2), draw(3));
+        assert_eq!(second, third);
+        let most = first.data().iter().zip(second.data()).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(2), "{most:?}");
+        assert!(first.data().iter().any(|value| *value > 100));
     }
 }

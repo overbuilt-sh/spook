@@ -172,8 +172,10 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
             let (padding, margin) = (&fragment.style.padding, &child.style.margin);
             let (right, bottom) = (padding.right.resolve(width), padding.bottom.resolve(width));
             let end = [child.rect.x + child.rect.width, child.rect.y + child.rect.height];
-            size[0] = size[0].max(end[0] - border.left + margin.right.resolve(width).unwrap_or(0.0) + right);
-            size[1] = size[1].max(end[1] - border.top + margin.bottom.resolve(width).unwrap_or(0.0) + bottom);
+            size[0] = size[0]
+                .max(end[0] - border.left + margin.right.resolve(width).unwrap_or(0.0).min(0.0) + right);
+            size[1] = size[1]
+                .max(end[1] - border.top + margin.bottom.resolve(width).unwrap_or(0.0).min(0.0) + bottom);
         }
     }
     size
