@@ -292,7 +292,7 @@ fn explains_pages_that_only_scripts_can_fill() {
         (
             "/",
             HTML,
-            "<title>App</title><noscript>Turn it on</noscript><div id=root></div><script src=a.js></script>",
+            "<title>App</title><body><noscript>Turn it on</noscript><div id=root></div><script src=a.js></script>",
         ),
         ("/text", HTML, "<title>Text</title><p>Hello<script>1</script>"),
     ]);
