@@ -14,6 +14,9 @@ pub struct Tree<'a> {
     positions: RefCell<HashMap<(NodeId, bool, Counted), i64>>,
     /// By selector, and the top of the tree.
     having: RefCell<HashMap<(*const Selector, NodeId), Found>>,
+    /// What `&` is true for. Rules can be nested in each other so deeply that
+    /// finding out again would take forever.
+    nesting: RefCell<HashMap<(*const SelectorList, NodeId), bool>>,
     /// What `:scope` stands for, if not the root element.
     scope: Option<NodeId>,
 }
@@ -38,7 +41,13 @@ impl Deref for Tree<'_> {
 
 impl<'a> Tree<'a> {
     pub fn new(document: &'a Document) -> Self {
-        Self { document, positions: RefCell::default(), having: RefCell::default(), scope: None }
+        Self {
+            document,
+            positions: RefCell::default(),
+            having: RefCell::default(),
+            nesting: RefCell::default(),
+            scope: None,
+        }
     }
 
     /// For looking up elements from a node.
@@ -232,6 +241,16 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
             if a == 0 { offset == 0 } else { offset % a == 0 && offset / a >= 0 }
         }
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
+        PseudoClass::Nesting(None) => matches_state(State::Scope, document, id, element),
+        PseudoClass::Nesting(Some(list)) => {
+            let key = (Rc::as_ptr(list), id);
+            let known = document.nesting.borrow().get(&key).copied();
+            known.unwrap_or_else(|| {
+                let is_match = list.matches(document, id);
+                document.nesting.borrow_mut().insert(key, is_match);
+                is_match
+            })
+        }
         PseudoClass::Has(list) => list.iter().any(|relative| document.has(id, relative)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => list.0.iter().any(|s| matches(s, document, id)),
     }

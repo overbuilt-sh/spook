@@ -4,8 +4,9 @@ mod matching;
 mod parser;
 
 pub use matching::{Tree, matches};
-pub use parser::{parse_selector_list, parse_selectors, supports_selector};
+pub use parser::{parse_nested_selectors, parse_selector_list, parse_selectors, supports_selector, uses_has};
 use spook_dom::NodeId;
+use std::rc::Rc;
 
 /// (ids; classes, attributes and pseudo-classes; types)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +67,10 @@ pub enum PseudoClass {
     Is(SelectorList),
     /// `:is()` with no specificity.
     Where(SelectorList),
+    /// `&`, which stands for the selectors of the rule around this one, or
+    /// for the root of what is styled:
+    /// <https://drafts.csswg.org/css-nesting/#nest-selector>
+    Nesting(Option<Rc<SelectorList>>),
     /// Whether there is an element that matches one of these, seen from this
     /// one. The combinator goes before the first compound.
     Has(Vec<(Combinator, Selector)>),
@@ -138,7 +143,12 @@ pub struct SelectorList(pub Vec<Selector>);
 impl SelectorList {
     /// Whether an element matches any of these. Pseudo-elements never do.
     pub fn matches(&self, tree: &Tree, id: NodeId) -> bool {
-        self.0.iter().any(|s| s.subject.pseudo_element.is_none() && matches(s, tree, id))
+        self.elements().any(|s| matches(s, tree, id))
+    }
+
+    /// Those that are not for a pseudo-element.
+    fn elements(&self) -> impl Iterator<Item = &Selector> {
+        self.0.iter().filter(|s| s.subject.pseudo_element.is_none())
     }
 
     fn max_specificity(&self) -> Specificity {
@@ -156,7 +166,10 @@ impl Compound {
         self.pseudo_classes.iter().fold(simple, |sum, pseudo| {
             sum.plus(match pseudo {
                 PseudoClass::Not(list) | PseudoClass::Is(list) => list.max_specificity(),
-                PseudoClass::Where(_) => Specificity::default(),
+                PseudoClass::Where(_) | PseudoClass::Nesting(None) => Specificity::default(),
+                PseudoClass::Nesting(Some(list)) => {
+                    list.elements().map(|s| s.specificity).max().unwrap_or_default()
+                }
                 PseudoClass::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or_default(),
                 PseudoClass::Nth { of: Some(list), .. } => Specificity(0, 1, 0).plus(list.max_specificity()),
                 _ => Specificity(0, 1, 0),

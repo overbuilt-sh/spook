@@ -3,6 +3,7 @@ use super::{
     SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
+use std::rc::Rc;
 
 const MAX_NESTING: usize = 8;
 
@@ -15,6 +16,37 @@ pub fn parse_selectors(cursor: Cursor) -> Option<SelectorList> {
     parse_nested(cursor, Place::default())
 }
 
+/// Parses the selectors of a rule in another one, which are relative to it
+/// unless they say where it goes:
+/// <https://drafts.csswg.org/css-nesting/#syntax>
+pub fn parse_nested_selectors(
+    cursor: Cursor,
+    parent: &Rc<SelectorList>,
+    parent_has: bool,
+) -> Option<SelectorList> {
+    let place = Place { parent: Some(parent), parent_has, ..Place::default() };
+    let parse = |part: Cursor| {
+        let mut start = part;
+        start.skip_whitespace();
+        let has_combinator = matches!(start.peek(), Some(Token::Delim('>' | '+' | '~')));
+        if !has_combinator && part.tokens().contains(&Token::Delim('&')) {
+            return parse_selector(part, place);
+        }
+        let (combinator, mut selector) = parse_relative(part, place)?;
+        let nesting = PseudoClass::Nesting(Some(parent.clone()));
+        let around = Compound { pseudo_classes: vec![nesting], ..Compound::default() };
+        selector.specificity = selector.specificity.plus(around.specificity());
+        selector.ancestry.push((combinator, around));
+        Some(selector)
+    };
+    cursor.split_commas().into_iter().map(parse).collect::<Option<Vec<_>>>().map(SelectorList)
+}
+
+/// Whether `:has()` is anywhere in selectors.
+pub fn uses_has(cursor: Cursor) -> bool {
+    cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name.eq_ignore_ascii_case("has")))
+}
+
 /// Whether all of a selector is supported, even what may be left out:
 /// <https://drafts.csswg.org/css-conditional-4/#support-definition-ext>
 pub fn supports_selector(cursor: Cursor) -> bool {
@@ -23,15 +55,19 @@ pub fn supports_selector(cursor: Cursor) -> bool {
 
 /// Where a selector is.
 #[derive(Clone, Copy, Default)]
-struct Place {
+struct Place<'a> {
     depth: usize,
     /// Whether it is somewhere in `:has()`, which cannot be in itself.
     in_has: bool,
     /// Whether nothing is forgiven.
     is_strict: bool,
+    /// What `&` stands for.
+    parent: Option<&'a Rc<SelectorList>>,
+    /// Whether there is a `:has()` in that.
+    parent_has: bool,
 }
 
-impl Place {
+impl Place<'_> {
     fn inside(self) -> Option<Self> {
         (self.depth < MAX_NESTING).then_some(Self { depth: self.depth + 1, ..self })
     }
@@ -124,6 +160,13 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
             Some(Token::OpenSquare) => {
                 cursor.next();
                 compound.attributes.push(parse_attribute(cursor.block(&Token::CloseSquare))?);
+            }
+            Some(Token::Delim('&')) => {
+                if place.in_has && place.parent_has {
+                    return None;
+                }
+                cursor.next();
+                compound.pseudo_classes.push(PseudoClass::Nesting(place.parent.cloned()));
             }
             Some(Token::Colon) => {
                 cursor.next();

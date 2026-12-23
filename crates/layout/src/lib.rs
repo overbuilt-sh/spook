@@ -4,7 +4,7 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: scrolling inside boxes, right-to-left text, hyphenation without
+//! Known gaps: scrolling inside boxes, hyphenation without
 //! soft hyphens, and `line-break` other than `anywhere`.
 
 mod bidi;

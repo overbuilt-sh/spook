@@ -332,6 +332,15 @@ fn a_taller_word_does_not_narrow_the_line_before_it() {
 }
 
 #[test]
+fn percentages_of_stretched_items_reach_inline_blocks() {
+    let css = "#a{height:30px} #t{display:inline-block;width:10px;height:100%}";
+    for display in ["flex", "grid"] {
+        let css = format!("{css} #a{{display:{display}}}");
+        assert_eq!(boxes(&css, "<div id=a><div><b id=t></b></div></div>", "t")[0][3], 30.0, "{display}");
+    }
+}
+
+#[test]
 fn floats_stack_and_wrap() {
     let css = "i{float:left;width:80px;height:20px}";
     let html = "<i></i><i></i><i id=t></i>";

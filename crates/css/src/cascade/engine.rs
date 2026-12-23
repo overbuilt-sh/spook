@@ -4,7 +4,7 @@ use super::{ComputedStyle, FontUnits};
 
 use super::CounterStyles;
 use super::computed::Parts;
-use crate::selectors::{Compound, PseudoElement, Selector, Specificity, Tree, matches};
+use crate::selectors::{Compound, PseudoClass, PseudoElement, Selector, Specificity, Tree, matches};
 use crate::syntax::{
     CounterStyleRule, FontFaceRule, FontPaletteRule, MediaQueryList, Stylesheet, parse_declarations,
     parse_stylesheet,
@@ -93,6 +93,8 @@ impl Buckets {
             self.by_class.entry(class.clone()).or_default()
         } else if let Some(tag) = &subject.tag {
             self.by_tag.entry(tag.clone()).or_default()
+        } else if let Some(around) = subject.pseudo_classes.iter().find_map(only_parent) {
+            return self.add(around, index);
         } else {
             &mut self.universal
         };
@@ -111,6 +113,12 @@ impl Buckets {
             .flatten()
             .copied()
     }
+}
+
+/// What an element has to be for `&` to match it, if that is one thing.
+fn only_parent(pseudo: &PseudoClass) -> Option<&Compound> {
+    let PseudoClass::Nesting(Some(parent)) = pseudo else { return None };
+    if let [selector] = parent.0.as_slice() { Some(&selector.subject) } else { None }
 }
 
 /// How strong a declaration is: its origin, whether it is from an attribute,

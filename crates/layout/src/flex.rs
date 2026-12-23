@@ -7,7 +7,7 @@
 
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
-use crate::boxes::{BoxContent, BoxNode};
+use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
@@ -128,14 +128,16 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
+    let is_relative = |style: &ComputedStyle| {
+        [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+    };
     match &node.content {
         _ if node.is_centered => true,
-        BoxContent::Inlines(_) => false,
+        BoxContent::Inlines(items) => {
+            items.iter().any(|item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(&node.style)))
+        }
         BoxContent::Blocks(blocks) => {
-            blocks.iter().filter(|b| !b.style.position.leaves_flow()).any(|block| {
-                let style = &block.style;
-                [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
-            })
+            blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(&block.style))
         }
         _ => true,
     }

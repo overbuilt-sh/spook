@@ -2,19 +2,19 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
-use crate::selectors::{SelectorList, parse_selectors, supports_selector};
+use crate::selectors::{SelectorList, parse_nested_selectors, parse_selectors, supports_selector, uses_has};
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::{Declaration, parse_property};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// How deeply conditional rules may nest before their contents are ignored.
+/// How deeply rules may nest before their contents are ignored.
 const MAX_RULE_DEPTH: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct StyleRule {
-    pub selectors: SelectorList,
+    pub selectors: Rc<SelectorList>,
     pub declarations: Rc<[Declaration]>,
     /// Every enclosing `@media` condition; all must match.
     pub media: Vec<Rc<MediaQueryList>>,
@@ -63,6 +63,11 @@ impl Stylesheet {
 struct Surroundings {
     media: Vec<Rc<MediaQueryList>>,
     layer: Vec<String>,
+    /// The selectors of the style rule that this is in:
+    /// <https://drafts.csswg.org/css-nesting/>
+    parent: Option<Rc<SelectorList>>,
+    /// Whether there is a `:has()` in any of them.
+    has: bool,
     depth: usize,
 }
 
@@ -101,6 +106,14 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
 }
 
 impl Stylesheet {
+    /// Adds a rule with the selectors that it is in.
+    fn declare(&mut self, declarations: Vec<Declaration>, around: &Surroundings) {
+        let Some(selectors) = around.parent.clone().filter(|_| !declarations.is_empty()) else { return };
+        let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
+        let (declarations, media) = (declarations.into(), around.media.clone());
+        self.rules.push(StyleRule { selectors, declarations, media, layer });
+    }
+
     fn layer(&mut self, path: &[String]) -> usize {
         // Naming an inner layer also names those around it.
         for end in 1..path.len() {
@@ -148,9 +161,20 @@ pub fn parse_counter_styles(css: &str) -> HashMap<Rc<str>, Rc<CounterStyle>> {
     styles
 }
 
+/// Reads rules, and declarations if these are in a style rule:
+/// <https://drafts.csswg.org/css-syntax/#consume-block-contents>
 fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet) {
+    // Those since the last rule.
+    let mut declarations = Vec::new();
     loop {
         cursor.skip_whitespace();
+        if around.parent.is_some() {
+            if cursor.eat(&Token::Semicolon) || parse_declaration(&mut cursor, &mut declarations) {
+                continue;
+            }
+            // Rules come before the declarations after them.
+            sheet.declare(std::mem::take(&mut declarations), around);
+        }
         match cursor.peek() {
             None => return,
             Some(Token::HtmlComment) => _ = cursor.next(),
@@ -173,7 +197,9 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                     continue;
                 }
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
+                let is_nested = around.parent.is_some();
                 match name.as_str() {
+                    "counter-style" | "font-palette-values" | "font-face" if is_nested => continue,
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
                     "supports" if is_supported(prelude) => {}
                     "counter-style" => {
@@ -213,21 +239,26 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 parse_rules(block, &inner, sheet);
             }
             Some(_) => {
-                let prelude = cursor.take_until(|t| *t == Token::OpenCurly);
-                if cursor.next().is_none() {
-                    return;
+                let is_nested = around.parent.is_some();
+                let prelude =
+                    cursor.take_until(|t| *t == Token::OpenCurly || is_nested && *t == Token::Semicolon);
+                match cursor.next() {
+                    None => return,
+                    Some(Token::Semicolon) => continue,
+                    Some(_) => {}
                 }
                 let block = cursor.block(&Token::CloseCurly);
-                let Some(selectors) = parse_selectors(prelude) else { continue };
-                let declarations = parse_declaration_block(block);
-                if !declarations.is_empty() {
-                    let layer = (!around.layer.is_empty()).then(|| sheet.layer(&around.layer));
-                    sheet.rules.push(StyleRule {
-                        selectors,
-                        declarations: declarations.into(),
-                        media: around.media.clone(),
-                        layer,
-                    });
+                let selectors = match &around.parent {
+                    Some(parent) => parse_nested_selectors(prelude, parent, around.has),
+                    None => parse_selectors(prelude),
+                };
+                if let Some(selectors) = selectors
+                    && around.depth < MAX_RULE_DEPTH
+                {
+                    let (has, depth) = (around.has || uses_has(prelude), around.depth + 1);
+                    let parent = Some(selectors.into());
+                    let inner = Surroundings { parent, has, depth, ..around.clone() };
+                    parse_rules(block, &inner, sheet);
                 }
             }
         }
@@ -271,23 +302,56 @@ fn parse_declaration_block(mut cursor: Cursor) -> Vec<Declaration> {
     while !cursor.is_empty() {
         let mut item = cursor.take_until(|t| *t == Token::Semicolon);
         cursor.next();
-        item.skip_whitespace();
-        let Some(Token::Ident(name)) = item.next() else { continue };
-        item.skip_whitespace();
-        if !item.eat(&Token::Colon) {
-            continue;
-        }
-        let value = item.take_until(|t| *t == Token::Delim('!'));
-        let important = if item.next().is_some() {
-            item.trim();
-            match item.next() {
-                Some(Token::Ident(word)) if word.eq_ignore_ascii_case("important") && item.is_empty() => true,
-                _ => continue,
-            }
-        } else {
-            false
-        };
-        parse_property(name, value, important, &mut declarations);
+        read_declaration(&mut item, &mut declarations);
     }
     declarations
+}
+
+/// Reads up to the semicolon if that is a declaration and not a rule.
+fn parse_declaration(cursor: &mut Cursor, out: &mut Vec<Declaration>) -> bool {
+    let Some(Token::Ident(name)) = cursor.peek() else { return false };
+    let mut ahead = *cursor;
+    // Only custom properties can have blocks in them.
+    let is_custom = name.starts_with("--");
+    let mut item = ahead.take_until(|t| *t == Token::Semicolon || !is_custom && *t == Token::OpenCurly);
+    if ahead.peek() == Some(&Token::OpenCurly) {
+        // A value may also be only a block.
+        let mut start = item;
+        start.next();
+        start.trim();
+        if start.tokens() != [Token::Colon] {
+            return false;
+        }
+        item = *cursor;
+        ahead.next();
+        ahead.block(&Token::CloseCurly);
+        ahead.skip_whitespace();
+        if !matches!(ahead.peek(), None | Some(Token::Semicolon)) {
+            return false;
+        }
+        item = item.take_until(|t| *t == Token::Semicolon);
+    }
+    read_declaration(&mut item, out);
+    *cursor = ahead;
+    true
+}
+
+fn read_declaration(item: &mut Cursor, out: &mut Vec<Declaration>) {
+    item.skip_whitespace();
+    let Some(Token::Ident(name)) = item.next() else { return };
+    item.skip_whitespace();
+    if !item.eat(&Token::Colon) {
+        return;
+    }
+    let value = item.take_until(|t| *t == Token::Delim('!'));
+    let important = item.next().is_some();
+    if important {
+        item.trim();
+        let is_word =
+            matches!(item.next(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("important"));
+        if !is_word || !item.is_empty() {
+            return;
+        }
+    }
+    parse_property(name, value, important, out);
 }

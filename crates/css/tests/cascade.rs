@@ -213,6 +213,56 @@ fn selectors() {
 }
 
 #[test]
+fn nested_rules() {
+    let html = "<ul class='a b'><li>1<li id=t class=item>2</ul><p>";
+    let color = |css: &str| style_of(css, html).background_color;
+    for css in [
+        ".a{color:red;.item{background:green}}",
+        ".a{.item{background:green}color:red}",
+        ".a{> .item{background:green}}",
+        "li{+ li{background:green}}",
+        "li{&.item{background:green}}",
+        ".item{.a > &{background:green}}",
+        ".item{li&{background:green}}",
+        "p,.a{li:hover,:is(&) .item{background:green}}",
+        ".a{li{&.item{background:green}}}",
+        ".a{@media all{.item{background:green}}}",
+        ".item{@media all{background:green}}",
+        ".item{@supports (color:red){@layer x{background:green}}}",
+        // What comes last wins, before or after a rule.
+        ".item{background:red;@media all{background:blue}background:green}",
+        ".item{&{background:red}background:green}",
+        // The strongest of the parent's selectors counts for each.
+        "#x,.a{.item{background:green}}.a .b,.a .item.item{background:red}",
+        "& .item{background:green}",
+        // Mistakes only lose what they are part of.
+        ".item{color;:bogus{};background:green}",
+        ".item{--x:{a:b};a:b{c:d}background:green;}",
+        ".item{color:red{background:red}background:green}",
+        ".item{@font-face{}background:green}",
+        ".item{--x:green;background:red;background:{[var(--x)]};background:var(--x)}",
+        "*,::before{& *{background:red}}.item{background:green}",
+        "ul:has(li){background:green;:has(> &) .item{background:red}}.item{background:inherit}",
+    ] {
+        assert_eq!(color(css), GREEN, "{css}");
+    }
+    for css in [
+        ".a{> p{background:green}}",
+        "p{.item{background:green}}",
+        ".a{&.item{background:green}}",
+        ".a{!.item{background:green}}",
+        ".a{@media print{.item{background:green}}}",
+        ".item{::before{background:green}}",
+    ] {
+        assert_eq!(color(css), Color::TRANSPARENT, "{css}");
+    }
+    let deep = |rule: &str, n: usize| format!("{}{}", rule.repeat(n), "}".repeat(n));
+    color(&deep("&, & &, :is(&, & > &) {background:red;", 1000));
+    let html = format!("<p id=t></p>{}", "<b>".repeat(300));
+    style_of(&deep("b, & &, :is(&, & > &) {background:red;", 30), &html);
+}
+
+#[test]
 fn has_is_not_quadratic() {
     let html = format!("<p id=t></p>{}{}", "<b><i>".repeat(3000), "</i><u>".repeat(3000));
     let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(20);
