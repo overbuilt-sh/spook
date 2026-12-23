@@ -129,6 +129,8 @@ pub struct Heap {
     pub allocated: usize,
     /// Approximate bytes that survived the last collection.
     pub live: usize,
+    /// Objects like `document.all`, which pass for `undefined` in conditions. Hardly any page has one.
+    pub undetectable: Vec<ObjectId>,
     /// Changes when an object that is someone's prototype changes its layout.
     pub prototype_epoch: u32,
 }
@@ -484,6 +486,11 @@ impl Heap {
     pub fn own_value(&self, id: ObjectId, key: Atom) -> Option<Value> {
         let (slot, flags) = self.find_property(id, key)?;
         (!flags.is_accessor()).then(|| self.objects[id].slots[slot])
+    }
+
+    #[inline]
+    pub fn is_undetectable(&self, id: ObjectId) -> bool {
+        !self.undetectable.is_empty() && self.undetectable.contains(&id)
     }
 
     // Environments.

@@ -3,8 +3,9 @@
 use crate::webidl::Member::{ArrayLike, Get, IterableList, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_dom::{Document, Namespace, NodeId};
-use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use spook_js::{Call, Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub const NODE_LIST: Interface = interface("NodeList").class(|| Rc::new(Indexed)).members(&[
@@ -47,6 +48,20 @@ pub const HTML_COLLECTION: Interface = interface("HTMLCollection").class(|| Rc::
         let name = cx.string(0)?;
         let found = named(cx, &name)?;
         cx.wrap_opt(found)
+    }),
+    ArrayLike,
+]);
+
+/// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#the-htmlallcollection-interface>
+pub const ALL: Interface = interface("HTMLAllCollection").class(|| Rc::new(All)).members(&[
+    Get("length", length),
+    Method("item", 0, |cx| {
+        let name = cx.arg(0);
+        all_item(cx, name)
+    }),
+    Method("namedItem", 1, |cx| {
+        let name = cx.string(0)?;
+        Ok(all_named(cx, &name)?.unwrap_or(Value::Null))
     }),
     ArrayLike,
 ]);
@@ -270,6 +285,112 @@ fn controls_named(cx: &mut Cx, name: &str) -> JsResult<Option<Value>> {
                 move |document: &Document, n| (state.filter)(document, n) && is_named(document, n, &name);
             live_in_tree(cx, "RadioNodeList", form, filter).map(Some)
         }
+    }
+}
+
+/// The elements that `document.all` also finds by their `name`.
+const ALL_NAMED: &[&str] = &[
+    "a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object",
+    "select", "textarea",
+];
+
+fn is_named_in_all(document: &Document, node: NodeId, name: &str) -> bool {
+    document.element(node).is_some_and(|e| {
+        e.attr("id") == Some(name)
+            || (e.attr("name") == Some(name) && ALL_NAMED.iter().any(|allowed| e.is_html(allowed)))
+    })
+}
+
+/// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#concept-get-all-named>
+fn all_named(cx: &mut Cx, name: &str) -> JsResult<Option<Value>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let (nodes, root) = (nodes(cx)?, root(cx)?);
+    let mut matching = {
+        let document = cx.world.document.borrow();
+        let matching = nodes.iter().copied().filter(|n| is_named_in_all(&document, *n, name));
+        matching.take(2).collect::<Vec<_>>().into_iter()
+    };
+    match (matching.next(), matching.next(), root) {
+        (Some(one), None, _) => cx.wrap(one).map(Some),
+        (Some(_), Some(_), Some(root)) => {
+            let name = name.to_owned();
+            let filter = move |document: &Document, n| is_named_in_all(document, n, &name);
+            live(cx, "HTMLCollection", root, false, filter).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// What `item` returns, and calling `document.all`.
+fn all_item(cx: &mut Cx, name: Value) -> JsResult {
+    if name.is_undefined() {
+        return Ok(Value::Null);
+    }
+    let name = cx.text(name)?;
+    if let PropertyKey::Index(index) = cx.vm.key(&name) {
+        let node = nodes(cx)?.get(index as usize).copied();
+        return cx.wrap_opt(node);
+    }
+    Ok(all_named(cx, &name)?.unwrap_or(Value::Null))
+}
+
+struct All;
+
+impl HostClass for All {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        if let PropertyKey::Index(_) = key {
+            return Indexed.get(vm, object, key);
+        }
+        let Some(mut cx) = context(vm, object) else { return Ok(None) };
+        if cx.vm.is_symbol(key) || is_inherited(cx.vm, object, key) {
+            return Ok(None);
+        }
+        let name = cx.vm.key_name(key).to_string();
+        Ok(all_named(&mut cx, &name)?.map(|value| (value, Flags::CONFIGURABLE)))
+    }
+
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        let is_index = matches!(key, PropertyKey::Index(_));
+        Ok((is_index || self.get(vm, object, key)?.is_some()).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        Ok(self.get(vm, object, key)?.map(|_| false))
+    }
+
+    fn is_callable(&self) -> bool {
+        true
+    }
+
+    fn call(&self, vm: &mut Vm, call: &Call) -> JsResult {
+        let name = call.arg(vm, 0);
+        let Some(mut cx) = context(vm, call.callee) else { return Ok(Value::Null) };
+        all_item(&mut cx, name)
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some(mut cx) = context(vm, object) else { return Ok(Vec::new()) };
+        let nodes = nodes(&mut cx)?;
+        let mut keys: Vec<PropertyKey> = (0..nodes.len() as u32).map(PropertyKey::Index).collect();
+        let names: Vec<String> = {
+            let document = cx.world.document.borrow();
+            let elements = nodes.iter().filter_map(|n| document.element(*n));
+            let names = elements.flat_map(|e| {
+                let is_named = ALL_NAMED.iter().any(|allowed| e.is_html(allowed));
+                [e.attr("id"), e.attr("name").filter(|_| is_named)]
+            });
+            names.flatten().filter(|n| !n.is_empty()).map(str::to_owned).collect()
+        };
+        let mut seen: HashSet<PropertyKey> = keys.iter().copied().collect();
+        for name in names {
+            let key = cx.vm.key(&name);
+            if seen.insert(key) && !is_inherited(cx.vm, object, key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
     }
 }
 

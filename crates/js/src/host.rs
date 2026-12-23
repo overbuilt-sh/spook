@@ -4,7 +4,7 @@ use std::any::Any;
 
 use crate::heap::{Flags, Marker, ObjectId, PropertyKey};
 use crate::value::Value;
-use crate::vm::{JsResult, Vm};
+use crate::vm::{Call, JsResult, Vm};
 
 /// What the host has for a module that is about to be loaded.
 #[derive(Clone, Debug)]
@@ -148,6 +148,16 @@ pub trait HostClass {
     /// Whether the property could be deleted, or `None` if it is not the host's.
     fn delete(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<bool>> {
         Ok(None)
+    }
+
+    /// Whether objects of this class can be called like functions.
+    fn is_callable(&self) -> bool {
+        false
+    }
+
+    /// Calls `call.callee`, an object of this class.
+    fn call(&self, _vm: &mut Vm, _call: &Call) -> JsResult {
+        Ok(Value::Undefined)
     }
 
     /// The enumerable properties the host provides.

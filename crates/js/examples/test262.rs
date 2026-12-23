@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use spook_js::{Error, Hooks, Limits, ModuleSource, ObjectId, Value, Vm};
+use spook_js::{Call, Error, Hooks, HostClass, JsResult, Limits, ModuleSource, ObjectId, Value, Vm};
 
 /// Features that are not implemented, with the reason.
 const UNSUPPORTED: &[(&str, &str)] = &[
@@ -35,7 +35,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("decorators", "not in the standard"),
     ("export-defer", "not in the standard"),
     ("tail-call-optimization", "tail calls are not eliminated"),
-    ("IsHTMLDDA", "document.all is not supported"),
 ];
 
 fn main() -> ExitCode {
@@ -586,6 +585,19 @@ fn error_name(vm: &mut Vm, error: Value) -> Option<String> {
     Some(vm.to_js_string(name).ok()?.to_string())
 }
 
+/// What `document.all` is like.
+struct All;
+
+impl HostClass for All {
+    fn is_callable(&self) -> bool {
+        true
+    }
+
+    fn call(&self, _: &mut Vm, _: &Call) -> JsResult {
+        Ok(Value::Null)
+    }
+}
+
 /// An object like that for the source of a WebAssembly module.
 fn new_module_source(vm: &mut Vm) -> ObjectId {
     let (constructor, key) = (vm.abstract_module_source(), vm.key("prototype"));
@@ -624,6 +636,9 @@ fn add_test_object(vm: &mut Vm) -> ObjectId {
         vm.collect_garbage();
         Ok(Value::Undefined)
     });
+    let (name, all) = (vm.key("IsHTMLDDA"), vm.new_host_object(Some(Rc::new(All)), 0, None, None));
+    vm.make_undetectable(all);
+    vm.define_value(object, name, all.into(), spook_js::Flags::ALL);
     let (name, source) = (vm.key("AbstractModuleSource"), vm.abstract_module_source());
     vm.define_value(object, name, source.into(), spook_js::Flags::ALL);
     let name = vm.key("global");

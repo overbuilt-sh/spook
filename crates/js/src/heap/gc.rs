@@ -261,6 +261,7 @@ impl Heap {
                 _ => {}
             }
         }
+        self.undetectable.retain(|id| objects.contains(*id));
         self.root_shapes.retain(|_, shape| shapes.contains(*shape));
         self.atom_table.retain(|_, atom| atoms.contains(*atom));
         for shape in self.shapes.values_mut() {

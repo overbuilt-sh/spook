@@ -197,6 +197,15 @@ impl Code {
         !self.strict && self.kind == FunctionKind::Normal && self.is_constructor()
     }
 
+    /// Whether other functions may see this one as their `caller`.
+    pub fn can_be_caller(&self) -> bool {
+        use FunctionKind::{Arrow, Getter, Method, Normal, Setter};
+        !self.strict
+            && !self.is_async
+            && !self.is_generator
+            && matches!(self.kind, Normal | Arrow | Method | Getter | Setter)
+    }
+
     pub fn is_class_constructor(&self) -> bool {
         matches!(self.kind, FunctionKind::Constructor | FunctionKind::DerivedConstructor)
     }

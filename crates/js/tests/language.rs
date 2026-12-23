@@ -231,3 +231,18 @@ fn early_errors_and_odd_syntax() {
         ("async\n() => 1", "throws SyntaxError: Unexpected token '=>'"),
     ]);
 }
+
+#[test]
+fn old_scripts_look_at_the_stack() {
+    check(&[
+        ("function f() { return f.caller } function g() { return f() } g().name", "g"),
+        ("function f() { return f.caller } (() => { 'use strict'; return f() })()", "null"),
+        ("function f() { return f.caller } f()", "null"),
+        ("function f() { return f.arguments.length } f(1, 2)", "2"),
+        ("function f() {} f.arguments", "null"),
+        (
+            "(function () { 'use strict' }).caller",
+            "throws TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed",
+        ),
+    ]);
+}

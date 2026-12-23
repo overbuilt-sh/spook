@@ -1,7 +1,7 @@
 //! Calling functions of all kinds.
 
 use super::*;
-use crate::heap::{Coroutine, CoroutineKind, CoroutineState, MappedArguments, Native};
+use crate::heap::{Coroutine, CoroutineKind, CoroutineState, Host, MappedArguments, Native};
 use crate::syntax::ast::FunctionKind;
 
 /// The most arguments one call can have.
@@ -171,6 +171,16 @@ impl Vm {
                     } else {
                         self.proxy_construct(function, &arguments, new_target)?
                     };
+                    self.stack.truncate(first - 2);
+                    return Ok(Some(result));
+                }
+                Kind::Host(Host { class: Some(class), .. })
+                    if class.is_callable() && new_target.is_undefined() =>
+                {
+                    let class = Rc::clone(class);
+                    let call =
+                        Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                    let result = class.call(self, &call)?;
                     self.stack.truncate(first - 2);
                     return Ok(Some(result));
                 }

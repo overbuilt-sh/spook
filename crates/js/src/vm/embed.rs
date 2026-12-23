@@ -414,6 +414,12 @@ impl Vm {
         self.heap.new_object(Some(prototype), Kind::Host(Host { class, id, data }))
     }
 
+    /// Gives an object the internal slot `[[IsHTMLDDA]]`: `typeof` says that it is
+    /// undefined, and conditions take it for that.
+    pub fn make_undetectable(&mut self, object: ObjectId) {
+        self.heap.undetectable.push(object);
+    }
+
     /// The id of a host object, or `None` for any other value.
     pub fn host_id(&self, value: Value) -> Option<u64> {
         self.host(value).map(|host| host.id)

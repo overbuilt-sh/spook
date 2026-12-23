@@ -1,8 +1,8 @@
 //! Functions and classes as objects: creation, names, `super` and private members.
 
 use super::*;
-use crate::heap::{Atom, AtomKind, Closure};
-use crate::syntax::ast::MethodKind;
+use crate::heap::{Atom, AtomKind, Closure, PropertyKey};
+use crate::syntax::ast::{FunctionKind, MethodKind};
 
 impl Vm {
     /// A function object without any properties, to run a program's top level.
@@ -117,6 +117,48 @@ impl Vm {
         {
             closure.home = home.as_object();
         }
+    }
+
+    /// `caller` and `arguments` of a function, which only old code has and
+    /// reads. Their getter is `%ThrowTypeError%` for all functions.
+    pub(crate) fn legacy_property(&mut self, get: Value, key: PropertyKey, function: Value) -> Option<Value> {
+        let is_thrower = |realm: &Realm| get == Value::Object(realm.intrinsics.throw_type_error);
+        let Kind::Closure(closure) = &self.heap[function.as_object()?].kind else { return None };
+        if !closure.code.has_legacy_properties() || !self.realms.iter().any(is_thrower) {
+            return None;
+        }
+        let function_of = |frame: &Frame| self.stack[frame.base - 2];
+        let Some(index) = self.frames.iter().rposition(|frame| function_of(frame) == function) else {
+            return Some(Value::Null);
+        };
+        if key == PropertyKey::Atom(self.names.arguments) {
+            let frame = &self.frames[index];
+            if !frame.code.keeps_arguments {
+                return Some(Value::Null);
+            }
+            let arguments = frame.arguments.clone();
+            return Some(self.new_arguments(arguments, function));
+        }
+        // Code of `eval` belongs to the function around it.
+        let mut callers = self.frames[..index].iter().rev();
+        let caller = callers.find(|frame| frame.code.kind != FunctionKind::Eval);
+        let realm = closure.realm;
+        let caller = caller.map(function_of).filter(|caller| {
+            let kind = caller.as_object().map(|caller| &self.heap[caller].kind);
+            matches!(kind, Some(Kind::Closure(c)) if c.realm == realm && c.code.can_be_caller())
+        });
+        Some(caller.unwrap_or(Value::Null))
+    }
+
+    fn new_arguments(&mut self, arguments: Vec<Value>, callee: Value) -> Value {
+        let intrinsics = self.intrinsics();
+        let (prototype, values) = (intrinsics.object_prototype, intrinsics.array_values);
+        let object = self.heap.new_object(Some(prototype), Kind::Arguments(None));
+        self.heap.put(object, self.names.length, Value::from(arguments.len()), Flags::HIDDEN);
+        self.heap[object].elements = crate::heap::Elements::from_vec(arguments);
+        self.heap.put(object, self.names.sym_iterator, values.into(), Flags::HIDDEN);
+        self.heap.put(object, self.names.callee, callee, Flags::HIDDEN);
+        object.into()
     }
 
     // `super`.

@@ -22,10 +22,9 @@
 //! ```
 //!
 //! Follows ES2025 and most of what was accepted since, and ECMA-402 (`Intl`)
-//! as far as it is done: see `builtins/intl`. Not supported yet: `Temporal`,
-//! decorators, deferred and source phase imports, tail call elimination,
-//! sharing memory between threads, and `caller` and `arguments` of functions,
-//! which are always null.
+//! as far as it is done: see `builtins/intl`. Not supported yet: decorators,
+//! tail call elimination, and sharing memory between threads. `arguments` of a
+//! function is null unless its own code mentions it.
 
 // Operations like ToNumber keep the names of the specification.
 #![allow(clippy::wrong_self_convention)]

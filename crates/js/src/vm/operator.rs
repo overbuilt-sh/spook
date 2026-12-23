@@ -244,6 +244,8 @@ impl Vm {
         loop {
             return Ok(match (left, right) {
                 (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+                (Value::Undefined | Value::Null, Value::Object(id))
+                | (Value::Object(id), Value::Undefined | Value::Null) => self.heap.is_undetectable(id),
                 (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
                 (Value::Object(_), Value::Object(_))
                 | (Value::Number(_), Value::Number(_))

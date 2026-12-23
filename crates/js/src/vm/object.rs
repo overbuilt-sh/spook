@@ -551,6 +551,12 @@ impl Vm {
                     if get.is_undefined() {
                         return Ok(Value::Undefined);
                     }
+                    if (key == PropertyKey::Atom(self.names.caller)
+                        || key == PropertyKey::Atom(self.names.arguments))
+                        && let Some(value) = self.legacy_property(get, key, receiver)
+                    {
+                        return Ok(value);
+                    }
                     return self.call(get, receiver, &[]);
                 }
                 None => {}

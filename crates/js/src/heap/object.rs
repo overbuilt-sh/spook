@@ -164,6 +164,7 @@ impl Object {
         match &self.kind {
             Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => true,
             Kind::Proxy(proxy) => proxy.callable,
+            Kind::Host(host) => host.class.as_ref().is_some_and(|class| class.is_callable()),
             _ => false,
         }
     }

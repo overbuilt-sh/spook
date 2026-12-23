@@ -673,7 +673,9 @@ fn read_module(
         response.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_owned();
     let fits = match kind {
         Some("json") => found.ends_with("/json") || found.ends_with("+json"),
-        _ => is_javascript(&found),
+        Some("text") => true,
+        Some(kind) => return Err(format!("Modules cannot have the type '{kind}'")),
+        None => is_javascript(&found),
     };
     if fits {
         Ok(spook_encoding::decode(&response.body, Encoding::Utf8))

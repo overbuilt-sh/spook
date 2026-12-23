@@ -103,6 +103,7 @@ const INTERFACES: &[&Interface] = &[
     &dom::collection::NODE_LIST,
     &dom::collection::RADIO_NODE_LIST,
     &dom::collection::HTML_COLLECTION,
+    &dom::collection::ALL,
     &dom::collection::FORM_CONTROLS,
     &dom::collection::OPTIONS,
     &dom::observer::MUTATION_OBSERVER,

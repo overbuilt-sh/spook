@@ -38,6 +38,7 @@ names! {
     set = "set", has = "has", add = "add", keys = "keys", size = "size", then = "then", resolve = "resolve",
     writable = "writable", enumerable = "enumerable", configurable = "configurable",
     to_string = "toString", value_of = "valueOf", to_json = "toJSON", join = "join", callee = "callee",
+    caller = "caller", arguments = "arguments",
     raw = "raw", index = "index", input = "input", groups = "groups", indices = "indices", exec = "exec",
     flags = "flags", last_index = "lastIndex", source = "source", unicode = "unicode",
     unicode_sets = "unicodeSets", global = "global", ignore_case = "ignoreCase", multiline = "multiline",

@@ -314,6 +314,9 @@ impl Compiler<'_> {
             .ops
             .iter()
             .any(|op| matches!(op, Op::CreateArguments | Op::CreateRest(_) | Op::DefaultSuperCall));
+        // For code that reads the `arguments` of the function itself.
+        let arguments = self.atom(Name::ARGUMENTS);
+        let reads_arguments = !function.strict && unit.sites.iter().any(|site| site.key == arguments);
         Rc::new(Code {
             ops: unit.ops,
             strict_ranges: unit.strict_ranges,
@@ -338,7 +341,7 @@ impl Compiler<'_> {
             length: first_optional.unwrap_or(function.params.len()) as u32,
             param_count: function.params.len() as u32,
             local_count: unit.local_count,
-            keeps_arguments: uses_arguments,
+            keeps_arguments: uses_arguments || reads_arguments,
             mapped_params: unit.mapped_params,
             globals: unit.globals,
             marked: Cell::new(0),

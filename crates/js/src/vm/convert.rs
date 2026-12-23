@@ -20,7 +20,8 @@ impl Vm {
             Value::Number(n) => n != 0.0 && !n.is_nan(),
             Value::String(s) => self.heap.string_len(s) > 0,
             Value::BigInt(b) => self.heap[b] != BigInt::ZERO,
-            Value::Symbol(_) | Value::Object(_) => true,
+            Value::Symbol(_) => true,
+            Value::Object(id) => !self.heap.is_undetectable(id),
         }
     }
 
@@ -210,6 +211,7 @@ impl Vm {
             Value::String(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::BigInt(_) => "bigint",
+            Value::Object(id) if self.heap.is_undetectable(id) => "undefined",
             Value::Object(id) if self.heap[id].is_callable() => "function",
             Value::Object(_) => "object",
         }

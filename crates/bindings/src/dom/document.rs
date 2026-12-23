@@ -446,6 +446,14 @@ pub const DOCUMENT: Interface = interface("Document")
             let head = head(&cx.world.document.borrow(), node);
             cx.wrap_opt(head)
         }),
+        Get("all", |cx| {
+            cx.cached("all", |cx| {
+                let node = cx.this_node()?;
+                let all = collection::live(cx, "HTMLAllCollection", node, false, collection::is_element)?;
+                all.as_object().into_iter().for_each(|all| cx.vm.make_undetectable(all));
+                Ok(all)
+            })
+        }),
         Get("images", |cx| elements(cx, "images", |e| e.is_html("img"))),
         Get("embeds", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
         Get("plugins", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
