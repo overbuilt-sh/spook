@@ -304,6 +304,55 @@ fn text_flows_around_floats() {
 }
 
 #[test]
+fn columns() {
+    let place = |css: &str, html: &str| {
+        boxes(&format!("body{{margin:0}} #a{{columns:2;column-gap:20px;width:220px}} {css}"), html, "t")
+    };
+    // Both columns get the same height.
+    let four = "<div id=a><p></p><p></p><p class=t></p><p></p></div>";
+    let css = "p{height:20px;margin:0} .t{}";
+    let find = |css: &str, html: &str| place(css, html);
+    let html = four.replace("class=t", "id=t");
+    assert_eq!(find(css, &html), [[120.0, 0.0, 100.0, 20.0]]);
+    // A box is cut where a column ends.
+    let tall = "<div id=a><div id=t style='height:100px'></div></div>";
+    assert_eq!(find("", tall), [[0.0, 0.0, 100.0, 50.0], [120.0, 0.0, 100.0, 50.0]]);
+    // With a height, columns fill up first.
+    let css = "#a{height:80px;column-fill:auto}";
+    assert_eq!(find(css, tall), [[0.0, 0.0, 100.0, 80.0], [120.0, 0.0, 100.0, 20.0]]);
+    // What must not be cut moves on, and margins end with the column.
+    let css = "#a{height:80px;column-fill:auto} p{height:50px;margin:0} #t{break-inside:avoid}";
+    let two = "<div id=a><p></p><p id=t></p></div>";
+    assert_eq!(find(css, two), [[120.0, 0.0, 100.0, 50.0]]);
+    let css = "#a{height:80px;column-fill:auto} p{height:70px;margin:30px 0 0} p:first-child{margin:0}";
+    assert_eq!(find(css, two), [[120.0, 0.0, 100.0, 70.0]]);
+    assert_eq!(find("p{height:10px;margin:0} #t{break-before:column}", two), [[120.0, 0.0, 100.0, 10.0]]);
+    // Boxes that go across have columns above and below.
+    let css = "p{height:20px;margin:0} #t{column-span:all;height:10px}";
+    let across = "<div id=a><div><p></p><p></p><div id=t></div><p></p></div></div>";
+    assert_eq!(find(css, across), [[0.0, 20.0, 220.0, 10.0]]);
+    let after = "<div id=a><p></p><p></p><h1></h1><p id=t></p></div>";
+    let css = "p{height:20px;margin:0} h1{column-span:all;height:10px;margin:5px 0}";
+    assert_eq!(find(css, after), [[0.0, 40.0, 100.0, 10.0], [120.0, 40.0, 100.0, 10.0]]);
+}
+
+#[test]
+fn absurd_columns_do_no_harm() {
+    let deep = format!("{}{}", "<div class=a>x".repeat(100), "</div>".repeat(100));
+    let wide = "<div class=a><p></p><p></p></div>".repeat(200);
+    for css in [
+        ".a{columns:1000000 1px;height:1px} p{height:1e9px}",
+        ".a{columns:3;column-fill:auto;height:0} p{height:1e6px;break-inside:avoid}",
+        ".a{columns:3} p{break-before:column;break-after:avoid;orphans:1000000000}",
+        ".a{column-width:0;column-gap:1e30px} p{margin:-1e30px;column-span:all}",
+        ".a{columns:2;column-height:0;display:block} p{float:left;height:1e30px}",
+    ] {
+        boxes(css, &deep, "t");
+        boxes(css, &wide, "t");
+    }
+}
+
+#[test]
 fn alignment() {
     let place = |css: &str, html: &str| {
         let css = format!("#a{{width:100px;height:100px}} #t{{width:20px;height:20px}} {css}");

@@ -11,6 +11,7 @@ mod bidi;
 mod block;
 mod boxes;
 mod clamp;
+mod columns;
 mod controls;
 mod flex;
 mod floats;
@@ -24,7 +25,7 @@ mod shapes;
 mod table;
 
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
-pub use fragment::{Clip, Fragment, FragmentContent, Rect, TextLine, TextLines};
+pub use fragment::{Clip, Cut, Fragment, FragmentContent, Rect, TextLine, TextLines};
 pub use replaced::{Natural, svg_size};
 pub use table::Segment;
 
@@ -63,7 +64,7 @@ pub fn layout(
     let Some(root) = boxes::build(document, root, styles, counter_styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
-    let layout = block::Layout { shaper, retries: Default::default() };
+    let layout = block::Layout { shaper, retries: Default::default(), cutting: Default::default() };
     let (mut root, bottom) = layout.root(&root, viewport);
     let end = layout.settle(&mut root, 0.0, 0.0, position::Surroundings::new(viewport));
     LayoutTree { root: Some(root), height: bottom.max(end).max(viewport.height) }

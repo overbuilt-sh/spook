@@ -2,6 +2,7 @@
 
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::clamp::Clamp;
+use crate::columns::{Breaking, LineSpan, columns_of};
 use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
@@ -149,6 +150,8 @@ pub struct Layout<'a> {
     pub shaper: &'a dyn TextShaper,
     /// How many boxes around the current one may be laid out again.
     pub retries: Cell<u32>,
+    /// Whether the content will be cut in pieces.
+    pub cutting: Cell<bool>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -159,6 +162,8 @@ pub struct Contents {
     pub height: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// Where the lines are, if someone needs to know.
+    pub lines: Vec<LineSpan>,
     /// How much narrower the box gets without columns that were removed.
     pub removed: f32,
 }
@@ -273,7 +278,12 @@ impl Layout<'_> {
         // Anonymous boxes are transparent to percentages.
         let transparent = node.node.is_none() && style.display == Display::Block;
         let height_basis = if transparent { containing_height } else { fixed_height };
+        let columns = columns_of(node);
         let mut contents = match &node.content {
+            _ if let Some(own) = columns => {
+                let limit = fixed_height.unwrap_or(max_height);
+                self.columns(node, own, (width, height_basis), limit)
+            }
             BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
@@ -333,6 +343,18 @@ impl Layout<'_> {
         if let Some(marker) = &node.marker {
             contents.fragments.push(self.marker(marker, first_baseline, side));
         }
+        let breaking = self.cutting.get().then(|| Breaking {
+            lines: std::mem::take(&mut contents.lines),
+            stacks: node.is_plain(),
+            grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+            solid: columns.is_some()
+                || style.overflow_x.is_user_scrollable()
+                || style.overflow_y.is_user_scrollable()
+                || style.clamp.is_some()
+                || style.containment(false).height,
+            below: inset.bottom,
+            spans: None,
+        });
         LaidOut {
             fragment: Fragment {
                 node: node.node,
@@ -340,6 +362,8 @@ impl Layout<'_> {
                 rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
                 border,
                 ends: [true; 2],
+                cut: None,
+                breaking: breaking.map(Box::new),
                 content: match node.replaced {
                     Some(_) => FragmentContent::Replaced {
                         area: Rect { x: inset.left, y: inset.top, width, height },
@@ -545,7 +569,7 @@ impl Layout<'_> {
     /// Stacks blocks, collapsing margins between them. `open_top` is whether
     /// margins at the start are already part of the parent's. Those at the end
     /// join `outer_bottom` if the parent lets them out.
-    fn stack(
+    pub fn stack(
         &self,
         blocks: &[Rc<BoxNode>],
         parent: &ComputedStyle,
@@ -604,7 +628,15 @@ impl Layout<'_> {
                 (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
             }
             let mut laid;
-            if establishes_context(block) {
+            if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
+                let mut space = Space::new(span, height, Sizing::Stretch, true);
+                space.rtl = parent.rtl;
+                laid = self.block(block, space);
+                laid.fragment.rect.x = laid.margin.left;
+                if let Some(breaking) = &mut laid.fragment.breaking {
+                    breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
+                }
+            } else if establishes_context(block) {
                 laid = self.beside_floats(block, parent.rtl, &mut top, (width, height), flow);
             } else {
                 let before = flow.enter(0.0, top);
@@ -749,6 +781,8 @@ impl Layout<'_> {
             },
             border: Edges::default(),
             ends: [true; 2],
+            cut: None,
+            breaking: None,
             content: FragmentContent::Box,
             children: contents.fragments,
         }
@@ -804,6 +838,10 @@ impl Layout<'_> {
                     items().map(|item| self.flex_contribution(item, intrinsic)).sum::<f32>() + gaps
                 }
             }
+        };
+        let width = match columns_of(node).filter(|_| !emptied) {
+            Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
+            None => width,
         };
         cached.set(Some(width));
         width
@@ -931,6 +969,8 @@ fn establishes_context(node: &BoxNode) -> bool {
         || style.contains_fixed() && (style.containment(false).layout || style.containment(false).paint)
         || style.clamp.is_some()
         || !style.flex.align_content.is_normal()
+        || style.breaks.spans
+        || columns_of(node).is_some()
         || matches!(node.content, BoxContent::Flex(_) | BoxContent::Grid(_))
 }
 

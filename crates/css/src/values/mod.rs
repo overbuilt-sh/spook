@@ -6,6 +6,7 @@ mod calc;
 pub mod clamp;
 mod color;
 pub mod color_space;
+pub mod columns;
 pub mod contain;
 pub mod content;
 pub mod counter_style;
@@ -272,6 +273,10 @@ impl Overflow {
     pub fn scrolls(self) -> bool {
         !matches!(self, Self::Visible | Self::Clip)
     }
+
+    pub fn is_user_scrollable(self) -> bool {
+        matches!(self, Self::Auto | Self::Scroll)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -415,6 +420,8 @@ pub struct FlexStyle {
     pub align_items: Alignment,
     pub justify_items: Alignment,
     pub row_gap: LengthPercentage,
+    /// Whether each gap is `normal`, for rows and for columns.
+    pub normal_gap: [bool; 2],
     pub column_gap: LengthPercentage,
     /// `auto` lets the container decide.
     pub align_self: Alignment,
@@ -436,6 +443,7 @@ impl Default for FlexStyle {
             align_items: Alignment::NORMAL,
             justify_items: Alignment::NORMAL,
             row_gap: LengthPercentage::ZERO,
+            normal_gap: [true; 2],
             column_gap: LengthPercentage::ZERO,
             align_self: Alignment::AUTO,
             justify_self: Alignment::AUTO,

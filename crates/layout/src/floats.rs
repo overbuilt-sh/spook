@@ -33,6 +33,8 @@ pub struct Flow {
     bottoms: [f32; 2],
     /// Set if only some of the content shows.
     pub clamp: Option<Clamp>,
+    /// How wide boxes are that go across all columns, if there are any.
+    pub span: Option<f32>,
 }
 
 impl Default for Flow {
@@ -44,6 +46,7 @@ impl Default for Flow {
             settled: 0,
             bottoms: [f32::NEG_INFINITY; 2],
             clamp: None,
+            span: None,
         }
     }
 }

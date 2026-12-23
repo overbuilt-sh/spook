@@ -41,6 +41,8 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
         rect: area,
         border: Edges::default(),
         ends: [true; 2],
+        cut: None,
+        breaking: None,
         content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align, area: None }),
         children: Vec::new(),
     }
@@ -60,6 +62,8 @@ pub struct Surroundings {
     absolute_end: f32,
     flow_end: f32,
     fixed_to_window: bool,
+    /// Whether the two are known yet.
+    is_known: [bool; 2],
     /// Whether this stays put when the page scrolls.
     pinned: bool,
 }
@@ -76,8 +80,15 @@ impl Surroundings {
             absolute_end: far,
             flow_end: far,
             fixed_to_window: true,
+            is_known: [true; 2],
             pinned: false,
         }
+    }
+
+    /// For content whose place on the page is not known yet. What is not
+    /// positioned in one of its own boxes stays a placeholder.
+    pub fn unknown() -> Self {
+        Self { is_known: [false; 2], ..Self::new(Viewport { width: 0.0, height: 0.0 }) }
     }
 }
 
@@ -86,6 +97,9 @@ impl Layout<'_> {
     /// Returns how far down the page anything reaches.
     pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) -> f32 {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
+            if !around.is_known[usize::from(node.style.position == Position::Fixed)] {
+                return 0.0;
+            }
             let (mut containing, rtl) = if node.style.position == Position::Fixed {
                 around.pinned |= around.fixed_to_window;
                 (around.fixed, around.fixed_rtl)
@@ -145,9 +159,11 @@ impl Layout<'_> {
     fn contain(&self, around: &mut Surroundings, area: Rect, style: &ComputedStyle) {
         (around.absolute, around.absolute_rtl) = (area, style.rtl);
         around.absolute_end = around.flow_end;
+        around.is_known[0] = true;
         if style.contains_fixed() {
             (around.fixed, around.fixed_rtl) = (area, style.rtl);
             around.fixed_to_window = false;
+            around.is_known[1] = true;
         }
     }
 

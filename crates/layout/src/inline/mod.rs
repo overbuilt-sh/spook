@@ -11,6 +11,7 @@ mod transform;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, inset};
 use crate::boxes::{BoxNode, InlineItem};
 use crate::clamp::Clamp;
+use crate::columns::LineSpan;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
@@ -1125,6 +1126,8 @@ impl Lines<'_> {
                         },
                         border: Edges::default(),
                         ends: [true; 2],
+                        cut: None,
+                        breaking: None,
                         content: FragmentContent::Text { text, shaped, metrics, lines, rtl: level % 2 == 1 },
                         children: Vec::new(),
                     });
@@ -1183,7 +1186,12 @@ impl Lines<'_> {
         }
         self.open = going_on.unwrap_or(open);
 
+        let from = self.contents.fragments.len();
         self.contents.fragments.append(&mut fragments);
+        if self.layout.cutting.get() {
+            let children = from..self.contents.fragments.len();
+            self.contents.lines.push(LineSpan { children, top, bottom });
+        }
         self.contents.height = bottom;
         if solid {
             self.contents.first_baseline.get_or_insert(own_baseline);
@@ -1368,6 +1376,8 @@ impl Lines<'_> {
                 ..style.border_width
             },
             ends: [open.first, last],
+            cut: None,
+            breaking: None,
             content: FragmentContent::Box,
             children,
         };

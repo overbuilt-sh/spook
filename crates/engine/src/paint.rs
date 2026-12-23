@@ -698,6 +698,23 @@ impl<'a> Painter<'a> {
             self.hits.add(area, node, around.flow, self.space);
         }
         match &fragment.content {
+            FragmentContent::Box if let Some(cut) = &fragment.cut => {
+                // All of the box is there, but only this piece of it shows.
+                const FAR: f32 = 1e5;
+                let whole = &*cut.whole;
+                let is_first = cut.above <= 0.0;
+                let is_last = cut.above + rect.height >= whole.rect.height - 0.01;
+                let top = if is_first { rect.y - FAR } else { rect.y };
+                let bottom = rect.y + rect.height + if is_last { FAR } else { 0.0 };
+                if rect.height <= 0.0 && !(is_first && is_last) {
+                    return;
+                }
+                self.use_clip(around.flow);
+                let clip = [rect.x - FAR, top, rect.width + 2.0 * FAR, bottom - top];
+                self.list.items.push(DisplayItem::PushClip { rect: clip, radii: Radii::default() });
+                self.decorate(Placed { fragment: whole, x: rect.x, y: rect.y - cut.above, around });
+                self.list.items.push(DisplayItem::Pop);
+            }
             FragmentContent::Box | FragmentContent::Replaced { .. } => {
                 let radii = fragment.corner_radii();
                 let shown = self.canvas.is_none_or(|canvas| !std::ptr::eq(canvas, fragment));

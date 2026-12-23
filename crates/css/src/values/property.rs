@@ -6,6 +6,7 @@ use super::align::{Alignment, Kind, Place};
 use super::background::{self, LayerPart, LayerValues, ShadowValue};
 use super::calc;
 use super::clamp::{self, Continue};
+use super::columns::{self, Break, ColumnFill, ColumnWrap};
 use super::contain::{self, Containment, ContentVisibility};
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
@@ -133,6 +134,20 @@ pub enum Longhand {
     Opacity,
     BoxShadow,
     TextShadow,
+    ColumnCount,
+    ColumnWidth,
+    ColumnHeight,
+    ColumnWrap,
+    ColumnFill,
+    ColumnSpan,
+    ColumnRuleWidth,
+    ColumnRuleStyle,
+    ColumnRuleColor,
+    BreakBefore,
+    BreakAfter,
+    BreakInside,
+    Orphans,
+    Widows,
     OutlineWidth,
     OutlineStyle,
     OutlineColor,
@@ -241,6 +256,9 @@ pub enum Value {
     CounterResets(CounterResets),
     BorderBox(bool),
     Number(f32),
+    ColumnFill(ColumnFill),
+    ColumnWrap(ColumnWrap),
+    Break(Break),
     FlexDirection {
         column: bool,
         reverse: bool,
@@ -407,7 +425,15 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "background-position" => background::positions(cursor, Longhand::Background),
         "mask-position" => background::positions(cursor, Longhand::Mask),
         "mask" => background::mask(cursor),
-        "outline" => border(cursor, &targets),
+        "outline" | "column-rule" => border(cursor, &targets),
+        "columns" | "-webkit-columns" => {
+            columns::columns(cursor).map(|values| targets.into_iter().zip(values).collect())
+        }
+        "page-break-before" | "page-break-after" | "page-break-inside" => {
+            let value = columns::page_break(&mut cursor, targets[0] == Longhand::BreakInside);
+            cursor.skip_whitespace();
+            value.filter(|_| cursor.is_empty()).map(|value| vec![(targets[0], value)])
+        }
         "font" => font(cursor),
         "font-variant" => font_variant(cursor),
         "font-synthesis" => font_synthesis(cursor),
@@ -645,7 +671,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "align-items" => vec![Longhand::AlignItems],
         "align-self" => vec![Longhand::AlignSelf],
         "row-gap" | "grid-row-gap" => vec![Longhand::RowGap],
-        "column-gap" | "grid-column-gap" => vec![Longhand::ColumnGap],
+        "column-gap" | "grid-column-gap" | "-webkit-column-gap" => vec![Longhand::ColumnGap],
         "order" => vec![Longhand::Order],
         "justify-items" => vec![Longhand::JustifyItems],
         "justify-self" => vec![Longhand::JustifySelf],
@@ -673,6 +699,26 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "opacity" => vec![Longhand::Opacity],
         "box-shadow" => vec![Longhand::BoxShadow],
         "text-shadow" => vec![Longhand::TextShadow],
+        "column-count" | "-webkit-column-count" => vec![Longhand::ColumnCount],
+        "column-width" | "-webkit-column-width" => vec![Longhand::ColumnWidth],
+        "column-height" => vec![Longhand::ColumnHeight],
+        "column-wrap" => vec![Longhand::ColumnWrap],
+        "column-fill" | "-webkit-column-fill" => vec![Longhand::ColumnFill],
+        "column-span" | "-webkit-column-span" => vec![Longhand::ColumnSpan],
+        "column-rule-width" | "-webkit-column-rule-width" => vec![Longhand::ColumnRuleWidth],
+        "column-rule-style" | "-webkit-column-rule-style" => vec![Longhand::ColumnRuleStyle],
+        "column-rule-color" | "-webkit-column-rule-color" => vec![Longhand::ColumnRuleColor],
+        "column-rule" | "-webkit-column-rule" => {
+            vec![Longhand::ColumnRuleWidth, Longhand::ColumnRuleStyle, Longhand::ColumnRuleColor]
+        }
+        "columns" | "-webkit-columns" => {
+            vec![Longhand::ColumnWidth, Longhand::ColumnCount, Longhand::ColumnHeight]
+        }
+        "break-before" | "page-break-before" => vec![Longhand::BreakBefore],
+        "break-after" | "page-break-after" => vec![Longhand::BreakAfter],
+        "break-inside" | "page-break-inside" => vec![Longhand::BreakInside],
+        "orphans" => vec![Longhand::Orphans],
+        "widows" => vec![Longhand::Widows],
         "outline" => vec![Longhand::OutlineWidth, Longhand::OutlineStyle, Longhand::OutlineColor],
         "outline-width" => vec![Longhand::OutlineWidth],
         "outline-style" => vec![Longhand::OutlineStyle],
@@ -805,7 +851,20 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::OutlineColor => {
             keyword(&mut cursor, &[("auto", Value::CurrentColor)]).or_else(|| color(&mut cursor))?
         }
-        Longhand::OutlineWidth => border_width(&mut cursor)?,
+        Longhand::OutlineWidth | Longhand::ColumnRuleWidth => border_width(&mut cursor)?,
+        Longhand::ColumnRuleStyle => border_style(&mut cursor)?,
+        Longhand::ColumnRuleColor => color(&mut cursor)?,
+        Longhand::ColumnCount
+        | Longhand::ColumnWidth
+        | Longhand::ColumnHeight
+        | Longhand::ColumnWrap
+        | Longhand::ColumnFill
+        | Longhand::ColumnSpan
+        | Longhand::BreakBefore
+        | Longhand::BreakAfter
+        | Longhand::BreakInside
+        | Longhand::Orphans
+        | Longhand::Widows => columns::parse(&mut cursor, property)?,
         Longhand::OutlineStyle => outline_style(&mut cursor)?,
         Longhand::OutlineOffset => {
             length(&mut cursor).filter(|l| !matches!(l, Length::Percent(_))).map(Value::Length)?
@@ -1125,7 +1184,7 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
     )
 }
 
-fn integer(cursor: &mut Cursor) -> Option<Value> {
+pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
     number(cursor).filter(|n| n.fract() == 0.0).map(Value::Number)
 }
 
@@ -1477,7 +1536,7 @@ fn flex(mut cursor: Cursor) -> Parsed {
 }
 
 fn gap_length(cursor: &mut Cursor) -> Option<Value> {
-    non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::Length(Length::Px(0.0)))]))
+    non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::Auto)]))
 }
 
 fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
@@ -1774,7 +1833,7 @@ fn will_change(cursor: Cursor) -> Option<Value> {
 }
 
 /// `border` and its per-side forms: a width, style and color in any order.
-/// The same goes for `outline`.
+/// The same goes for `outline` and `column-rule`.
 fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let (mut width, mut style, mut line_color) = (None, None, None);
     if cursor.is_empty() {
@@ -1800,8 +1859,8 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         cursor.skip_whitespace();
     }
     let pick = |target: &Longhand| match target {
-        Longhand::BorderWidth(_) | Longhand::OutlineWidth => width.clone(),
-        Longhand::BorderStyle(_) | Longhand::OutlineStyle => style.clone(),
+        Longhand::BorderWidth(_) | Longhand::OutlineWidth | Longhand::ColumnRuleWidth => width.clone(),
+        Longhand::BorderStyle(_) | Longhand::OutlineStyle | Longhand::ColumnRuleStyle => style.clone(),
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())

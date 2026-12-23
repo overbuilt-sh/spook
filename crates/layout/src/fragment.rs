@@ -1,4 +1,5 @@
 use crate::boxes::BoxNode;
+use crate::columns::Breaking;
 use crate::table::Segment;
 use spook_css::decoration::LineStyle;
 use spook_css::{Color, ComputedStyle, Display, Edges, Overflow};
@@ -111,6 +112,18 @@ pub struct Fragment {
     pub ends: [bool; 2],
     pub content: FragmentContent,
     pub children: Vec<Fragment>,
+    /// Set if this is just a piece of a box, or the box goes on elsewhere.
+    pub cut: Option<Cut>,
+    pub(crate) breaking: Option<Box<Breaking>>,
+}
+
+/// The box that a fragment is a piece of.
+#[derive(Clone, Debug)]
+pub struct Cut {
+    /// All of it, without its children.
+    pub whole: Rc<Fragment>,
+    /// How much of it is above this piece.
+    pub above: f32,
 }
 
 impl Fragment {
@@ -140,7 +153,15 @@ impl Fragment {
     }
 
     pub fn corner_radii(&self) -> [[f32; 2]; 4] {
-        let mut radii = self.style.corner_radii(self.rect.width, self.rect.height);
+        let height = self.cut.as_ref().map_or(self.rect.height, |cut| cut.whole.rect.height);
+        let mut radii = self.style.corner_radii(self.rect.width, height);
+        if let Some(cut) = &self.cut {
+            let is_last = cut.above + self.rect.height >= height - 0.01;
+            for (radius, kept) in radii.iter_mut().zip([cut.above <= 0.0, cut.above <= 0.0, is_last, is_last])
+            {
+                *radius = if kept { *radius } else { [0.0; 2] };
+            }
+        }
         let [start, end] = self.ends;
         for (radius, kept) in radii.iter_mut().zip([start, end, end, start]) {
             if !kept {
@@ -167,7 +188,7 @@ impl Fragment {
             width: (self.rect.width - left - right).max(0.0),
             height: (self.rect.height - top - bottom).max(0.0),
         };
-        let mut radii = style.corner_radii(self.rect.width, self.rect.height);
+        let mut radii = self.corner_radii();
         let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
         for (radius, inset) in radii.iter_mut().zip(insets) {
             *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];

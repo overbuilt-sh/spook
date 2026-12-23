@@ -4,6 +4,7 @@ use crate::syntax::{Cursor, Token};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::clamp::{Continue, LineClamp};
+use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
@@ -93,6 +94,7 @@ pub struct ComputedStyle {
     pub quotes: Option<Quotes>,
     pub visible: bool,
     pub text_indent: LengthPercentage,
+    pub together: TogetherLines,
     pub table: TableStyle,
     /// Whether the mouse can hit this.
     pub pointer_events: bool,
@@ -148,6 +150,8 @@ pub struct ComputedStyle {
     pub backdrop_filters: Option<Rc<[Filter<f32>]>>,
     pub blend_mode: BlendMode,
     pub clamp: Option<Rc<LineClamp>>,
+    pub columns: Option<Rc<ColumnStyle>>,
+    pub breaks: Breaks,
     /// Whether `display` is `-webkit-box`, and whether that is vertical.
     legacy_box: bool,
     vertical_box: bool,
@@ -313,6 +317,7 @@ impl Default for ComputedStyle {
             background_color: Color::TRANSPARENT,
             background,
             object_fit: ObjectFit::Fill,
+            together: TogetherLines::default(),
             object_position: None,
             shadows: None,
             outline: None,
@@ -322,6 +327,8 @@ impl Default for ComputedStyle {
             shape: None,
             mask: None,
             clamp: None,
+            columns: None,
+            breaks: Breaks::default(),
             legacy_box: false,
             vertical_box: false,
             contain: Containment::default(),
@@ -459,6 +466,7 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             visible: parent.visible,
             text_indent: parent.text_indent.clone(),
+            together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
@@ -1021,6 +1029,29 @@ impl ComputedStyle {
             (Longhand::ObjectPosition, Value::ObjectPosition(at)) => {
                 self.object_position = Some(at.each_ref().map(|l| context.length(l, font_size)).into());
             }
+            (Longhand::ColumnCount, Value::Number(n)) => self.columns_mut().count = Some(*n as u32),
+            (Longhand::ColumnCount, _) => self.columns_mut().count = None,
+            (Longhand::ColumnWidth, value) => {
+                self.columns_mut().width = (*value != Value::Auto).then(|| length().resolve(0.0).max(0.0));
+            }
+            (Longhand::ColumnHeight, value) => {
+                self.columns_mut().height = (*value != Value::Auto).then(|| length().resolve(0.0).max(0.0));
+            }
+            (Longhand::ColumnWrap, Value::ColumnWrap(wrap)) => self.columns_mut().wrap = *wrap,
+            (Longhand::ColumnFill, Value::ColumnFill(fill)) => self.columns_mut().fill = *fill,
+            (Longhand::ColumnSpan, Value::Flag(spans)) => self.breaks.spans = *spans,
+            (Longhand::ColumnRuleWidth, _) => {
+                self.columns_mut().rule.width = length().resolve(0.0).max(0.0);
+            }
+            (Longhand::ColumnRuleStyle, Value::BorderStyle(style)) => self.columns_mut().rule.style = *style,
+            (Longhand::ColumnRuleColor, _) => {
+                self.columns_mut().rule.color = (*value != Value::CurrentColor).then(color);
+            }
+            (Longhand::BreakBefore, Value::Break(at)) => self.breaks.before = *at,
+            (Longhand::BreakAfter, Value::Break(at)) => self.breaks.after = *at,
+            (Longhand::BreakInside, Value::Break(at)) => self.breaks.inside = *at,
+            (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
+            (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
             (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
             (Longhand::OutlineStyle, Value::BorderStyle(style)) => self.outline_mut().style = *style,
             (Longhand::OutlineColor, _) => {
@@ -1097,8 +1128,14 @@ impl ComputedStyle {
             (Longhand::FlexShrink, Value::Number(n)) => self.flex.shrink = *n,
             (Longhand::FlexBasis, _) => self.flex.basis = size(),
             (Longhand::Order, Value::Number(n)) => self.flex.order = *n as i32,
-            (Longhand::RowGap, _) => self.flex.row_gap = length(),
-            (Longhand::ColumnGap, _) => self.flex.column_gap = length(),
+            (Longhand::RowGap, value) => {
+                self.flex.normal_gap[0] = *value == Value::Auto;
+                self.flex.row_gap = if *value == Value::Auto { LengthPercentage::ZERO } else { length() };
+            }
+            (Longhand::ColumnGap, value) => {
+                self.flex.normal_gap[1] = *value == Value::Auto;
+                self.flex.column_gap = if *value == Value::Auto { LengthPercentage::ZERO } else { length() };
+            }
             (Longhand::JustifyContent, Value::Align(align)) => self.flex.justify_content = *align,
             (Longhand::AlignContent, Value::Align(align)) => self.flex.align_content = *align,
             (Longhand::AlignItems, Value::Align(align)) => self.flex.align_items = *align,
@@ -1187,6 +1224,14 @@ impl ComputedStyle {
             let inline = self.display == Display::InlineFlex;
             self.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
         }
+    }
+
+    fn columns_mut(&mut self) -> &mut ColumnStyle {
+        Rc::make_mut(self.columns.get_or_insert_default())
+    }
+
+    pub(crate) fn columns(&self) -> ColumnStyle {
+        self.columns.as_deref().cloned().unwrap_or_default()
     }
 
     fn outline_mut(&mut self) -> &mut Outline {
@@ -1331,6 +1376,20 @@ impl ComputedStyle {
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),
             Longhand::TextShadow => self.text_shadows = from.text_shadows.clone(),
+            Longhand::ColumnCount => self.columns_mut().count = from.columns().count,
+            Longhand::ColumnWidth => self.columns_mut().width = from.columns().width,
+            Longhand::ColumnHeight => self.columns_mut().height = from.columns().height,
+            Longhand::ColumnWrap => self.columns_mut().wrap = from.columns().wrap,
+            Longhand::ColumnFill => self.columns_mut().fill = from.columns().fill,
+            Longhand::ColumnSpan => self.breaks.spans = from.breaks.spans,
+            Longhand::ColumnRuleWidth => self.columns_mut().rule.width = from.columns().rule.width,
+            Longhand::ColumnRuleStyle => self.columns_mut().rule.style = from.columns().rule.style,
+            Longhand::ColumnRuleColor => self.columns_mut().rule.color = from.columns().rule.color,
+            Longhand::BreakBefore => self.breaks.before = from.breaks.before,
+            Longhand::BreakAfter => self.breaks.after = from.breaks.after,
+            Longhand::BreakInside => self.breaks.inside = from.breaks.inside,
+            Longhand::Orphans => self.together.orphans = from.together.orphans,
+            Longhand::Widows => self.together.widows = from.together.widows,
             Longhand::OutlineWidth => self.outline_mut().width = from.outline().width,
             Longhand::OutlineStyle => self.outline_mut().style = from.outline().style,
             Longhand::OutlineColor => self.outline_mut().color = from.outline().color,
@@ -1390,8 +1449,14 @@ impl ComputedStyle {
             Longhand::AlignContent => self.flex.align_content = from.flex.align_content,
             Longhand::AlignItems => self.flex.align_items = from.flex.align_items,
             Longhand::AlignSelf => self.flex.align_self = from.flex.align_self,
-            Longhand::RowGap => self.flex.row_gap = from.flex.row_gap.clone(),
-            Longhand::ColumnGap => self.flex.column_gap = from.flex.column_gap.clone(),
+            Longhand::RowGap => {
+                self.flex.normal_gap[0] = from.flex.normal_gap[0];
+                self.flex.row_gap = from.flex.row_gap.clone();
+            }
+            Longhand::ColumnGap => {
+                self.flex.normal_gap[1] = from.flex.normal_gap[1];
+                self.flex.column_gap = from.flex.column_gap.clone();
+            }
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,

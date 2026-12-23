@@ -359,6 +359,8 @@ fn track(node: &Rc<BoxNode>, rect: Rect, cells: Vec<Rect>, children: Vec<Fragmen
         rect,
         border: Edges::default(),
         ends: [true; 2],
+        cut: None,
+        breaking: None,
         content: FragmentContent::Track(cells.into()),
         children,
     }
@@ -506,6 +508,8 @@ fn lines(table: &Table, style: &ComputedStyle, xs: &[f32], ys: &[f32]) -> Fragme
         rect: Rect::default(),
         border: Edges::default(),
         ends: [true; 2],
+        cut: None,
+        breaking: None,
         content: FragmentContent::Lines(segments.collect()),
         children: Vec::new(),
     }

@@ -6,6 +6,7 @@ mod shapes;
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
+use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::shape::ShapeBox;
@@ -158,7 +159,19 @@ fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
 fn takes_length(name: &str) -> bool {
     let is_number = name.contains("grow")
         || name.contains("shrink")
-        || matches!(name, "flex" | "order" | "opacity" | "z-index" | "line-height" | "scale" | "tab-size");
+        || matches!(
+            name,
+            "flex"
+                | "order"
+                | "opacity"
+                | "z-index"
+                | "line-height"
+                | "scale"
+                | "tab-size"
+                | "orphans"
+                | "widows"
+                | "column-count"
+        );
     !is_number
 }
 
@@ -469,6 +482,10 @@ fn four([top, right, bottom, left]: [String; 4]) -> String {
     }
 }
 
+fn break_text(at: Break) -> String {
+    BREAKS.iter().find(|(_, value)| *value == at).map(|(name, _)| (*name).to_owned()).unwrap_or_default()
+}
+
 fn two(first: String, second: String) -> String {
     if first == second { first } else { format!("{first} {second}") }
 }
@@ -713,6 +730,40 @@ impl ComputedStyle {
                 (true, true) => "both",
             }),
             "box-shadow" => shadows(self.shadows.as_deref(), self.color, false),
+            "column-count" => self.columns().count.map_or_else(|| word("auto"), |n| n.to_string()),
+            "column-width" => self.columns().width.map_or_else(|| word("auto"), px),
+            "column-height" => self.columns().height.map_or_else(|| word("auto"), px),
+            "columns" => {
+                let ColumnStyle { count, width, height, .. } = self.columns();
+                let parts = [width.map(px), count.map(|n| n.to_string())];
+                let parts: Vec<String> = parts.into_iter().flatten().collect();
+                let first = if parts.is_empty() { word("auto") } else { parts.join(" ") };
+                height.map_or_else(|| first.clone(), |height| format!("{first} / {}", px(height)))
+            }
+            "column-wrap" => word(match self.columns().wrap {
+                ColumnWrap::Auto => "auto",
+                ColumnWrap::Wrap => "wrap",
+                ColumnWrap::NoWrap => "nowrap",
+            }),
+            "column-fill" => word(match self.columns().fill {
+                ColumnFill::Auto => "auto",
+                ColumnFill::Balance => "balance",
+                ColumnFill::BalanceAll => "balance-all",
+            }),
+            "column-span" => word(if self.breaks.spans { "all" } else { "none" }),
+            "column-rule-width" => px(self.columns().rule.width),
+            "column-rule-style" => word(border_style(self.columns().rule.style)),
+            "column-rule-color" => color_text(self.columns().rule.color.unwrap_or(self.color)),
+            "column-rule" => {
+                let Rule { width, style, color } = self.columns().rule;
+                let color = color_text(color.unwrap_or(self.color));
+                format!("{} {} {color}", px(width), border_style(style))
+            }
+            "break-before" | "page-break-before" => break_text(self.breaks.before),
+            "break-after" | "page-break-after" => break_text(self.breaks.after),
+            "break-inside" | "page-break-inside" => break_text(self.breaks.inside),
+            "orphans" => self.together.orphans.to_string(),
+            "widows" => self.together.widows.to_string(),
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
@@ -755,9 +806,11 @@ impl ComputedStyle {
             "place-content" => two(flex.align_content.text(), flex.justify_content.text()),
             "place-items" => two(flex.align_items.text(), flex.justify_items.text()),
             "place-self" => two(flex.align_self.text(), flex.justify_self.text()),
+            "row-gap" if flex.normal_gap[0] => word("normal"),
+            "column-gap" if flex.normal_gap[1] => word("normal"),
             "row-gap" => length(&flex.row_gap),
             "column-gap" => length(&flex.column_gap),
-            "gap" => two(length(&flex.row_gap), length(&flex.column_gap)),
+            "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
             "grid-template-columns" => template(&grid.columns),
             "grid-template-rows" => template(&grid.rows),
             "grid-auto-columns" if grid.auto_columns.is_empty() => word("auto"),

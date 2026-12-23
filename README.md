@@ -38,7 +38,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 ## Works today
 
 HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math functions,
-block and inline layout, flexbox, grid, tables, floats, positioning and stacking, containment, clipping to shapes, masks, opacity,
+block and inline layout, flexbox, grid, tables, columns, floats, positioning and stacking, containment, clipping to shapes, masks, opacity,
 transforms, filters, blend modes, shadows, gradients, images, SVG shapes, lists, counters and generated content, borders and rounded corners, white space,
 text from right to left, word breaking and letter case, line clamping, text decorations, web fonts and system fonts with their features and colors, links, history and tabs,
 scripts and modules, workers, events, forms and text input, frames, dialogs and popovers, `fetch` with CORS, streams, cookies, storage
