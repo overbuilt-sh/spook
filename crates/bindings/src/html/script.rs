@@ -1,0 +1,748 @@
+//! Running the scripts of a document while it is parsed:
+//! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
+
+use crate::dom::{events, mutation};
+use crate::embedder::{Mode, Request, Response};
+use crate::webidl::Cx;
+use crate::world::World;
+use spook_dom::{Namespace, NodeId};
+use spook_html::{Parser, Step, XmlParser};
+use spook_js::{ModuleSource, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use url::Url;
+
+/// <https://html.spec.whatwg.org/multipage/dom.html#current-document-readiness>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadyState {
+    #[default]
+    Loading,
+    Interactive,
+    Complete,
+}
+
+impl ReadyState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Interactive => "interactive",
+            Self::Complete => "complete",
+        }
+    }
+}
+
+pub enum AnyParser {
+    Html(Box<Parser>),
+    Xml(XmlParser),
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    Loading,
+    Failed,
+    /// Text, and the address it came from.
+    Ready(String, String),
+}
+
+struct Script {
+    node: NodeId,
+    is_module: bool,
+    is_external: bool,
+    source: RefCell<Source>,
+    /// Whether a module is on its way or has run.
+    imported: Cell<bool>,
+    /// Whether this must not replace the document by writing to it.
+    is_async: bool,
+}
+
+#[derive(Default)]
+pub struct Scripts {
+    parser: RefCell<Option<AnyParser>>,
+    /// Set while the document is parsed, also while scripts run in between.
+    parsing: Cell<bool>,
+    /// Set after `document.open()`.
+    pub opened: Cell<bool>,
+    pub current: Cell<Option<NodeId>>,
+    blocking: RefCell<Option<Rc<Script>>>,
+    deferred: RefCell<VecDeque<Rc<Script>>>,
+    ordered: RefCell<VecDeque<Rc<Script>>>,
+    unordered: RefCell<Vec<Rc<Script>>>,
+    is_progressing: Cell<bool>,
+    content_loaded: Cell<bool>,
+    no_writing: Cell<bool>,
+
+    /// Modules that the runtime asked for.
+    pub wanted: RefCell<Vec<(String, Option<String>)>>,
+    modules_loading: Cell<u32>,
+    /// Modules that were loaded before anything imported them. `None` while
+    /// they are on the way.
+    preloaded: RefCell<HashMap<String, Option<Result<String, String>>>>,
+    failed: RefCell<HashSet<String>>,
+    import_map: RefCell<ImportMap>,
+    /// Scripts whose `async` attribute was set to false.
+    pub in_order: RefCell<HashSet<NodeId>>,
+}
+
+type Specifiers = Vec<(String, Option<Url>)>;
+
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#import-maps>
+#[derive(Default)]
+struct ImportMap {
+    imports: Specifiers,
+    scopes: Vec<(String, Specifiers)>,
+}
+
+impl Scripts {
+    pub fn nodes(&self) -> Vec<NodeId> {
+        let mut nodes: Vec<NodeId> = self.blocking.borrow().iter().map(|s| s.node).collect();
+        nodes.extend(self.deferred.borrow().iter().map(|s| s.node));
+        nodes.extend(self.ordered.borrow().iter().map(|s| s.node));
+        nodes.extend(self.unordered.borrow().iter().map(|s| s.node));
+        nodes
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier>
+    pub fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        let base = Url::parse(referrer).ok();
+        let is_relative = ["/", "./", "../"].iter().any(|start| specifier.starts_with(start));
+        let url = if is_relative {
+            base.and_then(|base| base.join(specifier).ok())
+        } else {
+            Url::parse(specifier).ok()
+        };
+        let name = url.as_ref().map_or(specifier, Url::as_str);
+        let map = self.import_map.borrow();
+        let scopes = map.scopes.iter().filter(|(scope, _)| {
+            scope == referrer || (scope.ends_with('/') && referrer.starts_with(scope.as_str()))
+        });
+        for list in scopes.map(|(_, list)| list).chain([&map.imports]) {
+            for (key, target) in list {
+                let blocked = || format!("The import map blocks '{specifier}'");
+                if key == name {
+                    return target.as_ref().map(Url::to_string).ok_or_else(blocked);
+                }
+                if key.ends_with('/') && name.starts_with(key.as_str()) {
+                    let target = target.as_ref().ok_or_else(blocked)?;
+                    let joined = target.join(&name[key.len()..]).map_err(|_| blocked())?;
+                    return if joined.as_str().starts_with(target.as_str()) {
+                        Ok(joined.into())
+                    } else {
+                        Err(blocked())
+                    };
+                }
+            }
+        }
+        url.map(String::from).ok_or_else(|| format!("Cannot resolve the module specifier '{specifier}'"))
+    }
+
+    /// What the runtime gets when it asks for a module.
+    pub fn load(&self, address: &str, kind: Option<&str>) -> ModuleSource {
+        let known = if kind.is_none() { self.preloaded.borrow_mut().remove(address) } else { None };
+        match known {
+            Some(Some(Ok(source))) => ModuleSource::Ready(source),
+            Some(Some(Err(error))) => {
+                self.failed.borrow_mut().insert(address.to_owned());
+                ModuleSource::Failed(error)
+            }
+            Some(None) => {
+                // It comes once the request that is on its way is done.
+                self.modules_loading.set(self.modules_loading.get() + 1);
+                self.preloaded.borrow_mut().insert(address.to_owned(), None);
+                self.wanted.borrow_mut().push((address.to_owned(), Some(PRELOADING.to_owned())));
+                ModuleSource::Pending
+            }
+            None => {
+                self.wanted.borrow_mut().push((address.to_owned(), kind.map(str::to_owned)));
+                ModuleSource::Pending
+            }
+        }
+    }
+
+    pub fn has_work(&self, world: &World) -> bool {
+        if self.is_progressing.get() {
+            return false;
+        }
+        !self.wanted.borrow().is_empty()
+            || !self.ordered.borrow().is_empty()
+            || !self.unordered.borrow().is_empty()
+            || !world.loads.is_empty()
+            || !self.is_done(world)
+    }
+
+    pub fn is_done(&self, world: &World) -> bool {
+        world
+            .windows
+            .borrow()
+            .first()
+            .is_none_or(|window| world.info(window.document.get()).ready.get() == ReadyState::Complete)
+    }
+
+    pub fn is_parsing(&self) -> bool {
+        self.parsing.get()
+    }
+}
+
+/// Marks a wanted module that a preload will bring.
+const PRELOADING: &str = "\0preloading";
+
+pub fn start(cx: &Cx, parser: AnyParser) {
+    let scripts = &cx.world.scripts;
+    *scripts.parser.borrow_mut() = Some(parser);
+    scripts.parsing.set(true);
+}
+
+pub fn is_javascript(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
+/// <https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>
+pub fn prepare(cx: &mut Cx, node: NodeId) {
+    let scripts = &cx.world.scripts;
+    let attr = |name: &str| mutation::attr(cx, node, name);
+    let (text, parser_inserted, started) = {
+        let document = cx.world.document.borrow();
+        let extra = document.element(node).and_then(|e| e.extra.as_deref());
+        let text: String = document.children(node).filter_map(|n| document.text(n)).collect();
+        (text, extra.is_some_and(|e| e.parser_inserted), extra.is_some_and(|e| e.already_started))
+    };
+    let source = attr("src");
+    if started || !super::is_shown(cx, node) || (source.is_none() && text.is_empty()) {
+        return;
+    }
+    let kind = match (attr("type"), attr("language")) {
+        (Some(kind), _) if kind.is_empty() => "text/javascript".to_owned(),
+        (Some(kind), _) => kind,
+        (None, Some(language)) if !language.is_empty() => format!("text/{language}"),
+        _ => "text/javascript".to_owned(),
+    };
+    let is_module = kind.trim().eq_ignore_ascii_case("module");
+    let is_map = kind.trim().eq_ignore_ascii_case("importmap");
+    if !is_module && !is_map && !is_javascript(&kind) {
+        return;
+    }
+    let is_async = attr("async").is_some();
+    let force_async = !parser_inserted && !scripts.in_order.borrow().contains(&node);
+    let has_defer = attr("defer").is_some();
+    let no_module = attr("nomodule").is_some();
+    let cross_origin = attr("crossorigin");
+    let for_other_event = attr("for").zip(attr("event")).is_some_and(|(target, event)| {
+        !target.trim().eq_ignore_ascii_case("window")
+            || !matches!(event.trim().to_ascii_lowercase().as_str(), "onload" | "onload()")
+    });
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        let extra = element.extra_mut();
+        extra.already_started = true;
+        extra.parser_inserted = false;
+    }
+    if (no_module || for_other_event) && !is_module && !is_map {
+        return;
+    }
+    let base = cx.world.base_url(node);
+    if is_map {
+        if source.is_none() {
+            add_import_map(cx, &text, &base);
+        }
+        return;
+    }
+    let script = Rc::new(Script {
+        node,
+        is_module,
+        is_external: source.is_some(),
+        source: RefCell::new(match source {
+            Some(_) => Source::Loading,
+            None => Source::Ready(text, base.to_string()),
+        }),
+        imported: Cell::new(false),
+        is_async: source.is_some() && (is_async || force_async || has_defer),
+    });
+    if let Some(source) = &source {
+        let url = Some(source).filter(|s| !s.trim().is_empty()).and_then(|s| cx.world.resolve(node, s));
+        let Some(url) = url else {
+            if let Ok(target) = cx.wrap(node) {
+                cx.world
+                    .queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+            }
+            return;
+        };
+        if is_module {
+            *script.source.borrow_mut() = Source::Ready(String::new(), url.to_string());
+            preload_module(cx, &url);
+        } else {
+            load(cx, script.clone(), url, cross_origin.as_deref());
+        }
+    }
+    let scripts = &cx.world.scripts;
+    if is_module || source.is_some() {
+        if is_async || force_async {
+            scripts.unordered.borrow_mut().push(script);
+        } else if !parser_inserted {
+            scripts.ordered.borrow_mut().push_back(script);
+        } else if has_defer || is_module {
+            scripts.deferred.borrow_mut().push_back(script);
+        } else {
+            *scripts.blocking.borrow_mut() = Some(script);
+        }
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+    } else if parser_inserted && cx.world.embedder.has_pending_sheets() {
+        *scripts.blocking.borrow_mut() = Some(script);
+    } else {
+        run(cx, &script);
+    }
+}
+
+fn load(cx: &Cx, script: Rc<Script>, url: Url, cross_origin: Option<&str>) {
+    let client = cx.world.info(script.node).url.borrow().clone();
+    let mut request = Request::get(url, client);
+    if let Some(cross_origin) = cross_origin {
+        request.mode = Mode::Cors;
+        request.credentials = if cross_origin.eq_ignore_ascii_case("use-credentials") {
+            crate::embedder::Credentials::Include
+        } else {
+            crate::embedder::Credentials::SameOrigin
+        };
+    }
+    let blocks = true;
+    cx.world.request(request, Vec::new(), blocks, move |_, _, result| {
+        *script.source.borrow_mut() = match result {
+            Ok(response) if response.is_ok() => Source::Ready(decode(&response), response.url.to_string()),
+            _ => Source::Failed,
+        };
+    });
+}
+
+fn decode(response: &Response) -> String {
+    let kind = response.header("content-type").unwrap_or("").to_ascii_lowercase();
+    let charset =
+        kind.split(';').find_map(|p| p.trim().strip_prefix("charset=")).map(|c| c.trim_matches('"'));
+    spook_html::decode(&response.body, charset)
+}
+
+/// <https://html.spec.whatwg.org/multipage/scripting.html#execute-the-script-element>
+fn run(cx: &mut Cx, script: &Script) {
+    let (text, address) = match &*script.source.borrow() {
+        Source::Ready(text, address) => (text.clone(), address.clone()),
+        _ => {
+            events::fire_at(cx, script.node, "error", false, false);
+            return;
+        }
+    };
+    let Some(window) = cx.world.window_for(script.node) else { return };
+    let in_shadow = {
+        let document = cx.world.document.borrow();
+        crate::dom::shadow::host_of(&document, document.root_of(script.node)).is_some()
+    };
+    let scripts = &cx.world.scripts;
+    let outer = scripts.current.replace((!in_shadow).then_some(script.node));
+    let could_write = scripts.no_writing.replace(script.is_async);
+    let result = cx.vm.in_realm(window.realm, |vm| vm.run_script(&text, &address));
+    cx.world.scripts.current.set(outer);
+    cx.world.scripts.no_writing.set(could_write);
+    cx.check(result);
+    cx.checkpoint_if_done();
+    if script.is_external {
+        events::fire_at(cx, script.node, "load", false, false);
+    }
+}
+
+/// Lets a script get as far as it can. Returns whether it is finished.
+fn advance(cx: &mut Cx, script: &Script) -> bool {
+    if !script.is_module {
+        if matches!(*script.source.borrow(), Source::Loading) {
+            return false;
+        }
+        run(cx, script);
+        return true;
+    }
+    let (text, address) = match &*script.source.borrow() {
+        Source::Ready(text, address) => (text.clone(), address.clone()),
+        _ => return true,
+    };
+    let Some(window) = cx.world.window_for(script.node) else { return true };
+    if !script.imported.replace(true) {
+        let result = cx.vm.in_realm(window.realm, |vm| {
+            if script.is_external { vm.import(&address, &address) } else { vm.import_source(&text, &address) }
+        });
+        match result {
+            Ok(promise) => watch(cx, promise),
+            Err(error) => _ = cx.check(Err(error)),
+        }
+        cx.checkpoint_if_done();
+    }
+    fetch_modules(cx);
+    if cx.world.scripts.modules_loading.get() > 0 {
+        return false;
+    }
+    if script.is_external {
+        let failed = cx.world.scripts.failed.borrow().contains(&address);
+        events::fire_at(cx, script.node, if failed { "error" } else { "load" }, false, false);
+    }
+    true
+}
+
+/// Reports what a module throws.
+fn watch(cx: &mut Cx, promise: spook_js::ObjectId) {
+    let report = cx.vm.new_function_from("", 1, |vm, call| {
+        let error = call.arg(vm, 0);
+        if let Some(world) = crate::webidl::world_of(vm) {
+            Cx::new(vm, &world).report(error);
+        }
+        Ok(Value::Undefined)
+    });
+    let key = cx.vm.key("then");
+    let result = cx
+        .vm
+        .get(promise, key)
+        .and_then(|then| cx.vm.call(then, promise.into(), &[Value::Undefined, report.into()]));
+    cx.check(result);
+}
+
+/// Loads a module that will likely be imported.
+pub fn preload_module(cx: &mut Cx, url: &Url) {
+    let address = url.to_string();
+    let scripts = &cx.world.scripts;
+    if scripts.preloaded.borrow().contains_key(&address) || cx.vm.has_module(&address) {
+        return;
+    }
+    scripts.preloaded.borrow_mut().insert(address.clone(), None);
+    request_module(cx, address, None, true);
+}
+
+fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload: bool) {
+    let document = cx.world.window(cx.vm).document.get();
+    let client = cx.world.info(document).url.borrow().clone();
+    let url = match Url::parse(&address) {
+        Ok(url) => url,
+        Err(error) => {
+            let failed = ModuleSource::Failed(error.to_string());
+            return cx.vm.provide_module(&address, kind.as_deref(), failed);
+        }
+    };
+    let mut request = Request::get(url, client);
+    request.mode = Mode::Cors;
+    request.credentials = crate::embedder::Credentials::SameOrigin;
+    if !is_preload {
+        cx.world.scripts.modules_loading.set(cx.world.scripts.modules_loading.get() + 1);
+    }
+    cx.world.request(request, Vec::new(), true, move |cx, _, result| {
+        let source = read_module(&address, kind.as_deref(), result);
+        let scripts = &cx.world.scripts;
+        if is_preload {
+            // Someone may be waiting already.
+            let mut wanted = scripts.wanted.borrow_mut();
+            let waiting = wanted.iter().position(|(a, k)| *a == address && k.as_deref() == Some(PRELOADING));
+            let Some(waiting) = waiting else {
+                scripts.preloaded.borrow_mut().insert(address, Some(source));
+                return;
+            };
+            wanted.remove(waiting);
+            scripts.preloaded.borrow_mut().remove(&address);
+        }
+        scripts.modules_loading.set(scripts.modules_loading.get().saturating_sub(1));
+        let source = match source {
+            Ok(text) => ModuleSource::Ready(text),
+            Err(error) => {
+                scripts.failed.borrow_mut().insert(address.clone());
+                ModuleSource::Failed(error)
+            }
+        };
+        cx.vm.provide_module(&address, kind.as_deref(), source);
+        cx.checkpoint_if_done();
+        fetch_modules(cx);
+    });
+}
+
+fn read_module(
+    address: &str,
+    kind: Option<&str>,
+    result: Result<Response, String>,
+) -> Result<String, String> {
+    let response = result.map_err(|error| format!("Cannot load the module {address}: {error}"))?;
+    if !response.is_ok() {
+        return Err(format!("Cannot load the module {address}: status {}", response.status));
+    }
+    let found =
+        response.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_owned();
+    let fits = match kind {
+        Some("json") => found.ends_with("/json") || found.ends_with("+json"),
+        _ => is_javascript(&found),
+    };
+    if fits {
+        Ok(decode(&response))
+    } else {
+        Err(format!("The module {address} has the wrong type '{found}'"))
+    }
+}
+
+/// Sends the requests for modules that the runtime asked for.
+fn fetch_modules(cx: &mut Cx) {
+    let mut wanted = cx.world.scripts.wanted.take();
+    let is_preloading = |(_, kind): &(String, Option<String>)| kind.as_deref() == Some(PRELOADING);
+    cx.world.scripts.wanted.borrow_mut().extend(wanted.iter().filter(|w| is_preloading(w)).cloned());
+    wanted.retain(|w| !is_preloading(w));
+    for (address, kind) in wanted {
+        request_module(cx, address, kind, false);
+    }
+}
+
+fn add_import_map(cx: &mut Cx, text: &str, base: &Url) {
+    let parsed = cx.vm.builtin("JSON.parse").and_then(|parse| {
+        let text = cx.vm.new_string(text);
+        cx.vm.call(parse, Value::Undefined, &[text])
+    });
+    let Some(Value::Object(map)) = cx.check(parsed) else { return };
+    let result = read_import_map(cx, map, base);
+    if let Err(error) = result {
+        cx.check(Err(error));
+    }
+}
+
+fn read_import_map(cx: &mut Cx, map: spook_js::ObjectId, base: &Url) -> spook_js::JsResult<()> {
+    let resolve = |text: &str| {
+        let is_relative = ["/", "./", "../"].iter().any(|start| text.starts_with(start));
+        if is_relative { base.join(text).ok() } else { Url::parse(text).ok() }
+    };
+    let entries = |cx: &mut Cx, object| -> spook_js::JsResult<Vec<(String, Value)>> {
+        let keys = cx.vm.own_keys(object)?;
+        keys.into_iter().map(|key| Ok((cx.vm.key_name(key).to_string(), cx.vm.get(object, key)?))).collect()
+    };
+    let read = |cx: &mut Cx, object| -> spook_js::JsResult<Vec<(String, Option<Url>)>> {
+        let mut list = Vec::new();
+        for (key, value) in entries(cx, object)? {
+            let target = if let Value::String(_) = value { resolve(&cx.text(value)?) } else { None };
+            list.push((resolve(&key).map_or(key, String::from), target));
+        }
+        // The longest name counts.
+        list.sort_by(|(a, _), (b, _)| b.cmp(a));
+        Ok(list)
+    };
+    let imports = match cx.member(Some(map), "imports")? {
+        Some(Value::Object(object)) => read(cx, object)?,
+        _ => Vec::new(),
+    };
+    let mut scopes = Vec::new();
+    if let Some(Value::Object(object)) = cx.member(Some(map), "scopes")? {
+        for (scope, value) in entries(cx, object)? {
+            if let (Some(scope), Value::Object(object)) = (base.join(&scope).ok(), value) {
+                scopes.push((scope.to_string(), read(cx, object)?));
+            }
+        }
+    }
+    let mut known = cx.world.scripts.import_map.borrow_mut();
+    known.imports.extend(imports);
+    known.scopes.extend(scopes);
+    known.scopes.sort_by(|(a, _), (b, _)| b.cmp(a));
+    Ok(())
+}
+
+/// Goes on with parsing, and runs the scripts that are ready.
+pub fn progress(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let scripts = &world.scripts;
+    if scripts.is_progressing.replace(true) {
+        return;
+    }
+    fetch_modules(cx);
+    super::loads::progress(cx);
+    run_ready(cx);
+    if scripts.parsing.get() {
+        parse(cx);
+    }
+    if !scripts.parsing.get() && !scripts.opened.get() {
+        finish(cx);
+    }
+    scripts.is_progressing.set(false);
+}
+
+/// Runs scripts that do not wait for the parser.
+fn run_ready(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let scripts = &world.scripts;
+    let waiting = scripts.unordered.take();
+    let mut left: Vec<_> = waiting.into_iter().filter(|script| !advance(cx, script)).collect();
+    left.append(&mut scripts.unordered.borrow_mut());
+    *scripts.unordered.borrow_mut() = left;
+    loop {
+        let next = scripts.ordered.borrow().front().cloned();
+        match next {
+            Some(script) if advance(cx, &script) => _ = scripts.ordered.borrow_mut().pop_front(),
+            _ => return,
+        }
+    }
+}
+
+/// Runs the parser until it has to wait for something.
+fn parse(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let scripts = &world.scripts;
+    loop {
+        let blocking = scripts.blocking.borrow().clone();
+        if let Some(script) = blocking {
+            let is_loading = matches!(*script.source.borrow(), Source::Loading);
+            if is_loading || world.embedder.has_pending_sheets() {
+                return;
+            }
+            *scripts.blocking.borrow_mut() = None;
+            enter(cx, true);
+            advance(cx, &script);
+            enter(cx, false);
+        }
+        match step(cx) {
+            Some(Step::Script(node)) => {
+                super::custom_elements::upgrade_all(cx, world.info_document(node));
+                super::custom_elements::run_reactions(cx);
+                cx.checkpoint_if_done();
+                enter(cx, true);
+                prepare(cx, node);
+                enter(cx, false);
+            }
+            Some(Step::Starved) | None => return,
+            Some(Step::Done) => {
+                *scripts.parser.borrow_mut() = None;
+                scripts.parsing.set(false);
+                return;
+            }
+        }
+    }
+}
+
+/// Tells the parser that a script starts or ends.
+fn enter(cx: &Cx, starts: bool) {
+    if let Some(AnyParser::Html(parser)) = &mut *cx.world.scripts.parser.borrow_mut() {
+        if starts { parser.enter_script() } else { parser.leave_script() }
+    }
+}
+
+fn step(cx: &mut Cx) -> Option<Step> {
+    let scripts = &cx.world.scripts;
+    let mut parser = scripts.parser.borrow_mut();
+    let mut document = cx.world.document.borrow_mut();
+    let step = match parser.as_mut()? {
+        AnyParser::Html(parser) => parser.run(&mut document),
+        AnyParser::Xml(parser) => parser.run(&mut document),
+    };
+    Some(step)
+}
+
+/// <https://html.spec.whatwg.org/multipage/parsing.html#the-end>
+fn finish(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let scripts = &world.scripts;
+    let window = world.window_of(0);
+    let document = window.document.get();
+    let info = world.info(document);
+    if info.ready.get() == ReadyState::Complete {
+        return;
+    }
+    if info.ready.get() == ReadyState::Loading {
+        super::custom_elements::upgrade_all(cx, document);
+        super::custom_elements::run_reactions(cx);
+        watch_parsed(cx, document);
+        set_ready(cx, document, ReadyState::Interactive);
+    }
+    if !scripts.content_loaded.get() {
+        loop {
+            let next = scripts.deferred.borrow().front().cloned();
+            let Some(script) = next else { break };
+            if world.embedder.has_pending_sheets() || !advance(cx, &script) {
+                return;
+            }
+            scripts.deferred.borrow_mut().pop_front();
+        }
+        scripts.content_loaded.set(true);
+        events::fire_at(cx, document, "DOMContentLoaded", true, false);
+    }
+    let blocked = world.pending.borrow().values().any(|p| p.blocks_load)
+        || !scripts.ordered.borrow().is_empty()
+        || !scripts.unordered.borrow().is_empty()
+        || !world.loads.is_empty()
+        || scripts.modules_loading.get() > 0;
+    if blocked {
+        return;
+    }
+    set_ready(cx, document, ReadyState::Complete);
+    let load = events::create(cx, "Event", "load", [false; 3], &[]);
+    events::dispatch_as(cx, window.global.into(), load, true);
+    let values = [("persisted", Value::FALSE)];
+    let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
+    events::dispatch_as(cx, window.global.into(), show, true);
+}
+
+/// Pictures and style sheets from the markup send events too.
+fn watch_parsed(cx: &mut Cx, document: NodeId) {
+    let found: Vec<(NodeId, String)> = {
+        let tree = cx.world.document.borrow();
+        let html = tree.descendants(document).filter_map(|n| Some((n, tree.element(n)?)));
+        html.filter(|(_, e)| {
+            e.namespace == Namespace::Html && matches!(e.name.as_str(), "img" | "link" | "style")
+        })
+        .map(|(n, e)| (n, e.name.clone()))
+        .collect()
+    };
+    for (node, name) in found {
+        match name.as_str() {
+            "img" => super::loads::image_changed(cx, node),
+            "link" => super::loads::link_changed(cx, node),
+            _ => super::loads::style_changed(cx, node),
+        }
+    }
+}
+
+fn set_ready(cx: &mut Cx, document: NodeId, state: ReadyState) {
+    cx.world.info(document).ready.set(state);
+    events::fire_at(cx, document, "readystatechange", false, false);
+}
+
+/// `document.write`, once the caller checked that it may.
+pub fn write(cx: &mut Cx, text: &str) -> bool {
+    let world = cx.world.clone();
+    let scripts = &world.scripts;
+    let can_write = match &mut *scripts.parser.borrow_mut() {
+        Some(AnyParser::Html(parser)) if parser.has_insertion_point() || scripts.opened.get() => {
+            parser.write(text);
+            true
+        }
+        _ => false,
+    };
+    // A script before this one has to run first.
+    if can_write && scripts.blocking.borrow().is_none() {
+        parse(cx);
+    }
+    can_write
+}
+
+pub fn may_write(cx: &Cx) -> bool {
+    !cx.world.scripts.no_writing.get()
+}
+
+/// Ends the input of a parser that `document.open()` made.
+pub fn close(cx: &mut Cx) {
+    let world = cx.world.clone();
+    if !world.scripts.opened.replace(false) {
+        return;
+    }
+    if let Some(AnyParser::Html(parser)) = &mut *world.scripts.parser.borrow_mut() {
+        parser.close();
+    }
+    parse(cx);
+    world.scripts.content_loaded.set(false);
+    world.embedder.wake_after(std::time::Duration::ZERO);
+}

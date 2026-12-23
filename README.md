@@ -26,7 +26,8 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
 | `net` | HTTP, HTTPS and file loading | |
-| `js` | JavaScript engine; not connected to pages yet | |
+| `js` | JavaScript engine | |
+| `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js` |
 | `engine` | Pages, navigation, input, rendering: the public API | all of the above |
 
 `apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.

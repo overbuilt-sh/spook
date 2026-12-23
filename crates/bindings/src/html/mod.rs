@@ -1,0 +1,108 @@
+//! <https://html.spec.whatwg.org/multipage/>
+
+pub mod activation;
+pub mod console;
+pub mod custom_elements;
+pub mod dataset;
+pub mod elements;
+pub mod encoding;
+pub mod error;
+pub mod focus;
+pub mod form_data;
+pub mod forms;
+pub mod handlers;
+pub mod history;
+pub mod input;
+pub mod loads;
+pub mod location;
+pub mod messaging;
+pub mod navigator;
+pub mod parsing;
+pub mod reflect;
+pub mod script;
+pub mod storage;
+pub mod structured_clone;
+pub mod timers;
+
+use crate::dom::shadow;
+use crate::webidl::Cx;
+use spook_dom::NodeId;
+
+/// The name of an HTML element, or an empty string for other nodes.
+pub fn html_name(cx: &Cx, node: NodeId) -> String {
+    let document = cx.world.document.borrow();
+    let element = document.element(node).filter(|e| e.namespace == spook_dom::Namespace::Html);
+    element.map(|e| e.name.clone()).unwrap_or_default()
+}
+
+/// Whether a node is in the document that a window shows.
+pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
+    let is_connected = cx.world.document.borrow().is_connected(node);
+    is_connected && cx.world.window_for(node).is_some()
+}
+
+/// A node was inserted into a document.
+pub fn connected(cx: &mut Cx, node: NodeId) {
+    match html_name(cx, node).as_str() {
+        "script" => script::prepare(cx, node),
+        "link" => loads::link_changed(cx, node),
+        "style" => loads::style_changed(cx, node),
+        "img" => loads::image_changed(cx, node),
+        _ => {}
+    }
+}
+
+/// A node is about to be removed from a document.
+pub fn removing(cx: &mut Cx, node: NodeId) {
+    focus::removing(cx, node);
+}
+
+pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    if matches!(html_name(cx, node).as_str(), "link" | "style") {
+        cx.world.embedder.sheets_changed();
+    }
+}
+
+/// The children of a node changed, or the text of one.
+pub fn children_changed(cx: &mut Cx, node: NodeId) {
+    match html_name(cx, node).as_str() {
+        "script" => {
+            let connected = cx.world.document.borrow().is_connected(node);
+            if connected {
+                script::prepare(cx, node);
+            }
+        }
+        "style" => loads::style_changed(cx, node),
+        _ => {}
+    }
+    shadow::content_changed(cx, node, None);
+}
+
+pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
+    if let Some(kind) = name.strip_prefix("on") {
+        handlers::attribute_changed(cx, node, kind, new);
+        return;
+    }
+    let element = html_name(cx, node);
+    match (element.as_str(), name) {
+        ("script", "src") => {
+            let connected = cx.world.document.borrow().is_connected(node);
+            if connected && old.is_none() {
+                script::prepare(cx, node);
+            }
+        }
+        ("link", "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
+        ("style", "media" | "type") => loads::style_changed(cx, node),
+        ("img", "src" | "srcset") => loads::image_changed(cx, node),
+        ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
+        _ => {}
+    }
+    if name == "slot" {
+        let host = cx.world.document.borrow().parent(node);
+        if let Some(host) = host {
+            for slot in [old, new] {
+                shadow::content_changed(cx, host, Some(slot.unwrap_or("")));
+            }
+        }
+    }
+}

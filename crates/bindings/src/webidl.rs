@@ -1,0 +1,799 @@
+//! <https://webidl.spec.whatwg.org/>
+//!
+//! Every interface is a table of its members. This installs them with the
+//! property descriptors, brand checks and argument counts the specification
+//! asks for, and converts values.
+
+use crate::html::custom_elements;
+use crate::world::World;
+use spook_dom::NodeId;
+use spook_js::{Call, Error, Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+type Native = dyn Fn(&mut Vm, &Call) -> JsResult;
+
+/// The implementation of an attribute or operation.
+pub type Op = fn(&mut Cx) -> JsResult;
+/// What `for (const [key, value] of object)` goes through.
+pub type Pairs = fn(&mut Cx) -> JsResult<Vec<(Value, Value)>>;
+
+pub enum Member {
+    Const(&'static str, f64),
+    Get(&'static str, Op),
+    /// A getter and a setter, which finds the value in its first argument.
+    Attr(&'static str, Op, Op),
+    /// With the number of required arguments.
+    Method(&'static str, u32, Op),
+    /// A method that returns a promise, also for what goes wrong.
+    Async(&'static str, u32, Op),
+    AsyncGet(&'static str, Op),
+    Static(&'static str, u32, Op),
+    /// An attribute that shows a content attribute.
+    Reflect(&'static str, &'static str, Reflect),
+    /// An event handler such as `onclick`.
+    Handler(&'static str),
+    /// A value of an event that its constructor's dictionary sets.
+    Field(&'static str, Field),
+    /// Indexed, so `for` works on it.
+    ArrayLike,
+    /// `iterable<T>` on something indexed.
+    IterableList,
+    Iterable(Pairs),
+    /// Like `Iterable`, but of single values.
+    SetLike(Pairs),
+}
+
+#[derive(Clone, Copy)]
+pub enum Reflect {
+    Str,
+    /// Null without the attribute.
+    NullableStr,
+    Bool,
+    Long(i32),
+    /// Unsigned, with a default.
+    ULong(u32),
+    /// Unsigned and at least 1, with a default.
+    Positive(u32),
+    /// A `long` that cannot be negative; -1 or another default without it.
+    NonNegative(i32),
+    Clamped(u32, u32, u32),
+    Double(f64),
+    Url,
+    /// The known values, what it is without the attribute, and with an unknown value.
+    Enum(&'static [&'static str], &'static str, &'static str),
+    /// Like `Enum`, but null without the attribute.
+    NullableEnum(&'static [&'static str], &'static str),
+}
+
+#[derive(Clone, Copy)]
+pub enum Field {
+    Bool,
+    Long(i32),
+    Double(f64),
+    Str(&'static str),
+    Any,
+    /// An object, or null.
+    Object,
+    /// An object that has to be given.
+    Required,
+}
+
+pub enum Constructor {
+    None,
+    New(u32, Op),
+}
+
+pub struct Interface {
+    pub name: &'static str,
+    pub parent: Option<&'static str>,
+    pub constructor: Constructor,
+    pub members: &'static [Member],
+    /// Members that several interfaces have.
+    pub mixins: &'static [&'static [Member]],
+    pub unscopable: &'static [&'static str],
+    pub class: Option<fn() -> Rc<dyn HostClass>>,
+    /// Another name for the interface object.
+    pub alias: Option<&'static str>,
+}
+
+pub const fn interface(name: &'static str) -> Interface {
+    Interface {
+        name,
+        parent: None,
+        constructor: Constructor::None,
+        members: &[],
+        mixins: &[],
+        unscopable: &[],
+        class: None,
+        alias: None,
+    }
+}
+
+impl Interface {
+    pub const fn extends(self, parent: &'static str) -> Self {
+        Self { parent: Some(parent), ..self }
+    }
+
+    pub const fn constructor(self, length: u32, op: Op) -> Self {
+        Self { constructor: Constructor::New(length, op), ..self }
+    }
+
+    pub const fn members(self, members: &'static [Member]) -> Self {
+        Self { members, ..self }
+    }
+
+    pub const fn mixins(self, mixins: &'static [&'static [Member]]) -> Self {
+        Self { mixins, ..self }
+    }
+
+    pub const fn unscopable(self, unscopable: &'static [&'static str]) -> Self {
+        Self { unscopable, ..self }
+    }
+
+    pub const fn class(self, class: fn() -> Rc<dyn HostClass>) -> Self {
+        Self { class: Some(class), ..self }
+    }
+
+    pub const fn alias(self, alias: &'static str) -> Self {
+        Self { alias: Some(alias), ..self }
+    }
+}
+
+/// What an object holds besides its properties.
+pub trait State: Any {
+    fn trace(&self, _tracer: &mut Tracer) {}
+}
+
+impl State for () {}
+
+pub struct Listener {
+    pub kind: Rc<str>,
+    pub callback: Value,
+    pub capture: bool,
+    pub once: bool,
+    pub passive: Option<bool>,
+    pub removed: Cell<bool>,
+    /// Whether this is an event handler such as `onclick`.
+    pub handler: bool,
+    /// The source of an event handler that has not been compiled yet.
+    pub source: RefCell<Option<Rc<str>>>,
+    /// The signal that removes this.
+    pub signal: Option<ObjectId>,
+    pub current: Cell<Value>,
+}
+
+/// An object that implements an interface.
+pub struct Platform {
+    pub world: Rc<World>,
+    pub interface: u16,
+    pub node: Option<NodeId>,
+    pub listeners: RefCell<Vec<Rc<Listener>>>,
+    /// Objects that have to be the same whenever they are asked for.
+    pub cache: RefCell<Vec<(&'static str, Value)>>,
+    pub state: Rc<dyn State>,
+}
+
+impl HostData for Platform {
+    fn trace(&self, tracer: &mut Tracer) {
+        for listener in self.listeners.borrow().iter() {
+            tracer.value(listener.callback);
+            tracer.value(listener.current.get());
+        }
+        self.cache.borrow().iter().for_each(|(_, value)| tracer.value(*value));
+        self.state.trace(tracer);
+        if let Some(node) = self.node {
+            self.world.trace_tree(node, tracer);
+        }
+    }
+}
+
+/// What an implementation works with: the runtime, the world around the
+/// document, and how it was called.
+pub struct Cx<'a> {
+    pub vm: &'a mut Vm,
+    pub world: Rc<World>,
+    pub this: Value,
+    pub call: Option<Call>,
+    /// The interface of a constructor.
+    interface: u16,
+}
+
+/// The world that the runtime's functions belong to.
+pub fn world_of(vm: &mut Vm) -> Option<Rc<World>> {
+    vm.host_data::<Rc<World>>().cloned()
+}
+
+fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsResult {
+    let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+    let this = if call.this.is_nullish() { vm.global_this().into() } else { call.this };
+    if !world.is_a(vm, this, interface) {
+        return vm.throw_type("Illegal invocation");
+    }
+    enter(vm, world, call, this, interface, length, op)
+}
+
+fn enter(vm: &mut Vm, world: Rc<World>, call: &Call, this: Value, id: u16, length: u32, op: Op) -> JsResult {
+    if (call.len() as u32) < length {
+        let count = call.len();
+        return vm.throw_type(&format!("{length} arguments required, but only {count} present"));
+    }
+    let depth = world.depth.get();
+    world.depth.set(depth + 1);
+    let mut cx = Cx { vm, world, this, call: Some(*call), interface: id };
+    custom_elements::enter(&cx);
+    let result = op(&mut cx);
+    custom_elements::leave(&mut cx);
+    cx.world.depth.set(depth);
+    result
+}
+
+/// Makes the prototypes and interface objects of the current realm.
+pub fn install(vm: &mut Vm, interfaces: &'static [&'static Interface]) -> (Vec<ObjectId>, Vec<Value>) {
+    let global = vm.global();
+    let mut prototypes: Vec<ObjectId> = Vec::with_capacity(interfaces.len());
+    let mut constructors: Vec<Value> = Vec::with_capacity(interfaces.len());
+    let error_prototype = vm.builtin("Error.prototype").ok().and_then(Value::as_object);
+    for (id, interface) in interfaces.iter().enumerate() {
+        let id = id as u16;
+        let parent = interface.parent.and_then(|p| interfaces.iter().position(|i| i.name == p));
+        let parent_prototype = match parent {
+            Some(parent) => prototypes.get(parent).copied(),
+            None if interface.name == "DOMException" => error_prototype,
+            None => vm.builtin("Object.prototype").ok().and_then(Value::as_object),
+        };
+        let prototype = vm.new_object_with_prototype(parent_prototype);
+        prototypes.push(prototype);
+        let (length, construct) = match interface.constructor {
+            Constructor::None => (0, None),
+            Constructor::New(length, op) => (length, Some(op)),
+        };
+        let constructor = vm.new_constructor(interface.name, length, prototype, move |vm, call| {
+            let (Some(op), true, Some(world)) = (construct, call.is_construct(), world_of(vm)) else {
+                return vm.throw_type("Illegal constructor");
+            };
+            enter(vm, world, call, Value::Undefined, id, length, op)
+        });
+        if let Some(Value::Object(parent)) = parent.and_then(|p| constructors.get(p)) {
+            vm.set_prototype(constructor, Some(*parent));
+        }
+        constructors.push(constructor.into());
+        // The members of a global object are its own.
+        let target = if interface.name == "Window" { global } else { prototype };
+        for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
+            install_member(vm, member, id, target, constructor, prototype);
+        }
+        let tag = vm.new_string(interface.name);
+        let key = vm.symbol_to_string_tag();
+        vm.define_value(prototype, key, tag, Flags::CONFIGURABLE);
+        if !interface.unscopable.is_empty() {
+            let list = vm.new_object_with_prototype(None);
+            for name in interface.unscopable {
+                let key = vm.key(name);
+                vm.define_value(list, key, Value::TRUE, Flags::ALL);
+            }
+            let key = vm.symbol_unscopables();
+            vm.define_value(prototype, key, list.into(), Flags::CONFIGURABLE);
+        }
+        for name in [Some(interface.name), interface.alias].into_iter().flatten() {
+            let key = vm.key(name);
+            vm.define_value(global, key, constructor.into(), Flags::HIDDEN);
+        }
+    }
+    (prototypes, constructors)
+}
+
+const ACCESSOR: Flags = Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0);
+
+fn define(
+    vm: &mut Vm,
+    target: ObjectId,
+    name: &str,
+    length: u32,
+    f: impl Fn(&mut Vm, &Call) -> JsResult + 'static,
+) {
+    let function = vm.new_function_from(name, length, f);
+    let key = vm.key(name);
+    vm.define_value(target, key, function.into(), Flags::ALL);
+}
+
+pub fn accessor(
+    vm: &mut Vm,
+    target: ObjectId,
+    name: &str,
+    flags: Flags,
+    get: impl Fn(&mut Vm, &Call) -> JsResult + 'static,
+    set: Option<Rc<Native>>,
+) {
+    let getter = vm.new_function_from(&format!("get {name}"), 0, get);
+    let setter = set.map_or(Value::Undefined, |set| {
+        vm.new_function_from(&format!("set {name}"), 1, move |vm, call| {
+            set(vm, call).map(|_| Value::Undefined)
+        })
+        .into()
+    });
+    let key = vm.key(name);
+    vm.define_accessor(target, key, getter.into(), setter, flags);
+}
+
+fn install_member(
+    vm: &mut Vm,
+    member: &'static Member,
+    id: u16,
+    target: ObjectId,
+    constructor: ObjectId,
+    prototype: ObjectId,
+) {
+    match *member {
+        Member::Const(name, value) => {
+            let key = vm.key(name);
+            for object in [constructor, prototype] {
+                vm.define_value(object, key, value.into(), Flags::ENUMERABLE);
+            }
+        }
+        Member::Get(name, op) => {
+            accessor(vm, target, name, ACCESSOR, move |vm, call| invoke(vm, call, id, 0, op), None)
+        }
+        Member::Attr(name, get, set) => {
+            let set: Rc<Native> = Rc::new(move |vm, call| invoke(vm, call, id, 1, set));
+            accessor(vm, target, name, ACCESSOR, move |vm, call| invoke(vm, call, id, 0, get), Some(set));
+        }
+        Member::Method(name, length, op) => {
+            define(vm, target, name, length, move |vm, call| invoke(vm, call, id, length, op));
+        }
+        Member::Async(name, length, op) => {
+            define(vm, target, name, length, move |vm, call| {
+                let result = invoke(vm, call, id, length, op);
+                promise_for(vm, result)
+            });
+        }
+        Member::AsyncGet(name, op) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let result = invoke(vm, call, id, 0, op);
+                promise_for(vm, result)
+            };
+            accessor(vm, target, name, ACCESSOR, get, None);
+        }
+        Member::Static(name, length, op) => {
+            define(vm, constructor, name, length, move |vm, call| {
+                let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+                enter(vm, world, call, call.this, id, length, op)
+            });
+        }
+        Member::Reflect(name, attribute, kind) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let mut cx = method_context(vm, call, id)?;
+                crate::html::reflect::get(&mut cx, attribute, kind)
+            };
+            let set = move |vm: &mut Vm, call: &Call| {
+                let mut cx = method_context(vm, call, id)?;
+                custom_elements::enter(&cx);
+                let result = crate::html::reflect::set(&mut cx, attribute, kind);
+                custom_elements::leave(&mut cx);
+                result
+            };
+            accessor(vm, target, name, ACCESSOR, get, Some(Rc::new(set)));
+        }
+        Member::Handler(name) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let mut cx = method_context(vm, call, id)?;
+                crate::html::handlers::get(&mut cx, &name[2..])
+            };
+            let set = move |vm: &mut Vm, call: &Call| {
+                let mut cx = method_context(vm, call, id)?;
+                crate::html::handlers::set(&mut cx, &name[2..])
+            };
+            accessor(vm, target, name, ACCESSOR, get, Some(Rc::new(set)));
+        }
+        Member::Field(name, _) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let cx = method_context(vm, call, id)?;
+                crate::dom::events::field(&cx, name)
+            };
+            accessor(vm, target, name, ACCESSOR, get, None);
+        }
+        Member::ArrayLike | Member::IterableList => {
+            let mut copy = |from: &str, to: PropertyKey, flags| {
+                if let Ok(function) = vm.builtin(&format!("Array.prototype.{from}")) {
+                    vm.define_value(target, to, function, flags);
+                }
+            };
+            copy(
+                "values",
+                SYMBOL_ITERATOR.with(|key| key.get()).unwrap_or(PropertyKey::Index(0)),
+                Flags::HIDDEN,
+            );
+            if matches!(member, Member::IterableList) {
+                for name in ["entries", "forEach", "keys", "values"] {
+                    if let Ok(function) = vm.builtin(&format!("Array.prototype.{name}")) {
+                        let key = vm.key(name);
+                        vm.define_value(target, key, function, Flags::ALL);
+                    }
+                }
+            }
+        }
+        Member::Iterable(pairs) | Member::SetLike(pairs) => {
+            install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
+        }
+    }
+}
+
+thread_local! {
+    /// Set before installing, as the closure above cannot ask the runtime.
+    static SYMBOL_ITERATOR: Cell<Option<PropertyKey>> = const { Cell::new(None) };
+}
+
+pub fn prepare(vm: &Vm) {
+    SYMBOL_ITERATOR.with(|key| key.set(Some(vm.symbol_iterator())));
+}
+
+fn method_context<'a>(vm: &'a mut Vm, call: &Call, interface: u16) -> JsResult<Cx<'a>> {
+    let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
+    let this = if call.this.is_nullish() { vm.global_this().into() } else { call.this };
+    if !world.is_a(vm, this, interface) {
+        return vm.throw_type("Illegal invocation");
+    }
+    Ok(Cx { vm, world, this, call: Some(*call), interface })
+}
+
+/// A promise for the result of something that may have failed right away.
+pub fn promise_for(vm: &mut Vm, result: JsResult) -> JsResult {
+    let result = match result {
+        Ok(value) if vm.is_promise(value) => return Ok(value),
+        Ok(value) => Ok(value),
+        Err(Error::Exception(error)) => Err(error),
+        Err(error) => return Err(error),
+    };
+    let promise = vm.new_host_promise();
+    vm.settle_promise(promise, result);
+    Ok(promise.into())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Keys,
+    Values,
+    Entries,
+}
+
+fn install_iterable(vm: &mut Vm, id: u16, target: ObjectId, pairs: Pairs, is_set: bool) {
+    let parts = [("entries", Part::Entries), ("keys", Part::Keys), ("values", Part::Values)];
+    for (name, part) in parts {
+        define(vm, target, name, 0, move |vm, call| {
+            let cx = method_context(vm, call, id)?;
+            let this = cx.this;
+            pair_iterator(cx.vm, this, id, pairs, part)
+        });
+    }
+    let main = vm.key(if is_set { "values" } else { "entries" });
+    if let Ok(function) = vm.get(target, main) {
+        let key = vm.symbol_iterator();
+        vm.define_value(target, key, function, Flags::HIDDEN);
+    }
+    define(vm, target, "forEach", 1, move |vm, call| {
+        let mut cx = method_context(vm, call, id)?;
+        let callback = cx.function(0)?;
+        let (this, receiver) = (cx.this, cx.arg(1));
+        let mut index = 0;
+        while let Some((key, value)) = pairs(&mut cx)?.get(index).copied() {
+            cx.vm.call(callback, receiver, &[value, key, this])?;
+            index += 1;
+        }
+        Ok(Value::Undefined)
+    });
+}
+
+struct PairIterator {
+    object: Value,
+    index: Cell<usize>,
+    pairs: Pairs,
+    interface: u16,
+    part: Part,
+}
+
+impl HostData for PairIterator {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.object);
+    }
+}
+
+fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part: Part) -> JsResult {
+    let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
+    let key = (vm.current_realm(), interface);
+    let known = world.iterators.borrow().get(&key).copied();
+    let prototype = match known {
+        Some(prototype) => prototype,
+        None => {
+            let array = vm.new_array(Vec::new());
+            let method = vm.iterator_method(array.into())?;
+            let sample = vm.call(method, array.into(), &[])?.as_object();
+            // %IteratorPrototype%
+            let base = sample.and_then(|s| vm.prototype(s)).and_then(|p| vm.prototype(p));
+            let prototype = vm.new_object_with_prototype(base);
+            define(vm, prototype, "next", 0, |vm, call| {
+                let Some(iterator) = vm.host_object_data::<PairIterator>(call.this) else {
+                    return vm.throw_type("Illegal invocation");
+                };
+                let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
+                let mut cx =
+                    Cx { vm, world, this: iterator.object, call: None, interface: iterator.interface };
+                let pair = (iterator.pairs)(&mut cx)?.get(iterator.index.get()).copied();
+                iterator.index.set(iterator.index.get() + 1);
+                let value = match (pair, iterator.part) {
+                    (None, _) => Value::Undefined,
+                    (Some((key, _)), Part::Keys) => key,
+                    (Some((_, value)), Part::Values) => value,
+                    (Some((key, value)), Part::Entries) => cx.vm.new_array(vec![key, value]).into(),
+                };
+                let result = cx.vm.new_object();
+                cx.put(result, "value", value);
+                cx.put(result, "done", pair.is_none().into());
+                Ok(result.into())
+            });
+            let tag = vm.new_string(&format!("{} Iterator", world.interface(interface).name));
+            let tag_key = vm.symbol_to_string_tag();
+            vm.define_value(prototype, tag_key, tag, Flags::CONFIGURABLE);
+            world.iterators.borrow_mut().insert(key, prototype);
+            prototype
+        }
+    };
+    let data = PairIterator { object, index: Cell::new(0), pairs, interface, part };
+    Ok(vm.new_host_object(None, 0, Some(Rc::new(data)), Some(prototype)).into())
+}
+
+impl<'a> Cx<'a> {
+    /// A context that no script called into.
+    pub fn new(vm: &'a mut Vm, world: &Rc<World>) -> Self {
+        Self { vm, world: world.clone(), this: Value::Undefined, call: None, interface: 0 }
+    }
+
+    // Arguments.
+
+    pub fn arg(&self, index: usize) -> Value {
+        self.call.map_or(Value::Undefined, |call| call.arg(self.vm, index))
+    }
+
+    pub fn args(&self) -> Vec<Value> {
+        self.call.map_or_else(Vec::new, |call| call.args(self.vm))
+    }
+
+    pub fn arg_count(&self) -> usize {
+        self.call.map_or(0, |call| call.len())
+    }
+
+    /// Whether an argument is given and not undefined.
+    pub fn has(&self, index: usize) -> bool {
+        !self.arg(index).is_undefined()
+    }
+
+    pub fn text(&mut self, value: Value) -> JsResult<String> {
+        Ok(self.vm.to_js_string(value)?.to_string())
+    }
+
+    pub fn string(&mut self, index: usize) -> JsResult<String> {
+        let value = self.arg(index);
+        self.text(value)
+    }
+
+    pub fn string_or(&mut self, index: usize, default: &str) -> JsResult<String> {
+        if self.has(index) { self.string(index) } else { Ok(default.to_owned()) }
+    }
+
+    /// Null for null and undefined.
+    pub fn nullable_string(&mut self, index: usize) -> JsResult<Option<String>> {
+        if self.arg(index).is_nullish() { Ok(None) } else { self.string(index).map(Some) }
+    }
+
+    /// Null becomes an empty string.
+    pub fn string_not_null(&mut self, index: usize) -> JsResult<String> {
+        if self.arg(index) == Value::Null { Ok(String::new()) } else { self.string(index) }
+    }
+
+    pub fn bool(&self, index: usize) -> bool {
+        self.vm.to_boolean(self.arg(index))
+    }
+
+    pub fn long(&mut self, index: usize) -> JsResult<i32> {
+        let value = self.arg(index);
+        self.vm.to_int32(value)
+    }
+
+    pub fn ulong(&mut self, index: usize) -> JsResult<u32> {
+        let value = self.arg(index);
+        self.vm.to_uint32(value)
+    }
+
+    pub fn double(&mut self, index: usize) -> JsResult<f64> {
+        let value = self.arg(index);
+        self.finite(value)
+    }
+
+    pub fn finite(&mut self, value: Value) -> JsResult<f64> {
+        let number = self.vm.to_number(value)?;
+        if number.is_finite() { Ok(number) } else { self.type_error("The value is not a finite number") }
+    }
+
+    pub fn function(&mut self, index: usize) -> JsResult {
+        let value = self.arg(index);
+        if self.vm.is_function(value) { Ok(value) } else { self.type_error("The callback is not a function") }
+    }
+
+    /// The node an argument stands for.
+    pub fn node(&mut self, index: usize) -> JsResult<NodeId> {
+        match self.node_of(self.arg(index)) {
+            Some(node) => Ok(node),
+            None => self.type_error("The argument is not a Node"),
+        }
+    }
+
+    pub fn nullable_node(&mut self, index: usize) -> JsResult<Option<NodeId>> {
+        if self.arg(index).is_nullish() { Ok(None) } else { self.node(index).map(Some) }
+    }
+
+    pub fn node_of(&self, value: Value) -> Option<NodeId> {
+        self.world.platform(self.vm, value)?.node
+    }
+
+    /// The object of a dictionary argument, if there is one.
+    pub fn dict(&mut self, index: usize) -> JsResult<Option<ObjectId>> {
+        match self.arg(index) {
+            Value::Object(object) => Ok(Some(object)),
+            Value::Undefined | Value::Null => Ok(None),
+            _ => self.type_error("The options are not an object"),
+        }
+    }
+
+    /// A member of a dictionary, or `None` if it is not there.
+    pub fn member(&mut self, dict: Option<ObjectId>, name: &str) -> JsResult<Option<Value>> {
+        let Some(dict) = dict else { return Ok(None) };
+        let key = self.vm.key(name);
+        Ok(Some(self.vm.get(dict, key)?).filter(|v| !v.is_undefined()))
+    }
+
+    pub fn member_bool(&mut self, dict: Option<ObjectId>, name: &str) -> JsResult<bool> {
+        Ok(self.member(dict, name)?.is_some_and(|v| self.vm.to_boolean(v)))
+    }
+
+    pub fn member_string(&mut self, dict: Option<ObjectId>, name: &str) -> JsResult<Option<String>> {
+        self.member(dict, name)?.map(|v| self.text(v)).transpose()
+    }
+
+    // This object.
+
+    pub fn platform(&self) -> Option<Rc<Platform>> {
+        self.world.platform(self.vm, self.this)
+    }
+
+    /// The node that this object is.
+    pub fn this_node(&mut self) -> JsResult<NodeId> {
+        match self.node_of(self.this) {
+            Some(node) => Ok(node),
+            None => self.type_error("Illegal invocation"),
+        }
+    }
+
+    pub fn state<T: State>(&mut self) -> JsResult<Rc<T>> {
+        match self.state_of(self.this) {
+            Some(state) => Ok(state),
+            None => self.type_error("Illegal invocation"),
+        }
+    }
+
+    pub fn state_of<T: State>(&self, value: Value) -> Option<Rc<T>> {
+        let state: Rc<dyn Any> = self.world.platform(self.vm, value)?.state.clone();
+        state.downcast().ok()
+    }
+
+    pub fn is(&self, value: Value, interface: &str) -> bool {
+        self.world.is_a(self.vm, value, self.world.interface_id(interface))
+    }
+
+    /// An object that this one always returns for a name.
+    pub fn cached(&mut self, name: &'static str, make: impl FnOnce(&mut Self) -> JsResult) -> JsResult {
+        let Some(platform) = self.platform() else { return make(self) };
+        if let Some((_, value)) = platform.cache.borrow().iter().find(|(known, _)| *known == name) {
+            return Ok(*value);
+        }
+        let value = make(self)?;
+        platform.cache.borrow_mut().push((name, value));
+        Ok(value)
+    }
+
+    pub fn set_cached(&mut self, name: &'static str, value: Value) {
+        if let Some(platform) = self.platform() {
+            let mut cache = platform.cache.borrow_mut();
+            cache.retain(|(known, _)| *known != name);
+            cache.push((name, value));
+        }
+    }
+
+    // Results.
+
+    pub fn new_string(&mut self, text: &str) -> JsResult {
+        Ok(self.vm.new_string(text))
+    }
+
+    pub fn nullable(&mut self, text: Option<&str>) -> JsResult {
+        Ok(text.map_or(Value::Null, |text| self.vm.new_string(text)))
+    }
+
+    /// The object for a node, always the same one.
+    pub fn wrap(&mut self, node: NodeId) -> JsResult {
+        Ok(self.world.clone().wrap(self.vm, node))
+    }
+
+    pub fn wrap_opt(&mut self, node: Option<NodeId>) -> JsResult {
+        node.map_or(Ok(Value::Null), |node| self.wrap(node))
+    }
+
+    /// A new object that implements an interface.
+    pub fn create(&mut self, interface: &str, state: impl State) -> JsResult {
+        let id = self.world.interface_id(interface);
+        Ok(self.world.clone().create(self.vm, id, None, Rc::new(state), None).into())
+    }
+
+    /// The object that `new` makes, with the prototype that a subclass has.
+    pub fn construct(&mut self, state: impl State) -> JsResult {
+        let id = self.interface;
+        let prototype = self.new_prototype(id)?;
+        Ok(self.world.clone().create(self.vm, id, None, Rc::new(state), Some(prototype)).into())
+    }
+
+    /// The interface whose constructor is running.
+    pub fn constructed_interface(&self) -> u16 {
+        self.interface
+    }
+
+    pub fn new_target(&self) -> Value {
+        self.call.map_or(Value::Undefined, |call| call.new_target)
+    }
+
+    pub fn new_prototype(&mut self, interface: u16) -> JsResult<ObjectId> {
+        let target = self.new_target();
+        let realm = self.vm.realm_of(target).unwrap_or(self.vm.current_realm());
+        let default = self.world.window_of(realm).prototype(interface);
+        self.vm.prototype_from(target, default)
+    }
+
+    pub fn put(&mut self, object: ObjectId, name: &str, value: Value) {
+        let key = self.vm.key(name);
+        self.vm.define_value(object, key, value, Flags::ALL);
+    }
+
+    pub fn resolved(&mut self, value: Value) -> JsResult {
+        let promise = self.vm.new_host_promise();
+        self.vm.settle_promise(promise, Ok(value));
+        Ok(promise.into())
+    }
+
+    // Exceptions.
+
+    pub fn type_error<T>(&mut self, message: &str) -> JsResult<T> {
+        self.vm.throw_type(message)
+    }
+
+    pub fn new_exception(&mut self, name: &str, message: &str) -> Value {
+        let state =
+            crate::dom::exception::DomException { name: name.to_owned(), message: message.to_owned() };
+        let object = self.create("DOMException", state).unwrap_or_default();
+        if let Value::Object(id) = object {
+            let stack = self.vm.trace_stack();
+            let stack = self.vm.new_string(&format!("{name}: {message}\n{stack}"));
+            let key = self.vm.key("stack");
+            self.vm.define_value(id, key, stack, Flags::HIDDEN);
+        }
+        object
+    }
+
+    /// Throws a `DOMException`.
+    pub fn throw<T>(&mut self, name: &str, message: &str) -> JsResult<T> {
+        Err(Error::Exception(self.new_exception(name, message)))
+    }
+
+    /// Runs `f` in the realm of an object, so that what it makes belongs there.
+    pub fn in_realm<T>(&mut self, realm: u32, f: impl FnOnce(&mut Cx) -> T) -> T {
+        let (world, this, call, interface) = (self.world.clone(), self.this, self.call, self.interface);
+        self.vm.in_realm(realm, |vm| f(&mut Cx { vm, world, this, call, interface }))
+    }
+}

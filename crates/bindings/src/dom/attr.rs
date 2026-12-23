@@ -1,0 +1,304 @@
+//! <https://dom.spec.whatwg.org/#interface-attr>
+//!
+//! Elements hold their attributes as plain data. Only one that a script asks
+//! for as an object becomes a node, and it stays the same one from then on.
+
+use super::mutation;
+use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
+use crate::webidl::{Cx, Interface, interface, world_of};
+use spook_dom::{Attribute, NodeData, NodeId};
+use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
+use std::rc::Rc;
+
+pub const ATTR: Interface = interface("Attr").extends("Node").members(&[
+    Get("namespaceURI", |cx| {
+        let attribute = this(cx)?;
+        cx.nullable(attribute.namespace.as_deref())
+    }),
+    Get("prefix", |cx| {
+        let attribute = this(cx)?;
+        cx.nullable(attribute.prefix())
+    }),
+    Get("localName", |cx| {
+        let attribute = this(cx)?;
+        cx.new_string(attribute.local_name())
+    }),
+    Get("name", |cx| {
+        let attribute = this(cx)?;
+        cx.new_string(&attribute.name)
+    }),
+    Attr(
+        "value",
+        |cx| {
+            let node = cx.this_node()?;
+            let value = value(cx, node).unwrap_or_default();
+            cx.new_string(&value)
+        },
+        |cx| {
+            let (node, value) = (cx.this_node()?, cx.string(0)?);
+            set_value(cx, node, &value);
+            Ok(Value::Undefined)
+        },
+    ),
+    Get("ownerElement", |cx| {
+        let node = cx.this_node()?;
+        let owner = owner(cx, node);
+        cx.wrap_opt(owner)
+    }),
+    Get("specified", |_| Ok(Value::TRUE)),
+]);
+
+pub const NAMED_NODE_MAP: Interface = interface("NamedNodeMap").class(|| Rc::new(Map)).members(&[
+    Get("length", |cx| Ok((element_attributes(cx)?.len() as f64).into())),
+    Method("item", 1, |cx| {
+        let index = cx.ulong(0)? as usize;
+        let element = map_element(cx)?;
+        let attribute = element_attributes(cx)?.into_iter().nth(index);
+        attribute.map_or(Ok(Value::Null), |a| node_for(cx, element, &a))
+    }),
+    Method("getNamedItem", 1, |cx| {
+        let (element, name) = (map_element(cx)?, cx.string(0)?);
+        get(cx, element, &name)
+    }),
+    Method("getNamedItemNS", 2, |cx| {
+        let (element, namespace, local) = (map_element(cx)?, cx.nullable_string(0)?, cx.string(1)?);
+        get_ns(cx, element, namespace, &local)
+    }),
+    Method("setNamedItem", 1, |cx| {
+        let element = map_element(cx)?;
+        set(cx, element)
+    }),
+    Method("setNamedItemNS", 1, |cx| {
+        let element = map_element(cx)?;
+        set(cx, element)
+    }),
+    Method("removeNamedItem", 1, |cx| {
+        let (element, name) = (map_element(cx)?, cx.string(0)?);
+        let node = get(cx, element, &name)?;
+        remove(cx, element, node)
+    }),
+    Method("removeNamedItemNS", 2, |cx| {
+        let (element, namespace, local) = (map_element(cx)?, cx.nullable_string(0)?, cx.string(1)?);
+        let node = get_ns(cx, element, namespace, &local)?;
+        remove(cx, element, node)
+    }),
+    ArrayLike,
+]);
+
+fn this(cx: &mut Cx) -> JsResult<Attribute> {
+    let node = cx.this_node()?;
+    match cx.world.document.borrow().data(node) {
+        Some(NodeData::Attribute { attribute, .. }) => Ok(attribute.clone()),
+        _ => Ok(Attribute::default()),
+    }
+}
+
+pub fn owner(cx: &Cx, node: NodeId) -> Option<NodeId> {
+    match cx.world.document.borrow().data(node) {
+        Some(NodeData::Attribute { owner, .. }) => *owner,
+        _ => None,
+    }
+}
+
+/// The value of an attribute node, or `None` for other nodes.
+pub fn value(cx: &Cx, node: NodeId) -> Option<String> {
+    let document = cx.world.document.borrow();
+    let Some(NodeData::Attribute { owner, attribute }) = document.data(node) else { return None };
+    match owner {
+        Some(owner) => {
+            mutation::attribute(cx, *owner, attribute.namespace.as_deref(), attribute.local_name())
+        }
+        None => Some(attribute.value.clone()),
+    }
+}
+
+pub fn set_value(cx: &mut Cx, node: NodeId, value: &str) {
+    let attached = {
+        let mut document = cx.world.document.borrow_mut();
+        let Some(NodeData::Attribute { owner, attribute }) = document.data_mut(node) else { return };
+        value.clone_into(&mut attribute.value);
+        owner.map(|owner| (owner, attribute.clone()))
+    };
+    if let Some((owner, attribute)) = attached {
+        mutation::set_attribute(cx, owner, attribute);
+    }
+}
+
+fn is_same(document: &spook_dom::Document, node: NodeId, namespace: Option<&str>, local: &str) -> bool {
+    matches!(document.data(node), Some(NodeData::Attribute { attribute, .. })
+        if attribute.namespace.as_deref() == namespace && attribute.local_name() == local)
+}
+
+fn known(cx: &Cx, element: NodeId, namespace: Option<&str>, local: &str) -> Option<NodeId> {
+    let document = cx.world.document.borrow();
+    let nodes = &document.element(element)?.extra.as_ref()?.attribute_nodes;
+    nodes.iter().copied().find(|n| is_same(&document, *n, namespace, local))
+}
+
+/// The node for an attribute that an element has.
+pub fn node_for(cx: &mut Cx, element: NodeId, attribute: &Attribute) -> JsResult {
+    let node = match known(cx, element, attribute.namespace.as_deref(), attribute.local_name()) {
+        Some(node) => node,
+        None => {
+            let data = NodeData::Attribute { owner: Some(element), attribute: attribute.clone() };
+            let node = mutation::create_in(cx, element, data);
+            if let Some(element) = cx.world.document.borrow_mut().element_mut(element) {
+                element.extra_mut().attribute_nodes.push(node);
+            }
+            node
+        }
+    };
+    cx.wrap(node)
+}
+
+/// Lets go of the node for an attribute that is about to be removed.
+pub fn release(cx: &mut Cx, element: NodeId, namespace: Option<&str>, local: &str) {
+    let Some(node) = known(cx, element, namespace, local) else { return };
+    let last = value(cx, node).unwrap_or_default();
+    let mut document = cx.world.document.borrow_mut();
+    if let Some(NodeData::Attribute { owner, attribute }) = document.data_mut(node) {
+        *owner = None;
+        attribute.value = last;
+    }
+    if let Some(element) = document.element_mut(element) {
+        element.extra_mut().attribute_nodes.retain(|n| *n != node);
+    }
+}
+
+/// An element's attribute by its qualified name.
+pub fn find(cx: &Cx, element: NodeId, name: &str) -> Option<Attribute> {
+    let document = cx.world.document.borrow();
+    let target = document.element(element)?;
+    let is_html = target.namespace == spook_dom::Namespace::Html && !document.kind(element).xml;
+    let lower = name.to_ascii_lowercase();
+    let name = if is_html { &lower } else { name };
+    target.attributes.iter().find(|a| a.name == name).cloned()
+}
+
+pub fn get(cx: &mut Cx, element: NodeId, name: &str) -> JsResult {
+    find(cx, element, name).map_or(Ok(Value::Null), |a| node_for(cx, element, &a))
+}
+
+pub fn get_ns(cx: &mut Cx, element: NodeId, namespace: Option<String>, local: &str) -> JsResult {
+    let namespace = namespace.filter(|n| !n.is_empty());
+    let found = {
+        let document = cx.world.document.borrow();
+        let attributes = document.element(element).map(|e| e.attributes.as_slice()).unwrap_or_default();
+        attributes
+            .iter()
+            .find(|a| a.namespace.as_deref() == namespace.as_deref() && a.local_name() == local)
+            .cloned()
+    };
+    found.map_or(Ok(Value::Null), |a| node_for(cx, element, &a))
+}
+
+/// <https://dom.spec.whatwg.org/#concept-element-attributes-set>
+pub fn set(cx: &mut Cx, element: NodeId) -> JsResult {
+    let node = cx.node(0)?;
+    let data = cx.world.document.borrow().data(node).cloned();
+    let Some(NodeData::Attribute { owner, attribute }) = data else {
+        return cx.type_error("The argument is not an Attr");
+    };
+    if owner.is_some_and(|owner| owner != element) {
+        return cx.throw("InUseAttributeError", "The attribute belongs to another element");
+    }
+    let namespace = attribute.namespace.as_deref();
+    let old = get_ns(cx, element, namespace.map(str::to_owned), attribute.local_name())?;
+    if cx.node_of(old) == Some(node) {
+        return Ok(old);
+    }
+    release(cx, element, namespace, attribute.local_name());
+    if let Some(NodeData::Attribute { owner, .. }) = cx.world.document.borrow_mut().data_mut(node) {
+        *owner = Some(element);
+    }
+    if let Some(target) = cx.world.document.borrow_mut().element_mut(element) {
+        target.extra_mut().attribute_nodes.push(node);
+        // Replacing takes the new name, prefix included.
+        if let Some(known) = target
+            .attributes
+            .iter_mut()
+            .find(|a| a.namespace == attribute.namespace && a.local_name() == attribute.local_name())
+        {
+            known.name.clone_from(&attribute.name);
+        }
+    }
+    mutation::adopt(cx, node, element);
+    mutation::set_attribute(cx, element, attribute);
+    Ok(old)
+}
+
+pub fn remove(cx: &mut Cx, element: NodeId, value: Value) -> JsResult {
+    let node = cx.node_of(value).filter(|node| owner(cx, *node) == Some(element));
+    let data = node.and_then(|node| cx.world.document.borrow().data(node).cloned());
+    let Some(NodeData::Attribute { attribute, .. }) = data else {
+        return cx.throw("NotFoundError", "The element does not have this attribute");
+    };
+    mutation::remove_attribute(cx, element, attribute.namespace.as_deref(), attribute.local_name());
+    Ok(value)
+}
+
+// `element.attributes`
+
+pub fn map(cx: &mut Cx) -> JsResult {
+    let element = cx.this;
+    cx.create("NamedNodeMap", super::collection::Owner(element))
+}
+
+fn map_element(cx: &mut Cx) -> JsResult<NodeId> {
+    let owner = cx.state::<super::collection::Owner>()?.0;
+    match cx.node_of(owner) {
+        Some(node) => Ok(node),
+        None => cx.type_error("Illegal invocation"),
+    }
+}
+
+fn element_attributes(cx: &mut Cx) -> JsResult<Vec<Attribute>> {
+    let element = map_element(cx)?;
+    let document = cx.world.document.borrow();
+    Ok(document.element(element).map(|e| e.attributes.clone()).unwrap_or_default())
+}
+
+struct Map;
+
+impl HostClass for Map {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        let Some(world) = world_of(vm) else { return Ok(None) };
+        let mut cx = Cx::new(vm, &world);
+        cx.this = object.into();
+        let element = map_element(&mut cx)?;
+        let flags = Flags::CONFIGURABLE;
+        if let PropertyKey::Index(index) = key {
+            let attribute = element_attributes(&mut cx)?.into_iter().nth(index as usize);
+            let node = attribute.map(|a| node_for(&mut cx, element, &a)).transpose()?;
+            return Ok(node.map(|node| (node, flags.with(Flags::ENUMERABLE, true))));
+        }
+        if cx.vm.is_symbol(key) || super::collection::is_inherited(cx.vm, object, key) {
+            return Ok(None);
+        }
+        let name = cx.vm.key_name(key).to_string();
+        Ok(Some(get(&mut cx, element, &name)?).filter(|v| *v != Value::Null).map(|v| (v, flags)))
+    }
+
+    fn set(&self, _: &mut Vm, _: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        Ok(self.get(vm, object, key)?.map(|_| false))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some(world) = world_of(vm) else { return Ok(Vec::new()) };
+        let mut cx = Cx::new(vm, &world);
+        cx.this = object.into();
+        let attributes = element_attributes(&mut cx)?;
+        let mut keys: Vec<PropertyKey> = (0..attributes.len() as u32).map(PropertyKey::Index).collect();
+        for attribute in attributes {
+            let key = cx.vm.key(&attribute.name);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+}

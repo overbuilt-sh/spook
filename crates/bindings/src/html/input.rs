@@ -1,0 +1,770 @@
+//! What the user does with the mouse and the keyboard:
+//! <https://w3c.github.io/uievents/> and <https://w3c.github.io/pointerevents/>
+//!
+//! The engine calls these. Each returns whether the engine should do what it
+//! does by default, such as scrolling.
+
+use super::{activation, focus, forms};
+use crate::dom::text::length;
+use crate::dom::{events, mutation};
+use crate::webidl::Cx;
+use crate::world::World;
+use spook_dom::{Element, Interaction, NodeId};
+use spook_js::{Value, Vm};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mouse {
+    /// From the corner of the viewport, in CSS pixels.
+    pub x: f64,
+    pub y: f64,
+    /// 0 is the main button, 1 the middle one and 2 the other.
+    pub button: u8,
+    pub modifiers: Modifiers,
+}
+
+/// <https://w3c.github.io/uievents-key/>
+#[derive(Clone, Debug, Default)]
+pub struct Key {
+    /// What the key means: a character, or a name such as "Enter".
+    pub key: String,
+    /// Which key it is, such as "KeyA".
+    pub code: String,
+    pub repeat: bool,
+    pub modifiers: Modifiers,
+}
+
+/// What is going on between events, and algorithms that must not nest.
+#[derive(Default)]
+pub struct Input {
+    pointer: Cell<Option<(f64, f64)>>,
+    buttons: Cell<u16>,
+    /// The element that each button was pressed on.
+    pressed: RefCell<Vec<(u8, NodeId)>>,
+    /// The last click: when, where, and the how many-th in a row.
+    last_click: Cell<Option<(Instant, f64, f64, u32)>>,
+    /// The value of the focused control when it got the focus.
+    before: RefCell<Option<(NodeId, String)>>,
+    /// The end of a selection in a control that stays where it is.
+    anchor: Cell<Option<u32>>,
+    /// Controls whose value the user changed.
+    pub edited: RefCell<Vec<NodeId>>,
+    pub clicking: RefCell<Vec<NodeId>>,
+    pub submitting: RefCell<Vec<NodeId>>,
+    pub collecting: RefCell<Vec<NodeId>>,
+}
+
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn modifier_fields(modifiers: Modifiers) -> [(&'static str, Value); 4] {
+    [
+        ("shiftKey", modifiers.shift.into()),
+        ("ctrlKey", modifiers.control.into()),
+        ("altKey", modifiers.alt.into()),
+        ("metaKey", modifiers.meta.into()),
+    ]
+}
+
+/// Sends a mouse or pointer event to a node. Returns whether nothing canceled it.
+fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+    let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
+    let is_pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
+    let Ok(object) = cx.wrap(target) else { return true };
+    let moved = cx.world.input.pointer.get().unwrap_or((mouse.x, mouse.y));
+    let is_move = kind.ends_with("move");
+    let mut fields: Vec<(&'static str, Value)> = vec![
+        ("view", cx.world.window(cx.vm).global.into()),
+        ("clientX", mouse.x.into()),
+        ("clientY", mouse.y.into()),
+        ("screenX", mouse.x.into()),
+        ("screenY", mouse.y.into()),
+        ("movementX", if is_move { mouse.x - moved.0 } else { 0.0 }.into()),
+        ("movementY", if is_move { mouse.y - moved.1 } else { 0.0 }.into()),
+        ("buttons", u32::from(cx.world.input.buttons.get()).into()),
+    ];
+    fields.extend(modifier_fields(mouse.modifiers));
+    if is_pointer {
+        let mouse_type = cx.vm.new_string("mouse");
+        fields.extend([("pointerType", mouse_type), ("pointerId", 1.0.into()), ("isPrimary", Value::TRUE)]);
+        if cx.world.input.buttons.get() != 0 && kind.starts_with("pointer") {
+            fields.push(("pressure", 0.5.into()));
+        }
+    }
+    fields.extend(extra);
+    let interface = match kind {
+        "wheel" => "WheelEvent",
+        _ if is_pointer => "PointerEvent",
+        _ => "MouseEvent",
+    };
+    let event = events::create(cx, interface, kind, [!is_enter, !is_enter, !is_enter], &fields);
+    events::dispatch(cx, object, event)
+}
+
+/// A disabled control gets no clicks and hides them from what is around it.
+fn is_blocked(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    std::iter::once(node).chain(document.ancestors(node)).any(|n| document.is_disabled(n))
+}
+
+/// Finds what is under the mouse now, and tells what it left and entered.
+fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
+    let now = cx.world.document.borrow().interaction();
+    let old = now.hovered;
+    if old == new {
+        return;
+    }
+    cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
+    let chain = |cx: &Cx, node: Option<NodeId>| -> Vec<NodeId> {
+        let document = cx.world.document.borrow();
+        let all = node.into_iter().flat_map(|n| std::iter::once(n).chain(document.ancestors(n)));
+        all.filter(|n| document.element(*n).is_some()).collect()
+    };
+    let (left, entered) = (chain(cx, old), chain(cx, new));
+    let related = |cx: &mut Cx, node: Option<NodeId>| {
+        [("relatedTarget", node.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null))]
+    };
+    for kinds in [
+        ["pointerout", "pointerleave", "pointerover", "pointerenter"],
+        ["mouseout", "mouseleave", "mouseover", "mouseenter"],
+    ] {
+        if let Some(old) = old {
+            let fields = related(cx, new);
+            send(cx, old, kinds[0], mouse, &fields);
+            for node in left.iter().filter(|n| !entered.contains(n)) {
+                send(cx, *node, kinds[1], mouse, &fields);
+            }
+        }
+        if let Some(new) = new {
+            let fields = related(cx, old);
+            send(cx, new, kinds[2], mouse, &fields);
+            for node in entered.iter().rev().filter(|n| !left.contains(n)) {
+                send(cx, *node, kinds[3], mouse, &fields);
+            }
+        }
+    }
+}
+
+pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+    world.task(vm, |cx| {
+        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        hover(cx, mouse, target);
+        if let Some(target) = target
+            && cx.world.input.pointer.get() != Some((mouse.x, mouse.y))
+        {
+            let none = [("button", (-1.0).into())];
+            send(cx, target, "pointermove", mouse, &none);
+            if !is_blocked(cx, target) {
+                send(cx, target, "mousemove", mouse, &[]);
+            }
+        }
+        cx.world.input.pointer.set(Some((mouse.x, mouse.y)));
+    });
+}
+
+pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
+    let (x, y) = world.input.pointer.take().unwrap_or_default();
+    world.task(vm, |cx| hover(cx, Mouse { x, y, ..Mouse::default() }, None));
+}
+
+fn button_bit(button: u8) -> u16 {
+    [1, 4, 2].get(usize::from(button)).copied().unwrap_or(0)
+}
+
+/// `offset` is where in the text of a control the mouse is, if it is over one.
+pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
+    world.task(vm, |cx| {
+        let input = &cx.world.clone().input;
+        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        hover(cx, mouse, target);
+        input.pointer.set(Some((mouse.x, mouse.y)));
+        input.buttons.set(input.buttons.get() | button_bit(mouse.button));
+        let count = match input.last_click.get() {
+            Some((time, x, y, count))
+                if time.elapsed() < DOUBLE_CLICK
+                    && (x - mouse.x).abs() < 4.0
+                    && (y - mouse.y).abs() < 4.0 =>
+            {
+                count + 1
+            }
+            _ => 1,
+        };
+        input.last_click.set(Some((Instant::now(), mouse.x, mouse.y, count)));
+        let Some(target) = target else { return true };
+        input.pressed.borrow_mut().retain(|(button, _)| *button != mouse.button);
+        input.pressed.borrow_mut().push((mouse.button, target));
+        if mouse.button == 0 {
+            let now = cx.world.document.borrow().interaction();
+            cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(target), ..now });
+        }
+        let button = [("button", u32::from(mouse.button).into())];
+        let goes_on = send(cx, target, "pointerdown", mouse, &button);
+        // Canceling `pointerdown` also keeps the mouse events away.
+        let goes_on = goes_on
+            && !is_blocked(cx, target)
+            && send(cx, target, "mousedown", mouse, &[button[0], ("detail", count.into())]);
+        if goes_on && mouse.button == 0 {
+            press(cx, target, mouse, count, offset);
+        }
+        goes_on
+    })
+}
+
+/// Moves the focus, and the caret in a text control.
+fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u32>) {
+    let around: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        std::iter::once(target).chain(document.ancestors(target)).collect()
+    };
+    let new = around.into_iter().find(|n| focus::is_focusable(cx, *n));
+    // A label gives the focus to its control only once it is clicked.
+    let is_text = new.is_some_and(|n| is_text(cx, n));
+    focus::set(cx, new, is_text);
+    let (Some(node), true) = (new, is_text) else { return };
+    let text = forms::value(&cx.world.document.borrow(), node);
+    let at = offset.unwrap_or(length(&text)).min(length(&text));
+    let (start, end) = match count {
+        1 if mouse.modifiers.shift => {
+            let anchor = cx.world.input.anchor.get().unwrap_or(at);
+            (anchor.min(at), anchor.max(at))
+        }
+        1 => (at, at),
+        2 => word_around(&text, at),
+        _ => (0, length(&text)),
+    };
+    if !(count == 1 && mouse.modifiers.shift) {
+        cx.world.input.anchor.set(Some(start));
+    }
+    forms::select(cx, node, start, end);
+}
+
+fn is_text(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(Element::is_text_control)
+}
+
+/// The mouse moved with its button pressed, over this place in the text of the
+/// focused control.
+pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
+    world.task(vm, |cx| {
+        let focused = cx.world.document.borrow().interaction().focused;
+        if let Some(node) = focused.filter(|n| is_text(cx, *n)) {
+            let anchor = cx.world.input.anchor.get().unwrap_or(offset);
+            forms::select(cx, node, anchor.min(offset), anchor.max(offset));
+        }
+    });
+}
+
+pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+    world.task(vm, |cx| {
+        let input = &cx.world.clone().input;
+        input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
+        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        let count = input.last_click.get().map_or(1, |(.., count)| count);
+        let button = [("button", u32::from(mouse.button).into()), ("detail", count.into())];
+        if let Some(target) = target {
+            send(cx, target, "pointerup", mouse, &button[..1]);
+            if !is_blocked(cx, target) {
+                send(cx, target, "mouseup", mouse, &button);
+            }
+        }
+        let now = cx.world.document.borrow().interaction();
+        cx.world.document.borrow_mut().set_interaction(Interaction { active: None, ..now });
+        let pressed = {
+            let mut pressed = input.pressed.borrow_mut();
+            let at = pressed.iter().position(|(b, _)| *b == mouse.button);
+            at.map(|at| pressed.remove(at).1)
+        };
+        // A click is for what the mouse was over both times.
+        let clicked = pressed.zip(target).and_then(|(a, b)| {
+            let document = cx.world.document.borrow();
+            std::iter::once(a)
+                .chain(document.ancestors(a))
+                .find(|n| document.is_inclusive_descendant(b, *n) && document.element(*n).is_some())
+        });
+        let Some(clicked) = clicked.filter(|n| !is_blocked(cx, *n)) else { return };
+        match mouse.button {
+            0 => {
+                send(cx, clicked, "click", mouse, &button);
+                if count == 2 && cx.world.document.borrow().is_connected(clicked) {
+                    send(cx, clicked, "dblclick", mouse, &button);
+                }
+            }
+            2 => {
+                send(cx, clicked, "auxclick", mouse, &button);
+                send(cx, clicked, "contextmenu", mouse, &button);
+            }
+            _ => _ = send(cx, clicked, "auxclick", mouse, &button),
+        }
+    });
+}
+
+/// Returns whether the page may be scrolled.
+pub fn wheel_turned(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, x: f64, y: f64) -> bool {
+    world.task(vm, |cx| {
+        let Some(target) = cx.world.embedder.element_at(mouse.x, mouse.y) else { return true };
+        send(cx, target, "wheel", mouse, &[("deltaX", x.into()), ("deltaY", y.into())])
+    })
+}
+
+/// The number that `keyCode` had: <https://w3c.github.io/uievents/#legacy-key-models>
+fn key_code(key: &Key) -> u32 {
+    let mut chars = key.key.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return match c {
+            ';' | ':' => 186,
+            '=' | '+' => 187,
+            ',' | '<' => 188,
+            '-' | '_' => 189,
+            '.' | '>' => 190,
+            '/' | '?' => 191,
+            '`' | '~' => 192,
+            '[' | '{' => 219,
+            '\\' | '|' => 220,
+            ']' | '}' => 221,
+            '\'' | '"' => 222,
+            _ => match key.code.strip_prefix("Digit").and_then(|d| d.chars().next()) {
+                Some(digit) => digit.into(),
+                None => c.to_ascii_uppercase().into(),
+            },
+        };
+    }
+    match key.key.as_str() {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Shift" => 16,
+        "Control" => 17,
+        "Alt" => 18,
+        "Pause" => 19,
+        "CapsLock" => 20,
+        "Escape" => 27,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Insert" => 45,
+        "Delete" => 46,
+        "Meta" => 91,
+        other => other.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).map_or(0, |n| 111 + n),
+    }
+}
+
+fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
+    let focused = cx.world.document.borrow().interaction().focused;
+    let document = cx.world.window(cx.vm).document.get();
+    let target = focused.or_else(|| focus::active_in(cx, document)).unwrap_or(document);
+    let Ok(target) = cx.wrap(target) else { return true };
+    let code = if kind == "keypress" {
+        if key.key == "Enter" { 13 } else { key.key.chars().next().map_or(0, u32::from) }
+    } else {
+        key_code(key)
+    };
+    let mut fields = vec![
+        ("view", cx.world.window(cx.vm).global.into()),
+        ("key", cx.vm.new_string(&key.key)),
+        ("code", cx.vm.new_string(&key.code)),
+        ("repeat", key.repeat.into()),
+        ("keyCode", code.into()),
+        ("which", code.into()),
+    ];
+    if kind == "keypress" {
+        fields.push(("charCode", code.into()));
+    }
+    fields.extend(modifier_fields(key.modifiers));
+    let event = events::create(cx, "KeyboardEvent", kind, [true; 3], &fields);
+    events::dispatch(cx, target, event)
+}
+
+/// Returns whether the browser may still use the key, as nothing here did.
+pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
+    world.task(vm, |cx| {
+        if !send_key(cx, "keydown", key) {
+            return false;
+        }
+        let is_shortcut = key.modifiers.control || key.modifiers.meta;
+        let is_character = key.key.chars().count() == 1;
+        if (is_character || key.key == "Enter") && !is_shortcut && !send_key(cx, "keypress", key) {
+            return false;
+        }
+        !act(cx, key)
+    })
+}
+
+pub fn key_released(vm: &mut Vm, world: &Rc<World>, key: &Key) {
+    world.task(vm, |cx| {
+        let goes_on = send_key(cx, "keyup", key);
+        // The space bar presses a button when it is let go.
+        let focused = cx.world.document.borrow().interaction().focused;
+        if let Some(node) = focused.filter(|n| goes_on && key.key == " " && presses_with_space(cx, *n)) {
+            activation::click(cx, node);
+        }
+    });
+}
+
+fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    document.element(node).is_some_and(|e| {
+        e.is_html("button")
+            || e.is_html("summary")
+            || (e.is_html("input")
+                && matches!(e.input_type(), "checkbox" | "radio" | "submit" | "reset" | "button" | "image"))
+    })
+}
+
+/// What a key does by default. Returns whether it did anything.
+fn act(cx: &mut Cx, key: &Key) -> bool {
+    let is_shortcut = key.modifiers.control || key.modifiers.meta;
+    if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
+        let next = focus::next(cx, key.modifiers.shift);
+        focus::set(cx, next, true);
+        if let Some(next) = next {
+            if is_text(cx, next) {
+                forms::select(cx, next, 0, u32::MAX);
+            }
+            cx.world.embedder.reveal(next);
+        }
+        return true;
+    }
+    let Some(node) = cx.world.document.borrow().interaction().focused else { return false };
+    if is_text(cx, node) {
+        return edit(cx, node, key);
+    }
+    match key.key.as_str() {
+        "Enter" => {
+            let is_field = {
+                let document = cx.world.document.borrow();
+                document
+                    .element(node)
+                    .is_some_and(|e| e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio"))
+            };
+            if is_field {
+                submit_implicitly(cx, node);
+            } else if activation::has_behavior(cx, node) {
+                activation::click(cx, node);
+            } else {
+                return false;
+            }
+            true
+        }
+        " " => presses_with_space(cx, node),
+        "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
+        "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
+        _ => false,
+    }
+}
+
+/// Arrow keys go through the options of a list or a group of radio buttons.
+fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
+    let name = super::html_name(cx, node);
+    if name == "select" {
+        let (options, current) = {
+            let document = cx.world.document.borrow();
+            let options: Vec<NodeId> =
+                document.options(node).into_iter().filter(|n| !document.is_disabled(*n)).collect();
+            let current = document.selected_options(node).first().copied();
+            let at = current.and_then(|c| options.iter().position(|n| *n == c));
+            (options, at)
+        };
+        let next =
+            current.map_or(Some(0), |at| at.checked_add_signed(by)).and_then(|at| options.get(at).copied());
+        if let Some(next) = next {
+            forms::set_selected(cx, next, true);
+            activation::fire_input(cx, node);
+            events::fire_at(cx, node, "change", true, false);
+        }
+        return true;
+    }
+    let is_radio = mutation::attr(cx, node, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"));
+    if name != "input" || !is_radio {
+        return false;
+    }
+    let mut group = {
+        let document = cx.world.document.borrow();
+        let mut group = forms::radio_group(&document, node);
+        group.push(node);
+        group.sort_by(|a, b| document.compare(*a, *b));
+        group
+    };
+    group.retain(|n| focus::is_focusable(cx, *n));
+    if let Some(at) = group.iter().position(|n| *n == node) {
+        let next = (at as isize + by).rem_euclid(group.len() as isize) as usize;
+        focus::set(cx, Some(group[next]), true);
+        activation::click(cx, group[next]);
+    }
+    true
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#implicit-submission>
+fn submit_implicitly(cx: &mut Cx, node: NodeId) {
+    let (form, button, fields) = {
+        let document = cx.world.document.borrow();
+        let Some(form) = forms::owner(&document, node) else { return };
+        let controls = forms::listed_with_images(&document, form);
+        let is_submit = |e: &Element| {
+            (e.is_html("button")
+                && !e
+                    .attr("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")))
+                || (e.is_html("input") && matches!(e.input_type(), "submit" | "image"))
+        };
+        let button = controls.iter().copied().find(|n| document.element(*n).is_some_and(is_submit));
+        let is_field =
+            |n: &&NodeId| document.element(**n).is_some_and(|e| e.is_html("input") && e.is_text_control());
+        (form, button, controls.iter().filter(is_field).count())
+    };
+    match button {
+        Some(button) => activation::click(cx, button),
+        None if fields <= 1 => forms::try_submit(cx, form, None),
+        None => {}
+    }
+}
+
+// Editing text.
+
+fn word_around(text: &str, at: u32) -> (u32, u32) {
+    let units: Vec<char> = text.chars().flat_map(|c| std::iter::repeat_n(c, c.len_utf16())).collect();
+    let at = (at as usize).min(units.len().saturating_sub(1));
+    let Some(here) = units.get(at) else { return (0, 0) };
+    let kind = |c: &char| (c.is_alphanumeric() || *c == '_', c.is_whitespace());
+    let same = |c: &&char| kind(c) == kind(here);
+    let start = at - units[..at].iter().rev().take_while(same).count();
+    let end = at + units[at..].iter().take_while(same).count();
+    (start as u32, end as u32)
+}
+
+/// Marks that belong to the character before them.
+fn is_mark(c: char) -> bool {
+    matches!(u32::from(c), 0x300..=0x36F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0x200D)
+}
+
+/// The next place a caret can be, or the end of the next word.
+fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
+    let (before, after) = text.split_at(crate::dom::text::byte(text, at));
+    let chars: Vec<char> = if forward { after.chars().collect() } else { before.chars().rev().collect() };
+    let is_word = |c: &&char| c.is_alphanumeric() || **c == '_';
+    let count = if word {
+        let gap = chars.iter().take_while(|c| !is_word(c)).count();
+        gap + chars[gap..].iter().take_while(is_word).count()
+    } else if forward {
+        1 + chars.iter().skip(1).take_while(|c| is_mark(**c)).count()
+    } else {
+        1 + chars.iter().take_while(|c| is_mark(**c)).count()
+    };
+    let length: u32 = chars.iter().take(count).map(|c| c.len_utf16() as u32).sum();
+    if forward { at + length } else { at - length }
+}
+
+/// What a key does in a text control.
+fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
+    let (text, (start, end), is_area, readonly) = {
+        let document = cx.world.document.borrow();
+        let Some(element) = document.element(node) else { return false };
+        let selection = element.extra.as_ref().map_or((0, 0), |e| e.selection);
+        let text = forms::value(&document, node);
+        let limit = length(&text);
+        let selection = (selection.0.min(limit), selection.1.min(limit));
+        (text, selection, element.name == "textarea", element.attr("readonly").is_some())
+    };
+    let anchor = cx.world.input.anchor.get().filter(|a| *a == start || *a == end).unwrap_or(start);
+    let caret = if anchor == start { end } else { start };
+    let modifiers = key.modifiers;
+    let is_command = modifiers.meta || modifiers.control;
+    let by_word = modifiers.alt || modifiers.control;
+    let line_start = |at: u32| {
+        let offset = crate::dom::text::byte(&text, at);
+        text[..offset].rfind('\n').map_or(0, |n| length(&text[..=n]))
+    };
+    let line_end = |at: u32| {
+        let offset = crate::dom::text::byte(&text, at);
+        text[offset..].find('\n').map_or(length(&text), |n| at + length(&text[offset..offset + n]))
+    };
+    let collapse = start != end && !modifiers.shift && !is_command;
+    let target = match key.key.as_str() {
+        "ArrowLeft" if modifiers.meta => Some(line_start(caret)),
+        "ArrowRight" if modifiers.meta => Some(line_end(caret)),
+        "ArrowLeft" if collapse => Some(start),
+        "ArrowRight" if collapse => Some(end),
+        "ArrowLeft" => Some(step(&text, caret, false, by_word)),
+        "ArrowRight" => Some(step(&text, caret, true, by_word)),
+        "Home" => Some(line_start(caret)),
+        "End" => Some(line_end(caret)),
+        "ArrowUp" if !is_area || modifiers.meta => Some(0),
+        "ArrowDown" if !is_area || modifiers.meta => Some(length(&text)),
+        "ArrowUp" => {
+            let from = line_start(caret);
+            Some(if from == 0 { 0 } else { (line_start(from - 1) + caret - from).min(from - 1) })
+        }
+        "ArrowDown" => {
+            let (from, to) = (line_start(caret), line_end(caret));
+            Some(if to == length(&text) { to } else { (to + 1 + caret - from).min(line_end(to + 1)) })
+        }
+        _ => None,
+    };
+    if let Some(at) = target {
+        let anchor = if modifiers.shift { anchor } else { at };
+        cx.world.input.anchor.set(Some(anchor));
+        forms::select(cx, node, anchor.min(at), anchor.max(at));
+        return true;
+    }
+    if is_command && key.key.eq_ignore_ascii_case("a") {
+        cx.world.input.anchor.set(Some(0));
+        forms::select(cx, node, 0, u32::MAX);
+        return true;
+    }
+    match key.key.as_str() {
+        "Enter" if !is_area => {
+            commit(cx);
+            remember(cx);
+            submit_implicitly(cx, node);
+            true
+        }
+        _ if readonly => false,
+        "Backspace" | "Delete" => {
+            let forward = key.key == "Delete";
+            let (from, to) = if start != end {
+                (start, end)
+            } else if modifiers.meta && !forward {
+                (line_start(start), start)
+            } else {
+                let other = step(&text, start, forward, by_word);
+                (start.min(other), start.max(other))
+            };
+            let kind = match (forward, by_word) {
+                (true, true) => "deleteWordForward",
+                (true, false) => "deleteContentForward",
+                (false, true) => "deleteWordBackward",
+                (false, false) => "deleteContentBackward",
+            };
+            if from != to {
+                change(cx, node, (from, to), "", kind);
+            }
+            true
+        }
+        "Enter" => {
+            change(cx, node, (start, end), "\n", "insertLineBreak");
+            true
+        }
+        character if character.chars().count() == 1 && !is_command => {
+            change(cx, node, (start, end), character, "insertText");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Puts text where the caret is, as pasting does.
+pub fn insert_text(vm: &mut Vm, world: &Rc<World>, text: &str) {
+    world.task(vm, |cx| {
+        let Some(node) = cx.world.document.borrow().interaction().focused else { return };
+        let selection = {
+            let document = cx.world.document.borrow();
+            let element =
+                document.element(node).filter(|e| e.is_text_control() && e.attr("readonly").is_none());
+            element.map(|e| e.extra.as_ref().map_or((0, 0), |e| e.selection))
+        };
+        if let Some(selection) = selection {
+            change(cx, node, selection, text, "insertFromPaste");
+        }
+    });
+}
+
+/// The selected text of the focused control, for copying.
+pub fn selected_text(world: &World) -> Option<String> {
+    let document = world.document.borrow();
+    let node = document.interaction().focused?;
+    let element = document.element(node).filter(|e| e.is_text_control() && e.input_type() != "password")?;
+    let text = forms::value(&document, node);
+    let (start, end) = forms::selected_bytes(&text, element.extra.as_ref()?.selection);
+    text.get(start..end).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// Replaces a part of a control's value for the user.
+fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &str) {
+    let Ok(target) = cx.wrap(node) else { return };
+    let send = |cx: &mut Cx, name: &str, cancelable: bool| {
+        let data = if new.is_empty() || new == "\n" { Value::Null } else { cx.vm.new_string(new) };
+        let view = cx.world.window(cx.vm).global.into();
+        let fields = [("data", data), ("inputType", cx.vm.new_string(kind)), ("view", view)];
+        let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
+        events::dispatch(cx, target, event)
+    };
+    if !send(cx, "beforeinput", true) {
+        return;
+    }
+    {
+        let mut document = cx.world.document.borrow_mut();
+        let old = forms::value(&document, node);
+        let Some(element) = document.element_mut(node) else { return };
+        let limit = element.attr("maxlength").and_then(super::reflect::parse_integer);
+        let mut new =
+            if element.name == "input" { new.replace(['\n', '\r'], "") } else { new.replace("\r\n", "\n") };
+        if let Some(limit) = limit.and_then(|l| u32::try_from(l).ok()) {
+            let room = limit.saturating_sub(length(&old) - (end - start).min(length(&old)));
+            new = crate::dom::text::slice(&new, 0, room);
+        }
+        let caret = start + length(&new);
+        let text = crate::dom::text::replace(&old, start, end - start, &new);
+        let extra = element.extra_mut();
+        extra.value = Some(text);
+        extra.selection = (caret, caret);
+        cx.world.input.anchor.set(Some(caret));
+    }
+    let mut edited = cx.world.input.edited.borrow_mut();
+    if !edited.contains(&node) {
+        edited.push(node);
+    }
+    drop(edited);
+    send(cx, "input", false);
+}
+
+/// Remembers the value of the control that has the focus now.
+pub fn remember(cx: &Cx) {
+    let document = cx.world.document.borrow();
+    let focused = document.interaction().focused;
+    let text = focused.filter(|n| document.element(*n).is_some_and(Element::is_text_control));
+    *cx.world.input.before.borrow_mut() = text.map(|n| (n, forms::value(&document, n)));
+    cx.world.input.anchor.set(None);
+}
+
+/// Sends a `change` event if the user changed the control that had the focus.
+pub fn commit(cx: &mut Cx) {
+    let Some((node, before)) = cx.world.input.before.take() else { return };
+    let is_changed = {
+        let document = cx.world.document.borrow();
+        document.contains(node) && forms::value(&document, node) != before
+    };
+    if is_changed && cx.world.input.edited.borrow().contains(&node) {
+        events::fire_at(cx, node, "change", true, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carets_move_by_characters_and_words() {
+        let text = "ab e\u{301}\u{1F600} cd";
+        assert_eq!(step(text, 3, true, false), 5);
+        assert_eq!(step(text, 5, false, false), 3);
+        assert_eq!(step(text, 5, true, false), 7);
+        assert_eq!(step(text, 10, false, true), 8);
+        assert_eq!(step(text, 0, true, true), 2);
+        assert_eq!(step(text, 0, false, false), 0);
+        assert_eq!(word_around(text, 1), (0, 2));
+        assert_eq!(word_around("", 0), (0, 0));
+    }
+}

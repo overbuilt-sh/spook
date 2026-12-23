@@ -1,0 +1,230 @@
+//! A page without a browser: resources come from memory, and layout is made up.
+
+use spook_bindings::{
+    Embedder, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, World, open,
+};
+use spook_dom::{Document, NodeId};
+use spook_js::{Limits, Vm};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use url::Url;
+
+type Storage = Rc<RefCell<Vec<(String, String)>>>;
+
+thread_local! {
+    /// How often pages of this test collect garbage; see `Limits::stress_gc`.
+    pub static STRESS: Cell<u32> = const { Cell::new(0) };
+}
+
+#[derive(Default)]
+pub struct Host {
+    pub resources: RefCell<HashMap<String, (String, String)>>,
+    pub log: RefCell<Vec<String>>,
+    pub requests: RefCell<Vec<(u64, Request)>>,
+    pub seen: RefCell<Vec<Request>>,
+    pub navigations: RefCell<Vec<Navigation>>,
+    pub scroll: Cell<[f64; 2]>,
+    pub width: Cell<f64>,
+    pub under_mouse: Cell<Option<NodeId>>,
+    storage: RefCell<HashMap<(String, bool), Storage>>,
+    cookies: RefCell<Vec<String>>,
+}
+
+impl Embedder for Host {
+    fn console(&self, level: &str, message: &str) {
+        let line = if level == "log" { message.to_owned() } else { format!("{level}: {message}") };
+        self.log.borrow_mut().push(line);
+    }
+    fn request(&self, id: u64, request: Request) {
+        self.seen.borrow_mut().push(request.clone());
+        self.requests.borrow_mut().push((id, request));
+    }
+    fn cancel(&self, id: u64) {
+        self.requests.borrow_mut().retain(|(known, _)| *known != id);
+    }
+    fn navigate(&self, navigation: Navigation) {
+        self.navigations.borrow_mut().push(navigation);
+    }
+    fn wake_after(&self, _: Duration) {}
+    fn wake_for_frame(&self) {}
+    fn sheets_changed(&self) {}
+    fn has_pending_sheets(&self) -> bool {
+        false
+    }
+    fn sheet_state(&self, _: NodeId) -> Option<bool> {
+        Some(true)
+    }
+    fn viewport(&self) -> [f64; 2] {
+        [self.width.get(), 600.0]
+    }
+    fn device_pixel_ratio(&self) -> f64 {
+        2.0
+    }
+    fn boxes(&self, _: NodeId) -> Vec<Rect> {
+        vec![Rect { x: 10.0, y: 20.0, width: self.width.get() / 2.0, height: 50.0 }]
+    }
+    fn borders(&self, _: NodeId) -> [f64; 4] {
+        [1.0; 4]
+    }
+    fn scroll_size(&self, _: NodeId) -> [f64; 2] {
+        [100.0, 50.0]
+    }
+    fn page_size(&self) -> [f64; 2] {
+        [800.0, 2000.0]
+    }
+    fn scroll(&self) -> [f64; 2] {
+        self.scroll.get()
+    }
+    fn scroll_to(&self, x: f64, y: f64) -> bool {
+        self.scroll.replace([x, y]) != [x, y]
+    }
+    fn element_at(&self, _: f64, _: f64) -> Option<NodeId> {
+        self.under_mouse.get()
+    }
+    fn computed_value(&self, _: NodeId, _: Option<&str>, property: &str) -> Option<String> {
+        let value = match property {
+            "display" => "block",
+            "visibility" => "visible",
+            "position" => "static",
+            _ => "",
+        };
+        Some(value.to_owned())
+    }
+    fn custom_properties(&self, _: NodeId) -> Vec<String> {
+        Vec::new()
+    }
+    fn matches_media(&self, query: &str) -> bool {
+        query == "(min-width: 700px)" && self.width.get() >= 700.0
+    }
+    fn picture(&self, _: &Url) -> Picture {
+        Picture::Loaded(3, 4)
+    }
+    fn cookies(&self, _: &Url) -> String {
+        self.cookies.borrow().join("; ")
+    }
+    fn set_cookie(&self, _: &Url, cookie: &str) {
+        self.cookies.borrow_mut().push(cookie.split(';').next().unwrap_or("").to_owned());
+    }
+    fn storage(&self, origin: &str, session: bool) -> Storage {
+        self.storage.borrow_mut().entry((origin.to_owned(), session)).or_default().clone()
+    }
+    fn history_length(&self) -> usize {
+        1
+    }
+}
+
+pub struct Page {
+    pub vm: Vm,
+    pub world: Rc<World>,
+    pub host: Rc<Host>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.world.close();
+    }
+}
+
+#[allow(dead_code)]
+impl Page {
+    /// Opens a page at <https://example.org/dir/page.html>. Resources are given by
+    /// name, with what is in them.
+    pub fn new(markup: &str, resources: &[(&str, &str)]) -> Self {
+        let mut page = Self::start(markup, resources);
+        page.settle();
+        page
+    }
+
+    pub fn start(markup: &str, resources: &[(&str, &str)]) -> Self {
+        let host = Rc::new(Host::default());
+        host.width.set(800.0);
+        for (name, content) in resources {
+            let kind = match name.rsplit('.').next() {
+                Some("js") => "text/javascript",
+                Some("json") => "application/json",
+                _ => "text/plain",
+            };
+            let address = format!("https://example.org/dir/{name}");
+            host.resources.borrow_mut().insert(address, (kind.to_owned(), (*content).to_owned()));
+        }
+        let document = Rc::new(RefCell::new(Document::new()));
+        let limits = Limits { stress_gc: STRESS.get(), ..Limits::default() };
+        let (mut vm, world) = World::new(document, host.clone(), limits);
+        let origin = Origin {
+            url: Url::parse("https://example.org/dir/page.html").unwrap(),
+            referrer: String::new(),
+            content_type: "text/html".to_owned(),
+            encoding: "UTF-8".to_owned(),
+            last_modified: None,
+            state: None,
+        };
+        open(&mut vm, &world, origin, Some(markup));
+        Self { vm, world, host }
+    }
+
+    /// Runs until nothing is left to do but timers that are far away.
+    pub fn settle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < end, "the page does not settle: {:?}", self.host.log.borrow());
+            let requests = self.host.requests.take();
+            let answered = !requests.is_empty();
+            for (id, request) in requests {
+                let answer = self.answer(&request);
+                self.world.respond(&mut self.vm, id, Ok(answer));
+            }
+            let next = self.world.run(&mut self.vm, Duration::from_millis(50));
+            let had_frame = self.world.wants_frame();
+            self.world.run_frame(&mut self.vm);
+            match next {
+                _ if answered || had_frame => {}
+                Some(wait) if wait < Duration::from_millis(100) => std::thread::sleep(wait),
+                _ if self.world.is_busy() => {}
+                _ => return,
+            }
+        }
+    }
+
+    fn answer(&self, request: &Request) -> Response {
+        let known = self.host.resources.borrow().get(request.url.as_str()).cloned();
+        let status = if known.is_some() { 200 } else { 404 };
+        let (kind, body) = known.unwrap_or_default();
+        Response {
+            url: request.url.clone(),
+            redirected: false,
+            status,
+            status_text: String::new(),
+            headers: vec![("Content-Type".to_owned(), kind), ("X-Own".to_owned(), "1".to_owned())],
+            body: body.into_bytes(),
+            kind: ResponseKind::Basic,
+        }
+    }
+
+    /// Runs a script and returns what the console got from it, joined.
+    pub fn run(&mut self, source: &str) -> String {
+        self.host.log.borrow_mut().clear();
+        self.world.clone().task(&mut self.vm, |cx| {
+            let result = cx.vm.run_script(source, "test.js");
+            cx.check(result);
+        });
+        self.settle();
+        self.log()
+    }
+
+    /// The value of an expression as text.
+    pub fn eval(&mut self, expression: &str) -> String {
+        self.run(&format!("console.log(String({expression}))"))
+    }
+
+    pub fn log(&self) -> String {
+        self.host.log.borrow().join("\n")
+    }
+}
+
+/// What a page writes to the console while it loads.
+#[allow(dead_code)]
+pub fn output(markup: &str, resources: &[(&str, &str)]) -> String {
+    Page::new(markup, resources).log()
+}

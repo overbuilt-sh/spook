@@ -1,0 +1,420 @@
+//! <https://xhr.spec.whatwg.org/>
+
+use super::blob::{self, Blob};
+use super::body::{extract, parse_json, text_of};
+use super::headers;
+use crate::dom::events;
+use crate::embedder::{Credentials, Mode, Request, Response};
+use crate::html::structured_clone::new_buffer;
+use crate::webidl::Member::{Attr, Const, Get, Handler, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use url::Url;
+
+#[derive(Default)]
+struct Xhr {
+    state: Cell<u8>,
+    method: RefCell<String>,
+    url: RefCell<Option<Url>>,
+    headers: RefCell<headers::List>,
+    response: RefCell<Option<Response>>,
+    kind: RefCell<String>,
+    mime: RefCell<Option<String>>,
+    timeout: Cell<u32>,
+    credentials: Cell<bool>,
+    sent: Cell<bool>,
+    request: Cell<Option<u64>>,
+    upload: Cell<Value>,
+}
+
+impl State for Xhr {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.upload.get());
+    }
+}
+
+pub const XHR_TARGET: Interface = interface("XMLHttpRequestEventTarget").extends("EventTarget").members(&[
+    Handler("onloadstart"),
+    Handler("onprogress"),
+    Handler("onabort"),
+    Handler("onerror"),
+    Handler("onload"),
+    Handler("ontimeout"),
+    Handler("onloadend"),
+]);
+
+pub const XHR_UPLOAD: Interface = interface("XMLHttpRequestUpload").extends("XMLHttpRequestEventTarget");
+
+fn wrong_state<T>(cx: &mut Cx) -> JsResult<T> {
+    cx.throw("InvalidStateError", "The request is not in the right state for this")
+}
+
+pub const XHR: Interface = interface("XMLHttpRequest")
+    .extends("XMLHttpRequestEventTarget")
+    .constructor(0, |cx| {
+        let upload = cx.create("XMLHttpRequestUpload", ())?;
+        cx.construct(Xhr { upload: Cell::new(upload), ..Xhr::default() })
+    })
+    .members(&[
+        Const("UNSENT", 0.0),
+        Const("OPENED", 1.0),
+        Const("HEADERS_RECEIVED", 2.0),
+        Const("LOADING", 3.0),
+        Const("DONE", 4.0),
+        Handler("onreadystatechange"),
+        Get("readyState", |cx| Ok(u32::from(cx.state::<Xhr>()?.state.get()).into())),
+        Get("upload", |cx| Ok(cx.state::<Xhr>()?.upload.get())),
+        Method("open", 2, open),
+        Method("setRequestHeader", 2, |cx| {
+            let (name, value, xhr) = (cx.string(0)?, cx.string(1)?, cx.state::<Xhr>()?);
+            if xhr.state.get() != 1 || xhr.sent.get() {
+                return wrong_state(cx);
+            }
+            // The rules are those of the headers of a request.
+            let list = headers::object(cx, Vec::new(), headers::Guard::Request)?;
+            if let Some(list) = cx.state_of::<headers::Headers>(list) {
+                if let Err(spook_js::Error::Exception(_)) = list.append(cx, &name, &value) {
+                    return cx.throw("SyntaxError", "The header is not valid");
+                }
+                for (name, value) in list.list.take() {
+                    let mut known = xhr.headers.borrow_mut();
+                    match known.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                        Some((_, all)) => *all = format!("{all}, {value}"),
+                        None => known.push((name, value)),
+                    }
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+        Attr(
+            "timeout",
+            |cx| Ok(cx.state::<Xhr>()?.timeout.get().into()),
+            |cx| {
+                let timeout = cx.ulong(0)?;
+                cx.state::<Xhr>()?.timeout.set(timeout);
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "withCredentials",
+            |cx| Ok(cx.state::<Xhr>()?.credentials.get().into()),
+            |cx| {
+                let (value, xhr) = (cx.bool(0), cx.state::<Xhr>()?);
+                if xhr.state.get() > 1 || xhr.sent.get() {
+                    return wrong_state(cx);
+                }
+                xhr.credentials.set(value);
+                Ok(Value::Undefined)
+            },
+        ),
+        Method("send", 0, send),
+        Method("abort", 0, |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            if let Some(id) = xhr.request.take() {
+                cx.world.cancel(id);
+            }
+            let this = cx.this;
+            if (xhr.state.get() == 1 && xhr.sent.get()) || matches!(xhr.state.get(), 2 | 3) {
+                fail(cx, this, "abort");
+            }
+            if xhr.state.get() == 4 {
+                xhr.state.set(0);
+                xhr.response.take();
+            }
+            Ok(Value::Undefined)
+        }),
+        Get("responseURL", |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            let url = xhr.response.borrow().as_ref().map(|r| {
+                let mut url = r.url.clone();
+                url.set_fragment(None);
+                url.to_string()
+            });
+            cx.new_string(&url.unwrap_or_default())
+        }),
+        Get("status", |cx| {
+            let status = cx.state::<Xhr>()?.response.borrow().as_ref().map_or(0, |r| r.status);
+            Ok(u32::from(status).into())
+        }),
+        Get("statusText", |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            let text = xhr.response.borrow().as_ref().map(|r| r.status_text.clone()).unwrap_or_default();
+            cx.new_string(&text)
+        }),
+        Method("getResponseHeader", 1, |cx| {
+            let (name, xhr) = (cx.string(0)?, cx.state::<Xhr>()?);
+            let list = xhr.response.borrow().as_ref().map(shown_headers).unwrap_or_default();
+            cx.nullable(headers::get(&list, &name).as_deref())
+        }),
+        Method("getAllResponseHeaders", 0, |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            let list = xhr.response.borrow().as_ref().map(shown_headers).unwrap_or_default();
+            let lines: String = headers::sorted(&list).iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+            cx.new_string(&lines)
+        }),
+        Method("overrideMimeType", 1, |cx| {
+            let (kind, xhr) = (cx.string(0)?, cx.state::<Xhr>()?);
+            if xhr.state.get() >= 3 {
+                return wrong_state(cx);
+            }
+            *xhr.mime.borrow_mut() = Some(kind);
+            Ok(Value::Undefined)
+        }),
+        Attr(
+            "responseType",
+            |cx| {
+                let xhr = cx.state::<Xhr>()?;
+                let kind = xhr.kind.borrow().clone();
+                cx.new_string(&kind)
+            },
+            |cx| {
+                let (kind, xhr) = (cx.string(0)?, cx.state::<Xhr>()?);
+                if !matches!(kind.as_str(), "" | "arraybuffer" | "blob" | "document" | "json" | "text") {
+                    return Ok(Value::Undefined);
+                }
+                if xhr.state.get() >= 3 {
+                    return wrong_state(cx);
+                }
+                *xhr.kind.borrow_mut() = kind;
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("response", response),
+        Get("responseText", |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            if !matches!(xhr.kind.borrow().as_str(), "" | "text") {
+                return wrong_state(cx);
+            }
+            text(cx, &xhr)
+        }),
+        Get("responseXML", |cx| {
+            let xhr = cx.state::<Xhr>()?;
+            match xhr.kind.borrow().as_str() {
+                "" => {
+                    let is_html = kind_of(&xhr).starts_with("text/html");
+                    if is_html { Ok(Value::Null) } else { document(cx, &xhr) }
+                }
+                "document" => document(cx, &xhr),
+                _ => wrong_state(cx),
+            }
+        }),
+    ]);
+
+fn shown_headers(response: &Response) -> headers::List {
+    let is_shown = |n: &str| !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2");
+    response.headers.iter().filter(|(n, _)| is_shown(n)).cloned().collect()
+}
+
+fn open(cx: &mut Cx) -> JsResult {
+    let (method, address, xhr) = (cx.string(0)?, cx.string(1)?, cx.state::<Xhr>()?);
+    if !headers::is_token(&method) {
+        return cx.throw("SyntaxError", "The method is not valid");
+    }
+    if headers::is_forbidden_method(&method) {
+        return cx.throw("SecurityError", "The method is not allowed");
+    }
+    let document = cx.world.window(cx.vm).document.get();
+    let Some(url) = cx.world.resolve(document, &address) else {
+        return cx.throw("SyntaxError", "The address is not valid");
+    };
+    if cx.arg_count() > 2 && !cx.bool(2) {
+        return cx.throw("InvalidAccessError", "Only asynchronous requests are supported");
+    }
+    if let Some(id) = xhr.request.take() {
+        cx.world.cancel(id);
+    }
+    let upper = method.to_ascii_uppercase();
+    let is_known = matches!(upper.as_str(), "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT");
+    *xhr.method.borrow_mut() = if is_known { upper } else { method };
+    *xhr.url.borrow_mut() = Some(url);
+    xhr.headers.borrow_mut().clear();
+    xhr.response.take();
+    if let Some(platform) = cx.platform() {
+        platform.cache.borrow_mut().retain(|(name, _)| !name.starts_with("response"));
+    }
+    xhr.sent.set(false);
+    if xhr.state.replace(1) != 1 {
+        let this = cx.this;
+        events::fire(cx, this, "readystatechange", false, false);
+    }
+    Ok(Value::Undefined)
+}
+
+fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: usize) {
+    let fields =
+        [("lengthComputable", (total > 0).into()), ("loaded", loaded.into()), ("total", total.into())];
+    let event = events::create(cx, "ProgressEvent", kind, [false; 3], &fields);
+    events::dispatch(cx, target, event);
+}
+
+fn send(cx: &mut Cx) -> JsResult {
+    let xhr = cx.state::<Xhr>()?;
+    let url = xhr.url.borrow().clone();
+    let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get()) else { return wrong_state(cx) };
+    let document = cx.world.window(cx.vm).document.get();
+    let client = cx.world.info(document).url.borrow().clone();
+    let mut request = Request::get(url, client);
+    request.method.clone_from(&xhr.method.borrow());
+    request.headers.clone_from(&xhr.headers.borrow());
+    request.mode = Mode::Cors;
+    request.credentials = if xhr.credentials.get() { Credentials::Include } else { Credentials::SameOrigin };
+    let data = cx.arg(0);
+    if !data.is_nullish() && !matches!(request.method.as_str(), "GET" | "HEAD") {
+        let is_document = cx.is(data, "Document");
+        let (bytes, kind) = if is_document {
+            let markup = cx.vm.builtin("XMLSerializer")?;
+            let serializer = cx.vm.construct_object(markup, &[])?;
+            let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
+            let text = cx.vm.call(method, serializer, &[data])?;
+            (cx.text(text)?.into_bytes(), Some("application/xml;charset=UTF-8".to_owned()))
+        } else {
+            extract(cx, data)?
+        };
+        if let Some(kind) = kind.filter(|_| headers::get(&request.headers, "content-type").is_none()) {
+            request.headers.push(("Content-Type".to_owned(), kind));
+        }
+        request.body = Some(bytes);
+    }
+    let size = request.body.as_ref().map_or(0, Vec::len);
+    xhr.sent.set(true);
+    let (this, upload) = (cx.this, xhr.upload.get());
+    progress(cx, this, "loadstart", 0, 0);
+    if size > 0 {
+        progress(cx, upload, "loadstart", 0, size);
+    }
+    // A listener may have changed its mind.
+    if xhr.state.get() != 1 || !xhr.sent.get() {
+        return Ok(Value::Undefined);
+    }
+    let id = cx.world.request(request, vec![this], false, move |cx, values, result| {
+        let Some(xhr) = cx.state_of::<Xhr>(values[0]) else { return };
+        if !xhr.sent.get() || xhr.request.take().is_none() {
+            return;
+        }
+        match result {
+            Ok(response) => receive(cx, values[0], response, size),
+            Err(_) => fail(cx, values[0], "error"),
+        }
+    });
+    xhr.request.set(Some(id));
+    if xhr.timeout.get() > 0 {
+        let expire = cx.vm.new_function_from("", 0, move |vm, call| {
+            let this = call.arg(vm, 0);
+            if let Some(world) = crate::webidl::world_of(vm) {
+                let cx = &mut Cx::new(vm, &world);
+                let xhr = cx.state_of::<Xhr>(this).filter(|xhr| xhr.request.get() == Some(id));
+                if let Some(xhr) = xhr {
+                    xhr.request.set(None);
+                    cx.world.cancel(id);
+                    fail(cx, this, "timeout");
+                }
+            }
+            Ok(Value::Undefined)
+        });
+        crate::html::timers::start(cx, expire.into(), vec![this], xhr.timeout.get().into(), false);
+    }
+    Ok(Value::Undefined)
+}
+
+fn receive(cx: &mut Cx, this: Value, response: Response, uploaded: usize) {
+    let Some(xhr) = cx.state_of::<Xhr>(this) else { return };
+    if uploaded > 0 {
+        for kind in ["progress", "load", "loadend"] {
+            progress(cx, xhr.upload.get(), kind, uploaded, uploaded);
+        }
+    }
+    let size = response.body.len();
+    let total = response.header("content-length").map_or(0, |_| size);
+    *xhr.response.borrow_mut() = Some(response);
+    for state in [2, 3] {
+        xhr.state.set(state);
+        events::fire(cx, this, "readystatechange", false, false);
+        // It was aborted, or opened again.
+        if xhr.state.get() != state {
+            return;
+        }
+    }
+    progress(cx, this, "progress", size, total);
+    if xhr.state.get() != 3 {
+        return;
+    }
+    xhr.state.set(4);
+    xhr.sent.set(false);
+    events::fire(cx, this, "readystatechange", false, false);
+    for kind in ["load", "loadend"] {
+        progress(cx, this, kind, size, total);
+    }
+}
+
+/// <https://xhr.spec.whatwg.org/#request-error-steps>
+fn fail(cx: &mut Cx, this: Value, kind: &str) {
+    let Some(xhr) = cx.state_of::<Xhr>(this) else { return };
+    xhr.state.set(4);
+    xhr.sent.set(false);
+    xhr.response.take();
+    events::fire(cx, this, "readystatechange", false, false);
+    for kind in [kind, "loadend"] {
+        progress(cx, this, kind, 0, 0);
+    }
+}
+
+/// The type of what came.
+fn kind_of(xhr: &Xhr) -> String {
+    let given = xhr.mime.borrow().clone();
+    let sent = || Some(xhr.response.borrow().as_ref()?.header("content-type")?.to_owned());
+    given.or_else(sent).unwrap_or_else(|| "text/xml".to_owned()).to_ascii_lowercase()
+}
+
+fn body(xhr: &Xhr) -> Option<Vec<u8>> {
+    xhr.response.borrow().as_ref().map(|r| r.body.clone())
+}
+
+fn text(cx: &mut Cx, xhr: &Xhr) -> JsResult {
+    let bytes = body(xhr).filter(|_| xhr.state.get() >= 3).unwrap_or_default();
+    let kind = kind_of(xhr);
+    let label = kind.split_once("charset=").map(|(_, label)| label.trim_matches('"').to_owned());
+    let text = match label {
+        Some(label) if !label.starts_with("utf-8") => spook_html::decode(&bytes, Some(&label)),
+        _ => text_of(&bytes),
+    };
+    cx.new_string(&text)
+}
+
+fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
+    let Some(bytes) = body(xhr).filter(|_| xhr.state.get() == 4) else { return Ok(Value::Null) };
+    let kind = kind_of(xhr);
+    let essence = kind.split(';').next().unwrap_or("").trim().to_owned();
+    if essence != "text/html"
+        && essence != "text/xml"
+        && essence != "application/xml"
+        && !essence.ends_with("+xml")
+    {
+        return Ok(Value::Null);
+    }
+    cx.cached("responseDocument", |cx| {
+        let parser = cx.vm.builtin("DOMParser")?;
+        let parser = cx.vm.construct_object(parser, &[])?;
+        let parse = cx.vm.builtin("DOMParser.prototype.parseFromString")?;
+        let (text, kind) = (cx.vm.new_string(&text_of(&bytes)), cx.vm.new_string(&essence));
+        cx.vm.call(parse, parser, &[text, kind])
+    })
+}
+
+fn response(cx: &mut Cx) -> JsResult {
+    let xhr = cx.state::<Xhr>()?;
+    let kind = xhr.kind.borrow().clone();
+    if matches!(kind.as_str(), "" | "text") {
+        return text(cx, &xhr);
+    }
+    let Some(bytes) = body(&xhr).filter(|_| xhr.state.get() == 4) else { return Ok(Value::Null) };
+    match kind.as_str() {
+        "document" => document(cx, &xhr),
+        "arraybuffer" => cx.cached("response", |cx| new_buffer(cx, bytes)),
+        "blob" => cx.cached("response", |cx| {
+            blob::object(cx, Blob { bytes: bytes.into(), kind: kind_of(&xhr), ..Blob::default() })
+        }),
+        // What is not valid is null.
+        _ => cx.cached("response", |cx| Ok(parse_json(cx, &bytes).unwrap_or(Value::Null))),
+    }
+}

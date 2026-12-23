@@ -1,0 +1,930 @@
+//! <https://dom.spec.whatwg.org/#ranges> and
+//! <https://w3c.github.io/selection-api/>
+
+use super::{mutation, text};
+use crate::embedder::Rect;
+use crate::webidl::Member::{Const, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use crate::world::World;
+use spook_dom::{Document, NodeData, NodeId};
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+pub type Point = (NodeId, u32);
+
+pub struct LiveRange {
+    pub start: Cell<Point>,
+    pub end: Cell<Point>,
+}
+
+/// What a `Range` object holds.
+pub struct RangeState {
+    pub live: Rc<LiveRange>,
+    world: Rc<World>,
+}
+
+impl State for RangeState {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.world.trace_tree(self.live.start.get().0, tracer);
+        self.world.trace_tree(self.live.end.get().0, tracer);
+    }
+}
+
+struct StaticRange {
+    start: Point,
+    end: Point,
+    world: Rc<World>,
+}
+
+impl State for StaticRange {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.world.trace_tree(self.start.0, tracer);
+        self.world.trace_tree(self.end.0, tracer);
+    }
+}
+
+fn point(cx: &mut Cx, end: bool) -> JsResult<Point> {
+    if let Some(range) = cx.state_of::<RangeState>(cx.this) {
+        return Ok(if end { range.live.end.get() } else { range.live.start.get() });
+    }
+    let range = cx.state::<StaticRange>()?;
+    Ok(if end { range.end } else { range.start })
+}
+
+pub const ABSTRACT_RANGE: Interface = interface("AbstractRange").members(&[
+    Get("startContainer", |cx| {
+        let (node, _) = point(cx, false)?;
+        cx.wrap(node)
+    }),
+    Get("startOffset", |cx| Ok(f64::from(point(cx, false)?.1).into())),
+    Get("endContainer", |cx| {
+        let (node, _) = point(cx, true)?;
+        cx.wrap(node)
+    }),
+    Get("endOffset", |cx| Ok(f64::from(point(cx, true)?.1).into())),
+    Get("collapsed", |cx| Ok((point(cx, false)? == point(cx, true)?).into())),
+]);
+
+pub const STATIC_RANGE: Interface = interface("StaticRange").extends("AbstractRange").constructor(1, |cx| {
+    let dict = cx.dict(0)?;
+    let mut read = |container: &str, offset: &str| {
+        let node = cx.member(dict, container)?.and_then(|v| cx.node_of(v));
+        let offset = cx.member(dict, offset)?;
+        let (Some(node), Some(offset)) = (node, offset) else {
+            return cx.type_error("The range needs a start and an end");
+        };
+        let kind = super::node::node_type(cx.world.document.borrow().data(node));
+        if matches!(kind, 2 | 10) {
+            return cx.throw("InvalidNodeTypeError", "A range cannot be in this node");
+        }
+        Ok((node, cx.vm.to_uint32(offset)?))
+    };
+    let (end, start) = (read("endContainer", "endOffset")?, read("startContainer", "startOffset")?);
+    let world = cx.world.clone();
+    cx.construct(StaticRange { start, end, world })
+});
+
+pub const RANGE: Interface = interface("Range")
+    .extends("AbstractRange")
+    .constructor(0, |cx| {
+        let document = cx.world.window(cx.vm).document.get();
+        let state = new_state(cx, (document, 0), (document, 0));
+        cx.construct(state)
+    })
+    .members(&[
+        Const("START_TO_START", 0.0),
+        Const("START_TO_END", 1.0),
+        Const("END_TO_END", 2.0),
+        Const("END_TO_START", 3.0),
+        Get("commonAncestorContainer", |cx| {
+            let range = this(cx)?;
+            let node = common_ancestor(&cx.world.document.borrow(), &range);
+            cx.wrap(node)
+        }),
+        Method("setStart", 2, |cx| {
+            let point = boundary(cx)?;
+            set_start(cx, point)
+        }),
+        Method("setEnd", 2, |cx| {
+            let point = boundary(cx)?;
+            set_end(cx, point)
+        }),
+        Method("setStartBefore", 1, |cx| {
+            let (parent, index) = around(cx)?;
+            set_start(cx, (parent, index))
+        }),
+        Method("setStartAfter", 1, |cx| {
+            let (parent, index) = around(cx)?;
+            set_start(cx, (parent, index + 1))
+        }),
+        Method("setEndBefore", 1, |cx| {
+            let (parent, index) = around(cx)?;
+            set_end(cx, (parent, index))
+        }),
+        Method("setEndAfter", 1, |cx| {
+            let (parent, index) = around(cx)?;
+            set_end(cx, (parent, index + 1))
+        }),
+        Method("collapse", 0, |cx| {
+            let range = this(cx)?;
+            if cx.bool(0) {
+                range.end.set(range.start.get())
+            } else {
+                range.start.set(range.end.get())
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("selectNode", 1, |cx| {
+            let (parent, index) = around(cx)?;
+            let range = this(cx)?;
+            range.start.set((parent, index));
+            range.end.set((parent, index + 1));
+            Ok(Value::Undefined)
+        }),
+        Method("selectNodeContents", 1, |cx| {
+            let (range, node) = (this(cx)?, cx.node(0)?);
+            if matches!(cx.world.document.borrow().data(node), Some(NodeData::Doctype { .. })) {
+                return cx.throw("InvalidNodeTypeError", "A range cannot be in a document type");
+            }
+            range.start.set((node, 0));
+            range.end.set((node, length(&cx.world.document.borrow(), node)));
+            Ok(Value::Undefined)
+        }),
+        Method("compareBoundaryPoints", 2, |cx| {
+            let range = this(cx)?;
+            let how = cx.vm.to_number(cx.arg(0))?;
+            let how = cx.vm.to_uint32(how.into())? & 0xFFFF;
+            let Some(other) = cx.state_of::<RangeState>(cx.arg(1)).map(|r| r.live.clone()) else {
+                return cx.type_error("The argument is not a Range");
+            };
+            let (own, their) = match how {
+                0 => (range.start.get(), other.start.get()),
+                1 => (range.end.get(), other.start.get()),
+                2 => (range.end.get(), other.end.get()),
+                3 => (range.start.get(), other.end.get()),
+                _ => return cx.throw("NotSupportedError", "There is no such way to compare"),
+            };
+            let document = cx.world.document.borrow();
+            if document.root_of(own.0) != document.root_of(their.0) {
+                drop(document);
+                return cx.throw("WrongDocumentError", "The ranges are not in the same tree");
+            }
+            Ok(f64::from(compare(&document, own, their) as i8).into())
+        }),
+        Method("deleteContents", 0, |cx| {
+            let range = this(cx)?;
+            extract(cx, &range, Extract::Delete)?;
+            Ok(Value::Undefined)
+        }),
+        Method("extractContents", 0, |cx| {
+            let range = this(cx)?;
+            let fragment = extract(cx, &range, Extract::Take)?;
+            cx.wrap_opt(fragment)
+        }),
+        Method("cloneContents", 0, |cx| {
+            let range = this(cx)?;
+            let fragment = extract(cx, &range, Extract::Copy)?;
+            cx.wrap_opt(fragment)
+        }),
+        Method("insertNode", 1, |cx| {
+            let (range, node) = (this(cx)?, cx.node(0)?);
+            insert_node(cx, &range, node)?;
+            Ok(Value::Undefined)
+        }),
+        Method("surroundContents", 1, |cx| {
+            let (range, node) = (this(cx)?, cx.node(0)?);
+            {
+                let document = cx.world.document.borrow();
+                // Whether anything but text is only partly in the range.
+                let partly = |a: NodeId, b: NodeId| {
+                    std::iter::once(a).chain(document.ancestors(a)).any(|n| {
+                        !document.is_inclusive_descendant(b, n)
+                            && !matches!(document.data(n), Some(NodeData::Text(_) | NodeData::CData(_)))
+                    })
+                };
+                let (start, end) = (range.start.get().0, range.end.get().0);
+                if partly(start, end) || partly(end, start) {
+                    drop(document);
+                    return cx.throw("InvalidStateError", "The range cuts through an element");
+                }
+                let kind = super::node::node_type(document.data(node));
+                if matches!(kind, 9..=11) {
+                    drop(document);
+                    return cx.throw("InvalidNodeTypeError", "This node cannot go around others");
+                }
+            }
+            let fragment = extract(cx, &range, Extract::Take)?;
+            if cx.world.document.borrow().first_child(node).is_some() {
+                mutation::replace_all(cx, node, None);
+            }
+            insert_node(cx, &range, node)?;
+            if let Some(fragment) = fragment {
+                mutation::pre_insert(cx, node, fragment, None)?;
+            }
+            let (parent, index) = {
+                let document = cx.world.document.borrow();
+                (document.parent(node), document.index_of(node))
+            };
+            if let Some(parent) = parent {
+                range.start.set((parent, index));
+                range.end.set((parent, index + 1));
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("cloneRange", 0, |cx| {
+            let range = this(cx)?;
+            create(cx, range.start.get(), range.end.get())
+        }),
+        Method("detach", 0, |_| Ok(Value::Undefined)),
+        Method("isPointInRange", 2, |cx| {
+            let range = this(cx)?;
+            let node = cx.node(0)?;
+            let same = {
+                let document = cx.world.document.borrow();
+                document.root_of(node) == document.root_of(range.start.get().0)
+            };
+            if !same {
+                return Ok(Value::FALSE);
+            }
+            let point = boundary(cx)?;
+            let document = cx.world.document.borrow();
+            let inside = compare(&document, point, range.start.get()) != Ordering::Less
+                && compare(&document, point, range.end.get()) != Ordering::Greater;
+            Ok(inside.into())
+        }),
+        Method("comparePoint", 2, |cx| {
+            let range = this(cx)?;
+            let node = cx.node(0)?;
+            let same = {
+                let document = cx.world.document.borrow();
+                document.root_of(node) == document.root_of(range.start.get().0)
+            };
+            if !same {
+                return cx.throw("WrongDocumentError", "The node is in another tree");
+            }
+            let point = boundary(cx)?;
+            let document = cx.world.document.borrow();
+            let place = if compare(&document, point, range.start.get()) == Ordering::Less {
+                -1.0
+            } else if compare(&document, point, range.end.get()) == Ordering::Greater {
+                1.0
+            } else {
+                0.0
+            };
+            Ok(place.into())
+        }),
+        Method("intersectsNode", 1, |cx| {
+            let (range, node) = (this(cx)?, cx.node(0)?);
+            let document = cx.world.document.borrow();
+            if document.root_of(node) != document.root_of(range.start.get().0) {
+                return Ok(Value::FALSE);
+            }
+            let Some(parent) = document.parent(node) else { return Ok(Value::TRUE) };
+            let index = document.index_of(node);
+            let intersects = compare(&document, (parent, index), range.end.get()) == Ordering::Less
+                && compare(&document, (parent, index + 1), range.start.get()) == Ordering::Greater;
+            Ok(intersects.into())
+        }),
+        Method("toString", 0, |cx| {
+            let range = this(cx)?;
+            let text = to_text(&cx.world.document.borrow(), &range);
+            cx.new_string(&text)
+        }),
+        Method("createContextualFragment", 1, crate::html::parsing::contextual_fragment),
+        Method("getClientRects", 0, |cx| {
+            let rects = rects(cx)?;
+            crate::cssom::view::rect_list(cx, &rects)
+        }),
+        Method("getBoundingClientRect", 0, |cx| {
+            let rects = rects(cx)?;
+            let rect = crate::cssom::view::union(&rects);
+            crate::cssom::view::new_rect(cx, rect)
+        }),
+    ]);
+
+fn new_state(cx: &mut Cx, start: Point, end: Point) -> RangeState {
+    let live = Rc::new(LiveRange { start: Cell::new(start), end: Cell::new(end) });
+    cx.world.ranges.borrow_mut().push(Rc::downgrade(&live));
+    RangeState { live, world: cx.world.clone() }
+}
+
+pub fn create(cx: &mut Cx, start: Point, end: Point) -> JsResult {
+    let state = new_state(cx, start, end);
+    cx.create("Range", state)
+}
+
+pub fn this(cx: &mut Cx) -> JsResult<Rc<LiveRange>> {
+    Ok(cx.state::<RangeState>()?.live.clone())
+}
+
+/// <https://dom.spec.whatwg.org/#concept-node-length>
+pub fn length(document: &Document, node: NodeId) -> u32 {
+    match document.data(node) {
+        Some(NodeData::Doctype { .. } | NodeData::Attribute { .. }) | None => 0,
+        Some(NodeData::Text(t) | NodeData::CData(t) | NodeData::Comment(t)) => text::length(t),
+        Some(NodeData::ProcessingInstruction { data, .. }) => text::length(data),
+        Some(_) => document.children(node).count() as u32,
+    }
+}
+
+/// The node and offset in the first two arguments.
+fn boundary(cx: &mut Cx) -> JsResult<Point> {
+    let (node, offset) = (cx.node(0)?, cx.ulong(1)?);
+    check_point(cx, node, offset)?;
+    Ok((node, offset))
+}
+
+pub fn check_point(cx: &mut Cx, node: NodeId, offset: u32) -> JsResult<()> {
+    let (is_doctype, length) = {
+        let document = cx.world.document.borrow();
+        (matches!(document.data(node), Some(NodeData::Doctype { .. })), length(&document, node))
+    };
+    if is_doctype {
+        return cx.throw("InvalidNodeTypeError", "A range cannot be in a document type");
+    }
+    if offset > length {
+        return cx.throw("IndexSizeError", "The offset is larger than the length of the node");
+    }
+    Ok(())
+}
+
+/// The parent and index of the node in the first argument.
+fn around(cx: &mut Cx) -> JsResult<Point> {
+    let node = cx.node(0)?;
+    let place = {
+        let document = cx.world.document.borrow();
+        document.parent(node).map(|parent| (parent, document.index_of(node)))
+    };
+    match place {
+        Some(place) => Ok(place),
+        None => cx.throw("InvalidNodeTypeError", "The node has no parent"),
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#concept-range-bp-position>
+pub fn compare(document: &Document, a: Point, b: Point) -> Ordering {
+    if a.0 == b.0 {
+        return a.1.cmp(&b.1);
+    }
+    // The child of `outer` that the inner node is in.
+    let child_towards = |outer: NodeId, inner: NodeId| {
+        std::iter::once(inner).chain(document.ancestors(inner)).find(|n| document.parent(*n) == Some(outer))
+    };
+    if let Some(child) = child_towards(a.0, b.0) {
+        return if document.index_of(child) < a.1 { Ordering::Greater } else { Ordering::Less };
+    }
+    if let Some(child) = child_towards(b.0, a.0) {
+        return if document.index_of(child) < b.1 { Ordering::Less } else { Ordering::Greater };
+    }
+    document.compare(a.0, b.0)
+}
+
+fn set_start(cx: &mut Cx, point: Point) -> JsResult {
+    let range = this(cx)?;
+    let document = cx.world.document.borrow();
+    if document.root_of(point.0) != document.root_of(range.start.get().0)
+        || compare(&document, point, range.end.get()) == Ordering::Greater
+    {
+        range.end.set(point);
+    }
+    range.start.set(point);
+    Ok(Value::Undefined)
+}
+
+fn set_end(cx: &mut Cx, point: Point) -> JsResult {
+    let range = this(cx)?;
+    let document = cx.world.document.borrow();
+    if document.root_of(point.0) != document.root_of(range.start.get().0)
+        || compare(&document, point, range.start.get()) == Ordering::Less
+    {
+        range.start.set(point);
+    }
+    range.end.set(point);
+    Ok(Value::Undefined)
+}
+
+fn common_ancestor(document: &Document, range: &LiveRange) -> NodeId {
+    let (start, end) = (range.start.get().0, range.end.get().0);
+    std::iter::once(start)
+        .chain(document.ancestors(start))
+        .find(|n| document.is_inclusive_descendant(end, *n))
+        .unwrap_or(start)
+}
+
+fn is_text(document: &Document, node: NodeId) -> bool {
+    matches!(document.data(node), Some(NodeData::Text(_) | NodeData::CData(_)))
+}
+
+pub fn to_text(document: &Document, range: &LiveRange) -> String {
+    let ((start, from), (end, to)) = (range.start.get(), range.end.get());
+    let own = |node: NodeId| document.text(node).unwrap_or("");
+    if start == end && is_text(document, start) {
+        return text::slice(own(start), from, to.saturating_sub(from));
+    }
+    let mut out = String::new();
+    if is_text(document, start) {
+        out += &text::slice(own(start), from, u32::MAX - from);
+    }
+    for node in contained(document, range) {
+        out += if is_text(document, node) { own(node) } else { "" };
+    }
+    if is_text(document, end) {
+        out += &text::slice(own(end), 0, to);
+    }
+    out
+}
+
+/// Every node that is completely in the range.
+fn contained<'a>(document: &'a Document, range: &LiveRange) -> impl Iterator<Item = NodeId> + 'a {
+    let (start, end) = (range.start.get(), range.end.get());
+    let first = match document.children(start.0).nth(start.1 as usize) {
+        Some(child) => Some(child),
+        None => document.next_outside(start.0),
+    };
+    // The first node after all that are in the range.
+    let last = match document.children(end.0).nth(end.1 as usize) {
+        Some(child) => Some(child),
+        None if document.first_child(end.0).is_some() => document.next_outside(end.0),
+        None => Some(end.0),
+    };
+    std::iter::successors(first, |n| document.next_in_tree(*n))
+        .take_while(move |n| Some(*n) != last)
+        // Those around the end are only partly in it.
+        .filter(move |n| !document.is_inclusive_descendant(end.0, *n))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extract {
+    Delete,
+    Take,
+    Copy,
+}
+
+/// <https://dom.spec.whatwg.org/#concept-range-extract>, and the similar
+/// algorithms that delete or copy.
+fn extract(cx: &mut Cx, range: &LiveRange, how: Extract) -> JsResult<Option<NodeId>> {
+    let (start, end) = (range.start.get(), range.end.get());
+    let fragment = (how != Extract::Delete).then(|| mutation::create_in(cx, start.0, NodeData::Fragment));
+    if start == end {
+        return Ok(fragment);
+    }
+    if how != Extract::Delete {
+        let has_doctype = {
+            let document = cx.world.document.borrow();
+            let ancestor = common_ancestor(&document, range);
+
+            contained(&document, range).any(|n| {
+                document.parent(n) == Some(ancestor)
+                    && matches!(document.data(n), Some(NodeData::Doctype { .. }))
+            })
+        };
+        if has_doctype {
+            return cx.throw("HierarchyRequestError", "A document type cannot be moved");
+        }
+    }
+    // Where the range ends up.
+    let after = {
+        let document = cx.world.document.borrow();
+        if document.is_inclusive_descendant(end.0, start.0) {
+            start
+        } else {
+            let mut reference = start.0;
+            while let Some(parent) = document.parent(reference) {
+                if document.is_inclusive_descendant(end.0, parent) {
+                    break;
+                }
+                reference = parent;
+            }
+            document.parent(reference).map_or(start, |parent| (parent, document.index_of(reference) + 1))
+        }
+    };
+    extract_into(cx, start, end, fragment, how)?;
+    if how != Extract::Copy {
+        range.start.set(after);
+        range.end.set(after);
+    }
+    Ok(fragment)
+}
+
+/// Takes what is between two points into `fragment`. Goes one level deeper for
+/// each element that is cut, which the depth of the tree limits.
+fn extract_into(
+    cx: &mut Cx,
+    start: Point,
+    end: Point,
+    fragment: Option<NodeId>,
+    how: Extract,
+) -> JsResult<()> {
+    let is_data = |cx: &Cx, n: NodeId| mutation::character_data(cx, n).is_some();
+    // Copies part of some text, and removes it.
+    let cut = |cx: &mut Cx, node: NodeId, from: u32, to: u32| -> JsResult<()> {
+        if let Some(fragment) = fragment {
+            let copy = mutation::clone(cx, node, node, false);
+            let all = mutation::character_data(cx, node).unwrap_or_default();
+            if let Some(copy) = copy {
+                mutation::set_data(cx, copy, &text::slice(&all, from, to.saturating_sub(from)))?;
+                mutation::insert(cx, fragment, copy, None, true);
+            }
+        }
+        if how != Extract::Copy {
+            mutation::replace_data(cx, node, from, to.saturating_sub(from), "")?;
+        }
+        Ok(())
+    };
+    if start.0 == end.0 && is_data(cx, start.0) {
+        return cut(cx, start.0, start.1, end.1);
+    }
+    let (first, last, inside) = {
+        let document = cx.world.document.borrow();
+        let ancestor = std::iter::once(start.0)
+            .chain(document.ancestors(start.0))
+            .find(|n| document.is_inclusive_descendant(end.0, *n))
+            .unwrap_or(start.0);
+        let towards = |inner: NodeId| {
+            std::iter::once(inner)
+                .chain(document.ancestors(inner))
+                .find(|n| document.parent(*n) == Some(ancestor))
+        };
+        let first = towards(start.0);
+        let last = towards(end.0);
+        let from = match first {
+            Some(first) => document.next_sibling(first),
+            None => document.children(ancestor).nth(start.1 as usize),
+        };
+        let until = match last {
+            Some(last) => Some(last),
+            None => document.children(ancestor).nth(end.1 as usize),
+        };
+        let inside: Vec<NodeId> = std::iter::successors(from, |n| document.next_sibling(*n))
+            .take_while(|n| Some(*n) != until)
+            .collect();
+        (first, last, inside)
+    };
+    let partly = |cx: &mut Cx, node: NodeId, from: Point, to: Point| -> JsResult<()> {
+        if is_data(cx, node) {
+            return cut(
+                cx,
+                node,
+                if from.0 == node { from.1 } else { 0 },
+                if to.0 == node { to.1 } else { u32::MAX },
+            );
+        }
+        let copy = match fragment {
+            Some(fragment) => {
+                let copy = mutation::clone(cx, node, node, false);
+                if let Some(copy) = copy {
+                    mutation::insert(cx, fragment, copy, None, true);
+                }
+                copy
+            }
+            None => None,
+        };
+        extract_into(cx, from, to, copy, how)
+    };
+    if let Some(first) = first {
+        let end = length(&cx.world.document.borrow(), first);
+        partly(cx, first, start, (first, end))?;
+    }
+    for child in inside {
+        match (fragment, how) {
+            (Some(fragment), Extract::Copy) => {
+                if let Some(copy) = mutation::clone(cx, child, child, true) {
+                    mutation::insert(cx, fragment, copy, None, true);
+                }
+            }
+            (Some(fragment), _) => mutation::insert(cx, fragment, child, None, true),
+            (None, _) => mutation::remove(cx, child, true),
+        }
+    }
+    if let Some(last) = last {
+        partly(cx, last, (last, 0), end)?;
+    }
+    Ok(())
+}
+
+/// <https://dom.spec.whatwg.org/#concept-range-insert>
+fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
+    let (start, offset) = range.start.get();
+    let (is_text, parent_of_text, kind) = {
+        let document = cx.world.document.borrow();
+        (is_text(&document, start), document.parent(start), super::node::node_type(document.data(start)))
+    };
+    if matches!(kind, 7 | 8) || (is_text && parent_of_text.is_none()) || start == node {
+        return cx.throw("HierarchyRequestError", "The node cannot be inserted there");
+    }
+    let mut reference =
+        if is_text { Some(start) } else { cx.world.document.borrow().children(start).nth(offset as usize) };
+    let parent = if is_text { parent_of_text.unwrap_or(start) } else { start };
+    mutation::ensure_valid(cx, parent, node, reference, None)?;
+    if is_text {
+        reference = Some(super::character_data::split(cx, start, offset)?);
+    }
+    if reference == Some(node) {
+        reference = cx.world.document.borrow().next_sibling(node);
+    }
+    if cx.world.document.borrow().parent(node).is_some() {
+        mutation::remove(cx, node, true);
+    }
+    let mut end = {
+        let document = cx.world.document.borrow();
+        reference.map_or_else(|| length(&document, parent), |r| document.index_of(r))
+    };
+    let is_fragment = matches!(cx.world.document.borrow().data(node), Some(NodeData::Fragment));
+    end += if is_fragment { length(&cx.world.document.borrow(), node) } else { 1 };
+    mutation::pre_insert(cx, parent, node, reference)?;
+    if range.start.get() == range.end.get() {
+        range.end.set((parent, end));
+    }
+    Ok(())
+}
+
+fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
+    let range = this(cx)?;
+    let nodes: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let mut nodes: Vec<NodeId> = contained(&document, &range).collect();
+        nodes.extend([range.start.get().0, range.end.get().0].into_iter().filter(|n| is_text(&document, *n)));
+        nodes.dedup();
+        nodes
+    };
+    Ok(nodes.into_iter().flat_map(|n| cx.world.embedder.boxes(n)).collect())
+}
+
+// Ranges follow changes of the tree.
+
+fn each(world: &World, change: impl Fn(Point) -> Point) {
+    for range in world.ranges.borrow().iter().filter_map(std::rc::Weak::upgrade) {
+        range.start.set(change(range.start.get()));
+        range.end.set(change(range.end.get()));
+    }
+}
+
+pub fn inserted(world: &World, parent: NodeId, index: u32, count: u32) {
+    each(world, |(node, offset)| {
+        (node, if node == parent && offset > index { offset + count } else { offset })
+    });
+}
+
+pub fn removing(world: &World, node: NodeId, parent: NodeId, index: u32) {
+    if world.ranges.borrow().is_empty() {
+        return;
+    }
+    let document = world.document.borrow();
+    each(world, |(container, offset)| {
+        if document.is_inclusive_descendant(container, node) {
+            (parent, index)
+        } else if container == parent && offset > index {
+            (container, offset - 1)
+        } else {
+            (container, offset)
+        }
+    });
+}
+
+pub fn replaced(world: &World, node: NodeId, offset: u32, count: u32, length: u32) {
+    each(world, |(container, at)| {
+        if container != node || at <= offset {
+            (container, at)
+        } else if at <= offset + count {
+            (container, offset)
+        } else {
+            (container, at + length - count)
+        }
+    });
+}
+
+/// `from`'s text now starts at an offset of `into`.
+pub fn merged(world: &World, from: NodeId, into: NodeId, start: u32) {
+    let document = world.document.borrow();
+    let place = document.parent(from).map(|parent| (parent, document.index_of(from)));
+    each(world, |(container, at)| {
+        if container == from {
+            (into, start + at)
+        } else if Some((container, at)) == place {
+            (into, start)
+        } else {
+            (container, at)
+        }
+    });
+}
+
+/// The text of `node` from `offset` on is now in `new`.
+pub fn split(world: &World, node: NodeId, offset: u32, new: NodeId) {
+    let document = world.document.borrow();
+    let place = document.parent(node).map(|parent| (parent, document.index_of(node) + 1));
+    each(world, |(container, at)| {
+        if container == node && at > offset {
+            (new, at - offset)
+        } else if Some((container, at)) == place {
+            (container, at + 1)
+        } else {
+            (container, at)
+        }
+    });
+}
+
+// The selection.
+
+/// The selection of a document. `range` is a `Range` object, or null.
+pub struct Selection {
+    document: NodeId,
+    range: Cell<Value>,
+    backwards: Cell<bool>,
+}
+
+impl State for Selection {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.range.get());
+    }
+}
+
+pub fn new_selection(cx: &mut Cx, document: NodeId) -> JsResult {
+    let state = Selection { document, range: Cell::new(Value::Null), backwards: Cell::new(false) };
+    cx.create("Selection", state)
+}
+
+fn selected(cx: &mut Cx) -> JsResult<Option<Rc<LiveRange>>> {
+    let selection = cx.state::<Selection>()?;
+    let range = cx.state_of::<RangeState>(selection.range.get()).map(|r| r.live.clone());
+    // One that left the document is not selected any more.
+    let document = cx.world.document.borrow();
+    Ok(range.filter(|r| document.shadow_including_root(r.start.get().0) == selection.document))
+}
+
+fn end_point(cx: &mut Cx, focus: bool) -> JsResult<Option<Point>> {
+    let backwards = cx.state::<Selection>()?.backwards.get();
+    Ok(selected(cx)?.map(|r| if focus != backwards { r.end.get() } else { r.start.get() }))
+}
+
+/// Selects from one point to another, in whatever order they are.
+fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
+    let selection = cx.state::<Selection>()?;
+    let (inside, backwards) = {
+        let document = cx.world.document.borrow();
+        (
+            document.shadow_including_root(focus.0) == selection.document,
+            document.root_of(anchor.0) == document.root_of(focus.0)
+                && compare(&document, focus, anchor) == Ordering::Less,
+        )
+    };
+    if inside {
+        let range = if backwards { create(cx, focus, anchor)? } else { create(cx, anchor, focus)? };
+        selection.range.set(range);
+        selection.backwards.set(backwards);
+        changed(cx, selection.document);
+    }
+    Ok(Value::Undefined)
+}
+
+fn changed(cx: &mut Cx, document: NodeId) {
+    if let Ok(target) = cx.wrap(document) {
+        cx.world.queue(vec![target], |cx, values| {
+            super::events::fire(cx, values[0], "selectionchange", false, false);
+        });
+    }
+}
+
+fn collapse(cx: &mut Cx) -> JsResult {
+    let Some(node) = cx.nullable_node(0)? else { return clear(cx) };
+    let offset = cx.ulong(1)?;
+    check_point(cx, node, offset)?;
+    select(cx, (node, offset), (node, offset))
+}
+
+fn clear(cx: &mut Cx) -> JsResult {
+    let selection = cx.state::<Selection>()?;
+    if selection.range.replace(Value::Null) != Value::Null {
+        changed(cx, selection.document);
+    }
+    Ok(Value::Undefined)
+}
+
+pub const SELECTION: Interface = interface("Selection").members(&[
+    Get("anchorNode", |cx| {
+        let point = end_point(cx, false)?;
+        cx.wrap_opt(point.map(|p| p.0))
+    }),
+    Get("anchorOffset", |cx| Ok(f64::from(end_point(cx, false)?.map_or(0, |p| p.1)).into())),
+    Get("focusNode", |cx| {
+        let point = end_point(cx, true)?;
+        cx.wrap_opt(point.map(|p| p.0))
+    }),
+    Get("focusOffset", |cx| Ok(f64::from(end_point(cx, true)?.map_or(0, |p| p.1)).into())),
+    Get("isCollapsed", |cx| Ok(selected(cx)?.is_none_or(|r| r.start.get() == r.end.get()).into())),
+    Get("rangeCount", |cx| Ok(if selected(cx)?.is_some() { 1.0 } else { 0.0 }.into())),
+    Get("type", |cx| {
+        let kind = match selected(cx)? {
+            None => "None",
+            Some(r) if r.start.get() == r.end.get() => "Caret",
+            Some(_) => "Range",
+        };
+        cx.new_string(kind)
+    }),
+    Get("direction", |cx| {
+        let backwards = cx.state::<Selection>()?.backwards.get();
+        let direction = match selected(cx)? {
+            None => "none",
+            Some(r) if r.start.get() == r.end.get() => "none",
+            Some(_) if backwards => "backward",
+            Some(_) => "forward",
+        };
+        cx.new_string(direction)
+    }),
+    Method("getRangeAt", 1, |cx| {
+        let index = cx.ulong(0)?;
+        if index != 0 || selected(cx)?.is_none() {
+            return cx.throw("IndexSizeError", "There is no such range");
+        }
+        Ok(cx.state::<Selection>()?.range.get())
+    }),
+    Method("addRange", 1, |cx| {
+        let range = cx.arg(0);
+        let Some(live) = cx.state_of::<RangeState>(range).map(|r| r.live.clone()) else {
+            return cx.type_error("The argument is not a Range");
+        };
+        let selection = cx.state::<Selection>()?;
+        let inside =
+            cx.world.document.borrow().shadow_including_root(live.start.get().0) == selection.document;
+        if inside && selected(cx)?.is_none() {
+            selection.range.set(range);
+            selection.backwards.set(false);
+            changed(cx, selection.document);
+        }
+        Ok(Value::Undefined)
+    }),
+    Method("removeRange", 1, |cx| {
+        if cx.state_of::<RangeState>(cx.arg(0)).is_none() {
+            return cx.type_error("The argument is not a Range");
+        }
+        if cx.state::<Selection>()?.range.get() != cx.arg(0) {
+            return cx.throw("NotFoundError", "The range is not selected");
+        }
+        clear(cx)
+    }),
+    Method("removeAllRanges", 0, clear),
+    Method("empty", 0, clear),
+    Method("collapse", 1, collapse),
+    Method("setPosition", 1, collapse),
+    Method("collapseToStart", 0, |cx| match selected(cx)? {
+        Some(range) => select(cx, range.start.get(), range.start.get()),
+        None => cx.throw("InvalidStateError", "Nothing is selected"),
+    }),
+    Method("collapseToEnd", 0, |cx| match selected(cx)? {
+        Some(range) => select(cx, range.end.get(), range.end.get()),
+        None => cx.throw("InvalidStateError", "Nothing is selected"),
+    }),
+    Method("extend", 1, |cx| {
+        let (node, offset) = (cx.node(0)?, cx.ulong(1)?);
+        let document = cx.state::<Selection>()?.document;
+        if cx.world.document.borrow().shadow_including_root(node) != document {
+            return Ok(Value::Undefined);
+        }
+        let Some(anchor) = end_point(cx, false)? else {
+            return cx.throw("InvalidStateError", "Nothing is selected");
+        };
+        check_point(cx, node, offset)?;
+        select(cx, anchor, (node, offset))
+    }),
+    Method("setBaseAndExtent", 4, |cx| {
+        let (anchor, from, focus, to) = (cx.node(0)?, cx.ulong(1)?, cx.node(2)?, cx.ulong(3)?);
+        check_point(cx, anchor, from)?;
+        check_point(cx, focus, to)?;
+        select(cx, (anchor, from), (focus, to))
+    }),
+    Method("selectAllChildren", 1, |cx| {
+        let node = cx.node(0)?;
+        check_point(cx, node, 0)?;
+        let count = cx.world.document.borrow().children(node).count() as u32;
+        select(cx, (node, 0), (node, count))
+    }),
+    Method("modify", 0, |_| Ok(Value::Undefined)),
+    Method("deleteFromDocument", 0, |cx| {
+        if let Some(range) = selected(cx)? {
+            extract(cx, &range, Extract::Delete)?;
+        }
+        Ok(Value::Undefined)
+    }),
+    Method("containsNode", 1, |cx| {
+        let (node, partly) = (cx.node(0)?, cx.bool(1));
+        let Some(range) = selected(cx)? else { return Ok(Value::FALSE) };
+        let document = cx.world.document.borrow();
+        let Some(parent) = document.parent(node) else { return Ok(Value::FALSE) };
+        let index = document.index_of(node);
+        let (before, after) = ((parent, index), (parent, index + 1));
+        let (start, end) = (range.start.get(), range.end.get());
+        let found = if partly {
+            compare(&document, before, end) == Ordering::Less
+                && compare(&document, after, start) == Ordering::Greater
+        } else {
+            compare(&document, before, start) != Ordering::Less
+                && compare(&document, after, end) != Ordering::Greater
+        };
+        Ok(found.into())
+    }),
+    Method("toString", 0, |cx| {
+        let text = selected(cx)?.map(|range| to_text(&cx.world.document.borrow(), &range));
+        cx.new_string(text.as_deref().unwrap_or(""))
+    }),
+]);

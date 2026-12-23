@@ -1,0 +1,117 @@
+//! What a page may know about the browser:
+//! <https://html.spec.whatwg.org/multipage/system-state.html#the-navigator-object>,
+//! <https://drafts.csswg.org/cssom-view/#the-screen-interface>,
+//! <https://w3c.github.io/hr-time/> and <https://w3c.github.io/webcrypto/>
+
+use crate::webidl::Member::{Get, Method};
+use crate::webidl::{Cx, Interface, interface};
+use spook_js::{JsResult, Shape, Value};
+
+pub const USER_AGENT: &str = concat!("Mozilla/5.0 (compatible; Spook/", env!("CARGO_PKG_VERSION"), ")");
+
+fn languages(cx: &mut Cx) -> JsResult {
+    cx.cached("languages", |cx| {
+        let list = ["en-US", "en"].map(|l| cx.vm.new_string(l)).to_vec();
+        let list = cx.vm.new_array(list);
+        let freeze = cx.vm.builtin("Object.freeze")?;
+        cx.vm.call(freeze, Value::Undefined, &[list.into()])
+    })
+}
+
+pub const NAVIGATOR: Interface = interface("Navigator").members(&[
+    Get("appCodeName", |cx| cx.new_string("Mozilla")),
+    Get("appName", |cx| cx.new_string("Netscape")),
+    Get("appVersion", |cx| cx.new_string(USER_AGENT.trim_start_matches("Mozilla/"))),
+    Get("platform", |cx| cx.new_string("")),
+    Get("product", |cx| cx.new_string("Gecko")),
+    Get("productSub", |cx| cx.new_string("20030107")),
+    Get("userAgent", |cx| cx.new_string(USER_AGENT)),
+    Get("vendor", |cx| cx.new_string("")),
+    Get("vendorSub", |cx| cx.new_string("")),
+    Get("language", |cx| cx.new_string("en-US")),
+    Get("languages", languages),
+    Get("onLine", |_| Ok(Value::TRUE)),
+    Get("cookieEnabled", |_| Ok(Value::TRUE)),
+    Get("hardwareConcurrency", |_| Ok(4.0.into())),
+    Get("maxTouchPoints", |_| Ok(0.0.into())),
+    Get("webdriver", |_| Ok(Value::FALSE)),
+    Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
+    Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
+    Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
+    Method("sendBeacon", 1, crate::fetch::send_beacon),
+]);
+
+fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
+    Ok(cx.world.embedder.viewport()[axis].into())
+}
+
+pub const SCREEN: Interface = interface("Screen").members(&[
+    Get("availWidth", |cx| screen_size(cx, 0)),
+    Get("availHeight", |cx| screen_size(cx, 1)),
+    Get("width", |cx| screen_size(cx, 0)),
+    Get("height", |cx| screen_size(cx, 1)),
+    Get("colorDepth", |_| Ok(24.0.into())),
+    Get("pixelDepth", |_| Ok(24.0.into())),
+]);
+
+fn time_origin(cx: &Cx) -> f64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    (now - cx.world.precise_now()).round()
+}
+
+pub const PERFORMANCE: Interface = interface("Performance").extends("EventTarget").members(&[
+    Method("now", 0, |cx| Ok(cx.world.now().into())),
+    Get("timeOrigin", |cx| cx.cached("timeOrigin", |cx| Ok(time_origin(cx).into()))),
+    Method("toJSON", 0, |cx| {
+        let object = cx.vm.new_object();
+        let origin = time_origin(cx);
+        cx.put(object, "timeOrigin", origin.into());
+        Ok(object.into())
+    }),
+    Method("mark", 1, |_| Ok(Value::Undefined)),
+    Method("measure", 1, |_| Ok(Value::Undefined)),
+    Method("clearMarks", 0, |_| Ok(Value::Undefined)),
+    Method("clearMeasures", 0, |_| Ok(Value::Undefined)),
+    Method("clearResourceTimings", 0, |_| Ok(Value::Undefined)),
+    Method("setResourceTimingBufferSize", 1, |_| Ok(Value::Undefined)),
+    Method("getEntries", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+    Method("getEntriesByType", 1, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+    Method("getEntriesByName", 1, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+]);
+
+fn random_bytes(cx: &mut Cx, bytes: &mut [u8]) -> JsResult<()> {
+    match getrandom::fill(bytes) {
+        Ok(()) => Ok(()),
+        Err(_) => cx.throw("OperationError", "The system has no random numbers"),
+    }
+}
+
+pub const CRYPTO: Interface = interface("Crypto").members(&[
+    Method("getRandomValues", 1, |cx| {
+        let array = cx.arg(0);
+        let is_integers = matches!(
+            array.as_object().map(|o| cx.vm.shape(o)),
+            Some(Shape::View(name, ..)) if name != "DataView" && !name.starts_with("Float")
+        );
+        let Some((memory, start, length)) = cx.vm.buffer_source_range(array).filter(|_| is_integers) else {
+            return cx.throw("TypeMismatchError", "The argument is not an array of integers");
+        };
+        if length > 65536 {
+            return cx.throw("QuotaExceededError", "That is too much at once");
+        }
+        let mut bytes = vec![0; length];
+        random_bytes(cx, &mut bytes)?;
+        memory.borrow_mut()[start..start + length].copy_from_slice(&bytes);
+        Ok(array)
+    }),
+    Method("randomUUID", 0, |cx| {
+        let mut bytes = [0; 16];
+        random_bytes(cx, &mut bytes)?;
+        bytes[6] = bytes[6] & 0x0f | 0x40;
+        bytes[8] = bytes[8] & 0x3f | 0x80;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let parts = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]];
+        cx.new_string(&parts.join("-"))
+    }),
+]);

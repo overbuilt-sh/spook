@@ -1,0 +1,377 @@
+//! Interfaces of events that the browser sends:
+//! <https://w3c.github.io/uievents/>, <https://w3c.github.io/pointerevents/>
+//! and the events of HTML.
+
+use super::events::{Event, event};
+use crate::webidl::Field::{Any, Bool, Double, Long, Object, Required, Str};
+use crate::webidl::Member::{self, Const, Field, Get, Method};
+use crate::webidl::{Cx, Interface};
+use spook_js::{JsResult, Value};
+
+fn field_number(cx: &mut Cx, name: &str) -> JsResult<f64> {
+    Ok(cx.state::<Event>()?.field(name).as_number().unwrap_or(0.0))
+}
+
+pub const UI_EVENT: Interface = event(
+    "UIEvent",
+    &[
+        Field("view", Object),
+        Field("detail", Long(0)),
+        Field("which", Long(0)),
+        Get("sourceCapabilities", |_| Ok(Value::Null)),
+        Method("initUIEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let kind = cx.string(0)?;
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                let view = cx.arg(3);
+                event.set_field("view", if view.is_undefined() { Value::Null } else { view });
+                event.set_field("detail", f64::from(cx.long(4)?).into());
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+);
+
+/// The modifier keys that mouse and keyboard events know.
+const MODIFIERS: [(&str, &str); 4] =
+    [("Alt", "altKey"), ("Control", "ctrlKey"), ("Meta", "metaKey"), ("Shift", "shiftKey")];
+
+fn modifier_state(cx: &mut Cx) -> JsResult {
+    let (event, name) = (cx.state::<Event>()?, cx.string(0)?);
+    let field = MODIFIERS.iter().find(|(known, _)| *known == name).map(|(_, field)| event.field(field));
+    let other = event.field(&format!("modifier{name}"));
+    Ok((field == Some(Value::TRUE) || other == Value::TRUE).into())
+}
+
+pub const MOUSE_EVENT: Interface = event(
+    "MouseEvent",
+    &[
+        Field("altKey", Bool),
+        Field("ctrlKey", Bool),
+        Field("metaKey", Bool),
+        Field("shiftKey", Bool),
+        Field("modifierAltGraph", Bool),
+        Field("modifierCapsLock", Bool),
+        Field("modifierFn", Bool),
+        Field("modifierNumLock", Bool),
+        Field("screenX", Double(0.0)),
+        Field("screenY", Double(0.0)),
+        Field("clientX", Double(0.0)),
+        Field("clientY", Double(0.0)),
+        Field("movementX", Double(0.0)),
+        Field("movementY", Double(0.0)),
+        Field("button", Long(0)),
+        Field("buttons", Long(0)),
+        Field("relatedTarget", Object),
+        Get("x", |cx| Ok(field_number(cx, "clientX")?.into())),
+        Get("y", |cx| Ok(field_number(cx, "clientY")?.into())),
+        Get("pageX", |cx| Ok((field_number(cx, "clientX")? + cx.world.embedder.scroll()[0]).into())),
+        Get("pageY", |cx| Ok((field_number(cx, "clientY")? + cx.world.embedder.scroll()[1]).into())),
+        Get("offsetX", |cx| offset(cx, 0)),
+        Get("offsetY", |cx| offset(cx, 1)),
+        Method("getModifierState", 1, modifier_state),
+        Method("initMouseEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let kind = cx.string(0)?;
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                let view = cx.arg(3);
+                event.set_field("view", if view.is_undefined() { Value::Null } else { view });
+                for (index, name) in
+                    ["detail", "screenX", "screenY", "clientX", "clientY"].into_iter().enumerate()
+                {
+                    event.set_field(name, f64::from(cx.long(4 + index)?).into());
+                }
+                for (index, name) in ["ctrlKey", "altKey", "shiftKey", "metaKey"].into_iter().enumerate() {
+                    event.set_field(name, cx.bool(9 + index).into());
+                }
+                event.set_field("button", f64::from(cx.long(13)?).into());
+                let related = cx.arg(14);
+                event.set_field("relatedTarget", if related.is_undefined() { Value::Null } else { related });
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+);
+
+/// The mouse's position from the target's padding edge.
+fn offset(cx: &mut Cx, axis: usize) -> JsResult {
+    let client = field_number(cx, ["clientX", "clientY"][axis])?;
+    let target = cx.state::<Event>()?.target.get();
+    let Some(node) = cx.node_of(target) else { return Ok(client.into()) };
+    let Some(rect) = cx.world.embedder.boxes(node).first().copied() else { return Ok(client.into()) };
+    let borders = cx.world.embedder.borders(node);
+    Ok((client - if axis == 0 { rect.x + borders[3] } else { rect.y + borders[0] }).into())
+}
+
+pub const POINTER_EVENT: Interface = event(
+    "PointerEvent",
+    &[
+        Field("pointerId", Long(0)),
+        Field("width", Double(1.0)),
+        Field("height", Double(1.0)),
+        Field("pressure", Double(0.0)),
+        Field("tangentialPressure", Double(0.0)),
+        Field("tiltX", Long(0)),
+        Field("tiltY", Long(0)),
+        Field("twist", Long(0)),
+        Field("altitudeAngle", Double(std::f64::consts::FRAC_PI_2)),
+        Field("azimuthAngle", Double(0.0)),
+        Field("pointerType", Str("")),
+        Field("isPrimary", Bool),
+        Field("persistentDeviceId", Long(0)),
+        Method("getCoalescedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+        Method("getPredictedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+    ],
+)
+.extends("MouseEvent");
+
+pub const WHEEL_EVENT: Interface = event(
+    "WheelEvent",
+    &[
+        Const("DOM_DELTA_PIXEL", 0.0),
+        Const("DOM_DELTA_LINE", 1.0),
+        Const("DOM_DELTA_PAGE", 2.0),
+        Field("deltaX", Double(0.0)),
+        Field("deltaY", Double(0.0)),
+        Field("deltaZ", Double(0.0)),
+        Field("deltaMode", Long(0)),
+    ],
+)
+.extends("MouseEvent");
+
+pub const DRAG_EVENT: Interface = event("DragEvent", &[Field("dataTransfer", Object)]).extends("MouseEvent");
+
+pub const KEYBOARD_EVENT: Interface = event(
+    "KeyboardEvent",
+    &[
+        Const("DOM_KEY_LOCATION_STANDARD", 0.0),
+        Const("DOM_KEY_LOCATION_LEFT", 1.0),
+        Const("DOM_KEY_LOCATION_RIGHT", 2.0),
+        Const("DOM_KEY_LOCATION_NUMPAD", 3.0),
+        Field("key", Str("")),
+        Field("code", Str("")),
+        Field("location", Long(0)),
+        Field("altKey", Bool),
+        Field("ctrlKey", Bool),
+        Field("metaKey", Bool),
+        Field("shiftKey", Bool),
+        Field("modifierAltGraph", Bool),
+        Field("modifierCapsLock", Bool),
+        Field("repeat", Bool),
+        Field("isComposing", Bool),
+        Field("charCode", Long(0)),
+        Field("keyCode", Long(0)),
+        Method("getModifierState", 1, modifier_state),
+        Method("initKeyboardEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let kind = cx.string(0)?;
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                let view = cx.arg(3);
+                event.set_field("view", if view.is_undefined() { Value::Null } else { view });
+                let key = cx.string_or(4, "")?;
+                event.set_field("key", cx.vm.new_string(&key));
+                event.set_field("location", f64::from(cx.long(5)?).into());
+                for (index, name) in ["ctrlKey", "altKey", "shiftKey", "metaKey"].into_iter().enumerate() {
+                    event.set_field(name, cx.bool(6 + index).into());
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+)
+.extends("UIEvent");
+
+pub const FOCUS_EVENT: Interface = event("FocusEvent", &[Field("relatedTarget", Object)]).extends("UIEvent");
+
+pub const INPUT_EVENT: Interface = event(
+    "InputEvent",
+    &[
+        Field("data", Any),
+        Field("dataTransfer", Object),
+        Field("inputType", Str("")),
+        Field("isComposing", Bool),
+        Method("getTargetRanges", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+    ],
+)
+.extends("UIEvent");
+
+pub const COMPOSITION_EVENT: Interface =
+    event("CompositionEvent", &[Field("data", Str("")), Method("initCompositionEvent", 1, init_text_event)])
+        .extends("UIEvent");
+
+pub const TEXT_EVENT: Interface = Interface {
+    constructor: crate::webidl::Constructor::None,
+    ..event("TextEvent", &[Field("data", Str("")), Method("initTextEvent", 1, init_text_event)])
+        .extends("UIEvent")
+};
+
+fn init_text_event(cx: &mut Cx) -> JsResult {
+    let event = cx.state::<Event>()?;
+    let kind = cx.string(0)?;
+    if !event.dispatching.get() {
+        event.initialize(&kind, cx.bool(1), cx.bool(2));
+        let view = cx.arg(3);
+        event.set_field("view", if view.is_undefined() { Value::Null } else { view });
+        let data = cx.string_or(4, "")?;
+        event.set_field("data", cx.vm.new_string(&data));
+    }
+    Ok(Value::Undefined)
+}
+
+pub const MESSAGE_EVENT: Interface = event(
+    "MessageEvent",
+    &[
+        Field("data", Any),
+        Field("origin", Str("")),
+        Field("lastEventId", Str("")),
+        Field("source", Object),
+        Field("ports", Any),
+        Method("initMessageEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let kind = cx.string(0)?;
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                event.set_field("data", if cx.has(3) { cx.arg(3) } else { Value::Null });
+                for (index, name) in [(4, "origin"), (5, "lastEventId")] {
+                    let text = cx.string_or(index, "")?;
+                    event.set_field(name, cx.vm.new_string(&text));
+                }
+                event.set_field("source", if cx.has(6) { cx.arg(6) } else { Value::Null });
+                let ports = cx.vm.new_array(Vec::new());
+                event.set_field("ports", if cx.has(7) { cx.arg(7) } else { ports.into() });
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+);
+
+pub const ERROR_EVENT: Interface = event(
+    "ErrorEvent",
+    &[
+        Field("message", Str("")),
+        Field("filename", Str("")),
+        Field("lineno", Long(0)),
+        Field("colno", Long(0)),
+        Field("error", Any),
+    ],
+);
+
+pub const REJECTION_EVENT: Interface =
+    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Any)]);
+
+pub const HASH_CHANGE_EVENT: Interface =
+    event("HashChangeEvent", &[Field("oldURL", Str("")), Field("newURL", Str(""))]);
+
+pub const POP_STATE_EVENT: Interface =
+    event("PopStateEvent", &[Field("state", Any), Field("hasUAVisualTransition", Bool)]);
+
+pub const PAGE_TRANSITION_EVENT: Interface = event("PageTransitionEvent", &[Field("persisted", Bool)]);
+
+pub const BEFORE_UNLOAD_EVENT: Interface = Interface {
+    constructor: crate::webidl::Constructor::None,
+    ..event(
+        "BeforeUnloadEvent",
+        &[Member::Attr(
+            "returnValue",
+            |cx| {
+                let value = cx.state::<Event>()?.field("returnValue");
+                if value == Value::Null { cx.new_string("") } else { Ok(value) }
+            },
+            |cx| {
+                let text = cx.string(0)?;
+                let value = cx.vm.new_string(&text);
+                cx.state::<Event>()?.set_field("returnValue", value);
+                Ok(Value::Undefined)
+            },
+        )],
+    )
+};
+
+pub const SUBMIT_EVENT: Interface = event("SubmitEvent", &[Field("submitter", Object)]);
+
+pub const FORM_DATA_EVENT: Interface = event("FormDataEvent", &[Field("formData", Required)]);
+
+pub const TOGGLE_EVENT: Interface =
+    event("ToggleEvent", &[Field("oldState", Str("")), Field("newState", Str("")), Field("source", Object)]);
+
+pub const COMMAND_EVENT: Interface =
+    event("CommandEvent", &[Field("command", Str("")), Field("source", Object)]);
+
+pub const STORAGE_EVENT: Interface = event(
+    "StorageEvent",
+    &[
+        Field("key", Any),
+        Field("oldValue", Any),
+        Field("newValue", Any),
+        Field("url", Str("")),
+        Field("storageArea", Object),
+        Method("initStorageEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let kind = cx.string(0)?;
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                for (index, name) in [(3, "key"), (4, "oldValue"), (5, "newValue")] {
+                    let text = cx.nullable_string(index)?;
+                    event.set_field(name, cx.nullable(text.as_deref())?);
+                }
+                let url = cx.string_or(6, "")?;
+                event.set_field("url", cx.vm.new_string(&url));
+                event.set_field("storageArea", if cx.has(7) { cx.arg(7) } else { Value::Null });
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+);
+
+pub const PROGRESS_EVENT: Interface = event(
+    "ProgressEvent",
+    &[Field("lengthComputable", Bool), Field("loaded", Double(0.0)), Field("total", Double(0.0))],
+);
+
+pub const ANIMATION_EVENT: Interface = event(
+    "AnimationEvent",
+    &[
+        Field("animationName", Str("")),
+        Field("elapsedTime", Double(0.0)),
+        Field("pseudoElement", Str("")),
+        Field("animation", Object),
+    ],
+);
+
+pub const TRANSITION_EVENT: Interface = event(
+    "TransitionEvent",
+    &[
+        Field("propertyName", Str("")),
+        Field("elapsedTime", Double(0.0)),
+        Field("pseudoElement", Str("")),
+        Field("animation", Object),
+    ],
+);
+
+pub const MEDIA_QUERY_EVENT: Interface =
+    event("MediaQueryListEvent", &[Field("media", Str("")), Field("matches", Bool)]);
+
+pub const CLOSE_EVENT: Interface =
+    event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))]);
+
+pub const CLIPBOARD_EVENT: Interface = event("ClipboardEvent", &[Field("clipboardData", Object)]);
+
+pub const TRACK_EVENT: Interface = event("TrackEvent", &[Field("track", Object)]);
+
+pub const DEVICE_MOTION_EVENT: Interface = event(
+    "DeviceMotionEvent",
+    &[
+        Field("acceleration", Object),
+        Field("accelerationIncludingGravity", Object),
+        Field("rotationRate", Object),
+        Field("interval", Double(0.0)),
+    ],
+);
+
+pub const DEVICE_ORIENTATION_EVENT: Interface = event(
+    "DeviceOrientationEvent",
+    &[Field("alpha", Any), Field("beta", Any), Field("gamma", Any), Field("absolute", Bool)],
+);

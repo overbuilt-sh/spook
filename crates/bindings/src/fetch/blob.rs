@@ -1,0 +1,164 @@
+//! <https://w3c.github.io/FileAPI/>
+
+use crate::embedder::{Request, Response, ResponseKind};
+use crate::html::encoding::new_bytes;
+use crate::html::structured_clone::new_buffer;
+use crate::webidl::Member::{Async, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_js::JsResult;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The data of a `Blob`, or of a `File` if it has a name.
+#[derive(Clone, Debug, Default)]
+pub struct Blob {
+    pub bytes: Rc<[u8]>,
+    pub kind: String,
+    pub name: Option<String>,
+    /// In milliseconds since 1970.
+    pub modified: f64,
+}
+
+impl State for Blob {}
+
+pub fn object(cx: &mut Cx, blob: Blob) -> JsResult {
+    cx.create(if blob.name.is_some() { "File" } else { "Blob" }, blob)
+}
+
+/// A type in lower case, or nothing if it has other characters than it should.
+pub fn clean_type(kind: &str) -> String {
+    if kind.bytes().all(|b| (0x20..=0x7E).contains(&b)) { kind.to_ascii_lowercase() } else { String::new() }
+}
+
+/// What `new Blob(parts, options)` is made of.
+fn from_parts(cx: &mut Cx, options: usize) -> JsResult<Blob> {
+    let mut bytes = Vec::new();
+    let options = cx.dict(options)?;
+    let native = cx.member_string(options, "endings")?.is_some_and(|e| e == "native");
+    let kind = cx.member_string(options, "type")?.unwrap_or_default();
+    if cx.has(0) {
+        let parts = cx.arg(0);
+        if !parts.is_object() {
+            return cx.type_error("The parts are not a list");
+        }
+        for part in cx.vm.values_of(parts)? {
+            if let Some(blob) = cx.state_of::<Blob>(part) {
+                bytes.extend(blob.bytes.iter());
+            } else if let Some(buffer) = cx.vm.buffer_source_bytes(part) {
+                bytes.extend(buffer);
+            } else {
+                let text = cx.text(part)?;
+                let text = if native { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
+                bytes.extend(text.into_bytes());
+            }
+        }
+    }
+    Ok(Blob { bytes: bytes.into(), kind: clean_type(&kind), ..Blob::default() })
+}
+
+pub const BLOB: Interface = interface("Blob")
+    .constructor(0, |cx| {
+        let blob = from_parts(cx, 1)?;
+        cx.construct(blob)
+    })
+    .members(&[
+        Get("size", |cx| Ok(cx.state::<Blob>()?.bytes.len().into())),
+        Get("type", |cx| {
+            let blob = cx.state::<Blob>()?;
+            cx.new_string(&blob.kind)
+        }),
+        Method("slice", 0, |cx| {
+            let blob = cx.state::<Blob>()?;
+            let length = blob.bytes.len() as f64;
+            let mut ends = [0.0, length];
+            for (index, end) in ends.iter_mut().enumerate() {
+                if cx.has(index) {
+                    let given = cx.vm.to_number(cx.arg(index))?;
+                    let given = if given.is_nan() { 0.0 } else { given.trunc() };
+                    *end = if given < 0.0 { (length + given).max(0.0) } else { given.min(length) };
+                }
+            }
+            let (start, end) = (ends[0] as usize, ends[1].max(ends[0]) as usize);
+            let kind = clean_type(&cx.string_or(2, "")?);
+            object(cx, Blob { bytes: blob.bytes[start..end].into(), kind, ..Blob::default() })
+        }),
+        Async("text", 0, |cx| {
+            let text = String::from_utf8_lossy(&cx.state::<Blob>()?.bytes).into_owned();
+            cx.new_string(&text)
+        }),
+        Async("arrayBuffer", 0, |cx| {
+            let bytes = cx.state::<Blob>()?.bytes.to_vec();
+            new_buffer(cx, bytes)
+        }),
+        Async("bytes", 0, |cx| {
+            let bytes = cx.state::<Blob>()?.bytes.to_vec();
+            new_bytes(cx, bytes)
+        }),
+    ]);
+
+pub const FILE: Interface = interface("File")
+    .extends("Blob")
+    .constructor(2, |cx| {
+        let (blob, name) = (from_parts(cx, 2)?, cx.string(1)?);
+        let options = cx.dict(2)?;
+        let modified = match cx.member(options, "lastModified")? {
+            Some(time) => cx.vm.to_number(time)?.trunc(),
+            None => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                now.map_or(0.0, |d| d.as_millis() as f64)
+            }
+        };
+        cx.construct(Blob { name: Some(name), modified, ..blob })
+    })
+    .members(&[
+        Get("name", |cx| {
+            let blob = cx.state::<Blob>()?;
+            cx.new_string(blob.name.as_deref().unwrap_or(""))
+        }),
+        Get("lastModified", |cx| Ok(cx.state::<Blob>()?.modified.into())),
+        Get("webkitRelativePath", |cx| cx.new_string("")),
+    ]);
+
+/// Blobs that have an address: <https://w3c.github.io/FileAPI/#blob-url-store>
+#[derive(Default)]
+pub struct Blobs {
+    known: RefCell<HashMap<String, Blob>>,
+    count: Cell<u64>,
+}
+
+impl Blobs {
+    pub fn add(&self, origin: &str, blob: Blob) -> String {
+        let count = self.count.get() + 1;
+        self.count.set(count);
+        // Only this page can use it, so it need not be hard to guess.
+        let address = format!("blob:{origin}/00000000-0000-4000-8000-{count:012x}");
+        self.known.borrow_mut().insert(address.clone(), blob);
+        address
+    }
+
+    pub fn remove(&self, address: &str) {
+        self.known.borrow_mut().remove(address);
+    }
+
+    pub fn respond(&self, request: &Request) -> Result<Response, String> {
+        let mut address = request.url.clone();
+        address.set_fragment(None);
+        let known = self.known.borrow();
+        let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
+        let blob = blob.ok_or_else(|| "there is no such blob".to_owned())?;
+        let mut headers = vec![("Content-Length".to_owned(), blob.bytes.len().to_string())];
+        if !blob.kind.is_empty() {
+            headers.push(("Content-Type".to_owned(), blob.kind.clone()));
+        }
+        Ok(Response {
+            url: request.url.clone(),
+            redirected: false,
+            status: 200,
+            status_text: "OK".to_owned(),
+            headers,
+            body: blob.bytes.to_vec(),
+            kind: ResponseKind::Basic,
+        })
+    }
+}

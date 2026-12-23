@@ -1,0 +1,147 @@
+//! <https://dom.spec.whatwg.org/#aborting-ongoing-activities>
+
+use super::events;
+use crate::webidl::Member::{Get, Handler, Method, Static};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_js::{Tracer, Value};
+use std::cell::{Cell, RefCell};
+
+#[derive(Default)]
+struct Signal {
+    /// The reason, once aborted.
+    reason: Cell<Option<Value>>,
+    /// What to do then, with the values it needs.
+    algorithms: RefCell<Vec<(Vec<Value>, crate::world::Action)>>,
+    dependents: RefCell<Vec<Value>>,
+    /// Signals that abort this one.
+    sources: RefCell<Vec<Value>>,
+}
+
+impl State for Signal {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.reason.get().unwrap_or_default());
+        self.algorithms.borrow().iter().flat_map(|(values, _)| values).for_each(|v| tracer.value(*v));
+        self.dependents.borrow().iter().for_each(|v| tracer.value(*v));
+        self.sources.borrow().iter().for_each(|v| tracer.value(*v));
+    }
+}
+
+struct Controller(Value);
+
+impl State for Controller {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.0);
+    }
+}
+
+pub const ABORT_CONTROLLER: Interface = interface("AbortController")
+    .constructor(0, |cx| {
+        let signal = cx.create("AbortSignal", Signal::default())?;
+        cx.construct(Controller(signal))
+    })
+    .members(&[
+        Get("signal", |cx| Ok(cx.state::<Controller>()?.0)),
+        Method("abort", 0, |cx| {
+            let signal = cx.state::<Controller>()?.0;
+            let reason = reason_argument(cx);
+            abort(cx, signal, reason);
+            Ok(Value::Undefined)
+        }),
+    ]);
+
+pub const ABORT_SIGNAL: Interface = interface("AbortSignal").extends("EventTarget").members(&[
+    Static("abort", 0, |cx| {
+        let reason = reason_argument(cx);
+        cx.create("AbortSignal", Signal { reason: Cell::new(Some(reason)), ..Signal::default() })
+    }),
+    Static("timeout", 1, |cx| {
+        let delay = cx.double(0)?;
+        if !(0.0..=9_007_199_254_740_991.0).contains(&delay) {
+            return cx.type_error("The delay is out of range");
+        }
+        let signal = cx.create("AbortSignal", Signal::default())?;
+        let expire = cx.vm.new_function_from("", 0, |vm, call| {
+            let signal = call.arg(vm, 0);
+            if let Some(world) = crate::webidl::world_of(vm) {
+                let cx = &mut Cx::new(vm, &world);
+                let reason = cx.new_exception("TimeoutError", "The time is up");
+                abort(cx, signal, reason);
+            }
+            Ok(Value::Undefined)
+        });
+        crate::html::timers::start(cx, expire.into(), vec![signal], delay, false);
+        Ok(signal)
+    }),
+    Static("any", 1, |cx| {
+        let sources = cx.vm.values_of(cx.arg(0))?;
+        if sources.iter().any(|s| cx.state_of::<Signal>(*s).is_none()) {
+            return cx.type_error("The argument is not a list of signals");
+        }
+        let aborted = sources.iter().find_map(|s| cx.state_of::<Signal>(*s)?.reason.get());
+        let state = Signal { reason: Cell::new(aborted), ..Signal::default() };
+        if aborted.is_none() {
+            state.sources.borrow_mut().extend(&sources);
+        }
+        let signal = cx.create("AbortSignal", state)?;
+        for source in sources.iter().filter(|_| aborted.is_none()) {
+            if let Some(source) = cx.state_of::<Signal>(*source) {
+                source.dependents.borrow_mut().push(signal);
+            }
+        }
+        Ok(signal)
+    }),
+    Get("aborted", |cx| Ok(cx.state::<Signal>()?.reason.get().is_some().into())),
+    Get("reason", |cx| Ok(cx.state::<Signal>()?.reason.get().unwrap_or_default())),
+    Method("throwIfAborted", 0, |cx| match cx.state::<Signal>()?.reason.get() {
+        Some(reason) => Err(spook_js::Error::Exception(reason)),
+        None => Ok(Value::Undefined),
+    }),
+    Handler("onabort"),
+]);
+
+fn reason_argument(cx: &mut Cx) -> Value {
+    if cx.has(0) { cx.arg(0) } else { cx.new_exception("AbortError", "The operation was aborted") }
+}
+
+pub fn is_aborted(cx: &Cx, signal: Value) -> bool {
+    reason(cx, signal).is_some()
+}
+
+pub fn reason(cx: &Cx, signal: Value) -> Option<Value> {
+    cx.state_of::<Signal>(signal)?.reason.get()
+}
+
+/// Runs something once the signal aborts, with values that stay alive until then.
+pub fn on_abort(cx: &Cx, signal: Value, values: Vec<Value>, run: impl FnOnce(&mut Cx, &[Value]) + 'static) {
+    if let Some(signal) = cx.state_of::<Signal>(signal) {
+        signal.algorithms.borrow_mut().push((values, Box::new(run)));
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#abortsignal-signal-abort>
+fn abort(cx: &mut Cx, signal: Value, reason: Value) {
+    let mut all = vec![signal];
+    let mut next = 0;
+    // First every signal knows, then each tells others.
+    while let Some(signal) = all.get(next).copied() {
+        next += 1;
+        let Some(state) = cx.state_of::<Signal>(signal) else { continue };
+        if state.reason.get().is_some() {
+            all.remove(next - 1);
+            next -= 1;
+            continue;
+        }
+        state.reason.set(Some(reason));
+        all.extend(state.dependents.take());
+    }
+    cx.hold(&all);
+    cx.hold(&[reason]);
+    for signal in all {
+        let Some(state) = cx.state_of::<Signal>(signal) else { continue };
+        for (values, run) in state.algorithms.take() {
+            cx.hold(&values);
+            run(cx, &values);
+        }
+        events::fire(cx, signal, "abort", false, false);
+    }
+}

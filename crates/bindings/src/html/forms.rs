@@ -1,0 +1,1402 @@
+//! <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html>
+
+use super::{form_data, reflect};
+use crate::dom::collection;
+use crate::dom::text::{byte, length, replace};
+use crate::dom::{events, mutation};
+use crate::embedder::{Mode, Navigation, Request};
+use crate::webidl::Member::{self, Attr, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface, world_of};
+use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
+
+// Forms and what belongs to them.
+
+/// <https://html.spec.whatwg.org/multipage/forms.html#category-listed>
+pub fn is_listed(element: &Element) -> bool {
+    element.namespace == Namespace::Html
+        && matches!(
+            element.name.as_str(),
+            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+        )
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-owner>
+pub fn owner(document: &Document, node: NodeId) -> Option<NodeId> {
+    let element = document.element(node).filter(|e| is_listed(e))?;
+    let is_form = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("form"));
+    if let Some(id) = element.attr("form").filter(|_| document.is_connected(node)) {
+        return document.element_by_id(document.root_of(node), id).filter(is_form);
+    }
+    let parsed = || {
+        let form = element.extra.as_ref()?.form?;
+        (document.contains(form) && document.root_of(form) == document.root_of(node)).then_some(form)
+    };
+    document.ancestors(node).find(is_form).or_else(parsed)
+}
+
+pub fn listed_with_images(document: &Document, form: NodeId) -> Vec<NodeId> {
+    document.descendants(document.root_of(form)).filter(|n| owner(document, *n) == Some(form)).collect()
+}
+
+fn is_member(document: &Document, form: NodeId, node: NodeId) -> bool {
+    owner(document, node) == Some(form)
+        && !document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "image")
+}
+
+/// What `form.elements` has.
+pub fn listed(document: &Document, form: NodeId) -> Vec<NodeId> {
+    document.descendants(document.root_of(form)).filter(|n| is_member(document, form, *n)).collect()
+}
+
+pub fn form(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let form = owner(&cx.world.document.borrow(), node);
+    cx.wrap_opt(form)
+}
+
+pub fn elements(cx: &mut Cx) -> JsResult {
+    cx.cached("elements", |cx| {
+        let form = cx.this_node()?;
+        collection::live_in_tree(cx, "HTMLFormControlsCollection", form, move |document, n| {
+            is_member(document, form, n)
+        })
+    })
+}
+
+/// `action` and `formaction`, which are the document's address if empty.
+pub fn action(cx: &mut Cx, attribute: &str) -> JsResult {
+    let node = cx.this_node()?;
+    let value = mutation::attr(cx, node, attribute).filter(|v| !v.is_empty());
+    let url = match &value {
+        Some(value) => cx.world.resolve(node, value),
+        None => Some(cx.world.info(node).url.borrow().clone()),
+    };
+    cx.new_string(url.as_ref().map_or(value.as_deref().unwrap_or(""), |url| url.as_str()))
+}
+
+/// The other radio buttons that go with one:
+/// <https://html.spec.whatwg.org/multipage/input.html#radio-button-group>
+pub fn radio_group(document: &Document, node: NodeId) -> Vec<NodeId> {
+    let name_of = |n: NodeId| {
+        let element = document.element(n).filter(|e| e.is_html("input") && e.input_type() == "radio")?;
+        element.attr("name").filter(|name| !name.is_empty())
+    };
+    let Some(name) = name_of(node) else { return Vec::new() };
+    let form = owner(document, node);
+    let fits = |n: &NodeId| *n != node && name_of(*n) == Some(name) && owner(document, *n) == form;
+    document.descendants(document.root_of(node)).filter(fits).collect()
+}
+
+pub fn set_checked(cx: &mut Cx, node: NodeId, checked: bool) {
+    let mut document = cx.world.document.borrow_mut();
+    if checked {
+        for other in radio_group(&document, node) {
+            if document.element(other).is_some_and(Element::is_checked)
+                && let Some(element) = document.element_mut(other)
+            {
+                element.extra_mut().checked = Some(false);
+            }
+        }
+    }
+    if let Some(element) = document.element_mut(node) {
+        element.extra_mut().checked = Some(checked);
+    }
+}
+
+// Labels.
+
+fn is_labelable(element: &Element) -> bool {
+    element.namespace == Namespace::Html
+        && match element.name.as_str() {
+            "input" => element.input_type() != "hidden",
+            "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
+            _ => false,
+        }
+}
+
+/// The control that a `<label>` is for.
+pub fn labeled(document: &Document, label: NodeId) -> Option<NodeId> {
+    let is_control = |n: &NodeId| document.element(*n).is_some_and(is_labelable);
+    match document.element(label)?.attr("for") {
+        Some(id) => document.element_by_id(document.root_of(label), id).filter(is_control),
+        None => document.descendants(label).find(is_control),
+    }
+}
+
+pub fn labels(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if cx
+        .world
+        .document
+        .borrow()
+        .element(node)
+        .is_some_and(|e| e.input_type() == "hidden" && e.name == "input")
+    {
+        return Ok(Value::Null);
+    }
+    cx.cached("labels", |cx| {
+        collection::live_in_tree(cx, "NodeList", node, move |document, n| {
+            document.element(n).is_some_and(|e| e.is_html("label")) && labeled(document, n) == Some(node)
+        })
+    })
+}
+
+// Submitting.
+
+/// `form.requestSubmit(submitter)`
+pub fn request_submit(cx: &mut Cx) -> JsResult {
+    let (form, submitter) = (cx.this_node()?, cx.nullable_node(0)?);
+    if let Some(button) = submitter {
+        let (is_button, fits) = {
+            let document = cx.world.document.borrow();
+            let is_button = document.element(button).is_some_and(|e| {
+                (e.is_html("button") && !matches!(e.attr("type"), Some("button" | "reset")))
+                    || (e.is_html("input") && matches!(e.input_type(), "submit" | "image"))
+            });
+            (is_button, owner(&document, button) == Some(form))
+        };
+        if !is_button {
+            return cx.type_error("The argument is not a submit button");
+        }
+        if !fits {
+            return cx.throw("NotFoundError", "The button belongs to another form");
+        }
+    }
+    try_submit(cx, form, submitter);
+    Ok(Value::Undefined)
+}
+
+/// Submits a form unless its values or a script say no.
+pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
+    let has = |cx: &Cx, node: NodeId, name: &str| mutation::attr(cx, node, name).is_some();
+    if !super::is_shown(cx, form) || cx.world.input.submitting.borrow().contains(&form) {
+        return;
+    }
+    cx.world.input.submitting.borrow_mut().push(form);
+    let checks = !has(cx, form, "novalidate") && !submitter.is_some_and(|n| has(cx, n, "formnovalidate"));
+    let wrong = if checks { check_form(cx, form) } else { Vec::new() };
+    let mut goes_on = wrong.is_empty();
+    if let Some(first) = wrong.first() {
+        super::focus::set(cx, Some(*first), true);
+        cx.world.embedder.reveal(*first);
+    } else if let Ok(target) = cx.wrap(form) {
+        let button = submitter.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null);
+        let event =
+            events::create(cx, "SubmitEvent", "submit", [true, true, false], &[("submitter", button)]);
+        goes_on = events::dispatch(cx, target, event);
+    }
+    cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
+    if goes_on {
+        submit(cx, form, submitter);
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
+pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
+    if !super::is_shown(cx, form) {
+        return;
+    }
+    let Some(entries) = form_data::entry_list(cx, form, submitter) else { return };
+    let choose = |own: &str, of_form: &str| {
+        let value =
+            submitter.and_then(|n| mutation::attr(cx, n, own)).or_else(|| mutation::attr(cx, form, of_form));
+        value.unwrap_or_default()
+    };
+    let method = choose("formmethod", "method").to_ascii_lowercase();
+    if method == "dialog" {
+        let dialog = {
+            let document = cx.world.document.borrow();
+            document.ancestors(form).find(|n| document.element(*n).is_some_and(|e| e.is_html("dialog")))
+        };
+        if let Some(dialog) = dialog.and_then(|n| cx.wrap(n).ok()) {
+            let value = submitter.map(|n| value(&cx.world.document.borrow(), n)).unwrap_or_default();
+            let value = cx.vm.new_string(&value);
+            let key = cx.vm.key("close");
+            let result = cx.vm.get_value(dialog, key).and_then(|close| cx.vm.call(close, dialog, &[value]));
+            cx.check(result);
+        }
+        return;
+    }
+    let action = choose("formaction", "action");
+    let url = if action.is_empty() {
+        Some(cx.world.info(form).url.borrow().clone())
+    } else {
+        cx.world.resolve(form, &action)
+    };
+    let Some(mut url) = url else { return };
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return super::location::navigate(cx, url, false);
+    }
+    let client = cx.world.info(form).url.borrow().clone();
+    if method != "post" || url.scheme() == "file" {
+        url.set_query(Some(&form_data::to_query(cx, &entries)));
+        let mut request = Request::get(url, client);
+        request.mode = Mode::Navigate;
+        cx.world.embedder.navigate(Navigation::To { request, replace: false });
+        return;
+    }
+    let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
+        "multipart/form-data" => {
+            let (body, boundary) = form_data::to_multipart(cx, &entries);
+            (body, format!("multipart/form-data; boundary={boundary}"))
+        }
+        "text/plain" => (form_data::to_plain_text(cx, &entries).into_bytes(), "text/plain".to_owned()),
+        _ => {
+            let query = form_data::to_query(cx, &entries);
+            (query.into_bytes(), "application/x-www-form-urlencoded".to_owned())
+        }
+    };
+    let mut request = Request::get(url, client);
+    request.mode = Mode::Navigate;
+    request.method = "POST".to_owned();
+    request.headers.push(("Content-Type".to_owned(), kind));
+    request.body = Some(body);
+    cx.world.embedder.navigate(Navigation::To { request, replace: false });
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
+pub fn reset(cx: &mut Cx, form: NodeId) {
+    if cx.world.input.submitting.borrow().contains(&form) {
+        return;
+    }
+    cx.world.input.submitting.borrow_mut().push(form);
+    if events::fire_at(cx, form, "reset", true, true) {
+        let mut document = cx.world.document.borrow_mut();
+        let mut nodes = listed_with_images(&document, form);
+        let selects: Vec<NodeId> = nodes.clone();
+        nodes.extend(selects.into_iter().flat_map(|n| document.options(n)));
+        for node in nodes {
+            if let Some(extra) = document.element_mut(node).and_then(|e| e.extra.as_deref_mut()) {
+                extra.value = None;
+                extra.checked = None;
+                extra.selection = (0, 0);
+            }
+        }
+    }
+    cx.world.input.submitting.borrow_mut().retain(|n| *n != form);
+}
+
+// Values.
+
+/// How `input.value` works for a kind:
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-value>
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Value,
+    Attribute,
+    AttributeOrOn,
+    File,
+}
+
+fn access(kind: &str) -> Access {
+    match kind {
+        "hidden" | "submit" | "image" | "reset" | "button" => Access::Attribute,
+        "checkbox" | "radio" => Access::AttributeOrOn,
+        "file" => Access::File,
+        _ => Access::Value,
+    }
+}
+
+/// The value of any control as text.
+pub fn value(document: &Document, node: NodeId) -> String {
+    let Some(element) = document.element(node) else { return String::new() };
+    let attribute = element.attr("value").unwrap_or("");
+    match element.name.as_str() {
+        "input" => match access(element.input_type()) {
+            Access::Value => sanitize(element, &document.control_value(node)),
+            Access::Attribute => attribute.to_owned(),
+            Access::AttributeOrOn => element.attr("value").unwrap_or("on").to_owned(),
+            Access::File => String::new(),
+        },
+        "textarea" => document.control_value(node).replace("\r\n", "\n").replace('\r', "\n"),
+        "select" => {
+            document.selected_options(node).first().map(|n| option_value(document, *n)).unwrap_or_default()
+        }
+        "output" => document.text_content(node),
+        _ => attribute.to_owned(),
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm>
+fn sanitize(element: &Element, value: &str) -> String {
+    let line = || value.replace(['\n', '\r'], "");
+    let trimmed = |text: &str| text.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned();
+    let checked = |fits: bool| if fits { value.to_owned() } else { String::new() };
+    match element.input_type() {
+        "text" | "search" | "tel" | "password" => line(),
+        "url" => trimmed(&line()),
+        "email" if element.attr("multiple").is_some() => {
+            line().split(',').map(trimmed).collect::<Vec<_>>().join(",")
+        }
+        "email" => trimmed(&line()),
+        "number" => checked(number(value).is_some()),
+        "range" => {
+            let (min, max) = range_limits(element);
+            let default = if max < min { min } else { min + (max - min) / 2.0 };
+            let wanted = number(value).unwrap_or(default).clamp(min, max.max(min));
+            let step = step_of(element).unwrap_or(0.0);
+            let base = element.attr("min").and_then(number).unwrap_or(0.0);
+            let stepped = if step > 0.0 {
+                let snapped = base + ((wanted - base) / step).round() * step;
+                if snapped > max.max(min) { snapped - step } else { snapped }
+            } else {
+                wanted
+            };
+            // Without the digits that only come from binary fractions.
+            let text = format!("{stepped:.10}");
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+        "color" => {
+            let is_color = value.len() == 7
+                && value.starts_with('#')
+                && value[1..].bytes().all(|b| b.is_ascii_hexdigit());
+            if is_color { value.to_ascii_lowercase() } else { "#000000".to_owned() }
+        }
+        kind @ ("date" | "month" | "week" | "time" | "datetime-local") => {
+            let normal = value.replacen(' ', "T", 1);
+            let fits = moment(kind, &normal).is_some();
+            if fits && kind == "datetime-local" { normal } else { checked(fits) }
+        }
+        _ => value.to_owned(),
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#valid-floating-point-number>
+fn number(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = match digits.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (digits, None),
+    };
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_valid = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole.is_empty() || all_digits(whole)) && all_digits(fraction),
+        None => all_digits(mantissa),
+    } && exponent.is_none_or(|e| all_digits(e.strip_prefix(['+', '-']).unwrap_or(e)));
+    if is_valid { text.parse().ok().filter(|n: &f64| n.is_finite()) } else { None }
+}
+
+/// Days from the start of 1970 to a date in the Gregorian calendar.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    // Years start in March here, so that a leap day comes last.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+fn date_of(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (year + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// The Monday that the first week of a year starts with.
+fn first_monday(year: i64) -> i64 {
+    let fourth = days(year, 1, 4);
+    fourth - (fourth + 3).rem_euclid(7)
+}
+
+/// A date or time as a number: milliseconds, or months for `month`.
+fn moment(kind: &str, text: &str) -> Option<f64> {
+    let digits = |s: &str, least: usize| -> Option<i64> {
+        (s.len() >= least && s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let two = |s: &str, max: i64| digits(s, 2).filter(|n| s.len() == 2 && *n <= max);
+    let month = |s: &str| {
+        let (year, month) = s.split_once('-')?;
+        Some((digits(year, 4).filter(|y| *y > 0)?, two(month, 12).filter(|m| *m > 0)?))
+    };
+    let date = |s: &str| {
+        let (rest, day) = s.rsplit_once('-')?;
+        let ((year, month), day) = (month(rest)?, two(day, 31).filter(|d| *d > 0)?);
+        let number = days(year, month, day);
+        (date_of(number) == (year, month, day)).then_some(number)
+    };
+    let time = |s: &str| {
+        let mut parts = s.split(':');
+        let (hours, minutes) = (two(parts.next()?, 23)?, two(parts.next()?, 59)?);
+        let millis = match parts.next() {
+            None => 0,
+            Some(seconds) => {
+                let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, "0"));
+                let places = fraction.len() as u32;
+                let fraction = digits(fraction, 1).filter(|_| places <= 3)?;
+                two(whole, 59)? * 1000 + fraction * 10_i64.pow(3 - places)
+            }
+        };
+        parts.next().is_none().then_some((hours * 60 + minutes) * 60_000 + millis)
+    };
+    const DAY: f64 = 86_400_000.0;
+    Some(match kind {
+        "date" => date(text)? as f64 * DAY,
+        "month" => {
+            let (year, month) = month(text)?;
+            ((year - 1970) * 12 + month - 1) as f64
+        }
+        "week" => {
+            let (year, week) = text.split_once("-W")?;
+            let (year, week) = (digits(year, 4).filter(|y| *y > 0)?, two(week, 53).filter(|w| *w > 0)?);
+            let monday = first_monday(year) + (week - 1) * 7;
+            (monday < first_monday(year + 1)).then_some(monday as f64 * DAY)?
+        }
+        "time" => time(text)? as f64,
+        "datetime-local" => {
+            let (day, clock) = text.split_once('T')?;
+            date(day)? as f64 * DAY + time(clock)? as f64
+        }
+        _ => return None,
+    })
+}
+
+fn moment_text(kind: &str, value: f64) -> String {
+    let value = value.floor() as i64;
+    let clock = |millis: i64| {
+        let (seconds, rest) = (millis / 1000, millis % 1000);
+        let mut text = format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60);
+        if seconds % 60 != 0 || rest != 0 {
+            text.push_str(&format!(":{:02}", seconds % 60));
+        }
+        if rest != 0 {
+            text.push_str(format!(".{rest:03}").trim_end_matches('0'));
+        }
+        text
+    };
+    const DAY: i64 = 86_400_000;
+    let (year, month, day) = date_of(value.div_euclid(DAY));
+    let date = format!("{year:04}-{month:02}-{day:02}");
+    match kind {
+        "date" => date,
+        "month" => format!("{:04}-{:02}", 1970 + value.div_euclid(12), value.rem_euclid(12) + 1),
+        "week" => {
+            let day = value.div_euclid(DAY);
+            let year =
+                [year + 1, year, year - 1].into_iter().find(|y| first_monday(*y) <= day).unwrap_or(year);
+            format!("{year:04}-W{:02}", (day - first_monday(year)) / 7 + 1)
+        }
+        "time" => clock(value.rem_euclid(DAY)),
+        _ => format!("{date}T{}", clock(value.rem_euclid(DAY))),
+    }
+}
+
+/// The value of a control as a number, for kinds that have one.
+fn as_number(element: &Element, text: &str) -> Option<f64> {
+    match element.input_type() {
+        "number" | "range" => number(text),
+        kind => moment(kind, text),
+    }
+}
+
+fn has_number(kind: &str) -> bool {
+    matches!(kind, "number" | "range" | "date" | "month" | "week" | "time" | "datetime-local")
+}
+
+fn range_limits(element: &Element) -> (f64, f64) {
+    let read = |name: &str| element.attr(name).and_then(number);
+    (read("min").unwrap_or(0.0), read("max").unwrap_or(100.0))
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#concept-input-step>
+fn step_of(element: &Element) -> Option<f64> {
+    let (scale, default) = match element.input_type() {
+        "date" => (86_400_000.0, 1.0),
+        "week" => (604_800_000.0, 1.0),
+        "time" | "datetime-local" => (1000.0, 60.0),
+        _ => (1.0, 1.0),
+    };
+    let given = element.attr("step");
+    if given.is_some_and(|s| s.eq_ignore_ascii_case("any")) {
+        return None;
+    }
+    Some(given.and_then(number).filter(|n| *n > 0.0).unwrap_or(default) * scale)
+}
+
+fn step_base(element: &Element) -> f64 {
+    let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
+    let default = if element.input_type() == "week" { -259_200_000.0 } else { 0.0 };
+    read("min").or_else(|| read("value")).unwrap_or(default)
+}
+
+pub fn input_value(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let value = value(&cx.world.document.borrow(), node);
+    cx.new_string(&value)
+}
+
+pub fn set_input_value(cx: &mut Cx) -> JsResult {
+    let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
+    let kind = cx.world.document.borrow().element(node).map_or("text", Element::input_type);
+    match access(kind) {
+        Access::Value => set_value(cx, node, &text),
+        Access::File if text.is_empty() => {}
+        Access::File => return cx.throw("InvalidStateError", "Scripts cannot choose files"),
+        _ => mutation::set_attr(cx, node, "value", &text),
+    }
+    Ok(Value::Undefined)
+}
+
+/// Gives a text control another value, as scripts do.
+pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
+    let mut document = cx.world.document.borrow_mut();
+    let old = value(&document, node);
+    let Some(element) = document.element_mut(node) else { return };
+    let new = if element.name == "input" {
+        sanitize(element, text)
+    } else {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    };
+    let extra = element.extra_mut();
+    if new != old {
+        let end = length(&new);
+        extra.selection = (end, end);
+    }
+    extra.value = Some(new);
+}
+
+pub fn text_value(cx: &mut Cx) -> JsResult {
+    input_value(cx)
+}
+
+pub fn set_text_value(cx: &mut Cx) -> JsResult {
+    let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
+    set_value(cx, node, &text);
+    Ok(Value::Undefined)
+}
+
+pub fn value_as_number(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    let text = value(&document, node);
+    Ok(document.element(node).and_then(|e| as_number(e, &text)).unwrap_or(f64::NAN).into())
+}
+
+pub fn set_value_as_number(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let number = cx.vm.to_number(cx.arg(0))?;
+    if number.is_infinite() {
+        return cx.type_error("The value is not finite");
+    }
+    let kind = cx.world.document.borrow().element(node).map_or("text", Element::input_type);
+    if !has_number(kind) {
+        return cx.throw("InvalidStateError", "This kind of input has no number");
+    }
+    set_number(cx, node, kind, number)
+}
+
+fn set_number(cx: &mut Cx, node: NodeId, kind: &str, number: f64) -> JsResult {
+    let text = match kind {
+        _ if number.is_nan() => String::new(),
+        "number" | "range" => cx.text(number.into())?,
+        _ => moment_text(kind, number),
+    };
+    set_value(cx, node, &text);
+    Ok(Value::Undefined)
+}
+
+/// `stepUp` and `stepDown`:
+/// <https://html.spec.whatwg.org/multipage/input.html#dom-input-stepup>
+pub fn step(cx: &mut Cx, direction: f64) -> JsResult {
+    let node = cx.this_node()?;
+    let count = if cx.has(0) { f64::from(cx.long(0)?) } else { 1.0 };
+    let (kind, step, base, limits, current) = {
+        let document = cx.world.document.borrow();
+        let Some(element) = document.element(node) else { return Ok(Value::Undefined) };
+        let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
+        let current = as_number(element, &value(&document, node)).unwrap_or(0.0);
+        (element.input_type(), step_of(element), step_base(element), (read("min"), read("max")), current)
+    };
+    let Some(step) = step.filter(|_| has_number(kind)) else {
+        return cx.throw("InvalidStateError", "This input has no steps");
+    };
+    let (min, max) = limits;
+    if min.zip(max).is_some_and(|(min, max)| min > max) {
+        return Ok(Value::Undefined);
+    }
+    let change = count * direction;
+    let steps = (current - base) / step;
+    let is_between = (steps - steps.round()).abs() > 1e-9;
+    let mut new = if is_between {
+        base + if change < 0.0 { steps.floor() } else { steps.ceil() } * step
+    } else {
+        current + change * step
+    };
+    if let Some(min) = min.filter(|min| new < *min) {
+        new = min;
+    }
+    if let Some(max) = max.filter(|max| new > *max) {
+        new = base + ((max - base) / step).floor() * step;
+    }
+    if (change < 0.0 && new > current) || (change > 0.0 && new < current) {
+        return Ok(Value::Undefined);
+    }
+    set_number(cx, node, kind, new)
+}
+
+// Selected text in controls.
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#do-not-apply>
+fn has_selection(cx: &mut Cx) -> JsResult<Option<NodeId>> {
+    let node = cx.this_node()?;
+    let document = cx.world.document.borrow();
+    let element = document.element(node);
+    let fits = element.is_some_and(|e| {
+        e.name == "textarea" || matches!(e.input_type(), "text" | "search" | "tel" | "url" | "password")
+    });
+    Ok(fits.then_some(node))
+}
+
+fn selection(cx: &Cx, node: NodeId) -> (u32, u32) {
+    let document = cx.world.document.borrow();
+    let end = length(&value(&document, node));
+    let (from, to) = document.element(node).and_then(|e| e.extra.as_ref()).map_or((0, 0), |e| e.selection);
+    (from.min(end), to.min(end))
+}
+
+/// Selects text from one end to the other.
+pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
+    let limit = length(&value(&cx.world.document.borrow(), node));
+    let end = end.min(limit);
+    let new = (start.min(end), end);
+    let old = selection(cx, node);
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().selection = new;
+    }
+    if old != new
+        && let Ok(target) = cx.wrap(node)
+    {
+        cx.world.queue(vec![target], |cx, values| {
+            events::fire(cx, values[0], "select", true, false);
+            let document = cx.world.window(cx.vm).document.get();
+            events::fire_at(cx, document, "selectionchange", false, false);
+        });
+    }
+}
+
+const NO_SELECTION: &str = "This control has no text to select";
+
+fn selection_end(cx: &mut Cx, end: bool) -> JsResult {
+    let Some(node) = has_selection(cx)? else { return Ok(Value::Null) };
+    let (from, to) = selection(cx, node);
+    Ok((if end { to } else { from }).into())
+}
+
+pub const TEXT_SELECTION: &[Member] = &[
+    Method("select", 0, |cx| {
+        let node = cx.this_node()?;
+        if cx.world.document.borrow().element(node).is_some_and(Element::is_text_control) {
+            select(cx, node, 0, u32::MAX);
+        }
+        Ok(Value::Undefined)
+    }),
+    Attr(
+        "selectionStart",
+        |cx| selection_end(cx, false),
+        |cx| {
+            let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+            let start = cx.ulong(0)?;
+            let (_, end) = selection(cx, node);
+            select(cx, node, start, end.max(start));
+            Ok(Value::Undefined)
+        },
+    ),
+    Attr(
+        "selectionEnd",
+        |cx| selection_end(cx, true),
+        |cx| {
+            let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+            let end = cx.ulong(0)?;
+            let (start, _) = selection(cx, node);
+            select(cx, node, start, end);
+            Ok(Value::Undefined)
+        },
+    ),
+    Attr(
+        "selectionDirection",
+        |cx| match has_selection(cx)? {
+            Some(_) => cx.cached("selectionDirection", |cx| cx.new_string("none")),
+            None => Ok(Value::Null),
+        },
+        |cx| {
+            if has_selection(cx)?.is_none() {
+                return cx.throw("InvalidStateError", NO_SELECTION);
+            }
+            set_direction(cx, 0)
+        },
+    ),
+    Method("setSelectionRange", 2, |cx| {
+        let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+        let (start, end) = (cx.ulong(0)?, cx.ulong(1)?);
+        select(cx, node, start, end);
+        set_direction(cx, 2)
+    }),
+    Method("setRangeText", 1, |cx| {
+        let Some(node) = has_selection(cx)? else { return cx.throw("InvalidStateError", NO_SELECTION) };
+        let text = cx.string(0)?;
+        let old = selection(cx, node);
+        let (start, end) = if cx.arg_count() > 1 { (cx.ulong(1)?, cx.ulong(2)?) } else { old };
+        if start > end {
+            return cx.throw("IndexSizeError", "The start is after the end");
+        }
+        let mode = cx.string_or(3, "preserve")?;
+        let value = value(&cx.world.document.borrow(), node);
+        let limit = length(&value);
+        let (start, end) = (start.min(limit), end.min(limit));
+        let new_end = start + length(&text);
+        let changed = replace(&value, start, end - start, &text);
+        if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+            element.extra_mut().value = Some(changed);
+        }
+        let (from, to) = match mode.as_str() {
+            "select" => (start, new_end),
+            "start" => (start, start),
+            "end" => (new_end, new_end),
+            _ => {
+                let moved = |at: u32, inside: u32| {
+                    if at > end {
+                        at + new_end - end
+                    } else if at > start {
+                        inside
+                    } else {
+                        at
+                    }
+                };
+                (moved(old.0, start), moved(old.1, new_end))
+            }
+        };
+        select(cx, node, from, to);
+        Ok(Value::Undefined)
+    }),
+];
+
+fn set_direction(cx: &mut Cx, index: usize) -> JsResult {
+    let direction = cx.string_or(index, "none")?;
+    let known = if matches!(direction.as_str(), "forward" | "backward") { &direction } else { "none" };
+    let value = cx.vm.new_string(known);
+    cx.set_cached("selectionDirection", value);
+    Ok(Value::Undefined)
+}
+
+// Selects.
+
+pub fn select_of(document: &Document, option: NodeId) -> Option<NodeId> {
+    document.select_of(option)
+}
+
+pub fn option_list(document: &Document, select: NodeId) -> Vec<NodeId> {
+    document.options(select)
+}
+
+pub fn selected(document: &Document, select: NodeId) -> Vec<NodeId> {
+    document.selected_options(select)
+}
+
+pub fn is_selected(document: &Document, option: NodeId) -> bool {
+    document.is_selected(option)
+}
+
+/// What an option is called.
+pub fn option_text(document: &Document, option: NodeId) -> String {
+    let in_script = |n: NodeId| {
+        document
+            .ancestors(n)
+            .take_while(|a| *a != option)
+            .any(|a| document.element(a).is_some_and(|e| e.name == "script"))
+    };
+    let text: String =
+        document.descendants(option).filter(|n| !in_script(*n)).filter_map(|n| document.text(n)).collect();
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn option_value(document: &Document, option: NodeId) -> String {
+    let value = document.element(option).and_then(|e| e.attr("value")).map(str::to_owned);
+    value.unwrap_or_else(|| option_text(document, option))
+}
+
+/// Selects one option of a list and no other, or changes one of several.
+pub fn set_selected(cx: &mut Cx, option: NodeId, selected: bool) {
+    let mut document = cx.world.document.borrow_mut();
+    let select = document.select_of(option);
+    let is_multiple =
+        select.is_none_or(|s| document.element(s).is_some_and(|e| e.attr("multiple").is_some()));
+    if let Some(select) = select.filter(|_| !is_multiple && selected) {
+        return choose(&mut document, select, Some(option));
+    }
+    if let Some(element) = document.element_mut(option) {
+        element.extra_mut().checked = Some(selected);
+    }
+}
+
+/// Selects only this option.
+fn choose(document: &mut Document, select: NodeId, option: Option<NodeId>) {
+    for other in document.options(select) {
+        if let Some(element) = document.element_mut(other) {
+            element.extra_mut().checked = Some(Some(other) == option);
+        }
+    }
+    if let Some(element) = document.element_mut(select) {
+        element.extra_mut().checked = option.is_none().then_some(false);
+    }
+}
+
+pub fn options(cx: &mut Cx) -> JsResult {
+    cx.cached("options", |cx| {
+        let select = cx.this_node()?;
+        collection::live(cx, "HTMLOptionsCollection", select, false, move |document, n| {
+            document.element(n).is_some_and(|e| e.is_html("option")) && document.select_of(n) == Some(select)
+        })
+    })
+}
+
+/// Runs something that `HTMLOptionsCollection` has for a `<select>`.
+pub fn on_options(cx: &mut Cx, run: fn(&mut Cx) -> JsResult) -> JsResult {
+    let outer = cx.this;
+    cx.this = options(cx)?;
+    let result = run(cx);
+    cx.this = outer;
+    result
+}
+
+fn this_select(cx: &mut Cx) -> JsResult<NodeId> {
+    match collection::root(cx)? {
+        Some(select) => Ok(select),
+        None => cx.type_error("Illegal invocation"),
+    }
+}
+
+pub fn options_length(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    Ok(cx.world.document.borrow().options(node).len().into())
+}
+
+/// How long a script can make the list of options by setting its length.
+const MOST_OPTIONS: usize = 100_000;
+
+pub fn set_options_length(cx: &mut Cx) -> JsResult {
+    let (select, wanted) = (this_select(cx)?, cx.ulong(0)? as usize);
+    let known = cx.world.document.borrow().options(select);
+    for option in known.iter().skip(wanted) {
+        mutation::remove(cx, *option, true);
+    }
+    if wanted <= MOST_OPTIONS {
+        for _ in known.len()..wanted {
+            let data = spook_dom::NodeData::Element(Element::new("option", Vec::new()));
+            let option = mutation::create_in(cx, select, data);
+            mutation::insert(cx, select, option, None, true);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+pub fn add_option(cx: &mut Cx) -> JsResult {
+    let (select, node) = (this_select(cx)?, cx.node(0)?);
+    if !matches!(super::html_name(cx, node).as_str(), "option" | "optgroup") {
+        return cx.type_error("The argument is not an option");
+    }
+    let before = match cx.arg(1) {
+        Value::Undefined | Value::Null => None,
+        Value::Object(_) => cx.nullable_node(1)?,
+        _ => {
+            let index = cx.long(1)?;
+            let options = cx.world.document.borrow().options(select);
+            usize::try_from(index).ok().and_then(|index| options.get(index).copied())
+        }
+    };
+    let (is_inside, contains, parent) = {
+        let document = cx.world.document.borrow();
+        (
+            before.is_none_or(|b| document.is_inclusive_descendant(b, select)),
+            document.is_inclusive_descendant(select, node),
+            before.and_then(|b| document.parent(b)),
+        )
+    };
+    if contains {
+        return cx.throw("HierarchyRequestError", "The node contains the list");
+    }
+    if !is_inside {
+        return cx.throw("NotFoundError", "The other node is not in the list");
+    }
+    if before != Some(node) {
+        mutation::pre_insert(cx, parent.unwrap_or(select), node, before)?;
+    }
+    Ok(Value::Undefined)
+}
+
+pub fn remove_option(cx: &mut Cx) -> JsResult {
+    let (select, index) = (this_select(cx)?, cx.long(0)?);
+    let option =
+        usize::try_from(index).ok().and_then(|i| cx.world.document.borrow().options(select).get(i).copied());
+    if let Some(option) = option {
+        mutation::remove(cx, option, true);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `options[index] = option`. `cx.this` is the collection.
+pub fn set_option(cx: &mut Cx, index: u32, value: Value) -> JsResult<()> {
+    let select = this_select(cx)?;
+    let options = cx.world.document.borrow().options(select);
+    let known = options.get(index as usize).copied();
+    if value.is_nullish() {
+        if let Some(known) = known {
+            mutation::remove(cx, known, true);
+        }
+        return Ok(());
+    }
+    let node = cx.node_of(value).filter(|n| super::html_name(cx, *n) == "option");
+    let Some(node) = node else { return cx.type_error("The value is not an option") };
+    if let Some(known) = known {
+        let parent = cx.world.document.borrow().parent(known).unwrap_or(select);
+        return mutation::replace(cx, parent, node, known);
+    }
+    if index as usize <= MOST_OPTIONS {
+        for _ in options.len()..index as usize {
+            let data = spook_dom::NodeData::Element(Element::new("option", Vec::new()));
+            let option = mutation::create_in(cx, select, data);
+            mutation::insert(cx, select, option, None, true);
+        }
+        mutation::pre_insert(cx, select, node, None)?;
+    }
+    Ok(())
+}
+
+fn index_in(document: &Document, select: NodeId) -> i32 {
+    let first = document.selected_options(select).first().copied();
+    let at = first.and_then(|first| document.options(select).iter().position(|n| *n == first));
+    at.map_or(-1, |at| at as i32)
+}
+
+fn choose_index(cx: &mut Cx, select: NodeId, index: i32) -> JsResult {
+    let mut document = cx.world.document.borrow_mut();
+    let option = usize::try_from(index).ok().and_then(|i| document.options(select).get(i).copied());
+    choose(&mut document, select, option);
+    Ok(Value::Undefined)
+}
+
+pub fn options_selected_index(cx: &mut Cx) -> JsResult {
+    let select = this_select(cx)?;
+    Ok(index_in(&cx.world.document.borrow(), select).into())
+}
+
+pub fn set_options_selected_index(cx: &mut Cx) -> JsResult {
+    let (select, index) = (this_select(cx)?, cx.long(0)?);
+    choose_index(cx, select, index)
+}
+
+pub fn selected_index(cx: &mut Cx) -> JsResult {
+    let select = cx.this_node()?;
+    Ok(index_in(&cx.world.document.borrow(), select).into())
+}
+
+pub fn set_selected_index(cx: &mut Cx) -> JsResult {
+    let (select, index) = (cx.this_node()?, cx.long(0)?);
+    choose_index(cx, select, index)
+}
+
+pub fn select_value(cx: &mut Cx) -> JsResult {
+    input_value(cx)
+}
+
+pub fn set_select_value(cx: &mut Cx) -> JsResult {
+    let (select, value) = (cx.this_node()?, cx.string(0)?);
+    let mut document = cx.world.document.borrow_mut();
+    let option = document.options(select).into_iter().find(|n| option_value(&document, *n) == value);
+    choose(&mut document, select, option);
+    Ok(Value::Undefined)
+}
+
+// Properties that come from the document.
+
+fn context(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, NodeId)> {
+    let world = world_of(vm)?;
+    let mut cx = Cx::new(vm, &world);
+    cx.this = object.into();
+    let node = cx.node_of(cx.this)?;
+    Some((cx, node))
+}
+
+/// `form[0]` and `form.name`
+pub struct FormObject;
+
+impl HostClass for FormObject {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        if vm.is_symbol(key) {
+            return Ok(None);
+        }
+        let name = vm.key_name(key).to_string();
+        let Some((mut cx, form)) = context(vm, object) else { return Ok(None) };
+        const SHOWN: Flags = Flags(Flags::ENUMERABLE.0 | Flags::CONFIGURABLE.0);
+        if let PropertyKey::Index(index) = key {
+            let node = listed(&cx.world.document.borrow(), form).get(index as usize).copied();
+            return node.map(|n| Ok((cx.wrap(n)?, SHOWN))).transpose();
+        }
+        let named: Vec<NodeId> = {
+            let document = cx.world.document.borrow();
+            let has_name = |n: &NodeId| {
+                document
+                    .element(*n)
+                    .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
+            };
+            let mut found: Vec<NodeId> = listed(&document, form).into_iter().filter(has_name).collect();
+            if found.is_empty() {
+                let is_image = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("img"));
+                found = document.descendants(form).filter(|n| is_image(n) && has_name(n)).collect();
+            }
+            found
+        };
+        let value = match named[..] {
+            [] => return Ok(None),
+            _ if name.is_empty() => return Ok(None),
+            [one] => cx.wrap(one)?,
+            _ => {
+                let elements = elements(&mut cx)?;
+                let method = cx.vm.key("namedItem");
+                let method = cx.vm.get_value(elements, method)?;
+                let name = cx.vm.new_string(&name);
+                cx.vm.call(method, elements, &[name])?
+            }
+        };
+        Ok(Some((value, Flags::CONFIGURABLE)))
+    }
+
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, _: Value) -> JsResult<Option<bool>> {
+        if matches!(key, PropertyKey::Index(_)) {
+            return Ok(Some(false));
+        }
+        Ok(self.get(vm, object, key)?.map(|_| false))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some((cx, form)) = context(vm, object) else { return Ok(Vec::new()) };
+        let count = listed(&cx.world.document.borrow(), form).len();
+        Ok((0..count as u32).map(PropertyKey::Index).collect())
+    }
+}
+
+/// `select[0]`
+pub struct SelectObject;
+
+impl HostClass for SelectObject {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        let PropertyKey::Index(index) = key else { return Ok(None) };
+        let Some((mut cx, select)) = context(vm, object) else { return Ok(None) };
+        let node = cx.world.document.borrow().options(select).get(index as usize).copied();
+        node.map(|n| Ok((cx.wrap(n)?, Flags::ALL))).transpose()
+    }
+
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, value: Value) -> JsResult<Option<bool>> {
+        let PropertyKey::Index(index) = key else { return Ok(None) };
+        let Some((mut cx, _)) = context(vm, object) else { return Ok(None) };
+        cx.this = options(&mut cx)?;
+        set_option(&mut cx, index, value)?;
+        super::custom_elements::run_reactions(&mut cx);
+        Ok(Some(true))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some((cx, select)) = context(vm, object) else { return Ok(Vec::new()) };
+        let count = cx.world.document.borrow().options(select).len();
+        Ok((0..count as u32).map(PropertyKey::Index).collect())
+    }
+}
+
+// Validity: <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constraints>
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flaw {
+    ValueMissing,
+    TypeMismatch,
+    PatternMismatch,
+    TooLong,
+    TooShort,
+    RangeUnderflow,
+    RangeOverflow,
+    StepMismatch,
+    BadInput,
+    CustomError,
+}
+
+impl Flaw {
+    fn message(self) -> &'static str {
+        match self {
+            Self::ValueMissing => "Please fill in this field.",
+            Self::TypeMismatch => "Please enter a value of the right kind.",
+            Self::PatternMismatch => "Please match the requested format.",
+            Self::TooLong => "Please shorten this text.",
+            Self::TooShort => "Please lengthen this text.",
+            Self::RangeUnderflow => "This value is too small.",
+            Self::RangeOverflow => "This value is too large.",
+            Self::StepMismatch => "Please enter a valid value.",
+            Self::BadInput => "Please enter a number.",
+            Self::CustomError => "",
+        }
+    }
+}
+
+struct Validity(Value);
+
+impl State for Validity {
+    fn trace(&self, tracer: &mut spook_js::Tracer) {
+        tracer.value(self.0);
+    }
+}
+
+fn has_flaw(cx: &mut Cx, flaw: Flaw) -> JsResult {
+    let owner = cx.state::<Validity>()?.0;
+    let Some(node) = cx.node_of(owner) else { return Ok(Value::FALSE) };
+    Ok(flaws(cx, node).contains(&flaw).into())
+}
+
+pub const VALIDITY: Interface = interface("ValidityState").members(&[
+    Get("valueMissing", |cx| has_flaw(cx, Flaw::ValueMissing)),
+    Get("typeMismatch", |cx| has_flaw(cx, Flaw::TypeMismatch)),
+    Get("patternMismatch", |cx| has_flaw(cx, Flaw::PatternMismatch)),
+    Get("tooLong", |cx| has_flaw(cx, Flaw::TooLong)),
+    Get("tooShort", |cx| has_flaw(cx, Flaw::TooShort)),
+    Get("rangeUnderflow", |cx| has_flaw(cx, Flaw::RangeUnderflow)),
+    Get("rangeOverflow", |cx| has_flaw(cx, Flaw::RangeOverflow)),
+    Get("stepMismatch", |cx| has_flaw(cx, Flaw::StepMismatch)),
+    Get("badInput", |cx| has_flaw(cx, Flaw::BadInput)),
+    Get("customError", |cx| has_flaw(cx, Flaw::CustomError)),
+    Get("valid", |cx| {
+        let owner = cx.state::<Validity>()?.0;
+        let Some(node) = cx.node_of(owner) else { return Ok(Value::TRUE) };
+        Ok(flaws(cx, node).is_empty().into())
+    }),
+]);
+
+/// What a script said is wrong with a control.
+fn custom_message(cx: &mut Cx, node: NodeId) -> String {
+    let Some(object) = cx.world.wrapper(node) else { return String::new() };
+    let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return String::new() };
+    let message = platform.cache.borrow().iter().find(|(name, _)| *name == "customValidity").map(|(_, v)| *v);
+    message.and_then(|message| cx.text(message).ok()).unwrap_or_default()
+}
+
+/// Whether a control is checked at all.
+fn is_candidate(document: &Document, node: NodeId) -> bool {
+    let Some(element) = document.element(node) else { return false };
+    let is_kind = match element.name.as_str() {
+        "input" => !matches!(element.input_type(), "hidden" | "reset" | "button"),
+        "button" => {
+            !matches!(element.attr("type").map(str::to_ascii_lowercase).as_deref(), Some("reset" | "button"))
+        }
+        "select" | "textarea" => true,
+        _ => false,
+    };
+    let in_list =
+        || document.ancestors(node).any(|n| document.element(n).is_some_and(|e| e.is_html("datalist")));
+    is_kind
+        && !document.is_disabled(node)
+        && !(element.is_text_control() && element.attr("readonly").is_some())
+        && !in_list()
+}
+
+fn is_email(text: &str) -> bool {
+    let Some((local, domain)) = text.split_once('@') else { return false };
+    let is_atom = |c: char| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c);
+    let is_label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    !local.is_empty() && local.chars().all(is_atom) && domain.split('.').all(is_label)
+}
+
+fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
+    let mut found = Vec::new();
+    let mut pattern = None;
+    {
+        let document = cx.world.document.borrow();
+        let Some(element) = document.element(node) else { return found };
+        let kind = if element.name == "input" { element.input_type() } else { element.name.as_str() };
+        let text = value(&document, node);
+        let is_required = element.attr("required").is_some();
+        let is_mutable =
+            !document.is_disabled(node) && !(element.is_text_control() && element.attr("readonly").is_some());
+        let is_missing = match kind {
+            "checkbox" => is_required && !element.is_checked(),
+            "radio" => {
+                let is = |n: NodeId, test: fn(&Element) -> bool| document.element(n).is_some_and(test);
+                let group: Vec<NodeId> = std::iter::once(node).chain(radio_group(&document, node)).collect();
+                group.iter().any(|n| is(*n, |e| e.attr("required").is_some()))
+                    && !group.iter().any(|n| is(*n, Element::is_checked))
+            }
+            "file" => is_required,
+            "select" => is_required && text.is_empty(),
+            "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button" | "output"
+            | "fieldset" | "object" => false,
+            _ => is_required && is_mutable && text.is_empty(),
+        };
+        if is_missing {
+            found.push(Flaw::ValueMissing);
+        }
+        let is_wrong = match kind {
+            "url" => url::Url::parse(&text).is_err(),
+            "email" if element.attr("multiple").is_some() => !text.split(',').all(is_email),
+            "email" => !is_email(&text),
+            _ => false,
+        };
+        if is_wrong && !text.is_empty() {
+            found.push(Flaw::TypeMismatch);
+        }
+        if matches!(kind, "text" | "search" | "url" | "tel" | "email" | "password") && !text.is_empty() {
+            pattern = element.attr("pattern").map(|p| (p.to_owned(), text.clone()));
+        }
+        // Lengths only count for what the user typed.
+        if element.is_text_control() && cx.world.input.edited.borrow().contains(&node) {
+            let limit = |name: &str| {
+                element.attr(name).and_then(reflect::parse_integer).and_then(|n| u32::try_from(n).ok())
+            };
+            if limit("maxlength").is_some_and(|max| length(&text) > max) {
+                found.push(Flaw::TooLong);
+            }
+            if limit("minlength").is_some_and(|min| !text.is_empty() && length(&text) < min) {
+                found.push(Flaw::TooShort);
+            }
+        }
+        if let Some(number) = Some(()).filter(|()| has_number(kind)).and_then(|()| as_number(element, &text))
+        {
+            let read = |name: &str| element.attr(name).and_then(|v| as_number(element, v));
+            let (min, max) = if kind == "range" {
+                let (min, max) = range_limits(element);
+                (Some(min), Some(max))
+            } else {
+                (read("min"), read("max"))
+            };
+            if min.is_some_and(|min| number < min) {
+                found.push(Flaw::RangeUnderflow);
+            }
+            if max.is_some_and(|max| number > max) {
+                found.push(Flaw::RangeOverflow);
+            }
+            if let Some(step) = step_of(element) {
+                let steps = (number - step_base(element)) / step;
+                if (steps - steps.round()).abs() > 1e-7 {
+                    found.push(Flaw::StepMismatch);
+                }
+            }
+        }
+    }
+    if let Some((pattern, text)) = pattern
+        && fits_pattern(cx, &pattern, &text) == Some(false)
+    {
+        found.push(Flaw::PatternMismatch);
+    }
+    if !custom_message(cx, node).is_empty() {
+        found.push(Flaw::CustomError);
+    }
+    found
+}
+
+/// Whether text matches a `pattern`, or `None` if that is not a valid one.
+fn fits_pattern(cx: &mut Cx, pattern: &str, text: &str) -> Option<bool> {
+    let constructor = cx.vm.builtin("RegExp").ok()?;
+    let flags = cx.vm.new_string("v");
+    let alone = cx.vm.new_string(pattern);
+    cx.vm.construct_object(constructor, &[alone, flags]).ok()?;
+    let whole = cx.vm.new_string(&format!("^(?:{pattern})$"));
+    let expression = cx.vm.construct_object(constructor, &[whole, flags]).ok()?;
+    let test = cx.vm.builtin("RegExp.prototype.test").ok()?;
+    let text = cx.vm.new_string(text);
+    cx.vm.call(test, expression, &[text]).ok()?.as_bool()
+}
+
+/// Checks one control and tells it if something is wrong.
+fn check(cx: &mut Cx, node: NodeId) -> bool {
+    let is_candidate = is_candidate(&cx.world.document.borrow(), node);
+    if !is_candidate || flaws(cx, node).is_empty() {
+        return true;
+    }
+    events::fire_at(cx, node, "invalid", false, true);
+    false
+}
+
+/// The controls of a form that are not valid.
+pub fn check_form(cx: &mut Cx, form: NodeId) -> Vec<NodeId> {
+    let controls = listed_with_images(&cx.world.document.borrow(), form);
+    controls.into_iter().filter(|node| !check(cx, *node)).collect()
+}
+
+fn check_this(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    Ok(check(cx, node).into())
+}
+
+pub const VALIDATION: &[Member] = &[
+    Get("willValidate", |cx| {
+        let node = cx.this_node()?;
+        Ok(is_candidate(&cx.world.document.borrow(), node).into())
+    }),
+    Get("validity", |cx| {
+        let owner = cx.this;
+        cx.cached("validity", |cx| cx.create("ValidityState", Validity(owner)))
+    }),
+    Get("validationMessage", |cx| {
+        let node = cx.this_node()?;
+        let is_candidate = is_candidate(&cx.world.document.borrow(), node);
+        let first = if is_candidate { flaws(cx, node).first().copied() } else { None };
+        let message = match first {
+            Some(Flaw::CustomError) => custom_message(cx, node),
+            Some(flaw) => flaw.message().to_owned(),
+            None => String::new(),
+        };
+        cx.new_string(&message)
+    }),
+    Method("checkValidity", 0, check_this),
+    Method("reportValidity", 0, check_this),
+    Method("setCustomValidity", 1, |cx| {
+        let message = cx.string(0)?;
+        let message = cx.vm.new_string(&message);
+        cx.set_cached("customValidity", message);
+        Ok(Value::Undefined)
+    }),
+];
+
+/// The byte offsets of the selected part of a value.
+pub fn selected_bytes(text: &str, (start, end): (u32, u32)) -> (usize, usize) {
+    (byte(text, start), byte(text, end.max(start)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_go_both_ways() {
+        for (kind, text) in [
+            ("date", "2024-02-29"),
+            ("date", "1969-12-31"),
+            ("month", "1968-03"),
+            ("week", "2020-W53"),
+            ("week", "2019-W01"),
+            ("time", "13:05"),
+            ("time", "13:05:07.25"),
+            ("datetime-local", "2001-01-01T00:00:01"),
+        ] {
+            let value = moment(kind, text).unwrap_or_else(|| panic!("{text} is valid"));
+            assert_eq!(moment_text(kind, value), text);
+        }
+        assert_eq!(moment("date", "2023-02-29"), None);
+        assert_eq!(moment("week", "2019-W53"), None);
+        assert_eq!(moment("date", "2023-2-9"), None);
+    }
+
+    #[test]
+    fn numbers_and_addresses_follow_the_rules() {
+        assert_eq!(number("-1.5e2"), Some(-150.0));
+        assert_eq!(number("1."), None);
+        assert_eq!(number("+1"), None);
+        assert!(is_email("a.b+c@example.org"));
+        assert!(!is_email("a@-b.c"));
+        assert!(!is_email("a"));
+    }
+}

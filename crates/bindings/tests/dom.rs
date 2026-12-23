@@ -1,0 +1,172 @@
+//! Nodes, events and the objects around them.
+
+mod common;
+use common::Page;
+
+fn page(body: &str) -> Page {
+    Page::new(&format!("<!doctype html><title>t</title><body>{body}"), &[])
+}
+
+fn check(body: &str, cases: &[(&str, &str)]) {
+    let mut page = page(body);
+    for (expression, expected) in cases {
+        assert_eq!(page.eval(expression), *expected, "{expression}");
+    }
+}
+
+#[test]
+fn every_name_in_the_tables_exists() {
+    let mut page = page("");
+    let log = page.run(
+        "for (const name of Object.getOwnPropertyNames(window)) {
+            if (/^[A-Z]/.test(name) && typeof window[name] === 'function' && window[name].prototype) {
+                const p = window[name].prototype;
+                for (const key of Object.getOwnPropertyNames(p)) {
+                    try { p[key] } catch (e) { if (!(e instanceof TypeError)) console.log(name, key, e) }
+                }
+            }
+        }",
+    );
+    assert_eq!(log, "");
+    check(
+        "",
+        &[
+            ("Object.prototype.toString.call(document)", "[object Document]"),
+            ("Object.prototype.toString.call(window)", "[object Window]"),
+            ("window instanceof Window && window instanceof EventTarget", "true"),
+            ("document.createElement('a') instanceof HTMLAnchorElement", "true"),
+            ("Object.getPrototypeOf(HTMLElement) === Element", "true"),
+            ("(() => { try { new Node() } catch (e) { return e.message } })()", "Illegal constructor"),
+        ],
+    );
+}
+
+#[test]
+fn trees_change() {
+    check(
+        "<div id=a class='x y'><b>1</b><i>2</i></div>",
+        &[
+            ("a.children.length + a.firstChild.nodeName + a.lastChild.textContent", "2B2"),
+            ("a.classList.contains('y') && !a.classList.toggle('y')", "true"),
+            ("(a.append('t', document.createElement('u')), a.innerHTML)", "<b>1</b><i>2</i>t<u></u>"),
+            (
+                "(a.insertBefore(a.lastChild, a.firstChild), a.outerHTML)",
+                "<div id=\"a\" class=\"x\"><u></u><b>1</b><i>2</i>t</div>",
+            ),
+            ("(a.innerHTML = '<p data-foo-bar=1>x', a.firstChild.dataset.fooBar)", "1"),
+            ("a.querySelector('p:first-child') === a.firstElementChild", "true"),
+            ("a.compareDocumentPosition(a.firstChild)", "20"),
+            ("a.closest('body') === document.body && a.getRootNode() === document", "true"),
+            (
+                "(() => { try { a.firstChild.append(a) } catch (e) { return e.name + e.code } })()",
+                "HierarchyRequestError3",
+            ),
+            ("a.getAttribute('nope')", "null"),
+            ("(a.toggleAttribute('hidden'), a.hidden)", "true"),
+            (
+                "(a.style.backgroundColor = 'RED', a.style.setProperty('--x', ' 1'), a.getAttribute('style'))",
+                "background-color: red; --x: 1;",
+            ),
+            ("(a.style.color = 'nonsense', a.style.length)", "2"),
+            ("a.cloneNode(true).outerHTML === a.outerHTML", "true"),
+            ("document.createTreeWalker(a).nextNode().nodeName", "P"),
+        ],
+    );
+}
+
+#[test]
+fn events_go_down_and_up() {
+    let mut page = page("<div id=a><button id=b>x</button></div>");
+    let log = page.run(
+        "const log = e => console.log(e.type, e.currentTarget?.id ?? 'window', e.eventPhase);
+        addEventListener('click', log, true); a.addEventListener('click', log);
+        a.addEventListener('click', log, true); b.onclick = log; window.addEventListener('click', log);
+        b.addEventListener('click', e => { e.stopPropagation(); console.log(window.event === e, e.isTrusted) }, { once: true });
+        b.click(); b.click();
+        console.log(window.event, a.dispatchEvent(new CustomEvent('own', { detail: 1, cancelable: true })))",
+    );
+    assert_eq!(
+        log,
+        "click window 1\nclick a 1\nclick b 2\ntrue false\nclick window 1\nclick a 1\nclick b 2\nclick a 3\nclick window 3\nundefined true"
+    );
+}
+
+#[test]
+fn objects_keep_their_properties() {
+    let mut page = page("<div id=a><b></b></div>");
+    page.run("a.firstChild.mark = 1; globalThis.weak = new WeakRef({}); let detached = document.createElement('p'); detached.append(document.createElement('q')); detached.firstChild.mark = 2; globalThis.inner = detached; detached = null");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+        page.run("let junk = []; for (let i = 0; i < 1000; i++) junk.push(document.createElement('i'))");
+    }
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("a.firstChild.mark + inner.firstChild.mark"), "3");
+    let count = page.world.document.borrow().loose_roots().count();
+    assert!(count < 1100, "{count} loose trees are left");
+}
+
+#[test]
+fn a_node_keeps_the_tree_around_it() {
+    let mut page = page("");
+    page.run("{ const p = document.createElement('p'); p.innerHTML = '<b><i></i></b>'; p.mark = 1; globalThis.deep = p.firstChild.firstChild }");
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    assert_eq!(page.eval("deep.parentNode.parentNode.mark"), "1");
+    page.run("deep = null");
+    for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    let left = page.world.document.borrow().loose_roots().count();
+    assert!(left <= 1, "{left} trees are left");
+}
+
+#[test]
+fn custom_elements_and_shadow_trees_work() {
+    let mut page = page("<x-a n=1>light</x-a>");
+    let log = page.run(
+        "customElements.define('x-a', class extends HTMLElement {
+            static observedAttributes = ['n'];
+            constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>'; }
+            connectedCallback() { console.log('connected', this.shadowRoot.firstChild.assignedNodes()[0]?.data) }
+            disconnectedCallback() { console.log('disconnected') }
+            attributeChangedCallback(...args) { console.log(...args) }
+        });
+        const x = document.createElement('x-a'); x.setAttribute('n', 2); document.body.append(x); x.remove();",
+    );
+    assert_eq!(log, "n null 1 null\nconnected light\nn null 2 null\nconnected undefined\ndisconnected");
+}
+
+#[test]
+fn forms_have_values() {
+    check(
+        "<form id=f><input name=t value=a><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>
+        <textarea name=x>\nline</textarea><input type=number name=n value=3 max=5><button name=b value=v>go</button></form>",
+        &[
+            ("new URLSearchParams(new FormData(f))", "t=a&c=on&s=2&x=line&n=3"),
+            ("f.elements.length + f.t.value + f.s.selectedIndex", "6a1"),
+            ("(f.t.value = 'b', f.t.getAttribute('value') + f.t.value + f.t.selectionStart)", "ab1"),
+            ("(f.n.stepUp(2), f.n.valueAsNumber + ' ' + f.checkValidity())", "5 true"),
+            ("(f.n.value = 9, f.n.validity.rangeOverflow)", "true"),
+            ("(f.reset(), f.t.value + f.n.value)", "a3"),
+            ("(f.onsubmit = e => { e.preventDefault(); console.log(e.submitter.name) }, f.requestSubmit(f.b))", "b\nundefined"),
+        ],
+    );
+}
+
+#[test]
+fn ranges_follow_changes() {
+    check(
+        "<p id=p>Hello <b>big</b> world</p>",
+        &[
+            (
+                "(() => { const r = document.createRange(); r.setStart(p.firstChild, 1); r.setEnd(p.lastChild, 3); globalThis.r = r; return r })()",
+                "ello big wo",
+            ),
+            ("(p.firstChild.deleteData(0, 3), r)", "lo big wo"),
+            ("(getSelection().addRange(r), getSelection().rangeCount)", "1"),
+            ("(r.deleteContents(), p.innerHTML)", "rld"),
+        ],
+    );
+}

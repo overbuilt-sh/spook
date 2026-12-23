@@ -1,0 +1,1870 @@
+//! The interfaces of elements:
+//! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
+
+use super::{activation, custom_elements, focus, forms, handlers};
+use crate::cssom::{declaration, view};
+use crate::dom::{collection, element, events, mutation, shadow, token_list};
+use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
+use crate::webidl::Reflect::{
+    Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, Positive, Str, ULong, Url,
+};
+use crate::webidl::{Cx, Interface, interface};
+use spook_dom::{Document, Element, NodeData, NodeId};
+use spook_js::{JsResult, Value};
+
+/// <https://html.spec.whatwg.org/multipage/indices.html#element-interfaces>
+pub fn interface_name(name: &str) -> &'static str {
+    match name {
+        "a" => "HTMLAnchorElement",
+        "area" => "HTMLAreaElement",
+        "audio" => "HTMLAudioElement",
+        "base" => "HTMLBaseElement",
+        "body" => "HTMLBodyElement",
+        "br" => "HTMLBRElement",
+        "button" => "HTMLButtonElement",
+        "canvas" => "HTMLCanvasElement",
+        "caption" => "HTMLTableCaptionElement",
+        "col" | "colgroup" => "HTMLTableColElement",
+        "data" => "HTMLDataElement",
+        "datalist" => "HTMLDataListElement",
+        "del" | "ins" => "HTMLModElement",
+        "details" => "HTMLDetailsElement",
+        "dialog" => "HTMLDialogElement",
+        "dir" => "HTMLDirectoryElement",
+        "div" => "HTMLDivElement",
+        "dl" => "HTMLDListElement",
+        "embed" => "HTMLEmbedElement",
+        "fieldset" => "HTMLFieldSetElement",
+        "font" => "HTMLFontElement",
+        "form" => "HTMLFormElement",
+        "frame" => "HTMLFrameElement",
+        "frameset" => "HTMLFrameSetElement",
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "HTMLHeadingElement",
+        "head" => "HTMLHeadElement",
+        "hr" => "HTMLHRElement",
+        "html" => "HTMLHtmlElement",
+        "iframe" => "HTMLIFrameElement",
+        "img" => "HTMLImageElement",
+        "input" => "HTMLInputElement",
+        "label" => "HTMLLabelElement",
+        "legend" => "HTMLLegendElement",
+        "li" => "HTMLLIElement",
+        "link" => "HTMLLinkElement",
+        "listing" | "pre" | "xmp" => "HTMLPreElement",
+        "map" => "HTMLMapElement",
+        "marquee" => "HTMLMarqueeElement",
+        "menu" => "HTMLMenuElement",
+        "meta" => "HTMLMetaElement",
+        "meter" => "HTMLMeterElement",
+        "object" => "HTMLObjectElement",
+        "ol" => "HTMLOListElement",
+        "optgroup" => "HTMLOptGroupElement",
+        "option" => "HTMLOptionElement",
+        "output" => "HTMLOutputElement",
+        "p" => "HTMLParagraphElement",
+        "param" => "HTMLParamElement",
+        "picture" => "HTMLPictureElement",
+        "progress" => "HTMLProgressElement",
+        "blockquote" | "q" => "HTMLQuoteElement",
+        "script" => "HTMLScriptElement",
+        "select" => "HTMLSelectElement",
+        "slot" => "HTMLSlotElement",
+        "source" => "HTMLSourceElement",
+        "span" => "HTMLSpanElement",
+        "style" => "HTMLStyleElement",
+        "table" => "HTMLTableElement",
+        "tbody" | "tfoot" | "thead" => "HTMLTableSectionElement",
+        "td" | "th" => "HTMLTableCellElement",
+        "template" => "HTMLTemplateElement",
+        "textarea" => "HTMLTextAreaElement",
+        "time" => "HTMLTimeElement",
+        "title" => "HTMLTitleElement",
+        "tr" => "HTMLTableRowElement",
+        "track" => "HTMLTrackElement",
+        "ul" => "HTMLUListElement",
+        "video" => "HTMLVideoElement",
+        "abbr" | "acronym" | "address" | "article" | "aside" | "b" | "basefont" | "bdi" | "bdo" | "big"
+        | "center" | "cite" | "code" | "dd" | "dfn" | "dt" | "em" | "figcaption" | "figure" | "footer"
+        | "header" | "hgroup" | "i" | "kbd" | "main" | "mark" | "nav" | "nobr" | "noembed" | "noframes"
+        | "noscript" | "plaintext" | "rb" | "rp" | "rt" | "rtc" | "ruby" | "s" | "samp" | "search"
+        | "section" | "small" | "strike" | "strong" | "sub" | "summary" | "sup" | "tt" | "u" | "var"
+        | "wbr" => "HTMLElement",
+        _ => "HTMLUnknownElement",
+    }
+}
+
+/// Members that HTML, SVG and MathML elements have.
+const COMMON: &[Member] = &[
+    Get("dataset", super::dataset::dataset),
+    Reflect("nonce", "nonce", Str),
+    Reflect("autofocus", "autofocus", Bool),
+    Attr("tabIndex", focus::tab_index, |cx| {
+        let (node, index) = (cx.this_node()?, cx.long(0)?);
+        mutation::set_attr(cx, node, "tabindex", &index.to_string());
+        Ok(Value::Undefined)
+    }),
+    Method("focus", 0, focus::focus),
+    Method("blur", 0, focus::blur),
+    Attr("style", declaration::inline_style, |cx| {
+        let (node, text) = (cx.this_node()?, cx.string(0)?);
+        mutation::set_attr(cx, node, "style", &text);
+        Ok(Value::Undefined)
+    }),
+];
+
+const fn html(name: &'static str, members: &'static [Member]) -> Interface {
+    interface(name).extends("HTMLElement").constructor(0, custom_elements::construct).members(members)
+}
+
+pub const HTML_ELEMENT: Interface = interface("HTMLElement")
+    .extends("Element")
+    .constructor(0, custom_elements::construct)
+    .members(&[
+        Reflect("title", "title", Str),
+        Reflect("lang", "lang", Str),
+        Attr(
+            "translate",
+            |cx| {
+                let node = cx.this_node()?;
+                let document = cx.world.document.borrow();
+                let value = std::iter::once(node)
+                    .chain(document.ancestors(node))
+                    .filter_map(|n| document.element(n)?.attr("translate"))
+                    .find_map(|v| match v.to_ascii_lowercase().as_str() {
+                        "" | "yes" => Some(true),
+                        "no" => Some(false),
+                        _ => None,
+                    });
+                Ok(value.unwrap_or(true).into())
+            },
+            |cx| set_word(cx, "translate", ["no", "yes"]),
+        ),
+        Reflect("dir", "dir", Enum(&["ltr", "rtl", "auto"], "", "")),
+        Attr(
+            "hidden",
+            |cx| {
+                let value = element::with(cx, |e| e.attr("hidden").map(str::to_ascii_lowercase))?;
+                if value.as_deref() == Some("until-found") {
+                    return cx.new_string("until-found");
+                }
+                Ok(value.is_some().into())
+            },
+            |cx| {
+                let node = cx.this_node()?;
+                let value = cx.arg(0);
+                let text = if let Value::String(_) = value { cx.text(value)? } else { String::new() };
+                if text.eq_ignore_ascii_case("until-found") {
+                    mutation::set_attr(cx, node, "hidden", "until-found");
+                } else if cx.vm.to_boolean(value) {
+                    mutation::set_attr(cx, node, "hidden", "");
+                } else {
+                    mutation::remove_attr(cx, node, "hidden");
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Reflect("inert", "inert", Bool),
+        Method("click", 0, |cx| {
+            let node = cx.this_node()?;
+            activation::click(cx, node);
+            Ok(Value::Undefined)
+        }),
+        Reflect("accessKey", "accesskey", Str),
+        Get("accessKeyLabel", |cx| cx.new_string("")),
+        Attr(
+            "draggable",
+            |cx| {
+                Ok(element::with(cx, |e| match e.attr("draggable") {
+                    Some(v) if v.eq_ignore_ascii_case("true") => true,
+                    Some(v) if v.eq_ignore_ascii_case("false") => false,
+                    _ => e.name == "img" || (e.name == "a" && e.attr("href").is_some()),
+                })?
+                .into())
+            },
+            |cx| set_word(cx, "draggable", ["false", "true"]),
+        ),
+        Attr("spellcheck", |_| Ok(Value::TRUE), |cx| set_word(cx, "spellcheck", ["false", "true"])),
+        Reflect(
+            "autocapitalize",
+            "autocapitalize",
+            Enum(&["none", "sentences", "words", "characters"], "", "sentences"),
+        ),
+        Attr("innerText", inner_text, |cx| {
+            let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
+            let fragment = lines(cx, node, &text);
+            mutation::replace_all(cx, node, Some(fragment));
+            Ok(Value::Undefined)
+        }),
+        Attr("outerText", inner_text, |cx| {
+            let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
+            let parent = cx.world.document.borrow().parent(node);
+            let Some(parent) = parent else {
+                return cx.throw("NoModificationAllowedError", "The element has no parent");
+            };
+            let fragment = lines(cx, node, &text);
+            mutation::replace(cx, parent, fragment, node)?;
+            Ok(Value::Undefined)
+        }),
+        Method("attachInternals", 0, custom_elements::attach_internals),
+        Reflect("popover", "popover", NullableEnum(&["auto", "hint", "manual"], "manual")),
+        Method("showPopover", 0, |_| Ok(Value::Undefined)),
+        Method("hidePopover", 0, |_| Ok(Value::Undefined)),
+        Method("togglePopover", 0, |_| Ok(Value::FALSE)),
+        Attr(
+            "contentEditable",
+            |cx| {
+                let value = element::with(cx, |e| e.attr("contenteditable").map(str::to_ascii_lowercase))?;
+                cx.new_string(match value.as_deref() {
+                    Some("" | "true") => "true",
+                    Some("false") => "false",
+                    Some("plaintext-only") => "plaintext-only",
+                    _ => "inherit",
+                })
+            },
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?.to_ascii_lowercase());
+                match value.as_str() {
+                    "inherit" => mutation::remove_attr(cx, node, "contenteditable"),
+                    "true" | "false" | "plaintext-only" => {
+                        mutation::set_attr(cx, node, "contenteditable", &value);
+                    }
+                    _ => return cx.throw("SyntaxError", "There is no such value"),
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("isContentEditable", |cx| {
+            let node = cx.this_node()?;
+            Ok(is_editable(&cx.world.document.borrow(), node).into())
+        }),
+        Reflect(
+            "enterKeyHint",
+            "enterkeyhint",
+            Enum(&["enter", "done", "go", "next", "previous", "search", "send"], "", ""),
+        ),
+        Reflect(
+            "inputMode",
+            "inputmode",
+            Enum(&["none", "text", "tel", "url", "email", "numeric", "decimal", "search"], "", ""),
+        ),
+    ])
+    .mixins(&[COMMON, handlers::GLOBAL_HANDLERS, view::HTML_GEOMETRY]);
+
+pub fn is_editable(document: &Document, node: NodeId) -> bool {
+    let set = std::iter::once(node)
+        .chain(document.ancestors(node))
+        .find_map(|n| document.element(n)?.attr("contenteditable"));
+    set.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+}
+
+fn set_word(cx: &mut Cx, attribute: &str, words: [&str; 2]) -> JsResult {
+    let node = cx.this_node()?;
+    let word = words[usize::from(cx.bool(0))];
+    mutation::set_attr(cx, node, attribute, word);
+    Ok(Value::Undefined)
+}
+
+/// Text with a `<br>` for each line break.
+fn lines(cx: &mut Cx, like: NodeId, text: &str) -> NodeId {
+    let fragment = mutation::create_in(cx, like, NodeData::Fragment);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            let br = mutation::create_in(cx, like, NodeData::Element(Element::new("br", Vec::new())));
+            cx.world.document.borrow_mut().append(fragment, br);
+        }
+        if !line.is_empty() {
+            let node = mutation::create_in(cx, like, NodeData::Text(line.to_owned()));
+            cx.world.document.borrow_mut().append(fragment, node);
+        }
+    }
+    fragment
+}
+
+/// <https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute>
+fn inner_text(cx: &mut Cx) -> JsResult {
+    let root = cx.this_node()?;
+    let style = |cx: &Cx, node, property: &str| cx.world.embedder.computed_value(node, None, property);
+    if !super::is_shown(cx, root) || style(cx, root, "display").as_deref().is_none_or(|d| d == "none") {
+        let text = cx.world.document.borrow().text_content(root);
+        return cx.new_string(&text);
+    }
+    enum Work {
+        Enter(NodeId),
+        Break(usize),
+    }
+    let mut out = String::new();
+    // Line breaks that are only needed if text follows.
+    let mut breaks = 0;
+    let children = |cx: &Cx, node| -> Vec<Work> {
+        cx.world
+            .document
+            .borrow()
+            .children(node)
+            .map(Work::Enter)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    };
+    let mut work = children(cx, root);
+    while let Some(next) = work.pop() {
+        let node = match next {
+            Work::Enter(node) => node,
+            Work::Break(count) => {
+                breaks = breaks.max(count);
+                continue;
+            }
+        };
+        let text = cx.world.document.borrow().text(node).map(str::to_owned);
+        if let Some(text) = text {
+            let parent = cx.world.document.borrow().parent_element(node).unwrap_or(root);
+            if style(cx, parent, "visibility").is_some_and(|v| v != "visible") {
+                continue;
+            }
+            let keeps = style(cx, parent, "white-space").is_some_and(|v| v.starts_with("pre"));
+            let text = if keeps {
+                text
+            } else {
+                let mut words = String::new();
+                for c in text.chars() {
+                    let c = if c.is_ascii_whitespace() { ' ' } else { c };
+                    let at_start =
+                        words.is_empty() && (breaks > 0 || out.is_empty() || out.ends_with([' ', '\n']));
+                    if c != ' ' || !(at_start || words.ends_with(' ')) {
+                        words.push(c);
+                    }
+                }
+                words
+            };
+            if !text.is_empty() {
+                if breaks > 0 {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    if !out.is_empty() {
+                        out.extend(std::iter::repeat_n('\n', breaks));
+                    }
+                    breaks = 0;
+                }
+                out.push_str(&text);
+            }
+            continue;
+        }
+        let name = super::html_name(cx, node);
+        let Some(display) = style(cx, node, "display").filter(|d| d != "none") else { continue };
+        if name == "br" {
+            if breaks > 0 && !out.is_empty() {
+                out.extend(std::iter::repeat_n('\n', breaks));
+            }
+            breaks = 0;
+            out.push('\n');
+            continue;
+        }
+        let around = match display.as_str() {
+            _ if name == "p" => 2,
+            "block" | "flex" | "grid" | "table" | "list-item" | "table-caption" | "flow-root"
+            | "table-row" => 1,
+            _ => 0,
+        };
+        if around > 0 {
+            breaks = breaks.max(around);
+            work.push(Work::Break(around));
+        }
+        if display == "table-cell" && !out.is_empty() && !out.ends_with('\n') && breaks == 0 {
+            out.push('\t');
+        }
+        work.extend(children(cx, node));
+    }
+    cx.new_string(out.trim_end_matches(' '))
+}
+
+pub const UNKNOWN: Interface = interface("HTMLUnknownElement").extends("HTMLElement");
+
+// Links.
+
+/// <https://html.spec.whatwg.org/multipage/links.html#htmlhyperlinkelementutils>
+const LINK_PARTS: &[Member] = &[
+    Attr("href", |cx| super::reflect::get(cx, "href", Url), |cx| super::reflect::set(cx, "href", Url)),
+    Method("toString", 0, |cx| super::reflect::get(cx, "href", Url)),
+    Get("origin", |cx| link_part(cx, "origin")),
+    Attr("protocol", |cx| link_part(cx, "protocol"), |cx| set_link_part(cx, "protocol")),
+    Attr("username", |cx| link_part(cx, "username"), |cx| set_link_part(cx, "username")),
+    Attr("password", |cx| link_part(cx, "password"), |cx| set_link_part(cx, "password")),
+    Attr("host", |cx| link_part(cx, "host"), |cx| set_link_part(cx, "host")),
+    Attr("hostname", |cx| link_part(cx, "hostname"), |cx| set_link_part(cx, "hostname")),
+    Attr("port", |cx| link_part(cx, "port"), |cx| set_link_part(cx, "port")),
+    Attr("pathname", |cx| link_part(cx, "pathname"), |cx| set_link_part(cx, "pathname")),
+    Attr("search", |cx| link_part(cx, "search"), |cx| set_link_part(cx, "search")),
+    Attr("hash", |cx| link_part(cx, "hash"), |cx| set_link_part(cx, "hash")),
+];
+
+fn link_url(cx: &mut Cx) -> JsResult<(NodeId, Option<url::Url>)> {
+    let node = cx.this_node()?;
+    let url = mutation::attr(cx, node, "href").and_then(|href| cx.world.resolve(node, &href));
+    Ok((node, url))
+}
+
+fn link_part(cx: &mut Cx, part: &str) -> JsResult {
+    let (_, url) = link_url(cx)?;
+    let text = match &url {
+        Some(url) => crate::url_api::part(url, part),
+        None if part == "protocol" => ":".to_owned(),
+        None => String::new(),
+    };
+    cx.new_string(&text)
+}
+
+fn set_link_part(cx: &mut Cx, part: &str) -> JsResult {
+    let ((node, url), value) = (link_url(cx)?, cx.string(0)?);
+    if let Some(mut url) = url {
+        crate::url_api::set_part(&mut url, part, &value);
+        mutation::set_attr(cx, node, "href", url.as_str());
+    }
+    Ok(Value::Undefined)
+}
+
+const REFERRER_POLICIES: &[&str] = &[
+    "",
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    "origin",
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+];
+const REFERRER_POLICY: Member = Reflect("referrerPolicy", "referrerpolicy", Enum(REFERRER_POLICIES, "", ""));
+const CROSS_ORIGIN: Member =
+    Reflect("crossOrigin", "crossorigin", NullableEnum(&["anonymous", "use-credentials"], "anonymous"));
+
+const REL_LIST: Member = Attr(
+    "relList",
+    |cx| token_list::for_attribute(cx, "relList", "rel"),
+    |cx| {
+        let (node, value) = (cx.this_node()?, cx.string(0)?);
+        mutation::set_attr(cx, node, "rel", &value);
+        Ok(Value::Undefined)
+    },
+);
+
+pub const ANCHOR: Interface = html(
+    "HTMLAnchorElement",
+    &[
+        Reflect("target", "target", Str),
+        Reflect("download", "download", Str),
+        Reflect("ping", "ping", Str),
+        Reflect("rel", "rel", Str),
+        REL_LIST,
+        Reflect("hreflang", "hreflang", Str),
+        Reflect("type", "type", Str),
+        Attr(
+            "text",
+            |cx| {
+                let node = cx.this_node()?;
+                let text = cx.world.document.borrow().text_content(node);
+                cx.new_string(&text)
+            },
+            |cx| {
+                let (node, text) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_text_content(cx, node, &text);
+                Ok(Value::Undefined)
+            },
+        ),
+        REFERRER_POLICY,
+        Reflect("coords", "coords", Str),
+        Reflect("charset", "charset", Str),
+        Reflect("name", "name", Str),
+        Reflect("rev", "rev", Str),
+        Reflect("shape", "shape", Str),
+    ],
+)
+.mixins(&[LINK_PARTS]);
+
+pub const AREA: Interface = html(
+    "HTMLAreaElement",
+    &[
+        Reflect("alt", "alt", Str),
+        Reflect("coords", "coords", Str),
+        Reflect("shape", "shape", Str),
+        Reflect("target", "target", Str),
+        Reflect("download", "download", Str),
+        Reflect("ping", "ping", Str),
+        Reflect("rel", "rel", Str),
+        REL_LIST,
+        REFERRER_POLICY,
+        Reflect("noHref", "nohref", Bool),
+    ],
+)
+.mixins(&[LINK_PARTS]);
+
+pub const LINK: Interface = html(
+    "HTMLLinkElement",
+    &[
+        Reflect("href", "href", Url),
+        CROSS_ORIGIN,
+        Reflect("rel", "rel", Str),
+        Reflect("as", "as", Str),
+        REL_LIST,
+        Reflect("media", "media", Str),
+        Reflect("integrity", "integrity", Str),
+        Reflect("hreflang", "hreflang", Str),
+        Reflect("type", "type", Str),
+        Reflect("imageSrcset", "imagesrcset", Str),
+        Reflect("imageSizes", "imagesizes", Str),
+        REFERRER_POLICY,
+        Reflect("disabled", "disabled", Bool),
+        Reflect("fetchPriority", "fetchpriority", Enum(&["high", "low", "auto"], "auto", "auto")),
+        Reflect("charset", "charset", Str),
+        Reflect("rev", "rev", Str),
+        Reflect("target", "target", Str),
+        Get("sheet", |_| Ok(Value::Null)),
+    ],
+);
+
+// Media. None of it plays yet.
+
+pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLElement").members(&[
+    Const("NETWORK_EMPTY", 0.0),
+    Const("NETWORK_IDLE", 1.0),
+    Const("NETWORK_LOADING", 2.0),
+    Const("NETWORK_NO_SOURCE", 3.0),
+    Const("HAVE_NOTHING", 0.0),
+    Const("HAVE_METADATA", 1.0),
+    Const("HAVE_CURRENT_DATA", 2.0),
+    Const("HAVE_FUTURE_DATA", 3.0),
+    Const("HAVE_ENOUGH_DATA", 4.0),
+    Get("error", |_| Ok(Value::Null)),
+    Reflect("src", "src", Url),
+    CROSS_ORIGIN,
+    Get("currentSrc", |cx| cx.new_string("")),
+    Get("networkState", |_| Ok(0.0.into())),
+    Get("readyState", |_| Ok(0.0.into())),
+    Reflect("preload", "preload", Enum(&["none", "metadata", "auto"], "metadata", "metadata")),
+    Get("seeking", |_| Ok(Value::FALSE)),
+    Attr("currentTime", |_| Ok(0.0.into()), |_| Ok(Value::Undefined)),
+    Get("duration", |_| Ok(f64::NAN.into())),
+    Get("paused", |_| Ok(Value::TRUE)),
+    Get("ended", |_| Ok(Value::FALSE)),
+    Method("canPlayType", 1, |cx| cx.new_string("")),
+    Method("load", 0, |_| Ok(Value::Undefined)),
+    Member::Async("play", 0, |cx| cx.throw("NotSupportedError", "Media cannot be played")),
+    Method("pause", 0, |_| Ok(Value::Undefined)),
+    Reflect("autoplay", "autoplay", Bool),
+    Reflect("loop", "loop", Bool),
+    Reflect("controls", "controls", Bool),
+    Reflect("defaultMuted", "muted", Bool),
+    Attr("volume", |_| Ok(1.0.into()), |_| Ok(Value::Undefined)),
+    Attr(
+        "muted",
+        |cx| Ok(element::with(cx, |e| e.attr("muted").is_some())?.into()),
+        |_| Ok(Value::Undefined),
+    ),
+    Attr("playbackRate", |_| Ok(1.0.into()), |_| Ok(Value::Undefined)),
+]);
+
+pub const AUDIO: Interface =
+    interface("HTMLAudioElement").extends("HTMLMediaElement").constructor(0, custom_elements::construct);
+
+pub const VIDEO: Interface = interface("HTMLVideoElement")
+    .extends("HTMLMediaElement")
+    .constructor(0, custom_elements::construct)
+    .members(&[
+        Reflect("width", "width", ULong(0)),
+        Reflect("height", "height", ULong(0)),
+        Get("videoWidth", |_| Ok(0.0.into())),
+        Get("videoHeight", |_| Ok(0.0.into())),
+        Reflect("poster", "poster", Url),
+        Reflect("playsInline", "playsinline", Bool),
+    ]);
+
+pub const SOURCE: Interface = html(
+    "HTMLSourceElement",
+    &[
+        Reflect("src", "src", Url),
+        Reflect("type", "type", Str),
+        Reflect("srcset", "srcset", Str),
+        Reflect("sizes", "sizes", Str),
+        Reflect("media", "media", Str),
+        Reflect("width", "width", ULong(0)),
+        Reflect("height", "height", ULong(0)),
+    ],
+);
+
+pub const TRACK: Interface = html(
+    "HTMLTrackElement",
+    &[
+        Const("NONE", 0.0),
+        Const("LOADING", 1.0),
+        Const("LOADED", 2.0),
+        Const("ERROR", 3.0),
+        Reflect(
+            "kind",
+            "kind",
+            Enum(&["subtitles", "captions", "descriptions", "chapters", "metadata"], "subtitles", "metadata"),
+        ),
+        Reflect("src", "src", Url),
+        Reflect("srclang", "srclang", Str),
+        Reflect("label", "label", Str),
+        Reflect("default", "default", Bool),
+        Get("readyState", |_| Ok(0.0.into())),
+    ],
+);
+
+fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
+    let node = cx.this_node()?;
+    Ok(super::loads::image_url(cx, node).map(|url| cx.world.embedder.picture(&url)))
+}
+
+/// An image's size as shown, as its attributes say, or its own.
+fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
+    let node = cx.this_node()?;
+    if let Some(rect) = cx.world.embedder.boxes(node).first() {
+        return Ok([rect.width, rect.height][axis].round().into());
+    }
+    let set =
+        mutation::attr(cx, node, ["width", "height"][axis]).and_then(|v| super::reflect::parse_integer(&v));
+    match set {
+        Some(size) => Ok((size.max(0) as f64).into()),
+        None => natural_size(cx, axis),
+    }
+}
+
+fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
+    Ok(match picture(cx)? {
+        Some(crate::embedder::Picture::Loaded(width, height)) => f64::from([width, height][axis]).into(),
+        _ => 0.0.into(),
+    })
+}
+
+fn set_number(cx: &mut Cx, attribute: &str) -> JsResult {
+    super::reflect::set(cx, attribute, ULong(0))
+}
+
+pub const IMAGE: Interface = html(
+    "HTMLImageElement",
+    &[
+        Reflect("alt", "alt", Str),
+        Reflect("src", "src", Url),
+        Reflect("srcset", "srcset", Str),
+        Reflect("sizes", "sizes", Str),
+        CROSS_ORIGIN,
+        Reflect("useMap", "usemap", Str),
+        Reflect("isMap", "ismap", Bool),
+        Attr("width", |cx| image_size(cx, 0), |cx| set_number(cx, "width")),
+        Attr("height", |cx| image_size(cx, 1), |cx| set_number(cx, "height")),
+        Get("naturalWidth", |cx| natural_size(cx, 0)),
+        Get("naturalHeight", |cx| natural_size(cx, 1)),
+        Get("complete", |cx| Ok((picture(cx)? != Some(crate::embedder::Picture::Loading)).into())),
+        Get("currentSrc", |cx| {
+            let node = cx.this_node()?;
+            let url = super::loads::image_url(cx, node);
+            cx.new_string(url.as_ref().map_or("", |url| url.as_str()))
+        }),
+        REFERRER_POLICY,
+        Reflect("decoding", "decoding", Enum(&["sync", "async", "auto"], "auto", "auto")),
+        Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
+        Reflect("fetchPriority", "fetchpriority", Enum(&["high", "low", "auto"], "auto", "auto")),
+        Member::Async("decode", 0, |cx| {
+            if matches!(picture(cx)?, Some(crate::embedder::Picture::Failed) | None) {
+                return cx.throw("EncodingError", "The picture cannot be decoded");
+            }
+            Ok(Value::Undefined)
+        }),
+        Reflect("name", "name", Str),
+        Reflect("lowsrc", "lowsrc", Url),
+        Reflect("align", "align", Str),
+        Reflect("hspace", "hspace", ULong(0)),
+        Reflect("vspace", "vspace", ULong(0)),
+        Reflect("longDesc", "longdesc", Url),
+        Reflect("border", "border", Str),
+    ],
+);
+
+pub const PICTURE: Interface = html("HTMLPictureElement", &[]);
+
+pub const CANVAS: Interface = html(
+    "HTMLCanvasElement",
+    &[
+        Reflect("width", "width", ULong(300)),
+        Reflect("height", "height", ULong(150)),
+        Method("getContext", 1, |_| Ok(Value::Null)),
+        Method("toDataURL", 0, |cx| cx.new_string("data:,")),
+    ],
+);
+
+pub const MAP: Interface = html(
+    "HTMLMapElement",
+    &[Reflect("name", "name", Str), Get("areas", |cx| descendants(cx, "areas", |e| e.is_html("area")))],
+);
+
+/// A live collection of elements below this one.
+fn descendants(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> JsResult {
+    cx.cached(name, |cx| {
+        let node = cx.this_node()?;
+        collection::live(cx, "HTMLCollection", node, false, move |document, n| {
+            document.element(n).is_some_and(filter)
+        })
+    })
+}
+
+fn children_named(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> JsResult {
+    cx.cached(name, |cx| {
+        let node = cx.this_node()?;
+        collection::live(cx, "HTMLCollection", node, true, move |document, n| {
+            document.element(n).is_some_and(filter)
+        })
+    })
+}
+
+// Embedded content.
+
+pub const IFRAME: Interface = html(
+    "HTMLIFrameElement",
+    &[
+        Reflect("src", "src", Url),
+        Reflect("srcdoc", "srcdoc", Str),
+        Reflect("name", "name", Str),
+        Attr(
+            "sandbox",
+            |cx| token_list::for_attribute(cx, "sandbox", "sandbox"),
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_attr(cx, node, "sandbox", &value);
+                Ok(Value::Undefined)
+            },
+        ),
+        Reflect("allow", "allow", Str),
+        Reflect("allowFullscreen", "allowfullscreen", Bool),
+        Reflect("width", "width", Str),
+        Reflect("height", "height", Str),
+        REFERRER_POLICY,
+        Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
+        Get("contentDocument", |_| Ok(Value::Null)),
+        Get("contentWindow", |_| Ok(Value::Null)),
+        Reflect("align", "align", Str),
+        Reflect("scrolling", "scrolling", Str),
+        Reflect("frameBorder", "frameborder", Str),
+        Reflect("longDesc", "longdesc", Url),
+        Reflect("marginHeight", "marginheight", Str),
+        Reflect("marginWidth", "marginwidth", Str),
+    ],
+);
+
+pub const FRAME: Interface = html(
+    "HTMLFrameElement",
+    &[
+        Reflect("name", "name", Str),
+        Reflect("scrolling", "scrolling", Str),
+        Reflect("src", "src", Url),
+        Reflect("frameBorder", "frameborder", Str),
+        Reflect("longDesc", "longdesc", Url),
+        Reflect("noResize", "noresize", Bool),
+        Get("contentDocument", |_| Ok(Value::Null)),
+        Get("contentWindow", |_| Ok(Value::Null)),
+        Reflect("marginHeight", "marginheight", Str),
+        Reflect("marginWidth", "marginwidth", Str),
+    ],
+);
+
+pub const FRAME_SET: Interface =
+    html("HTMLFrameSetElement", &[Reflect("cols", "cols", Str), Reflect("rows", "rows", Str)])
+        .mixins(&[handlers::WINDOW_HANDLERS]);
+
+pub const EMBED: Interface = html(
+    "HTMLEmbedElement",
+    &[
+        Reflect("src", "src", Url),
+        Reflect("type", "type", Str),
+        Reflect("width", "width", Str),
+        Reflect("height", "height", Str),
+        Reflect("align", "align", Str),
+        Reflect("name", "name", Str),
+    ],
+);
+
+pub const OBJECT: Interface = html(
+    "HTMLObjectElement",
+    &[
+        Reflect("data", "data", Url),
+        Reflect("type", "type", Str),
+        Reflect("name", "name", Str),
+        Get("form", forms::form),
+        Reflect("width", "width", Str),
+        Reflect("height", "height", Str),
+        Get("contentDocument", |_| Ok(Value::Null)),
+        Get("contentWindow", |_| Ok(Value::Null)),
+        Reflect("align", "align", Str),
+        Reflect("archive", "archive", Str),
+        Reflect("code", "code", Str),
+        Reflect("declare", "declare", Bool),
+        Reflect("hspace", "hspace", ULong(0)),
+        Reflect("standby", "standby", Str),
+        Reflect("vspace", "vspace", ULong(0)),
+        Reflect("codeBase", "codebase", Url),
+        Reflect("codeType", "codetype", Str),
+        Reflect("useMap", "usemap", Str),
+        Reflect("border", "border", Str),
+    ],
+)
+.mixins(&[forms::VALIDATION]);
+
+pub const PARAM: Interface = html(
+    "HTMLParamElement",
+    &[
+        Reflect("name", "name", Str),
+        Reflect("value", "value", Str),
+        Reflect("type", "type", Str),
+        Reflect("valueType", "valuetype", Str),
+    ],
+);
+
+// Document structure and text.
+
+pub const HTML: Interface = html("HTMLHtmlElement", &[Reflect("version", "version", Str)]);
+pub const HEAD: Interface = html("HTMLHeadElement", &[]);
+pub const BODY: Interface = html(
+    "HTMLBodyElement",
+    &[
+        Reflect("text", "text", Str),
+        Reflect("link", "link", Str),
+        Reflect("vLink", "vlink", Str),
+        Reflect("aLink", "alink", Str),
+        Reflect("bgColor", "bgcolor", Str),
+        Reflect("background", "background", Str),
+    ],
+)
+.mixins(&[handlers::WINDOW_HANDLERS]);
+
+pub const TITLE: Interface = html("HTMLTitleElement", &[own_text("text")]);
+
+/// An attribute for the text directly inside of an element.
+const fn own_text(name: &'static str) -> Member {
+    Attr(
+        name,
+        |cx| {
+            let node = cx.this_node()?;
+            let text: String = {
+                let document = cx.world.document.borrow();
+                document.children(node).filter_map(|n| document.text(n)).collect()
+            };
+            cx.new_string(&text)
+        },
+        |cx| {
+            let (node, text) = (cx.this_node()?, cx.string(0)?);
+            mutation::set_text_content(cx, node, &text);
+            Ok(Value::Undefined)
+        },
+    )
+}
+
+pub const BASE: Interface = html(
+    "HTMLBaseElement",
+    &[
+        Attr(
+            "href",
+            |cx| {
+                let node = cx.this_node()?;
+                let href = mutation::attr(cx, node, "href").unwrap_or_default();
+                let document = cx.world.info(node).url.borrow().clone();
+                let url = document.join(&href);
+                cx.new_string(url.as_ref().map_or(&href, |url| url.as_str()))
+            },
+            |cx| super::reflect::set(cx, "href", Url),
+        ),
+        Reflect("target", "target", Str),
+    ],
+);
+
+pub const META: Interface = html(
+    "HTMLMetaElement",
+    &[
+        Reflect("name", "name", Str),
+        Reflect("httpEquiv", "http-equiv", Str),
+        Reflect("content", "content", Str),
+        Reflect("media", "media", Str),
+        Reflect("scheme", "scheme", Str),
+    ],
+);
+
+pub const STYLE: Interface = html(
+    "HTMLStyleElement",
+    &[
+        Reflect("media", "media", Str),
+        Reflect("type", "type", Str),
+        Attr("disabled", |_| Ok(Value::FALSE), |_| Ok(Value::Undefined)),
+        Get("sheet", |_| Ok(Value::Null)),
+    ],
+);
+
+const ALIGN: Member = Reflect("align", "align", Str);
+
+pub const HEADING: Interface = html("HTMLHeadingElement", &[ALIGN]);
+pub const PARAGRAPH: Interface = html("HTMLParagraphElement", &[ALIGN]);
+pub const DIV: Interface = html("HTMLDivElement", &[ALIGN]);
+pub const SPAN: Interface = html("HTMLSpanElement", &[]);
+pub const PRE: Interface = html("HTMLPreElement", &[Reflect("width", "width", Long(0))]);
+pub const BR: Interface = html("HTMLBRElement", &[Reflect("clear", "clear", Str)]);
+pub const QUOTE: Interface = html("HTMLQuoteElement", &[Reflect("cite", "cite", Url)]);
+pub const MOD: Interface =
+    html("HTMLModElement", &[Reflect("cite", "cite", Url), Reflect("dateTime", "datetime", Str)]);
+pub const DATA: Interface = html("HTMLDataElement", &[Reflect("value", "value", Str)]);
+pub const TIME: Interface = html(
+    "HTMLTimeElement",
+    &[Attr(
+        "dateTime",
+        |cx| {
+            let node = cx.this_node()?;
+            let value = mutation::attr(cx, node, "datetime");
+            let value = value.unwrap_or_else(|| cx.world.document.borrow().text_content(node));
+            cx.new_string(&value)
+        },
+        |cx| super::reflect::set(cx, "datetime", Str),
+    )],
+);
+pub const HR: Interface = html(
+    "HTMLHRElement",
+    &[
+        ALIGN,
+        Reflect("color", "color", Str),
+        Reflect("noShade", "noshade", Bool),
+        Reflect("size", "size", Str),
+        Reflect("width", "width", Str),
+    ],
+);
+pub const FONT: Interface = html(
+    "HTMLFontElement",
+    &[Reflect("color", "color", Str), Reflect("face", "face", Str), Reflect("size", "size", Str)],
+);
+pub const MARQUEE: Interface = html(
+    "HTMLMarqueeElement",
+    &[
+        Reflect("behavior", "behavior", Enum(&["scroll", "slide", "alternate"], "scroll", "scroll")),
+        Reflect("bgColor", "bgcolor", Str),
+        Reflect("direction", "direction", Enum(&["up", "right", "down", "left"], "left", "left")),
+        Reflect("height", "height", Str),
+        Reflect("hspace", "hspace", ULong(0)),
+        Reflect("trueSpeed", "truespeed", Bool),
+        Reflect("vspace", "vspace", ULong(0)),
+        Reflect("width", "width", Str),
+        Method("start", 0, |_| Ok(Value::Undefined)),
+        Method("stop", 0, |_| Ok(Value::Undefined)),
+    ],
+);
+
+// Lists.
+
+pub const OLIST: Interface = html(
+    "HTMLOListElement",
+    &[
+        Reflect("reversed", "reversed", Bool),
+        Reflect("start", "start", Long(1)),
+        Reflect("type", "type", Str),
+        Reflect("compact", "compact", Bool),
+    ],
+);
+pub const ULIST: Interface =
+    html("HTMLUListElement", &[Reflect("compact", "compact", Bool), Reflect("type", "type", Str)]);
+pub const LI: Interface =
+    html("HTMLLIElement", &[Reflect("value", "value", Long(0)), Reflect("type", "type", Str)]);
+pub const DLIST: Interface = html("HTMLDListElement", &[Reflect("compact", "compact", Bool)]);
+pub const MENU: Interface = html("HTMLMenuElement", &[Reflect("compact", "compact", Bool)]);
+pub const DIRECTORY: Interface = html("HTMLDirectoryElement", &[Reflect("compact", "compact", Bool)]);
+
+// Interactive elements.
+
+pub const DETAILS: Interface =
+    html("HTMLDetailsElement", &[Reflect("name", "name", Str), Reflect("open", "open", Bool)]);
+
+pub fn details_toggled(cx: &mut Cx, node: NodeId, was: bool, is: bool) {
+    if was == is {
+        return;
+    }
+    let Ok(target) = cx.wrap(node) else { return };
+    cx.world.queue(vec![target], move |cx, values| {
+        let state = |cx: &mut Cx, open| cx.vm.new_string(if open { "open" } else { "closed" });
+        let fields = [("oldState", state(cx, was)), ("newState", state(cx, is))];
+        let event = events::create(cx, "ToggleEvent", "toggle", [false; 3], &fields);
+        events::dispatch(cx, values[0], event);
+    });
+}
+
+pub const DIALOG: Interface = html(
+    "HTMLDialogElement",
+    &[
+        Reflect("open", "open", Bool),
+        Attr(
+            "returnValue",
+            |cx| cx.cached("returnValue", |cx| cx.new_string("")),
+            |cx| {
+                let value = cx.string(0)?;
+                let value = cx.vm.new_string(&value);
+                cx.set_cached("returnValue", value);
+                Ok(Value::Undefined)
+            },
+        ),
+        Reflect("closedBy", "closedby", Enum(&["any", "closerequest", "none"], "none", "none")),
+        Method("show", 0, |cx| {
+            let node = cx.this_node()?;
+            if mutation::attr(cx, node, "open").is_none() {
+                mutation::set_attr(cx, node, "open", "");
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("showModal", 0, |cx| {
+            let node = cx.this_node()?;
+            if mutation::attr(cx, node, "open").is_some() || !super::is_shown(cx, node) {
+                return cx.throw("InvalidStateError", "The dialog is open already, or not in a document");
+            }
+            mutation::set_attr(cx, node, "open", "");
+            Ok(Value::Undefined)
+        }),
+        Method("close", 0, close_dialog),
+        Method("requestClose", 0, |cx| {
+            let node = cx.this_node()?;
+            if events::fire_at(cx, node, "cancel", false, true) {
+                close_dialog(cx)
+            } else {
+                Ok(Value::Undefined)
+            }
+        }),
+    ],
+);
+
+fn close_dialog(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if mutation::attr(cx, node, "open").is_none() {
+        return Ok(Value::Undefined);
+    }
+    mutation::remove_attr(cx, node, "open");
+    if cx.has(0) {
+        let value = cx.string(0)?;
+        let value = cx.vm.new_string(&value);
+        cx.set_cached("returnValue", value);
+    }
+    let target = cx.this;
+    cx.world.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "close", false, false));
+    Ok(Value::Undefined)
+}
+
+// Scripting.
+
+pub const SCRIPT: Interface = html(
+    "HTMLScriptElement",
+    &[
+        Static("supports", 1, |cx| {
+            let kind = cx.string(0)?;
+            Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
+        }),
+        Reflect("src", "src", Url),
+        Reflect("type", "type", Str),
+        Reflect("noModule", "nomodule", Bool),
+        Attr(
+            "async",
+            |cx| {
+                let node = cx.this_node()?;
+                let (set, parsed) = element::with(cx, |e| {
+                    (
+                        e.attr("async").is_some(),
+                        e.extra.as_ref().is_some_and(|e| e.parser_inserted || e.already_started),
+                    )
+                })?;
+                Ok((set || !(parsed || cx.world.scripts.in_order.borrow().contains(&node))).into())
+            },
+            |cx| {
+                let node = cx.this_node()?;
+                cx.world.scripts.in_order.borrow_mut().insert(node);
+                super::reflect::set(cx, "async", Bool)
+            },
+        ),
+        Reflect("defer", "defer", Bool),
+        CROSS_ORIGIN,
+        own_text("text"),
+        Reflect("integrity", "integrity", Str),
+        REFERRER_POLICY,
+        Reflect("fetchPriority", "fetchpriority", Enum(&["high", "low", "auto"], "auto", "auto")),
+        Reflect("charset", "charset", Str),
+        Reflect("event", "event", Str),
+        Reflect("htmlFor", "for", Str),
+    ],
+);
+
+pub const TEMPLATE: Interface = html(
+    "HTMLTemplateElement",
+    &[
+        Get("content", |cx| {
+            let node = cx.this_node()?;
+            let known = element::with(cx, |e| e.extra.as_ref().and_then(|e| e.content))?;
+            let content = known.unwrap_or_else(|| {
+                let content = mutation::create_in(cx, node, NodeData::Fragment);
+                if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+                    element.extra_mut().content = Some(content);
+                }
+                content
+            });
+            cx.wrap(content)
+        }),
+        Reflect("shadowRootMode", "shadowrootmode", Enum(&["open", "closed"], "", "")),
+        Reflect("shadowRootDelegatesFocus", "shadowrootdelegatesfocus", Bool),
+        Reflect("shadowRootClonable", "shadowrootclonable", Bool),
+        Reflect("shadowRootSerializable", "shadowrootserializable", Bool),
+    ],
+);
+
+pub const SLOT: Interface = html(
+    "HTMLSlotElement",
+    &[
+        Reflect("name", "name", Str),
+        Method("assignedNodes", 0, |cx| shadow::assigned(cx, false)),
+        Method("assignedElements", 0, |cx| shadow::assigned(cx, true)),
+        Method("assign", 0, shadow::assign),
+    ],
+);
+
+// Tables.
+
+pub const TABLE: Interface = html(
+    "HTMLTableElement",
+    &[
+        Attr("caption", |cx| part(cx, "caption"), |cx| set_part(cx, "caption")),
+        Method("createCaption", 0, |cx| create_part(cx, "caption")),
+        Method("deleteCaption", 0, |cx| delete_part(cx, "caption")),
+        Attr("tHead", |cx| part(cx, "thead"), |cx| set_part(cx, "thead")),
+        Method("createTHead", 0, |cx| create_part(cx, "thead")),
+        Method("deleteTHead", 0, |cx| delete_part(cx, "thead")),
+        Attr("tFoot", |cx| part(cx, "tfoot"), |cx| set_part(cx, "tfoot")),
+        Method("createTFoot", 0, |cx| create_part(cx, "tfoot")),
+        Method("deleteTFoot", 0, |cx| delete_part(cx, "tfoot")),
+        Get("tBodies", |cx| children_named(cx, "tBodies", |e| e.is_html("tbody"))),
+        Method("createTBody", 0, |cx| {
+            let node = cx.this_node()?;
+            let after = {
+                let document = cx.world.document.borrow();
+                let last = named_children(&document, node, "tbody").pop();
+                last.and_then(|n| document.next_sibling(n))
+            };
+            let body = new_element(cx, node, "tbody");
+            mutation::insert(cx, node, body, after, true);
+            cx.wrap(body)
+        }),
+        Get("rows", |cx| {
+            cx.cached("rows", |cx| {
+                let table = cx.this_node()?;
+                collection::live(cx, "HTMLCollection", table, false, move |document, n| {
+                    is_row_of(document, table, n)
+                })
+            })
+        }),
+        Method("insertRow", 0, |cx| {
+            let table = cx.this_node()?;
+            let index = if cx.has(0) { cx.long(0)? } else { -1 };
+            let rows = rows(cx, table);
+            if index < -1 || index > rows.len() as i32 {
+                return cx.throw("IndexSizeError", "There is no such row");
+            }
+            let row = new_element(cx, table, "tr");
+            let at = usize::try_from(index).ok().and_then(|index| rows.get(index).copied());
+            let (parent, before) = {
+                let document = cx.world.document.borrow();
+                match (at, rows.last()) {
+                    (Some(at), _) => (document.parent(at), Some(at)),
+                    (None, Some(last)) => (document.parent(*last), None),
+                    (None, None) => (named_children(&document, table, "tbody").pop(), None),
+                }
+            };
+            let parent = parent.unwrap_or_else(|| {
+                let body = new_element(cx, table, "tbody");
+                mutation::insert(cx, table, body, None, true);
+                body
+            });
+            mutation::insert(cx, parent, row, before, true);
+            cx.wrap(row)
+        }),
+        Method("deleteRow", 1, |cx| {
+            let (table, index) = (cx.this_node()?, cx.long(0)?);
+            let rows = rows(cx, table);
+            delete_at(cx, &rows, index)
+        }),
+        ALIGN,
+        Reflect("border", "border", Str),
+        Reflect("frame", "frame", Str),
+        Reflect("rules", "rules", Str),
+        Reflect("summary", "summary", Str),
+        Reflect("width", "width", Str),
+        Reflect("bgColor", "bgcolor", Str),
+        Reflect("cellPadding", "cellpadding", Str),
+        Reflect("cellSpacing", "cellspacing", Str),
+    ],
+);
+
+fn named_children(document: &Document, node: NodeId, name: &str) -> Vec<NodeId> {
+    document.children(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html(name))).collect()
+}
+
+fn is_row_of(document: &Document, table: NodeId, node: NodeId) -> bool {
+    let is = |n: NodeId, name: &str| document.element(n).is_some_and(|e| e.is_html(name));
+    let Some(parent) = document.parent(node).filter(|_| is(node, "tr")) else { return false };
+    parent == table
+        || (document.parent(parent) == Some(table)
+            && ["thead", "tbody", "tfoot"].iter().any(|name| is(parent, name)))
+}
+
+/// A table's rows, with those in the head first and those in the foot last.
+fn rows(cx: &Cx, table: NodeId) -> Vec<NodeId> {
+    let document = cx.world.document.borrow();
+    let mut rows: Vec<NodeId> =
+        document.descendants(table).filter(|n| is_row_of(&document, table, *n)).collect();
+    rows.sort_by_key(|n| {
+        let section = document.parent(*n).and_then(|p| document.element(p)).map_or("", |e| e.name.as_str());
+        match section {
+            "thead" => 0,
+            "tfoot" => 2,
+            _ => 1,
+        }
+    });
+    rows
+}
+
+fn new_element(cx: &mut Cx, like: NodeId, name: &str) -> NodeId {
+    mutation::create_in(cx, like, NodeData::Element(Element::new(name, Vec::new())))
+}
+
+fn part(cx: &mut Cx, name: &str) -> JsResult {
+    let node = cx.this_node()?;
+    let found = named_children(&cx.world.document.borrow(), node, name).first().copied();
+    cx.wrap_opt(found)
+}
+
+fn delete_part(cx: &mut Cx, name: &str) -> JsResult {
+    let node = cx.this_node()?;
+    let found = named_children(&cx.world.document.borrow(), node, name).first().copied();
+    if let Some(found) = found {
+        mutation::remove(cx, found, true);
+    }
+    Ok(Value::Undefined)
+}
+
+fn create_part(cx: &mut Cx, name: &str) -> JsResult {
+    let known = part(cx, name)?;
+    if known != Value::Null {
+        return Ok(known);
+    }
+    let node = cx.this_node()?;
+    let new = new_element(cx, node, name);
+    insert_part(cx, node, new, name);
+    cx.wrap(new)
+}
+
+fn insert_part(cx: &mut Cx, table: NodeId, new: NodeId, name: &str) {
+    let before = {
+        let document = cx.world.document.borrow();
+        match name {
+            "caption" => document.first_child(table),
+            "thead" => document.children(table).find(|n| {
+                document.element(*n).is_some_and(|e| !e.is_html("caption") && !e.is_html("colgroup"))
+            }),
+            _ => None,
+        }
+    };
+    mutation::insert(cx, table, new, before, true);
+}
+
+fn set_part(cx: &mut Cx, name: &str) -> JsResult {
+    let (table, new) = (cx.this_node()?, cx.nullable_node(0)?);
+    if new.is_some_and(|n| super::html_name(cx, n) != name) {
+        return cx.throw("HierarchyRequestError", "This element is not such a part");
+    }
+    delete_part(cx, name)?;
+    if let Some(new) = new {
+        mutation::ensure_valid(cx, table, new, None, None)?;
+        insert_part(cx, table, new, name);
+    }
+    Ok(Value::Undefined)
+}
+
+fn delete_at(cx: &mut Cx, list: &[NodeId], index: i32) -> JsResult {
+    if index < -1 || index >= list.len() as i32 {
+        return cx.throw("IndexSizeError", "There is no such row or cell");
+    }
+    let node = usize::try_from(index).map_or(list.last(), |index| list.get(index));
+    if let Some(node) = node {
+        mutation::remove(cx, *node, true);
+    }
+    Ok(Value::Undefined)
+}
+
+pub const TABLE_SECTION: Interface = html(
+    "HTMLTableSectionElement",
+    &[
+        Get("rows", |cx| children_named(cx, "rows", |e| e.is_html("tr"))),
+        Method("insertRow", 0, |cx| insert_child(cx, &["tr"])),
+        Method("deleteRow", 1, |cx| delete_child(cx, &["tr"])),
+        ALIGN,
+        Reflect("ch", "char", Str),
+        Reflect("chOff", "charoff", Str),
+        Reflect("vAlign", "valign", Str),
+    ],
+);
+
+fn cells(cx: &Cx, node: NodeId, names: &[&str]) -> Vec<NodeId> {
+    let document = cx.world.document.borrow();
+    let is_one = |e: &Element| names.iter().any(|name| e.is_html(name));
+    document.children(node).filter(|n| document.element(*n).is_some_and(is_one)).collect()
+}
+
+fn insert_child(cx: &mut Cx, names: &[&str]) -> JsResult {
+    let node = cx.this_node()?;
+    let index = if cx.has(0) { cx.long(0)? } else { -1 };
+    let list = cells(cx, node, names);
+    if index < -1 || index > list.len() as i32 {
+        return cx.throw("IndexSizeError", "There is no such place");
+    }
+    let new = new_element(cx, node, names[0]);
+    let before = usize::try_from(index).ok().and_then(|index| list.get(index).copied());
+    mutation::insert(cx, node, new, before, true);
+    cx.wrap(new)
+}
+
+fn delete_child(cx: &mut Cx, names: &[&str]) -> JsResult {
+    let (node, index) = (cx.this_node()?, cx.long(0)?);
+    let list = cells(cx, node, names);
+    delete_at(cx, &list, index)
+}
+
+pub const TABLE_ROW: Interface = html(
+    "HTMLTableRowElement",
+    &[
+        Get("rowIndex", |cx| {
+            let node = cx.this_node()?;
+            let table = {
+                let document = cx.world.document.borrow();
+                document.ancestors(node).take(2).find(|t| is_row_of(&document, *t, node))
+            };
+            let index = table.and_then(|table| rows(cx, table).iter().position(|n| *n == node));
+            Ok(index.map_or(-1.0, |index| index as f64).into())
+        }),
+        Get("sectionRowIndex", |cx| {
+            let node = cx.this_node()?;
+            let document = cx.world.document.borrow();
+            let index = document
+                .parent(node)
+                .and_then(|parent| named_children(&document, parent, "tr").iter().position(|n| *n == node));
+            Ok(index.map_or(-1.0, |index| index as f64).into())
+        }),
+        Get("cells", |cx| children_named(cx, "cells", |e| e.is_html("td") || e.is_html("th"))),
+        Method("insertCell", 0, |cx| insert_child(cx, &["td", "th"])),
+        Method("deleteCell", 1, |cx| delete_child(cx, &["td", "th"])),
+        ALIGN,
+        Reflect("ch", "char", Str),
+        Reflect("chOff", "charoff", Str),
+        Reflect("vAlign", "valign", Str),
+        Reflect("bgColor", "bgcolor", Str),
+    ],
+);
+
+pub const TABLE_CELL: Interface = html(
+    "HTMLTableCellElement",
+    &[
+        Reflect("colSpan", "colspan", Clamped(1, 1, 1000)),
+        Reflect("rowSpan", "rowspan", Clamped(0, 1, 65534)),
+        Reflect("headers", "headers", Str),
+        Get("cellIndex", |cx| {
+            let node = cx.this_node()?;
+            let parent = cx.world.document.borrow().parent(node);
+            let index =
+                parent.and_then(|parent| cells(cx, parent, &["td", "th"]).iter().position(|n| *n == node));
+            Ok(index.map_or(-1.0, |index| index as f64).into())
+        }),
+        Reflect("scope", "scope", Enum(&["row", "col", "rowgroup", "colgroup"], "", "")),
+        Reflect("abbr", "abbr", Str),
+        ALIGN,
+        Reflect("axis", "axis", Str),
+        Reflect("height", "height", Str),
+        Reflect("width", "width", Str),
+        Reflect("ch", "char", Str),
+        Reflect("chOff", "charoff", Str),
+        Reflect("noWrap", "nowrap", Bool),
+        Reflect("vAlign", "valign", Str),
+        Reflect("bgColor", "bgcolor", Str),
+    ],
+);
+
+pub const TABLE_COL: Interface = html(
+    "HTMLTableColElement",
+    &[
+        Reflect("span", "span", Clamped(1, 1, 1000)),
+        ALIGN,
+        Reflect("ch", "char", Str),
+        Reflect("chOff", "charoff", Str),
+        Reflect("vAlign", "valign", Str),
+        Reflect("width", "width", Str),
+    ],
+);
+
+pub const TABLE_CAPTION: Interface = html("HTMLTableCaptionElement", &[ALIGN]);
+
+// Forms.
+
+const FORM_ACTION: Member =
+    Attr("formAction", |cx| forms::action(cx, "formaction"), |cx| super::reflect::set(cx, "formaction", Url));
+const ENCODINGS: &[&str] = &["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
+const URL_ENCODED: &str = "application/x-www-form-urlencoded";
+
+const SUBMITTER: &[Member] = &[
+    FORM_ACTION,
+    Reflect("formEnctype", "formenctype", Enum(ENCODINGS, "", URL_ENCODED)),
+    Reflect("formMethod", "formmethod", Enum(&["get", "post", "dialog"], "", "get")),
+    Reflect("formNoValidate", "formnovalidate", Bool),
+    Reflect("formTarget", "formtarget", Str),
+];
+
+pub const FORM: Interface = html(
+    "HTMLFormElement",
+    &[
+        Reflect("acceptCharset", "accept-charset", Str),
+        Attr("action", |cx| forms::action(cx, "action"), |cx| super::reflect::set(cx, "action", Url)),
+        Reflect("autocomplete", "autocomplete", Enum(&["on", "off"], "on", "on")),
+        Reflect("enctype", "enctype", Enum(ENCODINGS, URL_ENCODED, URL_ENCODED)),
+        Reflect("encoding", "enctype", Enum(ENCODINGS, URL_ENCODED, URL_ENCODED)),
+        Reflect("method", "method", Enum(&["get", "post", "dialog"], "get", "get")),
+        Reflect("name", "name", Str),
+        Reflect("noValidate", "novalidate", Bool),
+        Reflect("target", "target", Str),
+        Reflect("rel", "rel", Str),
+        REL_LIST,
+        Get("elements", forms::elements),
+        Get("length", |cx| {
+            let node = cx.this_node()?;
+            Ok((forms::listed(&cx.world.document.borrow(), node).len() as f64).into())
+        }),
+        Method("submit", 0, |cx| {
+            let node = cx.this_node()?;
+            forms::submit(cx, node, None);
+            Ok(Value::Undefined)
+        }),
+        Method("requestSubmit", 0, forms::request_submit),
+        Method("reset", 0, |cx| {
+            let node = cx.this_node()?;
+            forms::reset(cx, node);
+            Ok(Value::Undefined)
+        }),
+        Method("checkValidity", 0, |cx| {
+            let node = cx.this_node()?;
+            Ok(forms::check_form(cx, node).is_empty().into())
+        }),
+        Method("reportValidity", 0, |cx| {
+            let node = cx.this_node()?;
+            Ok(forms::check_form(cx, node).is_empty().into())
+        }),
+        Member::ArrayLike,
+    ],
+)
+.class(|| std::rc::Rc::new(forms::FormObject));
+
+pub const FIELD_SET: Interface = html(
+    "HTMLFieldSetElement",
+    &[
+        Reflect("disabled", "disabled", Bool),
+        Get("form", forms::form),
+        Reflect("name", "name", Str),
+        Get("type", |cx| cx.new_string("fieldset")),
+        Get("elements", |cx| descendants(cx, "elements", forms::is_listed)),
+    ],
+)
+.mixins(&[forms::VALIDATION]);
+
+pub const LEGEND: Interface = html(
+    "HTMLLegendElement",
+    &[
+        ALIGN,
+        Get("form", |cx| {
+            let node = cx.this_node()?;
+            let form = {
+                let document = cx.world.document.borrow();
+                let parent = document
+                    .parent(node)
+                    .filter(|p| document.element(*p).is_some_and(|e| e.is_html("fieldset")));
+                parent.and_then(|p| forms::owner(&document, p))
+            };
+            cx.wrap_opt(form)
+        }),
+    ],
+);
+
+pub const LABEL: Interface = html(
+    "HTMLLabelElement",
+    &[
+        Get("form", |cx| {
+            let node = cx.this_node()?;
+            let form = {
+                let document = cx.world.document.borrow();
+                forms::labeled(&document, node).and_then(|n| forms::owner(&document, n))
+            };
+            cx.wrap_opt(form)
+        }),
+        Reflect("htmlFor", "for", Str),
+        Get("control", |cx| {
+            let node = cx.this_node()?;
+            let control = forms::labeled(&cx.world.document.borrow(), node);
+            cx.wrap_opt(control)
+        }),
+    ],
+);
+
+const LABELS: Member = Get("labels", forms::labels);
+const FORM_OWNER: Member = Get("form", forms::form);
+const DISABLED: Member = Reflect("disabled", "disabled", Bool);
+const NAME: Member = Reflect("name", "name", Str);
+
+pub const INPUT: Interface = html(
+    "HTMLInputElement",
+    &[
+        Reflect("accept", "accept", Str),
+        ALIGN,
+        Reflect("alt", "alt", Str),
+        Reflect("autocomplete", "autocomplete", Str),
+        Reflect("defaultChecked", "checked", Bool),
+        Attr(
+            "checked",
+            |cx| Ok(element::with(cx, Element::is_checked)?.into()),
+            |cx| {
+                let (node, checked) = (cx.this_node()?, cx.bool(0));
+                forms::set_checked(cx, node, checked);
+                Ok(Value::Undefined)
+            },
+        ),
+        Reflect("dirName", "dirname", Str),
+        DISABLED,
+        FORM_OWNER,
+        Get("files", |_| Ok(Value::Null)),
+        Reflect("height", "height", ULong(0)),
+        Attr(
+            "indeterminate",
+            |cx| Ok(element::with(cx, |e| e.extra.as_ref().is_some_and(|e| e.indeterminate))?.into()),
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.bool(0));
+                if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+                    element.extra_mut().indeterminate = value;
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("list", |cx| {
+            let node = cx.this_node()?;
+            let found = {
+                let document = cx.world.document.borrow();
+                let id = document.element(node).and_then(|e| e.attr("list"));
+                id.and_then(|id| document.element_by_id(document.root_of(node), id))
+                    .filter(|n| document.element(*n).is_some_and(|e| e.is_html("datalist")))
+            };
+            cx.wrap_opt(found)
+        }),
+        Reflect("max", "max", Str),
+        Reflect("maxLength", "maxlength", NonNegative(-1)),
+        Reflect("min", "min", Str),
+        Reflect("minLength", "minlength", NonNegative(-1)),
+        Reflect("multiple", "multiple", Bool),
+        NAME,
+        Reflect("pattern", "pattern", Str),
+        Reflect("placeholder", "placeholder", Str),
+        Reflect("readOnly", "readonly", Bool),
+        Reflect("required", "required", Bool),
+        Reflect("size", "size", Positive(20)),
+        Reflect("src", "src", Url),
+        Reflect("step", "step", Str),
+        Attr(
+            "type",
+            |cx| {
+                let kind = element::with(cx, Element::input_type)?;
+                cx.new_string(kind)
+            },
+            |cx| super::reflect::set(cx, "type", Str),
+        ),
+        Reflect("defaultValue", "value", Str),
+        Attr("value", forms::input_value, forms::set_input_value),
+        Attr("valueAsNumber", forms::value_as_number, forms::set_value_as_number),
+        Attr("valueAsDate", |_| Ok(Value::Null), |_| Ok(Value::Undefined)),
+        Reflect("width", "width", ULong(0)),
+        Method("stepUp", 0, |cx| forms::step(cx, 1.0)),
+        Method("stepDown", 0, |cx| forms::step(cx, -1.0)),
+        LABELS,
+        Method("showPicker", 0, |_| Ok(Value::Undefined)),
+        Reflect("useMap", "usemap", Str),
+    ],
+)
+.mixins(&[SUBMITTER, forms::VALIDATION, forms::TEXT_SELECTION]);
+
+pub const TEXT_AREA: Interface = html(
+    "HTMLTextAreaElement",
+    &[
+        Reflect("autocomplete", "autocomplete", Str),
+        Reflect("cols", "cols", Positive(20)),
+        Reflect("dirName", "dirname", Str),
+        DISABLED,
+        FORM_OWNER,
+        Reflect("maxLength", "maxlength", NonNegative(-1)),
+        Reflect("minLength", "minlength", NonNegative(-1)),
+        NAME,
+        Reflect("placeholder", "placeholder", Str),
+        Reflect("readOnly", "readonly", Bool),
+        Reflect("required", "required", Bool),
+        Reflect("rows", "rows", Positive(2)),
+        Reflect("wrap", "wrap", Str),
+        Get("type", |cx| cx.new_string("textarea")),
+        own_text("defaultValue"),
+        Attr("value", forms::text_value, forms::set_text_value),
+        Get("textLength", |cx| {
+            let node = cx.this_node()?;
+            let value = cx.world.document.borrow().control_value(node);
+            Ok(f64::from(crate::dom::text::length(&value)).into())
+        }),
+        LABELS,
+    ],
+)
+.mixins(&[forms::VALIDATION, forms::TEXT_SELECTION]);
+
+pub const BUTTON: Interface = html(
+    "HTMLButtonElement",
+    &[
+        DISABLED,
+        FORM_OWNER,
+        NAME,
+        Reflect("type", "type", Enum(&["submit", "reset", "button"], "submit", "submit")),
+        Reflect("value", "value", Str),
+        Reflect("command", "command", Str),
+        LABELS,
+    ],
+)
+.mixins(&[SUBMITTER, forms::VALIDATION]);
+
+pub const SELECT: Interface = html(
+    "HTMLSelectElement",
+    &[
+        Reflect("autocomplete", "autocomplete", Str),
+        DISABLED,
+        FORM_OWNER,
+        Reflect("multiple", "multiple", Bool),
+        NAME,
+        Reflect("required", "required", Bool),
+        Reflect("size", "size", ULong(0)),
+        Get("type", |cx| {
+            let multiple = element::with(cx, |e| e.attr("multiple").is_some())?;
+            cx.new_string(if multiple { "select-multiple" } else { "select-one" })
+        }),
+        Get("options", forms::options),
+        Attr("length", forms::options_length, |cx| forms::on_options(cx, forms::set_options_length)),
+        Method("item", 1, |cx| {
+            let (node, index) = (cx.this_node()?, cx.ulong(0)?);
+            let option = forms::option_list(&cx.world.document.borrow(), node).get(index as usize).copied();
+            cx.wrap_opt(option)
+        }),
+        Method("namedItem", 1, |cx| {
+            let (node, name) = (cx.this_node()?, cx.string(0)?);
+            let option = {
+                let document = cx.world.document.borrow();
+                forms::option_list(&document, node).into_iter().find(|n| {
+                    document
+                        .element(*n)
+                        .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
+                })
+            };
+            cx.wrap_opt(option.filter(|_| !name.is_empty()))
+        }),
+        Method("add", 1, |cx| forms::on_options(cx, forms::add_option)),
+        Method("remove", 0, |cx| {
+            if cx.arg_count() > 0 {
+                return forms::on_options(cx, forms::remove_option);
+            }
+            let node = cx.this_node()?;
+            mutation::remove(cx, node, true);
+            Ok(Value::Undefined)
+        }),
+        Get("selectedOptions", |cx| {
+            cx.cached("selectedOptions", |cx| {
+                let select = cx.this_node()?;
+                collection::live(cx, "HTMLCollection", select, false, move |document, n| {
+                    forms::selected(document, select).contains(&n)
+                })
+            })
+        }),
+        Attr("selectedIndex", forms::selected_index, forms::set_selected_index),
+        Attr("value", forms::select_value, forms::set_select_value),
+        LABELS,
+        Method("showPicker", 0, |_| Ok(Value::Undefined)),
+        Member::ArrayLike,
+    ],
+)
+.mixins(&[forms::VALIDATION])
+.class(|| std::rc::Rc::new(forms::SelectObject));
+
+pub const DATA_LIST: Interface =
+    html("HTMLDataListElement", &[Get("options", |cx| descendants(cx, "options", |e| e.is_html("option")))]);
+
+pub const OPT_GROUP: Interface = html("HTMLOptGroupElement", &[DISABLED, Reflect("label", "label", Str)]);
+
+pub const OPTION: Interface = html(
+    "HTMLOptionElement",
+    &[
+        DISABLED,
+        Get("form", |cx| {
+            let node = cx.this_node()?;
+            let form = {
+                let document = cx.world.document.borrow();
+                forms::select_of(&document, node).and_then(|n| forms::owner(&document, n))
+            };
+            cx.wrap_opt(form)
+        }),
+        Attr(
+            "label",
+            |cx| {
+                let node = cx.this_node()?;
+                let label = mutation::attr(cx, node, "label").filter(|l| !l.is_empty());
+                let label = label.unwrap_or_else(|| forms::option_text(&cx.world.document.borrow(), node));
+                cx.new_string(&label)
+            },
+            |cx| super::reflect::set(cx, "label", Str),
+        ),
+        Reflect("defaultSelected", "selected", Bool),
+        Attr(
+            "selected",
+            |cx| {
+                let node = cx.this_node()?;
+                Ok(forms::is_selected(&cx.world.document.borrow(), node).into())
+            },
+            |cx| {
+                let (node, selected) = (cx.this_node()?, cx.bool(0));
+                forms::set_selected(cx, node, selected);
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "value",
+            |cx| {
+                let node = cx.this_node()?;
+                let value = forms::option_value(&cx.world.document.borrow(), node);
+                cx.new_string(&value)
+            },
+            |cx| super::reflect::set(cx, "value", Str),
+        ),
+        Attr(
+            "text",
+            |cx| {
+                let node = cx.this_node()?;
+                let text = forms::option_text(&cx.world.document.borrow(), node);
+                cx.new_string(&text)
+            },
+            |cx| {
+                let (node, text) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_text_content(cx, node, &text);
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("index", |cx| {
+            let node = cx.this_node()?;
+            let document = cx.world.document.borrow();
+            let list = forms::select_of(&document, node).map(|s| forms::option_list(&document, s));
+            Ok((list.and_then(|l| l.iter().position(|n| *n == node)).unwrap_or(0) as f64).into())
+        }),
+    ],
+);
+
+pub const OUTPUT: Interface = html(
+    "HTMLOutputElement",
+    &[
+        Attr(
+            "htmlFor",
+            |cx| token_list::for_attribute(cx, "htmlFor", "for"),
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_attr(cx, node, "for", &value);
+                Ok(Value::Undefined)
+            },
+        ),
+        FORM_OWNER,
+        NAME,
+        Get("type", |cx| cx.new_string("output")),
+        Attr(
+            "value",
+            |cx| {
+                let node = cx.this_node()?;
+                let text = cx.world.document.borrow().text_content(node);
+                cx.new_string(&text)
+            },
+            |cx| {
+                let (node, text) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_text_content(cx, node, &text);
+                Ok(Value::Undefined)
+            },
+        ),
+        LABELS,
+    ],
+)
+.mixins(&[forms::VALIDATION]);
+
+/// The value of a `<progress>` or `<meter>` within its limits.
+fn gauge(cx: &mut Cx, name: &str) -> JsResult<f64> {
+    let read = |e: &Element, name: &str| e.attr(name).and_then(super::reflect::parse_float);
+    element::with(cx, |e| {
+        if e.name == "progress" {
+            let max = read(e, "max").filter(|n| *n > 0.0).unwrap_or(1.0);
+            let value = read(e, "value").map(|n| n.clamp(0.0, max));
+            return match name {
+                "max" => max,
+                "value" => value.unwrap_or(0.0),
+                _ => value.map_or(-1.0, |n| n / max),
+            };
+        }
+        let min = read(e, "min").unwrap_or(0.0);
+        let max = read(e, "max").unwrap_or(1.0).max(min);
+        let low = read(e, "low").unwrap_or(min).clamp(min, max);
+        let high = read(e, "high").unwrap_or(max).clamp(low, max);
+        match name {
+            "min" => min,
+            "max" => max,
+            "low" => low,
+            "high" => high,
+            "optimum" => read(e, "optimum").unwrap_or((min + max) / 2.0).clamp(min, max),
+            _ => read(e, "value").unwrap_or(0.0).clamp(min, max),
+        }
+    })
+}
+
+macro_rules! gauge {
+    ($($name:literal),*) => {
+        &[$(Attr(
+            $name,
+            |cx| Ok(gauge(cx, $name)?.into()),
+            |cx| super::reflect::set(cx, $name, Double(0.0)),
+        ),)* LABELS]
+    };
+}
+
+pub const PROGRESS: Interface = html("HTMLProgressElement", gauge!("value", "max"))
+    .mixins(&[&[Get("position", |cx| Ok(gauge(cx, "position")?.into()))]]);
+pub const METER: Interface =
+    html("HTMLMeterElement", gauge!("value", "min", "max", "low", "high", "optimum"));
+
+// Other languages.
+
+pub const SVG_ELEMENT: Interface = interface("SVGElement")
+    .extends("Element")
+    .members(&[Get("ownerSVGElement", |cx| {
+        let node = cx.this_node()?;
+        let found = {
+            let document = cx.world.document.borrow();
+            document.ancestors(node).find(|n| document.element(*n).is_some_and(|e| e.name == "svg"))
+        };
+        cx.wrap_opt(found)
+    })])
+    .mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);
+
+pub const SVG_GRAPHICS: Interface =
+    interface("SVGGraphicsElement").extends("SVGElement").members(&[Method("getBBox", 0, |cx| {
+        let node = cx.this_node()?;
+        let rect = view::union(&cx.world.embedder.boxes(node));
+        view::new_rect(cx, rect)
+    })]);
+
+pub const SVG_SVG: Interface = interface("SVGSVGElement").extends("SVGGraphicsElement");
+
+pub const MATHML_ELEMENT: Interface =
+    interface("MathMLElement").extends("Element").mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);

@@ -1,0 +1,295 @@
+//! <https://html.spec.whatwg.org/multipage/structured-data.html>
+
+use crate::dom::exception::DomException;
+use crate::fetch::blob::{self, Blob};
+use crate::webidl::Cx;
+use spook_js::{JsResult, JsString, ObjectId, Shape, Value};
+use std::collections::HashMap;
+
+/// A value that no runtime holds.
+#[derive(Clone, Debug)]
+enum Part {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(JsString),
+    BigInt(String),
+    /// The place of an object in `Stored::objects`.
+    Object(usize),
+}
+
+#[derive(Clone, Debug)]
+enum Object {
+    Plain(Vec<(JsString, Part)>),
+    Array(u32, Vec<(JsString, Part)>),
+    /// A primitive in its object.
+    Boxed(Part),
+    Date(f64),
+    RegExp(JsString, JsString),
+    Map(Vec<(Part, Part)>),
+    Set(Vec<Part>),
+    Error {
+        name: String,
+        message: Option<JsString>,
+    },
+    Buffer(Vec<u8>),
+    View {
+        kind: &'static str,
+        buffer: usize,
+        offset: usize,
+        length: Option<usize>,
+    },
+    Exception(DomException),
+    Blob(Blob),
+    /// An object that moves to the other side: its place in the list of those.
+    Moved(usize),
+    /// Not filled in yet.
+    Open,
+}
+
+/// A copy of values that does not depend on a runtime.
+#[derive(Clone, Debug)]
+pub struct Stored {
+    root: Part,
+    objects: Vec<Object>,
+}
+
+/// How many objects one copy may have.
+const MOST: usize = 1 << 20;
+
+/// Copies a value. Objects in `moved` are not copied but move along.
+pub fn store(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Stored> {
+    let mut writer = Writer { known: HashMap::new(), objects: Vec::new(), work: Vec::new() };
+    for (index, value) in moved.iter().enumerate() {
+        if let Value::Object(object) = value
+            && !matches!(cx.vm.shape(*object), Shape::ArrayBuffer)
+        {
+            writer.known.insert(*object, writer.objects.len());
+            writer.objects.push(Object::Moved(index));
+        }
+    }
+    let root = writer.part(cx, value)?;
+    // Not by recursion, as scripts can nest objects as deep as they like.
+    while let Some((object, at)) = writer.work.pop() {
+        let stored = writer.object(cx, object)?;
+        writer.objects[at] = stored;
+    }
+    Ok(Stored { root, objects: writer.objects })
+}
+
+struct Writer {
+    known: HashMap<ObjectId, usize>,
+    objects: Vec<Object>,
+    work: Vec<(ObjectId, usize)>,
+}
+
+impl Writer {
+    fn part(&mut self, cx: &mut Cx, value: Value) -> JsResult<Part> {
+        Ok(match value {
+            Value::Undefined | Value::Empty => Part::Undefined,
+            Value::Null => Part::Null,
+            Value::Bool(b) => Part::Bool(b),
+            Value::Number(n) => Part::Number(n),
+            Value::String(_) => Part::String(cx.vm.to_js_string(value)?),
+            Value::BigInt(_) => Part::BigInt(cx.vm.to_js_string(value)?.to_string()),
+            Value::Symbol(_) => return cx.throw("DataCloneError", "Symbols cannot be cloned"),
+            Value::Object(object) => {
+                if let Some(at) = self.known.get(&object) {
+                    return Ok(Part::Object(*at));
+                }
+                let at = self.objects.len();
+                if at > MOST {
+                    return cx.throw("DataCloneError", "The value has too many objects");
+                }
+                self.known.insert(object, at);
+                self.objects.push(Object::Open);
+                self.work.push((object, at));
+                cx.hold(&[value]);
+                Part::Object(at)
+            }
+        })
+    }
+
+    fn object(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Object> {
+        let value = Value::Object(object);
+        if cx.vm.is_function(value) {
+            return cx.throw("DataCloneError", "Functions cannot be cloned");
+        }
+        Ok(match cx.vm.shape(object) {
+            Shape::Ordinary => Object::Plain(self.properties(cx, object)?),
+            Shape::Array(length) => Object::Array(length, self.properties(cx, object)?),
+            Shape::Boolean(b) => Object::Boxed(Part::Bool(b)),
+            Shape::Number(n) => Object::Boxed(Part::Number(n)),
+            Shape::String(value) | Shape::BigInt(value) => Object::Boxed(self.part(cx, value)?),
+            Shape::Date(time) => Object::Date(time),
+            Shape::RegExp(source, flags) => Object::RegExp(source, flags),
+            Shape::Map(entries) => {
+                let entries = entries.into_iter().map(|(k, v)| Ok((self.part(cx, k)?, self.part(cx, v)?)));
+                Object::Map(entries.collect::<JsResult<_>>()?)
+            }
+            Shape::Set(values) => {
+                Object::Set(values.into_iter().map(|v| self.part(cx, v)).collect::<JsResult<_>>()?)
+            }
+            Shape::Error => {
+                let key = cx.vm.key("name");
+                let name = cx.vm.get(object, key)?;
+                let name = if name.is_undefined() { "Error".to_owned() } else { cx.text(name)? };
+                let key = cx.vm.key("message");
+                let message = cx.vm.plain_property(object, key).map(|(value, _)| cx.vm.to_js_string(value));
+                Object::Error { name, message: message.transpose()? }
+            }
+            Shape::ArrayBuffer => Object::Buffer(cx.vm.buffer_source_bytes(value).unwrap_or_default()),
+            Shape::View(kind, buffer, offset, length) => match self.part(cx, buffer.into())? {
+                Part::Object(buffer) => Object::View { kind, buffer, offset, length },
+                _ => Object::Open,
+            },
+            Shape::Host => {
+                if let Some(exception) = cx.state_of::<DomException>(value) {
+                    Object::Exception((*exception).clone())
+                } else if let Some(blob) = cx.state_of::<Blob>(value) {
+                    Object::Blob((*blob).clone())
+                } else {
+                    return cx.throw("DataCloneError", "This object cannot be cloned");
+                }
+            }
+            Shape::Other => return cx.throw("DataCloneError", "This object cannot be cloned"),
+        })
+    }
+
+    fn properties(&mut self, cx: &mut Cx, object: ObjectId) -> JsResult<Vec<(JsString, Part)>> {
+        let mut properties = Vec::new();
+        for key in cx.vm.own_keys(object)? {
+            let is_shown = cx
+                .vm
+                .plain_property(object, key)
+                .is_some_and(|(_, flags)| flags.0 & spook_js::Flags::ENUMERABLE.0 != 0);
+            if is_shown && !cx.vm.is_symbol(key) {
+                let value = cx.vm.get(object, key)?;
+                properties.push((cx.vm.key_name(key), self.part(cx, value)?));
+            }
+        }
+        Ok(properties)
+    }
+}
+
+/// Makes the values again, in the current realm. Null if that fails.
+pub fn load(cx: &mut Cx, stored: &Stored) -> JsResult {
+    load_with(cx, stored, &[])
+}
+
+pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
+    // First every object, then what is in them, as they may form circles.
+    let mut made: Vec<Value> = Vec::with_capacity(stored.objects.len());
+    let construct = |cx: &mut Cx, name: &str, arguments: &[Value]| {
+        let constructor = cx.vm.builtin(name)?;
+        cx.vm.construct_object(constructor, arguments)
+    };
+    for object in &stored.objects {
+        let value = match object {
+            Object::Plain(_) => cx.vm.new_object().into(),
+            Object::Array(length, _) => {
+                let array = cx.vm.new_array(Vec::new());
+                let key = cx.vm.key("length");
+                cx.vm.set(array, key, (*length).into())?;
+                array.into()
+            }
+            Object::Boxed(part) => {
+                let value = primitive(cx, part)?;
+                cx.vm.to_object(value)?.into()
+            }
+            Object::Date(time) => construct(cx, "Date", &[(*time).into()])?,
+            Object::RegExp(source, flags) => {
+                let arguments = [source, flags].map(|text| cx.vm.new_js_string(text.clone()));
+                construct(cx, "RegExp", &arguments)?
+            }
+            Object::Map(_) => construct(cx, "Map", &[])?,
+            Object::Set(_) => construct(cx, "Set", &[])?,
+            Object::Error { name, message } => {
+                let error = cx.vm.new_error_named(name, "");
+                let key = cx.vm.key("message");
+                match message {
+                    Some(message) => {
+                        let message = cx.vm.new_js_string(message.clone());
+                        cx.vm.define_value(error, key, message, spook_js::Flags::HIDDEN);
+                    }
+                    None => _ = cx.vm.delete(error, key)?,
+                }
+                error.into()
+            }
+            Object::Buffer(bytes) => new_buffer(cx, bytes.clone())?,
+            Object::View { .. } | Object::Open => Value::Null,
+            Object::Exception(exception) => cx.create("DOMException", exception.clone())?,
+            Object::Blob(data) => blob::object(cx, data.clone())?,
+            Object::Moved(index) => moved.get(*index).copied().unwrap_or(Value::Null),
+        };
+        cx.hold(&[value]);
+        made.push(value);
+    }
+    for (at, object) in stored.objects.iter().enumerate() {
+        if let Object::View { kind, buffer, offset, length } = object {
+            let mut arguments = vec![made[*buffer], (*offset).into()];
+            arguments.extend(length.map(Value::from));
+            made[at] = construct(cx, kind, &arguments)?;
+            cx.hold(&[made[at]]);
+        }
+    }
+    let value_of = |cx: &mut Cx, part: &Part| match part {
+        Part::Object(at) => Ok(made[*at]),
+        other => primitive(cx, other),
+    };
+    for (at, object) in stored.objects.iter().enumerate() {
+        let Value::Object(target) = made[at] else { continue };
+        match object {
+            Object::Plain(properties) | Object::Array(_, properties) => {
+                for (name, part) in properties {
+                    let value = value_of(cx, part)?;
+                    let name = cx.vm.new_js_string(name.clone());
+                    let key = cx.vm.to_property_key(name)?;
+                    cx.vm.define_value(target, key, value, spook_js::Flags::ALL);
+                }
+            }
+            Object::Map(entries) => {
+                let set = cx.vm.builtin("Map.prototype.set")?;
+                for (key, value) in entries {
+                    let pair = [value_of(cx, key)?, value_of(cx, value)?];
+                    cx.vm.call(set, target.into(), &pair)?;
+                }
+            }
+            Object::Set(values) => {
+                let add = cx.vm.builtin("Set.prototype.add")?;
+                for value in values {
+                    let value = value_of(cx, value)?;
+                    cx.vm.call(add, target.into(), &[value])?;
+                }
+            }
+            _ => {}
+        }
+    }
+    value_of(cx, &stored.root)
+}
+
+fn primitive(cx: &mut Cx, part: &Part) -> JsResult {
+    Ok(match part {
+        Part::Undefined => Value::Undefined,
+        Part::Null | Part::Object(_) => Value::Null,
+        Part::Bool(b) => (*b).into(),
+        Part::Number(n) => (*n).into(),
+        Part::String(text) => cx.vm.new_js_string(text.clone()),
+        Part::BigInt(digits) => {
+            let digits = cx.vm.new_string(digits);
+            let make = cx.vm.builtin("BigInt")?;
+            cx.vm.call(make, Value::Undefined, &[digits])?
+        }
+    })
+}
+
+/// An `ArrayBuffer` with these bytes.
+pub fn new_buffer(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
+    let constructor = cx.vm.builtin("ArrayBuffer")?;
+    let buffer = cx.vm.construct_object(constructor, &[bytes.len().into()])?;
+    if let Some(memory) = cx.vm.array_buffer_bytes(buffer) {
+        *memory.borrow_mut() = bytes;
+    }
+    Ok(buffer)
+}

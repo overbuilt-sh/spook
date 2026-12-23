@@ -1,0 +1,503 @@
+//! <https://html.spec.whatwg.org/multipage/custom-elements.html>
+
+use crate::dom::mutation;
+use crate::webidl::Member::{Async, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_dom::{Namespace, NodeId, is_custom_element_name};
+use spook_js::{JsResult, ObjectId, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+const CALLBACKS: [&str; 5] = [
+    "connectedCallback",
+    "disconnectedCallback",
+    "adoptedCallback",
+    "attributeChangedCallback",
+    "connectedMoveCallback",
+];
+
+struct Definition {
+    name: String,
+    /// The element's own name, which differs for customized built-ins.
+    local: String,
+    constructor: Value,
+    /// In the order of `CALLBACKS`.
+    callbacks: [Value; CALLBACKS.len()],
+    observed: Vec<String>,
+    disabled: Vec<String>,
+    /// Elements that are being upgraded. `None` marks one that is done.
+    building: RefCell<Vec<Option<Value>>>,
+}
+
+enum Reaction {
+    Upgrade(Rc<Definition>),
+    Call(usize, Vec<Value>),
+}
+
+/// Everything about custom elements that is not in a node.
+#[derive(Default)]
+pub struct Reactions {
+    definitions: RefCell<Vec<Rc<Definition>>>,
+    /// Promises of `whenDefined`.
+    waiting: RefCell<HashMap<String, ObjectId>>,
+    custom: RefCell<HashMap<NodeId, Rc<Definition>>>,
+    /// Elements whose constructor threw.
+    failed: RefCell<HashSet<NodeId>>,
+    /// What each element has to hear.
+    queues: RefCell<HashMap<NodeId, VecDeque<Reaction>>>,
+    /// Elements with something in their queue: for each native that a script
+    /// called, those it is responsible for. The first is for the parser.
+    /// <https://html.spec.whatwg.org/multipage/custom-elements.html#custom-element-reactions-stack>
+    stack: RefCell<Vec<Vec<(Value, NodeId)>>>,
+    is_defining: Cell<bool>,
+}
+
+impl Reactions {
+    pub fn trace(&self, tracer: &mut Tracer) {
+        for definition in self.definitions.borrow().iter() {
+            tracer.value(definition.constructor);
+            definition.callbacks.iter().for_each(|v| tracer.value(*v));
+            definition.building.borrow().iter().flatten().for_each(|v| tracer.value(*v));
+        }
+        self.waiting.borrow().values().for_each(|o| tracer.object(*o));
+        self.stack.borrow().iter().flatten().for_each(|(element, _)| tracer.value(*element));
+        for reaction in self.queues.borrow().values().flatten() {
+            if let Reaction::Call(_, arguments) = reaction {
+                arguments.iter().for_each(|v| tracer.value(*v));
+            }
+        }
+    }
+
+    pub fn forget(&self, document: &spook_dom::Document) {
+        self.custom.borrow_mut().retain(|node, _| document.contains(*node));
+        self.failed.borrow_mut().retain(|node| document.contains(*node));
+    }
+}
+
+struct Registry;
+impl State for Registry {}
+
+pub fn registry(cx: &mut Cx) -> JsResult {
+    cx.cached("customElements", |cx| cx.create("CustomElementRegistry", Registry))
+}
+
+pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
+    Method("define", 2, define),
+    Method("get", 1, |cx| {
+        let name = cx.string(0)?;
+        let found = cx.world.reactions.definitions.borrow().iter().find(|d| d.name == name).cloned();
+        Ok(found.map_or(Value::Undefined, |d| d.constructor))
+    }),
+    Method("getName", 1, |cx| {
+        let constructor = cx.function(0)?;
+        let found =
+            cx.world.reactions.definitions.borrow().iter().find(|d| d.constructor == constructor).cloned();
+        cx.nullable(found.as_ref().map(|d| d.name.as_str()))
+    }),
+    Async("whenDefined", 1, |cx| {
+        let name = cx.string(0)?;
+        if !is_custom_element_name(&name) {
+            return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
+        }
+        let found = cx.world.reactions.definitions.borrow().iter().find(|d| d.name == name).cloned();
+        if let Some(definition) = found {
+            return Ok(definition.constructor);
+        }
+        let known = cx.world.reactions.waiting.borrow().get(&name).copied();
+        let promise = known.unwrap_or_else(|| cx.vm.new_host_promise());
+        cx.world.reactions.waiting.borrow_mut().insert(name, promise);
+        Ok(promise.into())
+    }),
+    Method("upgrade", 1, |cx| {
+        let root = cx.node(0)?;
+        upgrade_all(cx, root);
+        Ok(Value::Undefined)
+    }),
+]);
+
+/// `customElements.define(name, constructor, options)`
+fn define(cx: &mut Cx) -> JsResult {
+    let (name, constructor, options) = (cx.string(0)?, cx.arg(1), cx.dict(2)?);
+    if !cx.vm.is_constructor(constructor) {
+        return cx.type_error("The argument is not a constructor");
+    }
+    if !is_custom_element_name(&name) {
+        return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
+    }
+    let world = cx.world.clone();
+    let reactions = &world.reactions;
+    if reactions.definitions.borrow().iter().any(|d| d.name == name || d.constructor == constructor) {
+        return cx.throw("NotSupportedError", "The name or constructor is in use already");
+    }
+    let local = cx.member_string(options, "extends")?;
+    if let Some(local) = &local {
+        let is_unknown = super::elements::interface_name(local) == "HTMLUnknownElement";
+        if is_custom_element_name(local) || is_unknown {
+            return cx.throw("NotSupportedError", &format!("'{local}' cannot be extended"));
+        }
+    }
+    if reactions.is_defining.replace(true) {
+        return cx.throw("NotSupportedError", "Another element is being defined");
+    }
+    let result = read_definition(cx, &name, local.as_deref().unwrap_or(&name), constructor);
+    reactions.is_defining.set(false);
+    let definition = Rc::new(result?);
+    reactions.definitions.borrow_mut().push(definition.clone());
+    let document = cx.world.window(cx.vm).document.get();
+    upgrade_all(cx, document);
+    let waiting = reactions.waiting.borrow_mut().remove(&name);
+    if let Some(promise) = waiting {
+        cx.vm.settle_promise(promise, Ok(constructor));
+    }
+    Ok(Value::Undefined)
+}
+
+fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> JsResult<Definition> {
+    let key = cx.vm.key("prototype");
+    let Value::Object(prototype) = cx.vm.get_value(constructor, key)? else {
+        return cx.type_error("The constructor has no prototype");
+    };
+    let mut callbacks = [Value::Undefined; CALLBACKS.len()];
+    for (slot, name) in callbacks.iter_mut().zip(CALLBACKS) {
+        if let Some(callback) = cx.member(Some(prototype), name)? {
+            if !cx.vm.is_function(callback) {
+                return cx.type_error(&format!("{name} is not a function"));
+            }
+            *slot = callback;
+        }
+    }
+    let list = |cx: &mut Cx, name: &str| match cx.member(constructor.as_object(), name)? {
+        Some(value) => {
+            let values = cx.vm.values_of(value)?;
+            values.into_iter().map(|v| cx.text(v)).collect()
+        }
+        None => Ok(Vec::new()),
+    };
+    let observed = if callbacks[3].is_undefined() { Vec::new() } else { list(cx, "observedAttributes")? };
+    let disabled = list(cx, "disabledFeatures")?;
+    Ok(Definition {
+        name: name.to_owned(),
+        local: local.to_owned(),
+        constructor,
+        callbacks,
+        observed,
+        disabled,
+        building: RefCell::default(),
+    })
+}
+
+fn definition_for(cx: &Cx, node: NodeId) -> Option<Rc<Definition>> {
+    let definitions = cx.world.reactions.definitions.borrow();
+    if definitions.is_empty() {
+        return None;
+    }
+    let document = cx.world.document.borrow();
+    let element = document.element(node).filter(|e| e.namespace == Namespace::Html)?;
+    let is = element.attr("is").unwrap_or(&element.name);
+    definitions.iter().find(|d| d.local == element.name && (d.name == element.name || d.name == is)).cloned()
+}
+
+pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
+    cx.world.reactions.custom.borrow().contains_key(&node)
+}
+
+pub fn disables(cx: &Cx, node: NodeId, feature: &str) -> bool {
+    definition_for(cx, node).is_some_and(|d| d.disabled.iter().any(|f| f == feature))
+}
+
+/// Upgrades every element below a node that has a definition by now.
+pub fn upgrade_all(cx: &mut Cx, root: NodeId) {
+    if cx.world.reactions.definitions.borrow().is_empty() {
+        return;
+    }
+    let all = cx.world.document.borrow().shadow_including_descendants(root);
+    for node in all {
+        try_upgrade(cx, node);
+    }
+}
+
+fn try_upgrade(cx: &mut Cx, node: NodeId) {
+    if is_defined(cx, node) || cx.world.reactions.failed.borrow().contains(&node) {
+        return;
+    }
+    if let Some(definition) = definition_for(cx, node) {
+        enqueue(cx, node, Reaction::Upgrade(definition));
+    }
+}
+
+fn enqueue(cx: &mut Cx, node: NodeId, reaction: Reaction) {
+    let Ok(element) = cx.wrap(node) else { return };
+    let reactions = &cx.world.reactions;
+    let mut queues = reactions.queues.borrow_mut();
+    let queue = queues.entry(node).or_default();
+    let is_again =
+        matches!(reaction, Reaction::Upgrade(_)) && queue.iter().any(|r| matches!(r, Reaction::Upgrade(_)));
+    if !is_again {
+        queue.push_back(reaction);
+    }
+    let mut stack = reactions.stack.borrow_mut();
+    if stack.is_empty() {
+        stack.push(Vec::new());
+    }
+    if let Some(elements) = stack.last_mut() {
+        elements.push((element, node));
+    }
+}
+
+/// A native starts that may change elements. `leave` runs what follows from it.
+pub fn enter(cx: &Cx) {
+    let mut stack = cx.world.reactions.stack.borrow_mut();
+    if stack.is_empty() {
+        stack.push(Vec::new());
+    }
+    stack.push(Vec::new());
+}
+
+pub fn leave(cx: &mut Cx) {
+    run_reactions(cx);
+    cx.world.reactions.stack.borrow_mut().pop();
+}
+
+fn call(cx: &mut Cx, node: NodeId, callback: usize, arguments: Vec<Value>) {
+    let definition = cx.world.reactions.custom.borrow().get(&node).cloned();
+    if definition.is_some_and(|d| !d.callbacks[callback].is_undefined()) {
+        enqueue(cx, node, Reaction::Call(callback, arguments));
+    }
+}
+
+pub fn connected(cx: &mut Cx, node: NodeId) {
+    if is_defined(cx, node) { call(cx, node, 0, Vec::new()) } else { try_upgrade(cx, node) }
+}
+
+pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    call(cx, node, 1, Vec::new());
+}
+
+pub fn adopted(cx: &mut Cx, node: NodeId, old: NodeId, new: NodeId) {
+    if is_defined(cx, node) {
+        let arguments = [old, new].map(|n| cx.wrap(n).unwrap_or_default()).to_vec();
+        call(cx, node, 2, arguments);
+    }
+}
+
+pub fn attribute_changed(
+    cx: &mut Cx,
+    node: NodeId,
+    namespace: Option<&str>,
+    local: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+) {
+    let definition = cx.world.reactions.custom.borrow().get(&node).cloned();
+    if definition.is_some_and(|d| d.observed.iter().any(|name| name == local)) {
+        let arguments =
+            [Some(local), old, new, namespace].map(|t| cx.nullable(t).unwrap_or(Value::Null)).to_vec();
+        call(cx, node, 3, arguments);
+    }
+}
+
+/// A clone or a parsed node came into being.
+pub fn created(cx: &mut Cx, node: NodeId) {
+    try_upgrade(cx, node);
+}
+
+/// Runs what has to happen before a script goes on:
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#invoke-custom-element-reactions>
+pub fn run_reactions(cx: &mut Cx) {
+    loop {
+        let elements = match cx.world.reactions.stack.borrow_mut().last_mut() {
+            Some(elements) if !elements.is_empty() => std::mem::take(elements),
+            _ => return,
+        };
+        cx.hold(&elements.iter().map(|(element, _)| *element).collect::<Vec<_>>());
+        for (element, node) in elements {
+            while let Some(reaction) = next_reaction(cx, node) {
+                react(cx, node, element, reaction);
+            }
+        }
+    }
+}
+
+fn next_reaction(cx: &Cx, node: NodeId) -> Option<Reaction> {
+    let mut queues = cx.world.reactions.queues.borrow_mut();
+    let next = queues.get_mut(&node)?.pop_front();
+    if next.is_none() {
+        queues.remove(&node);
+    }
+    next
+}
+
+fn react(cx: &mut Cx, node: NodeId, element: Value, reaction: Reaction) {
+    match reaction {
+        Reaction::Upgrade(definition) => {
+            let result = upgrade(cx, node, element, &definition);
+            cx.check(result);
+        }
+        Reaction::Call(callback, arguments) => {
+            cx.hold(&arguments);
+            let definition = cx.world.reactions.custom.borrow().get(&node).cloned();
+            if let Some(definition) = definition {
+                cx.call_back(definition.callbacks[callback], element, &arguments);
+            }
+        }
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#concept-upgrade-an-element>
+fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition>) -> JsResult {
+    if is_defined(cx, node) || cx.world.reactions.failed.borrow().contains(&node) {
+        return Ok(Value::Undefined);
+    }
+    cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
+    let (attributes, connected) = {
+        let document = cx.world.document.borrow();
+        (
+            document.element(node).map(|e| e.attributes.clone()).unwrap_or_default(),
+            document.is_connected(node),
+        )
+    };
+    for attribute in attributes {
+        let namespace = attribute.namespace.as_deref();
+        attribute_changed(cx, node, namespace, attribute.local_name(), None, Some(&attribute.value));
+    }
+    if connected {
+        call(cx, node, 0, Vec::new());
+    }
+    definition.building.borrow_mut().push(Some(element));
+    let result = cx.vm.construct_object(definition.constructor, &[]);
+    definition.building.borrow_mut().pop();
+    let problem = match result {
+        Ok(made) if made == element => return Ok(element),
+        Ok(_) => cx.type_error("The constructor returned another object"),
+        Err(error) => Err(error),
+    };
+    cx.world.reactions.custom.borrow_mut().remove(&node);
+    cx.world.reactions.failed.borrow_mut().insert(node);
+    cx.world.reactions.queues.borrow_mut().remove(&node);
+    problem
+}
+
+/// Finishes `document.createElement`, which runs the constructor right away.
+pub fn create(cx: &mut Cx, node: NodeId) -> JsResult {
+    let options = cx.arg(cx.arg_count().saturating_sub(1).max(1));
+    if let Value::Object(options) = options
+        && let Some(is) = cx.member_string(Some(options), "is")?
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(node)
+    {
+        element.attributes.push(spook_dom::Attribute::new("is", is));
+    }
+    let element = cx.wrap(node)?;
+    let Some(definition) = definition_for(cx, node) else { return Ok(element) };
+    if definition.name != definition.local {
+        try_upgrade(cx, node);
+        run_reactions(cx);
+        return Ok(element);
+    }
+    // An autonomous element comes from its constructor.
+    let result = cx.vm.construct_object(definition.constructor, &[]).and_then(|made| {
+        let problem = {
+            let document = cx.world.document.borrow();
+            match cx.node_of(made).map(|n| (n, document.element(n))) {
+                Some((n, Some(e))) if e.namespace == Namespace::Html => {
+                    if !e.attributes.is_empty() {
+                        Some("attributes")
+                    } else if document.first_child(n).is_some() {
+                        Some("children")
+                    } else if document.parent(n).is_some() {
+                        Some("a parent")
+                    } else if e.name != definition.local {
+                        Some("another name")
+                    } else {
+                        None
+                    }
+                }
+                _ => Some(""),
+            }
+        };
+        match problem {
+            Some("") => cx.type_error("The constructor did not return an HTML element"),
+            Some(problem) => {
+                cx.throw("NotSupportedError", &format!("The constructor returned an element with {problem}"))
+            }
+            None => Ok(made),
+        }
+    });
+    match result {
+        Ok(made) => Ok(made),
+        Err(error) => {
+            cx.check(Err(error));
+            cx.world.reactions.failed.borrow_mut().insert(node);
+            Ok(element)
+        }
+    }
+}
+
+/// `super()` in the constructor of an element:
+/// <https://html.spec.whatwg.org/multipage/dom.html#html-element-constructors>
+pub fn construct(cx: &mut Cx) -> JsResult {
+    let target = cx.new_target();
+    let world = cx.world.clone();
+    let found = world.reactions.definitions.borrow().iter().find(|d| d.constructor == target).cloned();
+    let Some(definition) = found else { return cx.type_error("Illegal constructor") };
+    let expected = if definition.name == definition.local {
+        "HTMLElement"
+    } else {
+        super::elements::interface_name(&definition.local)
+    };
+    let id = cx.constructed_interface();
+    if cx.world.interface(id).name != expected {
+        return cx.type_error("Illegal constructor");
+    }
+    let prototype = cx.new_prototype(id)?;
+    let building = definition.building.borrow().last().copied();
+    match building {
+        Some(Some(element)) => {
+            if let Value::Object(element) = element {
+                cx.vm.set_prototype(element, Some(prototype));
+            }
+            if let Some(last) = definition.building.borrow_mut().last_mut() {
+                *last = None;
+            }
+            Ok(element)
+        }
+        Some(None) => cx.type_error("The element was constructed already"),
+        None => {
+            let document = cx.world.window(cx.vm).document.get();
+            let data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
+            let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
+            cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
+            Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))
+        }
+    }
+}
+
+pub const INTERNALS: Interface = interface("ElementInternals").members(&[
+    Get("shadowRoot", |cx| {
+        let owner = cx.state::<crate::dom::collection::Owner>()?.0;
+        let root = cx.node_of(owner).and_then(|n| cx.world.document.borrow().shadow_root(n));
+        cx.wrap_opt(root)
+    }),
+    Method("setFormValue", 1, |_| Ok(Value::Undefined)),
+    Method("setValidity", 0, |_| Ok(Value::Undefined)),
+    Get("willValidate", |_| Ok(Value::TRUE)),
+    Get("validationMessage", |cx| cx.new_string("")),
+    Method("checkValidity", 0, |_| Ok(Value::TRUE)),
+    Method("reportValidity", 0, |_| Ok(Value::TRUE)),
+]);
+
+/// `element.attachInternals()`
+pub fn attach_internals(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if !is_defined(cx, node) || disables(cx, node, "internals") {
+        return cx.throw("NotSupportedError", "This element cannot have internals");
+    }
+    let platform = cx.platform();
+    if platform.is_some_and(|p| p.cache.borrow().iter().any(|(name, _)| *name == "internals")) {
+        return cx.throw("NotSupportedError", "The internals are attached already");
+    }
+    cx.cached("internals", |cx| {
+        let owner = crate::dom::collection::Owner(cx.this);
+        cx.create("ElementInternals", owner)
+    })
+}

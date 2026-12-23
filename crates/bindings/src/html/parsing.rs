@@ -1,0 +1,362 @@
+//! Turning markup into nodes and back:
+//! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
+
+use super::script::{self, AnyParser};
+use crate::dom::{document::new_document, mutation};
+use crate::webidl::Member::{self, Attr, Method, Static};
+use crate::webidl::{Cx, Interface, interface};
+use spook_dom::{Element, NodeData, NodeId};
+use spook_html::Options;
+use spook_js::{JsResult, Value};
+
+pub const DOM_PARSER: Interface =
+    interface("DOMParser").constructor(0, |cx| cx.construct(())).members(&[Method(
+        "parseFromString",
+        2,
+        |cx| {
+            let (text, kind) = (cx.string(0)?, cx.string(1)?);
+            let is_html = match kind.as_str() {
+                "text/html" => true,
+                "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => false,
+                _ => return cx.type_error("There is no parser for this type"),
+            };
+            let from = cx.world.window(cx.vm).document.get();
+            let document = parse_document(cx, &text, &kind, is_html, false, from);
+            cx.wrap(document)
+        },
+    )]);
+
+fn parse_document(
+    cx: &mut Cx,
+    text: &str,
+    kind: &str,
+    is_html: bool,
+    shadow_roots: bool,
+    from: NodeId,
+) -> NodeId {
+    let document = new_document(cx, !is_html, kind, Some(from));
+    {
+        let mut tree = cx.world.document.borrow_mut();
+        if is_html {
+            let mut parser =
+                spook_html::Parser::new(text, document, Options { shadow_roots, scripting: false });
+            while parser.run(&mut tree) != spook_html::Step::Done {}
+        } else {
+            let mut parser = spook_html::XmlParser::new(text, document);
+            while parser.run(&mut tree) != spook_html::Step::Done {}
+            if let Some(error) = parser.error {
+                show_error(&mut tree, document, error);
+            }
+        }
+    }
+    settle(cx, document, document);
+    document
+}
+
+/// Replaces what was read of a document that is not well-formed.
+fn show_error(tree: &mut spook_dom::Document, document: NodeId, message: &str) {
+    let children: Vec<NodeId> = tree.children(document).collect();
+    children.into_iter().for_each(|n| tree.remove(n));
+    let namespace = spook_dom::Namespace::from_uri("http://www.mozilla.org/newlayout/xml/parsererror.xml");
+    let error = tree.create(NodeData::Element(Element {
+        name: "parsererror".to_owned(),
+        namespace,
+        ..Element::default()
+    }));
+    let text = tree.create_text(message);
+    tree.append(document, error);
+    tree.append(error, text);
+}
+
+/// Gives nodes from a parser to their document, and keeps scripts from running.
+fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
+    let mut tree = cx.world.document.borrow_mut();
+    let mut roots = vec![root];
+    while let Some(root) = roots.pop() {
+        for node in tree.shadow_including_descendants(root) {
+            tree.set_owner(node, owner);
+            let content = tree.element(node).and_then(|e| e.extra.as_ref()?.content);
+            roots.extend(content);
+            if let Some(element) = tree.element_mut(node).filter(|e| e.name == "script") {
+                let extra = element.extra_mut();
+                extra.already_started = true;
+                extra.parser_inserted = false;
+            }
+        }
+    }
+}
+
+/// Parses markup as it would be inside of an element:
+/// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
+fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
+    let (element, owner, is_xml) = {
+        let document = cx.world.document.borrow();
+        let element = document.element(context).cloned().unwrap_or_else(|| Element::new("body", Vec::new()));
+        (element, document.owner(context), document.kind(context).xml)
+    };
+    let fragment = if is_xml {
+        let declarations = declarations(cx, context);
+        let result =
+            spook_html::parse_xml_fragment(&mut cx.world.document.borrow_mut(), &declarations, markup);
+        match result {
+            Ok(fragment) => fragment,
+            Err(error) => return cx.throw("SyntaxError", error),
+        }
+    } else {
+        let options = Options { shadow_roots, scripting: cx.world.window_for(context).is_some() };
+        spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options)
+    };
+    settle(cx, fragment, owner);
+    Ok(fragment)
+}
+
+/// The namespaces that are declared around an element.
+fn declarations(cx: &Cx, node: NodeId) -> Vec<(String, String)> {
+    let document = cx.world.document.borrow();
+    let mut around: Vec<NodeId> = std::iter::once(node).chain(document.ancestors(node)).collect();
+    around.reverse();
+    let mut found = Vec::new();
+    for element in around.into_iter().filter_map(|n| document.element(n)) {
+        let prefix = element.prefix.as_deref().unwrap_or("").to_owned();
+        found.push((prefix, element.namespace.uri().unwrap_or("").to_owned()));
+        for attribute in &element.attributes {
+            if attribute.name == "xmlns" {
+                found.push((String::new(), attribute.value.clone()));
+            } else if attribute.prefix() == Some("xmlns") {
+                found.push((attribute.local_name().to_owned(), attribute.value.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// The node that `innerHTML` of an element is about.
+fn inside(cx: &Cx, node: NodeId) -> NodeId {
+    let document = cx.world.document.borrow();
+    document.element(node).and_then(|e| e.extra.as_ref()?.content).unwrap_or(node)
+}
+
+pub const ELEMENT_MARKUP: &[Member] = &[
+    Attr(
+        "innerHTML",
+        |cx| {
+            let node = cx.this_node()?;
+            let html = serialize_children(cx, node)?;
+            cx.new_string(&html)
+        },
+        |cx| {
+            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            let fragment = parse_fragment(cx, node, &markup, false)?;
+            let target = inside(cx, node);
+            mutation::replace_all(cx, target, Some(fragment));
+            Ok(Value::Undefined)
+        },
+    ),
+    Attr(
+        "outerHTML",
+        |cx| {
+            let node = cx.this_node()?;
+            let html = serialize_node(cx, node)?;
+            cx.new_string(&html)
+        },
+        |cx| {
+            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            let parent = cx.world.document.borrow().parent(node);
+            let Some(parent) = parent else { return Ok(Value::Undefined) };
+            if matches!(cx.world.document.borrow().data(parent), Some(NodeData::Document(_))) {
+                return cx.throw("NoModificationAllowedError", "The root element cannot be replaced");
+            }
+            let fragment = parse_fragment(cx, parent, &markup, false)?;
+            mutation::replace(cx, parent, fragment, node)?;
+            Ok(Value::Undefined)
+        },
+    ),
+    Method("insertAdjacentHTML", 2, |cx| {
+        let (node, place, markup) = (cx.this_node()?, cx.string(0)?.to_ascii_lowercase(), cx.string(1)?);
+        let (parent, first, next) = {
+            let document = cx.world.document.borrow();
+            (document.parent(node), document.first_child(node), document.next_sibling(node))
+        };
+        let outside = matches!(place.as_str(), "beforebegin" | "afterend");
+        if outside {
+            let is_document = parent
+                .is_none_or(|p| matches!(cx.world.document.borrow().data(p), Some(NodeData::Document(_))));
+            if is_document {
+                return cx.throw("NoModificationAllowedError", "The element has no parent");
+            }
+        }
+        let (target, before) = match place.as_str() {
+            "beforebegin" => (parent.unwrap_or(node), Some(node)),
+            "afterbegin" => (node, first),
+            "beforeend" => (node, None),
+            "afterend" => (parent.unwrap_or(node), next),
+            _ => return cx.throw("SyntaxError", "There is no such position"),
+        };
+        let fragment = parse_fragment(cx, target, &markup, false)?;
+        mutation::pre_insert(cx, target, fragment, before)?;
+        Ok(Value::Undefined)
+    }),
+    Method("setHTMLUnsafe", 1, |cx| {
+        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        let fragment = parse_fragment(cx, node, &markup, true)?;
+        let target = inside(cx, node);
+        mutation::replace_all(cx, target, Some(fragment));
+        Ok(Value::Undefined)
+    }),
+    Method("getHTML", 0, get_html),
+];
+
+pub const SHADOW_MARKUP: &[Member] = &[
+    Attr(
+        "innerHTML",
+        |cx| {
+            let node = cx.this_node()?;
+            let html = serialize_children(cx, node)?;
+            cx.new_string(&html)
+        },
+        |cx| {
+            let (node, markup) = (cx.this_node()?, cx.string_not_null(0)?);
+            set_shadow(cx, node, &markup, false)
+        },
+    ),
+    Method("setHTMLUnsafe", 1, |cx| {
+        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        set_shadow(cx, node, &markup, true)
+    }),
+    Method("getHTML", 0, get_html),
+];
+
+fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> JsResult {
+    let host = crate::dom::shadow::host_of(&cx.world.document.borrow(), root).unwrap_or(root);
+    let fragment = parse_fragment(cx, host, markup, shadow_roots)?;
+    mutation::replace_all(cx, root, Some(fragment));
+    Ok(Value::Undefined)
+}
+
+fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
+    let document = cx.world.document.borrow();
+    if !document.kind(node).xml {
+        return Ok(spook_html::serialize_children(&document, node, &|_| false));
+    }
+    Ok(document.children(node).map(|n| spook_html::serialize_xml(&document, n)).collect())
+}
+
+fn serialize_node(cx: &mut Cx, node: NodeId) -> JsResult<String> {
+    let document = cx.world.document.borrow();
+    Ok(if document.kind(node).xml {
+        spook_html::serialize_xml(&document, node)
+    } else {
+        spook_html::serialize(&document, node, &|_| false)
+    })
+}
+
+fn get_html(cx: &mut Cx) -> JsResult {
+    let (node, dict) = (cx.this_node()?, cx.dict(0)?);
+    let serializable = cx.member_bool(dict, "serializableShadowRoots")?;
+    let roots = match cx.member(dict, "shadowRoots")? {
+        Some(list) => cx.vm.values_of(list)?.into_iter().filter_map(|v| cx.node_of(v)).collect(),
+        None => Vec::new(),
+    };
+    let html = {
+        let document = cx.world.document.borrow();
+        let shows = |root: NodeId| {
+            roots.contains(&root)
+                || (serializable
+                    && matches!(document.data(root), Some(NodeData::ShadowRoot { options, .. }) if options.serializable))
+        };
+        spook_html::serialize_children(&document, node, &shows)
+    };
+    cx.new_string(&html)
+}
+
+/// `range.createContextualFragment(markup)`. Scripts in it do run.
+pub fn contextual_fragment(cx: &mut Cx) -> JsResult {
+    let (range, markup) = (crate::dom::range::this(cx)?, cx.string(0)?);
+    let start = range.start.get().0;
+    let context = {
+        let document = cx.world.document.borrow();
+        let element =
+            if document.element(start).is_some() { Some(start) } else { document.parent_element(start) };
+        element.filter(|n| document.kind(*n).xml || document.element(*n).is_some_and(|e| !e.is_html("html")))
+    };
+    let context = match context {
+        Some(context) => context,
+        None => mutation::create_in(cx, start, NodeData::Element(Element::new("body", Vec::new()))),
+    };
+    let fragment = parse_fragment(cx, context, &markup, false)?;
+    let mut tree = cx.world.document.borrow_mut();
+    for node in tree.shadow_including_descendants(fragment) {
+        if let Some(element) = tree.element_mut(node).filter(|e| e.name == "script") {
+            element.extra_mut().already_started = false;
+        }
+    }
+    drop(tree);
+    cx.wrap(fragment)
+}
+
+pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
+    .constructor(0, |cx| cx.construct(()))
+    .members(&[Method("serializeToString", 1, |cx| {
+        let node = cx.node(0)?;
+        let xml = spook_html::serialize_xml(&cx.world.document.borrow(), node);
+        cx.new_string(&xml)
+    })]);
+
+/// `Document.parseHTMLUnsafe(markup)`
+pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
+    let text = cx.string(0)?;
+    let from = cx.world.window(cx.vm).document.get();
+    let document = parse_document(cx, &text, "text/html", true, true, from);
+    cx.wrap(document)
+});
+
+/// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps>
+pub fn document_open(cx: &mut Cx) -> JsResult {
+    if cx.arg_count() > 2 {
+        return Ok(Value::Null);
+    }
+    let node = cx.this_node()?;
+    if cx.world.document.borrow().kind(node).xml {
+        return cx.throw("InvalidStateError", "XML documents cannot be written to");
+    }
+    if cx.world.window_for(node).is_some() && !cx.world.scripts.is_parsing() {
+        open(cx, node);
+    }
+    Ok(cx.this)
+}
+
+fn open(cx: &mut Cx, node: NodeId) {
+    mutation::replace_all(cx, node, None);
+    let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
+    script::start(cx, AnyParser::Html(Box::new(parser)));
+    cx.world.scripts.opened.set(true);
+    cx.world.info(node).ready.set(script::ReadyState::Loading);
+}
+
+pub fn document_close(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    if cx.world.document.borrow().kind(node).xml {
+        return cx.throw("InvalidStateError", "XML documents cannot be written to");
+    }
+    script::close(cx);
+    Ok(Value::Undefined)
+}
+
+pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
+    let node = cx.this_node()?;
+    let mut text = (0..cx.arg_count()).map(|i| cx.string(i)).collect::<JsResult<Vec<_>>>()?.concat();
+    if line {
+        text.push('\n');
+    }
+    if cx.world.document.borrow().kind(node).xml {
+        return cx.throw("InvalidStateError", "XML documents cannot be written to");
+    }
+    if cx.world.window_for(node).is_none() || script::write(cx, &text) {
+        return Ok(Value::Undefined);
+    }
+    if !cx.world.scripts.is_parsing() && script::may_write(cx) {
+        open(cx, node);
+        script::write(cx, &text);
+    }
+    Ok(Value::Undefined)
+}

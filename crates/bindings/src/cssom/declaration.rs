@@ -1,0 +1,464 @@
+//! <https://drafts.csswg.org/cssom/#the-cssstyledeclaration-interface>
+
+use crate::dom::collection::is_inherited;
+use crate::dom::mutation;
+use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
+use crate::webidl::{Cx, Interface, State, interface, world_of};
+use spook_css::{DeclarationText, declaration_texts, is_property, value_text};
+use spook_dom::NodeId;
+use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use std::rc::Rc;
+
+struct Declaration {
+    /// The object of the element.
+    element: Value,
+    /// For computed values: which pseudo-element they are of, if any.
+    computed: Option<Option<String>>,
+}
+
+impl State for Declaration {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.element);
+    }
+}
+
+/// `element.style`
+pub fn inline_style(cx: &mut Cx) -> JsResult {
+    cx.cached("style", |cx| {
+        let element = cx.this;
+        cx.create("CSSStyleDeclaration", Declaration { element, computed: None })
+    })
+}
+
+/// `getComputedStyle(element, pseudo)`
+pub fn computed_style(cx: &mut Cx) -> JsResult {
+    let element = cx.arg(0);
+    if !cx.is(element, "Element") {
+        return cx.type_error("The argument is not an Element");
+    }
+    let pseudo = cx.nullable_string(1)?.filter(|p| p.starts_with(':'));
+    let pseudo = pseudo.map(|p| p.trim_start_matches(':').to_ascii_lowercase());
+    cx.create("CSSStyleDeclaration", Declaration { element, computed: Some(pseudo) })
+}
+
+/// What a computed declaration lists.
+const COMPUTED: &[&str] = &[
+    "align-content",
+    "align-items",
+    "align-self",
+    "animation-delay",
+    "animation-direction",
+    "animation-duration",
+    "animation-iteration-count",
+    "animation-name",
+    "animation-play-state",
+    "animation-timing-function",
+    "appearance",
+    "aspect-ratio",
+    "background-attachment",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "border-bottom-color",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-bottom-style",
+    "border-bottom-width",
+    "border-collapse",
+    "border-left-color",
+    "border-left-style",
+    "border-left-width",
+    "border-right-color",
+    "border-right-style",
+    "border-right-width",
+    "border-spacing",
+    "border-top-color",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-top-style",
+    "border-top-width",
+    "bottom",
+    "box-shadow",
+    "box-sizing",
+    "caption-side",
+    "clear",
+    "clip",
+    "clip-path",
+    "color",
+    "column-gap",
+    "content",
+    "cursor",
+    "direction",
+    "display",
+    "empty-cells",
+    "filter",
+    "flex-basis",
+    "flex-direction",
+    "flex-grow",
+    "flex-shrink",
+    "flex-wrap",
+    "float",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "grid-auto-columns",
+    "grid-auto-flow",
+    "grid-auto-rows",
+    "grid-column-end",
+    "grid-column-start",
+    "grid-row-end",
+    "grid-row-start",
+    "grid-template-columns",
+    "grid-template-rows",
+    "height",
+    "hyphens",
+    "isolation",
+    "justify-content",
+    "justify-items",
+    "justify-self",
+    "left",
+    "letter-spacing",
+    "line-break",
+    "line-height",
+    "list-style-image",
+    "list-style-position",
+    "list-style-type",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "object-fit",
+    "object-position",
+    "opacity",
+    "order",
+    "outline-color",
+    "outline-offset",
+    "outline-style",
+    "outline-width",
+    "overflow-wrap",
+    "overflow-x",
+    "overflow-y",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "pointer-events",
+    "position",
+    "right",
+    "row-gap",
+    "tab-size",
+    "table-layout",
+    "text-align",
+    "text-align-last",
+    "text-decoration-line",
+    "text-indent",
+    "text-justify",
+    "text-overflow",
+    "text-shadow",
+    "text-transform",
+    "text-wrap-mode",
+    "text-wrap-style",
+    "top",
+    "transform",
+    "transition-delay",
+    "transition-duration",
+    "transition-property",
+    "transition-timing-function",
+    "vertical-align",
+    "visibility",
+    "white-space-collapse",
+    "width",
+    "word-break",
+    "word-spacing",
+    "writing-mode",
+    "z-index",
+];
+
+/// The property that an attribute such as `backgroundColor` is for.
+fn property_for(key: &str) -> Option<String> {
+    let name = match key {
+        "cssFloat" => "float".to_owned(),
+        _ if key.starts_with("--") => return None,
+        _ if key.contains('-') => key.to_owned(),
+        _ => {
+            let mut name = if key.starts_with("webkit") { "-".to_owned() } else { String::new() };
+            for c in key.chars() {
+                if c.is_ascii_uppercase() {
+                    name.push('-');
+                }
+                name.push(c.to_ascii_lowercase());
+            }
+            name
+        }
+    };
+    let is_known = is_property(&name) || COMPUTED.contains(&name.as_str());
+    is_known.then_some(name)
+}
+
+/// Properties whose value is one for each side.
+fn side_of(name: &str) -> Option<(String, usize)> {
+    let mut parts: Vec<&str> = name.split('-').collect();
+    let at = parts.iter().position(|p| matches!(*p, "top" | "right" | "bottom" | "left"))?;
+    let side = ["top", "right", "bottom", "left"].iter().position(|s| *s == parts[at])?;
+    if !matches!(parts[0], "margin" | "padding" | "border") || name.ends_with("radius") {
+        return None;
+    }
+    parts.remove(at);
+    Some((parts.join("-"), side))
+}
+
+/// The value of a property, also if only its shorthand was given.
+fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
+    if let Some(known) = list.iter().find(|d| d.name == name) {
+        return Some(known.clone());
+    }
+    let parts = |value: &str| -> Option<Vec<String>> {
+        let is_simple = !value.contains(['(', '"', ',']);
+        is_simple.then(|| value.split(' ').map(str::to_owned).collect())
+    };
+    if let Some((shorthand, side)) = side_of(name) {
+        let known = list.iter().find(|d| d.name == shorthand)?;
+        let values = parts(&known.value)?;
+        let index = match (values.len(), side) {
+            (1, _) => 0,
+            (2, _) | (3, 0..=2) => side % if values.len() == 2 { 2 } else { 3 },
+            (3, _) => 1,
+            (4, _) => side,
+            _ => return None,
+        };
+        return Some(DeclarationText { value: values[index].clone(), ..known.clone() });
+    }
+    let (shorthand, index) = match name {
+        "overflow-x" => ("overflow", 0),
+        "overflow-y" => ("overflow", 1),
+        "row-gap" => ("gap", 0),
+        "column-gap" => ("gap", 1),
+        "background-color" => {
+            let known = list.iter().find(|d| d.name == "background")?;
+            let is_color = value_text("background-color", &known.value).is_some();
+            let value = if is_color { known.value.clone() } else { "initial".to_owned() };
+            return Some(DeclarationText { value, ..known.clone() });
+        }
+        _ => return None,
+    };
+    let known = list.iter().find(|d| d.name == shorthand)?;
+    let values = parts(&known.value)?;
+    Some(DeclarationText { value: values.get(index).or(values.first())?.clone(), ..known.clone() })
+}
+
+impl Declaration {
+    fn node(&self, cx: &Cx) -> Option<NodeId> {
+        cx.node_of(self.element)
+    }
+
+    fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
+        let text = self.node(cx).and_then(|node| mutation::attr(cx, node, "style"));
+        text.map(|text| declaration_texts(&text)).unwrap_or_default()
+    }
+
+    fn names(&self, cx: &Cx) -> Vec<String> {
+        if self.computed.is_none() {
+            return self.list(cx).into_iter().map(|d| d.name).collect();
+        }
+        let Some(node) = self.node(cx) else { return Vec::new() };
+        if cx.world.embedder.computed_value(node, None, "display").is_none() {
+            return Vec::new();
+        }
+        let custom = cx.world.embedder.custom_properties(node);
+        COMPUTED.iter().map(|name| (*name).to_owned()).chain(custom).collect()
+    }
+
+    fn value(&self, cx: &Cx, name: &str) -> String {
+        match &self.computed {
+            None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
+            Some(pseudo) => {
+                let node = self.node(cx);
+                let value = node.and_then(|n| cx.world.embedder.computed_value(n, pseudo.as_deref(), name));
+                value.unwrap_or_default()
+            }
+        }
+    }
+
+    /// Sets a property, or removes it if the value is empty. Values that are
+    /// not valid change nothing.
+    fn set(&self, cx: &mut Cx, name: &str, value: &str, important: bool) -> JsResult<()> {
+        if self.computed.is_some() {
+            return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
+        }
+        let mut list = self.list(cx);
+        let old = list.clone();
+        if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
+            // Without its shorthands' other parts this is all there is to remove.
+            list.retain(|d| {
+                d.name != name && side_of(&d.name).is_none_or(|(shorthand, _)| shorthand != name)
+            });
+        } else {
+            let Some(value) = value_text(name, value) else { return Ok(()) };
+            let new = DeclarationText { name: name.to_owned(), value, important };
+            list.retain(|d| side_of(&d.name).is_none_or(|(shorthand, _)| shorthand != name));
+            match list.iter_mut().find(|d| d.name == name) {
+                Some(known) => *known = new,
+                None => list.push(new),
+            }
+        }
+        if list != old {
+            self.write(cx, &list);
+        }
+        Ok(())
+    }
+
+    fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
+        if let Some(node) = self.node(cx) {
+            mutation::set_attr(cx, node, "style", &serialize(list));
+        }
+    }
+}
+
+/// <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+fn serialize(list: &[DeclarationText]) -> String {
+    let one = |d: &DeclarationText| {
+        format!("{}: {}{};", d.name, d.value, if d.important { " !important" } else { "" })
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+fn name_argument(cx: &mut Cx) -> JsResult<String> {
+    let name = cx.string(0)?;
+    Ok(if name.starts_with("--") { name } else { name.to_ascii_lowercase() })
+}
+
+pub const STYLE_DECLARATION: Interface =
+    interface("CSSStyleDeclaration").alias("CSSStyleProperties").class(|| Rc::new(Properties)).members(&[
+        Attr(
+            "cssText",
+            |cx| {
+                let state = cx.state::<Declaration>()?;
+                let text = if state.computed.is_some() { String::new() } else { serialize(&state.list(cx)) };
+                cx.new_string(&text)
+            },
+            |cx| {
+                let (state, text) = (cx.state::<Declaration>()?, cx.string(0)?);
+                if state.computed.is_some() {
+                    return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
+                }
+                state.write(cx, &declaration_texts(&text));
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("length", |cx| Ok(cx.state::<Declaration>()?.names(cx).len().into())),
+        Method("item", 1, |cx| {
+            let index = cx.ulong(0)?;
+            let name = cx.state::<Declaration>()?.names(cx).into_iter().nth(index as usize);
+            cx.new_string(&name.unwrap_or_default())
+        }),
+        Method("getPropertyValue", 1, |cx| {
+            let name = name_argument(cx)?;
+            let value = cx.state::<Declaration>()?.value(cx, &name);
+            cx.new_string(&value)
+        }),
+        Method("getPropertyPriority", 1, |cx| {
+            let (name, state) = (name_argument(cx)?, cx.state::<Declaration>()?);
+            let is_important =
+                state.computed.is_none() && find(&state.list(cx), &name).is_some_and(|d| d.important);
+            cx.new_string(if is_important { "important" } else { "" })
+        }),
+        Method("setProperty", 2, |cx| {
+            let (name, value) = (name_argument(cx)?, cx.string_not_null(1)?);
+            let priority = if cx.has(2) { cx.string_not_null(2)? } else { String::new() };
+            let is_important = priority.eq_ignore_ascii_case("important");
+            if is_important || priority.is_empty() {
+                cx.state::<Declaration>()?.set(cx, &name, &value, is_important)?;
+            }
+            Ok(Value::Undefined)
+        }),
+        Method("removeProperty", 1, |cx| {
+            let (name, state) = (name_argument(cx)?, cx.state::<Declaration>()?);
+            let old = state.value(cx, &name);
+            state.set(cx, &name, "", false)?;
+            cx.new_string(&old)
+        }),
+        Get("parentRule", |_| Ok(Value::Null)),
+        ArrayLike,
+    ]);
+
+/// The properties by their names, such as `style.backgroundColor`.
+struct Properties;
+
+fn open(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, Rc<Declaration>)> {
+    let world = world_of(vm)?;
+    let mut cx = Cx::new(vm, &world);
+    cx.this = object.into();
+    let state = cx.state_of::<Declaration>(cx.this)?;
+    Some((cx, state))
+}
+
+impl HostClass for Properties {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
+        if vm.is_symbol(key) {
+            return Ok(None);
+        }
+        let name = vm.key_name(key).to_string();
+        let Some((mut cx, state)) = open(vm, object) else { return Ok(None) };
+        if let PropertyKey::Index(index) = key {
+            let name = state.names(&cx).into_iter().nth(index as usize);
+            return Ok(name.map(|n| (cx.vm.new_string(&n), Flags::ALL)));
+        }
+        let Some(name) = property_for(&name).filter(|_| !is_inherited(cx.vm, object, key)) else {
+            return Ok(None);
+        };
+        let value = state.value(&cx, &name);
+        Ok(Some((cx.new_string(&value)?, Flags::ALL)))
+    }
+
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, value: Value) -> JsResult<Option<bool>> {
+        if vm.is_symbol(key) || is_inherited(vm, object, key) {
+            return Ok(None);
+        }
+        let Some(name) = property_for(&vm.key_name(key).to_string()) else { return Ok(None) };
+        let Some((mut cx, state)) = open(vm, object) else { return Ok(None) };
+        let value = if value == Value::Null { String::new() } else { cx.text(value)? };
+        state.set(&mut cx, &name, &value, false)?;
+        crate::html::custom_elements::run_reactions(&mut cx);
+        Ok(Some(true))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let Some((cx, state)) = open(vm, object) else { return Ok(Vec::new()) };
+        let count = state.names(&cx).len();
+        Ok((0..count as u32).map(PropertyKey::Index).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_stand_for_properties() {
+        assert_eq!(property_for("backgroundColor").as_deref(), Some("background-color"));
+        assert_eq!(property_for("cssFloat").as_deref(), Some("float"));
+        assert_eq!(property_for("margin-top").as_deref(), Some("margin-top"));
+        assert_eq!(property_for("setProperty"), None);
+    }
+
+    #[test]
+    fn sides_come_from_their_shorthand() {
+        let list = declaration_texts("margin: 1px 2px 3px; overflow: hidden");
+        let value = |name| find(&list, name).map(|d| d.value);
+        assert_eq!(value("margin-top").as_deref(), Some("1px"));
+        assert_eq!(value("margin-bottom").as_deref(), Some("3px"));
+        assert_eq!(value("margin-left").as_deref(), Some("2px"));
+        assert_eq!(value("overflow-y").as_deref(), Some("hidden"));
+        assert_eq!(value("padding-top"), None);
+    }
+}

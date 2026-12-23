@@ -1,0 +1,135 @@
+//! <https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers>
+
+use crate::webidl::Cx;
+use crate::world::{Timer, World};
+use spook_js::{JsResult, Value, Vm};
+use std::rc::Rc;
+
+pub fn set_timeout(cx: &mut Cx) -> JsResult {
+    set(cx, false)
+}
+
+pub fn set_interval(cx: &mut Cx) -> JsResult {
+    set(cx, true)
+}
+
+fn set(cx: &mut Cx, repeat: bool) -> JsResult {
+    let mut callback = cx.arg(0);
+    if !cx.vm.is_function(callback) {
+        // Source text to run.
+        let text = cx.vm.to_js_string(callback)?;
+        callback = cx.vm.new_js_string(text);
+    }
+    let delay = f64::from(cx.long(1)?);
+    let arguments = cx.args().into_iter().skip(2).collect();
+    Ok(f64::from(start(cx, callback, arguments, delay, repeat)).into())
+}
+
+pub fn start(cx: &mut Cx, callback: Value, arguments: Vec<Value>, delay: f64, repeat: bool) -> u32 {
+    let id = cx.world.next_timer.get();
+    cx.world.next_timer.set(id + 1);
+    let delay = delay.max(0.0);
+    let nesting = cx.world.timer_nesting.get() + 1;
+    let realm = cx.vm.current_realm();
+    let timer = Timer { callback, arguments, interval: repeat.then_some(delay), nesting, realm };
+    schedule(&cx.world, id, timer, delay);
+    id
+}
+
+fn schedule(world: &World, id: u32, timer: Timer, delay: f64) {
+    // Timers that keep starting others are slowed down.
+    let delay = if timer.nesting > 5 { delay.max(4.0) } else { delay };
+    let due = (world.precise_now() + delay).ceil() as u64;
+    world.timers.borrow_mut().insert((due, id), timer);
+    world.embedder.wake_after(std::time::Duration::from_secs_f64(delay.min(1e9) / 1000.0));
+}
+
+pub fn clear(cx: &mut Cx) -> JsResult {
+    let id = cx.long(0)? as u32;
+    cx.world.timers.borrow_mut().retain(|(_, known), _| *known != id);
+    // One that is running must not start again.
+    if cx.world.running_timer.get() == id {
+        cx.world.running_timer.set(0);
+    }
+    Ok(Value::Undefined)
+}
+
+/// Runs the timer that is due first. Returns whether there was one.
+pub fn run_due(world: &Rc<World>, vm: &mut Vm) -> bool {
+    let now = world.precise_now();
+    let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
+    let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
+    let id = first.map_or(0, |(_, id)| id);
+    world.task(vm, |cx| {
+        cx.hold(&timer.arguments);
+        cx.hold(&[timer.callback]);
+        world.timer_nesting.set(timer.nesting);
+        world.running_timer.set(id);
+        cx.in_realm(timer.realm, |cx| {
+            let window: Value = cx.vm.global_this().into();
+            if let Value::String(_) = timer.callback {
+                let source = cx.text(timer.callback).unwrap_or_default();
+                let result = cx.vm.run_script(&source, "setTimeout");
+                cx.check(result);
+            } else {
+                cx.call_back(timer.callback, window, &timer.arguments);
+            }
+        });
+        world.timer_nesting.set(0);
+        if let Some(interval) = timer.interval.filter(|_| world.running_timer.get() == id) {
+            let nesting = timer.nesting + 1;
+            schedule(world, id, Timer { nesting, ..timer }, interval);
+        }
+        world.running_timer.set(0);
+    });
+    true
+}
+
+/// <https://w3c.github.io/requestidlecallback/>
+pub fn request_idle(cx: &mut Cx) -> JsResult {
+    let callback = cx.function(0)?;
+    let run = cx.vm.new_function_from("", 1, |vm, call| {
+        let callback = call.arg(vm, 0);
+        let Some(world) = crate::webidl::world_of(vm) else { return Ok(Value::Undefined) };
+        let mut cx = Cx::new(vm, &world);
+        let deadline = cx.vm.new_object();
+        cx.put(deadline, "didTimeout", Value::FALSE);
+        let remaining = cx.vm.new_function_from("timeRemaining", 0, |_, _| Ok(10.0.into()));
+        cx.put(deadline, "timeRemaining", remaining.into());
+        cx.vm.call(callback, Value::Undefined, &[deadline.into()])
+    });
+    Ok(start(cx, run.into(), vec![callback], 1.0, false).into())
+}
+
+// Animation frames.
+
+pub fn request_frame(cx: &mut Cx) -> JsResult {
+    let callback = cx.function(0)?;
+    let id = cx.world.next_timer.get();
+    cx.world.next_timer.set(id + 1);
+    cx.world.frames.borrow_mut().push((id, callback));
+    cx.world.embedder.wake_for_frame();
+    Ok(f64::from(id).into())
+}
+
+pub fn cancel_frame(cx: &mut Cx) -> JsResult {
+    let id = cx.ulong(0)?;
+    cx.world.frames.borrow_mut().retain(|(known, _)| *known != id);
+    cx.world.running_frames.borrow_mut().retain(|(known, _)| *known != id);
+    Ok(Value::Undefined)
+}
+
+/// Runs what waits for the next frame:
+/// <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#run-the-animation-frame-callbacks>
+pub fn run_frames(cx: &mut Cx) {
+    let mut frames = cx.world.frames.take();
+    frames.reverse();
+    cx.hold(&frames.iter().map(|(_, v)| *v).collect::<Vec<_>>());
+    *cx.world.running_frames.borrow_mut() = frames;
+    let now: Value = cx.world.now().into();
+    loop {
+        let next = cx.world.running_frames.borrow_mut().pop();
+        let Some((_, callback)) = next else { return };
+        cx.call_back(callback, Value::Undefined, &[now]);
+    }
+}

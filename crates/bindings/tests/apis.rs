@@ -1,0 +1,165 @@
+//! What a window has besides its document.
+
+mod common;
+use common::Page;
+use spook_bindings::input::{self, Key, Mouse};
+use spook_bindings::{Mode, Navigation};
+
+fn check(cases: &[(&str, &str)]) {
+    let mut page = Page::new("<!doctype html><body>", &[("data.json", "{\"a\": [1]}")]);
+    for (expression, expected) in cases {
+        let source = format!("(async () => {{ console.log(String(await ({expression}))) }})()");
+        assert_eq!(page.run(&source), *expected, "{expression}");
+    }
+}
+
+#[test]
+fn addresses_and_queries() {
+    check(&[
+        ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),
+        (
+            "(() => { const u = new URL('http://a/?b=1'); u.searchParams.append('c', 'd e'); return u })()",
+            "http://a/?b=1&c=d+e",
+        ),
+        ("[...new URLSearchParams({ a: 1, b: 2 })].join()", "a,1,b,2"),
+        ("URL.canParse('nope')", "false"),
+        ("location.pathname + location.origin", "/dir/page.htmlhttps://example.org"),
+    ]);
+}
+
+#[test]
+fn requests_and_bodies() {
+    check(&[
+        ("fetch('data.json').then(r => r.json()).then(j => j.a[0])", "1"),
+        (
+            "fetch('data.json').then(async r => r.headers.get('x-own') + r.status + r.type + (await r.text()).length)",
+            "1200basic10",
+        ),
+        ("fetch('data.json', { signal: AbortSignal.abort() }).catch(e => e.name)", "AbortError"),
+        (
+            "(() => { const c = new AbortController(); const p = fetch('data.json', { signal: c.signal }); c.abort(); return p })().catch(e => e.name)",
+            "AbortError",
+        ),
+        (
+            "new Response('a=1&b=2', { headers: { 'content-type': 'application/x-www-form-urlencoded' } }).formData().then(f => f.get('b'))",
+            "2",
+        ),
+        (
+            "(() => { const f = new FormData(); f.append('a', 'x'); f.append('b', new Blob(['yz'])); return new Response(f).formData() })().then(async f => f.get('a') + await f.get('b').text())",
+            "xyz",
+        ),
+        (
+            "new Request('x', { method: 'post', body: '1' }).headers.get('content-type')",
+            "text/plain;charset=UTF-8",
+        ),
+        (
+            "new Promise(done => { const x = new XMLHttpRequest(); x.open('GET', 'data.json'); x.responseType = 'json'; x.onload = () => done(x.response.a[0] + x.status); x.send() })",
+            "201",
+        ),
+        ("fetch(URL.createObjectURL(new Blob(['blob'])))\n.then(r => r.text())", "blob"),
+    ]);
+}
+
+#[test]
+fn copies_of_values() {
+    check(&[
+        (
+            "(() => { const a = { d: new Date(5), m: new Map([[1, new Set([2])]]), b: new Uint8Array([1, 2]) }; a.self = a; const c = structuredClone(a); return [c.self === c, c.d.getTime(), c.m.get(1).has(2), c.b[1], c !== a] })()",
+            "true,5,true,2,true",
+        ),
+        ("(() => { try { structuredClone(() => {}) } catch (e) { return e.name } })()", "DataCloneError"),
+        (
+            "new Promise(done => { onmessage = e => done(e.data + e.origin); postMessage('hi', '*') })",
+            "hihttps://example.org",
+        ),
+    ]);
+}
+
+#[test]
+fn storage_history_and_media() {
+    check(&[
+        (
+            "(localStorage.a = 1, localStorage.setItem('b', 'x'), Object.keys(localStorage).join() + localStorage.getItem('a') + localStorage.length)",
+            "a,b12",
+        ),
+        ("(document.cookie = 'k=v; path=/', document.cookie)", "k=v"),
+        ("(history.pushState({ n: 1 }, '', '?q'), history.state.n + location.search)", "1?q"),
+        (
+            "(() => { try { history.pushState(null, '', 'https://other.example/') } catch (e) { return e.name } })()",
+            "SecurityError",
+        ),
+        ("matchMedia('(min-width:700px)').matches", "true"),
+        ("[innerWidth, innerHeight, devicePixelRatio].join()", "800,600,2"),
+        ("btoa('hi') + atob('aGk=') + new TextDecoder().decode(new TextEncoder().encode('é'))", "aGk=hié"),
+        ("crypto.randomUUID().length", "36"),
+        ("document.body.getBoundingClientRect().right", "410"),
+    ]);
+}
+
+#[test]
+fn observers_hear_of_changes() {
+    let mut page = Page::new("<body><p id=p>", &[]);
+    let log = page.run(
+        "new ResizeObserver(e => console.log('resize', e[0].contentRect.width)).observe(p);
+        new IntersectionObserver(e => console.log('seen', e[0].isIntersecting, e[0].intersectionRatio)).observe(p);
+        matchMedia('(min-width: 700px)').onchange = e => console.log('media', e.matches);
+        onresize = () => console.log('window', innerWidth)",
+    );
+    assert_eq!(log, "resize 398\nseen true 1");
+    page.host.log.borrow_mut().clear();
+    page.host.width.set(600.0);
+    page.vm.collect_garbage();
+    page.settle();
+    assert_eq!(page.log(), "window 600\nmedia false\nresize 298");
+}
+
+#[test]
+fn links_and_forms_navigate() {
+    let mut page = Page::new(
+        "<a id=a href=next.html>x</a><a id=h href=#top>y</a><form id=f method=post action=/go><input name=q value='1 2'></form>",
+        &[],
+    );
+    page.run("a.click()");
+    page.run("onhashchange = e => console.log(e.newURL); h.click(); f.submit()");
+    assert_eq!(page.log(), "https://example.org/dir/page.html#top");
+    let navigations = page.host.navigations.take();
+    let Navigation::To { request, .. } = &navigations[0] else { panic!("{navigations:?}") };
+    assert_eq!((request.url.path(), request.mode), ("/dir/next.html", Mode::Navigate));
+    assert!(matches!(navigations[1], Navigation::SameDocument { .. }));
+    let Navigation::To { request, .. } = &navigations[2] else { panic!("{navigations:?}") };
+    assert_eq!((request.method.as_str(), request.body.as_deref()), ("POST", Some(&b"q=1+2"[..])));
+}
+
+#[test]
+fn the_user_clicks_and_types() {
+    let mut page = Page::new(
+        "<body><label id=l>x<input id=i></label><input type=checkbox id=c><button id=b>go</button>",
+        &[],
+    );
+    page.run(
+        "for (const type of ['pointerdown', 'mousedown', 'focus', 'mouseup', 'click', 'keydown', 'beforeinput', 'input', 'change'])
+            document.addEventListener(type, e => console.log(type, e.target.id, e.isTrusted), true)",
+    );
+    page.host.log.borrow_mut().clear();
+    let node = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), id)
+    };
+    let click = |page: &mut Page, id: &str| {
+        page.host.under_mouse.set(node(page, id));
+        let world = page.world.clone();
+        input::mouse_moved(&mut page.vm, &world, Mouse::default());
+        input::mouse_pressed(&mut page.vm, &world, Mouse::default(), None);
+        input::mouse_released(&mut page.vm, &world, Mouse::default());
+    };
+    let world = page.world.clone();
+    click(&mut page, "i");
+    let key = Key { key: "a".to_owned(), code: "KeyA".to_owned(), ..Key::default() };
+    assert!(!input::key_pressed(&mut page.vm, &world, &key));
+    click(&mut page, "c");
+    let expected = "pointerdown i true\nmousedown i true\nfocus i true\nmouseup i true\nclick i true\n\
+        keydown i true\nbeforeinput i true\ninput i true\n\
+        pointerdown c true\nmousedown c true\nchange i true\nfocus c true\nmouseup c true\nclick c true\ninput c true\nchange c true";
+    assert_eq!(page.log(), expected);
+    assert_eq!(page.eval("i.value + c.checked + document.activeElement.id"), "atruec");
+}

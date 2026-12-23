@@ -1,0 +1,181 @@
+//! What a click on an element does:
+//! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
+
+use super::{focus, forms, html_name, location};
+use crate::dom::{events, mutation};
+use crate::webidl::Cx;
+use spook_dom::NodeId;
+use spook_js::Value;
+
+/// What a click changed before anyone was told, to take it back.
+pub enum Undo {
+    Checkbox { checked: bool, indeterminate: bool },
+    Radio { previous: Option<NodeId> },
+}
+
+fn input_type(cx: &Cx, node: NodeId) -> &'static str {
+    cx.world.document.borrow().element(node).map_or("", |e| e.input_type())
+}
+
+/// `element.click()`
+pub fn click(cx: &mut Cx, node: NodeId) {
+    if cx.world.document.borrow().is_disabled(node) {
+        return;
+    }
+    // A label may be inside of what it clicks.
+    if cx.world.input.clicking.borrow().contains(&node) {
+        return;
+    }
+    cx.world.input.clicking.borrow_mut().push(node);
+    if let Ok(target) = cx.wrap(node) {
+        let kind = cx.vm.new_string("");
+        let view = cx.world.window(cx.vm).global.into();
+        let fields = [("pointerId", (-1.0).into()), ("pointerType", kind), ("view", view)];
+        let event = events::create(cx, "PointerEvent", "click", [true; 3], &fields);
+        if let Some(event) = cx.state_of::<events::Event>(event) {
+            event.trusted.set(false);
+        }
+        events::dispatch(cx, target, event);
+    }
+    cx.world.input.clicking.borrow_mut().retain(|n| *n != node);
+}
+
+pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    let Some(element) = document.element(node) else { return false };
+    match element.name.as_str() {
+        "a" => element.attr("href").is_some(),
+        "area" => element.is_html("area") && element.attr("href").is_some(),
+        "button" | "input" | "label" => element.namespace == spook_dom::Namespace::Html,
+        "summary" => focus::is_details_summary(&document, node),
+        _ => false,
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/input.html#the-input-element:legacy-pre-activation-behavior>
+pub fn before(cx: &mut Cx, node: NodeId) -> Option<Undo> {
+    if html_name(cx, node) != "input" {
+        return None;
+    }
+    match input_type(cx, node) {
+        "checkbox" => {
+            let mut document = cx.world.document.borrow_mut();
+            let element = document.element_mut(node)?;
+            let checked = element.is_checked();
+            let extra = element.extra_mut();
+            extra.checked = Some(!checked);
+            let indeterminate = std::mem::replace(&mut extra.indeterminate, false);
+            Some(Undo::Checkbox { checked, indeterminate })
+        }
+        "radio" => {
+            let previous = {
+                let document = cx.world.document.borrow();
+                let is_checked = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_checked());
+                std::iter::once(node).chain(forms::radio_group(&document, node)).find(is_checked)
+            };
+            forms::set_checked(cx, node, true);
+            Some(Undo::Radio { previous })
+        }
+        _ => None,
+    }
+}
+
+pub fn cancel(cx: &mut Cx, node: NodeId, undo: Undo) {
+    match undo {
+        Undo::Checkbox { checked, indeterminate } => {
+            if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+                let extra = element.extra_mut();
+                extra.checked = Some(checked);
+                extra.indeterminate = indeterminate;
+            }
+        }
+        Undo::Radio { previous: Some(previous) } => forms::set_checked(cx, previous, true),
+        Undo::Radio { previous: None } => forms::set_checked(cx, node, false),
+    }
+}
+
+pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
+    let disabled = cx.world.document.borrow().is_disabled(node);
+    if disabled {
+        return;
+    }
+    match html_name(cx, node).as_str() {
+        "a" | "area" | "" => follow(cx, node),
+        "button" => {
+            let kind = mutation::attr(cx, node, "type").unwrap_or_default().to_ascii_lowercase();
+            match kind.as_str() {
+                "button" => {}
+                "reset" => reset(cx, node),
+                _ => submit(cx, node),
+            }
+        }
+        "input" => match input_type(cx, node) {
+            "submit" | "image" => submit(cx, node),
+            "reset" => reset(cx, node),
+            "checkbox" | "radio" => {
+                let is_connected = cx.world.document.borrow().is_connected(node);
+                if is_connected {
+                    fire_input(cx, node);
+                    events::fire_at(cx, node, "change", true, false);
+                }
+            }
+            _ => {}
+        },
+        "label" => {
+            let control = forms::labeled(&cx.world.document.borrow(), node);
+            let target = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
+            let Some(control) = control else { return };
+            let is_inside =
+                target.is_some_and(|t| cx.world.document.borrow().is_inclusive_descendant(t, control));
+            if !is_inside {
+                if focus::is_focusable(cx, control) {
+                    focus::set(cx, Some(control), false);
+                }
+                click(cx, control);
+            }
+        }
+        "summary" => {
+            let details = cx.world.document.borrow().parent(node);
+            if let Some(details) = details {
+                if mutation::attr(cx, details, "open").is_some() {
+                    mutation::remove_attr(cx, details, "open");
+                } else {
+                    mutation::set_attr(cx, details, "open", "");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// An `input` event for a change that was not typed.
+pub fn fire_input(cx: &mut Cx, node: NodeId) {
+    if let Ok(target) = cx.wrap(node) {
+        let event = events::create(cx, "Event", "input", [true, false, true], &[]);
+        events::dispatch(cx, target, event);
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/links.html#following-hyperlinks-2>
+fn follow(cx: &mut Cx, node: NodeId) {
+    let href = mutation::attr(cx, node, "href");
+    if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
+        && super::is_shown(cx, node)
+    {
+        location::navigate(cx, url, false);
+    }
+}
+
+fn submit(cx: &mut Cx, button: NodeId) {
+    let form = forms::owner(&cx.world.document.borrow(), button);
+    if let Some(form) = form {
+        forms::try_submit(cx, form, Some(button));
+    }
+}
+
+fn reset(cx: &mut Cx, button: NodeId) {
+    let form = forms::owner(&cx.world.document.borrow(), button);
+    if let Some(form) = form {
+        forms::reset(cx, form);
+    }
+}

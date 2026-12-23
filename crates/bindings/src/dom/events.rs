@@ -1,0 +1,791 @@
+//! <https://dom.spec.whatwg.org/#events>
+
+use crate::webidl::Member::{self, Attr, Const, Get, Method};
+use crate::webidl::{Constructor, Cx, Field, Interface, Listener, State, interface};
+use spook_dom::{NodeData, NodeId};
+use spook_js::{Flags, JsResult, ObjectId, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+pub const EVENT: Interface = interface("Event").constructor(1, construct).members(&[
+    Const("NONE", 0.0),
+    Const("CAPTURING_PHASE", 1.0),
+    Const("AT_TARGET", 2.0),
+    Const("BUBBLING_PHASE", 3.0),
+    Get("type", |cx| {
+        let event = cx.state::<Event>()?;
+        let kind = event.kind.borrow().clone();
+        cx.new_string(&kind)
+    }),
+    Get("target", |cx| Ok(cx.state::<Event>()?.target.get())),
+    Get("srcElement", |cx| Ok(cx.state::<Event>()?.target.get())),
+    Get("currentTarget", |cx| Ok(cx.state::<Event>()?.current_target.get())),
+    Method("composedPath", 0, composed_path),
+    Get("eventPhase", |cx| Ok(f64::from(cx.state::<Event>()?.phase.get()).into())),
+    Method("stopPropagation", 0, |cx| {
+        cx.state::<Event>()?.stopped.set(true);
+        Ok(Value::Undefined)
+    }),
+    Attr(
+        "cancelBubble",
+        |cx| Ok(cx.state::<Event>()?.stopped.get().into()),
+        |cx| {
+            if cx.bool(0) {
+                cx.state::<Event>()?.stopped.set(true);
+            }
+            Ok(Value::Undefined)
+        },
+    ),
+    Method("stopImmediatePropagation", 0, |cx| {
+        let event = cx.state::<Event>()?;
+        event.stopped.set(true);
+        event.stopped_now.set(true);
+        Ok(Value::Undefined)
+    }),
+    Get("bubbles", |cx| Ok(cx.state::<Event>()?.bubbles.get().into())),
+    Get("cancelable", |cx| Ok(cx.state::<Event>()?.cancelable.get().into())),
+    Attr(
+        "returnValue",
+        |cx| Ok((!cx.state::<Event>()?.canceled.get()).into()),
+        |cx| {
+            if !cx.bool(0) {
+                cx.state::<Event>()?.cancel();
+            }
+            Ok(Value::Undefined)
+        },
+    ),
+    Method("preventDefault", 0, |cx| {
+        cx.state::<Event>()?.cancel();
+        Ok(Value::Undefined)
+    }),
+    Get("defaultPrevented", |cx| Ok(cx.state::<Event>()?.canceled.get().into())),
+    Get("composed", |cx| Ok(cx.state::<Event>()?.composed.get().into())),
+    Get("timeStamp", |cx| Ok(cx.state::<Event>()?.time.into())),
+    Method("initEvent", 1, |cx| {
+        let event = cx.state::<Event>()?;
+        let (kind, bubbles, cancelable) = (cx.string(0)?, cx.bool(1), cx.bool(2));
+        if !event.dispatching.get() {
+            event.initialize(&kind, bubbles, cancelable);
+        }
+        Ok(Value::Undefined)
+    }),
+]);
+
+pub const EVENT_TARGET: Interface =
+    interface("EventTarget").constructor(0, |cx| cx.construct(())).members(&[
+        Method("addEventListener", 2, add_event_listener),
+        Method("removeEventListener", 2, remove_event_listener),
+        Method("dispatchEvent", 1, |cx| {
+            let object = cx.arg(0);
+            let Some(event) = cx.state_of::<Event>(object) else {
+                return cx.type_error("The argument is not an Event");
+            };
+            if event.dispatching.get() || !event.initialized.get() {
+                return cx.throw("InvalidStateError", "The event is already being dispatched");
+            }
+            event.trusted.set(false);
+            Ok(dispatch(cx, cx.this, object).into())
+        }),
+    ]);
+
+/// Any event. What its interface adds is in `fields`.
+pub struct Event {
+    pub kind: RefCell<String>,
+    pub target: Cell<Value>,
+    pub current_target: Cell<Value>,
+    pub phase: Cell<u8>,
+    pub bubbles: Cell<bool>,
+    pub cancelable: Cell<bool>,
+    pub composed: Cell<bool>,
+    pub canceled: Cell<bool>,
+    stopped: Cell<bool>,
+    stopped_now: Cell<bool>,
+    in_passive: Cell<bool>,
+    pub dispatching: Cell<bool>,
+    initialized: Cell<bool>,
+    pub trusted: Cell<bool>,
+    path: RefCell<Vec<Step>>,
+    pub time: f64,
+    pub fields: RefCell<Vec<(&'static str, Value)>>,
+}
+
+impl State for Event {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.target.get());
+        tracer.value(self.current_target.get());
+        self.fields.borrow().iter().for_each(|(_, v)| tracer.value(*v));
+        for step in self.path.borrow().iter() {
+            tracer.value(step.object);
+            tracer.value(step.target.unwrap_or_default());
+            tracer.value(step.related);
+        }
+    }
+}
+
+impl Event {
+    fn new(kind: &str, time: f64) -> Self {
+        Self {
+            kind: RefCell::new(kind.to_owned()),
+            target: Cell::new(Value::Null),
+            current_target: Cell::new(Value::Null),
+            phase: Cell::new(0),
+            bubbles: Cell::new(false),
+            cancelable: Cell::new(false),
+            composed: Cell::new(false),
+            canceled: Cell::new(false),
+            stopped: Cell::new(false),
+            stopped_now: Cell::new(false),
+            in_passive: Cell::new(false),
+            dispatching: Cell::new(false),
+            initialized: Cell::new(true),
+            trusted: Cell::new(false),
+            path: RefCell::default(),
+            time,
+            fields: RefCell::default(),
+        }
+    }
+
+    pub fn initialize(&self, kind: &str, bubbles: bool, cancelable: bool) {
+        self.initialized.set(true);
+        self.stopped.set(false);
+        self.stopped_now.set(false);
+        self.canceled.set(false);
+        self.trusted.set(false);
+        self.target.set(Value::Null);
+        kind.clone_into(&mut self.kind.borrow_mut());
+        self.bubbles.set(bubbles);
+        self.cancelable.set(cancelable);
+    }
+
+    pub fn cancel(&self) {
+        if self.cancelable.get() && !self.in_passive.get() {
+            self.canceled.set(true);
+        }
+    }
+
+    pub fn field(&self, name: &str) -> Value {
+        self.fields.borrow().iter().find(|(known, _)| *known == name).map_or(Value::Null, |(_, v)| *v)
+    }
+
+    pub fn set_field(&self, name: &'static str, value: Value) {
+        let mut fields = self.fields.borrow_mut();
+        fields.retain(|(known, _)| *known != name);
+        fields.push((name, value));
+    }
+}
+
+/// The value of a field of this event.
+pub fn field(cx: &Cx, name: &'static str) -> JsResult {
+    Ok(cx.state_of::<Event>(cx.this).map_or(Value::Undefined, |event| event.field(name)))
+}
+
+/// The fields of an interface and those it inherits, the oldest first.
+fn fields_of(cx: &Cx, interface: u16) -> Vec<(&'static str, Field)> {
+    let mut chain = Vec::new();
+    let mut next = Some(cx.world.interface(interface));
+    while let Some(interface) = next {
+        chain.push(interface);
+        next = interface.parent.map(|p| cx.world.interface(cx.world.interface_id(p)));
+    }
+    let mut fields = Vec::new();
+    for interface in chain.into_iter().rev() {
+        let mut own: Vec<(&'static str, Field)> = Vec::new();
+        for member in interface.members {
+            if let Member::Field(name, field) = member {
+                own.push((name, *field));
+            }
+        }
+        own.sort_by_key(|(name, _)| *name);
+        fields.extend(own);
+    }
+    fields
+}
+
+fn default_field(cx: &mut Cx, field: Field) -> Value {
+    match field {
+        Field::Bool => Value::FALSE,
+        Field::Long(n) => f64::from(n).into(),
+        Field::Double(n) => n.into(),
+        Field::Str(text) => cx.vm.new_string(text),
+        Field::Any | Field::Object | Field::Required => Value::Null,
+    }
+}
+
+/// Creates an event as the browser does, with values for some of its fields.
+pub fn create(
+    cx: &mut Cx,
+    interface: &str,
+    kind: &str,
+    [bubbles, cancelable, composed]: [bool; 3],
+    values: &[(&'static str, Value)],
+) -> Value {
+    let event = Event::new(kind, cx.world.now());
+    event.bubbles.set(bubbles);
+    event.cancelable.set(cancelable);
+    event.composed.set(composed);
+    event.trusted.set(true);
+    for (name, field) in fields_of(cx, cx.world.interface_id(interface)) {
+        let given = values.iter().find(|(known, _)| *known == name).map(|(_, v)| *v);
+        let value = given.unwrap_or_else(|| default_field(cx, field));
+        event.set_field(name, value);
+    }
+    let object = cx.create(interface, event).unwrap_or_default();
+    add_is_trusted(cx, object);
+    object
+}
+
+/// `isTrusted` is an accessor of each event itself, which scripts cannot replace.
+fn add_is_trusted(cx: &mut Cx, object: Value) {
+    let Value::Object(object) = object else { return };
+    let realm = cx.vm.current_realm();
+    let known = cx.world.iterators.borrow().get(&(realm, u16::MAX)).copied();
+    let getter = match known {
+        Some(getter) => getter,
+        None => {
+            let getter = cx.vm.new_function_from("get isTrusted", 0, |vm, call| {
+                let world = crate::webidl::world_of(vm);
+                let trusted = world.and_then(|world| Cx::new(vm, &world).state_of::<Event>(call.this));
+                Ok(trusted.is_some_and(|event| event.trusted.get()).into())
+            });
+            cx.world.iterators.borrow_mut().insert((realm, u16::MAX), getter);
+            getter
+        }
+    };
+    let key = cx.vm.key("isTrusted");
+    cx.vm.define_accessor(object, key, getter.into(), Value::Undefined, Flags::ENUMERABLE);
+}
+
+/// `new Event(type, options)`, for every event interface.
+pub fn construct(cx: &mut Cx) -> JsResult {
+    let kind = cx.string(0)?;
+    let options = cx.dict(1)?;
+    let event = Event::new(&kind, cx.world.now());
+    event.bubbles.set(cx.member_bool(options, "bubbles")?);
+    event.cancelable.set(cx.member_bool(options, "cancelable")?);
+    event.composed.set(cx.member_bool(options, "composed")?);
+    let id = cx.constructed_interface();
+    for (name, field) in fields_of(cx, id) {
+        let value = match (cx.member(options, name)?, field) {
+            (None, Field::Required) => return cx.type_error(&format!("The option {name} is missing")),
+            (None, field) => default_field(cx, field),
+            (Some(value), Field::Bool) => cx.vm.to_boolean(value).into(),
+            (Some(value), Field::Long(_)) => f64::from(cx.vm.to_int32(value)?).into(),
+            (Some(value), Field::Double(_)) => cx.finite(value)?.into(),
+            (Some(value), Field::Str(_)) => {
+                let text = cx.vm.to_js_string(value)?;
+                cx.vm.new_js_string(text)
+            }
+            (Some(value), Field::Any) => value,
+            (Some(value), Field::Object | Field::Required) => match value {
+                Value::Object(_) | Value::Null => value,
+                _ => return cx.type_error(&format!("The option {name} is not an object")),
+            },
+        };
+        event.set_field(name, value);
+    }
+    let object = cx.construct(event)?;
+    add_is_trusted(cx, object);
+    Ok(object)
+}
+
+/// Whether an interface is for events that `new` can make.
+pub const fn event(name: &'static str, members: &'static [Member]) -> Interface {
+    Interface { constructor: Constructor::New(1, construct), members, ..interface(name) }.extends("Event")
+}
+
+// Listeners.
+
+/// <https://dom.spec.whatwg.org/#concept-flatten-options>
+fn capture_option(cx: &mut Cx) -> JsResult<(bool, Option<ObjectId>)> {
+    match cx.arg(2) {
+        Value::Object(options) => Ok((cx.member_bool(Some(options), "capture")?, Some(options))),
+        other => Ok((cx.vm.to_boolean(other), None)),
+    }
+}
+
+fn add_event_listener(cx: &mut Cx) -> JsResult {
+    let (kind, callback) = (cx.string(0)?, cx.arg(1));
+    let (capture, options) = capture_option(cx)?;
+    let once = cx.member_bool(options, "once")?;
+    let passive = cx.member(options, "passive")?.map(|v| cx.vm.to_boolean(v));
+    let signal = cx.member(options, "signal")?;
+    let signal = match signal {
+        Some(value) if cx.is(value, "AbortSignal") => value.as_object(),
+        Some(_) => return cx.type_error("The signal is not an AbortSignal"),
+        None => None,
+    };
+    if !callback.is_nullish() && !callback.is_object() {
+        return cx.type_error("The listener is not an object");
+    }
+    if signal.is_some_and(|s| super::abort::is_aborted(cx, s.into())) || callback.is_nullish() {
+        return Ok(Value::Undefined);
+    }
+    let Some(platform) = cx.platform() else { return Ok(Value::Undefined) };
+    // Scrolling must not wait for listeners on the whole page.
+    let is_page = cx.is(cx.this, "Window")
+        || platform.node.is_some_and(|n| {
+            let document = cx.world.document.borrow();
+            matches!(document.data(n), Some(NodeData::Document(_)))
+                || document.element(n).is_some_and(|e| e.is_html("body") || e.is_html("html"))
+        });
+    let scrolls = matches!(kind.as_str(), "touchstart" | "touchmove" | "wheel" | "mousewheel");
+    let listener = Rc::new(Listener {
+        kind: kind.into(),
+        callback,
+        capture,
+        once,
+        passive: passive.or((is_page && scrolls).then_some(true)),
+        removed: Cell::new(false),
+        handler: false,
+        source: RefCell::default(),
+        signal,
+        current: Cell::new(Value::Undefined),
+    });
+    let mut listeners = platform.listeners.borrow_mut();
+    let same = |l: &Rc<Listener>| {
+        !l.handler && l.kind == listener.kind && l.callback == callback && l.capture == capture
+    };
+    if listeners.iter().any(same) {
+        return Ok(Value::Undefined);
+    }
+    listeners.push(listener.clone());
+    drop(listeners);
+    if let Some(signal) = signal {
+        let target = cx.this;
+        super::abort::on_abort(cx, signal.into(), vec![target], move |cx, values| {
+            listener.removed.set(true);
+            if let Some(platform) = cx.world.platform(cx.vm, values[0]) {
+                platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &listener));
+            }
+        });
+    }
+    Ok(Value::Undefined)
+}
+
+fn remove_event_listener(cx: &mut Cx) -> JsResult {
+    let (kind, callback) = (cx.string(0)?, cx.arg(1));
+    let (capture, _) = capture_option(cx)?;
+    if let Some(platform) = cx.platform() {
+        platform.listeners.borrow_mut().retain(|l| {
+            let same = !l.handler && *l.kind == *kind && l.callback == callback && l.capture == capture;
+            if same {
+                l.removed.set(true);
+            }
+            !same
+        });
+    }
+    Ok(Value::Undefined)
+}
+
+// Dispatch.
+
+struct Step {
+    object: Value,
+    node: Option<NodeId>,
+    /// Set where the event's target changes, at the target itself and at the
+    /// hosts of shadow trees.
+    target: Option<Value>,
+    related: Value,
+    is_closed_root: bool,
+    is_slot_in_closed_tree: bool,
+}
+
+/// What an object is seen as from a node in another tree:
+/// <https://dom.spec.whatwg.org/#retarget>
+pub fn retarget(cx: &Cx, node: NodeId, seen_from: Option<NodeId>) -> NodeId {
+    let document = cx.world.document.borrow();
+    let mut node = node;
+    loop {
+        let root = document.root_of(node);
+        let Some(NodeData::ShadowRoot { host, .. }) = document.data(root) else { return node };
+        if seen_from.is_some_and(|b| document.is_shadow_including_ancestor(root, b)) {
+            return node;
+        }
+        node = *host;
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#get-the-parent>
+fn event_parent(cx: &mut Cx, node: NodeId, event: &Event, target_root: NodeId) -> Option<Value> {
+    let slot = super::shadow::assigned_slot(cx, node, false);
+    let (parent, data) = {
+        let document = cx.world.document.borrow();
+        (document.parent(node), document.data(node).cloned())
+    };
+    match data? {
+        NodeData::ShadowRoot { host, .. } => {
+            (event.composed.get() || target_root != node).then(|| cx.wrap(host).ok()).flatten()
+        }
+        NodeData::Document(_) => {
+            let is_load = *event.kind.borrow() == "load";
+            cx.world.window_for(node).filter(|_| !is_load).map(|w| w.global.into())
+        }
+        _ => cx.wrap(slot.or(parent)?).ok(),
+    }
+}
+
+/// Sends an event through the tree. Returns whether nothing canceled it.
+pub fn dispatch(cx: &mut Cx, target: Value, object: Value) -> bool {
+    dispatch_as(cx, target, object, false)
+}
+
+/// <https://dom.spec.whatwg.org/#concept-event-dispatch>
+pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document: bool) -> bool {
+    let Some(event) = cx.state_of::<Event>(object) else { return true };
+    cx.hold(&[target, object]);
+    event.dispatching.set(true);
+    let target_node = cx.node_of(target);
+    let shown_target = match target_node {
+        _ if target_is_document => {
+            let window = cx.world.window(cx.vm);
+            cx.wrap(window.document.get()).unwrap_or(target)
+        }
+        _ => target,
+    };
+    let related = event.field("relatedTarget");
+    let related_node = cx.node_of(related);
+    let retargeted = |cx: &mut Cx, node: Option<NodeId>| match related_node {
+        Some(related) => {
+            let shown = retarget(cx, related, node);
+            cx.wrap(shown).unwrap_or(Value::Null)
+        }
+        None => related,
+    };
+    let first_related = retargeted(cx, target_node);
+    let mut activation = None;
+    let is_click = *event.kind.borrow() == "click" && cx.is(object, "MouseEvent");
+    let ran = target != first_related || target == related || related == Value::Null;
+    if ran {
+        build_path(cx, &event, target, shown_target, target_node, first_related, &retargeted);
+        if is_click {
+            let steps = event.path.borrow();
+            let nodes: Vec<(NodeId, bool)> =
+                steps.iter().filter_map(|s| Some((s.node?, s.target.is_some()))).collect();
+            drop(steps);
+            let mut candidates = nodes.into_iter().filter(|(_, at_target)| event.bubbles.get() || *at_target);
+            activation =
+                candidates.find(|(n, _)| crate::html::activation::has_behavior(cx, *n)).map(|(n, _)| n);
+        }
+        let undo = activation.and_then(|node| crate::html::activation::before(cx, node));
+        run_path(cx, &event, object);
+        event.phase.set(0);
+        event.current_target.set(Value::Null);
+        event.stopped.set(false);
+        event.stopped_now.set(false);
+        event.dispatching.set(false);
+        // Scripts must not see into a shadow tree afterwards.
+        let last = event.path.borrow().iter().rev().find_map(|s| s.target);
+        event.path.borrow_mut().clear();
+        if let Some(last) = last {
+            let is_hidden = |cx: &Cx, v: Value| {
+                cx.node_of(v).is_some_and(|n| {
+                    let document = cx.world.document.borrow();
+                    matches!(document.data(document.root_of(n)), Some(NodeData::ShadowRoot { .. }))
+                })
+            };
+            if is_hidden(cx, last) || is_hidden(cx, event.field("relatedTarget")) {
+                event.target.set(Value::Null);
+                if related != Value::Null {
+                    event.set_field("relatedTarget", Value::Null);
+                }
+            }
+        }
+        if let Some(node) = activation {
+            if event.canceled.get() {
+                if let Some(undo) = undo {
+                    crate::html::activation::cancel(cx, node, undo);
+                }
+            } else {
+                crate::html::activation::run(cx, node, object);
+            }
+        }
+    } else {
+        event.dispatching.set(false);
+    }
+    !event.canceled.get()
+}
+
+fn build_path(
+    cx: &mut Cx,
+    event: &Event,
+    target: Value,
+    shown_target: Value,
+    target_node: Option<NodeId>,
+    first_related: Value,
+    retargeted: &dyn Fn(&mut Cx, Option<NodeId>) -> Value,
+) {
+    let closed = |cx: &Cx, node: Option<NodeId>| {
+        let document = cx.world.document.borrow();
+        let is_closed = |n: NodeId| matches!(document.data(n), Some(NodeData::ShadowRoot { options, .. }) if !options.open);
+        let Some(node) = node else { return (false, false) };
+        let in_closed = is_closed(document.root_of(node));
+        let is_slot = document.element(node).is_some_and(|e| e.is_html("slot"));
+        (is_closed(node), is_slot && in_closed)
+    };
+    let step = |cx: &Cx, object, node, target, related| {
+        let (is_closed_root, is_slot_in_closed_tree) = closed(cx, node);
+        Step { object, node, target, related, is_closed_root, is_slot_in_closed_tree }
+    };
+    let first = step(cx, target, target_node, Some(shown_target), first_related);
+    event.path.borrow_mut().push(first);
+    let Some(mut node) = target_node else { return };
+    let mut current = target_node;
+    let target_root = cx.world.document.borrow().root_of(node);
+    while let Some(parent) = event_parent(cx, node, event, target_root) {
+        cx.hold(&[parent]);
+        let parent_node = cx.node_of(parent);
+        let related = retargeted(cx, parent_node);
+        let is_inside = {
+            let document = cx.world.document.borrow();
+            parent_node.is_none()
+                || current.is_some_and(|c| {
+                    parent_node.is_some_and(|p| document.is_shadow_including_ancestor(document.root_of(c), p))
+                })
+        };
+        let new_target = if is_inside {
+            None
+        } else if parent == related {
+            break;
+        } else {
+            current = parent_node;
+            Some(parent)
+        };
+        let next = step(cx, parent, parent_node, new_target, related);
+        event.path.borrow_mut().push(next);
+        match parent_node {
+            Some(parent) => node = parent,
+            None => break,
+        }
+    }
+}
+
+fn run_path(cx: &mut Cx, event: &Event, object: Value) {
+    let length = event.path.borrow().len();
+    let at_target = |index: usize| event.path.borrow()[index].target.is_some();
+    for index in (0..length).rev() {
+        event.phase.set(if at_target(index) { 2 } else { 1 });
+        invoke(cx, event, object, index, true);
+    }
+    for index in 0..length {
+        if at_target(index) {
+            event.phase.set(2);
+        } else if event.bubbles.get() {
+            event.phase.set(3);
+        } else {
+            continue;
+        }
+        invoke(cx, event, object, index, false);
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#concept-event-listener-invoke>
+fn invoke(cx: &mut Cx, event: &Event, object: Value, index: usize, capturing: bool) {
+    let (current, target, related) = {
+        let path = event.path.borrow();
+        let target = path[..=index].iter().rev().find_map(|s| s.target).unwrap_or(Value::Null);
+        (path[index].object, target, path[index].related)
+    };
+    event.target.set(target);
+    if event.field("relatedTarget") != Value::Null {
+        event.set_field("relatedTarget", related);
+    }
+    if event.stopped.get() {
+        return;
+    }
+    event.current_target.set(current);
+    let listeners = cx.listeners(current);
+    if listeners.is_empty() {
+        return;
+    }
+    let kind = event.kind.borrow().clone();
+    let found = inner_invoke(cx, event, object, current, &listeners, &kind, capturing);
+    if !found && event.trusted.get() {
+        let legacy = match kind.as_str() {
+            "animationend" => "webkitAnimationEnd",
+            "animationiteration" => "webkitAnimationIteration",
+            "animationstart" => "webkitAnimationStart",
+            "transitionend" => "webkitTransitionEnd",
+            _ => return,
+        };
+        legacy.clone_into(&mut event.kind.borrow_mut());
+        inner_invoke(cx, event, object, current, &listeners, legacy, capturing);
+        *event.kind.borrow_mut() = kind;
+    }
+}
+
+fn inner_invoke(
+    cx: &mut Cx,
+    event: &Event,
+    object: Value,
+    current: Value,
+    listeners: &[Rc<Listener>],
+    kind: &str,
+    capturing: bool,
+) -> bool {
+    let mut found = false;
+    for listener in listeners {
+        if *listener.kind != *kind || listener.removed.get() || listener.capture != capturing {
+            continue;
+        }
+        found = true;
+        if listener.once
+            && let Some(platform) = cx.world.platform(cx.vm, current)
+        {
+            listener.removed.set(true);
+            platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, listener));
+        }
+        // `window.event`, unless a listener inside of a shadow tree asks.
+        let realm = cx.vm.realm_of(listener.callback).unwrap_or(cx.vm.current_realm());
+        let window = cx.world.window_of(realm);
+        let in_shadow = cx.node_of(current).is_some_and(|n| {
+            let document = cx.world.document.borrow();
+            matches!(document.data(document.root_of(n)), Some(NodeData::ShadowRoot { .. }))
+        });
+        let outer = window.event.get();
+        if !in_shadow {
+            window.event.set(object);
+        }
+        event.in_passive.set(listener.passive == Some(true));
+        if listener.handler {
+            crate::html::handlers::run(cx, listener, event, object, current);
+        } else {
+            call_listener(cx, listener.callback, current, object);
+        }
+        event.in_passive.set(false);
+        window.event.set(outer);
+        if event.stopped_now.get() {
+            break;
+        }
+    }
+    found
+}
+
+/// Calls a function, or the `handleEvent` of an object.
+fn call_listener(cx: &mut Cx, callback: Value, current: Value, event: Value) {
+    if cx.vm.is_function(callback) {
+        cx.call_back(callback, current, &[event]);
+        return;
+    }
+    let key = cx.vm.key("handleEvent");
+    let Some(function) = cx.vm.get_value(callback, key).map(Some).unwrap_or_else(|error| {
+        cx.check(Err(error));
+        None
+    }) else {
+        return cx.checkpoint_if_done();
+    };
+    if cx.vm.is_function(function) {
+        cx.call_back(function, callback, &[event]);
+    } else {
+        let error: JsResult = cx.type_error("The listener has no handleEvent function");
+        cx.check(error);
+        cx.checkpoint_if_done();
+    }
+}
+
+/// <https://dom.spec.whatwg.org/#dom-event-composedpath>
+fn composed_path(cx: &mut Cx) -> JsResult {
+    let event = cx.state::<Event>()?;
+    let path = event.path.borrow();
+    let current = event.current_target.get();
+    let mut out = Vec::new();
+    if let Some(at) = path.iter().position(|s| s.object == current) {
+        // Only what is in a tree that the current target may look into.
+        let depths = depths(&path);
+        let own = depths[at];
+        let mut lowest = own;
+        let mut before = Vec::new();
+        for index in (0..at).rev() {
+            if depths[index] <= lowest {
+                before.push(path[index].object);
+                lowest = depths[index];
+            }
+        }
+        before.reverse();
+        out.extend(before);
+        lowest = own;
+        for index in at..path.len() {
+            if depths[index] <= lowest {
+                out.push(path[index].object);
+                lowest = depths[index];
+            }
+        }
+    }
+    drop(path);
+    Ok(cx.vm.new_array(out).into())
+}
+
+/// How many closed shadow trees each step is in, seen along the path.
+fn depths(path: &[Step]) -> Vec<i32> {
+    let mut depth = 0;
+    let mut depths: Vec<i32> = Vec::with_capacity(path.len());
+    // From the outside in.
+    for step in path.iter().rev() {
+        if step.is_closed_root {
+            depth += 1;
+        }
+        depths.push(depth);
+        if step.is_slot_in_closed_tree {
+            depth -= 1;
+        }
+    }
+    depths.reverse();
+    depths
+}
+
+/// Creates and dispatches a plain event.
+pub fn fire(cx: &mut Cx, target: Value, kind: &str, bubbles: bool, cancelable: bool) -> bool {
+    let event = create(cx, "Event", kind, [bubbles, cancelable, false], &[]);
+    dispatch(cx, target, event)
+}
+
+pub fn fire_at(cx: &mut Cx, node: NodeId, kind: &str, bubbles: bool, cancelable: bool) -> bool {
+    match cx.wrap(node) {
+        Ok(target) => fire(cx, target, kind, bubbles, cancelable),
+        Err(_) => true,
+    }
+}
+
+pub const CUSTOM_EVENT: Interface = event(
+    "CustomEvent",
+    &[
+        Member::Field("detail", Field::Any),
+        Method("initCustomEvent", 1, |cx| {
+            let event = cx.state::<Event>()?;
+            let (kind, detail) = (cx.string(0)?, cx.arg(3));
+            if !event.dispatching.get() {
+                event.initialize(&kind, cx.bool(1), cx.bool(2));
+                event.set_field("detail", if detail.is_undefined() { Value::Null } else { detail });
+            }
+            Ok(Value::Undefined)
+        }),
+    ],
+);
+
+/// `document.createEvent(interface)`
+pub fn create_event(cx: &mut Cx) -> JsResult {
+    let name = cx.string(0)?.to_ascii_lowercase();
+    let interface = match name.as_str() {
+        "beforeunloadevent" => "BeforeUnloadEvent",
+        "compositionevent" => "CompositionEvent",
+        "customevent" => "CustomEvent",
+        "devicemotionevent" => "DeviceMotionEvent",
+        "deviceorientationevent" => "DeviceOrientationEvent",
+        "dragevent" => "DragEvent",
+        "event" | "events" | "htmlevents" | "svgevents" => "Event",
+        "focusevent" => "FocusEvent",
+        "hashchangeevent" => "HashChangeEvent",
+        "keyboardevent" => "KeyboardEvent",
+        "messageevent" => "MessageEvent",
+        "mouseevent" | "mouseevents" => "MouseEvent",
+        "storageevent" => "StorageEvent",
+        "textevent" => "TextEvent",
+        "uievent" | "uievents" => "UIEvent",
+        _ => return cx.throw("NotSupportedError", "There is no such event interface"),
+    };
+    let object = create(cx, interface, "", [false; 3], &[]);
+    if let Some(event) = cx.state_of::<Event>(object) {
+        event.trusted.set(false);
+        event.initialized.set(false);
+    }
+    Ok(object)
+}

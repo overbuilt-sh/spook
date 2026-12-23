@@ -1,0 +1,18 @@
+[package]
+name = "spook-bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Web APIs: what scripts see of a document and its browser"
+
+[lints]
+workspace = true
+
+[dependencies]
+spook-css.workspace = true
+spook-dom.workspace = true
+spook-html.workspace = true
+spook-js.workspace = true
+getrandom.workspace = true
+url.workspace = true

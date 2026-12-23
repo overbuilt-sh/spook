@@ -1,0 +1,119 @@
+//! When scripts run, and what they find then.
+
+mod common;
+use common::{Page, output};
+
+#[test]
+fn scripts_run_in_the_order_of_the_document() {
+    let markup = "<!doctype html><title>t</title>
+        <script>console.log('inline', document.title, document.body === null)</script>
+        <script defer src=defer.js></script>
+        <script type=module>console.log('module', import.meta.url.slice(-9))</script>
+        <script src=blocking.js></script>
+        <p id=p></p>
+        <script>
+            console.log('after', !!window.p, document.currentScript.previousElementSibling.id);
+            document.addEventListener('DOMContentLoaded', () => console.log('ready', document.readyState));
+            addEventListener('load', () => console.log('load', document.readyState));
+        </script>";
+    let resources = [
+        ("defer.js", "console.log('defer', document.readyState)"),
+        ("blocking.js", "console.log('blocking', document.getElementById('p'))"),
+    ];
+    assert_eq!(
+        output(markup, &resources),
+        "inline t true\nblocking null\nafter true p\ndefer interactive\nmodule page.html\n\
+         ready interactive\nload complete"
+    );
+}
+
+#[test]
+fn modules_import_each_other() {
+    let markup = "<script type=importmap>{\"imports\": {\"b\": \"./b.js\"}}</script>
+        <script type=module src=a.js></script>";
+    let resources = [
+        (
+            "a.js",
+            "import { b } from 'b'; import * as self from './a.js'; console.log(b); export let x; \
+                  const c = await import('./c.js'); console.log(c.default);",
+        ),
+        ("b.js", "export const b = 'from b';"),
+        ("c.js", "export default 'from c';"),
+    ];
+    assert_eq!(output(markup, &resources), "from b\nfrom c");
+}
+
+#[test]
+fn inserted_scripts_run() {
+    let markup = "<body><script>
+        const s = document.createElement('script');
+        s.textContent = 'console.log(\"inline\")';
+        document.body.append(s);
+        const e = document.createElement('script');
+        e.src = 'x.js';
+        e.onload = () => console.log('loaded');
+        document.body.append(e);
+        const bad = document.createElement('script');
+        bad.src = 'missing.js';
+        bad.onerror = () => console.log('error');
+        document.body.append(bad);
+        document.body.insertAdjacentHTML('beforeend', '<script>console.log(\"never\")<\\/script>');
+        console.log('end');
+        </script>";
+    assert_eq!(output(markup, &[("x.js", "console.log('x')")]), "inline\nend\nx\nloaded\nerror");
+}
+
+#[test]
+fn written_markup_comes_next() {
+    let markup = "<p>a<script>document.write('<b>b</b><script>document.write(\"<i>c</i>\")<\\/script>')</script>d
+        <script>console.log(document.querySelector('p').textContent.replace(/document.write[^)]*\\)+|\\s/g, ''))</script>";
+    let log = output(markup, &[]);
+    assert!(log.contains('b') && log.contains('c') && log.contains('d'), "{log}");
+    assert_eq!(Page::new(markup, &[]).eval("document.querySelectorAll('p > b, p > i').length"), "2");
+}
+
+#[test]
+fn errors_reach_the_window() {
+    let markup = "<script>
+        onerror = (message, file, line) => { console.log(message, line); return true; };
+        addEventListener('unhandledrejection', e => { console.log(e.reason); e.preventDefault(); });
+        Promise.reject('no');
+        setTimeout(() => { throw new Error('late') });
+        null.x;</script><script>syntax error</script>";
+    let log = output(markup, &[]);
+    assert!(log.contains("Uncaught TypeError") && log.contains("Uncaught SyntaxError"), "{log}");
+    assert!(log.contains("\nno") && log.contains("Uncaught Error: late"), "{log}");
+}
+
+#[test]
+fn tasks_and_microtasks_take_turns() {
+    let markup = "<script>
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = e => console.log('message', e.data.n);
+        setTimeout(() => { console.log('timeout'); Promise.resolve().then(() => console.log('then')) }, 0);
+        setTimeout((a, b) => console.log('second', a + b), 0, 1, 2);
+        requestAnimationFrame(t => console.log('frame', typeof t));
+        port2.postMessage({ n: 1 });
+        queueMicrotask(() => console.log('micro'));
+        new MutationObserver(r => console.log('mutation', r.length)).observe(document, { childList: true, subtree: true });
+        document.head.append('x', 'y');
+        console.log('sync');</script>";
+    let log = output(markup, &[]);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines[..3], ["sync", "micro", "mutation 1"]);
+    let at = |text: &str| lines.iter().position(|l| *l == text).unwrap_or_else(|| panic!("{text}: {log}"));
+    assert!(at("timeout") < at("then") && at("then") < at("second 3"));
+    assert!(at("message 1") > 1 && at("frame number") > 1);
+}
+
+#[test]
+fn endless_scripts_are_stopped() {
+    let mut page = Page::start("<p>", &[]);
+    page.settle();
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        page.world.clone().task(&mut page.vm, |cx| _ = cx.vm.run_script("for (;;);", ""));
+    }
+    assert!(started.elapsed().as_secs() < 9);
+    assert!(page.log().contains("took too long"));
+}

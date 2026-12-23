@@ -1,0 +1,554 @@
+//! <https://dom.spec.whatwg.org/#interface-document> and
+//! <https://html.spec.whatwg.org/multipage/dom.html#the-document-object>
+
+use super::collection::{self, Owner};
+use super::{element, events, mutation, names, parent_node, range, traversal};
+use crate::html::{focus, handlers, parsing, script};
+use crate::webidl::Member::{Attr, Get, Handler, Method};
+use crate::webidl::{Cx, Interface, interface};
+use spook_dom::{Attribute, Document, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
+use spook_js::{JsResult, Value};
+
+pub const DOCUMENT_FRAGMENT: Interface = interface("DocumentFragment")
+    .extends("Node")
+    .constructor(0, super::character_data::construct_fragment)
+    .mixins(&[parent_node::PARENT_NODE, parent_node::BY_ID])
+    .unscopable(parent_node::PARENT_UNSCOPABLE);
+
+pub const DOCUMENT_TYPE: Interface = interface("DocumentType")
+    .extends("Node")
+    .members(&[
+        Get("name", |cx| doctype(cx, 0)),
+        Get("publicId", |cx| doctype(cx, 1)),
+        Get("systemId", |cx| doctype(cx, 2)),
+    ])
+    .mixins(&[parent_node::CHILD_NODE])
+    .unscopable(parent_node::CHILD_UNSCOPABLE);
+
+fn doctype(cx: &mut Cx, part: usize) -> JsResult {
+    let node = cx.this_node()?;
+    let text = match cx.world.document.borrow().data(node) {
+        Some(NodeData::Doctype { name, public_id, system_id }) => [name, public_id, system_id][part].clone(),
+        _ => String::new(),
+    };
+    cx.new_string(&text)
+}
+
+pub const DOM_IMPLEMENTATION: Interface = interface("DOMImplementation").members(&[
+    Method("createDocumentType", 3, |cx| {
+        let (name, public_id, system_id) = (cx.string(0)?, cx.string(1)?, cx.string(2)?);
+        if name.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '>')) {
+            return cx.throw("InvalidCharacterError", "The name is not valid");
+        }
+        let owner = cx.state::<Owner>()?.0;
+        let Some(document) = cx.node_of(owner) else { return cx.type_error("Illegal invocation") };
+        let node = mutation::create_in(cx, document, NodeData::Doctype { name, public_id, system_id });
+        cx.wrap(node)
+    }),
+    Method("createDocument", 2, |cx| {
+        let (namespace, name) = (cx.nullable_string(0)?, cx.string_not_null(1)?);
+        let doctype = cx.nullable_node(2)?;
+        let origin = cx.state::<Owner>()?.0;
+        let kind = match namespace.as_deref() {
+            Some(Namespace::HTML) => "application/xhtml+xml",
+            Some(Namespace::SVG) => "image/svg+xml",
+            _ => "application/xml",
+        };
+        let document = new_document(cx, true, kind, cx.node_of(origin));
+        if let Some(doctype) = doctype {
+            mutation::pre_insert(cx, document, doctype, None)?;
+        }
+        if !name.is_empty() {
+            let root = create_element_ns(cx, document, namespace, &name)?;
+            mutation::pre_insert(cx, document, root, None)?;
+        }
+        cx.wrap(document)
+    }),
+    Method("createHTMLDocument", 0, |cx| {
+        let title = if cx.has(0) { Some(cx.string(0)?) } else { None };
+        let origin = cx.state::<Owner>()?.0;
+        let document = new_document(cx, false, "text/html", cx.node_of(origin));
+        let doctype =
+            NodeData::Doctype { name: "html".to_owned(), public_id: String::new(), system_id: String::new() };
+        let mut tree = cx.world.document.borrow_mut();
+        let mut add = |parent: NodeId, data: NodeData| {
+            let node = tree.create(data);
+            tree.set_owner(node, document);
+            tree.append(parent, node);
+            node
+        };
+        let element = |name: &str| NodeData::Element(Element::new(name, Vec::new()));
+        add(document, doctype);
+        let html = add(document, element("html"));
+        let head = add(html, element("head"));
+        if let Some(title) = title {
+            let node = add(head, element("title"));
+            add(node, NodeData::Text(title));
+        }
+        add(html, element("body"));
+        drop(tree);
+        cx.wrap(document)
+    }),
+    Method("hasFeature", 0, |_| Ok(Value::TRUE)),
+]);
+
+/// A document that no window shows. It has the address of the one it came from.
+pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<NodeId>) -> NodeId {
+    let document = {
+        let mut tree = cx.world.document.borrow_mut();
+        let document = tree.create(NodeData::Document(DocumentKind { mode: Mode::NoQuirks, xml }));
+        tree.set_owner(document, document);
+        document
+    };
+    let info = cx.world.info(document);
+    if let Some(from) = from {
+        info.copy(&cx.world.info(from));
+    }
+    content_type.clone_into(&mut info.content_type.borrow_mut());
+    info.ready.set(script::ReadyState::Complete);
+    document
+}
+
+pub const XML_DOCUMENT: Interface = interface("XMLDocument").extends("Document");
+
+/// The root element, if it is an `<html>`.
+fn html_element(document: &Document, node: NodeId) -> Option<NodeId> {
+    root_element(document, node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("html")))
+}
+
+pub fn root_element(document: &Document, node: NodeId) -> Option<NodeId> {
+    document.children(node).find(|n| document.element(*n).is_some())
+}
+
+fn child_named(document: &Document, node: NodeId, names: &[&str]) -> Option<NodeId> {
+    let html = html_element(document, node)?;
+    document
+        .children(html)
+        .find(|n| document.element(*n).is_some_and(|e| names.iter().any(|name| e.is_html(name))))
+}
+
+pub fn body(document: &Document, node: NodeId) -> Option<NodeId> {
+    child_named(document, node, &["body", "frameset"])
+}
+
+fn head(document: &Document, node: NodeId) -> Option<NodeId> {
+    child_named(document, node, &["head"])
+}
+
+/// A live collection of elements below the document.
+fn elements(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> JsResult {
+    cx.cached(name, |cx| {
+        let node = cx.this_node()?;
+        collection::live(cx, "HTMLCollection", node, false, move |document, n| {
+            document.element(n).is_some_and(filter)
+        })
+    })
+}
+
+pub const DOCUMENT: Interface = interface("Document")
+    .extends("Node")
+    .constructor(0, |cx| {
+        let from = cx.world.window(cx.vm).document.get();
+        let document = new_document(cx, true, "application/xml", Some(from));
+        let id = cx.constructed_interface();
+        let (prototype, world) = (cx.new_prototype(id)?, cx.world.clone());
+        Ok(world.wrap_as(cx.vm, document, id, Some(prototype)))
+    })
+    .members(&[
+        Get("implementation", |cx| {
+            cx.cached("implementation", |cx| {
+                let owner = Owner(cx.this);
+                cx.create("DOMImplementation", owner)
+            })
+        }),
+        Get("URL", address),
+        Get("documentURI", address),
+        Get("compatMode", |cx| {
+            let node = cx.this_node()?;
+            let quirks = cx.world.document.borrow().kind(node).mode == Mode::Quirks;
+            cx.new_string(if quirks { "BackCompat" } else { "CSS1Compat" })
+        }),
+        Get("characterSet", character_set),
+        Get("charset", character_set),
+        Get("inputEncoding", character_set),
+        Get("contentType", |cx| {
+            let node = cx.this_node()?;
+            let kind = cx.world.info(node).content_type.borrow().clone();
+            cx.new_string(&kind)
+        }),
+        Get("doctype", |cx| {
+            let node = cx.this_node()?;
+            let found = {
+                let document = cx.world.document.borrow();
+                document.children(node).find(|n| matches!(document.data(*n), Some(NodeData::Doctype { .. })))
+            };
+            cx.wrap_opt(found)
+        }),
+        Get("documentElement", |cx| {
+            let node = cx.this_node()?;
+            let root = root_element(&cx.world.document.borrow(), node);
+            cx.wrap_opt(root)
+        }),
+        Get("scrollingElement", |cx| {
+            let node = cx.this_node()?;
+            let found = {
+                let document = cx.world.document.borrow();
+                if document.kind(node).mode == Mode::Quirks {
+                    body(&document, node)
+                } else {
+                    root_element(&document, node)
+                }
+            };
+            cx.wrap_opt(found)
+        }),
+        Method("getElementsByTagName", 1, element::by_tag_name),
+        Method("getElementsByTagNameNS", 2, element::by_tag_name_ns),
+        Method("getElementsByClassName", 1, element::by_class_name),
+        Method("getElementsByName", 1, |cx| {
+            let (node, name) = (cx.this_node()?, cx.string(0)?);
+            collection::live(cx, "NodeList", node, false, move |document, n| {
+                document
+                    .element(n)
+                    .is_some_and(|e| e.namespace == Namespace::Html && e.attr("name") == Some(&name))
+            })
+        }),
+        Method("createElement", 1, |cx| {
+            let (document, name) = (cx.this_node()?, cx.string(0)?);
+            if !names::is_element_name(&name) {
+                return cx.throw("InvalidCharacterError", &format!("'{name}' is not a valid element name"));
+            }
+            let kind = cx.world.document.borrow().kind(document);
+            let name = if kind.xml { name } else { name.to_ascii_lowercase() };
+            let is_xhtml = *cx.world.info(document).content_type.borrow() == "application/xhtml+xml";
+            let namespace = if !kind.xml || is_xhtml { Namespace::Html } else { Namespace::None };
+            let data = Element { name, namespace, ..Element::default() };
+            let node = mutation::create_in(cx, document, NodeData::Element(data));
+            crate::html::custom_elements::create(cx, node)
+        }),
+        Method("createElementNS", 2, |cx| {
+            let (document, namespace, name) = (cx.this_node()?, cx.nullable_string(0)?, cx.string(1)?);
+            let node = create_element_ns(cx, document, namespace, &name)?;
+            crate::html::custom_elements::create(cx, node)
+        }),
+        Method("createDocumentFragment", 0, |cx| {
+            let document = cx.this_node()?;
+            let node = mutation::create_in(cx, document, NodeData::Fragment);
+            cx.wrap(node)
+        }),
+        Method("createTextNode", 1, |cx| {
+            let (document, text) = (cx.this_node()?, cx.string(0)?);
+            let node = mutation::create_in(cx, document, NodeData::Text(text));
+            cx.wrap(node)
+        }),
+        Method("createCDATASection", 1, |cx| {
+            let (document, text) = (cx.this_node()?, cx.string(0)?);
+            if !cx.world.document.borrow().kind(document).xml {
+                return cx.throw("NotSupportedError", "HTML documents have no CDATA sections");
+            }
+            if text.contains("]]>") {
+                return cx.throw("InvalidCharacterError", "The text contains ']]>'");
+            }
+            let node = mutation::create_in(cx, document, NodeData::CData(text));
+            cx.wrap(node)
+        }),
+        Method("createComment", 1, |cx| {
+            let (document, text) = (cx.this_node()?, cx.string(0)?);
+            let node = mutation::create_in(cx, document, NodeData::Comment(text));
+            cx.wrap(node)
+        }),
+        Method("createProcessingInstruction", 2, |cx| {
+            let (document, target, data) = (cx.this_node()?, cx.string(0)?, cx.string(1)?);
+            if !spook_html::is_xml_name(&target) || data.contains("?>") {
+                return cx.throw("InvalidCharacterError", "The target or data is not valid");
+            }
+            let node = mutation::create_in(cx, document, NodeData::ProcessingInstruction { target, data });
+            cx.wrap(node)
+        }),
+        Method("importNode", 1, |cx| {
+            let (document, node) = (cx.this_node()?, cx.node(0)?);
+            if matches!(
+                cx.world.document.borrow().data(node),
+                Some(NodeData::Document(_) | NodeData::ShadowRoot { .. })
+            ) {
+                return cx.throw("NotSupportedError", "This node cannot be imported");
+            }
+            let deep = match cx.arg(1) {
+                Value::Object(options) => !cx.member_bool(Some(options), "selfOnly")?,
+                other => cx.vm.to_boolean(other),
+            };
+            let copy = mutation::clone(cx, node, document, deep);
+            cx.wrap_opt(copy)
+        }),
+        Method("adoptNode", 1, |cx| {
+            let (document, node) = (cx.this_node()?, cx.node(0)?);
+            let kind = super::node::node_type(cx.world.document.borrow().data(node));
+            if kind == 9 {
+                return cx.throw("NotSupportedError", "Documents cannot be adopted");
+            }
+            if matches!(cx.world.document.borrow().data(node), Some(NodeData::ShadowRoot { .. })) {
+                return cx.throw("HierarchyRequestError", "Shadow roots cannot be adopted");
+            }
+            mutation::adopt(cx, node, document);
+            Ok(cx.arg(0))
+        }),
+        Method("createAttribute", 1, |cx| {
+            let (document, name) = (cx.this_node()?, cx.string(0)?);
+            if !names::is_attribute_name(&name) {
+                return cx.throw("InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
+            }
+            let is_xml = cx.world.document.borrow().kind(document).xml;
+            let name = if is_xml { name } else { name.to_ascii_lowercase() };
+            let data = NodeData::Attribute { owner: None, attribute: Attribute::new(name, "") };
+            let node = mutation::create_in(cx, document, data);
+            cx.wrap(node)
+        }),
+        Method("createAttributeNS", 2, |cx| {
+            let (document, namespace, name) = (cx.this_node()?, cx.nullable_string(0)?, cx.string(1)?);
+            let (namespace, ..) = names::extract(cx, namespace, &name, false)?;
+            let attribute =
+                Attribute { name, value: String::new(), namespace: namespace.map(|n| n.as_str().into()) };
+            let node = mutation::create_in(cx, document, NodeData::Attribute { owner: None, attribute });
+            cx.wrap(node)
+        }),
+        Method("createEvent", 1, events::create_event),
+        Method("createRange", 0, |cx| {
+            let document = cx.this_node()?;
+            range::create(cx, (document, 0), (document, 0))
+        }),
+        Method("createNodeIterator", 1, traversal::create_node_iterator),
+        Method("createTreeWalker", 1, traversal::create_tree_walker),
+        // HTML
+        Attr(
+            "location",
+            |cx| {
+                let node = cx.this_node()?;
+                cx.world
+                    .window_for(node)
+                    .map_or(Ok(Value::Null), |window| crate::html::location::object(cx, &window))
+            },
+            |cx| {
+                let (node, address) = (cx.this_node()?, cx.string(0)?);
+                match cx.world.window_for(node) {
+                    Some(window) => crate::html::location::go(cx, &window, &address, false),
+                    None => Ok(Value::Undefined),
+                }
+            },
+        ),
+        Attr(
+            "domain",
+            |cx| {
+                let node = cx.this_node()?;
+                let url = cx.world.info(node).url.borrow().clone();
+                cx.new_string(url.host_str().unwrap_or(""))
+            },
+            |cx| cx.throw("SecurityError", "The domain cannot be changed"),
+        ),
+        Get("referrer", |cx| {
+            let node = cx.this_node()?;
+            let referrer = cx.world.info(node).referrer.borrow().clone();
+            cx.new_string(&referrer)
+        }),
+        Attr(
+            "cookie",
+            |cx| {
+                let node = cx.this_node()?;
+                let url = cx.world.info(node).url.borrow().clone();
+                let is_shown = cx.world.window_for(node).is_some();
+                let cookies = if is_shown { cx.world.embedder.cookies(&url) } else { String::new() };
+                cx.new_string(&cookies)
+            },
+            |cx| {
+                let (node, cookie) = (cx.this_node()?, cx.string(0)?);
+                let url = cx.world.info(node).url.borrow().clone();
+                if cx.world.window_for(node).is_some() {
+                    cx.world.embedder.set_cookie(&url, &cookie);
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("lastModified", |cx| {
+            let node = cx.this_node()?;
+            let time = cx.world.info(node).last_modified.borrow().clone();
+            cx.new_string(&time)
+        }),
+        Get("readyState", |cx| {
+            let node = cx.this_node()?;
+            let state = cx.world.info(node).ready.get();
+            cx.new_string(state.name())
+        }),
+        Attr("title", title, set_title),
+        Attr(
+            "dir",
+            |cx| {
+                let node = cx.this_node()?;
+                let root = html_element(&cx.world.document.borrow(), node);
+                let dir =
+                    root.and_then(|root| mutation::attr(cx, root, "dir")).map(|d| d.to_ascii_lowercase());
+                cx.new_string(dir.as_deref().filter(|d| matches!(*d, "ltr" | "rtl" | "auto")).unwrap_or(""))
+            },
+            |cx| {
+                let (node, dir) = (cx.this_node()?, cx.string(0)?);
+                let root = html_element(&cx.world.document.borrow(), node);
+                if let Some(root) = root {
+                    mutation::set_attr(cx, root, "dir", &dir);
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Attr(
+            "body",
+            |cx| {
+                let node = cx.this_node()?;
+                let body = body(&cx.world.document.borrow(), node);
+                cx.wrap_opt(body)
+            },
+            |cx| {
+                let (node, new) = (cx.this_node()?, cx.nullable_node(0)?);
+                let (old, root, is_body) = {
+                    let document = cx.world.document.borrow();
+                    let is_body = new.is_some_and(|n| {
+                        document.element(n).is_some_and(|e| e.is_html("body") || e.is_html("frameset"))
+                    });
+                    (body(&document, node), root_element(&document, node), is_body)
+                };
+                match (new.filter(|_| is_body), old, root) {
+                    (Some(new), Some(old), _) if new == old => {}
+                    (Some(new), Some(old), Some(root)) => mutation::replace(cx, root, new, old)?,
+                    (Some(new), None, Some(root)) => mutation::pre_insert(cx, root, new, None)?,
+                    _ => return cx.throw("HierarchyRequestError", "The body cannot be this"),
+                }
+                Ok(Value::Undefined)
+            },
+        ),
+        Get("head", |cx| {
+            let node = cx.this_node()?;
+            let head = head(&cx.world.document.borrow(), node);
+            cx.wrap_opt(head)
+        }),
+        Get("images", |cx| elements(cx, "images", |e| e.is_html("img"))),
+        Get("embeds", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
+        Get("plugins", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
+        Get("links", |cx| {
+            elements(cx, "links", |e| (e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
+        }),
+        Get("forms", |cx| elements(cx, "forms", |e| e.is_html("form"))),
+        Get("scripts", |cx| elements(cx, "scripts", |e| e.is_html("script"))),
+        Get("anchors", |cx| elements(cx, "anchors", |e| e.is_html("a") && e.attr("name").is_some())),
+        Get("applets", |cx| elements(cx, "applets", |_| false)),
+        Get("currentScript", |cx| {
+            let script = cx.world.scripts.current.get();
+            cx.wrap_opt(script)
+        }),
+        Get("defaultView", |cx| {
+            let node = cx.this_node()?;
+            Ok(cx.world.window_for(node).map_or(Value::Null, |w| w.global.into()))
+        }),
+        Attr("designMode", |cx| cx.new_string("off"), |_| Ok(Value::Undefined)),
+        Get("hidden", |_| Ok(Value::FALSE)),
+        Get("visibilityState", |cx| cx.new_string("visible")),
+        Method("hasFocus", 0, |cx| {
+            let node = cx.this_node()?;
+            Ok(cx.world.window_for(node).is_some().into())
+        }),
+        Get("activeElement", |cx| {
+            let node = cx.this_node()?;
+            let focused = focus::active_in(cx, node);
+            cx.wrap_opt(focused)
+        }),
+        Method("getSelection", 0, |cx| {
+            let node = cx.this_node()?;
+            if cx.world.window_for(node).is_none() {
+                return Ok(Value::Null);
+            }
+            cx.cached("selection", |cx| range::new_selection(cx, node))
+        }),
+        parsing::PARSE_UNSAFE,
+        Method("open", 0, parsing::document_open),
+        Method("close", 0, parsing::document_close),
+        Method("write", 0, |cx| parsing::document_write(cx, false)),
+        Method("writeln", 0, |cx| parsing::document_write(cx, true)),
+        Method("execCommand", 1, |_| Ok(Value::FALSE)),
+        Method("queryCommandEnabled", 1, |_| Ok(Value::FALSE)),
+        Method("queryCommandSupported", 1, |_| Ok(Value::FALSE)),
+        Method("elementFromPoint", 2, crate::cssom::view::element_from_point),
+        Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
+        Get("fullscreenElement", |_| Ok(Value::Null)),
+        Get("fullscreenEnabled", |_| Ok(Value::FALSE)),
+        Handler("onreadystatechange"),
+        Handler("onvisibilitychange"),
+        Handler("onselectionchange"),
+    ])
+    .mixins(&[parent_node::PARENT_NODE, parent_node::BY_ID, handlers::GLOBAL_HANDLERS])
+    .unscopable(&["append", "fullscreen", "prepend", "replaceChildren"]);
+
+fn address(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let url = cx.world.info(node).url.borrow().clone();
+    cx.new_string(url.as_str())
+}
+
+fn character_set(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let name = cx.world.info(node).encoding.borrow().clone();
+    cx.new_string(&name)
+}
+
+pub fn create_element_ns(
+    cx: &mut Cx,
+    document: NodeId,
+    namespace: Option<String>,
+    name: &str,
+) -> JsResult<NodeId> {
+    let (namespace, prefix, local) = names::extract(cx, namespace, name, true)?;
+    let data = Element {
+        name: local,
+        namespace: Namespace::from_uri(namespace.as_deref().unwrap_or("")),
+        prefix: prefix.map(|p| p.as_str().into()),
+        ..Element::default()
+    };
+    Ok(mutation::create_in(cx, document, NodeData::Element(data)))
+}
+
+/// The element that holds the title: <https://html.spec.whatwg.org/multipage/dom.html#document.title>
+pub fn title_element(document: &Document, node: NodeId) -> Option<NodeId> {
+    let root = root_element(document, node)?;
+    if document.element(root)?.namespace == Namespace::Svg {
+        let is_title = |e: &Element| e.namespace == Namespace::Svg && e.name == "title";
+        return document.children(root).find(|n| document.element(*n).is_some_and(is_title));
+    }
+    document.descendants(node).find(|n| document.element(*n).is_some_and(|e| e.is_html("title")))
+}
+
+fn title(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let text: String = {
+        let document = cx.world.document.borrow();
+        let title = title_element(&document, node);
+        title.map(|n| document.children(n).filter_map(|c| document.text(c)).collect()).unwrap_or_default()
+    };
+    cx.new_string(&text.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn set_title(cx: &mut Cx) -> JsResult {
+    let (node, value) = (cx.this_node()?, cx.string(0)?);
+    let (known, head, svg) = {
+        let document = cx.world.document.borrow();
+        let svg = root_element(&document, node)
+            .filter(|r| document.element(*r).is_some_and(|e| e.namespace == Namespace::Svg));
+        (title_element(&document, node), head(&document, node), svg)
+    };
+    let title = match (known, svg, head) {
+        (Some(title), ..) => title,
+        (None, Some(parent), _) | (None, None, Some(parent)) => {
+            let namespace = if svg.is_some() { Namespace::Svg } else { Namespace::Html };
+            let data = Element { name: "title".to_owned(), namespace, ..Element::default() };
+            let title = mutation::create_in(cx, node, NodeData::Element(data));
+            let before = svg.and_then(|_| cx.world.document.borrow().first_child(parent));
+            mutation::insert(cx, parent, title, before, true);
+            title
+        }
+        _ => return Ok(Value::Undefined),
+    };
+    mutation::set_text_content(cx, title, &value);
+    Ok(Value::Undefined)
+}

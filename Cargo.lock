@@ -1921,6 +1921,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spook-bindings"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "spook-css",
+ "spook-dom",
+ "spook-html",
+ "spook-js",
+ "url",
+]
+
+[[package]]
 name = "spook-browser"
 version = "0.1.0"
 dependencies = [
