@@ -39,7 +39,7 @@ intrinsics! {
     syntax_error_prototype, reference_error, reference_error_prototype, eval_error,
     eval_error_prototype, uri_error, uri_error_prototype, aggregate_error, aggregate_error_prototype,
     suppressed_error, suppressed_error_prototype, compile_error, compile_error_prototype, link_error,
-    link_error_prototype, runtime_error, runtime_error_prototype, regexp, regexp_prototype, regexp_exec, date,
+    link_error_prototype, runtime_error, runtime_error_prototype, suspend_error, suspend_error_prototype, regexp, regexp_prototype, regexp_exec, date,
     date_prototype, map, map_prototype, map_set, set, set_prototype, set_add, weak_map,
     weak_map_prototype, weak_set, weak_set_prototype, weak_ref, weak_ref_prototype,
     finalization_registry, finalization_registry_prototype, promise, promise_prototype, promise_then,

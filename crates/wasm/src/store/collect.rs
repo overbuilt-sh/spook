@@ -2,6 +2,7 @@
 //! ours alive and ours keep its, so both are marked in one go.
 
 use super::{Contents, Extern, Func, FunctionKind, Global, InstanceId, Memory, Ref, Store, Table, Tag};
+use crate::exec::{Frame, Suspension};
 use crate::types::{Composite, Storage, ValType};
 
 /// Something in use. The host adds what it keeps along with it.
@@ -54,6 +55,13 @@ fn reference(bits: u64, work: &mut Vec<Reached>) {
     work.extend(Reached::from_bits(bits));
 }
 
+fn running<'a>(frames: impl Iterator<Item = &'a Frame>, slots: &[u64]) -> Vec<Reached> {
+    let instances = frames.map(|frame| frame.instance).filter(|instance| *instance != u32::MAX);
+    let mut work: Vec<_> = instances.map(|instance| Reached::Instance(InstanceId(instance))).collect();
+    slots.iter().for_each(|bits| reference(*bits, &mut work));
+    work
+}
+
 impl Store {
     /// Marks something and all it refers to. Calls `visit` with each thing not
     /// marked before, except that what belongs to the host may come again.
@@ -70,16 +78,16 @@ impl Store {
 
     /// Marks what running code uses.
     pub fn mark_stack(&mut self, visit: Visit) {
-        let mut work = Vec::new();
         let frames = self.frames.iter().chain(self.activations.iter().map(|a| &a.caller));
-        for frame in frames.chain([&self.current]) {
-            if frame.instance != u32::MAX {
-                work.push(Reached::Instance(InstanceId(frame.instance)));
-            }
-        }
-        for bits in &self.stack[..self.top.min(self.stack.len())] {
-            reference(*bits, &mut work);
-        }
+        let slots = &self.stack[..self.top.min(self.stack.len())];
+        let work = running(frames.chain([&self.current]), slots);
+        self.trace(work, visit);
+    }
+
+    /// Marks what code will use that was set aside.
+    pub fn mark_suspension(&mut self, suspension: &Suspension, visit: Visit) {
+        let work = running(suspension.frames.iter().chain([&suspension.current]), &suspension.slots);
+        self.marked += suspension.size();
         self.trace(work, visit);
     }
 

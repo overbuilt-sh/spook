@@ -29,6 +29,7 @@ pub enum ErrorKind {
     Compile,
     Link,
     Runtime,
+    Suspend,
 }
 
 /// Stack frames listed in an error's `stack`.
@@ -50,6 +51,7 @@ impl Vm {
             ErrorKind::Compile => intrinsics.compile_error_prototype,
             ErrorKind::Link => intrinsics.link_error_prototype,
             ErrorKind::Runtime => intrinsics.runtime_error_prototype,
+            ErrorKind::Suspend => intrinsics.suspend_error_prototype,
         }
     }
 

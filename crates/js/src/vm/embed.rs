@@ -90,18 +90,20 @@ impl Vm {
             "CompileError" => ErrorKind::Compile,
             "LinkError" => ErrorKind::Link,
             "RuntimeError" => ErrorKind::Runtime,
+            "SuspendError" => ErrorKind::Suspend,
             _ => ErrorKind::Error,
         };
         self.new_error(kind, message)
     }
 
     /// The constructors of the errors that only WebAssembly has.
-    pub fn wasm_errors(&self) -> [(&'static str, ObjectId); 3] {
+    pub fn wasm_errors(&self) -> [(&'static str, ObjectId); 4] {
         let intrinsics = self.intrinsics();
         [
             ("CompileError", intrinsics.compile_error),
             ("LinkError", intrinsics.link_error),
             ("RuntimeError", intrinsics.runtime_error),
+            ("SuspendError", intrinsics.suspend_error),
         ]
     }
 
@@ -590,6 +592,11 @@ impl Vm {
     /// A pending promise for the host to settle with `settle_promise`.
     pub fn new_host_promise(&mut self) -> ObjectId {
         self.new_promise()
+    }
+
+    /// What `await` makes of a value: the value itself if it is a promise.
+    pub fn promise_for(&mut self, value: Value) -> JsResult<ObjectId> {
+        self.promise_resolve(self.intrinsics().promise, value)
     }
 
     pub fn settle_promise(&mut self, promise: ObjectId, result: Result<Value, Value>) {

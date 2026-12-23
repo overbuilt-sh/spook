@@ -2,7 +2,7 @@
 //! <https://webassembly.github.io/spec/js-api/#exported-functions>
 
 use super::value::{any_bits, check_visible, to_script, to_wasm};
-use super::{Exported, HostKind, Machine, error, esm, exception, memory, strings, throw};
+use super::{Exported, HostFunction, HostKind, Machine, error, esm, exception, memory, strings, throw};
 use spook_js::{Call, Error, JsResult, ObjectId, Value, Vm};
 use spook_wasm::{AtomicKind, AtomicWait, Func, FuncType, Outcome, Reached, Trap};
 use std::rc::Rc;
@@ -42,6 +42,20 @@ pub fn new_function(vm: &mut Vm, machine: &Rc<Machine>, func: Func, name: &str, 
 
 /// <https://webassembly.github.io/spec/js-api/#call-an-exported-function>
 fn call_exported(vm: &mut Vm, machine: &Rc<Machine>, func: Func, ty: &FuncType, call: &Call) -> JsResult {
+    call_with(vm, machine, func, ty, call, false)?;
+    results(vm, machine, ty)
+}
+
+/// Calls a function with what a script gave. Returns what it waits for if it
+/// is not done, which only happens if that is allowed.
+pub fn call_with(
+    vm: &mut Vm,
+    machine: &Rc<Machine>,
+    func: Func,
+    ty: &FuncType,
+    call: &Call,
+    can_suspend: bool,
+) -> JsResult<Option<Awaited>> {
     check_visible(vm, &ty.params)?;
     check_visible(vm, &ty.results)?;
     // Most have few parameters.
@@ -56,7 +70,12 @@ fn call_exported(vm: &mut Vm, machine: &Rc<Machine>, func: Func, ty: &FuncType, 
     for (index, (argument, ty)) in arguments.iter_mut().zip(&ty.params).enumerate() {
         *argument = to_wasm(vm, machine, call.arg(vm, index), *ty)?;
     }
-    run(vm, machine, func, arguments)?;
+    let outcome = machine.store.borrow_mut().call(func, arguments);
+    go_on(vm, machine, outcome, can_suspend)
+}
+
+/// What the function that just returned left, for scripts.
+pub fn results(vm: &mut Vm, machine: &Rc<Machine>, ty: &FuncType) -> JsResult {
     let result = |vm: &mut Vm, bits: u64, ty| to_script(vm, machine, bits, ty);
     match &*ty.results {
         [] => Ok(Value::Undefined),
@@ -75,8 +94,24 @@ fn call_exported(vm: &mut Vm, machine: &Rc<Machine>, func: Func, ty: &FuncType, 
 /// Runs a function to its end, with everything it asks for on the way. The
 /// store has the results after.
 pub fn run(vm: &mut Vm, machine: &Rc<Machine>, func: Func, arguments: &[u64]) -> JsResult<()> {
+    let outcome = machine.store.borrow_mut().call(func, arguments);
+    go_on(vm, machine, outcome, false).map(drop)
+}
+
+/// Why an activation is set aside.
+pub struct Awaited {
+    pub promise: ObjectId,
+    /// The function that returned the promise.
+    pub function: Rc<HostFunction>,
+}
+
+pub fn go_on(
+    vm: &mut Vm,
+    machine: &Rc<Machine>,
+    mut outcome: Outcome,
+    can_suspend: bool,
+) -> JsResult<Option<Awaited>> {
     let values = vm.value_count();
-    let mut outcome = machine.store.borrow_mut().call(func, arguments);
     loop {
         if machine.store.borrow().has_grown() {
             memory::refresh_grown(vm, machine);
@@ -85,10 +120,10 @@ pub fn run(vm: &mut Vm, machine: &Rc<Machine>, func: Func, arguments: &[u64]) ->
             esm::refresh_exports(vm, machine);
         }
         let result = match outcome {
-            Outcome::Done => return Ok(()),
+            Outcome::Done => return Ok(None),
             Outcome::Trap(trap) => return Err(trap_error(vm, trap)),
             Outcome::Exception(bits) => return Err(exception::to_error(vm, machine, bits)),
-            Outcome::Call { func, id } => call_host(vm, machine, func, id as u32),
+            Outcome::Call { func, id } => call_host(vm, machine, func, id as u32, can_suspend),
             Outcome::Atomic(wait) => wait_or_notify(vm, machine, wait).map(|bits| Answer::Slot(bits.into())),
             Outcome::Collect => {
                 machine.collect(vm);
@@ -96,33 +131,43 @@ pub fn run(vm: &mut Vm, machine: &Rc<Machine>, func: Func, arguments: &[u64]) ->
             }
             Outcome::Interrupt => vm.check_budget().map(|()| Answer::GoOn),
         };
+        if let Ok(Answer::Wait(awaited)) = result {
+            return Ok(Some(awaited));
+        }
         if result.is_ok() {
             // What the script made is in the store now, or garbage.
             vm.forget_values(values);
         }
-        let mut store = machine.store.borrow_mut();
-        outcome = match result {
-            Ok(Answer::GoOn) => store.resume(),
-            Ok(Answer::Slot(bits)) => store.finish_call(&[bits]),
-            Ok(Answer::Slots(slots)) => store.finish_call(&slots),
-            Ok(Answer::Throw(bits)) => store.throw(bits),
-            Err(error) => {
-                store.abandon();
-                return Err(error);
-            }
-        };
+        outcome = give(machine, result)?;
     }
 }
 
+/// Tells the interpreter what it asked for.
+pub fn give(machine: &Machine, answer: JsResult<Answer>) -> JsResult<Outcome> {
+    let mut store = machine.store.borrow_mut();
+    Ok(match answer {
+        Ok(Answer::GoOn | Answer::Wait(_)) => store.resume(),
+        Ok(Answer::Slot(bits)) => store.finish_call(&[bits]),
+        Ok(Answer::Slots(slots)) => store.finish_call(&slots),
+        Ok(Answer::Throw(bits)) => store.throw(bits),
+        Err(error) => {
+            store.abandon();
+            return Err(error);
+        }
+    })
+}
+
 /// What the interpreter goes on with.
-enum Answer {
+pub enum Answer {
     GoOn,
     Slot(u64),
     Slots(Vec<u64>),
     Throw(u64),
+    /// Nothing yet: the activation has to be set aside.
+    Wait(Awaited),
 }
 
-fn trap_error(vm: &mut Vm, trap: Trap) -> Error {
+pub fn trap_error(vm: &mut Vm, trap: Trap) -> Error {
     match trap {
         // The same as for a script that calls itself too often.
         Trap::StackOverflow => error(vm, "RangeError", "Maximum call stack size exceeded"),
@@ -131,7 +176,7 @@ fn trap_error(vm: &mut Vm, trap: Trap) -> Error {
 }
 
 /// An error ends the activation; exceptions that code may catch do not.
-fn call_host(vm: &mut Vm, machine: &Rc<Machine>, func: Func, id: u32) -> JsResult<Answer> {
+fn call_host(vm: &mut Vm, machine: &Rc<Machine>, func: Func, id: u32, can_suspend: bool) -> JsResult<Answer> {
     // The arguments are on the store's stack, so nothing gets lost.
     vm.give_way()?;
     let function = Rc::clone(&machine.functions.borrow()[id]);
@@ -145,10 +190,30 @@ fn call_host(vm: &mut Vm, machine: &Rc<Machine>, func: Func, id: u32) -> JsResul
                 Err(message) => throw(vm, "RuntimeError", message),
             };
         }
-        HostKind::Script(script) => script,
+        HostKind::Script(script) | HostKind::Suspending(script) => script,
     };
+    let is_suspending = matches!(function.kind, HostKind::Suspending(_));
+    catch(vm, machine, |vm| {
+        if is_suspending && !can_suspend {
+            return throw(vm, "SuspendError", "Only code called through WebAssembly.promising can wait");
+        }
+        let result = call_script(vm, machine, func, script, &function.ty)?;
+        if is_suspending {
+            let promise = vm.promise_for(result)?;
+            return Ok(Answer::Wait(Awaited { promise, function: Rc::clone(&function) }));
+        }
+        returned(vm, machine, result, &function.ty)
+    })
+}
+
+/// Runs something for a function that code called, which gets the exceptions.
+pub fn catch(
+    vm: &mut Vm,
+    machine: &Rc<Machine>,
+    f: impl FnOnce(&mut Vm) -> JsResult<Answer>,
+) -> JsResult<Answer> {
     let held = machine.held.borrow().len();
-    let result = call_script(vm, machine, func, script, &function.ty);
+    let result = f(vm);
     machine.held.borrow_mut().truncate(held);
     match result {
         Err(Error::Exception(value)) => Ok(Answer::Throw(exception::from_script(vm, machine, value))),
@@ -157,19 +222,18 @@ fn call_host(vm: &mut Vm, machine: &Rc<Machine>, func: Func, id: u32) -> JsResul
 }
 
 /// <https://webassembly.github.io/spec/js-api/#run-a-host-function>
-fn call_script(
-    vm: &mut Vm,
-    machine: &Rc<Machine>,
-    func: Func,
-    script: Value,
-    ty: &FuncType,
-) -> JsResult<Answer> {
+fn call_script(vm: &mut Vm, machine: &Rc<Machine>, func: Func, script: Value, ty: &FuncType) -> JsResult {
     check_visible(vm, &ty.params)?;
     check_visible(vm, &ty.results)?;
     let slots = machine.store.borrow().arguments(func).to_vec();
     let arguments: Vec<Value> =
         slots.into_iter().zip(&ty.params).map(|(bits, ty)| to_script(vm, machine, bits, *ty)).collect();
-    let result = vm.call(script, Value::Undefined, &arguments)?;
+    vm.call(script, Value::Undefined, &arguments)
+}
+
+/// What a script returned, for the code that called it.
+/// <https://webassembly.github.io/spec/js-api/#coerce-a-javascript-return>
+pub fn returned(vm: &mut Vm, machine: &Rc<Machine>, result: Value, ty: &FuncType) -> JsResult<Answer> {
     match &*ty.results {
         [] => Ok(Answer::Slots(Vec::new())),
         [ty] => Ok(Answer::Slot(to_wasm(vm, machine, result, *ty)?)),
@@ -212,12 +276,12 @@ impl Machine {
     pub fn import_script(
         self: &Rc<Self>,
         vm: &mut Vm,
-        function: Value,
+        kind: HostKind,
         ty: spook_wasm::TypeId,
         index: u32,
     ) -> Func {
         let signature = self.store.borrow().types().func(ty).cloned().unwrap_or_default();
-        let id = self.add_function(vm, HostKind::Script(function), signature, index);
+        let id = self.add_function(vm, kind, signature, index);
         self.store.borrow_mut().new_host_function_of(ty, id)
     }
 

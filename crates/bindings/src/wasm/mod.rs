@@ -16,6 +16,7 @@ mod memory;
 mod module;
 mod namespace;
 mod strings;
+mod suspend;
 mod table;
 mod value;
 
@@ -25,6 +26,7 @@ pub use instance::INSTANCE;
 pub use memory::{MEMORY, resize};
 pub use module::{MODULE, ModuleState};
 pub use namespace::install;
+pub use suspend::SUSPENDING;
 pub use table::TABLE;
 
 use crate::webidl::{Cx, Platform, State};
@@ -45,8 +47,10 @@ pub struct HostFunction {
 }
 
 #[derive(Clone, Copy)]
-enum HostKind {
+pub enum HostKind {
     Script(Value),
+    /// A script that returns a promise to wait for.
+    Suspending(Value),
     Builtin(Builtin),
 }
 
@@ -125,7 +129,8 @@ impl Machine {
                 Reached::Host(id) => {
                     let id = id as u32;
                     if functions.mark(id, mark)
-                        && let HostKind::Script(function) = functions[id].kind
+                        && let HostKind::Script(function) | HostKind::Suspending(function) =
+                            functions[id].kind
                     {
                         tracer.value(function);
                     }

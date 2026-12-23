@@ -3,6 +3,7 @@
 use super::global::GlobalState;
 use super::memory::MemoryState;
 use super::module::ModuleState;
+use super::suspend::SuspendingState;
 use super::table::TableState;
 use super::value::{func_of, to_wasm};
 use super::{
@@ -112,12 +113,16 @@ fn to_extern(cx: &mut Cx, value: Value, ty: ExternType, index: u32) -> Result<Ex
     let machine = cx.world.wasm.clone();
     Ok(match ty {
         ExternType::Func(ty) => {
+            if let Some(state) = state_of::<SuspendingState>(cx.vm, value) {
+                let kind = HostKind::Suspending(state.function);
+                return Ok(Extern::Func(machine.import_script(cx.vm, kind, ty, index)));
+            }
             if !cx.vm.is_function(value) {
                 return Err(Failure::Kind("is not a function"));
             }
             match func_of(cx.vm, value) {
                 Some(func) => Extern::Func(func),
-                None => Extern::Func(machine.import_script(cx.vm, value, ty, index)),
+                None => Extern::Func(machine.import_script(cx.vm, HostKind::Script(value), ty, index)),
             }
         }
         ExternType::Global(ty) => match state_of::<GlobalState>(cx.vm, value) {

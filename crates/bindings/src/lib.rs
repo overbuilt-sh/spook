@@ -281,5 +281,6 @@ const INTERFACES: &[&Interface] = &[
     &wasm::GLOBAL,
     &wasm::TAG,
     &wasm::EXCEPTION,
+    &wasm::SUSPENDING,
     &window::WINDOW,
 ];

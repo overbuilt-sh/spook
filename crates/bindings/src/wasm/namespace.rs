@@ -4,7 +4,7 @@
 use super::exception::tag_object;
 use super::instance::{import_object, instantiate_later};
 use super::module::{ModuleState, Options, compile, options, source};
-use super::{esm, function, state_of};
+use super::{esm, function, state_of, suspend};
 use crate::fetch::body::settle;
 use crate::fetch::headers;
 use crate::fetch::response::ResponseState;
@@ -38,6 +38,7 @@ const OPERATIONS: &[(&str, bool, Op)] = &[
         compile_later(cx, bytes, options, promise.into(), Some(object));
         Ok(promise.into())
     }),
+    ("promising", false, suspend::promising),
     ("namespaceInstance", false, esm::namespace_instance),
     ("compileStreaming", true, |cx| {
         let options = options(cx, 1)?;

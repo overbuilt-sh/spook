@@ -349,3 +349,58 @@ fn modules_import_each_other() {
     }
     STRESS.set(0);
 }
+
+/// Adds what it waits for to a field of an object only it knows.
+const SUM: &str = r#"(module
+    (type $box (struct (field (mut i32))))
+    (import "m" "next" (func $next (param i32) (result i32)))
+    (import "m" "tag" (tag $tag (param externref)))
+    (func $add (param $sum (ref $box)) (param $i i32)
+        (struct.set $box 0 (local.get $sum)
+            (i32.add (struct.get $box 0 (local.get $sum)) (call $next (local.get $i)))))
+    (func (export "sum") (param $n i32) (result i32 externref)
+        (local $sum (ref $box))
+        (local.set $sum (struct.new $box (i32.const 0)))
+        (block $caught (result externref)
+            (try_table (catch $tag $caught)
+                (loop $again
+                    (call $add (local.get $sum) (local.get $n))
+                    (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+            (ref.null extern))
+        (local.set 2 (struct.new $box (struct.get $box 0 (local.get $sum))))
+        (drop (local.tee $e))
+        (struct.get $box 0 (local.get $sum))
+        (local.get $e)))"#;
+
+#[test]
+fn code_waits_for_promises() {
+    let source = SUM.replace("(local $sum (ref $box))", "(local $sum (ref $box)) (local $e externref)");
+    let source = source.replace("(local.set 2 (struct.new $box (struct.get $box 0 (local.get $sum))))", "");
+    for stress in [0, 1, 7] {
+        STRESS.set(stress);
+        let mut page = Page::new("<!doctype html>", &[]);
+        let script = format!(
+            "const pause = () => new Promise(done => setTimeout(done));
+            const next = new WebAssembly.Suspending(async i => {{
+                await pause();
+                if (i == 100) throw {{ i }};
+                return i;
+            }});
+            const module = new WebAssembly.Module({});
+            const make = () => new WebAssembly.Instance(module, {{ m: {{ next, tag: WebAssembly.JSTag }} }});
+            const sum = WebAssembly.promising(make().exports.sum);
+            (async () => {{
+                // They take turns.
+                const all = await Promise.all([sum(3), sum(10), sum(101), sum(1)]);
+                // Without a promise to return, waiting is an error, which the code catches.
+                const [, error] = make().exports.sum(1);
+                console.log(all.map(([n, e]) => n + (e ? '!' + e.i : '')).join(), error.name);
+                // Nothing goes on with this one.
+                WebAssembly.promising(make().exports.sum)(1);
+            }})();",
+            bytes(&source)
+        );
+        assert_eq!(page.run(&script), "6,55,101!100,1 SuspendError");
+    }
+    STRESS.set(0);
+}

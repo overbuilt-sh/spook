@@ -8,11 +8,14 @@ mod aggregate;
 mod atomic;
 mod bulk;
 mod interpret;
+mod suspend;
 mod unwind;
 mod vector;
 
 use std::fmt;
 use std::rc::Rc;
+
+pub use suspend::Suspension;
 
 use crate::store::{Func, FunctionKind, InstanceId, Ref, Store, Value};
 use crate::types::slots;

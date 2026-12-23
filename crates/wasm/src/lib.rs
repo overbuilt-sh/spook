@@ -14,7 +14,7 @@ mod reader;
 mod store;
 mod types;
 
-pub use exec::{AtomicKind, AtomicWait, Outcome, Trap};
+pub use exec::{AtomicKind, AtomicWait, Outcome, Suspension, Trap};
 pub use module::{Export, Import, Kind, Module};
 pub use reader::CompileError;
 pub use store::*;

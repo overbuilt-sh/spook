@@ -70,6 +70,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     native_error!("CompileError", 1, compile_error, compile_error_prototype, 0, hidden_constructor);
     native_error!("LinkError", 1, link_error, link_error_prototype, 0, hidden_constructor);
     native_error!("RuntimeError", 1, runtime_error, runtime_error_prototype, 0, hidden_constructor);
+    native_error!("SuspendError", 1, suspend_error, suspend_error_prototype, 0, hidden_constructor);
 }
 
 fn finish(vm: &mut Vm, name: &'static str, prototype: ObjectId) {
