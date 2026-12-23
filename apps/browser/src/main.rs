@@ -13,13 +13,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, OwnedDisplayHandle};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 /// How far one arrow key press or wheel notch scrolls.
 const LINE: f32 = 40.0;
+/// Time between frames of an animation.
+const FRAME: Duration = Duration::from_millis(16);
 
 struct App {
     context: softbuffer::Context<OwnedDisplayHandle>,
@@ -29,6 +31,8 @@ struct App {
     cursor: (f32, f32),
     /// When the title bar was last pressed.
     grabbed: Option<Instant>,
+    /// When to draw the next frame of an animation.
+    next_frame: Option<Instant>,
     pixels: Vec<u8>,
     error: Option<Box<dyn Error>>,
 }
@@ -59,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         modifiers: ModifiersState::empty(),
         cursor: (0.0, 0.0),
         grabbed: None,
+        next_frame: None,
         pixels: Vec::new(),
         error: None,
     };
@@ -201,6 +206,7 @@ impl App {
             Key::Named(NamedKey::Space) if self.modifiers.shift_key() => self.scroll(-page),
             Key::Named(NamedKey::PageDown | NamedKey::Space) => self.scroll(page),
             Key::Named(NamedKey::PageUp) => self.scroll(-page),
+            Key::Named(NamedKey::Escape) => self.run(Command::Stop, event_loop),
             Key::Named(NamedKey::Home) => self.scroll(f32::MIN),
             Key::Named(NamedKey::End) => self.scroll(f32::MAX),
             _ => {}
@@ -225,6 +231,24 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            self.next_frame = None;
+            self.redraw();
+        }
+    }
+
+    /// Keeps the progress line moving, and otherwise sleeps.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(if self.browser.page().is_loading() {
+            // Other events in the meantime must not put the frame off.
+            ControlFlow::WaitUntil(*self.next_frame.get_or_insert_with(|| Instant::now() + FRAME))
+        } else {
+            self.next_frame = None;
+            ControlFlow::Wait
+        });
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -240,8 +264,16 @@ impl ApplicationHandler for App {
                 let Some(view) = &self.view else { return };
                 let position = position.to_logical::<f32>(view.window.scale_factor());
                 self.cursor = (position.x, position.y);
-                let clickable = self.browser.is_clickable(position.x, position.y);
+                let (changed, clickable) = self.browser.hover(position.x, position.y);
                 view.window.set_cursor(if clickable { CursorIcon::Pointer } else { CursorIcon::Default });
+                if changed {
+                    self.redraw();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if self.browser.hovered.take().is_some() {
+                    self.redraw();
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let (x, y) = self.cursor;

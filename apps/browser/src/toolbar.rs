@@ -2,7 +2,7 @@
 //! Clicks are matched to commands by element id.
 
 use crate::browser::{Browser, Command, HEADER_HEIGHT, MARGIN, RADIUS};
-use spook_engine::Page;
+use spook_engine::{Page, Url};
 use std::fmt::Write;
 
 const LOGO: &str = include_str!("../assets/spook.svg");
@@ -35,6 +35,9 @@ const STYLE: &str = "\
     .title{flex:1;min-width:0}\
     .icon{width:30px;height:28px;display:flex;align-items:center;justify-content:center;color:#55555a;flex:none}\
     .off{color:#c9c9cd}\
+    .hover{background:#ececef;border-radius:8px}\
+    .tab.hover{background:#e6e6ea;border-color:#e6e6ea;border-radius:16px}\
+    .field.hover{background:#ececef;border-color:#ececef;border-radius:14px}\
     .icon svg{width:16px;height:16px}\
     .close{width:18px;height:18px;color:#a2a2a8}\
     .close svg{width:10px;height:10px}\
@@ -70,6 +73,10 @@ pub fn new_tab() -> String {
     )
 }
 
+fn hover(hovered: bool) -> &'static str {
+    if hovered { " hover" } else { "" }
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
@@ -88,7 +95,11 @@ fn tail(text: &str, limit: usize) -> String {
 }
 
 fn host(page: &Page) -> &str {
-    page.url().and_then(|u| u.host_str()).map_or("", |h| h.strip_prefix("www.").unwrap_or(h))
+    host_of(page.url())
+}
+
+fn host_of(url: Option<&Url>) -> &str {
+    url.and_then(|u| u.host_str()).map_or("", |h| h.strip_prefix("www.").unwrap_or(h))
 }
 
 /// A page's icon: the logo for our own pages, or a colored initial.
@@ -104,12 +115,13 @@ fn tile(page: &Page) -> String {
     format!("<div class=tile style='background:{color}'>{}</div>", initial.to_uppercase())
 }
 
-fn tab(html: &mut String, page: &Page, index: usize, active: bool, width: f32) {
+fn tab(html: &mut String, page: &Page, index: usize, active: bool, width: f32, hovered: Option<Command>) {
     // Padding, icon and gap, then the same for the close button.
     let used = 21.0 + 28.0 + if active { 26.0 } else { 0.0 };
     let room = ((width - used) / CHARACTER).max(0.0) as usize;
     let title = match page.title() {
-        _ if page.is_loading() => "Loading…",
+        // The old title stays until there is a new one.
+        _ if page.is_loading() && page.url().is_none() => "Loading…",
         "" if host(page).is_empty() => "Untitled",
         "" => host(page),
         title => title,
@@ -119,7 +131,11 @@ fn tab(html: &mut String, page: &Page, index: usize, active: bool, width: f32) {
     let left = room.saturating_sub(short.chars().count() + 1);
     let host = Some(host(page)).filter(|h| !h.is_empty() && *h != title && h.chars().count() <= left);
     let host = host.map(|h| format!(" <i>{}</i>", escape(h))).unwrap_or_default();
-    let class = if active { "row tab active" } else { "row tab" };
+    let class = match hovered {
+        _ if active => "row tab active",
+        Some(Command::SelectTab(tab)) if tab == index => "row tab hover",
+        _ => "row tab",
+    };
     let _ = write!(
         html,
         "<div class='{class}' id=tab-{index} style='width:{MAX_TAB_WIDTH}px'>{}<div class=title>{}{host}</div>",
@@ -127,7 +143,12 @@ fn tab(html: &mut String, page: &Page, index: usize, active: bool, width: f32) {
         escape(&short),
     );
     if active {
-        let _ = write!(html, "<div class='icon close' id=close-{index}>{}</div>", icon(CROSS));
+        let _ = write!(
+            html,
+            "<div class='icon close{}' id=close-{index}>{}</div>",
+            hover(hovered == Some(Command::CloseTab(index))),
+            icon(CROSS)
+        );
     }
     html.push_str("</div>");
 }
@@ -154,9 +175,14 @@ pub fn html(browser: &Browser) -> String {
             let beside_active = index == browser.active || index - 1 == browser.active;
             let _ = write!(html, "<div class='rule{}'></div>", if beside_active { " gap" } else { "" });
         }
-        tab(&mut html, page, index, index == browser.active, tab_width);
+        tab(&mut html, page, index, index == browser.active, tab_width, browser.hovered);
     }
-    let _ = write!(html, "</div><div class='icon push' id=new>{}</div></div>", icon(PLUS));
+    let _ = write!(
+        html,
+        "</div><div class='icon push{}' id=new>{}</div></div>",
+        hover(browser.hovered == Some(Command::NewTab)),
+        icon(PLUS)
+    );
 
     // The pane: a header with the controls. The page is drawn over the rest.
     let page = &browser.tabs[browser.active];
@@ -167,15 +193,22 @@ pub fn html(browser: &Browser) -> String {
         (height - bar.height - MARGIN).max(0.0),
     );
     let mut button = |id: &str, paths: &str, enabled: bool| {
-        let class = if enabled { "icon" } else { "icon off" };
-        let _ = write!(html, "<div class='{class}' id={id}>{}</div>", icon(paths));
+        let class = if enabled { hover(browser.hovered == command(id)) } else { " off" };
+        let _ = write!(html, "<div class='icon{class}' id={id}>{}</div>", icon(paths));
     };
     button("back", BACK, page.can_go_back());
     button("forward", FORWARD, page.can_go_forward());
-    button("reload", RELOAD, page.url().is_some());
+    if page.is_loading() {
+        button("stop", CROSS, true);
+    } else {
+        button("reload", RELOAD, page.url().is_some());
+    }
     let field_width = (width - 2.0 * MARGIN - 18.0 - 2.0 * 92.0).clamp(0.0, MAX_FIELD_WIDTH);
     let room = ((field_width - 30.0) / (CHARACTER + 0.3)).max(0.0) as usize;
-    let focused = if browser.editing.is_some() { " focused" } else { "" };
+    let focused = match browser.editing {
+        Some(_) => " focused",
+        None => hover(browser.hovered == Some(Command::EditAddress)),
+    };
     // An empty side of the same width keeps the field in the middle.
     let _ = write!(
         html,
@@ -188,7 +221,9 @@ pub fn html(browser: &Browser) -> String {
 
 fn address(browser: &Browser, page: &Page, limit: usize) -> String {
     const CARET: &str = "<div class=caret></div>";
-    match (&browser.editing, page.url()) {
+    // Show where a navigation is going as soon as it starts.
+    let url = page.loading().map(|(url, _)| url).or(page.url());
+    match (&browser.editing, url) {
         (Some(edit), _) if edit.text.is_empty() => format!("{CARET}<i>Type an address</i>"),
         (Some(edit), _) if edit.selected => {
             format!("<b class=selected>{}</b>", escape(&shorten(&edit.text, limit)))
@@ -197,8 +232,8 @@ fn address(browser: &Browser, page: &Page, limit: usize) -> String {
         (None, None) => "<i>Type an address</i>".to_owned(),
         // The path only shows while editing.
         (None, Some(url)) => {
-            let insecure = if url.scheme() == "http" { "<i>Not secure  </i>" } else { "" };
-            let name = match host(page) {
+            let insecure = if url.scheme() == "http" { "<i style='margin-right:6px'>Not secure</i>" } else { "" };
+            let name = match host_of(Some(url)) {
                 "" => url.path_segments().and_then(|mut s| s.next_back()).unwrap_or(url.as_str()),
                 host => host,
             };
@@ -213,6 +248,7 @@ pub fn command(id: &str) -> Option<Command> {
         "back" => Command::Back,
         "forward" => Command::Forward,
         "reload" => Command::Reload,
+        "stop" => Command::Stop,
         "address" => Command::EditAddress,
         _ => {
             let (kind, index) = id.split_once('-')?;

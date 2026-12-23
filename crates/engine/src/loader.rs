@@ -19,7 +19,10 @@ pub fn load(url: &Url, initiator: Option<&Url>) -> Loaded {
         return parse("", Some(url.clone()));
     }
     match fetch(url, initiator) {
-        Ok(response) => parse(&to_html(&response), Some(response.url)),
+        Ok(response) => {
+            let loaded = parse(&to_html(&response), Some(response.url));
+            if needs_scripts(&loaded.document) { explain_scripts(loaded) } else { loaded }
+        }
         Err(error) => {
             let host = url.host_str().unwrap_or(url.as_str());
             let page = format!(
@@ -31,6 +34,46 @@ pub fn load(url: &Url, initiator: Option<&Url>) -> Loaded {
             parse(&page, Some(url.clone()))
         }
     }
+}
+
+/// Whether a page is empty until its scripts fill it in.
+fn needs_scripts(document: &Document) -> bool {
+    let mut scripts = false;
+    for node in document.descendants(document.root()) {
+        if let Some(element) = document.element(node) {
+            match element.name.as_str() {
+                "script" => scripts = true,
+                "img" | "svg" | "input" | "button" | "iframe" | "video" | "canvas" => return false,
+                _ => {}
+            }
+        } else if document.text(node).is_some_and(|t| !t.trim().is_empty()) {
+            let parent = document.parent(node).and_then(|p| document.element(p));
+            let hidden = ["script", "style", "title", "noscript", "template"];
+            if parent.is_none_or(|p| !hidden.contains(&p.name.as_str())) {
+                return false;
+            }
+        }
+    }
+    scripts
+}
+
+/// Stands in for a page that would otherwise be blank. Scripts are not
+/// supported yet.
+fn explain_scripts(loaded: Loaded) -> Loaded {
+    let title = loaded
+        .document
+        .descendants(loaded.document.root())
+        .find(|n| loaded.document.element(*n).is_some_and(|e| e.name == "title"))
+        .map(|n| loaded.document.text_content(n))
+        .unwrap_or_default();
+    let host = loaded.url.as_ref().and_then(Url::host_str).unwrap_or("This page");
+    let page = format!(
+        "<title>{}</title><style>{ERROR_STYLE}</style><h1>This page needs JavaScript</h1>\
+         <p>{} loaded, but it is empty until its scripts run, and Spook can’t run scripts yet.</p>",
+        escape(&title),
+        escape(host),
+    );
+    parse(&page, loaded.url)
 }
 
 const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 24px;\

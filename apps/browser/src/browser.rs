@@ -3,6 +3,7 @@
 use crate::title_bar::TitleBar;
 use crate::toolbar;
 use spook_engine::{Page, Waker, parse_address};
+use std::time::Duration;
 
 /// Space around the pane that holds the page, and the radius of its corners.
 pub const MARGIN: f32 = 8.0;
@@ -16,6 +17,8 @@ pub struct Browser {
     pub active: usize,
     /// What is in the address bar, while it has focus.
     pub editing: Option<Edit>,
+    /// The control under the cursor.
+    pub hovered: Option<Command>,
     /// Everything but the page, as HTML and as the pixels it was last drawn to.
     toolbar: Page,
     toolbar_html: String,
@@ -68,6 +71,7 @@ pub enum Command {
     Back,
     Forward,
     Reload,
+    Stop,
     EditAddress,
 }
 
@@ -81,6 +85,7 @@ impl Browser {
             tabs: vec![first],
             active: 0,
             editing: None,
+            hovered: None,
             toolbar_html: String::new(),
             toolbar_pixels: Vec::new(),
             toolbar_scale: 0.0,
@@ -160,6 +165,7 @@ impl Browser {
             Command::Back => self.page().go_back(),
             Command::Forward => self.page().go_forward(),
             Command::Reload => self.page().reload(),
+            Command::Stop => self.page().stop(),
             Command::EditAddress => {
                 let text = self.page().url().map(ToString::to_string).unwrap_or_default();
                 self.editing = Some(Edit { selected: !text.is_empty(), text });
@@ -193,27 +199,33 @@ impl Browser {
         y < self.title_bar.height && self.control_at(x, y).is_none()
     }
 
-    pub fn is_clickable(&mut self, x: f32, y: f32) -> bool {
-        match self.to_page(x, y) {
-            Some((x, y)) => self.page().link_at(x, y).is_some(),
-            None => self.control_at(x, y).is_some(),
-        }
+    /// Notes where the cursor is. Returns whether that changes how the window
+    /// looks, and whether there is something to click.
+    pub fn hover(&mut self, x: f32, y: f32) -> (bool, bool) {
+        let (hovered, link) = match self.to_page(x, y) {
+            Some((x, y)) => (None, self.page().link_at(x, y).is_some()),
+            None => (self.control_at(x, y), false),
+        };
+        let changed = std::mem::replace(&mut self.hovered, hovered) != hovered;
+        (changed, link || hovered.is_some())
     }
 
     /// Draws the window as tightly packed RGBA.
     pub fn draw(&mut self, pixels: &mut [u8], width: u32, height: u32, scale: f32) {
         let html = toolbar::html(self);
-        if html != self.toolbar_html
-            || self.toolbar_pixels.len() != pixels.len()
-            || self.toolbar_scale != scale
-        {
+        let resized = self.toolbar_pixels.len() != pixels.len() || self.toolbar_scale != scale;
+        if resized || html != self.toolbar_html {
             self.toolbar.load_html(&html, None);
             self.toolbar_html = html;
             self.toolbar_scale = scale;
             self.toolbar_pixels.resize(pixels.len(), 0);
-            self.toolbar.render(&mut self.toolbar_pixels, width, height, scale);
+            // Only the controls at the top change while the size stays the same.
+            let controls = ((self.title_bar.height + BORDER + HEADER_HEIGHT) * scale).ceil() as u32;
+            let rows = if resized { height } else { controls.min(height) };
             let pane = self.pane().map(|n| n * scale);
-            draw_shadow(&mut self.toolbar_pixels, width as usize, pane, RADIUS * scale, scale);
+            let target = &mut self.toolbar_pixels[..rows as usize * width as usize * 4];
+            self.toolbar.render(target, width, rows, scale);
+            draw_shadow(target, width as usize, pane, RADIUS * scale, scale);
         }
         pixels.copy_from_slice(&self.toolbar_pixels);
 
@@ -248,6 +260,26 @@ impl Browser {
             }
         }
         self.page_pixels = page_pixels;
+        if let Some((_, elapsed)) = self.page().loading() {
+            draw_progress(pixels, width as usize, [left, top, right], elapsed, scale);
+        }
+    }
+}
+
+/// A line along the top of the page. How much is left to load is unknown, so it
+/// slows down as it goes and never reaches the end.
+fn draw_progress(
+    pixels: &mut [u8],
+    width: usize,
+    [left, top, right]: [u32; 3],
+    elapsed: Duration,
+    scale: f32,
+) {
+    let done = 1.0 - 0.9 * (-elapsed.as_secs_f32() / 1.5).exp();
+    let end = left as usize + ((right - left) as f32 * done) as usize;
+    let thickness = (2.0 * scale).round() as usize;
+    for row in pixels.chunks_exact_mut(width * 4).skip(top as usize).take(thickness) {
+        row[left as usize * 4..end * 4].as_chunks_mut::<4>().0.fill([124, 92, 255, 255]);
     }
 }
 
@@ -355,6 +387,34 @@ mod tests {
         let mut pixels = vec![0; 1800 * 1200 * 4];
         browser.draw(&mut pixels, 1800, 1200, 2.0);
         std::fs::write(std::env::var("SPOOK_WINDOW").unwrap(), pixels).unwrap();
+    }
+
+    /// `cargo test --release -p spook-browser -- --ignored --nocapture timing`
+    #[test]
+    #[ignore = "prints timings"]
+    fn timing() {
+        let mut browser = browser();
+        let html = "<p>Some <a href=x>text</a> that fills the page and goes on for a while.".repeat(400);
+        browser.page().load_html(&html, None);
+        let mut pixels = vec![0; 1800 * 1200 * 4];
+        let mut time = |name: &str, step: &dyn Fn(&mut Browser, usize)| {
+            let mut times: Vec<_> = (0..40)
+                .map(|n| {
+                    let start = std::time::Instant::now();
+                    step(&mut browser, n);
+                    browser.draw(&mut pixels, 1800, 1200, 2.0);
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!("{name}: median {:.2?}, slowest {:.2?}", times[20], times[39]);
+        };
+        time("nothing changed", &|_, _| ());
+        time("scroll", &|b, n| _ = b.page().scroll_by(n as f32));
+        time("hover", &|b, n| b.hovered = (n % 2 == 0).then_some(Command::NewTab));
+        time("resize", &|b, n| {
+            b.resize(900.0, 600.0 + (n % 2) as f32, TitleBar { height: 44.0, inset: 90.0 })
+        });
     }
 
     #[test]

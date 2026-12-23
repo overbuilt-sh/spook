@@ -131,3 +131,64 @@ fn addresses() {
     assert_eq!(parse("hello world"), None);
     assert_eq!(parse(" "), None);
 }
+
+#[test]
+fn history_does_not_load_documents_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    // Answers twice, then stops listening.
+    let server = std::thread::spawn(move || {
+        for title in ["One", "Two"] {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let body = format!("<title>{title}</title><p id=a>x<div style='height:900px'></div><p id=b>y");
+            let length = body.len();
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {HTML}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url.clone());
+    page.wait();
+    page.scroll_to(30.0);
+    page.navigate(url.join("two#b").unwrap());
+    page.wait();
+    server.join().unwrap();
+
+    page.go_back();
+    assert_eq!((page.title(), page.scroll(), page.is_loading()), ("One", 30.0, false));
+    page.resize(150.0, 100.0);
+    page.go_forward();
+    assert!(page.title() == "Two" && page.scroll() > 800.0 && !page.is_loading());
+}
+
+#[test]
+fn explains_pages_that_only_scripts_can_fill() {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<title>App</title><noscript>Turn it on</noscript><div id=root></div><script src=a.js></script>",
+        ),
+        ("/text", HTML, "<title>Text</title><p>Hello<script>1</script>"),
+    ]);
+    let mut page = Page::new(200.0, 400.0);
+    let ink = |page: &mut Page| {
+        let mut pixels = vec![0; 200 * 400 * 4];
+        page.render(&mut pixels, 200, 400, 1.0);
+        pixels.chunks(4).filter(|p| p[0] < 200).count()
+    };
+    page.navigate(url.clone());
+    page.wait();
+    assert_eq!(page.title(), "App");
+    let explained = ink(&mut page);
+    page.navigate(url.join("text").unwrap());
+    page.wait();
+    assert!(explained > 3 * ink(&mut page));
+}

@@ -38,7 +38,7 @@ mod system {
     use super::{TitleBar, Window, WindowAttributes};
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
+    use objc2_app_kit::{NSColorSpace, NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
     use winit::platform::macos::WindowAttributesExtMacOS;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -58,10 +58,12 @@ mod system {
     }
 
     /// An empty toolbar makes the title bar taller and centers the window
-    /// buttons in it.
+    /// buttons in it. Declaring our colors to be sRGB leaves converting them
+    /// for the display to the GPU; it takes longer than drawing on the CPU.
     pub fn install(window: &Window) {
         if let (Some(window), Some(main)) = (ns_window(window), MainThreadMarker::new()) {
             window.setToolbar(Some(&NSToolbar::init(NSToolbar::alloc(main))));
+            window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
             window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
         }
     }

@@ -9,6 +9,10 @@ use spook_text::Fonts;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// Documents kept for going back and forward without loading them again.
+const MAX_KEPT: usize = 8;
 
 /// Called from any thread when [`Page::poll`] has something to do.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -19,19 +23,27 @@ pub struct Page {
     viewport: Viewport,
     waker: Option<Waker>,
 
+    shown: Shown,
+    scroll: f32,
+
+    history: Vec<Entry>,
+    /// Documents that history entries refer to, oldest first.
+    kept: Vec<Shown>,
+    next_id: u64,
+    current: usize,
+    loading: Option<Navigation>,
+}
+
+/// A document and everything derived from it.
+struct Shown {
+    id: u64,
     document: Document,
     styles: StyleEngine,
     url: Option<Url>,
     base: Option<Url>,
     title: String,
-
     /// `None` when something changed since the last layout.
     frame: Option<Frame>,
-    scroll: f32,
-
-    history: Vec<Entry>,
-    current: usize,
-    loading: Option<Navigation>,
 }
 
 struct Frame {
@@ -42,12 +54,16 @@ struct Frame {
 
 struct Entry {
     url: Url,
+    /// The [`Shown::id`] it was last shown with. Entries that only differ in
+    /// their fragment share one.
+    document: u64,
     scroll: f32,
 }
 
 struct Navigation {
     url: Url,
     kind: NavigationKind,
+    started: Instant,
     result: Receiver<Loaded>,
 }
 
@@ -70,14 +86,11 @@ impl Page {
             rasterizer: Rasterizer::default(),
             viewport: Viewport { width, height },
             waker: None,
-            document: spook_html::parse(""),
-            styles: StyleEngine::new([]),
-            url: None,
-            base: None,
-            title: String::new(),
-            frame: None,
+            shown: Shown::new(0, loader::parse("", None)),
             scroll: 0.0,
             history: Vec::new(),
+            kept: Vec::new(),
+            next_id: 1,
             current: 0,
             loading: None,
         }
@@ -140,12 +153,33 @@ impl Page {
         self.loading.is_some()
     }
 
+    /// Where the navigation in progress is going, and for how long it has been.
+    pub fn loading(&self) -> Option<(&Url, Duration)> {
+        self.loading.as_ref().map(|n| (&n.url, n.started.elapsed()))
+    }
+
     /// Abandons the navigation in progress.
     pub fn stop(&mut self) {
         self.loading = None;
     }
 
     fn traverse(&mut self, index: usize) {
+        let Entry { url, document, scroll } = &self.history[index];
+        let (document, scroll) = (*document, *scroll);
+        let kept = self.kept.iter().position(|shown| shown.id == document);
+        if document == self.shown.id || kept.is_some() {
+            let url = url.clone();
+            self.loading = None;
+            self.save_scroll();
+            if let Some(kept) = kept {
+                let shown = self.kept.remove(kept);
+                self.replace(shown);
+            }
+            self.shown.url = Some(url);
+            self.current = index;
+            self.scroll_to(scroll);
+            return;
+        }
         self.start(self.history[index].url.clone(), None, NavigationKind::Traverse(index));
     }
 
@@ -161,7 +195,7 @@ impl Page {
                 waker();
             }
         });
-        self.loading = Some(Navigation { url, kind, result });
+        self.loading = Some(Navigation { url, kind, started: Instant::now(), result });
     }
 
     /// Takes in finished background work. Returns true if the page changed and
@@ -208,6 +242,12 @@ impl Page {
                 self.scroll_to_fragment();
             }
             NavigationKind::Traverse(index) => {
+                // Entries for other parts of this document now mean the new one.
+                let old = self.history[index].document;
+                for entry in self.history.iter_mut().filter(|e| e.document == old) {
+                    entry.document = self.shown.id;
+                }
+                self.kept.retain(|shown| shown.id != old);
                 self.current = index;
                 let scroll = self.history[index].scroll;
                 self.scroll_to(scroll);
@@ -217,7 +257,7 @@ impl Page {
 
     fn push_history(&mut self, url: Url) {
         self.history.truncate(self.current + 1);
-        self.history.push(Entry { url, scroll: 0.0 });
+        self.history.push(Entry { url, document: self.shown.id, scroll: 0.0 });
         self.current = self.history.len() - 1;
     }
 
@@ -228,36 +268,31 @@ impl Page {
     }
 
     fn show(&mut self, loaded: Loaded) {
-        let sheets: Vec<_> = loaded.stylesheets.iter().map(|css| parse_stylesheet(css)).collect();
-        self.styles = StyleEngine::new(&sheets);
-        self.document = loaded.document;
-        self.url = loaded.url;
-        let find = |name: &str| {
-            let document = &self.document;
-            document
-                .descendants(document.root())
-                .find(|n| document.element(*n).is_some_and(|e| e.name == name))
-        };
-        self.title = find("title")
-            .map(|n| self.document.text_content(n))
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
-        self.base = find("base")
-            .and_then(|n| self.document.element(n)?.attr("href"))
-            .and_then(|href| loader::resolve(self.url.as_ref(), href))
-            .or_else(|| self.url.clone());
-        self.frame = None;
+        let shown = Shown::new(self.next_id, loaded);
+        self.next_id += 1;
+        self.replace(shown);
+    }
+
+    /// Shows a document, keeping the previous one if history may return to it.
+    fn replace(&mut self, shown: Shown) {
+        let old = std::mem::replace(&mut self.shown, shown);
+        if self.history.iter().any(|entry| entry.document == old.id) {
+            if self.kept.len() == MAX_KEPT {
+                self.kept.remove(0);
+            }
+            self.kept.push(old);
+        }
     }
 
     // State.
 
     pub fn url(&self) -> Option<&Url> {
-        self.url.as_ref()
+        self.shown.url.as_ref()
     }
 
     /// The document's title, or an empty string.
     pub fn title(&self) -> &str {
-        &self.title
+        &self.shown.title
     }
 
     // Geometry. All in CSS pixels.
@@ -266,7 +301,8 @@ impl Page {
         let viewport = Viewport { width, height };
         if viewport != self.viewport {
             self.viewport = viewport;
-            self.frame = None;
+            self.shown.frame = None;
+            self.kept.iter_mut().for_each(|shown| shown.frame = None);
             self.scroll_by(0.0);
         }
     }
@@ -295,8 +331,10 @@ impl Page {
     }
 
     fn scroll_to_fragment(&mut self) {
-        let Some(name) = self.url.as_ref().and_then(|u| u.fragment()).map(str::to_owned) else { return };
-        let document = &self.document;
+        let Some(name) = self.shown.url.as_ref().and_then(|u| u.fragment()).map(str::to_owned) else {
+            return;
+        };
+        let document = &self.shown.document;
         let target = document.descendants(document.root()).find(|n| {
             document.element(*n).is_some_and(|e| {
                 e.attr("id") == Some(&name) || (e.name == "a" && e.attr("name") == Some(&name))
@@ -315,7 +353,7 @@ impl Page {
     /// The `id` attribute of the innermost element with one at a point.
     pub fn element_id_at(&mut self, x: f32, y: f32) -> Option<String> {
         let hit = self.hit(x, y)?;
-        let document = &self.document;
+        let document = &self.shown.document;
         std::iter::once(hit)
             .chain(document.ancestors(hit))
             .find_map(|n| document.element(n)?.attr("id").map(str::to_owned))
@@ -324,11 +362,11 @@ impl Page {
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
         let hit = self.hit(x, y)?;
-        let document = &self.document;
+        let document = &self.shown.document;
         let href = std::iter::once(hit)
             .chain(document.ancestors(hit))
             .find_map(|n| document.element(n).filter(|e| e.name == "a")?.attr("href"))?;
-        loader::resolve(self.base.as_ref(), href)
+        loader::resolve(self.shown.base.as_ref(), href)
     }
 
     /// Follows the link at a point, if any. Returns whether there was one.
@@ -339,14 +377,15 @@ impl Page {
             url.set_fragment(None);
             url
         };
-        let same_page = self.url.as_ref().is_some_and(|u| without_fragment(u) == without_fragment(&target));
+        let same_page =
+            self.shown.url.as_ref().is_some_and(|u| without_fragment(u) == without_fragment(&target));
         if same_page && target.fragment().is_some() {
             self.save_scroll();
-            self.url = Some(target.clone());
+            self.shown.url = Some(target.clone());
             self.push_history(target);
             self.scroll_to_fragment();
         } else if matches!(target.scheme(), "http" | "https" | "file") {
-            self.start(target, self.url.clone(), NavigationKind::New);
+            self.start(target, self.shown.url.clone(), NavigationKind::New);
         }
         true
     }
@@ -364,7 +403,7 @@ impl Page {
     /// buffer is not exactly that size.
     pub fn render(&mut self, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
         self.frame();
-        let Some(frame) = &self.frame else { return false };
+        let Some(frame) = &self.shown.frame else { return false };
         self.rasterizer.draw(
             &frame.display_list,
             &self.fonts,
@@ -378,12 +417,34 @@ impl Page {
     }
 
     fn frame(&mut self) -> &Frame {
-        self.frame.get_or_insert_with(|| {
-            let styles = self.styles.style(&self.document, self.viewport);
-            let tree = layout(&self.document, &styles, self.viewport, &*self.fonts);
-            let (background, display_list) = paint::paint(&self.document, &tree);
+        let Shown { document, styles, frame, .. } = &mut self.shown;
+        frame.get_or_insert_with(|| {
+            let styles = styles.style(document, self.viewport);
+            let tree = layout(document, &styles, self.viewport, &*self.fonts);
+            let (background, display_list) = paint::paint(document, &tree);
             Frame { tree, display_list, background }
         })
+    }
+}
+
+impl Shown {
+    fn new(id: u64, loaded: Loaded) -> Self {
+        let Loaded { url, document, stylesheets } = loaded;
+        let sheets: Vec<_> = stylesheets.iter().map(|css| parse_stylesheet(css)).collect();
+        let find = |name: &str| {
+            document
+                .descendants(document.root())
+                .find(|n| document.element(*n).is_some_and(|e| e.name == name))
+        };
+        let title = find("title")
+            .map(|n| document.text_content(n))
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let base = find("base")
+            .and_then(|n| document.element(n)?.attr("href"))
+            .and_then(|href| loader::resolve(url.as_ref(), href))
+            .or_else(|| url.clone());
+        Self { id, document, styles: StyleEngine::new(&sheets), url, base, title, frame: None }
     }
 }
 
