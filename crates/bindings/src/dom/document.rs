@@ -210,6 +210,7 @@ pub const DOCUMENT: Interface = interface("Document")
             let root = root_element(&cx.world.document.borrow(), node);
             cx.wrap_opt(root)
         }),
+        Get("rootElement", crate::svg::queries::root_element),
         Get("scrollingElement", |cx| {
             let node = cx.this_node()?;
             let found = {

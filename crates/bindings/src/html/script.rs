@@ -315,7 +315,7 @@ pub fn is_svg(cx: &Cx, node: NodeId) -> bool {
 
 /// Where the code of a script is, if not in the document.
 fn address(cx: &Cx, node: NodeId) -> Option<String> {
-    if is_svg(cx, node) { super::elements::svg_address(cx, node) } else { mutation::attr(cx, node, "src") }
+    if is_svg(cx, node) { crate::svg::animated::address(cx, node) } else { mutation::attr(cx, node, "src") }
 }
 
 /// <https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>

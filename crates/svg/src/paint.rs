@@ -603,6 +603,11 @@ impl Scene<'_> {
                 return None;
             }
             let area = self.bounds_of(child, view, strokes, used, depth + 1)?;
+            // Those that are not drawn do not count.
+            let is_flat = area[2] <= 0.0 || area[3] <= 0.0;
+            if is_flat && matches!(name.as_str(), "rect" | "circle" | "ellipse" | "image" | "foreignObject") {
+                return None;
+            }
             Some(match self.transform(child, style, view) {
                 Some(own) => crate::measure::transform_area(own, area),
                 None => area,

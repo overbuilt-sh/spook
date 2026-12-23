@@ -89,7 +89,7 @@ impl Attribute {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Element {
     /// The local name. In lower case for elements from the HTML parser, but
     /// for some from SVG.
@@ -122,7 +122,7 @@ pub fn is_custom_element_name(name: &str) -> bool {
 }
 
 /// State of an element that its attributes do not show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     /// The fragment that holds what is inside a `<template>`.
     pub content: Option<NodeId>,
@@ -137,6 +137,9 @@ pub struct Extra {
     pub indeterminate: bool,
     /// The value of `nonce`, once it differs from the attribute.
     pub nonce: Option<String>,
+    /// How much larger a script made what is in an `<svg>`, and how far it
+    /// moved it.
+    pub zoom: Option<[f32; 3]>,
     /// Whether the policy of the page forbids what is in its `style` attribute.
     pub has_blocked_style: bool,
     /// Whether this custom element has its class.
@@ -330,7 +333,7 @@ pub struct ShadowOptions {
     pub declarative: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeData {
     Document(DocumentKind),
     Doctype {

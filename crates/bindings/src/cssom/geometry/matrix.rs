@@ -1,12 +1,14 @@
 //! <https://drafts.csswg.org/geometry-1/#DOMMatrix>
 
 use super::functions;
-use super::{members, new_point, numbers, point_from};
+use super::{members, new_point, numbers, point_from, shared};
 use crate::html::canvas::path;
+use crate::svg::Home;
 use crate::webidl::Member::{self, Attr, Get, InWindows, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{Error, JsResult, ObjectId, Shape, Value};
+use spook_js::{Error, JsResult, ObjectId, Shape, Tracer, Value};
 use std::cell::Cell;
+use std::rc::Rc;
 
 /// Column after column, so `m12` is at 1.
 pub type Matrix = [f64; 16];
@@ -14,7 +16,7 @@ pub type Matrix = [f64; 16];
 pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// Where `a` to `f` are.
-const FLAT: [usize; 6] = [0, 1, 4, 5, 12, 13];
+pub const FLAT: [usize; 6] = [0, 1, 4, 5, 12, 13];
 /// Where the others are, in the order of their names.
 const DEEP: [usize; 10] = [2, 3, 6, 7, 8, 9, 10, 11, 14, 15];
 
@@ -28,9 +30,23 @@ const SHORT: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 pub struct DomMatrix {
     cells: Cell<Matrix>,
     is_2d: Cell<bool>,
+    pub home: Cell<Option<Home>>,
 }
 
-impl State for DomMatrix {}
+impl State for DomMatrix {
+    fn trace(&self, tracer: &mut Tracer) {
+        Home::trace(&self.home, tracer);
+    }
+}
+
+/// This matrix, as it is now.
+fn current(cx: &mut Cx) -> JsResult<Rc<DomMatrix>> {
+    let matrix = cx.state::<DomMatrix>()?;
+    if matrix.home.get().is_some() {
+        crate::svg::read(cx, cx.this)?;
+    }
+    Ok(matrix)
+}
 
 pub fn from_flat(flat: [f64; 6]) -> Matrix {
     let mut cells = IDENTITY;
@@ -106,7 +122,7 @@ fn invert(cells: &Matrix) -> Option<Matrix> {
 
 impl DomMatrix {
     pub fn new(cells: Matrix, is_2d: bool) -> Self {
-        Self { cells: Cell::new(cells), is_2d: Cell::new(is_2d) }
+        Self { cells: Cell::new(cells), is_2d: Cell::new(is_2d), home: Cell::default() }
     }
 
     pub fn get(&self) -> (Matrix, bool) {
@@ -123,7 +139,7 @@ impl DomMatrix {
         self.replace(multiply(&self.cells.get(), inner), self.is_2d.get() && is_2d);
     }
 
-    fn replace(&self, mut cells: Matrix, is_2d: bool) {
+    pub fn replace(&self, mut cells: Matrix, is_2d: bool) {
         if is_2d {
             // Without what is left of numbers that are not finite.
             DEEP.into_iter().for_each(|place| cells[place] = IDENTITY[place]);
@@ -257,7 +273,7 @@ fn from_array(cx: &mut Cx, kind: &str, interface: &str) -> JsResult {
 }
 
 fn to_array(cx: &mut Cx, kind: &str) -> JsResult {
-    let cells = cx.state::<DomMatrix>()?.cells.get();
+    let cells = current(cx)?.cells.get();
     let list = cx.vm.new_array(cells.into_iter().map(Value::from).collect());
     let constructor = cx.vm.builtin(kind)?;
     cx.vm.construct_object(constructor, &[list.into()])
@@ -354,33 +370,37 @@ fn times(cx: &mut Cx, matrix: &DomMatrix) -> JsResult<()> {
 
 /// A copy with a change.
 fn changed(cx: &mut Cx, change: Change) -> JsResult {
-    let copy = (*cx.state::<DomMatrix>()?).clone();
+    let (cells, is_2d) = current(cx)?.get();
+    let copy = DomMatrix::new(cells, is_2d);
     change(cx, &copy)?;
     cx.create("DOMMatrix", copy)
 }
 
 fn change(cx: &mut Cx, change: Change) -> JsResult {
-    let matrix = cx.state::<DomMatrix>()?;
+    let matrix = current(cx)?;
+    shared::check(cx, matrix.home.get())?;
     change(cx, &matrix)?;
+    shared::save(cx, matrix.home.get())?;
     Ok(cx.this)
 }
 
 fn get(cx: &mut Cx, index: usize) -> JsResult {
-    Ok(cx.state::<DomMatrix>()?.cells.get()[index].into())
+    Ok(current(cx)?.cells.get()[index].into())
 }
 
 fn set(cx: &mut Cx, index: usize) -> JsResult {
-    let value = cx.vm.to_number(cx.arg(0))?;
-    cx.state::<DomMatrix>()?.set(index, value);
-    Ok(Value::Undefined)
+    let matrix = current(cx)?;
+    let value = shared::new_number(cx, matrix.home.get())?;
+    matrix.set(index, value);
+    shared::save(cx, matrix.home.get())
 }
 
 fn is_identity(cx: &mut Cx) -> JsResult {
-    Ok((cx.state::<DomMatrix>()?.cells.get() == IDENTITY).into())
+    Ok((current(cx)?.cells.get() == IDENTITY).into())
 }
 
 fn to_text(cx: &mut Cx) -> JsResult {
-    let matrix = cx.state::<DomMatrix>()?;
+    let matrix = current(cx)?;
     let cells = matrix.cells.get();
     if cells.iter().any(|n| !n.is_finite()) {
         return cx.throw("InvalidStateError", "The matrix has numbers that CSS cannot write");
@@ -426,7 +446,7 @@ pub const MATRIX_READ_ONLY: Interface = interface("DOMMatrixReadOnly")
         Static("fromMatrix", 0, |cx| from_matrix(cx, "DOMMatrixReadOnly")),
         Static("fromFloat32Array", 1, |cx| from_array(cx, "Float32Array", "DOMMatrixReadOnly")),
         Static("fromFloat64Array", 1, |cx| from_array(cx, "Float64Array", "DOMMatrixReadOnly")),
-        Get("is2D", |cx| Ok(cx.state::<DomMatrix>()?.is_2d.get().into())),
+        Get("is2D", |cx| Ok(current(cx)?.is_2d.get().into())),
         Get("isIdentity", is_identity),
         Method("translate", 0, |cx| changed(cx, translate)),
         Method("scale", 0, |cx| changed(cx, scale)),
@@ -465,14 +485,14 @@ pub const MATRIX_READ_ONLY: Interface = interface("DOMMatrixReadOnly")
         Method("transformPoint", 0, |cx| {
             let dict = cx.dict(0)?;
             let point = point_from(cx, dict)?;
-            let point = cx.state::<DomMatrix>()?.apply(point);
+            let point = current(cx)?.apply(point);
             new_point(cx, point)
         }),
         Method("toFloat32Array", 0, |cx| to_array(cx, "Float32Array")),
         Method("toFloat64Array", 0, |cx| to_array(cx, "Float64Array")),
         InWindows(&Method("toString", 0, to_text)),
         Method("toJSON", 0, |cx| {
-            let (matrix, object) = (cx.state::<DomMatrix>()?, cx.vm.new_object());
+            let (matrix, object) = (current(cx)?, cx.vm.new_object());
             let cells = matrix.cells.get();
             for (name, place) in SHORT.into_iter().zip(FLAT).chain(NAMES.into_iter().zip(0..)) {
                 cx.put(object, name, cells[place].into());

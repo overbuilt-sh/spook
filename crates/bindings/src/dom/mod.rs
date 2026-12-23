@@ -38,32 +38,9 @@ pub fn interface_name(data: &NodeData) -> &'static str {
         NodeData::Element(element) => match element.namespace {
             Namespace::Html if is_custom_element_name(&element.name) => "HTMLElement",
             Namespace::Html => crate::html::elements::interface_name(&element.name),
-            Namespace::Svg if element.name == "svg" => "SVGSVGElement",
-            Namespace::Svg if element.name == "script" => "SVGScriptElement",
-            Namespace::Svg if is_svg_graphics(&element.name) => "SVGGraphicsElement",
-            Namespace::Svg => "SVGElement",
+            Namespace::Svg => crate::svg::elements::interface_name(&element.name),
             Namespace::MathMl => "MathMLElement",
             _ => "Element",
         },
     }
-}
-
-fn is_svg_graphics(name: &str) -> bool {
-    matches!(
-        name,
-        "a" | "circle"
-            | "defs"
-            | "ellipse"
-            | "foreignObject"
-            | "g"
-            | "image"
-            | "line"
-            | "path"
-            | "polygon"
-            | "polyline"
-            | "rect"
-            | "switch"
-            | "text"
-            | "use"
-    )
 }

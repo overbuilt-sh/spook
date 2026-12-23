@@ -577,18 +577,25 @@ pub(crate) struct Writer<'a> {
 /// more ways to write their arguments:
 /// <https://drafts.csswg.org/css-transforms/#svg-syntax>
 pub fn transform_attribute(value: &str) -> Option<[f32; 6]> {
-    let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let functions = transform_functions(value)?;
+    Some(functions.iter().fold([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], |all, (_, _, own)| multiply(all, *own)))
+}
+
+/// The name of a function, its arguments and what it does.
+pub type TransformFunction<'a> = (&'a str, Vec<f32>, [f32; 6]);
+
+/// The single functions of a `transform` attribute. `None` if one is wrong.
+pub fn transform_functions(value: &str) -> Option<Vec<TransformFunction<'_>>> {
+    let mut functions = Vec::new();
     let mut rest = value.trim_ascii();
-    let mut first = true;
     while !rest.is_empty() {
-        if !first {
+        if !functions.is_empty() {
             rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
         }
-        first = false;
         let (name, after) = rest.split_once('(')?;
         let (arguments, after) = after.split_once(')')?;
-        let numbers = numbers(arguments)?;
-        let own = match (name.trim_ascii(), numbers.as_slice()) {
+        let (name, numbers) = (name.trim_ascii(), numbers(arguments)?);
+        let own = match (name, numbers.as_slice()) {
             ("matrix", [a, b, c, d, e, f]) => [*a, *b, *c, *d, *e, *f],
             ("translate", [x]) => [1.0, 0.0, 0.0, 1.0, *x, 0.0],
             ("translate", [x, y]) => [1.0, 0.0, 0.0, 1.0, *x, *y],
@@ -600,10 +607,10 @@ pub fn transform_attribute(value: &str) -> Option<[f32; 6]> {
             ("skewY", [angle]) => [1.0, angle.to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
             _ => return None,
         };
-        matrix = multiply(matrix, own);
+        functions.push((name, numbers, own));
         rest = after.trim_ascii_start();
     }
-    Some(matrix)
+    Some(functions)
 }
 
 fn rotation(angle: f32, x: f32, y: f32) -> [f32; 6] {

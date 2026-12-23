@@ -3,11 +3,14 @@
 mod functions;
 mod matrix;
 mod rect;
+mod shared;
 
 pub use matrix::{MATRIX, MATRIX_READ_ONLY, flat, new_flat};
 pub use rect::{RECT, RECT_READ_ONLY, new_rect};
+pub use shared::{home, put, raw, set_home};
 
 use crate::embedder::Rect;
+use crate::svg::Home;
 use crate::webidl::Member::{Attr, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use matrix::{DomMatrix, Matrix};
@@ -33,9 +36,9 @@ enum Shape {
 
 pub fn store(cx: &Cx, value: Value) -> Option<Stored> {
     let shape = if let Some(point) = cx.state_of::<Point>(value) {
-        Shape::Point(point.0.get())
+        Shape::Point(point.at.get())
     } else if let Some(rect) = cx.state_of::<DomRect>(value) {
-        Shape::Rect(rect.0.get())
+        Shape::Rect(rect.sides.get())
     } else if let Some(matrix) = cx.state_of::<DomMatrix>(value) {
         let (cells, is_2d) = matrix.get();
         Shape::Matrix(cells, is_2d)
@@ -49,8 +52,8 @@ pub fn store(cx: &Cx, value: Value) -> Option<Stored> {
 pub fn load(cx: &mut Cx, stored: &Stored) -> JsResult {
     let interface = stored.interface;
     match &stored.shape {
-        Shape::Point(point) => cx.create(interface, Point(Cell::new(*point))),
-        Shape::Rect(rect) => cx.create(interface, DomRect(Cell::new(*rect))),
+        Shape::Point(point) => cx.create(interface, Point::new(*point)),
+        Shape::Rect(rect) => cx.create(interface, DomRect::new(*rect)),
         Shape::Matrix(cells, is_2d) => cx.create(interface, DomMatrix::new(*cells, *is_2d)),
         Shape::Quad(points) => {
             let quad = Quad::new(cx, *points)?;
@@ -98,17 +101,39 @@ fn most(a: f64, b: f64) -> f64 {
 const COORDINATES: [&str; 4] = ["x", "y", "z", "w"];
 const ORIGIN: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 
-struct Point(Cell<[f64; 4]>);
+struct Point {
+    at: Cell<[f64; 4]>,
+    home: Cell<Option<Home>>,
+}
 
-impl State for Point {}
+impl State for Point {
+    fn trace(&self, tracer: &mut Tracer) {
+        Home::trace(&self.home, tracer);
+    }
+}
 
-fn new_point(cx: &mut Cx, point: [f64; 4]) -> JsResult {
-    cx.create("DOMPoint", Point(Cell::new(point)))
+impl Point {
+    fn new(at: [f64; 4]) -> Self {
+        Self { at: Cell::new(at), home: Cell::default() }
+    }
+}
+
+/// This point, as it is now.
+fn point(cx: &mut Cx) -> JsResult<[f64; 4]> {
+    let point = cx.state::<Point>()?;
+    if point.home.get().is_some() {
+        crate::svg::read(cx, cx.this)?;
+    }
+    Ok(point.at.get())
+}
+
+pub fn new_point(cx: &mut Cx, point: [f64; 4]) -> JsResult {
+    cx.create("DOMPoint", Point::new(point))
 }
 
 fn construct_point(cx: &mut Cx) -> JsResult {
     let point = numbers(cx, ORIGIN)?;
-    cx.construct(Point(Cell::new(point)))
+    cx.construct(Point::new(point))
 }
 
 /// `DOMPointInit`, whose members are read in the order of the alphabet.
@@ -120,12 +145,12 @@ fn point_from(cx: &mut Cx, dict: Option<ObjectId>) -> JsResult<[f64; 4]> {
 fn from_point(cx: &mut Cx, interface: &str) -> JsResult {
     let dict = cx.dict(0)?;
     let point = point_from(cx, dict)?;
-    cx.create(interface, Point(Cell::new(point)))
+    cx.create(interface, Point::new(point))
 }
 
 macro_rules! coordinate {
     ($index:literal) => {
-        Get(COORDINATES[$index], |cx| Ok(cx.state::<Point>()?.0.get()[$index].into()))
+        Get(COORDINATES[$index], |cx| Ok(point(cx)?[$index].into()))
     };
 }
 
@@ -133,13 +158,14 @@ macro_rules! changeable {
     ($index:literal) => {
         Attr(
             COORDINATES[$index],
-            |cx| Ok(cx.state::<Point>()?.0.get()[$index].into()),
+            |cx| Ok(point(cx)?[$index].into()),
             |cx| {
-                let (value, state) = (cx.vm.to_number(cx.arg(0))?, cx.state::<Point>()?);
-                let mut point = state.0.get();
+                let state = cx.state::<Point>()?;
+                let value = shared::new_number(cx, state.home.get())?;
+                let mut point = point(cx)?;
                 point[$index] = value;
-                state.0.set(point);
-                Ok(Value::Undefined)
+                state.at.set(point);
+                shared::save(cx, state.home.get())
             },
         )
     };
@@ -155,11 +181,11 @@ pub const POINT_READ_ONLY: Interface =
         Method("matrixTransform", 0, |cx| {
             let dict = cx.dict(0)?;
             let matrix = matrix::from_dict(cx, dict)?;
-            let point = matrix.apply(cx.state::<Point>()?.0.get());
+            let point = matrix.apply(point(cx)?);
             new_point(cx, point)
         }),
         Method("toJSON", 0, |cx| {
-            let (point, object) = (cx.state::<Point>()?.0.get(), cx.vm.new_object());
+            let (point, object) = (point(cx)?, cx.vm.new_object());
             for (name, value) in COORDINATES.into_iter().zip(point) {
                 cx.put(object, name, value.into());
             }
@@ -206,7 +232,7 @@ impl Quad {
     }
 
     fn points(&self, cx: &Cx) -> [[f64; 4]; 4] {
-        self.0.map(|point| cx.state_of::<Point>(point).map_or(ORIGIN, |point| point.0.get()))
+        self.0.map(|point| cx.state_of::<Point>(point).map_or(ORIGIN, |point| point.at.get()))
     }
 }
 

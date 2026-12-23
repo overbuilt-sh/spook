@@ -31,6 +31,8 @@ pub struct Piece {
     pub stops: Vec<f32>,
     /// From the start of the baseline.
     pub matrix: Matrix,
+    /// From there to where it would be without `dominant-baseline`.
+    pub unshifted: [f32; 2],
 }
 
 impl Piece {
@@ -77,6 +79,9 @@ pub struct TextLayout {
     pub ranges: Vec<(NodeId, Range<usize>)>,
     /// How many UTF-16 units there are before each letter, and in total.
     pub units: Vec<usize>,
+    /// The text node that each letter is from, and where it is there in UTF-16
+    /// units.
+    pub origins: Vec<(NodeId, usize)>,
 }
 
 impl TextLayout {
@@ -102,6 +107,7 @@ impl TextLayout {
 
 struct Letter {
     letter: char,
+    origin: (NodeId, usize),
     /// Which of the sources this is from.
     source: usize,
     x: Option<f32>,
@@ -166,7 +172,7 @@ impl Reader<'_, '_> {
         self.sources.push(Source { node, style: style.clone(), path, shift });
         for child in scene.document.children(node) {
             if let Some(text) = scene.document.text(child) {
-                self.text(text, style, source);
+                self.text(child, text, style, source);
             } else if scene.svg(child).is_some_and(|e| matches!(e.name.as_str(), "tspan" | "a" | "textPath"))
             {
                 self.element(child, path, shift);
@@ -189,18 +195,30 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn text(&mut self, text: &str, style: &ComputedStyle, source: usize) {
+    fn text(&mut self, node: NodeId, text: &str, style: &ComputedStyle, source: usize) {
         let collapses = style.white_space.collapses_spaces();
+        let mut next = 0;
         for letter in text.chars() {
             if self.letters.len() >= MAX_LETTERS {
                 return;
             }
+            let origin = (node, next);
+            next += letter.len_utf16();
             let letter = if matches!(letter, '\n' | '\t' | '\r') { ' ' } else { letter };
             if collapses && letter == ' ' && self.after_space {
                 continue;
             }
             self.after_space = collapses && letter == ' ';
-            self.letters.push(Letter { letter, source, x: None, y: None, dx: 0.0, dy: 0.0, rotate: None });
+            self.letters.push(Letter {
+                letter,
+                origin,
+                source,
+                x: None,
+                y: None,
+                dx: 0.0,
+                dy: 0.0,
+                rotate: None,
+            });
         }
     }
 
@@ -383,7 +401,8 @@ impl Reader<'_, '_> {
         for letter in &self.letters {
             units.push(units[units.len() - 1] + letter.letter.len_utf16());
         }
-        TextLayout { pieces, ranges: std::mem::take(&mut self.ranges), units }
+        let origins = self.letters.iter().map(|letter| letter.origin).collect();
+        TextLayout { pieces, ranges: std::mem::take(&mut self.ranges), units, origins }
     }
 
     fn piece(&self, letters: Range<usize>) -> Piece {
@@ -417,6 +436,7 @@ impl Reader<'_, '_> {
             letters,
             stops,
             matrix: IDENTITY,
+            unshifted: [0.0; 2],
         }
     }
 
@@ -469,7 +489,9 @@ impl Reader<'_, '_> {
             at = [first.x.unwrap_or(at[0]) + first.dx, first.y.unwrap_or(at[1]) + first.dy];
             let piece = &mut pieces[index];
             let width = piece.width() * piece.matrix[0];
-            let up = source.shift + baseline(&piece.style, &piece.metrics);
+            let shift = baseline(&piece.style, &piece.metrics);
+            piece.unshifted = [0.0, shift];
+            let up = source.shift + shift;
             let turned = multiply(rotation(first.rotate.unwrap_or(0.0).to_radians()), piece.matrix);
             piece.matrix = multiply(translation(at[0], at[1] - up), turned);
             at[0] += width;
@@ -488,6 +510,7 @@ impl Reader<'_, '_> {
             let [a, b, c, d, _, y] = piece.matrix;
             let along = multiply(translation(point[0], point[1]), rotation(angle));
             piece.matrix = multiply(along, [a, b, c, d, -half, y]);
+            piece.unshifted = place(rotation(angle), piece.unshifted);
         }
         hidden.into_iter().rev().for_each(|index| _ = pieces.remove(index));
     }
@@ -584,7 +607,10 @@ fn decorations(piece: &Piece) -> Vec<(bool, Rc<[OutlineCommand]>)> {
 impl Piece {
     /// Where a letter starts and ends, and how far it is turned.
     pub fn letter(&self, index: usize) -> ([f32; 2], [f32; 2], f32) {
-        let at = |n: usize| place(self.matrix, [self.stops[n], 0.0]);
+        let at = |n: usize| {
+            let [x, y] = place(self.matrix, [self.stops[n], 0.0]);
+            [x + self.unshifted[0], y + self.unshifted[1]]
+        };
         let index = index - self.letters.start;
         (at(index), at(index + 1), self.matrix[1].atan2(self.matrix[0]))
     }

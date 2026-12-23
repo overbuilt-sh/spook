@@ -8,11 +8,12 @@ use crate::loader;
 use crate::network::{Network, Session, Signal, Storage, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
+use crate::svg_queries;
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Rect, Region, Request, Response,
-    SharedSurface,
+    SharedSurface, Side, SvgLetter,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
@@ -25,7 +26,7 @@ use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
 use spook_net::Url;
 use spook_net::policies::Policies;
 use spook_svg::Scene;
-use spook_text::{Fonts, TextShaper};
+use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -53,13 +54,13 @@ type Answer = (u64, Result<Response, String>);
 pub struct View {
     pub document: Rc<RefCell<Document>>,
     /// The document node, as others share the tree.
-    root: NodeId,
+    pub root: NodeId,
     /// The view around this one, and the element there that shows it.
     around: Option<(rc::Weak<View>, NodeId)>,
     children: RefCell<Vec<(Option<NodeId>, rc::Weak<View>)>>,
     /// Whether scripts may open windows, which nobody sees.
     pub opens_windows: Cell<bool>,
-    fonts: Rc<Fonts>,
+    pub fonts: Rc<Fonts>,
     session: Rc<Session>,
     /// `sessionStorage` by origin.
     storage: Rc<RefCell<HashMap<String, Storage>>>,
@@ -108,12 +109,12 @@ struct Basis {
     viewport: Viewport,
 }
 
-struct Styled {
+pub struct Styled {
     basis: Basis,
     interaction: Cell<Interaction>,
-    styles: StyleMap,
+    pub styles: StyleMap,
     counter_styles: CounterStyles,
-    instances: Instances,
+    pub instances: Instances,
 }
 
 pub struct Frame {
@@ -443,7 +444,7 @@ impl View {
         (document.version(), sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
     }
 
-    fn styled(&self) -> Rc<Styled> {
+    pub fn styled(&self) -> Rc<Styled> {
         self.update_sheets();
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
@@ -515,10 +516,20 @@ impl View {
 
     /// Calls `run` with what SVG elements need to know, and with a way to find
     /// pictures.
-    fn with_scene<T>(
+    pub fn with_scene<T>(
         &self,
         document: &Document,
         styled: &Styled,
+        run: impl FnOnce(&Scene, paint::Pictures) -> T,
+    ) -> T {
+        self.with_styles(document, &styled.styles, &styled.instances, run)
+    }
+
+    pub fn with_styles<T>(
+        &self,
+        document: &Document,
+        styles: &StyleMap,
+        instances: &Instances,
         run: impl FnOnce(&Scene, paint::Pictures) -> T,
     ) -> T {
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
@@ -540,13 +551,13 @@ impl View {
         };
         let host = Surroundings {
             document,
-            styles: &styled.styles,
-            instances: &styled.instances,
+            styles,
+            instances,
             fonts: &self.fonts,
             pictures: &find,
             foreign: Foreign::default(),
         };
-        run(&Scene::new(document, &styled.styles, &self.fonts, &host), &find)
+        run(&Scene::new(document, styles, &self.fonts, &host), &find)
     }
 
     /// The topmost element at a point of the viewport that has a box there.
@@ -863,7 +874,12 @@ impl Embedder for View {
     fn boxes(&self, node: NodeId) -> Vec<Rect> {
         let scroll = f64::from(self.scroll.get());
         let frame = self.frame();
-        let Some(boxes) = frame.places().get(&node) else { return Vec::new() };
+        let Some(boxes) = frame.places().get(&node) else {
+            let document = self.document.borrow();
+            let is_svg = document.element(node).is_some_and(|e| e.namespace == Namespace::Svg);
+            drop(document);
+            return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
+        };
         let to_window = |place: &geometry::Placed| Rect {
             y: place.rect.y - if place.is_fixed { 0.0 } else { scroll },
             ..place.rect
@@ -882,6 +898,39 @@ impl Embedder for View {
         let frame = self.frame();
         let fragment = frame.tree.root.as_ref().and_then(|root| geometry::find(root, node));
         fragment.map_or([0.0; 2], |fragment| geometry::scroll_size(fragment).map(f64::from))
+    }
+
+    fn svg_unit(&self, node: Option<NodeId>, unit: &str, side: Side) -> f64 {
+        self.unit(node, unit, side).into()
+    }
+
+    fn svg_bounds(&self, node: NodeId, strokes: bool) -> Rect {
+        let bounds = self.ask(node, |scene, placed| scene.script_bounds(node, placed.view, strokes));
+        svg_queries::rect(bounds.unwrap_or_default())
+    }
+
+    fn svg_matrix(&self, node: NodeId, to_page: bool) -> [f64; 6] {
+        self.svg_matrix_of(node, to_page).map(f64::from)
+    }
+
+    fn svg_outline(&self, node: NodeId) -> Vec<OutlineCommand> {
+        self.ask(node, |scene, placed| scene.outline(node, placed.view)).unwrap_or_default()
+    }
+
+    fn svg_contains(&self, node: NodeId, point: [f64; 2], on_line: bool) -> bool {
+        let point = point.map(|n| n as f32);
+        self.ask(node, |scene, placed| scene.contains(node, placed, point, on_line)).unwrap_or(false)
+    }
+
+    fn svg_letters(&self, node: NodeId) -> Vec<Option<SvgLetter>> {
+        let letters = self.ask(node, |scene, placed| scene.letters(node, placed.view)).unwrap_or_default();
+        letters.into_iter().map(|letter| letter.map(svg_queries::letter)).collect()
+    }
+
+    fn svg_touching(&self, svg: NodeId, area: Rect, enclosed: bool) -> Vec<NodeId> {
+        let area = [area.x, area.y, area.width, area.height].map(|n| n as f32);
+        self.ask(svg, |scene, placed| scene.touching(svg, placed.content(scene), area, enclosed))
+            .unwrap_or_default()
     }
 
     fn page_size(&self) -> [f64; 2] {

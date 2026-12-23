@@ -31,6 +31,25 @@ struct Around {
     width: f32,
 }
 
+impl Default for Around {
+    fn default() -> Self {
+        let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        Self { matrix, is_fixed: false, holds_fixed: false, width: 0.0 }
+    }
+}
+
+impl Around {
+    /// Makes the corner of a box in it the origin.
+    fn enter(&mut self, fragment: &Fragment) {
+        let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
+        self.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
+        self.is_fixed |= fragment.style.position == Position::Fixed && !self.holds_fixed;
+        if let Some(transform) = fragment.transform() {
+            self.matrix = then(transform, self.matrix);
+        }
+    }
+}
+
 /// Whether a fragment is part of the box of its element.
 fn is_own_box(fragment: &Fragment) -> bool {
     !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
@@ -39,21 +58,14 @@ fn is_own_box(fragment: &Fragment) -> bool {
 /// Finds the boxes of all elements.
 pub fn places(root: &Fragment) -> Places {
     let mut places = Places::new();
-    let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let around = Around { matrix, is_fixed: false, holds_fixed: false, width: root.rect.width };
+    let around = Around { width: root.rect.width, ..Around::default() };
     walk(root, around, &mut places);
     places
 }
 
 fn walk(fragment: &Fragment, mut around: Around, places: &mut Places) {
     let rect = fragment.rect;
-    let [a, b, c, d, e, f] = around.matrix;
-    // From now on, the origin is the corner of this box.
-    around.matrix = [a, b, c, d, a * rect.x + c * rect.y + e, b * rect.x + d * rect.y + f];
-    around.is_fixed |= fragment.style.position == Position::Fixed && !around.holds_fixed;
-    if let Some(transform) = fragment.transform() {
-        around.matrix = then(transform, around.matrix);
-    }
+    around.enter(fragment);
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         places.entry(node).or_default().push(Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
@@ -68,6 +80,20 @@ fn walk(fragment: &Fragment, mut around: Around, places: &mut Places) {
     for child in &fragment.children {
         walk(child, around, places);
     }
+}
+
+/// The box of an element, the way from its corner to the page, and whether it
+/// stays where it is when the page scrolls.
+pub fn locate(root: &Fragment, node: NodeId) -> Option<(&Fragment, [f32; 6], bool)> {
+    fn search(fragment: &Fragment, node: NodeId, mut around: Around) -> Option<(&Fragment, [f32; 6], bool)> {
+        around.enter(fragment);
+        if fragment.node == Some(node) && is_own_box(fragment) {
+            return Some((fragment, around.matrix, around.is_fixed));
+        }
+        around.holds_fixed |= fragment.is_box() && fragment.style.contains_fixed();
+        fragment.children.iter().find_map(|child| search(child, node, around))
+    }
+    search(root, node, Around::default())
 }
 
 /// One transform after another.

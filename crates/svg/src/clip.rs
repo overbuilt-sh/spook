@@ -64,6 +64,12 @@ impl Clip {
         count + 1
     }
 
+    /// The area that is left, at most.
+    pub fn bounds(&self) -> Option<Area> {
+        let parts = self.parts.iter().filter_map(|part| crate::bounds(&part.path));
+        parts.fold(None, |a, b| crate::union(a, Some(b)))
+    }
+
     pub fn contains(&self, point: [f32; 2]) -> bool {
         self.around.as_ref().is_none_or(|around| around.contains(point))
             && self.parts.iter().any(|part| {

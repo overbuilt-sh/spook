@@ -101,10 +101,7 @@ fn element(
 /// Whether an element is hit, by whether the point is in what it fills and on
 /// its line.
 fn wants(style: &ComputedStyle, filled: impl Fn() -> bool, lined: impl Fn() -> bool) -> bool {
-    let is_none = |value: Option<&SvgValue<_>>| matches!(value, Some(SvgValue::Color(SvgColor::None)));
-    let has_fill = !is_none(style.svg.get(P::Fill));
-    let stroke = style.svg.get(P::Stroke);
-    let has_stroke = stroke.is_some() && !is_none(stroke);
+    let (has_fill, has_stroke) = (is_filled(style), is_lined(style));
     let shown = style.visible;
     let (fill, stroke) = match style.pointer_events {
         PointerEvents::None => (false, false),
@@ -118,4 +115,16 @@ fn wants(style: &ComputedStyle, filled: impl Fn() -> bool, lined: impl Fn() -> b
         PointerEvents::All => (true, true),
     };
     fill && filled() || stroke && lined()
+}
+
+fn is_none(value: &SvgValue<spook_css::LengthPercentage>) -> bool {
+    matches!(value, SvgValue::Color(SvgColor::None))
+}
+
+pub fn is_filled(style: &ComputedStyle) -> bool {
+    !style.svg.get(P::Fill).is_some_and(is_none)
+}
+
+pub fn is_lined(style: &ComputedStyle) -> bool {
+    style.svg.get(P::Stroke).is_some_and(|stroke| !is_none(stroke))
 }

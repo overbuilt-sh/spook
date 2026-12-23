@@ -759,7 +759,7 @@ fn end_point(cx: &mut Cx, focus: bool) -> JsResult<Option<Point>> {
 }
 
 /// Selects from one point to another, in whatever order they are.
-fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
+pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
     let selection = cx.state::<Selection>()?;
     let (inside, backwards) = {
         let document = cx.world.document.borrow();
@@ -793,7 +793,7 @@ fn collapse(cx: &mut Cx) -> JsResult {
     select(cx, (node, offset), (node, offset))
 }
 
-fn clear(cx: &mut Cx) -> JsResult {
+pub fn clear(cx: &mut Cx) -> JsResult {
     let selection = cx.state::<Selection>()?;
     if selection.range.replace(Value::Null) != Value::Null {
         changed(cx, selection.document);

@@ -34,6 +34,12 @@ impl Instances {
         Self { engine, viewport, known: RefCell::default() }
     }
 
+    /// The styles of an element that is not in the page, and of those in it.
+    pub fn detached(&self, document: &Document, top: NodeId, fonts: &Fonts) -> StyleMap {
+        let units = |font: &_, unit| fonts.unit(font, unit);
+        self.engine.style_instance(document, top, &Rc::default(), None, self.viewport, &units)
+    }
+
     fn get(
         &self,
         scene: &Surroundings,

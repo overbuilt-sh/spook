@@ -5,7 +5,7 @@ use crate::matrix::{IDENTITY, Matrix, multiply, scaling, translation};
 use crate::measure::Area;
 use spook_css::svg::{SvgProperty, leading_number, numbers};
 use spook_css::{ComputedStyle, StyleMap};
-use spook_dom::{Document, Element, Namespace, NodeId};
+use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
 use std::cell::OnceCell;
@@ -209,7 +209,11 @@ pub fn by_box(element: &Element, name: &str, default: bool) -> bool {
 }
 
 pub fn href(element: &Element) -> Option<&str> {
-    element.attr("href").or_else(|| element.attr("xlink:href"))
+    let own = |space: Option<&str>| {
+        let is_it = |a: &&Attribute| a.namespace.as_deref() == space && a.local_name() == "href";
+        element.attributes.iter().find(is_it).map(|attribute| attribute.value.as_str())
+    };
+    own(None).or_else(|| own(Some("http://www.w3.org/1999/xlink")))
 }
 
 /// Whether the conditions of an element are met:

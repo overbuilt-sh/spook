@@ -1,8 +1,10 @@
 //! What the engine around the document provides.
 
+pub use crate::svg::Side;
 use spook_dom::{Element, NodeId};
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+use spook_text::OutlineCommand;
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -111,6 +113,21 @@ pub trait Loader: Send + Sync {
     fn wake(&self);
 }
 
+/// Where a letter of a `<text>` element is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvgLetter {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub area: Rect,
+    /// In degrees.
+    pub angle: f64,
+    /// How far it is to the next letter. Zero for what is part of the letter
+    /// before it.
+    pub advance: f64,
+    /// The text node that it is from, and its place there.
+    pub origin: (NodeId, u32),
+}
+
 /// The engine around a document. Implementations must not call back into
 /// scripts from any of these.
 pub trait Embedder {
@@ -192,6 +209,47 @@ pub trait Embedder {
     fn scroll_size(&self, node: NodeId) -> [f64; 2];
 
     fn page_size(&self) -> [f64; 2];
+
+    // SVG, which workers do not have. All of these are in the units of the
+    // element.
+
+    /// How many pixels a unit such as `em` or `%` is for an element, or for
+    /// none in particular.
+    fn svg_unit(&self, _node: Option<NodeId>, _unit: &str, _side: Side) -> f64 {
+        0.0
+    }
+
+    /// The box around an element, with its line if `strokes`.
+    fn svg_bounds(&self, _node: NodeId, _strokes: bool) -> Rect {
+        Rect::default()
+    }
+
+    /// The transform from an element to the viewport it is in, or to that of
+    /// the page.
+    fn svg_matrix(&self, _node: NodeId, _to_page: bool) -> [f64; 6] {
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    }
+
+    /// The outline of a shape, which is empty if nothing would be drawn.
+    fn svg_outline(&self, _node: NodeId) -> Vec<OutlineCommand> {
+        Vec::new()
+    }
+
+    /// Whether a point is in a shape, or on its line.
+    fn svg_contains(&self, _node: NodeId, _point: [f64; 2], _on_line: bool) -> bool {
+        false
+    }
+
+    /// Where each UTF-16 unit of a text is, or `None` for those not drawn.
+    fn svg_letters(&self, _node: NodeId) -> Vec<Option<SvgLetter>> {
+        Vec::new()
+    }
+
+    /// The elements in an `<svg>` that are drawn in an area of it, or only
+    /// there if `enclosed`.
+    fn svg_touching(&self, _svg: NodeId, _area: Rect, _enclosed: bool) -> Vec<NodeId> {
+        Vec::new()
+    }
 
     fn scroll(&self) -> [f64; 2];
 

@@ -147,6 +147,29 @@ impl Track {
         self.points.last().map_or(0.0, |(_, length)| *length as f32)
     }
 
+    /// Whether any of it is in an area.
+    pub fn crosses(&self, [x, y, width, height]: Area) -> bool {
+        self.points.windows(2).any(|pair| {
+            let ((from, start), (to, end)) = (pair[0], pair[1]);
+            if start == end {
+                return false;
+            }
+            // The part of the line that is between both pairs of sides.
+            let (mut first, mut last) = (0.0_f32, 1.0_f32);
+            for (from, to, min, max) in [(from[0], to[0], x, x + width), (from[1], to[1], y, y + height)] {
+                if from == to {
+                    if from <= min || from >= max {
+                        return false;
+                    }
+                    continue;
+                }
+                let (a, b) = ((min - from) / (to - from), (max - from) / (to - from));
+                (first, last) = (first.max(a.min(b)), last.min(a.max(b)));
+            }
+            first < last
+        })
+    }
+
     /// The point at a distance from the start, and the direction there in
     /// radians.
     pub fn at(&self, distance: f32) -> Option<(Point, f32)> {

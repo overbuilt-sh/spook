@@ -1,26 +1,45 @@
 //! <https://drafts.csswg.org/geometry-1/#DOMRect>
 
-use super::{least, members, most, numbers};
+use super::{least, members, most, numbers, shared};
 use crate::embedder::Rect;
+use crate::svg::Home;
 use crate::webidl::Member::{Attr, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{JsResult, Value};
+use spook_js::{JsResult, Tracer};
 use std::cell::Cell;
 
-pub struct DomRect(pub Cell<Rect>);
-impl State for DomRect {}
+pub struct DomRect {
+    pub sides: Cell<Rect>,
+    pub home: Cell<Option<Home>>,
+}
+
+impl State for DomRect {
+    fn trace(&self, tracer: &mut Tracer) {
+        Home::trace(&self.home, tracer);
+    }
+}
+
+impl DomRect {
+    pub fn new(sides: Rect) -> Self {
+        Self { sides: Cell::new(sides), home: Cell::default() }
+    }
+}
 
 pub fn new_rect(cx: &mut Cx, rect: Rect) -> JsResult {
-    cx.create("DOMRect", DomRect(Cell::new(rect)))
+    cx.create("DOMRect", DomRect::new(rect))
 }
 
 fn rect(cx: &mut Cx) -> JsResult<Rect> {
-    Ok(cx.state::<DomRect>()?.0.get())
+    let rect = cx.state::<DomRect>()?;
+    if rect.home.get().is_some() {
+        crate::svg::read(cx, cx.this)?;
+    }
+    Ok(rect.sides.get())
 }
 
 fn from_numbers(cx: &mut Cx) -> JsResult {
     let [x, y, width, height] = numbers(cx, [0.0; 4])?;
-    cx.construct(DomRect(Cell::new(Rect { x, y, width, height })))
+    cx.construct(DomRect::new(Rect { x, y, width, height }))
 }
 
 /// `DOMRectInit`, whose members are read in the order of the alphabet.
@@ -32,7 +51,7 @@ pub fn from_argument(cx: &mut Cx) -> JsResult<Rect> {
 
 fn from_rect(cx: &mut Cx, interface: &str) -> JsResult {
     let rect = from_argument(cx)?;
-    cx.create(interface, DomRect(Cell::new(rect)))
+    cx.create(interface, DomRect::new(rect))
 }
 
 type Edge = (&'static str, fn(Rect) -> f64);
@@ -81,9 +100,10 @@ macro_rules! side {
             $name,
             |cx| Ok(rect(cx)?.$field.into()),
             |cx| {
-                let ($field, state) = (cx.vm.to_number(cx.arg(0))?, cx.state::<DomRect>()?);
-                state.0.set(Rect { $field, ..state.0.get() });
-                Ok(Value::Undefined)
+                let state = cx.state::<DomRect>()?;
+                let $field = shared::new_number(cx, state.home.get())?;
+                state.sides.set(Rect { $field, ..rect(cx)? });
+                shared::save(cx, state.home.get())
             },
         )
     };

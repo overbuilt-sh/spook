@@ -4,14 +4,14 @@
 use super::overlays::{self, popover};
 use super::trusted_types::{self, Kind};
 use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
-use crate::cssom::{declaration, geometry, view};
+use crate::cssom::{declaration, view};
 use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
 use crate::webidl::Reflect::{
     Bool, Clamped, Double, Enum, Long, NonNegative, NullableEnum, NullableStr, Positive, Str, ULong, Url,
 };
 use crate::webidl::{self, Cx, Interface, interface};
-use spook_dom::{Attribute, Document, Element, NodeData, NodeId};
+use spook_dom::{Document, Element, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
 /// <https://html.spec.whatwg.org/multipage/indices.html#element-interfaces>
@@ -96,7 +96,7 @@ pub fn interface_name(name: &str) -> &'static str {
 }
 
 /// Members that HTML, SVG and MathML elements have.
-const COMMON: &[Member] = &[
+pub const COMMON: &[Member] = &[
     Get("dataset", super::dataset::dataset),
     Attr(
         "nonce",
@@ -398,9 +398,13 @@ pub const UNKNOWN: Interface = interface("HTMLUnknownElement").extends("HTMLElem
 // Links.
 
 /// <https://html.spec.whatwg.org/multipage/links.html#htmlhyperlinkelementutils>
-const LINK_PARTS: &[Member] = &[
+const LINK_ADDRESS: &[Member] = &[
     Attr("href", |cx| super::reflect::get(cx, "href", Url), |cx| super::reflect::set(cx, "href", Url)),
     Method("toString", 0, |cx| super::reflect::get(cx, "href", Url)),
+];
+
+/// <https://html.spec.whatwg.org/multipage/links.html#hyperlinkelementutils>
+pub const LINK_PARTS: &[Member] = &[
     Get("origin", |cx| link_part(cx, "origin")),
     Attr("protocol", |cx| link_part(cx, "protocol"), |cx| set_link_part(cx, "protocol")),
     Attr("username", |cx| link_part(cx, "username"), |cx| set_link_part(cx, "username")),
@@ -415,7 +419,8 @@ const LINK_PARTS: &[Member] = &[
 
 fn link_url(cx: &mut Cx) -> JsResult<(NodeId, Option<url::Url>)> {
     let node = cx.this_node()?;
-    let url = mutation::attr(cx, node, "href").and_then(|href| cx.world.resolve(node, &href));
+    let address = crate::svg::animated::address(cx, node);
+    let url = address.and_then(|href| cx.world.resolve(node, &href));
     Ok((node, url))
 }
 
@@ -433,7 +438,7 @@ fn set_link_part(cx: &mut Cx, part: &str) -> JsResult {
     let ((node, url), value) = (link_url(cx)?, cx.string(0)?);
     if let Some(mut url) = url {
         crate::url_api::set_part(&mut url, part, &value);
-        mutation::set_attr(cx, node, "href", url.as_str());
+        crate::svg::animated::set_address(cx, node, url.as_str());
     }
     Ok(Value::Undefined)
 }
@@ -449,11 +454,12 @@ const REFERRER_POLICIES: &[&str] = &[
     "strict-origin-when-cross-origin",
     "unsafe-url",
 ];
-const REFERRER_POLICY: Member = Reflect("referrerPolicy", "referrerpolicy", Enum(REFERRER_POLICIES, "", ""));
-const CROSS_ORIGIN: Member =
+pub const REFERRER_POLICY: Member =
+    Reflect("referrerPolicy", "referrerpolicy", Enum(REFERRER_POLICIES, "", ""));
+pub const CROSS_ORIGIN: Member =
     Reflect("crossOrigin", "crossorigin", NullableEnum(&["anonymous", "use-credentials"], "anonymous"));
 
-const REL_LIST: Member = Attr(
+pub const REL_LIST: Member = Attr(
     "relList",
     |cx| token_list::for_attribute(cx, "relList", "rel"),
     |cx| {
@@ -494,7 +500,7 @@ pub const ANCHOR: Interface = html(
         Reflect("shape", "shape", Str),
     ],
 )
-.mixins(&[LINK_PARTS]);
+.mixins(&[LINK_ADDRESS, LINK_PARTS]);
 
 pub const AREA: Interface = html(
     "HTMLAreaElement",
@@ -511,7 +517,7 @@ pub const AREA: Interface = html(
         Reflect("noHref", "nohref", Bool),
     ],
 )
-.mixins(&[LINK_PARTS]);
+.mixins(&[LINK_ADDRESS, LINK_PARTS]);
 
 pub const LINK: Interface = html(
     "HTMLLinkElement",
@@ -1881,69 +1887,6 @@ pub const METER: Interface =
     html("HTMLMeterElement", gauge!("value", "min", "max", "low", "high", "optimum"));
 
 // Other languages.
-
-pub const SVG_ELEMENT: Interface = interface("SVGElement")
-    .extends("Element")
-    .members(&[Get("ownerSVGElement", |cx| {
-        let node = cx.this_node()?;
-        let found = {
-            let document = cx.world.document.borrow();
-            document.ancestors(node).find(|n| document.element(*n).is_some_and(|e| e.name == "svg"))
-        };
-        cx.wrap_opt(found)
-    })])
-    .mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);
-
-pub const SVG_GRAPHICS: Interface =
-    interface("SVGGraphicsElement").extends("SVGElement").members(&[Method("getBBox", 0, |cx| {
-        let node = cx.this_node()?;
-        let rect = view::union(&cx.view_of(node).boxes(node));
-        geometry::new_rect(cx, rect)
-    })]);
-
-pub const SVG_SVG: Interface = interface("SVGSVGElement").extends("SVGGraphicsElement");
-
-/// Where something in SVG links to.
-pub fn svg_address(cx: &Cx, node: NodeId) -> Option<String> {
-    mutation::attribute(cx, node, None, "href").or_else(|| mutation::attribute(cx, node, Some(XLINK), "href"))
-}
-
-const XLINK: &str = "http://www.w3.org/1999/xlink";
-
-pub const SVG_SCRIPT: Interface = interface("SVGScriptElement").extends("SVGElement").members(&[
-    Reflect("type", "type", Str),
-    CROSS_ORIGIN,
-    Get("href", |cx| {
-        let node = cx.this;
-        cx.cached("href", |cx| cx.create("SVGAnimatedString", collection::Owner(node)))
-    }),
-]);
-
-fn animated_address(cx: &mut Cx) -> JsResult {
-    let owner = cx.state::<collection::Owner>()?.0;
-    let address = cx.node_of(owner).and_then(|node| svg_address(cx, node));
-    cx.new_string(address.as_deref().unwrap_or(""))
-}
-
-/// The address of a script, as nothing else has one yet.
-pub const SVG_STRING: Interface = interface("SVGAnimatedString").members(&[
-    Attr("baseVal", animated_address, |cx| {
-        let owner = cx.state::<collection::Owner>()?.0;
-        let Some(node) = cx.node_of(owner) else { return Ok(Value::Undefined) };
-        let address = trusted_types::argument(cx, Some(node), Kind::ScriptUrl, 0, "SVGScriptElement href")?;
-        let is_old = mutation::attribute(cx, node, None, "href").is_none()
-            && mutation::attribute(cx, node, Some(XLINK), "href").is_some();
-        let attribute = match is_old {
-            true => {
-                Attribute { name: "xlink:href".to_owned(), value: address, namespace: Some(XLINK.into()) }
-            }
-            false => Attribute::new("href", address),
-        };
-        mutation::set_attribute(cx, node, attribute);
-        Ok(Value::Undefined)
-    }),
-    Get("animVal", animated_address),
-]);
 
 pub const MATHML_ELEMENT: Interface =
     interface("MathMLElement").extends("Element").mixins(&[COMMON, handlers::GLOBAL_HANDLERS]);

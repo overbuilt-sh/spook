@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -76,6 +76,19 @@ pub struct Pending {
     pub window: Option<Weak<Window>>,
 }
 
+/// What there is to know about the interfaces by their number.
+struct Tables {
+    ids: HashMap<&'static str, u16>,
+    parents: Vec<Option<u16>>,
+}
+
+static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+    let ids: HashMap<_, _> =
+        crate::INTERFACES.iter().enumerate().map(|(id, i)| (i.name, id as u16)).collect();
+    let parents = crate::INTERFACES.iter().map(|i| i.parent.and_then(|p| ids.get(p).copied())).collect();
+    Tables { ids, parents }
+});
+
 pub struct World {
     pub document: Rc<RefCell<Document>>,
     pub embedder: Rc<dyn Embedder>,
@@ -84,8 +97,7 @@ pub struct World {
     pub limits: Limits,
     pub wasm: Rc<Machine>,
     interfaces: &'static [&'static Interface],
-    ids: HashMap<&'static str, u16>,
-    parents: Vec<Option<u16>>,
+    tables: &'static Tables,
     /// By their realms.
     pub windows: RefCell<Vec<Option<Rc<Window>>>>,
     /// The first is the page's own.
@@ -209,9 +221,7 @@ impl World {
         post: Arc<Post>,
         commons: Arc<Commons>,
     ) -> (Vm, Rc<Self>) {
-        let interfaces = crate::INTERFACES;
-        let ids: HashMap<_, _> = interfaces.iter().enumerate().map(|(id, i)| (i.name, id as u16)).collect();
-        let parents = interfaces.iter().map(|i| i.parent.and_then(|p| ids.get(p).copied())).collect();
+        let interfaces: &'static [&'static Interface] = &crate::INTERFACES;
         let world = Rc::new(Self {
             document,
             embedder,
@@ -219,8 +229,7 @@ impl World {
             limits,
             wasm: Rc::default(),
             interfaces,
-            ids,
-            parents,
+            tables: &TABLES,
             windows: RefCell::default(),
             documents: RefCell::default(),
             wrappers: RefCell::default(),
@@ -308,7 +317,7 @@ impl World {
     /// Installs the interfaces in the current realm.
     pub fn install(&self, vm: &mut Vm) -> (Vec<ObjectId>, Vec<Value>) {
         prepare(vm);
-        let installed = install(vm, self.interfaces, self.scope);
+        let installed = install(vm, self.interfaces, &self.tables.parents, self.scope);
         wasm::install(vm, self, &installed);
         installed
     }
@@ -322,7 +331,7 @@ impl World {
     /// The number of an interface. All names in this crate are in the table,
     /// which a test checks.
     pub fn interface_id(&self, name: &str) -> u16 {
-        self.ids.get(name).copied().unwrap_or(0)
+        self.tables.ids.get(name).copied().unwrap_or(0)
     }
 
     pub fn inherits(&self, mut interface: u16, from: u16) -> bool {
@@ -330,7 +339,7 @@ impl World {
             if interface == from {
                 return true;
             }
-            match self.parents[interface as usize] {
+            match self.tables.parents[interface as usize] {
                 Some(parent) => interface = parent,
                 None => return false,
             }
@@ -502,7 +511,7 @@ impl World {
         let mut next = Some(interface);
         while let Some(id) = next.filter(|_| class.is_none()) {
             class = self.interfaces[id as usize].class.map(|class| class());
-            next = self.parents[id as usize];
+            next = self.tables.parents[id as usize];
         }
         vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype))
     }

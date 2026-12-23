@@ -174,7 +174,7 @@ pub fn fire_input(cx: &mut Cx, node: NodeId) {
 
 /// <https://html.spec.whatwg.org/multipage/links.html#following-hyperlinks-2>
 fn follow(cx: &mut Cx, node: NodeId) {
-    let href = mutation::attr(cx, node, "href");
+    let href = crate::svg::animated::address(cx, node);
     if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
         && super::is_shown(cx, node)
     {

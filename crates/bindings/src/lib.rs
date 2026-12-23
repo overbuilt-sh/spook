@@ -12,6 +12,7 @@ mod html;
 mod post;
 mod region;
 mod streams;
+mod svg;
 mod url_api;
 mod wasm;
 mod webidl;
@@ -21,7 +22,7 @@ mod world;
 
 pub use embedder::{
     Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect, Redirect,
-    Request, Response, ResponseKind, State, credentials,
+    Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
 pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};
@@ -35,10 +36,14 @@ pub use webidl::Cx;
 pub use window::{Origin, open, shown, traversed};
 pub use world::World;
 
+use std::sync::LazyLock;
 use webidl::Interface;
 
 /// Every interface, parents before what inherits from them.
-const INTERFACES: &[&Interface] = &[
+static INTERFACES: LazyLock<Vec<&Interface>> =
+    LazyLock::new(|| [MAIN, svg::elements::ALL, svg::filters::ALL].concat());
+
+const MAIN: &[&Interface] = &[
     &dom::exception::DOM_EXCEPTION,
     &dom::events::EVENT_TARGET,
     &dom::events::EVENT,
@@ -192,11 +197,6 @@ const INTERFACES: &[&Interface] = &[
     &html::elements::TITLE,
     &html::elements::TRACK,
     &html::elements::ULIST,
-    &html::elements::SVG_ELEMENT,
-    &html::elements::SVG_GRAPHICS,
-    &html::elements::SVG_SVG,
-    &html::elements::SVG_SCRIPT,
-    &html::elements::SVG_STRING,
     &html::elements::MATHML_ELEMENT,
     &html::canvas::CONTEXT,
     &html::canvas::OFFSCREEN_CANVAS,

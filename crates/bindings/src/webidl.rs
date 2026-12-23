@@ -32,6 +32,8 @@ pub enum Member {
     Static(&'static str, u32, Op),
     /// An attribute that shows a content attribute.
     Reflect(&'static str, &'static str, Reflect),
+    /// An attribute of an SVG element, as an object that shows it.
+    Animated(&'static str, &'static str, crate::svg::animated::Kind),
     /// An event handler such as `onclick`.
     Handler(&'static str),
     /// A value of an event that its constructor's dictionary sets.
@@ -303,6 +305,7 @@ pub fn enter(
 pub fn install(
     vm: &mut Vm,
     interfaces: &'static [&'static Interface],
+    parents: &[Option<u16>],
     scope: &str,
 ) -> (Vec<ObjectId>, Vec<Value>) {
     let global = vm.global();
@@ -311,7 +314,7 @@ pub fn install(
     let error_prototype = vm.builtin("Error.prototype").ok().and_then(Value::as_object);
     for (id, interface) in interfaces.iter().enumerate() {
         let id = id as u16;
-        let parent = interface.parent.and_then(|p| interfaces.iter().position(|i| i.name == p));
+        let parent = parents[usize::from(id)].map(usize::from);
         let parent_prototype = match parent {
             Some(parent) => prototypes.get(parent).copied(),
             None if interface.name == "DOMException" => error_prototype,
@@ -477,6 +480,13 @@ fn install_member(
                 result
             };
             accessor(vm, target, name, ACCESSOR, get, Some(Rc::new(set)));
+        }
+        Member::Animated(name, attribute, kind) => {
+            let get = move |vm: &mut Vm, call: &Call| {
+                let mut cx = method_context(vm, call, id)?;
+                crate::svg::animated::member(&mut cx, name, attribute, kind)
+            };
+            accessor(vm, target, name, ACCESSOR, get, None);
         }
         Member::Handler(name) => {
             let get = move |vm: &mut Vm, call: &Call| {
