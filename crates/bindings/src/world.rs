@@ -315,9 +315,9 @@ impl World {
     }
 
     /// Installs the interfaces in the current realm.
-    pub fn install(&self, vm: &mut Vm) -> (Vec<ObjectId>, Vec<Value>) {
+    pub fn install(&self, vm: &mut Vm, is_secure: bool) -> (Vec<ObjectId>, Vec<Value>) {
         prepare(vm);
-        let installed = install(vm, self.interfaces, &self.tables.parents, self.scope);
+        let installed = install(vm, self.interfaces, &self.tables.parents, self.scope, is_secure);
         wasm::install(vm, self, &installed);
         installed
     }
@@ -728,6 +728,9 @@ impl World {
             let result = self.open_blob(window.map(|window| &window.origin), request);
             self.queue_for(window, values, move |cx, values| done(cx, values, result));
             return id;
+        }
+        if let Some(window) = window {
+            window.sign(&mut request);
         }
         let window = window.map(Rc::downgrade);
         let pending = Pending { done: Box::new(done), values, blocks_load, window };

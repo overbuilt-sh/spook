@@ -1,10 +1,14 @@
 //! What the engine around the document provides.
 
+use crate::html::storage::{SessionAreas, StorageArea};
+use crate::post::Post;
 pub use crate::svg::Side;
 use spook_dom::{Element, NodeId};
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::{Cookies, Place};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
 use spook_text::OutlineCommand;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -19,7 +23,7 @@ pub struct Rect {
 }
 
 /// Values that a script stored with a history entry.
-pub type State = std::rc::Rc<crate::html::structured_clone::Stored>;
+pub type State = Rc<crate::html::structured_clone::Stored>;
 
 /// A change to what the window shows, asked for by a script.
 #[derive(Clone, Debug)]
@@ -148,13 +152,14 @@ pub trait Embedder {
     /// The view of a document inside of this one, whose size is that of the
     /// element that shows it, or of one in a window of its own.
     fn open_view(
-        self: std::rc::Rc<Self>,
+        self: Rc<Self>,
         document: NodeId,
         url: &Url,
         encoding: spook_encoding::Encoding,
         container: Option<NodeId>,
+        place: Place,
         policies: Arc<Policies>,
-    ) -> std::rc::Rc<dyn Embedder>;
+    ) -> Rc<dyn Embedder>;
 
     /// Whether scripts and links can open windows. Without, they use the one
     /// that is there.
@@ -275,7 +280,7 @@ pub trait Embedder {
 
     // Canvases.
 
-    fn fonts(&self) -> std::rc::Rc<spook_text::Fonts>;
+    fn fonts(&self) -> Rc<spook_text::Fonts>;
 
     /// The pixels of a picture that has loaded, and whether scripts may know
     /// them.
@@ -299,12 +304,21 @@ pub trait Embedder {
 
     // Data that outlives the document.
 
-    fn cookies(&self, url: &Url) -> String;
+    /// Where the document is.
+    fn place(&self) -> Place;
 
-    fn set_cookie(&self, url: &Url, cookie: &str);
+    fn cookies(&self) -> Arc<Cookies>;
 
-    /// The storage area of an origin, for all pages or only this one.
-    fn storage(&self, origin: &str, session: bool) -> std::rc::Rc<crate::StorageArea>;
+    /// What `localStorage` has, by the key of [`Place::storage_key`].
+    fn local_storage(&self, key: &str) -> Rc<StorageArea>;
+
+    /// What the page itself has as `sessionStorage`.
+    fn session_storage(&self) -> Rc<SessionAreas>;
+
+    /// Where to reach the other pages that share this data, and maybe this one.
+    fn posts(&self) -> Vec<Arc<Post>> {
+        Vec::new()
+    }
 
     /// How many entries the history has.
     fn history_length(&self) -> usize;

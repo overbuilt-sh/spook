@@ -6,7 +6,7 @@ use spook_bindings::{Markup, escape, read_markup};
 use spook_dom::{Document, Element, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Credentials, Mode, Request, Url};
+use spook_net::{Credentials, Mode, Place, Request, Url};
 use std::sync::Arc;
 
 pub struct Loaded {
@@ -73,6 +73,7 @@ fn parse_as(
     network: Network,
     refresh: Option<String>,
 ) -> Loaded {
+    let network = network.at(url.as_ref().map(Place::top).unwrap_or_default());
     let document =
         if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
     let base = base(&document, document.root(), url.as_ref());

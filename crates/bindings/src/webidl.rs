@@ -4,6 +4,7 @@
 //! property descriptors, brand checks and argument counts the specification
 //! asks for, and converts values.
 
+use crate::dom::exception::DomException;
 use crate::html::custom_elements;
 use crate::world::World;
 use spook_dom::NodeId;
@@ -49,6 +50,19 @@ pub enum Member {
     SetLike(Pairs),
     /// A member that workers do not have.
     InWindows(&'static Member),
+    /// A member that only secure contexts have.
+    Secure(&'static Member),
+}
+
+impl Member {
+    /// The member itself, if a global object of this kind has it.
+    fn unwrap(&'static self, scope: &str, is_secure: bool) -> Option<&'static Self> {
+        match self {
+            Self::InWindows(inside) => inside.unwrap(scope, is_secure).filter(|_| scope == "Window"),
+            Self::Secure(inside) => inside.unwrap(scope, is_secure).filter(|_| is_secure),
+            member => Some(member),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +126,9 @@ pub struct Interface {
     /// <https://webidl.spec.whatwg.org/#LegacyFactoryFunction>
     pub factory: Option<(&'static str, Op)>,
     pub exposed: Exposed,
+    /// Whether only secure contexts have it:
+    /// <https://webidl.spec.whatwg.org/#SecureContext>
+    pub needs_security: bool,
 }
 
 /// Whose scripts see the name of an interface:
@@ -139,6 +156,7 @@ pub const fn interface(name: &'static str) -> Interface {
         aliases: &[],
         factory: None,
         exposed: Exposed::Window,
+        needs_security: false,
     }
 }
 
@@ -173,6 +191,10 @@ impl Interface {
 
     pub const fn in_namespace(self, name: &'static str) -> Self {
         Self { exposed: Exposed::Namespace(name), ..self }
+    }
+
+    pub const fn secure(self) -> Self {
+        Self { needs_security: true, ..self }
     }
 
     pub const fn in_itself(self) -> Self {
@@ -307,6 +329,7 @@ pub fn install(
     interfaces: &'static [&'static Interface],
     parents: &[Option<u16>],
     scope: &str,
+    is_secure: bool,
 ) -> (Vec<ObjectId>, Vec<Value>) {
     let global = vm.global();
     let mut prototypes: Vec<ObjectId> = Vec::with_capacity(interfaces.len());
@@ -349,12 +372,9 @@ pub fn install(
         // The members of a global object are its own.
         let target = if interface.name == scope { global } else { prototype };
         for member in interface.members.iter().chain(interface.mixins.iter().copied().flatten()) {
-            let member = match member {
-                Member::InWindows(_) if scope != "Window" => continue,
-                Member::InWindows(member) => member,
-                member => member,
-            };
-            install_member(vm, member, id, target, constructor, prototype);
+            if let Some(member) = member.unwrap(scope, is_secure) {
+                install_member(vm, member, id, target, constructor, prototype);
+            }
         }
         let tag = match interface.exposed {
             Exposed::Namespace(namespace) => vm.new_string(&format!("{namespace}.{}", interface.name)),
@@ -378,7 +398,7 @@ pub fn install(
             Exposed::Everywhere => false,
             Exposed::Namespace(_) => true,
         };
-        if is_hidden {
+        if is_hidden || (interface.needs_security && !is_secure) {
             continue;
         }
         let aliases = if scope == "Window" { interface.aliases } else { &[] };
@@ -535,7 +555,7 @@ fn install_member(
             }
         }
         // Unwrapped before.
-        Member::InWindows(_) => {}
+        Member::InWindows(_) | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
         }
@@ -920,9 +940,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn new_exception(&mut self, name: &str, message: &str) -> Value {
-        let state =
-            crate::dom::exception::DomException { name: name.to_owned(), message: message.to_owned() };
-        let object = self.create("DOMException", state).unwrap_or_default();
+        let object = DomException::new(name, message).make(self).unwrap_or_default();
         if let Value::Object(id) = object {
             let stack = self.vm.trace_stack();
             let stack = self.vm.new_string(&format!("{name}: {message}\n{stack}"));

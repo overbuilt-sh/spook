@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 
 /// A string that may go to another thread.
 #[derive(Clone, Debug)]
-enum Text {
+pub enum Text {
     Latin1(Box<[u8]>),
     Utf16(Box<[u16]>),
 }
@@ -27,7 +27,7 @@ impl From<JsString> for Text {
 }
 
 impl Text {
-    fn make(&self) -> JsString {
+    pub fn make(&self) -> JsString {
         match self {
             Self::Latin1(bytes) => JsString::from_latin1(bytes),
             Self::Utf16(units) => JsString::from_units(units),
@@ -297,7 +297,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             }
             Object::Buffer(bytes) => new_buffer(cx, bytes.clone())?,
             Object::View { .. } | Object::Open => Value::Null,
-            Object::Exception(exception) => cx.create("DOMException", exception.clone())?,
+            Object::Exception(exception) => exception.clone().make(cx)?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,

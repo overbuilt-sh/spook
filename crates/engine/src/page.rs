@@ -1,11 +1,12 @@
 use crate::loader::{self, Content, Loaded};
-use crate::network::{Network, Session, Signal, Storage};
+use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
+use crate::site_data::SiteData;
 use crate::view::{Frame, Message, Setup, View};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Embedder, Navigation as Wanted, Origin, Region, Rest, State, World, open, shown, traversed,
+    Embedder, Navigation as Wanted, Origin, Region, Rest, SessionAreas, State, World, open, shown, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -13,10 +14,8 @@ use spook_encoding::Encoding;
 use spook_graphics::Rasterizer;
 use spook_js::{Error, Limits, Vm};
 use spook_net::policies::Policies;
-use spook_net::{Mode, Request, Url};
+use spook_net::{Access, Cookie, Mode, Request, Url, registrable};
 use spook_text::Fonts;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,7 +37,7 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct Page {
     fonts: Rc<Fonts>,
     session: Rc<Session>,
-    storage: Rc<RefCell<HashMap<String, Storage>>>,
+    storage: Rc<SessionAreas>,
     signal: Arc<Signal>,
     rasterizer: Rasterizer,
     viewport: Viewport,
@@ -151,7 +150,8 @@ impl Page {
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        let (storage, signal) = (Rc::default(), Arc::<Signal>::default());
+        let (storage, signal) = (Rc::<SessionAreas>::default(), Arc::<Signal>::default());
+        session.tabs.borrow_mut().push(Rc::downgrade(&storage));
         let viewport = Viewport { width, height };
         let network = Network::new(&session);
         let setup = Setup {
@@ -204,6 +204,30 @@ impl Page {
         page.set_scale(self.scale);
         page.signal.set_host(self.signal.host());
         page
+    }
+
+    /// The cookies that this page has, also those that scripts do not see.
+    pub fn cookies(&self) -> Vec<Cookie> {
+        let list = |url| self.session.cookies.list(url, &Access::user(url));
+        self.url().map(list).unwrap_or_default()
+    }
+
+    /// Removes all cookies of this page's site, whatever their paths.
+    pub fn remove_cookies(&self) {
+        if let Some(host) = self.url().and_then(Url::host_str) {
+            let site = registrable(host);
+            self.session.cookies.remove(|cookie| registrable(&cookie.domain) == site);
+        }
+    }
+
+    /// What every site has stored, sorted by name.
+    pub fn site_data(&self) -> Vec<SiteData> {
+        self.session.site_data()
+    }
+
+    /// Removes all that a site stored, by its name in [`Page::site_data`].
+    pub fn remove_site_data(&self, site: &str) {
+        self.session.remove_site_data(site);
     }
 
     /// Tells sites the user's languages and time zone, from the next document
@@ -305,6 +329,7 @@ impl Page {
         self.shown.update();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if kept.is_some() {
+                world.post.set_asleep(false);
                 shown(vm, world, true);
             }
             traversed(vm, world, url, state);
@@ -331,9 +356,13 @@ impl Page {
     pub fn poll(&mut self) -> bool {
         self.signal.clear();
         self.shown.view.woken();
+        self.session.clear_as_asked();
         if let Some(navigation) = &self.loading {
             match navigation.result.try_recv() {
-                Ok(loaded) => self.finish(loaded),
+                Ok(loaded) => {
+                    self.session.clear_as_asked();
+                    self.finish(loaded);
+                }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.loading = None,
             }
@@ -356,6 +385,7 @@ impl Page {
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
         let Some(Scripts { vm, world }) = scripts else { return };
         while let Some((id, result)) = view.answer() {
+            view.clear_as_asked();
             world.respond(vm, id, result);
         }
         match world.run(vm, TURN) {
@@ -596,6 +626,7 @@ impl Page {
         let mut old = std::mem::replace(&mut self.shown, new);
         if let Some(Scripts { vm, world }) = &mut old.scripts {
             shown(vm, world, false);
+            world.post.set_asleep(true);
             old.view.navigations();
         }
         if self.history.iter().any(|entry| entry.document == old.id) {
@@ -900,6 +931,7 @@ impl Shown {
         let (mut vm, world) =
             World::new(document, self.view.clone(), Limits { heap_bytes: MAX_HEAP, ..Limits::default() });
         open(&mut vm, &world, origin, markup);
+        self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })
     }
 

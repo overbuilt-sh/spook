@@ -57,10 +57,13 @@ impl Vm {
 
     /// The key for a property name.
     pub fn key(&mut self, name: &str) -> PropertyKey {
-        let text = JsString::from(name);
-        match text.as_index() {
+        self.js_key(&JsString::from(name))
+    }
+
+    pub fn js_key(&mut self, name: &JsString) -> PropertyKey {
+        match name.as_index() {
             Some(index) => PropertyKey::Index(index),
-            None => self.heap.intern(&text).into(),
+            None => self.heap.intern(name).into(),
         }
     }
 

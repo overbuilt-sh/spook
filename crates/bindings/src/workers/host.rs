@@ -3,10 +3,12 @@
 use crate::embedder::{
     Embedder, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response,
 };
+use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
 use crate::region::Region;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
+use spook_net::{Cookies, Place};
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,14 +25,21 @@ pub struct Host {
     post: Arc<Post>,
     parent: Arc<Post>,
     region: Region,
+    place: Place,
     fonts: OnceCell<Rc<spook_text::Fonts>>,
     /// Whether the parent knows that something was drawn, and did not look yet.
     has_drawn: Arc<AtomicBool>,
 }
 
 impl Host {
-    pub fn new(loader: Arc<dyn Loader>, post: Arc<Post>, parent: Arc<Post>, region: Region) -> Self {
-        Self { loader, post, parent, region, fonts: OnceCell::new(), has_drawn: Arc::default() }
+    /// `post` is its own and that of who started it.
+    pub fn new(
+        loader: Arc<dyn Loader>,
+        [post, parent]: [Arc<Post>; 2],
+        region: Region,
+        place: Place,
+    ) -> Self {
+        Self { loader, post, parent, region, place, fonts: OnceCell::new(), has_drawn: Arc::default() }
     }
 }
 
@@ -79,6 +88,7 @@ impl Embedder for Host {
         _: &Url,
         _: Encoding,
         _: Option<NodeId>,
+        _: Place,
         _: Arc<Policies>,
     ) -> Rc<dyn Embedder> {
         self
@@ -169,13 +179,20 @@ impl Embedder for Host {
         self.parent.send(|world, _| world.embedder.surface_resized());
     }
 
-    fn cookies(&self, _: &Url) -> String {
-        String::new()
+    fn place(&self) -> Place {
+        self.place.clone()
     }
 
-    fn set_cookie(&self, _: &Url, _: &str) {}
+    /// Only documents see them, and service workers.
+    fn cookies(&self) -> Arc<Cookies> {
+        Arc::default()
+    }
 
-    fn storage(&self, _: &str, _: bool) -> Rc<crate::StorageArea> {
+    fn local_storage(&self, _: &str) -> Rc<StorageArea> {
+        Rc::default()
+    }
+
+    fn session_storage(&self) -> Rc<SessionAreas> {
         Rc::default()
     }
 

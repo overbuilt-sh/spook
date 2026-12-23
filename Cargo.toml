@@ -40,6 +40,7 @@ icu_locale_core = "~2.2.0"
 icu_plurals = { version = "~2.2.0", features = ["unstable"] }
 icu_properties = "~2.2.0"
 icu_segmenter = { version = "~2.2.0", features = ["auto"] }
+indexmap = "2"
 jiff-tzdb = "1"
 num-bigint = "0.4"
 num-traits = "0.2"

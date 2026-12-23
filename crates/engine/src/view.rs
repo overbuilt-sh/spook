@@ -5,15 +5,15 @@ use crate::controls;
 use crate::geometry::{self, Places};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::loader;
-use crate::network::{Network, Session, Signal, Storage, Workers};
+use crate::network::{Network, Session, Signal, Workers};
 use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Rect, Region, Request, Response,
-    SharedSurface, Side, SvgLetter,
+    Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect, Region, Request,
+    Response, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleMap, Viewport,
@@ -23,8 +23,8 @@ use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
-use spook_net::Url;
 use spook_net::policies::Policies;
+use spook_net::{Cookies, Place, Url};
 use spook_svg::Scene;
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -63,7 +63,7 @@ pub struct View {
     pub fonts: Rc<Fonts>,
     session: Rc<Session>,
     /// `sessionStorage` by origin.
-    storage: Rc<RefCell<HashMap<String, Storage>>>,
+    storage: Rc<SessionAreas>,
     pub signal: Arc<Signal>,
     network: Network,
     pub url: RefCell<Option<Url>>,
@@ -136,7 +136,7 @@ impl Frame {
 pub struct Setup {
     pub fonts: Rc<Fonts>,
     pub session: Rc<Session>,
-    pub storage: Rc<RefCell<HashMap<String, Storage>>>,
+    pub storage: Rc<SessionAreas>,
     pub signal: Arc<Signal>,
     pub viewport: Viewport,
     pub scale: f32,
@@ -735,6 +735,19 @@ fn load(network: &Network, request: &Request) -> Result<Response, String> {
     result.unwrap_or_else(|_| Err("loading failed".to_owned()))
 }
 
+impl View {
+    pub fn clear_as_asked(&self) {
+        self.session.clear_as_asked();
+    }
+
+    /// Lets other pages reach the scripts of this one.
+    pub fn share_post(&self, post: &Arc<Post>) {
+        let mut posts = self.session.posts.borrow_mut();
+        posts.retain(|post| post.strong_count() > 0);
+        posts.push(Arc::downgrade(post));
+    }
+}
+
 impl Embedder for View {
     fn loader(&self) -> Arc<dyn Loader> {
         let (network, workers) = (self.network.clone(), self.workers.clone());
@@ -774,6 +787,7 @@ impl Embedder for View {
         url: &Url,
         encoding: Encoding,
         container: Option<NodeId>,
+        place: Place,
         policies: Arc<Policies>,
     ) -> Rc<dyn Embedder> {
         let setup = Setup {
@@ -785,7 +799,7 @@ impl Embedder for View {
             scale: self.scale.get(),
             encoding,
         };
-        let network = self.network.with(policies);
+        let network = self.network.with(policies).at(place);
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
         view.around = container.map(|node| (Rc::downgrade(&self), node));
@@ -1034,23 +1048,24 @@ impl Embedder for View {
         self.drawings.set(self.drawings.get() + 1);
     }
 
-    fn cookies(&self, url: &Url) -> String {
-        self.session.cookies.for_script(url)
+    fn place(&self) -> Place {
+        self.network.place.clone()
     }
 
-    fn set_cookie(&self, url: &Url, cookie: &str) {
-        self.session.cookies.set_by_script(url, cookie);
+    fn cookies(&self) -> Arc<Cookies> {
+        self.session.cookies.clone()
     }
 
-    fn storage(&self, origin: &str, session: bool) -> Storage {
-        // Documents without a real origin share nothing.
-        if origin == "null" {
-            return Storage::default();
-        }
-        if !session {
-            return self.session.storage(origin);
-        }
-        self.storage.borrow_mut().entry(origin.to_owned()).or_default().clone()
+    fn local_storage(&self, key: &str) -> Rc<StorageArea> {
+        self.session.storage(key)
+    }
+
+    fn session_storage(&self) -> Rc<SessionAreas> {
+        self.storage.clone()
+    }
+
+    fn posts(&self) -> Vec<Arc<Post>> {
+        self.session.posts.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
     fn history_length(&self) -> usize {

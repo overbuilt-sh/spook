@@ -4,6 +4,7 @@ pub mod activation;
 pub mod broadcast;
 pub mod canvas;
 pub mod console;
+pub mod cookies;
 pub mod cross_origin;
 pub mod custom_elements;
 pub mod dataset;

@@ -1,19 +1,18 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, StorageArea,
-    World, open,
+    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, SessionAreas,
+    StorageArea, World, open,
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
+use spook_net::{Cookies, Place};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
-
-type Storage = Rc<StorageArea>;
 
 /// What there is on the network, by address, with its type.
 #[derive(Clone, Default)]
@@ -41,8 +40,9 @@ pub struct Host {
     pub scroll: Cell<[f64; 2]>,
     pub width: Cell<f64>,
     pub under_mouse: Cell<Option<NodeId>>,
-    storage: RefCell<HashMap<(String, bool), Storage>>,
-    cookies: RefCell<Vec<String>>,
+    local: SessionAreas,
+    session: Rc<SessionAreas>,
+    cookies: Arc<Cookies>,
 }
 
 impl Embedder for Host {
@@ -76,6 +76,7 @@ impl Embedder for Host {
         _: &Url,
         _: spook_encoding::Encoding,
         _: Option<NodeId>,
+        _: Place,
         _: Arc<spook_bindings::Policies>,
     ) -> Rc<dyn Embedder> {
         self
@@ -137,14 +138,17 @@ impl Embedder for Host {
     fn picture(&self, _: &spook_bindings::PictureSource) -> Picture {
         Picture::Loaded(3, 4)
     }
-    fn cookies(&self, _: &Url) -> String {
-        self.cookies.borrow().join("; ")
+    fn place(&self) -> Place {
+        Place::top(&Url::parse("https://example.org/dir/page.html").unwrap())
     }
-    fn set_cookie(&self, _: &Url, cookie: &str) {
-        self.cookies.borrow_mut().push(cookie.split(';').next().unwrap_or("").to_owned());
+    fn cookies(&self) -> Arc<Cookies> {
+        self.cookies.clone()
     }
-    fn storage(&self, origin: &str, session: bool) -> Storage {
-        self.storage.borrow_mut().entry((origin.to_owned(), session)).or_default().clone()
+    fn local_storage(&self, key: &str) -> Rc<StorageArea> {
+        self.local.get(key)
+    }
+    fn session_storage(&self) -> Rc<SessionAreas> {
+        self.session.clone()
     }
     fn history_length(&self) -> usize {
         1

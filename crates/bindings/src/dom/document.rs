@@ -4,9 +4,10 @@
 use super::collection::{self, Owner};
 use super::{element, events, mutation, names, parent_node, range, traversal};
 use crate::html::trusted_types::{self, Kind};
-use crate::html::{focus, handlers, parsing, script};
+use crate::html::{cookies, focus, handlers, parsing, script};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
+use crate::window::Window;
 use spook_dom::{Attribute, Document, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 
@@ -117,13 +118,17 @@ pub const XML_DOCUMENT: Interface = interface("XMLDocument").extends("Document")
 /// Windows of one site stay apart unless they are of one origin, so this only
 /// checks what it is given:
 /// <https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain>
+fn domain_of(window: &Window) -> Option<String> {
+    match &window.origin {
+        url::Origin::Tuple(_, host, _) => Some(host.to_string()),
+        url::Origin::Opaque(_) => None,
+    }
+}
+
 fn set_domain(cx: &mut Cx) -> JsResult {
     let (node, domain) = (cx.this_node()?, cx.string(0)?);
-    let window = cx.world.window_for(node);
-    let host = window.filter(|w| w.origin.is_tuple()).and_then(|_| {
-        let url = cx.world.info(node).client();
-        url.host_str().map(str::to_owned)
-    });
+    let window = cx.world.window_for(node).filter(|window| window.sandbox.is_open());
+    let host = window.and_then(|window| domain_of(&window));
     let is_part = host.is_some_and(|host| {
         let is_name = host.parse::<std::net::Ipv4Addr>().is_err() && domain.contains('.');
         host == domain || (is_name && host.strip_suffix(&domain).is_some_and(|rest| rest.ends_with('.')))
@@ -360,8 +365,8 @@ pub const DOCUMENT: Interface = interface("Document")
             "domain",
             |cx| {
                 let node = cx.this_node()?;
-                let url = cx.world.info(node).url.borrow().clone();
-                cx.new_string(url.host_str().unwrap_or(""))
+                let window = cx.world.window_for(node).unwrap_or_else(|| cx.window());
+                cx.new_string(&domain_of(&window).unwrap_or_default())
             },
             set_domain,
         ),
@@ -370,24 +375,7 @@ pub const DOCUMENT: Interface = interface("Document")
             let referrer = cx.world.info(node).referrer.borrow().clone();
             cx.new_string(&referrer)
         }),
-        Attr(
-            "cookie",
-            |cx| {
-                let node = cx.this_node()?;
-                let url = cx.world.info(node).url.borrow().clone();
-                let is_shown = cx.world.window_for(node).is_some();
-                let cookies = if is_shown { cx.world.embedder.cookies(&url) } else { String::new() };
-                cx.new_string(&cookies)
-            },
-            |cx| {
-                let (node, cookie) = (cx.this_node()?, cx.string(0)?);
-                let url = cx.world.info(node).url.borrow().clone();
-                if cx.world.window_for(node).is_some() {
-                    cx.world.embedder.set_cookie(&url, &cookie);
-                }
-                Ok(Value::Undefined)
-            },
-        ),
+        cookies::COOKIE,
         Get("lastModified", |cx| {
             let node = cx.this_node()?;
             let time = cx.world.info(node).last_modified.borrow().clone();

@@ -10,6 +10,7 @@ description = "Web APIs: what scripts see of a document and its browser"
 workspace = true
 
 [dependencies]
+indexmap.workspace = true
 spook-css.workspace = true
 spook-dom.workspace = true
 spook-graphics.workspace = true

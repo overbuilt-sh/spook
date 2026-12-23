@@ -32,16 +32,18 @@ mod paint;
 mod profile;
 mod shapes;
 mod sheets;
+mod site_data;
 mod svg_queries;
 mod vector;
 mod view;
 mod web_fonts;
 
 pub use page::{Page, Waker};
+pub use site_data::SiteData;
 pub use spook_bindings::Region;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_css::MouseCursor;
-pub use spook_net::{Url, trust_only};
+pub use spook_net::{Cookie, SameSite, Url, trust_only};
 pub use view::Message;
 
 /// Turns what someone typed into an address: a URL, a path to an existing

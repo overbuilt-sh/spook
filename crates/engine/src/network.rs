@@ -2,12 +2,12 @@
 
 use crate::page::Waker;
 use crate::profile::Profile;
-use spook_bindings::Region;
+use spook_bindings::{Post, Region, SessionAreas, StorageArea};
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-use spook_net::{Cookies, Credentials, Error, Mode, Request, Response, Url, fetch};
+use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -16,16 +16,17 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The names and values that an origin stored.
-pub type Storage = Rc<spook_bindings::StorageArea>;
-
 /// What all pages of a browser share.
 #[derive(Default)]
 pub struct Session {
     pub cookies: Arc<Cookies>,
     pub region: RefCell<Region>,
-    /// `localStorage` by origin.
-    pub storage: RefCell<HashMap<String, Storage>>,
+    /// `localStorage` by storage key.
+    pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
+    /// The `sessionStorage` of every page.
+    pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
+    /// Where to reach the pages.
+    pub posts: RefCell<Vec<Weak<Post>>>,
     /// Where to keep all this after the browser is closed.
     pub profile: Option<Profile>,
 }
@@ -39,6 +40,7 @@ pub struct Network {
     pub cookies: Arc<Cookies>,
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
+    pub place: Place,
     accept_language: Arc<str>,
     /// The address of the document, which scripts may change.
     client: Arc<Mutex<Option<Url>>>,
@@ -65,7 +67,7 @@ impl Network {
     /// The same for another document.
     pub fn with(&self, policies: Arc<Policies>) -> Self {
         let (cookies, accept_language) = (self.cookies.clone(), self.accept_language.clone());
-        Self { cookies, policies, accept_language, ..Self::default() }
+        Self { cookies, policies, place: self.place.clone(), accept_language, ..Self::default() }
     }
 
     pub fn set_client(&self, client: Option<Url>) {
@@ -94,13 +96,20 @@ impl Network {
         request
     }
 
+    /// The same for a document that is elsewhere.
+    pub fn at(self, place: Place) -> Self {
+        Self { place, ..self }
+    }
+
     fn send(&self, mut request: Request) -> Result<Response, Error> {
         let is_chosen = |(name, _): &(String, String)| name.eq_ignore_ascii_case("accept-language");
         if !request.headers.iter().any(is_chosen) {
             request.headers.push(("Accept-Language".to_owned(), self.accept_language.to_string()));
         }
-        if request.policies.is_none() && request.mode != Mode::Navigate {
-            request.policies = Some(self.policies.clone());
+        // Navigations know best where they lead.
+        if request.mode != Mode::Navigate {
+            request.policies.get_or_insert_with(|| self.policies.clone());
+            request.place.get_or_insert_with(|| self.place.clone());
         }
         fetch(&request, &self.cookies)
     }

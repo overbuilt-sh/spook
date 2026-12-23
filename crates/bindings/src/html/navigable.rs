@@ -4,6 +4,7 @@
 use super::cross_origin::new_proxy;
 use super::markup::{self, Markup};
 use super::script::{AnyParser, ReadyState};
+use super::storage::SessionAreas;
 use super::{location, policy, script, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Navigation, Policies, ReferrerPolicy, Request, Response};
@@ -14,7 +15,7 @@ use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::{Inline, Sandbox};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use url::Url;
@@ -43,6 +44,9 @@ pub struct Navigable {
     sandbox: Cell<Sandbox>,
     /// The window in a sandbox that opened this, which may navigate it.
     maker: RefCell<Weak<Self>>,
+    /// The `sessionStorage` of a window that was opened by a script. Pages have
+    /// that of their tab.
+    areas: OnceCell<Rc<SessionAreas>>,
 }
 
 impl Navigable {
@@ -66,6 +70,7 @@ impl Navigable {
             is_closed: Cell::new(false),
             sandbox: Cell::default(),
             maker: RefCell::default(),
+            areas: OnceCell::new(),
         });
         _ = place.set(navigable.clone());
         navigable
@@ -74,6 +79,11 @@ impl Navigable {
     /// The window that is shown, or was last.
     pub fn window(&self) -> Option<Rc<Window>> {
         self.window.borrow().upgrade()
+    }
+
+    /// The `sessionStorage` for everything in this window.
+    pub fn session_areas(self: &Rc<Self>, world: &World) -> Rc<SessionAreas> {
+        self.top().areas.get().cloned().unwrap_or_else(|| world.embedder.session_storage())
     }
 
     pub fn is_top(&self) -> bool {
@@ -479,6 +489,7 @@ pub fn navigate_with(
 
 /// Loads the document that answers a request.
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replace: bool) {
+    request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
     let Some(target) = navigable.window() else { return };
     if navigable.is_closed.get() || !may_navigate(&source, navigable) {
@@ -650,6 +661,7 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool) -> Option<Rc<Navigable>
     }
     let name = if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
     let navigable = Navigable::new(cx.vm, None, None, has_opener.then(|| own.clone()), name);
+    _ = navigable.areas.set(own.session_areas(&cx.world).open(has_opener));
     if !creator.sandbox.is_open() {
         *navigable.maker.borrow_mut() = Rc::downgrade(&own);
         if !creator.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
@@ -678,11 +690,35 @@ fn find_named(cx: &Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>>
     cx.world.navigables.borrow().iter().find(|n| has_name(n)).cloned()
 }
 
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-window-open-features-tokenize>
+fn window_features(text: &str) -> Vec<(String, String)> {
+    let is_space = |c: char| c.is_ascii_whitespace();
+    let is_separator = |c: char| is_space(c) || matches!(c, '=' | ',');
+    let mut features = Vec::new();
+    let mut rest = text.trim_start_matches(is_separator);
+    while !rest.is_empty() {
+        let (name, after) = rest.split_at(rest.find(is_separator).unwrap_or(rest.len()));
+        rest = after.trim_start_matches(is_space);
+        let mut value = "";
+        if rest.starts_with('=') {
+            rest = rest.trim_start_matches(|c| is_space(c) || c == '=');
+            (value, rest) = rest.split_at(rest.find(is_separator).unwrap_or(rest.len()));
+        }
+        features.push((name.to_owned(), value.to_owned()));
+        rest = rest.trim_start_matches(is_separator);
+    }
+    features
+}
+
 /// `window.open(url, target, features)`:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-open-steps>
 pub fn open(cx: &mut Cx) -> JsResult {
-    let (address, name) = (cx.string_or(0, "")?, cx.string_or(1, "_blank")?);
-    let features = cx.string_not_null(2)?.to_ascii_lowercase();
+    let (address, mut name) = (cx.string_or(0, "")?, cx.string_or(1, "_blank")?);
+    // Unlike for links, no name means a new window here in all browsers.
+    if name.is_empty() {
+        "_blank".clone_into(&mut name);
+    }
+    let features = window_features(&cx.string_not_null(2)?.to_ascii_lowercase());
     let url = if address.is_empty() {
         None
     } else {
@@ -692,8 +728,11 @@ pub fn open(cx: &mut Cx) -> JsResult {
         }
     };
     let has = |feature: &str| {
-        let mut all = features.split([',', ' ']).filter_map(|part| part.split('=').next().zip(Some(part)));
-        all.any(|(name, part)| name.trim() == feature && !part.ends_with("=0") && !part.ends_with("=no"))
+        let found = features.iter().rev().find(|(name, _)| name == feature);
+        found.is_some_and(|(_, value)| match value.as_str() {
+            "" | "yes" | "true" => true,
+            value => super::reflect::parse_integer(value).is_some_and(|number| number != 0),
+        })
     };
     let has_opener = !(has("noopener") || has("noreferrer"));
     let known = cx.world.navigables.borrow().len();

@@ -3,28 +3,28 @@
 // runner asks for and does with the page's real input.
 (() => {
   // Frames use that of the page, as the runner only asks there.
-  let outer;
-  try {
-    outer = top.document && top;
-  } catch {
-    return;
-  }
+  let outer, shared;
+  // A window of another origin that does things for this one.
+  let helper;
 
-  const shared = outer.__driver ??= (() => {
+  const start = () => {
     const waiting = [];
     let current;
     return {
       place: [0, 0],
       // 1 is shift, 2 control, 4 alt and 8 meta.
       modifiers: 0,
+      /** What the last step found out. */
+      answer: undefined,
       /** Each step is a function that returns what to do, as fields. */
       add: step => new Promise((resolve, reject) => waiting.push({ step, resolve, reject })),
       /** The runner did the last step and wants the next one. */
       next() {
         const last = current;
-        last?.resolve();
+        last?.resolve(this.answer);
+        this.answer = undefined;
         current = waiting.shift();
-        // What waited for the last step may still add another one.
+        // Whoever waited for the last step may want another one right away.
         if (!current) return last ? "again" : "";
         try {
           return current.step().join("\t");
@@ -35,7 +35,46 @@
         }
       },
     };
-  })();
+  };
+
+  /** Lets another window's page do what this one wants. */
+  function use(context) {
+    helper = undefined;
+    try {
+      outer = context.top.document && context.top;
+      shared = outer.__driver ??= start();
+    } catch {
+      helper = context;
+    }
+  }
+  use(window);
+
+  const asked = new Map();
+
+  function ask(action, ...values) {
+    const id = Math.random();
+    helper.postMessage({ type: "testdriver-command", id, action, values }, "*");
+    return new Promise((resolve, reject) => asked.set(id, { resolve, reject }));
+  }
+
+  addEventListener("message", async event => {
+    const { type, id, action, values, answer, error } = event.data ?? {};
+    if (type === "testdriver-command") {
+      event.stopImmediatePropagation();
+      const complete = { type: "testdriver-complete", id };
+      try {
+        complete.answer = await COOKIES[action](...values);
+      } catch (error) {
+        complete.error = String(error);
+      }
+      event.source.postMessage(complete, "*");
+    } else if (type === "testdriver-complete") {
+      event.stopImmediatePropagation();
+      if (error) asked.get(id)?.reject(new Error(error));
+      else asked.get(id)?.resolve(answer);
+      asked.delete(id);
+    }
+  });
 
   const NAMES = {
     E003: "Backspace", E004: "Tab", E005: "Clear", E006: "Enter", E007: "Enter", E008: "Shift", E009: "Control",
@@ -138,6 +177,13 @@
     throw new Error(`there is no action ${action.type}`);
   }
 
+  /** What works from windows of other origins too. */
+  const COOKIES = {
+    get_all_cookies: () => helper ? ask("get_all_cookies") : shared.add(() => ["cookies", 0]),
+    get_named_cookie: async name => (await COOKIES.get_all_cookies()).find(cookie => cookie.name === name),
+    delete_all_cookies: () => helper ? ask("delete_all_cookies") : shared.add(() => ["deleteCookies", 0]),
+  };
+
   const wait = time => new Promise(resolve => setTimeout(resolve, time));
 
   Object.assign(window.test_driver_internal, {
@@ -174,6 +220,9 @@
       }
       for (const character of held) await shared.add(() => pressKey("keyUp", character));
     },
+
+    set_test_context: use,
+    ...COOKIES,
 
     async action_sequence(sources, context = null) {
       const view = context ?? window;
