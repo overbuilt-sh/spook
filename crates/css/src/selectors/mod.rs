@@ -4,7 +4,7 @@ mod matching;
 mod parser;
 
 pub use matching::{Tree, matches};
-pub use parser::{parse_selector_list, parse_selectors};
+pub use parser::{parse_selector_list, parse_selectors, supports_selector};
 use spook_dom::NodeId;
 
 /// (ids; classes, attributes and pseudo-classes; types)
@@ -50,18 +50,25 @@ pub enum PseudoClass {
     Empty,
     Link,
     /// `an+b`, counted from the start or the end, over all siblings or only
-    /// those of the same type.
+    /// those of the same type or in a list.
     Nth {
         a: i32,
         b: i32,
         from_end: bool,
         of_type: bool,
+        of: Option<SelectorList>,
     },
     OnlyChild,
+    OnlyOfType,
+    /// `h1` and so on, of these levels or all.
+    Heading(Vec<u32>),
     Not(SelectorList),
     Is(SelectorList),
     /// `:is()` with no specificity.
     Where(SelectorList),
+    /// Whether there is an element that matches one of these, seen from this
+    /// one. The combinator goes before the first compound.
+    Has(Vec<(Combinator, Selector)>),
     /// Language ranges, in lower case.
     Lang(Vec<String>),
     /// Whether text runs from right to left.
@@ -150,6 +157,8 @@ impl Compound {
             sum.plus(match pseudo {
                 PseudoClass::Not(list) | PseudoClass::Is(list) => list.max_specificity(),
                 PseudoClass::Where(_) => Specificity::default(),
+                PseudoClass::Has(list) => list.iter().map(|(_, s)| s.specificity).max().unwrap_or_default(),
+                PseudoClass::Nth { of: Some(list), .. } => Specificity(0, 1, 0).plus(list.max_specificity()),
                 _ => Specificity(0, 1, 0),
             })
         })

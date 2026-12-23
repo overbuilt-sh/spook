@@ -12,24 +12,63 @@ pub fn parse_selector_list(css: &str) -> Option<SelectorList> {
 }
 
 pub fn parse_selectors(cursor: Cursor) -> Option<SelectorList> {
-    parse_nested(cursor, 0)
+    parse_nested(cursor, Place::default())
 }
 
-fn parse_nested(cursor: Cursor, depth: usize) -> Option<SelectorList> {
-    if depth > MAX_NESTING {
-        return None;
+/// Whether all of a selector is supported, even what may be left out:
+/// <https://drafts.csswg.org/css-conditional-4/#support-definition-ext>
+pub fn supports_selector(cursor: Cursor) -> bool {
+    parse_selector(cursor, Place { is_strict: true, ..Place::default() }).is_some()
+}
+
+/// Where a selector is.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    depth: usize,
+    /// Whether it is somewhere in `:has()`, which cannot be in itself.
+    in_has: bool,
+    /// Whether nothing is forgiven.
+    is_strict: bool,
+}
+
+impl Place {
+    fn inside(self) -> Option<Self> {
+        (self.depth < MAX_NESTING).then_some(Self { depth: self.depth + 1, ..self })
     }
-    cursor
-        .split_commas()
-        .into_iter()
-        .map(|c| parse_selector(c, depth))
-        .collect::<Option<Vec<_>>>()
-        .map(SelectorList)
 }
 
-fn parse_selector(mut cursor: Cursor, depth: usize) -> Option<Selector> {
+fn parse_nested(cursor: Cursor, place: Place) -> Option<SelectorList> {
+    let selectors = cursor.split_commas().into_iter().map(|c| parse_selector(c, place));
+    selectors.collect::<Option<Vec<_>>>().map(SelectorList)
+}
+
+/// The same, but leaves out what is not valid:
+/// <https://drafts.csswg.org/selectors/#forgiving-selector>
+fn parse_forgiving(cursor: Cursor, place: Place) -> Option<SelectorList> {
+    if place.is_strict {
+        return parse_nested(cursor, place);
+    }
+    Some(SelectorList(cursor.split_commas().into_iter().filter_map(|c| parse_selector(c, place)).collect()))
+}
+
+/// <https://drafts.csswg.org/selectors/#relative>
+fn parse_relative(mut cursor: Cursor, place: Place) -> Option<(Combinator, Selector)> {
     cursor.skip_whitespace();
-    let mut subject = parse_compound(&mut cursor, depth)?;
+    let combinator = match cursor.peek() {
+        Some(Token::Delim('>')) => Combinator::Child,
+        Some(Token::Delim('+')) => Combinator::NextSibling,
+        Some(Token::Delim('~')) => Combinator::SubsequentSibling,
+        _ => Combinator::Descendant,
+    };
+    if combinator != Combinator::Descendant {
+        cursor.next();
+    }
+    Some((combinator, parse_selector(cursor, place)?))
+}
+
+fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
+    cursor.skip_whitespace();
+    let mut subject = parse_compound(&mut cursor, place)?;
     let mut ancestry = Vec::new();
     loop {
         let spaced = cursor.skip_whitespace();
@@ -49,10 +88,10 @@ fn parse_selector(mut cursor: Cursor, depth: usize) -> Option<Selector> {
         if subject.pseudo_element.is_some() {
             return None;
         }
-        let next = parse_compound(&mut cursor, depth)?;
+        let next = parse_compound(&mut cursor, place)?;
         ancestry.push((combinator, std::mem::replace(&mut subject, next)));
     }
-    if depth > 0 && subject.pseudo_element.is_some() {
+    if place.depth > 0 && subject.pseudo_element.is_some() {
         return None;
     }
     ancestry.reverse();
@@ -60,7 +99,7 @@ fn parse_selector(mut cursor: Cursor, depth: usize) -> Option<Selector> {
     Some(Selector { subject, ancestry, specificity })
 }
 
-fn parse_compound(cursor: &mut Cursor, depth: usize) -> Option<Compound> {
+fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
     let mut compound = Compound::default();
     let mut any = true;
     match cursor.peek() {
@@ -93,7 +132,7 @@ fn parse_compound(cursor: &mut Cursor, depth: usize) -> Option<Compound> {
                         return None;
                     }
                 } else {
-                    compound.pseudo_classes.push(parse_pseudo(cursor, depth)?);
+                    compound.pseudo_classes.push(parse_pseudo(cursor, place)?);
                 }
             }
             _ => return any.then_some(compound),
@@ -181,11 +220,11 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
     Some(Some(element))
 }
 
-fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
+fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
     match cursor.next()? {
         Token::Ident(name) => {
             let name = name.to_ascii_lowercase();
-            let nth = |a, b, from_end, of_type| PseudoClass::Nth { a, b, from_end, of_type };
+            let nth = |a, b, from_end, of_type| PseudoClass::Nth { a, b, from_end, of_type, of: None };
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
                 "empty" => PseudoClass::Empty,
@@ -195,6 +234,8 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                 "first-of-type" => nth(0, 1, false, true),
                 "last-of-type" => nth(0, 1, true, true),
                 "only-child" => PseudoClass::OnlyChild,
+                "only-of-type" => PseudoClass::OnlyOfType,
+                "heading" => PseudoClass::Heading(Vec::new()),
                 "visited" => PseudoClass::Never,
                 // Only means something in the style sheets of a shadow tree,
                 // which do not take part in the cascade yet.
@@ -221,11 +262,20 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
         }
         Token::Function(name) => {
             let body = cursor.block(&Token::CloseParen);
-            Some(match name.as_str() {
+            let inside = place.inside()?;
+            Some(match name.to_ascii_lowercase().as_str() {
                 "host" | "host-context" => {
-                    let list = parse_nested(body, depth + 1)?;
+                    let list = parse_nested(body, inside)?;
                     let compound = list.0.len() == 1 && list.0[0].ancestry.is_empty();
                     compound.then_some(PseudoClass::Never)?
+                }
+                "heading" => {
+                    let level = |mut part: Cursor| {
+                        part.trim();
+                        let Some(Token::Number(n)) = part.next() else { return None };
+                        (part.is_empty() && n.fract() == 0.0 && *n >= 1.0).then_some(*n as u32)
+                    };
+                    PseudoClass::Heading(body.split_commas().into_iter().map(level).collect::<Option<_>>()?)
                 }
                 "lang" => PseudoClass::Lang(
                     body.split_commas()
@@ -250,12 +300,24 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                         _ => PseudoClass::Never,
                     }
                 }
-                "not" => PseudoClass::Not(parse_nested(body, depth + 1)?),
-                "is" => PseudoClass::Is(parse_nested(body, depth + 1)?),
-                "where" => PseudoClass::Where(parse_nested(body, depth + 1)?),
-                "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
-                    let (a, b) = parse_nth(body)?;
-                    PseudoClass::Nth { a, b, from_end: name.contains("last"), of_type: name.contains("type") }
+                "not" => PseudoClass::Not(parse_nested(body, inside)?),
+                "is" => PseudoClass::Is(parse_forgiving(body, inside)?),
+                "where" => PseudoClass::Where(parse_forgiving(body, inside)?),
+                "has" if !place.in_has => {
+                    let inside = Place { in_has: true, ..inside };
+                    let relative = body.split_commas().into_iter().map(|c| parse_relative(c, inside));
+                    PseudoClass::Has(relative.collect::<Option<_>>()?)
+                }
+                name @ ("nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type") => {
+                    let mut body = body;
+                    let (a, b, has_list) = parse_nth(&mut body)?;
+                    let of_type = name.ends_with("type");
+                    let of = match has_list {
+                        true if of_type => return None,
+                        true => Some(parse_nested(body, inside)?),
+                        false => None,
+                    };
+                    PseudoClass::Nth { a, b, from_end: name.contains("last"), of_type, of }
                 }
                 _ => return None,
             })
@@ -267,12 +329,18 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
 /// <https://drafts.csswg.org/css-syntax/#anb-microsyntax>
 ///
 /// The tokenizer splits `2n+1` and `2n-1` differently, so the tokens are
-/// written back out as text and read from that.
-fn parse_nth(mut cursor: Cursor) -> Option<(i32, i32)> {
+/// written back out as text and read from that. Stops after `of`, and returns
+/// whether that was there.
+fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
     let mut text = String::new();
+    let mut has_list = false;
     while let Some(token) = cursor.next() {
         match token {
             Token::Whitespace => {}
+            Token::Ident(name) if !text.is_empty() && name.eq_ignore_ascii_case("of") => {
+                has_list = true;
+                break;
+            }
             Token::Ident(name) => text.push_str(&name.to_ascii_lowercase()),
             Token::Number(n) if text.ends_with('n') && *n >= 0.0 => text.push_str(&format!("+{n}")),
             Token::Number(n) => text.push_str(&n.to_string()),
@@ -282,16 +350,16 @@ fn parse_nth(mut cursor: Cursor) -> Option<(i32, i32)> {
         }
     }
     match text.as_str() {
-        "even" => return Some((2, 0)),
-        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0, has_list)),
+        "odd" => return Some((2, 1, has_list)),
         _ => {}
     }
-    let Some((a, b)) = text.split_once('n') else { return Some((0, text.parse().ok()?)) };
+    let Some((a, b)) = text.split_once('n') else { return Some((0, text.parse().ok()?, has_list)) };
     let a = match a {
         "" | "+" => 1,
         "-" => -1,
         _ => a.parse().ok()?,
     };
     let b = if b.is_empty() { 0 } else { b.trim_start_matches('+').parse().ok()? };
-    Some((a, b))
+    Some((a, b, has_list))
 }

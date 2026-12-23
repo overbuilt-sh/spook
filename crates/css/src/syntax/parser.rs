@@ -2,7 +2,7 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
-use crate::selectors::{SelectorList, parse_selectors};
+use crate::selectors::{SelectorList, parse_selectors, supports_selector};
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
 use crate::values::{Declaration, parse_property};
@@ -251,7 +251,7 @@ fn is_supported(prelude: Cursor) -> bool {
         }
         Some("selector") => {
             body.trim();
-            Some(parse_selectors(body).is_some_and(|list| list.0.len() == 1))
+            Some(supports_selector(body))
         }
         Some("font-tech") => Some(font::is_known_tech(body)),
         Some("font-format") => Some(font::is_known_format(body)),

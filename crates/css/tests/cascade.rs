@@ -162,6 +162,20 @@ fn selectors() {
         "p, li",
         "html:root li",
         "::before, li",
+        ":is(p, :bogus, li)",
+        "li:nth-child(1 of .item)",
+        "li:nth-last-child(2 of :not(p))",
+        "li:nth-child(even of li:not(:first-child))",
+        "li:has(+ li)",
+        "li:has(~ :last-child)",
+        "ul:has(li + li) .item",
+        "ul:has(> .item) .item",
+        "body:has(ul > .item + li) .item",
+        "ul:has(+ p) li",
+        "ul:has(:is(body .item)) li",
+        "li:not(:has(*))",
+        "ul:only-of-type li",
+        "li:not(:heading)",
     ] {
         assert!(hit(selector), "{selector} should match");
     }
@@ -179,9 +193,32 @@ fn selectors() {
         "li >",
         "[class=ite] ",
         ":not(li)",
+        ":is()",
+        "li:only-of-type",
+        "li:not(:heading(x))",
+        "li:nth-child(3 of .item)",
+        "li:nth-of-type(1 of li)",
+        "li:nth-child(of li)",
+        "body:has(> .item) li",
+        "li:has(li)",
+        "li:has(+ .item)",
+        "ul:has(p) li",
+        "ul:has(body .item) li",
+        "ul:has() li",
+        "ul:has(:bogus, li) li",
+        "body:has(ul:has(li)) li",
     ] {
         assert!(!hit(selector), "{selector} should not match");
     }
+}
+
+#[test]
+fn has_is_not_quadratic() {
+    let html = format!("<p id=t></p>{}{}", "<b><i>".repeat(3000), "</i><u>".repeat(3000));
+    let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(20);
+    let start = std::time::Instant::now();
+    style_of(&css, &html);
+    assert!(start.elapsed().as_secs() < 20);
 }
 
 #[test]

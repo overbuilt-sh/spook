@@ -1,15 +1,31 @@
-use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, State};
+use super::{
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList, State,
+};
 use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
+use std::rc::Rc;
 
-/// A document that remembers where elements are among their siblings.
+/// A document that remembers where elements are among their siblings, and what
+/// `:has()` is true for. Selectors have to stay where they are in the meantime.
 pub struct Tree<'a> {
     document: &'a Document,
-    positions: RefCell<HashMap<(NodeId, bool, bool), i64>>,
+    positions: RefCell<HashMap<(NodeId, bool, Counted), i64>>,
+    /// By selector, and the top of the tree.
+    having: RefCell<HashMap<(*const Selector, NodeId), Found>>,
     /// What `:scope` stands for, if not the root element.
     scope: Option<NodeId>,
+}
+
+type Found = Rc<HashSet<NodeId>>;
+
+/// Which siblings a position counts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Counted {
+    All,
+    Type,
+    Those(*const SelectorList),
 }
 
 impl Deref for Tree<'_> {
@@ -22,7 +38,7 @@ impl Deref for Tree<'_> {
 
 impl<'a> Tree<'a> {
     pub fn new(document: &'a Document) -> Self {
-        Self { document, positions: RefCell::default(), scope: None }
+        Self { document, positions: RefCell::default(), having: RefCell::default(), scope: None }
     }
 
     /// For looking up elements from a node.
@@ -31,15 +47,23 @@ impl<'a> Tree<'a> {
     }
 
     /// Counts from one, from either end, and maybe only elements of the same
-    /// type.
-    fn position(&self, id: NodeId, from_end: bool, of_type: bool) -> i64 {
-        let mut positions = self.positions.borrow_mut();
-        let name = |id: NodeId| self.element(id).map(|element| &element.name);
-        let (own, mut uncounted) = (name(id), Vec::new());
+    /// type or in a list, which this one has to be in.
+    fn position(&self, id: NodeId, from_end: bool, of_type: bool, of: Option<&SelectorList>) -> i64 {
+        let kind = |id: NodeId| self.element(id).map(|element| (&element.name, &element.namespace));
+        let (own, mut uncounted) = (kind(id), Vec::new());
+        let counted = match of {
+            Some(list) => Counted::Those(list),
+            None if of_type => Counted::Type,
+            None => Counted::All,
+        };
+        let counts = |id: NodeId| match of {
+            Some(list) => list.matches(self, id),
+            None => !of_type || kind(id) == own,
+        };
         let (mut next, mut count) = (Some(id), 0);
         while let Some(sibling) = next {
-            if !of_type || name(sibling) == own {
-                if let Some(known) = positions.get(&(sibling, from_end, of_type)) {
+            if counts(sibling) {
+                if let Some(known) = self.positions.borrow().get(&(sibling, from_end, counted)) {
                     count = *known;
                     break;
                 }
@@ -47,11 +71,54 @@ impl<'a> Tree<'a> {
             }
             next = if from_end { self.next_element(sibling) } else { self.previous_element(sibling) };
         }
+        let mut positions = self.positions.borrow_mut();
         for sibling in uncounted.into_iter().rev() {
             count += 1;
-            positions.insert((sibling, from_end, of_type), count);
+            positions.insert((sibling, from_end, counted), count);
         }
         count
+    }
+
+    /// Whether some element matches a selector, seen from this one. Finds all
+    /// elements that this is true for at once, from the subject back to where
+    /// the selector starts, so that it takes no longer for many of them.
+    fn has(&self, id: NodeId, (first, selector): &(Combinator, Selector)) -> bool {
+        let top = self.ancestors(id).last().unwrap_or(id);
+        let key = (std::ptr::from_ref(selector), top);
+        if let Some(known) = self.having.borrow().get(&key) {
+            return known.contains(&id);
+        }
+        let all = std::iter::once(top).chain(self.descendants(top));
+        let mut found: HashSet<NodeId> =
+            all.filter(|id| matches_compound(&selector.subject, self, *id)).collect();
+        for (combinator, compound) in &selector.ancestry {
+            found = self.before(&found, *combinator);
+            found.retain(|id| matches_compound(compound, self, *id));
+        }
+        let found = self.before(&found, *first);
+        let is_found = found.contains(&id);
+        self.having.borrow_mut().insert(key, found.into());
+        is_found
+    }
+
+    /// The elements that have one of these after a combinator.
+    fn before(&self, elements: &HashSet<NodeId>, combinator: Combinator) -> HashSet<NodeId> {
+        let mut found = HashSet::new();
+        for id in elements {
+            let mut current = *id;
+            while let Some(next) = match combinator {
+                Combinator::Descendant | Combinator::Child => self.parent_element(current),
+                Combinator::NextSibling | Combinator::SubsequentSibling => self.previous_element(current),
+            } {
+                // What is before a known one is known as well.
+                let is_new = found.insert(next);
+                if !is_new || matches!(combinator, Combinator::Child | Combinator::NextSibling) {
+                    break;
+                }
+                current = next;
+            }
+        }
+        found
     }
 }
 
@@ -148,11 +215,24 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
         PseudoClass::OnlyChild => {
             document.previous_element(id).is_none() && document.next_element(id).is_none()
         }
-        PseudoClass::Nth { a, b, from_end, of_type } => {
-            let (a, offset) = (i64::from(*a), document.position(id, *from_end, *of_type) - i64::from(*b));
+        PseudoClass::OnlyOfType => {
+            [false, true].into_iter().all(|from_end| document.position(id, from_end, true, None) == 1)
+        }
+        PseudoClass::Heading(levels) => {
+            let level = element.name.strip_prefix('h').and_then(|level| level.parse().ok());
+            element.namespace == Namespace::Html
+                && level.is_some_and(|n| (1..=6).contains(&n) && (levels.is_empty() || levels.contains(&n)))
+        }
+        PseudoClass::Nth { a, b, from_end, of_type, of } => {
+            if of.as_ref().is_some_and(|list| !list.matches(document, id)) {
+                return false;
+            }
+            let position = document.position(id, *from_end, *of_type, of.as_ref());
+            let (a, offset) = (i64::from(*a), position - i64::from(*b));
             if a == 0 { offset == 0 } else { offset % a == 0 && offset / a >= 0 }
         }
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
+        PseudoClass::Has(list) => list.iter().any(|relative| document.has(id, relative)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => list.0.iter().any(|s| matches(s, document, id)),
     }
 }

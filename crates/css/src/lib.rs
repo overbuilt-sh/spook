@@ -3,7 +3,7 @@
 //! References: <https://drafts.csswg.org/css-syntax/>,
 //! <https://drafts.csswg.org/selectors/>, <https://drafts.csswg.org/css-cascade/>
 //!
-//! Known gaps: containers, scopes, nesting, `:has()` and `::first-line`. Declarations and rules that use them are dropped, as the
+//! Known gaps: containers, scopes, nesting and `::first-line`. Declarations and rules that use them are dropped, as the
 //! specs require for anything unsupported. Flow-relative properties assume
 //! horizontal left-to-right text.
 
