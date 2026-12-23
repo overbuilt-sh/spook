@@ -127,12 +127,16 @@ pub struct Extra {
     /// The fragment that holds what is inside a `<template>`.
     pub content: Option<NodeId>,
     pub shadow_root: Option<NodeId>,
+    /// Attributes that scripts hold as nodes.
+    pub attribute_nodes: Vec<NodeId>,
     /// The value of a form control, once it differs from the attribute.
     pub value: Option<String>,
     /// Whether a checkbox or radio button is checked, or an option selected,
     /// once that was changed.
     pub checked: Option<bool>,
     pub indeterminate: bool,
+    /// Whether this custom element has its class.
+    pub defined: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
     /// The form a control belongs to because of where the parser found it.
@@ -316,6 +320,12 @@ pub enum NodeData {
         data: String,
     },
     Fragment,
+    /// An attribute that a script holds as a node. While it has an owner, its
+    /// value is that of the owner's attribute.
+    Attribute {
+        owner: Option<NodeId>,
+        attribute: Attribute,
+    },
     ShadowRoot {
         host: NodeId,
         options: ShadowOptions,

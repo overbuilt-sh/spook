@@ -1,5 +1,5 @@
-use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector};
-use spook_dom::{Document, Element, NodeId};
+use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, State};
+use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -8,6 +8,8 @@ use std::ops::Deref;
 pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<HashMap<(NodeId, bool, bool), i64>>,
+    /// What `:scope` stands for, if not the root element.
+    scope: Option<NodeId>,
 }
 
 impl Deref for Tree<'_> {
@@ -20,7 +22,12 @@ impl Deref for Tree<'_> {
 
 impl<'a> Tree<'a> {
     pub fn new(document: &'a Document) -> Self {
-        Self { document, positions: RefCell::default() }
+        Self { document, positions: RefCell::default(), scope: None }
+    }
+
+    /// For looking up elements from a node.
+    pub fn scoped(document: &'a Document, node: NodeId) -> Self {
+        Self { scope: document.element(node).map(|_| node), ..Self::new(document) }
     }
 
     /// Counts from one, from either end, and maybe only elements of the same
@@ -127,11 +134,12 @@ fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
 fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &Element) -> bool {
     match pseudo {
         PseudoClass::Never => false,
+        PseudoClass::State(state) => matches_state(*state, document, id, element),
         PseudoClass::Lang(ranges) => {
             let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
             ranges.iter().any(|range| speaks(&language, range))
         }
-        PseudoClass::Root => document.parent(id) == Some(document.root()),
+        PseudoClass::Root => is_root(document, id),
         PseudoClass::Empty => document
             .children(id)
             .all(|c| document.element(c).is_none() && document.text(c).is_none_or(str::is_empty)),
@@ -145,6 +153,62 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
         }
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => list.0.iter().any(|s| matches(s, document, id)),
+    }
+}
+
+fn is_root(document: &Document, id: NodeId) -> bool {
+    document.parent(id).is_some_and(|p| matches!(document.data(p), Some(NodeData::Document(_))))
+}
+
+/// <https://html.spec.whatwg.org/multipage/semantics-other.html#pseudo-classes>
+fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -> bool {
+    let now = document.interaction();
+    let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.is_inclusive_descendant(n, id));
+    let is_html = element.namespace == Namespace::Html;
+    let is_one = |names: &[&str]| is_html && names.contains(&element.name.as_str());
+    let can_be_disabled =
+        || is_one(&["button", "input", "select", "textarea", "optgroup", "option", "fieldset"]);
+    let is_button = |kind: &str| is_one(&["input"]) && element.input_type() == kind;
+    let is_read_write = || {
+        if element.is_text_control() {
+            return element.attr("readonly").is_none() && !document.is_disabled(id);
+        }
+        let mut around = std::iter::once(id).chain(document.ancestors(id));
+        let editable = around.find_map(|n| document.element(n)?.attr("contenteditable"));
+        editable.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+    };
+    match state {
+        State::Hover => around(now.hovered),
+        State::Active => around(now.active),
+        State::Focus => now.focused == Some(id),
+        State::FocusVisible => now.focused == Some(id) && now.focus_visible,
+        State::FocusWithin => around(now.focused),
+        State::Target => now.target == Some(id),
+        State::Checked => {
+            ((is_button("checkbox") || is_button("radio")) && element.is_checked())
+                || (is_one(&["option"]) && document.is_selected(id))
+        }
+        State::Indeterminate => {
+            (is_button("checkbox") && element.extra.as_ref().is_some_and(|e| e.indeterminate))
+                || (is_one(&["progress"]) && element.attr("value").is_none())
+        }
+        State::Enabled => can_be_disabled() && !document.is_disabled(id),
+        State::Disabled => can_be_disabled() && document.is_disabled(id),
+        State::PlaceholderShown => {
+            element.is_text_control()
+                && element.attr("placeholder").is_some()
+                && document.control_value(id).is_empty()
+        }
+        State::ReadWrite => is_read_write(),
+        State::ReadOnly => !is_read_write(),
+        State::Required => is_one(&["input", "select", "textarea"]) && element.attr("required").is_some(),
+        State::Optional => is_one(&["input", "select", "textarea"]) && element.attr("required").is_none(),
+        State::Defined => {
+            !is_html
+                || !(is_custom_element_name(&element.name) || element.attr("is").is_some())
+                || element.extra.as_ref().is_some_and(|e| e.defined)
+        }
+        State::Scope => document.scope.map_or_else(|| is_root(document, id), |scope| scope == id),
     }
 }
 

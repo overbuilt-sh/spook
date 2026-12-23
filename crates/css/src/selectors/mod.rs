@@ -5,6 +5,7 @@ mod parser;
 
 pub use matching::{Tree, matches};
 pub use parser::{parse_selector_list, parse_selectors};
+use spook_dom::NodeId;
 
 /// (ids; classes, attributes and pseudo-classes; types)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,8 +64,32 @@ pub enum PseudoClass {
     Where(SelectorList),
     /// Language ranges, in lower case.
     Lang(Vec<String>),
-    /// Valid, but never true yet: `:hover`, `:focus` and so on.
+    State(State),
+    /// Valid, but never true: `:visited` tells nobody anything.
     Never,
+}
+
+/// What an element is like at the moment, which its attributes may not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Hover,
+    Active,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+    Target,
+    Checked,
+    Indeterminate,
+    Enabled,
+    Disabled,
+    PlaceholderShown,
+    ReadWrite,
+    ReadOnly,
+    Required,
+    Optional,
+    Defined,
+    /// The element that a query started from.
+    Scope,
 }
 
 /// Parts of an element that have a style of their own.
@@ -101,6 +126,11 @@ pub struct Selector {
 pub struct SelectorList(pub Vec<Selector>);
 
 impl SelectorList {
+    /// Whether an element matches any of these. Pseudo-elements never do.
+    pub fn matches(&self, tree: &Tree, id: NodeId) -> bool {
+        self.0.iter().any(|s| s.subject.pseudo_element.is_none() && matches(s, tree, id))
+    }
+
     fn max_specificity(&self) -> Specificity {
         self.0.iter().map(|s| s.specificity).max().unwrap_or_default()
     }

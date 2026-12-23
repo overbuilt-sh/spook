@@ -42,7 +42,7 @@ impl<T: Clone> Edges<T> {
     }
 
     /// Sides count from the top, clockwise.
-    fn get(&self, side: u8) -> &T {
+    pub(crate) fn get(&self, side: u8) -> &T {
         match side {
             0 => &self.top,
             1 => &self.right,
@@ -90,7 +90,7 @@ pub struct ComputedStyle {
     pub underline: bool,
     pub line_through: bool,
     pub text_shadows: Option<Rc<[Shadow]>>,
-    pub(super) custom: CustomProperties,
+    pub(crate) custom: CustomProperties,
     // Not inherited.
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.

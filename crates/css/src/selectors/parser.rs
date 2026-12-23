@@ -1,6 +1,6 @@
 use super::{
     AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Selector,
-    SelectorList,
+    SelectorList, State,
 };
 use crate::syntax::{Cursor, Token, tokenize};
 
@@ -195,8 +195,24 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                 "first-of-type" => nth(0, 1, false, true),
                 "last-of-type" => nth(0, 1, true, true),
                 "only-child" => PseudoClass::OnlyChild,
-                "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target"
-                | "checked" | "disabled" => PseudoClass::Never,
+                "visited" => PseudoClass::Never,
+                "hover" => PseudoClass::State(State::Hover),
+                "active" => PseudoClass::State(State::Active),
+                "focus" => PseudoClass::State(State::Focus),
+                "focus-visible" => PseudoClass::State(State::FocusVisible),
+                "focus-within" => PseudoClass::State(State::FocusWithin),
+                "target" => PseudoClass::State(State::Target),
+                "checked" => PseudoClass::State(State::Checked),
+                "indeterminate" => PseudoClass::State(State::Indeterminate),
+                "enabled" => PseudoClass::State(State::Enabled),
+                "disabled" => PseudoClass::State(State::Disabled),
+                "placeholder-shown" => PseudoClass::State(State::PlaceholderShown),
+                "read-write" => PseudoClass::State(State::ReadWrite),
+                "read-only" => PseudoClass::State(State::ReadOnly),
+                "required" => PseudoClass::State(State::Required),
+                "optional" => PseudoClass::State(State::Optional),
+                "defined" => PseudoClass::State(State::Defined),
+                "scope" => PseudoClass::State(State::Scope),
                 _ => return None,
             })
         }

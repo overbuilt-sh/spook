@@ -1,4 +1,5 @@
 use crate::{Attribute, DocumentKind, Element, Mode, NodeData, NodeId};
+use std::cmp::Ordering;
 
 #[derive(Debug)]
 struct Node {
@@ -22,6 +23,8 @@ pub struct Interaction {
     pub focused: Option<NodeId>,
     /// Whether to show where the focus is, as when it was moved with the keyboard.
     pub focus_visible: bool,
+    /// The element that the address points at.
+    pub target: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -203,6 +206,98 @@ impl Document {
         inner == outer || self.ancestors(inner).any(|a| a == outer)
     }
 
+    /// Whether `outer` is `inner` or around it, counting the hosts of shadow
+    /// trees and of template contents:
+    /// <https://dom.spec.whatwg.org/#concept-tree-host-including-inclusive-ancestor>
+    pub fn is_host_including_ancestor(&self, outer: NodeId, inner: NodeId) -> bool {
+        let Some(data) = self.data(outer) else { return false };
+        // Only nodes that something is in can be around anything.
+        if matches!(data, NodeData::Text(_) | NodeData::Comment(_)) {
+            return outer == inner;
+        }
+        let mut next = inner;
+        loop {
+            if self.is_inclusive_descendant(next, outer) {
+                return true;
+            }
+            let root = self.root_of(next);
+            next = match self.data(root) {
+                Some(NodeData::ShadowRoot { host, .. }) => *host,
+                Some(NodeData::Fragment) => {
+                    // Fragments do not know their template, so look from the outside.
+                    let is_inside =
+                        |n: NodeId| self.attached(n).any(|content| content == root && content != outer);
+                    return std::iter::once(outer).chain(self.descendants(outer)).any(is_inside);
+                }
+                _ => return false,
+            };
+        }
+    }
+
+    pub fn is_shadow_including_ancestor(&self, outer: NodeId, inner: NodeId) -> bool {
+        let mut next = inner;
+        loop {
+            if self.is_inclusive_descendant(next, outer) {
+                return true;
+            }
+            let Some(NodeData::ShadowRoot { host, .. }) = self.data(self.root_of(next)) else {
+                return false;
+            };
+            next = *host;
+        }
+    }
+
+    /// A node and all below it, shadow trees included and each right after its host.
+    pub fn shadow_including_descendants(&self, id: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut work = vec![id];
+        while let Some(id) = work.pop() {
+            found.push(id);
+            let mut children: Vec<NodeId> = self.children(id).collect();
+            work.extend(children.drain(..).rev());
+            work.extend(self.shadow_root(id));
+        }
+        found
+    }
+
+    pub fn shadow_root(&self, id: NodeId) -> Option<NodeId> {
+        self.element(id)?.extra.as_ref()?.shadow_root
+    }
+
+    /// How many siblings are before a node.
+    pub fn index_of(&self, id: NodeId) -> u32 {
+        std::iter::successors(self.previous_sibling(id), |n| self.previous_sibling(*n)).count() as u32
+    }
+
+    /// Which of two nodes in the same tree comes first.
+    pub fn compare(&self, a: NodeId, b: NodeId) -> Ordering {
+        let path = |id: NodeId| {
+            let mut path: Vec<NodeId> = std::iter::once(id).chain(self.ancestors(id)).collect();
+            path.reverse();
+            path
+        };
+        let (left, right) = (path(a), path(b));
+        let shared = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+        match (left.get(shared), right.get(shared)) {
+            (None, None) => Ordering::Equal,
+            (None, _) => Ordering::Less,
+            (_, None) => Ordering::Greater,
+            (Some(a), Some(b)) => {
+                let mut after = std::iter::successors(Some(*a), |n| self.next_sibling(*n));
+                if after.any(|n| n == *b) { Ordering::Less } else { Ordering::Greater }
+            }
+        }
+    }
+
+    /// The node after `id` and everything below it, in tree order.
+    pub fn next_outside(&self, id: NodeId) -> Option<NodeId> {
+        std::iter::once(id).chain(self.ancestors(id)).find_map(|n| self.next_sibling(n))
+    }
+
+    pub fn next_in_tree(&self, id: NodeId) -> Option<NodeId> {
+        self.first_child(id).or_else(|| self.next_outside(id))
+    }
+
     /// The first element below a node with this id.
     pub fn element_by_id(&self, scope: NodeId, name: &str) -> Option<NodeId> {
         self.descendants(scope).find(|n| self.element(*n).is_some_and(|e| e.attr("id") == Some(name)))
@@ -211,7 +306,10 @@ impl Document {
     /// The shadow root and template content that belong to an element.
     pub fn attached(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
         let extra = self.element(id).and_then(|e| e.extra.as_deref());
-        extra.into_iter().flat_map(|e| [e.content, e.shadow_root]).flatten()
+        let roots = |e: &'_ crate::Extra| {
+            [e.content, e.shadow_root].into_iter().flatten().chain(e.attribute_nodes.clone())
+        };
+        extra.into_iter().flat_map(roots)
     }
 
     /// The nodes that are not part of another tree, and not a document.
@@ -247,6 +345,50 @@ impl Document {
                 })
             }
             _ => false,
+        }
+    }
+
+    /// The `<select>` that an option belongs to.
+    pub fn select_of(&self, option: NodeId) -> Option<NodeId> {
+        self.ancestors(option)
+            .take_while(|n| self.element(*n).is_some_and(|e| !e.is_html("option") && !e.is_html("datalist")))
+            .find(|n| self.element(*n).is_some_and(|e| e.is_html("select")))
+    }
+
+    /// The options of a `<select>`, in order.
+    pub fn options(&self, select: NodeId) -> Vec<NodeId> {
+        let is_option = |n: &NodeId| self.element(*n).is_some_and(|e| e.is_html("option"));
+        self.descendants(select).filter(|n| is_option(n) && self.select_of(*n) == Some(select)).collect()
+    }
+
+    /// The options of a `<select>` that are selected. If it only shows one
+    /// option and none is selected, the first counts:
+    /// <https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm>
+    pub fn selected_options(&self, select: NodeId) -> Vec<NodeId> {
+        let options = self.options(select);
+        let is_marked = |n: &NodeId| {
+            self.element(*n).is_some_and(|e| {
+                e.extra.as_ref().and_then(|x| x.checked).unwrap_or_else(|| e.attr("selected").is_some())
+            })
+        };
+        let marked: Vec<NodeId> = options.iter().copied().filter(is_marked).collect();
+        let Some(element) = self.element(select) else { return marked };
+        if element.attr("multiple").is_some() {
+            return marked;
+        }
+        let size: u32 = element.attr("size").and_then(|s| s.trim().parse().ok()).unwrap_or(1);
+        let first = || options.iter().copied().find(|n| !self.is_disabled(*n)).filter(|_| size <= 1);
+        // Setting `selectedIndex` to -1 leaves none.
+        let is_cleared = element.extra.as_ref().is_some_and(|e| e.checked == Some(false));
+        marked.last().copied().or_else(|| first().filter(|_| !is_cleared)).into_iter().collect()
+    }
+
+    pub fn is_selected(&self, option: NodeId) -> bool {
+        match self.select_of(option) {
+            Some(select) => self.selected_options(select).contains(&option),
+            None => self.element(option).is_some_and(|e| {
+                e.extra.as_ref().and_then(|x| x.checked).unwrap_or_else(|| e.attr("selected").is_some())
+            }),
         }
     }
 

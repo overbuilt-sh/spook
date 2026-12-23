@@ -10,6 +10,7 @@ fn dump(doc: &Document, id: NodeId) -> String {
         NodeData::Element(e) if inner.is_empty() => e.name.clone(),
         NodeData::Element(e) => format!("{}({inner})", e.name),
         NodeData::Text(t) | NodeData::CData(t) => format!("{t:?}"),
+        NodeData::Attribute { .. } => unreachable!("attributes are not in the tree"),
         NodeData::ProcessingInstruction { target, data } => format!("<?{target} {data}>"),
         NodeData::Comment(t) => format!("<!{t}>"),
     }

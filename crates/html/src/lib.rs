@@ -6,11 +6,13 @@
 mod character_references;
 mod encoding;
 mod foreign;
+mod serialize;
 mod tokenizer;
 mod tree_builder;
 mod xml;
 
 pub use encoding::decode;
+pub use serialize::{serialize, serialize_children, serialize_xml};
 pub use tokenizer::{ContentModel, Token, Tokenizer};
 pub use tree_builder::{Options, Parser, Step, parse, parse_fragment, parse_into};
-pub use xml::{XmlParser, is_name_char, is_name_start, parse_xml, parse_xml_fragment};
+pub use xml::{XmlParser, is_name_char, is_name_start, is_xml_name, parse_xml, parse_xml_fragment};

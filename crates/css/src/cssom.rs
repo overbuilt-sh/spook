@@ -1,0 +1,838 @@
+//! What scripts ask for: declarations as text, computed values and media
+//! queries. <https://drafts.csswg.org/cssom/>
+
+use crate::cascade::{ComputedStyle, Viewport};
+use crate::syntax::{Cursor, MediaQueryList, Token, tokenize};
+use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
+use crate::values::grid::{Breadth, GridLine, Template, Track};
+use crate::values::image::{Image, ObjectFit};
+use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
+use crate::values::{
+    Align, BorderStyle, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
+    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, VerticalAlign, parse_property,
+};
+use std::fmt::Write;
+
+/// Whether a media query is true. An empty one is.
+pub fn media_matches(query: &str, viewport: Viewport) -> bool {
+    MediaQueryList::parse(Cursor::new(&tokenize(query))).matches(viewport)
+}
+
+/// A media query as scripts see it.
+pub fn media_text(query: &str) -> String {
+    let tokens = tokenize(&query.to_ascii_lowercase());
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    write_tokens(cursor.tokens()).replace(" :", ":").replace(": ", ":").replace(':', ": ")
+}
+
+/// One declaration as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclarationText {
+    pub name: String,
+    pub value: String,
+    pub important: bool,
+}
+
+/// The valid declarations in a `style` attribute. The last one for a property
+/// counts.
+pub fn declaration_texts(css: &str) -> Vec<DeclarationText> {
+    let tokens = tokenize(css);
+    let mut cursor = Cursor::new(&tokens);
+    let mut found: Vec<DeclarationText> = Vec::new();
+    while !cursor.is_empty() {
+        let mut item = cursor.take_until(|t| *t == Token::Semicolon);
+        cursor.next();
+        item.skip_whitespace();
+        let Some(Token::Ident(name)) = item.next() else { continue };
+        item.skip_whitespace();
+        if !item.eat(&Token::Colon) {
+            continue;
+        }
+        let value = item.take_until(|t| *t == Token::Delim('!'));
+        let important = item.next().is_some();
+        if important {
+            item.trim();
+            let is_important =
+                matches!(item.next(), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("important"));
+            if !is_important || !item.is_empty() {
+                continue;
+            }
+        }
+        let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
+        if let Some(value) = checked(&name, value) {
+            found.retain(|d| d.name != name);
+            found.push(DeclarationText { name, value, important });
+        }
+    }
+    found
+}
+
+/// A value for a property as scripts see it, or `None` if it is not valid.
+pub fn value_text(name: &str, value: &str) -> Option<String> {
+    let tokens = tokenize(value);
+    let is_outside = |t: &Token| matches!(t, Token::Semicolon | Token::Delim('!'));
+    let mut all = Cursor::new(&tokens);
+    all.take_until(is_outside);
+    if all.is_empty() { checked(name, Cursor::new(&tokens)) } else { None }
+}
+
+fn checked(name: &str, mut value: Cursor) -> Option<String> {
+    value.trim();
+    let mut declarations = Vec::new();
+    parse_property(name, value, false, &mut declarations);
+    if declarations.is_empty() {
+        return None;
+    }
+    if name.starts_with("--") {
+        return Some(write_tokens(value.tokens()));
+    }
+    if name.contains("color") && !crate::cascade::has_references(value.tokens()) {
+        let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
+        let mut cursor = value;
+        if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
+            return Some(color_text(color));
+        }
+    }
+    // Names that authors make up keep their capitals.
+    let has_names =
+        ["font", "content", "counter", "grid", "list-style"].iter().any(|part| name.contains(part));
+    let lower = |token: &Token| match token {
+        Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
+        other => other.clone(),
+    };
+    let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
+    let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
+    if takes_length(name)
+        && (tokens.len() == 1 || is_list)
+        && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
+    {
+        for token in tokens.iter_mut().filter(|t| **t == Token::Number(0.0)) {
+            *token = Token::Dimension(0.0, "px".to_owned());
+        }
+    }
+    Some(write_tokens(&tokens))
+}
+
+/// Whether a bare zero for a property is a length.
+fn takes_length(name: &str) -> bool {
+    let is_number = name.contains("grow")
+        || name.contains("shrink")
+        || matches!(name, "flex" | "order" | "opacity" | "z-index" | "line-height" | "scale" | "tab-size");
+    !is_number
+}
+
+/// Whether there is a property of this name.
+pub fn is_property(name: &str) -> bool {
+    let mut declarations = Vec::new();
+    parse_property(name, Cursor::new(&[Token::Ident("inherit".to_owned())]), false, &mut declarations);
+    !declarations.is_empty()
+}
+
+fn write_ident(name: &str, out: &mut String) {
+    for (index, c) in name.chars().enumerate() {
+        let is_name = c.is_ascii_alphabetic() || c == '_' || c == '-' || !c.is_ascii();
+        if is_name || (c.is_ascii_digit() && index > 0) {
+            out.push(c);
+        } else if c.is_ascii_digit() || c.is_ascii_control() {
+            _ = write!(out, "\\{:x} ", u32::from(c));
+        } else {
+            _ = write!(out, "\\{c}");
+        }
+    }
+}
+
+fn write_string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => _ = write!(out, "\\{c}"),
+            c if c.is_ascii_control() => _ = write!(out, "\\{:x} ", u32::from(c)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_tokens(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    for token in tokens {
+        match token {
+            Token::Ident(name) => write_ident(name, &mut out),
+            Token::Function(name) => _ = write!(out, "{name}("),
+            Token::AtKeyword(name) => _ = write!(out, "@{name}"),
+            Token::Hash(name) => _ = write!(out, "#{name}"),
+            Token::String(text) => write_string(text, &mut out),
+            Token::Url(address) => {
+                out.push_str("url(");
+                write_string(address, &mut out);
+                out.push(')');
+            }
+            Token::BadString | Token::BadUrl | Token::HtmlComment => {}
+            Token::Number(n) => out.push_str(&number(*n)),
+            Token::Percentage(n) => _ = write!(out, "{}%", number(*n)),
+            Token::Dimension(n, unit) => _ = write!(out, "{}{unit}", number(*n)),
+            Token::Whitespace => out.push(' '),
+            Token::Colon => out.push(':'),
+            Token::Semicolon => out.push(';'),
+            Token::Comma => {
+                out.truncate(out.trim_end().len());
+                out.push_str(", ");
+            }
+            Token::OpenParen => out.push('('),
+            Token::CloseParen => {
+                out.truncate(out.trim_end().len());
+                out.push(')');
+            }
+            Token::OpenSquare => out.push('['),
+            Token::CloseSquare => out.push(']'),
+            Token::OpenCurly => out.push('{'),
+            Token::CloseCurly => out.push('}'),
+            Token::Delim(c) => out.push(*c),
+        }
+        while out.ends_with("  ") || out.ends_with("( ") {
+            out.pop();
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// At most six digits after the point, and no more than needed.
+fn number(n: f32) -> String {
+    let text = format!("{:.6}", f64::from(n));
+    // What was written with few digits is shown with few digits.
+    let short = n.to_string();
+    let text = if short.len() < text.len() && !short.contains('e') { short } else { text };
+    if !text.contains('.') {
+        return text;
+    }
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if matches!(text, "-0" | "") { "0".to_owned() } else { text.to_owned() }
+}
+
+fn color_text(Color { r, g, b, a }: Color) -> String {
+    if a == 255 {
+        return format!("rgb({r}, {g}, {b})");
+    }
+    // Two digits if they are enough to tell which alpha this is.
+    let exact = f32::from(a) / 255.0;
+    let short = (exact * 100.0).round() / 100.0;
+    let alpha =
+        if (short * 255.0).round() == f32::from(a) { short } else { (exact * 1000.0).round() / 1000.0 };
+    format!("rgba({r}, {g}, {b}, {})", number(alpha))
+}
+
+fn px(n: f32) -> String {
+    format!("{}px", number(n))
+}
+
+fn length(length: &LengthPercentage) -> String {
+    match length {
+        LengthPercentage::Px(n) => px(*n),
+        LengthPercentage::Percent(n) => format!("{}%", number(*n)),
+        // Sums of a length and a percentage, which is what most of these are.
+        LengthPercentage::Calc(_) => {
+            let fixed = length.resolve(0.0);
+            let percent = length.resolve(100.0) - fixed;
+            let sign = if fixed < 0.0 { '-' } else { '+' };
+            format!("calc({}% {sign} {})", number(percent), px(fixed.abs()))
+        }
+    }
+}
+
+fn size(size: &Size, auto: &str) -> String {
+    match size {
+        Size::Auto => auto.to_owned(),
+        Size::MinContent => "min-content".to_owned(),
+        Size::MaxContent => "max-content".to_owned(),
+        Size::FitContent => "fit-content".to_owned(),
+        Size::Stretch => "stretch".to_owned(),
+        Size::Fixed(fixed) => length(fixed),
+    }
+}
+
+fn list<T>(items: impl IntoIterator<Item = T>, write: impl Fn(T) -> String) -> String {
+    let items: Vec<String> = items.into_iter().map(write).collect();
+    if items.is_empty() { "none".to_owned() } else { items.join(", ") }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    write_string(text, &mut out);
+    out
+}
+
+fn display(display: Display) -> &'static str {
+    match display {
+        Display::None => "none",
+        Display::Block => "block",
+        Display::Inline => "inline",
+        Display::InlineBlock => "inline-block",
+        Display::FlowRoot => "flow-root",
+        Display::ListItem => "list-item",
+        Display::Flex => "flex",
+        Display::InlineFlex => "inline-flex",
+        Display::Grid => "grid",
+        Display::InlineGrid => "inline-grid",
+        Display::Table => "table",
+        Display::InlineTable => "inline-table",
+        Display::RowGroup => "table-row-group",
+        Display::HeaderGroup => "table-header-group",
+        Display::FooterGroup => "table-footer-group",
+        Display::Row => "table-row",
+        Display::Cell => "table-cell",
+        Display::ColumnGroup => "table-column-group",
+        Display::Column => "table-column",
+        Display::Caption => "table-caption",
+        Display::Contents => "contents",
+    }
+}
+
+fn overflow(overflow: Overflow) -> &'static str {
+    match overflow {
+        Overflow::Visible => "visible",
+        Overflow::Clip => "clip",
+        Overflow::Hidden => "hidden",
+        Overflow::Auto => "auto",
+        Overflow::Scroll => "scroll",
+    }
+}
+
+fn border_style(style: BorderStyle) -> &'static str {
+    match style {
+        BorderStyle::None => "none",
+        BorderStyle::Hidden => "hidden",
+        BorderStyle::Solid => "solid",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Double => "double",
+        BorderStyle::Groove => "groove",
+        BorderStyle::Ridge => "ridge",
+        BorderStyle::Inset => "inset",
+        BorderStyle::Outset => "outset",
+    }
+}
+
+fn align(align: Align) -> &'static str {
+    match align {
+        Align::Normal => "normal",
+        Align::Stretch => "stretch",
+        Align::Start => "start",
+        Align::Center => "center",
+        Align::End => "end",
+        Align::Baseline => "baseline",
+    }
+}
+
+fn distribute(distribute: Distribute) -> &'static str {
+    match distribute {
+        Distribute::Stretch => "normal",
+        Distribute::Start => "start",
+        Distribute::Center => "center",
+        Distribute::End => "end",
+        Distribute::SpaceBetween => "space-between",
+        Distribute::SpaceAround => "space-around",
+        Distribute::SpaceEvenly => "space-evenly",
+    }
+}
+
+fn text_align(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Start => "start",
+        TextAlign::Center => "center",
+        TextAlign::End => "end",
+        TextAlign::Justify => "justify",
+        TextAlign::JustifyAll => "justify-all",
+    }
+}
+
+fn family(family: &FontFamily) -> String {
+    match family {
+        FontFamily::Named(name) if name.contains(|c: char| !c.is_alphanumeric() && c != '-') => quoted(name),
+        FontFamily::Named(name) => name.clone(),
+        FontFamily::Serif => "serif".to_owned(),
+        FontFamily::SansSerif => "sans-serif".to_owned(),
+        FontFamily::Monospace => "monospace".to_owned(),
+        FontFamily::Cursive => "cursive".to_owned(),
+        FontFamily::Fantasy => "fantasy".to_owned(),
+        FontFamily::SystemUi => "system-ui".to_owned(),
+    }
+}
+
+fn area(area: BoxArea) -> String {
+    match area {
+        BoxArea::Border => "border-box",
+        BoxArea::Padding => "padding-box",
+        BoxArea::Content => "content-box",
+        BoxArea::Text => "text",
+    }
+    .to_owned()
+}
+
+fn image(image: &Image<LengthPercentage>) -> String {
+    match image {
+        Image::None => "none".to_owned(),
+        Image::Url(address) => format!("url({})", quoted(address)),
+        // Gradients are not written out yet.
+        Image::Gradient(_) => "linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0))".to_owned(),
+    }
+}
+
+fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
+    list(shadows.unwrap_or_default(), |s| {
+        let mut out = format!(
+            "{} {} {} {}",
+            color_text(s.color.unwrap_or(own)),
+            px(s.offset[0]),
+            px(s.offset[1]),
+            px(s.blur)
+        );
+        if !is_text {
+            _ = write!(out, " {}{}", px(s.spread), if s.inset { " inset" } else { "" });
+        }
+        out
+    })
+}
+
+fn track(track: &Track<LengthPercentage>) -> String {
+    let breadth = |breadth: &Breadth<LengthPercentage>| match breadth {
+        Breadth::Fixed(fixed) => length(fixed),
+        Breadth::Fraction(n) => format!("{}fr", number(*n)),
+        Breadth::MinContent => "min-content".to_owned(),
+        Breadth::MaxContent => "max-content".to_owned(),
+        Breadth::Auto => "auto".to_owned(),
+    };
+    if let Some(limit) = &track.limit {
+        return format!("fit-content({})", length(limit));
+    }
+    if track.min == track.max || (track.min == Breadth::Auto && matches!(track.max, Breadth::Fraction(_))) {
+        return breadth(&track.max);
+    }
+    format!("minmax({}, {})", breadth(&track.min), breadth(&track.max))
+}
+
+fn template(template: &Template<LengthPercentage>) -> String {
+    let mut parts: Vec<String> = template.before.tracks.iter().map(track).collect();
+    if let Some(repeated) = &template.repeated {
+        let how = if repeated.collapses { "auto-fit" } else { "auto-fill" };
+        let inner: Vec<String> = repeated.section.tracks.iter().map(track).collect();
+        parts.push(format!("repeat({how}, {})", inner.join(" ")));
+    }
+    parts.extend(template.after.tracks.iter().map(track));
+    if parts.is_empty() { "none".to_owned() } else { parts.join(" ") }
+}
+
+fn grid_line(line: &GridLine) -> String {
+    let named = |n: i32, name: &Option<std::rc::Rc<str>>| match name {
+        Some(name) => format!("{n} {name}"),
+        None => n.to_string(),
+    };
+    match line {
+        GridLine::Auto => "auto".to_owned(),
+        GridLine::Name(name) => name.to_string(),
+        GridLine::Line(n, name) => named(*n, name),
+        GridLine::Span(n, name) => format!("span {}", named(i32::from(*n), name)),
+    }
+}
+
+/// One value if all sides are the same, and so on.
+fn four([top, right, bottom, left]: [String; 4]) -> String {
+    if left != right {
+        format!("{top} {right} {bottom} {left}")
+    } else if top != bottom {
+        format!("{top} {right} {bottom}")
+    } else if top != right {
+        format!("{top} {right}")
+    } else {
+        top
+    }
+}
+
+fn two(first: String, second: String) -> String {
+    if first == second { first } else { format!("{first} {second}") }
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"];
+
+impl ComputedStyle {
+    /// The names of all custom properties.
+    pub fn custom_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.custom.keys().map(|name| name.to_string()).collect();
+        names.sort();
+        names
+    }
+
+    /// The computed value of a property as text. Where the used value counts,
+    /// layout has to tell. `None` for properties that do not exist.
+    pub fn value_text(&self, name: &str) -> Option<String> {
+        if name.starts_with("--") {
+            return self.custom.get(name).map(|tokens| write_tokens(tokens));
+        }
+        if let Some(value) = self.sided(name) {
+            return Some(value);
+        }
+        let word = str::to_owned;
+        let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
+        let (text, flex, grid, table) = (&self.text, &self.flex, &self.grid, &self.table);
+        let background = &self.background;
+        Some(match name {
+            "display" => word(display(self.display)),
+            "color" => color_text(self.color),
+            "background-color" => color_text(self.background_color),
+            "background-image" => list(&background.images, image),
+            "background-position-x" => list(&background.x, length),
+            "background-position-y" => list(&background.y, length),
+            "background-position" => {
+                list(background.x.iter().zip(&background.y), |(x, y)| format!("{} {}", length(x), length(y)))
+            }
+            "background-size" => list(&background.sizes, |size| match size {
+                BackgroundSize::Cover => word("cover"),
+                BackgroundSize::Contain => word("contain"),
+                BackgroundSize::Sizes([None, None]) => word("auto"),
+                BackgroundSize::Sizes(sizes) => {
+                    let [x, y] = sizes.each_ref().map(|s| s.as_ref().map_or_else(|| word("auto"), length));
+                    if y == "auto" { x } else { format!("{x} {y}") }
+                }
+            }),
+            "background-repeat" => list(&background.repeats, |repeat| match repeat {
+                [Repeat::Repeat, Repeat::No] => word("repeat-x"),
+                [Repeat::No, Repeat::Repeat] => word("repeat-y"),
+                both => {
+                    let [x, y] = both.map(|r| match r {
+                        Repeat::Repeat => word("repeat"),
+                        Repeat::No => word("no-repeat"),
+                        Repeat::Space => word("space"),
+                        Repeat::Round => word("round"),
+                    });
+                    two(x, y)
+                }
+            }),
+            "background-attachment" => list(&background.fixed, |fixed| on(*fixed, "fixed", "scroll")),
+            "background-origin" => list(&background.origins, |a| area(*a)),
+            "background-clip" => list(&background.clips, |a| area(*a)),
+            "object-fit" => word(match self.object_fit {
+                ObjectFit::Fill => "fill",
+                ObjectFit::Contain => "contain",
+                ObjectFit::Cover => "cover",
+                ObjectFit::None => "none",
+                ObjectFit::ScaleDown => "scale-down",
+            }),
+            "object-position" => match &self.object_position {
+                Some(at) => format!("{} {}", length(&at[0]), length(&at[1])),
+                None => word("50% 50%"),
+            },
+            "font-size" => px(self.font_size),
+            "font-weight" => self.font_weight.to_string(),
+            "font-style" => on(self.font_style == FontStyle::Italic, "italic", "normal"),
+            "font-family" => list(self.font_family.iter(), family),
+            "line-height" => match self.line_height {
+                LineHeight::Normal => word("normal"),
+                LineHeight::Number(n) => px(n * self.font_size),
+                LineHeight::Px(n) => px(n),
+            },
+            "text-align" => word(text_align(self.text_align)),
+            "text-align-last" => word(text.align_last.map_or("auto", text_align)),
+            "text-decoration" | "text-decoration-line" => {
+                let lines = [(self.underline, "underline"), (self.line_through, "line-through")];
+                let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+                if set.is_empty() { word("none") } else { set.join(" ") }
+            }
+            "vertical-align" => match &self.vertical_align {
+                VerticalAlign::Baseline => word("baseline"),
+                VerticalAlign::Sub => word("sub"),
+                VerticalAlign::Super => word("super"),
+                VerticalAlign::TextTop => word("text-top"),
+                VerticalAlign::TextBottom => word("text-bottom"),
+                VerticalAlign::Middle => word("middle"),
+                VerticalAlign::Top => word("top"),
+                VerticalAlign::Bottom => word("bottom"),
+                VerticalAlign::Raise(by) => length(by),
+            },
+            "white-space" => {
+                let (spaces, wraps) = (self.white_space.spaces, self.white_space.wraps);
+                word(match (spaces, wraps) {
+                    (Spaces::Collapse, true) => "normal",
+                    (Spaces::Collapse, false) => "nowrap",
+                    (Spaces::Preserve, true) => "pre-wrap",
+                    (Spaces::Preserve, false) => "pre",
+                    (Spaces::PreserveBreaks, true) => "pre-line",
+                    (Spaces::PreserveBreaks, false) => "preserve-breaks nowrap",
+                    (Spaces::BreakSpaces, true) => "break-spaces",
+                    (Spaces::BreakSpaces, false) => "break-spaces nowrap",
+                })
+            }
+            "white-space-collapse" => word(match self.white_space.spaces {
+                Spaces::Collapse => "collapse",
+                Spaces::PreserveBreaks => "preserve-breaks",
+                Spaces::Preserve => "preserve",
+                Spaces::BreakSpaces => "break-spaces",
+            }),
+            "text-wrap-mode" => on(self.white_space.wraps, "wrap", "nowrap"),
+            "text-wrap-style" => on(text.balance, "balance", "auto"),
+            "letter-spacing" => match length(&text.letter_spacing) {
+                zero if zero == "0px" => word("normal"),
+                other => other,
+            },
+            "word-spacing" => length(&text.word_spacing),
+            "text-transform" => {
+                let case = text.transform.case.map(|case| match case {
+                    Case::Upper => "uppercase",
+                    Case::Lower => "lowercase",
+                    Case::Capitalize => "capitalize",
+                });
+                let parts = [
+                    case,
+                    text.transform.full_width.then_some("full-width"),
+                    text.transform.full_size_kana.then_some("full-size-kana"),
+                ];
+                let set: Vec<&str> = parts.into_iter().flatten().collect();
+                if set.is_empty() { word("none") } else { set.join(" ") }
+            }
+            "tab-size" => match text.tab_size {
+                TabSize::Spaces(n) => number(n),
+                TabSize::Px(n) => px(n),
+            },
+            "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
+                OverflowWrap::Normal => "normal",
+                OverflowWrap::BreakWord => "break-word",
+                OverflowWrap::Anywhere => "anywhere",
+            }),
+            "word-break" => word(match text.word_break {
+                WordBreak::Normal => "normal",
+                WordBreak::BreakAll => "break-all",
+                WordBreak::KeepAll => "keep-all",
+                WordBreak::BreakWord => "break-word",
+            }),
+            "line-break" => on(text.breaks_anywhere, "anywhere", "auto"),
+            "hyphens" => on(text.hyphens, "manual", "none"),
+            "text-justify" => on(text.justifies, "auto", "none"),
+            "text-indent" => length(&self.text_indent),
+            "text-shadow" => shadows(self.text_shadows.as_deref(), self.color, true),
+            "text-overflow" => on(self.ellipsis, "ellipsis", "clip"),
+            "list-style-type" => match &self.list_style {
+                ListStyle::None => word("none"),
+                ListStyle::Named(name) => name.to_string(),
+                ListStyle::Text(text) => quoted(text),
+                ListStyle::Symbols(_) => word("symbols()"),
+            },
+            "list-style-position" => on(self.list_inside, "inside", "outside"),
+            "list-style-image" => {
+                self.list_image.as_ref().map_or_else(|| word("none"), |a| format!("url({})", quoted(a)))
+            }
+            "border-collapse" => on(table.collapse, "collapse", "separate"),
+            "border-spacing" => format!("{} {}", px(table.spacing[0]), px(table.spacing[1])),
+            "caption-side" => on(table.caption_bottom, "bottom", "top"),
+            "empty-cells" => on(table.hide_empty, "hide", "show"),
+            "table-layout" => on(self.fixed_table, "fixed", "auto"),
+            "visibility" if table.collapsed => word("collapse"),
+            "visibility" => on(self.visible, "visible", "hidden"),
+            "pointer-events" => on(self.pointer_events, "auto", "none"),
+            "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
+            "overflow-x" => word(overflow(self.overflow_x)),
+            "overflow-y" => word(overflow(self.overflow_y)),
+            "width" => size(&self.width, "auto"),
+            "height" => size(&self.height, "auto"),
+            "min-width" => size(&self.min_width, if self.is_item { "auto" } else { "0px" }),
+            "min-height" => size(&self.min_height, if self.is_item { "auto" } else { "0px" }),
+            "max-width" => size(&self.max_width, "none"),
+            "max-height" => size(&self.max_height, "none"),
+            "box-sizing" => on(self.border_box, "border-box", "content-box"),
+            "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
+                (_, None) => word("auto"),
+                (true, Some(ratio)) => format!("auto {} / 1", number(ratio)),
+                (false, Some(ratio)) => format!("{} / 1", number(ratio)),
+            },
+            "position" => word(match self.position {
+                Position::Static => "static",
+                Position::Relative => "relative",
+                Position::Absolute => "absolute",
+                Position::Fixed => "fixed",
+                Position::Sticky => "sticky",
+            }),
+            "z-index" => self.z_index.map_or_else(|| word("auto"), |z| z.to_string()),
+            "clip" => self.clip.as_ref().map_or_else(
+                || word("auto"),
+                |clip| {
+                    let edges = clip.map(|edge| edge.map_or_else(|| word("auto"), px));
+                    format!("rect({})", edges.join(", "))
+                },
+            ),
+            "opacity" => number(self.opacity),
+            "float" => word(match self.float {
+                Float::None => "none",
+                Float::Left => "left",
+                Float::Right => "right",
+            }),
+            "clear" => word(match (self.clear.left, self.clear.right) {
+                (false, false) => "none",
+                (true, false) => "left",
+                (false, true) => "right",
+                (true, true) => "both",
+            }),
+            "box-shadow" => shadows(self.shadows.as_deref(), self.color, false),
+            "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
+            "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
+            "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
+            "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
+            "transform" => match &self.transform {
+                Some(transform) if !transform.list.is_empty() => {
+                    let only = crate::values::transform::TransformStyle {
+                        translate: None,
+                        rotate: None,
+                        scale: None,
+                        origin: [const { LengthPercentage::ZERO }; 3],
+                        ..(**transform).clone()
+                    };
+                    format!("matrix({})", only.matrix(0.0, 0.0).map(number).join(", "))
+                }
+                _ => word("none"),
+            },
+            "isolation" => on(self.isolated, "isolate", "auto"),
+            "flex-direction" => word(match (flex.column, flex.reverse) {
+                (false, false) => "row",
+                (false, true) => "row-reverse",
+                (true, false) => "column",
+                (true, true) => "column-reverse",
+            }),
+            "flex-wrap" => word(match flex.wrap {
+                FlexWrap::NoWrap => "nowrap",
+                FlexWrap::Wrap => "wrap",
+                FlexWrap::WrapReverse => "wrap-reverse",
+            }),
+            "flex-grow" => number(flex.grow),
+            "flex-shrink" => number(flex.shrink),
+            "flex-basis" => size(&flex.basis, "auto"),
+            "order" => flex.order.to_string(),
+            "justify-content" => word(distribute(flex.justify_content)),
+            "align-content" => word(distribute(flex.align_content)),
+            "align-items" => word(align(flex.align_items)),
+            "justify-items" => word(align(flex.justify_items)),
+            "align-self" => word(flex.align_self.map_or("auto", align)),
+            "justify-self" => word(flex.justify_self.map_or("auto", align)),
+            "row-gap" => length(&flex.row_gap),
+            "column-gap" => length(&flex.column_gap),
+            "gap" => two(length(&flex.row_gap), length(&flex.column_gap)),
+            "grid-template-columns" => template(&grid.columns),
+            "grid-template-rows" => template(&grid.rows),
+            "grid-auto-columns" if grid.auto_columns.is_empty() => word("auto"),
+            "grid-auto-rows" if grid.auto_rows.is_empty() => word("auto"),
+            "grid-auto-columns" => grid.auto_columns.iter().map(track).collect::<Vec<_>>().join(" "),
+            "grid-auto-rows" => grid.auto_rows.iter().map(track).collect::<Vec<_>>().join(" "),
+            "grid-auto-flow" => {
+                let direction = if grid.by_column { "column" } else { "row" };
+                if grid.dense { format!("{direction} dense") } else { word(direction) }
+            }
+            "grid-row-start" => grid_line(&grid.row[0]),
+            "grid-row-end" => grid_line(&grid.row[1]),
+            "grid-column-start" => grid_line(&grid.column[0]),
+            "grid-column-end" => grid_line(&grid.column[1]),
+            _ => return self.initial_text(name),
+        })
+    }
+
+    /// Properties with a value for each side or corner, and their shorthands.
+    fn sided(&self, name: &str) -> Option<String> {
+        let sides = |prefix: &str, suffix: &str, value: &dyn Fn(u8) -> String| {
+            if name.strip_prefix(prefix).map(|r| r.trim_start_matches('-')) == Some(suffix) {
+                return Some(four([0, 1, 2, 3].map(value)));
+            }
+            let side = name.strip_prefix(prefix)?.strip_prefix('-').unwrap_or(name).strip_suffix(suffix)?;
+            let side = side.trim_end_matches('-');
+            SIDES.iter().position(|s| *s == side).map(|side| value(side as u8))
+        };
+        let inset = |side: u8| size(self.inset.get(side), "auto");
+        if name == "inset" {
+            return Some(four([0, 1, 2, 3].map(inset)));
+        }
+        if let Some(side) = SIDES.iter().position(|side| *side == name) {
+            return Some(inset(side as u8));
+        }
+        if let Some(corner) = name.strip_prefix("border-").and_then(|n| n.strip_suffix("radius")) {
+            let one = |corner: usize| {
+                two(length(&self.border_radius[corner][0]), length(&self.border_radius[corner][1]))
+            };
+            if corner.is_empty() {
+                return Some(four([0, 1, 2, 3].map(one)));
+            }
+            return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
+        }
+        sides("margin", "", &|side| size(self.margin.get(side), "auto"))
+            .or_else(|| sides("padding", "", &|side| length(self.padding.get(side))))
+            .or_else(|| sides("border", "width", &|side| px(*self.border_width.get(side))))
+            .or_else(|| {
+                sides("border", "style", &|side| border_style(*self.border_style.get(side)).to_owned())
+            })
+            .or_else(|| sides("border", "color", &|side| color_text(*self.border_color.get(side))))
+    }
+
+    /// Properties that are parsed or known but have no effect, so far.
+    fn initial_text(&self, name: &str) -> Option<String> {
+        Some(
+            match name {
+                "animation-name"
+                | "filter"
+                | "backdrop-filter"
+                | "clip-path"
+                | "mask-image"
+                | "perspective"
+                | "resize"
+                | "translate"
+                | "rotate"
+                | "scale"
+                | "contain"
+                | "grid-template-areas"
+                | "float-reference" => "none",
+                "transition-property" => "all",
+                "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
+                "transition-timing-function" | "animation-timing-function" => "ease",
+                "animation-iteration-count" => "1",
+                "animation-direction"
+                | "mix-blend-mode"
+                | "font-variant"
+                | "font-stretch"
+                | "unicode-bidi" => "normal",
+                "animation-play-state" => "running",
+                "cursor" | "user-select" | "will-change" | "scroll-behavior" | "appearance"
+                | "touch-action" | "caret-color" | "accent-color" | "columns" | "column-count"
+                | "column-width" => "auto",
+                "content" => "normal",
+                "direction" => "ltr",
+                "writing-mode" => "horizontal-tb",
+                _ => return None,
+            }
+            .to_owned(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarations_are_written_out() {
+        let list = declaration_texts(
+            "COLOR: Red; margin: 0  1PX !important; nope: 1; width: x; --a: { b }; color:#fff",
+        );
+        let text: Vec<String> = list
+            .iter()
+            .map(|d| format!("{}={}{}", d.name, d.value, if d.important { "!" } else { "" }))
+            .collect();
+        assert_eq!(text, ["margin=0px 1px!", "--a={ b }", "color=rgb(255, 255, 255)"]);
+    }
+
+    #[test]
+    fn values_are_checked() {
+        assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
+        assert_eq!(value_text("width", "10px;"), None);
+        assert_eq!(value_text("width", "red"), None);
+        assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
+        assert!(is_property("margin-top") && !is_property("margin-middle"));
+    }
+
+    #[test]
+    fn media_queries_are_normal() {
+        assert_eq!(media_text("(MIN-WIDTH:10px)  and (color)"), "(min-width: 10px) and (color)");
+    }
+}

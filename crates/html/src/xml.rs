@@ -570,6 +570,11 @@ fn is_space(c: char) -> bool {
 }
 
 /// <https://www.w3.org/TR/xml/#NT-NameStartChar>
+/// Whether text is a valid name: <https://www.w3.org/TR/xml/#NT-Name>
+pub fn is_xml_name(text: &str) -> bool {
+    text.starts_with(is_name_start) && text.chars().all(is_name_char)
+}
+
 pub fn is_name_start(c: char) -> bool {
     matches!(c, ':' | '_' | 'A'..='Z' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}'
         | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}' | '\u{200d}' | '\u{2070}'..='\u{218f}'

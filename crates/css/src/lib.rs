@@ -3,12 +3,12 @@
 //! References: <https://drafts.csswg.org/css-syntax/>,
 //! <https://drafts.csswg.org/selectors/>, <https://drafts.csswg.org/css-cascade/>
 //!
-//! Known gaps: containers, scopes, nesting, `:has()`, dynamic pseudo-classes and
-//! `::first-line`. Declarations and rules that use them are dropped, as the
+//! Known gaps: containers, scopes, nesting, `:has()` and `::first-line`. Declarations and rules that use them are dropped, as the
 //! specs require for anything unsupported. Flow-relative properties assume
 //! horizontal left-to-right text.
 
 mod cascade;
+mod cssom;
 mod selectors;
 mod syntax;
 mod values;
@@ -17,7 +17,8 @@ pub use cascade::{
     ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Parts, StyleEngine, StyleMap,
     TableStyle, Viewport,
 };
-pub use selectors::{SelectorList, Specificity, parse_selector_list};
+pub use cssom::{DeclarationText, declaration_texts, is_property, media_matches, media_text, value_text};
+pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet_at};
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
