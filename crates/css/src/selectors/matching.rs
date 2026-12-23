@@ -135,6 +135,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
     match pseudo {
         PseudoClass::Never => false,
         PseudoClass::State(state) => matches_state(*state, document, id, element),
+        PseudoClass::Dir(rtl) => document.is_rtl(id) == *rtl,
         PseudoClass::Lang(ranges) => {
             let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
             ranges.iter().any(|range| speaks(&language, range))

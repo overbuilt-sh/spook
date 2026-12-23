@@ -27,6 +27,8 @@ struct Run<'a> {
     y: f32,
     height: f32,
     style: &'a ComputedStyle,
+    /// The width of text that runs from right to left.
+    reversed: Option<f32>,
 }
 
 /// A control that is laid out, with the text it shows.
@@ -50,14 +52,15 @@ impl<'a> Control<'a> {
 
     fn collect(&mut self, fragment: &'a Fragment, x: f32, y: f32) {
         let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
-        if let FragmentContent::Text { text, .. } = &fragment.content {
+        if let FragmentContent::Text { text, rtl, .. } = &fragment.content {
             // What is between two pieces are line breaks.
             let from = self.runs.last().map_or(0, |run| run.end);
             let found = self.text.get(from..).and_then(|rest| rest.find(text.as_str()));
             let start = from + found.unwrap_or(0);
             let end = if found.is_some() { start + text.len() } else { start };
             let style = &fragment.style;
-            self.runs.push(Run { start, end, x, y, height: fragment.rect.height, style });
+            let reversed = rtl.then_some(fragment.rect.width);
+            self.runs.push(Run { start, end, x, y, height: fragment.rect.height, style, reversed });
         }
         for child in &fragment.children {
             self.collect(child, x, y);
@@ -66,6 +69,12 @@ impl<'a> Control<'a> {
 
     fn width(&self, style: &ComputedStyle, text: &str) -> f32 {
         self.fonts.shape(&style.font(), text).width
+    }
+
+    /// Where a place in the text of a run is.
+    fn place(&self, run: &Run, offset: usize) -> f32 {
+        let width = self.width(run.style, &self.text[run.start..offset]);
+        run.x + run.reversed.map_or(width, |whole| whole - width)
     }
 
     fn line_height(&self) -> f32 {
@@ -96,8 +105,7 @@ impl<'a> Control<'a> {
             return [left, top, self.line_height()];
         };
         if offset <= run.end {
-            let x = run.x + self.width(run.style, &self.text[run.start..offset]);
-            return [x, run.y, run.height];
+            return [self.place(run, offset), run.y, run.height];
         }
         // An empty line, some way below.
         let lines = self.text[run.end..offset].matches('\n').count();
@@ -142,11 +150,8 @@ pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Ed
     let [start, end] = [start, end].map(|at| shown_offset(document, node, &value, at).min(limit));
     let mut selection = Vec::new();
     for run in control.runs.iter().filter(|run| run.start < end && run.end > start) {
-        let [from, to] = [start, end].map(|at| {
-            let part = &control.text[run.start..at.clamp(run.start, run.end)];
-            run.x + control.width(run.style, part)
-        });
-        selection.push([from, run.y, to - from, run.height]);
+        let [from, to] = [start, end].map(|at| control.place(run, at.clamp(run.start, run.end)));
+        selection.push([from.min(to), run.y, (to - from).abs(), run.height]);
     }
     let [x, y, height] = control.caret(end);
     let caret = (start == end).then_some([x, y, 1.0, height]);
@@ -168,7 +173,7 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
     let on_line = || control.runs.iter().filter(|run| run.y == line);
     let run = on_line().rfind(|run| run.x <= x).or(on_line().next())?;
     let text = &control.text[run.start..run.end];
-    let distance = |at: usize| (run.x + control.width(run.style, &text[..at]) - x).abs();
+    let distance = |at: usize| (control.place(run, run.start + at) - x).abs();
     let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
     let nearest = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
     let at = value_offset(document, node, &value, run.start + nearest);

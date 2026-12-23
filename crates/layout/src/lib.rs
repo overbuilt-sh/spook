@@ -7,6 +7,7 @@
 //! Known gaps: scrolling inside boxes, right-to-left text, hyphenation without
 //! soft hyphens, and `line-break` other than `anywhere`.
 
+mod bidi;
 mod block;
 mod boxes;
 mod clamp;

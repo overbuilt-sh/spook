@@ -68,6 +68,8 @@ pub struct Space {
     pub available: Option<f32>,
     /// Take the height from the content, whatever `height` says.
     pub ignore_height: bool,
+    /// Whether what is around the box starts on the right.
+    pub rtl: bool,
 }
 
 impl Space {
@@ -81,6 +83,7 @@ impl Space {
             exact_height: None,
             available: None,
             ignore_height: false,
+            rtl: false,
         }
     }
 }
@@ -163,7 +166,9 @@ impl Layout<'_> {
     pub fn root(&self, node: &BoxNode, viewport: Viewport) -> (Fragment, f32) {
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
-        let mut laid = self.block(node, Space::new(viewport.width, Some(viewport.height), sizing, true));
+        let mut space = Space::new(viewport.width, Some(viewport.height), sizing, true);
+        space.rtl = node.style.rtl;
+        let mut laid = self.block(node, space);
         laid.fragment.rect.x = match float {
             Float::Right => viewport.width - laid.margin.right - laid.fragment.rect.width,
             _ => laid.margin.left,
@@ -206,6 +211,10 @@ impl Layout<'_> {
                 (Size::Auto, _) => margin.left = spare,
                 (_, Size::Auto) => margin.right = spare,
                 _ => {}
+            }
+            if space.rtl {
+                // The margin at the end gives way.
+                margin.left = given - width - horizontal - margin.right;
             }
         }
 
@@ -286,12 +295,13 @@ impl Layout<'_> {
         if style.containment(false).layout {
             (contents.first_baseline, contents.last_baseline) = (None, None);
         }
+        let side = style.rtl.then_some(width + horizontal);
         if let Some(marker) = &node.marker
             && contents.first_baseline.is_none()
         {
             // An empty item still has a line for its marker.
             let Extent { above, below, .. } = self.extent(style);
-            let fragment = self.marker(marker, Some(above));
+            let fragment = self.marker(marker, Some(above), side);
             contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
             contents.first_baseline = Some(above);
         }
@@ -313,7 +323,7 @@ impl Layout<'_> {
         }
         let first_baseline = contents.first_baseline.map(|b| b + inset.top);
         if let Some(marker) = &node.marker {
-            contents.fragments.push(self.marker(marker, first_baseline));
+            contents.fragments.push(self.marker(marker, first_baseline, side));
         }
         LaidOut {
             fragment: Fragment {
@@ -555,17 +565,21 @@ impl Layout<'_> {
                     let (left, right) = flow.free(here, 0.0, width);
                     let part = match parent.text_align {
                         TextAlign::Center => 0.5,
-                        TextAlign::End => 1.0,
-                        TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => 0.0,
+                        TextAlign::Right => 1.0,
+                        TextAlign::Left => 0.0,
+                        TextAlign::End => f32::from(!parent.rtl),
+                        TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => {
+                            f32::from(parent.rtl)
+                        }
                     };
                     place.x = left + (right - left).max(0.0) * part;
                     place.width = 0.0;
                 }
-                contents.fragments.push(placeholder(block, place, [0.0; 2]));
+                contents.fragments.push(placeholder(block, place, [f32::from(parent.rtl), 0.0]));
                 continue;
             }
             if style.float != Float::None {
-                contents.fragments.push(self.float(block, here, width, height, flow));
+                contents.fragments.push(self.float(block, here, (width, height), parent.rtl, flow));
                 continue;
             }
             let before = if at_top { MarginStrut::default() } else { pending };
@@ -577,10 +591,12 @@ impl Layout<'_> {
             }
             let mut laid;
             if establishes_context(block) {
-                laid = self.beside_floats(block, &mut top, width, height, flow);
+                laid = self.beside_floats(block, parent.rtl, &mut top, (width, height), flow);
             } else {
                 let before = flow.enter(0.0, top);
-                laid = self.block_in(block, Space::new(width, height, Sizing::Stretch, false), Some(flow));
+                let mut space = Space::new(width, height, Sizing::Stretch, false);
+                space.rtl = parent.rtl;
+                laid = self.block_in(block, space, Some(flow));
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
             }
@@ -595,7 +611,7 @@ impl Layout<'_> {
                 pending = laid.bottom;
                 flow.block(y, progress);
             }
-            laid.fragment.shift(relative_offset(style, width, height));
+            laid.fragment.shift(relative_offset(style, width, height, parent.rtl));
             contents.fragments.push(laid.fragment);
         }
         match outer_bottom {
@@ -613,12 +629,13 @@ impl Layout<'_> {
     fn beside_floats(
         &self,
         block: &BoxNode,
+        rtl: bool,
         top: &mut f32,
-        width: f32,
-        height: Option<f32>,
+        (width, height): (f32, Option<f32>),
         flow: &Flow,
     ) -> LaidOut {
         let mut space = Space::new(width, height, Sizing::Stretch, true);
+        space.rtl = rtl;
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
             let mut laid = self.block(block, space);
@@ -660,8 +677,11 @@ impl Layout<'_> {
                 known.take_if(|_| tries == 0 || !stretches || space.available == available)
             {
                 *top = y;
-                let auto = style.margin.left == Size::Auto;
-                laid.fragment.rect.x = if auto { left + laid.margin.left } else { start };
+                laid.fragment.rect.x = match (&style.margin.left, &style.margin.right) {
+                    (Size::Auto, _) => left + laid.margin.left,
+                    (_, right) if rtl && *right != Size::Auto => end - laid.fragment.rect.width,
+                    _ => start,
+                };
                 return laid;
             }
             space.available = available;
@@ -677,8 +697,8 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         y: f32,
-        width: f32,
-        height: Option<f32>,
+        (width, height): (f32, Option<f32>),
+        rtl: bool,
         flow: &mut Flow,
     ) -> Fragment {
         let LaidOut { mut fragment, margin, .. } =
@@ -690,22 +710,24 @@ impl Layout<'_> {
         let y = flow.end(node.style.clear).map_or(y, |end| end.max(y));
         let [x, y] = flow.place(y, size, width, node.style.float == Float::Left);
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
-        fragment.shift(relative_offset(&node.style, width, height));
+        fragment.shift(relative_offset(&node.style, width, height, rtl));
         fragment
     }
 
-    /// Hangs a list marker to the left of the first line.
-    fn marker(&self, marker: &Marker, line: Option<f32>) -> Fragment {
+    /// Hangs a list marker next to the first line: to the left of the item, or
+    /// starting at `side`.
+    fn marker(&self, marker: &Marker, line: Option<f32>, side: Option<f32>) -> Fragment {
         let Marker { style, content } = marker;
         // Wide enough for anything, and still exact.
-        let contents = self.inline(content, 1e6, None, style, &mut Flow::default());
+        let room = if style.rtl { self.intrinsic_inline(content, style, Intrinsic::Max) } else { 1e6 };
+        let contents = self.inline(content, room, None, style, &mut Flow::default());
         let width = contents.fragments.iter().map(|f| f.rect.x + f.rect.width).fold(0.0, f32::max);
         let baseline = contents.last_baseline.unwrap_or(contents.height);
         Fragment {
             node: None,
             style: style.clone(),
             rect: Rect {
-                x: -width,
+                x: side.unwrap_or(-width),
                 y: line.map_or(0.0, |line| line - baseline),
                 width,
                 height: contents.height,
@@ -745,9 +767,7 @@ impl Layout<'_> {
             (_, Some(natural)) => {
                 natural.used_width(&node.style, (None, None), &inset(&node.style, 0.0), None)
             }
-            (BoxContent::Inlines(items), _) => {
-                self.intrinsic_inline(items, node.style.text_indent.resolve(0.0), intrinsic)
-            }
+            (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, &node.style, intrinsic),
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),

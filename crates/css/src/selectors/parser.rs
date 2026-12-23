@@ -239,6 +239,17 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                         })
                         .collect::<Option<_>>()?,
                 ),
+                "dir" => {
+                    let mut body = body;
+                    body.trim();
+                    let Some(Token::Ident(direction)) = body.next() else { return None };
+                    match direction.to_ascii_lowercase().as_str() {
+                        _ if !body.is_empty() => return None,
+                        "ltr" => PseudoClass::Dir(false),
+                        "rtl" => PseudoClass::Dir(true),
+                        _ => PseudoClass::Never,
+                    }
+                }
                 "not" => PseudoClass::Not(parse_nested(body, depth + 1)?),
                 "is" => PseudoClass::Is(parse_nested(body, depth + 1)?),
                 "where" => PseudoClass::Where(parse_nested(body, depth + 1)?),

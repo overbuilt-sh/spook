@@ -18,8 +18,8 @@ use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily,
-    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign,
-    WhiteSpace,
+    FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, Position, TextAlign, UnicodeBidi,
+    VerticalAlign, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -163,6 +163,9 @@ pub enum Longhand {
     Float,
     Clear,
     TextIndent,
+    /// Whether text runs from right to left.
+    Direction,
+    UnicodeBidi,
     /// Any custom property. The value holds its name.
     Custom,
 }
@@ -213,6 +216,7 @@ pub enum Value {
     FontFamily(Rc<[FontFamily]>),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
+    UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
     UnderlinePosition(UnderlinePosition),
@@ -298,6 +302,34 @@ pub struct Declaration {
     pub property: Longhand,
     pub value: Value,
     pub important: bool,
+    /// Whether this is about the start or the end of lines, given for text
+    /// that runs from left to right.
+    pub logical: bool,
+}
+
+impl Declaration {
+    /// What a logical one means where text runs from right to left.
+    pub fn mirrored(&self) -> Self {
+        let side = |side: u8| if side % 2 == 1 { 4 - side } else { side };
+        let property = match self.property {
+            Longhand::Margin(at) => Longhand::Margin(side(at)),
+            Longhand::Padding(at) => Longhand::Padding(side(at)),
+            Longhand::BorderWidth(at) => Longhand::BorderWidth(side(at)),
+            Longhand::BorderStyle(at) => Longhand::BorderStyle(side(at)),
+            Longhand::BorderColor(at) => Longhand::BorderColor(side(at)),
+            Longhand::Inset(at) => Longhand::Inset(side(at)),
+            // The left and the right corner of either end.
+            Longhand::BorderRadius(at) => Longhand::BorderRadius(at ^ 1),
+            property => property,
+        };
+        let value = match &self.value {
+            Value::Float(Float::Left) => Value::Float(Float::Right),
+            Value::Float(Float::Right) => Value::Float(Float::Left),
+            Value::Clear(clear) => Value::Clear(Clear { left: clear.right, right: clear.left }),
+            value => value.clone(),
+        };
+        Self { property, value, important: self.important, logical: false }
+    }
 }
 
 const GRID_TEMPLATE: [Longhand; 3] =
@@ -310,7 +342,8 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// property or invalid value adds nothing.
 pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
     cursor.trim();
-    let mut push = |property, value| out.push(Declaration { property, value, important });
+    let logical = is_logical(name, cursor.tokens());
+    let mut push = |property, value| out.push(Declaration { property, value, important, logical });
     if name.starts_with("--") {
         // Just the dashes are reserved.
         if name.len() > 2
@@ -426,8 +459,23 @@ fn custom(cursor: Cursor) -> Option<Value> {
     })
 }
 
-/// Maps flow-relative names to physical ones. Text always runs from left to
-/// right and lines from top to bottom for now.
+/// Whether a declaration depends on where lines start.
+fn is_logical(name: &str, value: &[Token]) -> bool {
+    let has = |text: &str, part: &str| {
+        text.len() >= part.len()
+            && text.as_bytes().windows(part.len()).any(|w| w.eq_ignore_ascii_case(part.as_bytes()))
+    };
+    if name.starts_with("--") {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("float") || name.eq_ignore_ascii_case("clear") {
+        return value.iter().any(|token| matches!(token, Token::Ident(word) if has(word, "inline-")));
+    }
+    has(name, "-inline") || (has(name, "-radius") && (has(name, "-start-") || has(name, "-end-")))
+}
+
+/// Maps flow-relative names to physical ones, for text that runs from left to
+/// right. Lines always go from top to bottom for now.
 fn physical(name: &str) -> Cow<'_, str> {
     let corner = match name {
         "border-start-start-radius" => "border-top-left-radius",
@@ -552,6 +600,8 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "hyphenate-character" | "-webkit-hyphenate-character" => vec![Longhand::HyphenateCharacter],
         "text-justify" => vec![Longhand::TextJustify],
         "text-align-last" => vec![Longhand::TextAlignLast],
+        "direction" => vec![Longhand::Direction],
+        "unicode-bidi" => vec![Longhand::UnicodeBidi],
         "list-style" => vec![Longhand::ListStyle, Longhand::ListInside, Longhand::ListImage],
         "list-style-type" => vec![Longhand::ListStyle],
         "list-style-position" => vec![Longhand::ListInside],
@@ -949,14 +999,28 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             &mut cursor,
             &[("manual", Value::Flag(true)), ("auto", Value::Flag(true)), ("none", Value::Flag(false))],
         )?,
+        Longhand::Direction => {
+            keyword(&mut cursor, &[("ltr", Value::Flag(false)), ("rtl", Value::Flag(true))])?
+        }
+        Longhand::UnicodeBidi => keyword(
+            &mut cursor,
+            &[
+                ("normal", Value::UnicodeBidi(UnicodeBidi::Normal)),
+                ("embed", Value::UnicodeBidi(UnicodeBidi::Embed)),
+                ("isolate", Value::UnicodeBidi(UnicodeBidi::Isolate)),
+                ("bidi-override", Value::UnicodeBidi(UnicodeBidi::Override)),
+                ("isolate-override", Value::UnicodeBidi(UnicodeBidi::IsolateOverride)),
+                ("plaintext", Value::UnicodeBidi(UnicodeBidi::Plaintext)),
+            ],
+        )?,
         Longhand::TextAlignLast => keyword(
             &mut cursor,
             &[
                 ("auto", Value::Auto),
-                ("left", Value::TextAlign(TextAlign::Start)),
+                ("left", Value::TextAlign(TextAlign::Left)),
                 ("start", Value::TextAlign(TextAlign::Start)),
                 ("center", Value::TextAlign(TextAlign::Center)),
-                ("right", Value::TextAlign(TextAlign::End)),
+                ("right", Value::TextAlign(TextAlign::Right)),
                 ("end", Value::TextAlign(TextAlign::End)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("match-parent", Value::Inherit),
@@ -965,14 +1029,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::TextAlign => keyword(
             &mut cursor,
             &[
-                ("left", Value::TextAlign(TextAlign::Start)),
+                ("left", Value::TextAlign(TextAlign::Left)),
                 ("start", Value::TextAlign(TextAlign::Start)),
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
                 ("match-parent", Value::Inherit),
                 ("center", Value::TextAlign(TextAlign::Center)),
                 ("-webkit-center", Value::TextAlign(TextAlign::Center)),
-                ("right", Value::TextAlign(TextAlign::End)),
+                ("right", Value::TextAlign(TextAlign::Right)),
                 ("end", Value::TextAlign(TextAlign::End)),
             ],
         )?,
@@ -1527,6 +1591,11 @@ fn skip_modifier(cursor: &mut Cursor) {
 }
 
 fn align(cursor: &mut Cursor) -> Option<Value> {
+    if keyword(cursor, &[("last", Value::Auto)]).is_some() {
+        // Known gap: this only does what it falls back to.
+        cursor.skip_whitespace();
+        return keyword(cursor, &[("baseline", Value::Align(Align::End))]);
+    }
     skip_modifier(cursor);
     keyword(
         cursor,

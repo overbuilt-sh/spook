@@ -16,8 +16,8 @@ use spook_dom::NodeId;
 use std::rc::Rc;
 
 /// How far a relatively positioned box moves. `width` and `height` are those
-/// of its containing block.
-pub fn relative_offset(style: &ComputedStyle, width: f32, height: Option<f32>) -> [f32; 2] {
+/// of its containing block, and `rtl` whether its lines start on the right.
+pub fn relative_offset(style: &ComputedStyle, width: f32, height: Option<f32>, rtl: bool) -> [f32; 2] {
     if style.position != Position::Relative {
         return [0.0; 2];
     }
@@ -27,7 +27,8 @@ pub fn relative_offset(style: &ComputedStyle, width: f32, height: Option<f32>) -
     let down = |size: &Size| {
         size.resolve(height.unwrap_or(0.0)).filter(|_| height.is_some() || !size.has_percentage())
     };
-    let x = across(left).or(across(right).map(|right| -right));
+    let (left, right) = (across(left), across(right).map(|right| -right));
+    let x = if rtl { right.or(left) } else { left.or(right) };
     let y = down(top).or(down(bottom).map(|bottom| -bottom));
     [x.unwrap_or(0.0), y.unwrap_or(0.0)]
 }
@@ -52,6 +53,9 @@ pub struct Surroundings {
     /// Containing blocks for `position: absolute` and `fixed`.
     absolute: Rect,
     fixed: Rect,
+    /// Whether lines in those two start on the right.
+    absolute_rtl: bool,
+    fixed_rtl: bool,
     /// How far down content can show, in each of the two and in the flow.
     absolute_end: f32,
     flow_end: f32,
@@ -67,6 +71,8 @@ impl Surroundings {
         Self {
             absolute: window,
             fixed: window,
+            absolute_rtl: false,
+            fixed_rtl: false,
             absolute_end: far,
             flow_end: far,
             fixed_to_window: true,
@@ -80,12 +86,12 @@ impl Layout<'_> {
     /// Returns how far down the page anything reaches.
     pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) -> f32 {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
-            let mut containing = if node.style.position == Position::Fixed {
+            let (mut containing, rtl) = if node.style.position == Position::Fixed {
                 around.pinned |= around.fixed_to_window;
-                around.fixed
+                (around.fixed, around.fixed_rtl)
             } else {
                 around.flow_end = around.absolute_end;
-                around.absolute
+                (around.absolute, around.absolute_rtl)
             };
             let mut place = fragment.rect.translate(x, y);
             if let Some([across, down]) = area {
@@ -98,7 +104,7 @@ impl Layout<'_> {
                 (containing.y, containing.height) = edges(place.y, *down, containing.y, containing.height);
                 place = containing;
             }
-            let mut laid = self.absolute(node, containing, place, *align);
+            let mut laid = self.absolute(node, (containing, rtl), place, *align);
             laid.shift([-x, -y]);
             *fragment = laid;
         }
@@ -109,13 +115,13 @@ impl Layout<'_> {
         }
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = padding_box(fragment).translate(x, y);
-            self.contain(&mut around, area, fragment.style.contains_fixed());
+            self.contain(&mut around, area, &fragment.style);
         }
         let split = split_boxes(&fragment.children);
         for child in &mut fragment.children {
             let mut around = around;
             if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
-                self.contain(&mut around, area.translate(rect.x, rect.y), child.style.contains_fixed());
+                self.contain(&mut around, area.translate(rect.x, rect.y), &child.style);
                 let mut child_end = 0.0f32;
                 for inner in &mut child.children {
                     let (x, y) = (rect.x + child.rect.x, rect.y + child.rect.y);
@@ -136,11 +142,11 @@ impl Layout<'_> {
         end
     }
 
-    fn contain(&self, around: &mut Surroundings, area: Rect, fixed: bool) {
-        around.absolute = area;
+    fn contain(&self, around: &mut Surroundings, area: Rect, style: &ComputedStyle) {
+        (around.absolute, around.absolute_rtl) = (area, style.rtl);
         around.absolute_end = around.flow_end;
-        if fixed {
-            around.fixed = area;
+        if style.contains_fixed() {
+            (around.fixed, around.fixed_rtl) = (area, style.rtl);
             around.fixed_to_window = false;
         }
     }
@@ -148,7 +154,13 @@ impl Layout<'_> {
     /// Lays out an absolutely positioned box and places its border box, in the
     /// same coordinates as `containing` and `place`:
     /// <https://drafts.csswg.org/css-position/#abspos-layout>
-    fn absolute(&self, node: &BoxNode, containing: Rect, place: Rect, align: [f32; 2]) -> Fragment {
+    fn absolute(
+        &self,
+        node: &BoxNode,
+        (containing, rtl): (Rect, bool),
+        place: Rect,
+        align: [f32; 2],
+    ) -> Fragment {
         let style = &node.style;
         let Rect { width, height, .. } = containing;
         let Edges { top, right, bottom, left } = &style.inset;
@@ -218,6 +230,7 @@ impl Layout<'_> {
             margins: [&style.margin.left, &style.margin.right],
             basis: width,
             keep_start: true,
+            reverse: rtl,
         };
         let y = Line {
             start: top,
@@ -229,6 +242,7 @@ impl Layout<'_> {
             margins: [&style.margin.top, &style.margin.bottom],
             basis: width,
             keep_start: false,
+            reverse: false,
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment
@@ -249,6 +263,8 @@ struct Line<'a> {
     basis: f32,
     /// Whether a box that is too large for its margins stays at the start.
     keep_start: bool,
+    /// Whether the start gives way if there is too much of everything.
+    reverse: bool,
 }
 
 impl Line<'_> {
@@ -261,9 +277,16 @@ impl Line<'_> {
             (Some(start), Some(end)) => {
                 let spare = length - start - end - self.size - first - last;
                 let before = match (before, after) {
-                    (None, None) if spare < 0.0 && self.keep_start => 0.0,
+                    (None, None) if spare < 0.0 && self.keep_start => {
+                        if self.reverse {
+                            spare
+                        } else {
+                            0.0
+                        }
+                    }
                     (None, None) => spare / 2.0,
                     (None, Some(_)) => spare,
+                    (Some(_), Some(_)) if self.reverse => first + spare,
                     (Some(before), _) => before,
                 };
                 origin + start + before

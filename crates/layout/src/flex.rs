@@ -98,6 +98,13 @@ pub fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
     }
 }
 
+/// Whether items and lines come from the right or the bottom.
+fn directions(style: &ComputedStyle) -> [bool; 2] {
+    let flex = &style.flex;
+    let [main, cross] = [flex.reverse, flex.wrap == FlexWrap::WrapReverse];
+    if flex.column { [main, cross != style.rtl] } else { [main != style.rtl, cross] }
+}
+
 /// Where an absolutely positioned child goes if nothing else says so: as if it
 /// were the only item.
 /// <https://drafts.csswg.org/css-flexbox/#abspos-items>
@@ -113,8 +120,9 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
         Align::End => 1.0,
         _ => 0.0,
     };
-    let main = if flex.reverse { 1.0 - main } else { main };
-    let cross = if flex.wrap == FlexWrap::WrapReverse { 1.0 - cross } else { cross };
+    let [reverse, wrap_reverse] = directions(container);
+    let main = if reverse { 1.0 - main } else { main };
+    let cross = if wrap_reverse { 1.0 - cross } else { cross };
     if flex.column { [cross, main] } else { [main, cross] }
 }
 
@@ -215,7 +223,7 @@ impl Layout<'_> {
             for item in &mut line.items {
                 align_cross(item, line.cross, line.ascent);
                 let mut start = line_start;
-                if flex.wrap == FlexWrap::WrapReverse {
+                if directions(style)[1] {
                     // Mirror the margin box within the line, and the line within the container.
                     let before = item.cross.position - item.cross.margin[0];
                     item.cross.position = line.cross - before - item.cross.outer() + item.cross.margin[0];
@@ -231,7 +239,7 @@ impl Layout<'_> {
                     (item.cross.position, item.main.position)
                 };
                 fragment.rect = Rect { x, y, ..fragment.rect };
-                fragment.shift(relative_offset(&item.node.style, width, height));
+                fragment.shift(relative_offset(&item.node.style, width, height, style.rtl));
                 if contents.first_baseline.is_none() {
                     contents.first_baseline = laid.first_baseline.map(|b| b + y);
                 }
@@ -504,7 +512,7 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
     let (mut position, between) = distribute(style.flex.justify_content, free, count);
     for item in &mut line.items {
         let outer = item.main.outer();
-        let start = if style.flex.reverse { inner - position - outer } else { position };
+        let start = if directions(style)[0] { inner - position - outer } else { position };
         item.main.position = start + item.main.margin[0];
         position += outer + gap + between;
     }

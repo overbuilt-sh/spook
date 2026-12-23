@@ -58,6 +58,8 @@ pub enum FragmentContent {
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
         lines: Option<Rc<TextLines>>,
+        /// Whether it runs from right to left.
+        rtl: bool,
     },
     /// Part of a table that is only seen in these places, those of its cells.
     Track(Rc<[Rect]>),

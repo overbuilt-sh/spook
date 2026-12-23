@@ -735,3 +735,30 @@ fn absurd_drawings_do_no_harm() {
     }
     pixel(&mut page, 5, 5);
 }
+
+#[test]
+fn text_runs_from_right_to_left() {
+    let mut page = Page::new(200.0, 100.0);
+    let mut left = |html: &str| {
+        let style = "<style>body{margin:0;font:20px/1 monospace}b{color:red}i{color:lime}</style>";
+        page.load_html(&format!("<meta charset=utf-8>{style}{html}"), None);
+        let script =
+            "[...document.querySelectorAll('b,i')].map(e => Math.round(e.getBoundingClientRect().x)).join()";
+        page.evaluate(script).unwrap()
+    };
+    let wide = "display:inline-block;width:50px;height:10px";
+    let boxes = format!("<b style='{wide}'></b><i style='{wide}'></i>");
+    assert_eq!(left(&format!("<div>{boxes}")), "0,50");
+    assert_eq!(left(&format!("<div dir=rtl>{boxes}")), "150,100");
+    assert_eq!(left(&format!("<div dir=rtl style='text-align:left'>{boxes}")), "50,0");
+    assert_eq!(left(&format!("<div dir=auto>\u{5d0}<!--->{boxes}")).split(',').count(), 2);
+    assert_eq!(left(&format!("<div dir=rtl><bdo dir=ltr>{boxes}</bdo>")), "100,150");
+    // Blocks, flexible boxes, grids and tables start on the right as well.
+    let blocks = "<b style='display:block;width:50px;margin-inline-start:20px'></b><i></i>";
+    assert_eq!(left(&format!("<div dir=rtl>{blocks}")).split(',').next(), Some("130"));
+    assert_eq!(left(&format!("<div dir=rtl style='display:flex'>{boxes}")), "150,100");
+    assert_eq!(left(&format!("<div dir=rtl style='display:grid;grid:auto/60px 60px'>{boxes}")), "150,90");
+    let cells = "<table dir=rtl cellpadding=0 cellspacing=0><td><b style='display:block;width:50px'></b>\
+                 <td><i style='display:block;width:30px'></i></table>";
+    assert_eq!(left(cells), "30,0");
+}

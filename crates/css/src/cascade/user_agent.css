@@ -23,11 +23,11 @@ source, track, audio, dialog,
 body { margin: 8px }
 p, blockquote, figure, dl, ul, ol, menu, pre { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
-dd { margin-left: 40px }
-ul, ol, menu { padding-left: 40px }
+dd { margin-inline-start: 40px }
+ul, ol, menu { padding-inline-start: 40px }
 ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
 li { display: list-item }
-li::marker { font-variant-numeric: tabular-nums; text-transform: none }
+li::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; text-transform: none }
 ul, menu { list-style-type: disc }
 ol { list-style-type: decimal }
 ul ul, ol ul { list-style-type: circle }
@@ -57,6 +57,17 @@ q::before { content: open-quote }
 q::after { content: close-quote }
 mark { background-color: yellow; color: black }
 center, caption, th { text-align: center }
+
+[dir]:dir(ltr), bdi:dir(ltr), input[type="tel" i]:dir(ltr) { direction: ltr }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl }
+[dir="ltr" i], [dir="rtl" i], [dir="auto" i], bdi, output, address, blockquote, center, dialog, div,
+figure, figcaption, footer, form, header, hr, legend, main, p, pre, article, aside, h1, h2, h3, h4, h5, h6,
+hgroup, nav, section, search, table, caption, colgroup, col, thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt,
+menu, ol, ul, li, input, select, button, optgroup, option, textarea, details, summary, fieldset {
+  unicode-bidi: isolate
+}
+bdo, bdo[dir="ltr" i], bdo[dir="rtl" i] { unicode-bidi: isolate-override }
+input[dir="auto" i], textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext }
 svg, img, iframe, object, embed, video, canvas { display: inline-block }
 iframe { border: 2px inset }
 video, svg { overflow: hidden }
@@ -68,7 +79,7 @@ button, input, select, textarea {
   font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-shadow: none; color: black; cursor: default;
   border: 1px solid #767676; border-radius: 4px; padding: 2px 6px; background-color: white;
-  text-align: left; min-height: 1.3em; overflow: clip
+  text-align: start; min-height: 1.3em; overflow: clip
 }
 input { width: 140px; white-space: pre; cursor: text }
 textarea { white-space: pre-wrap; font-family: monospace; width: 20ch; height: 2lh; cursor: text }

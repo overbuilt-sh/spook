@@ -109,6 +109,8 @@ struct Item<'a> {
     place: Place,
     align: Align,
     justify: Align,
+    /// Whether the columns count from the right.
+    rtl: bool,
 }
 
 /// Everything about a grid that does not depend on its size.
@@ -143,6 +145,7 @@ impl<'a> Grid<'a> {
                 place,
                 align: used(own.align_self.unwrap_or(style.flex.align_items), has_ratio),
                 justify: used(own.justify_self.unwrap_or(style.flex.justify_items), replaced),
+                rtl: style.rtl,
             }
         });
         Self { items: items.collect(), rows, columns, placement }
@@ -285,7 +288,8 @@ impl Layout<'_> {
         let mut first: Option<(bool, f32)> = None;
         for (index, item) in grid.items.iter().enumerate() {
             let ([left, right], [top, bottom]) = (columns.span(&item.place[1]), rows.span(&item.place[0]));
-            let area = Rect { x: left, y: top, width: right - left, height: bottom - top };
+            let x = if style.rtl { width - right } else { left };
+            let area = Rect { x, y: top, width: right - left, height: bottom - top };
             let laid = self.grid_item(item, spaces[index], area, shims[index]);
             if Some(item.place[0].start) == first_row {
                 // The first row decides, and in it those aligned by baseline.
@@ -297,7 +301,7 @@ impl Layout<'_> {
                 }
             }
             let mut fragment = laid.fragment;
-            fragment.shift(relative_offset(&item.node.style, area.width, Some(area.height)));
+            fragment.shift(relative_offset(&item.node.style, area.width, Some(area.height), style.rtl));
             fragments.push((item.index, fragment));
         }
         contents.first_baseline = first.map(|(_, baseline)| baseline);
@@ -311,10 +315,9 @@ impl Layout<'_> {
                 Align::End => 1.0,
                 _ => 0.0,
             };
-            let align = [
-                factor(own.justify_self.unwrap_or(flex.justify_items)),
-                factor(own.align_self.unwrap_or(flex.align_items)),
-            ];
+            let across = factor(own.justify_self.unwrap_or(flex.justify_items));
+            let down = factor(own.align_self.unwrap_or(flex.align_items));
+            let align = [if style.rtl { 1.0 - across } else { across }, down];
             let mut fragment = placeholder(node, whole, align);
             let [row, column] = lines(&node.style.grid);
             let edges = |explicit: &Explicit, lanes: &Lanes, wanted: &[GridLine; 2], axis: usize| {
@@ -345,7 +348,12 @@ impl Layout<'_> {
                     });
                     [start, end]
                 };
-                out.area = Some([at(columns), at(rows)]);
+                let [mut left, mut right] = at(columns);
+                if style.rtl {
+                    let mirror = |edge: Option<f32>| edge.map(|x| width - x);
+                    (left, right) = (mirror(right), mirror(left));
+                }
+                out.area = Some([[left, right], at(rows)]);
             }
             fragments.push((index, fragment));
         }
@@ -483,7 +491,13 @@ impl Layout<'_> {
                 },
             }
         };
-        rect.x = area.x + position([left, right], item.justify, area.width - rect.width);
+        let justify = match item.justify {
+            Align::Center => Align::Center,
+            Align::End if item.rtl => Align::Start,
+            _ if item.rtl => Align::End,
+            justify => justify,
+        };
+        rect.x = area.x + position([left, right], justify, area.width - rect.width);
         rect.y = area.y + shim + position([top, bottom], item.align, area.height - rect.height);
         laid
     }

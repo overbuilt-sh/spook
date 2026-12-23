@@ -2,8 +2,6 @@
 //!
 //! Layout depends on the [`TextShaper`] trait, not on system fonts, so layout
 //! tests can use fixed metrics and give the same answer on every machine.
-//!
-//! Known gap: bidirectional reordering.
 
 mod color;
 mod database;
@@ -63,7 +61,13 @@ pub struct ShapedText {
 
 pub trait TextShaper {
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
-    fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText>;
+    /// `rtl` is whether the text runs from right to left. Without it, the
+    /// letters decide.
+    fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText>;
+
+    fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
+        self.shape_in(font, text, None)
+    }
 
     /// The size of a unit like `1ex`.
     fn unit(&self, font: &FontRequest, unit: FontUnit) -> f32 {

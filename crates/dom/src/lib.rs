@@ -6,6 +6,7 @@
 //!
 //! Reference: <https://dom.spec.whatwg.org/>
 
+mod direction;
 mod document;
 mod node;
 

@@ -10,7 +10,7 @@ use spook_css::content::ContentItem;
 use spook_css::text::TextTransform;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
-    StyleMap, TextAlign, WhiteSpace,
+    StyleMap, TextAlign, UnicodeBidi, WhiteSpace,
 };
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
@@ -461,6 +461,9 @@ impl Builder<'_> {
         style.text_indent = LengthPercentage::ZERO;
         style.text_align = TextAlign::Start;
         style.text.align_last = None;
+        if own.is_none() {
+            style.unicode_bidi = UnicodeBidi::Isolate;
+        }
         let style = Rc::new(style);
         let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
         let mut content = Vec::new();
@@ -559,6 +562,8 @@ pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
 fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<Rc<BoxNode>> {
     let items = table::wrap_parts(document, items, parent, false);
     let mut anonymous = ComputedStyle::inheriting(parent);
+    // This is about text, which only anonymous boxes have here.
+    anonymous.unicode_bidi = parent.unicode_bidi;
     anonymous.display = Display::Block;
     anonymous.ellipsis = parent.ellipsis && !holds_items(parent.display);
     let anonymous = Rc::new(anonymous);

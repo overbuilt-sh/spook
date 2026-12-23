@@ -9,7 +9,7 @@ use crate::values::image::{Image, ObjectFit};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::{
     Align, BorderStyle, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, VerticalAlign, parse_property,
+    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, VerticalAlign, parse_property,
 };
 use std::fmt::Write;
 
@@ -359,6 +359,8 @@ fn text_align(align: TextAlign) -> &'static str {
         TextAlign::Start => "start",
         TextAlign::Center => "center",
         TextAlign::End => "end",
+        TextAlign::Left => "left",
+        TextAlign::Right => "right",
         TextAlign::Justify => "justify",
         TextAlign::JustifyAll => "justify-all",
     }
@@ -550,6 +552,15 @@ impl ComputedStyle {
                 LineHeight::Number(n) => px(n * self.font_size),
                 LineHeight::Px(n) => px(n),
             },
+            "direction" => word(if self.rtl { "rtl" } else { "ltr" }),
+            "unicode-bidi" => word(match self.unicode_bidi {
+                UnicodeBidi::Normal => "normal",
+                UnicodeBidi::Embed => "embed",
+                UnicodeBidi::Isolate => "isolate",
+                UnicodeBidi::Override => "bidi-override",
+                UnicodeBidi::IsolateOverride => "isolate-override",
+                UnicodeBidi::Plaintext => "plaintext",
+            }),
             "text-align" => word(text_align(self.text_align)),
             "text-align-last" => word(text.align_last.map_or("auto", text_align)),
             "text-decoration" | "text-decoration-line" => {
@@ -809,16 +820,11 @@ impl ComputedStyle {
                 "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
                 "transition-timing-function" | "animation-timing-function" => "ease",
                 "animation-iteration-count" => "1",
-                "animation-direction"
-                | "mix-blend-mode"
-                | "font-variant"
-                | "font-stretch"
-                | "unicode-bidi" => "normal",
+                "animation-direction" | "mix-blend-mode" | "font-variant" | "font-stretch" => "normal",
                 "animation-play-state" => "running",
                 "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
                 | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",
-                "direction" => "ltr",
                 "writing-mode" => "horizontal-tb",
                 _ => return None,
             }

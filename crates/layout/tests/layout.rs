@@ -19,7 +19,7 @@ impl TextShaper for FixedFont {
             underline: [size * 0.1, 1.0],
         }
     }
-    fn shape(&self, font: &FontRequest, text: &str) -> Rc<ShapedText> {
+    fn shape_in(&self, font: &FontRequest, text: &str, _: Option<bool>) -> Rc<ShapedText> {
         Rc::new(ShapedText {
             width: text.chars().count() as f32 * (font.size / 2.0 + font.letter_spacing),
             ..ShapedText::default()

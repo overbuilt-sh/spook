@@ -198,7 +198,8 @@ impl Substitutions {
         });
         let value = longhands.iter().rev().find(|d| d.property == declaration.property);
         // Invalid at computed-value time is the same as `unset`.
+        let logical = declaration.logical || value.is_some_and(|d| d.logical);
         let value = value.map_or(Value::Unset, |d| d.value.clone());
-        Cow::Owned(Declaration { value, ..*declaration })
+        Cow::Owned(Declaration { value, logical, ..*declaration })
     }
 }

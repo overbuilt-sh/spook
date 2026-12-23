@@ -2352,6 +2352,9 @@ dependencies = [
 [[package]]
 name = "spook-dom"
 version = "0.1.0"
+dependencies = [
+ "icu_properties",
+]
 
 [[package]]
 name = "spook-encoding"
@@ -2429,6 +2432,7 @@ dependencies = [
 name = "spook-layout"
 version = "0.1.0"
 dependencies = [
+ "icu_properties",
  "spook-css",
  "spook-dom",
  "spook-html",

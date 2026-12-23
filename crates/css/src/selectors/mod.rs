@@ -64,6 +64,8 @@ pub enum PseudoClass {
     Where(SelectorList),
     /// Language ranges, in lower case.
     Lang(Vec<String>),
+    /// Whether text runs from right to left.
+    Dir(bool),
     State(State),
     /// Valid, but never true: `:visited` tells nobody anything.
     Never,

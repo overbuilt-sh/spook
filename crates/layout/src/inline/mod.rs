@@ -4,6 +4,7 @@
 //! chunks that cannot be split, and lines are filled with whole chunks.
 
 mod decoration;
+mod order;
 mod text;
 mod transform;
 
@@ -13,6 +14,7 @@ use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
+use order::Order;
 use spook_css::text::TabSize;
 use spook_css::{ComputedStyle, Display, Edges, LineHeight, TextAlign, VerticalAlign};
 use spook_dom::NodeId;
@@ -43,12 +45,32 @@ enum Event<'a> {
 }
 
 /// Something on a line. `Open` and `Close` mark the edges of inline boxes.
+/// What has an odd level runs from right to left.
 enum Piece {
-    Text { text: String, shaped: Rc<ShapedText>, node: Option<NodeId>, style: Style },
-    Open { node: NodeId, style: Style, start: bool },
-    Close { style: Style, end: bool },
+    Text {
+        text: String,
+        shaped: Rc<ShapedText>,
+        node: Option<NodeId>,
+        style: Style,
+        level: u8,
+    },
+    Open {
+        node: NodeId,
+        style: Style,
+        start: bool,
+        level: Option<u8>,
+    },
+    Close {
+        style: Style,
+        end: bool,
+        level: Option<u8>,
+    },
     Atomic(Atomic),
-    OutOfFlow(Rc<BoxNode>),
+    /// `after` is whether it follows anything on its line.
+    OutOfFlow {
+        node: Rc<BoxNode>,
+        after: bool,
+    },
 }
 
 struct Atomic {
@@ -57,6 +79,7 @@ struct Atomic {
     height: f32,
     baseline: f32,
     align: VerticalAlign,
+    level: u8,
     /// Positioned relative to its margin box. Absent when only measuring.
     fragment: Option<Fragment>,
 }
@@ -79,6 +102,8 @@ struct Chunk {
     cuts: bool,
     /// The width of the hyphen that shows if the line ends here.
     hyphen: Option<f32>,
+    /// The level of the paragraph that this is in.
+    base: u8,
     /// Floats to place before this goes on a line.
     floats: Vec<Rc<BoxNode>>,
 }
@@ -121,14 +146,22 @@ fn right_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
     }
 }
 
+fn start_edge(style: &ComputedStyle, basis: f32, start: bool) -> InlineEdge {
+    if style.rtl { right_edge(style, basis, start) } else { left_edge(style, basis, start) }
+}
+
+fn end_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
+    if style.rtl { left_edge(style, basis, end) } else { right_edge(style, basis, end) }
+}
+
 /// The room a piece takes on a line.
 fn advance(piece: &Piece, basis: f32) -> f32 {
     let edge = match piece {
         Piece::Text { shaped, .. } => return shaped.width,
         Piece::Atomic(atomic) => return atomic.width,
-        Piece::OutOfFlow(_) => return 0.0,
-        Piece::Open { style, start, .. } => left_edge(style, basis, *start),
-        Piece::Close { style, end } => right_edge(style, basis, *end),
+        Piece::OutOfFlow { .. } => return 0.0,
+        Piece::Open { style, start, .. } => start_edge(style, basis, *start),
+        Piece::Close { style, end, .. } => end_edge(style, basis, *end),
     };
     edge.margin + edge.inset
 }
@@ -139,6 +172,7 @@ impl Layout<'_> {
     fn chunks(
         &self,
         items: &[InlineItem],
+        block: &ComputedStyle,
         basis: f32,
         smallest: bool,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
@@ -147,6 +181,8 @@ impl Layout<'_> {
         if events.is_empty() {
             return Vec::new();
         }
+        let order = Order::new(&text, &events, block);
+        let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
         let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
         // Words are about this long.
         let mut chunks = Vec::with_capacity(text.len() / 5 + 1);
@@ -176,7 +212,7 @@ impl Layout<'_> {
                         let next = breaks.peek().copied().filter(|(at, _)| *at <= range.end);
                         let end = next.map_or(range.end, |(at, _)| at);
                         let forced = next.is_some_and(|(_, forced)| forced);
-                        self.words(&mut chunk, &text[start..end], node, &style);
+                        self.runs(&mut chunk, order.as_deref(), &text, start..end, node, &style);
                         chunk.solid = true;
                         chunk.forced |= forced;
                         broken = forced || (next.is_some() && style.white_space.wraps);
@@ -184,25 +220,34 @@ impl Layout<'_> {
                     }
                 }
                 Event::Open { node, style, start } => {
-                    let edge = left_edge(&style, basis, start);
+                    let edge = start_edge(&style, basis, start);
                     chunk.width += edge.margin + edge.inset;
                     // <https://drafts.csswg.org/css2/visuren.html#phantom-line-box>
                     chunk.solid |= edge.margin != 0.0 || edge.inset != 0.0;
                     open.push(style.clone());
-                    chunk.pieces.push(Piece::Open { node, style, start });
+                    chunk.pieces.push(Piece::Open {
+                        node,
+                        style,
+                        start,
+                        level: edge_levels.next().flatten(),
+                    });
                 }
                 Event::Close { end } => {
+                    let level = edge_levels.next().flatten();
                     let Some(style) = open.pop() else { continue };
-                    let edge = right_edge(&style, basis, end);
+                    let edge = end_edge(&style, basis, end);
                     if edge.margin != 0.0 || edge.inset != 0.0 {
                         chunk.trailing = 0.0;
                         chunk.solid = true;
                     }
                     chunk.width += edge.margin + edge.inset;
-                    chunk.pieces.push(Piece::Close { style, end });
+                    chunk.pieces.push(Piece::Close { style, end, level });
                 }
                 Event::Atomic { node, end } => {
-                    let atomic = atomic(node);
+                    let mut atomic = atomic(node);
+                    if let Some(order) = &order {
+                        (atomic.level, chunk.base) = (order.level(end - 1), order.base(end - 1));
+                    }
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
                     chunk.solid = true;
@@ -210,7 +255,9 @@ impl Layout<'_> {
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     broken = breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
-                Event::OutOfFlow(node) => chunk.pieces.push(Piece::OutOfFlow(node.clone())),
+                Event::OutOfFlow(node) => {
+                    chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
+                }
                 Event::Float(node) => chunk.floats.push(node.clone()),
             }
         }
@@ -218,15 +265,39 @@ impl Layout<'_> {
         chunks
     }
 
-    /// Adds text that has no break before its end.
-    fn words(&self, chunk: &mut Chunk, text: &str, node: Option<NodeId>, style: &Style) {
+    /// Adds text that has no break before its end, cut where its direction
+    /// changes.
+    #[inline(never)]
+    fn runs(
+        &self,
+        chunk: &mut Chunk,
+        order: Option<&Order>,
+        text: &str,
+        range: Range<usize>,
+        node: Option<NodeId>,
+        style: &Style,
+    ) {
+        let Some(order) = order else { return self.words(chunk, &text[range], node, style, 0) };
+        let Range { start: mut from, end } = range;
+        chunk.base = order.base(from);
+        while from < end {
+            let level = order.level(from);
+            let to = (from..end).find(|at| order.level(*at) != level).unwrap_or(end);
+            self.words(chunk, &text[from..to], node, style, level);
+            from = to;
+        }
+    }
+
+    /// The same for text of one direction.
+    fn words(&self, chunk: &mut Chunk, text: &str, node: Option<NodeId>, style: &Style, level: u8) {
         let request = style.font();
+        let shape = |text: &str| self.shaper.shape_in(&request, text, Some(level % 2 == 1));
         let hangs = style.white_space.hangs();
         chunk.hyphen = None;
         let mut text = text.trim_end_matches('\n');
         if let Some(rest) = text.strip_suffix(SOFT_HYPHEN) {
             text = rest;
-            chunk.hyphen = Some(self.shaper.shape(&request, hyphen(style)).width);
+            chunk.hyphen = Some(shape(hyphen(style)).width);
         }
         // Nearly all chunks are one word.
         if chunk.pieces.is_empty() {
@@ -240,7 +311,7 @@ impl Layout<'_> {
                 chunk.tabs = true;
                 Rc::default()
             } else {
-                self.shaper.shape(&request, content)
+                shape(content)
             };
             chunk.width += shaped.width;
             let trimmed = content.trim_end_matches(text::hangs);
@@ -249,9 +320,10 @@ impl Layout<'_> {
                 () if content.is_empty() => chunk.trailing,
                 () if !hangs || trimmed.len() == content.len() => 0.0,
                 () if trimmed.is_empty() => chunk.trailing + shaped.width,
-                () => shaped.width - self.shaper.shape(&request, trimmed).width,
+                () => shaped.width - shape(trimmed).width,
             };
-            chunk.pieces.push(Piece::Text { text: content.to_owned(), shaped, node, style: style.clone() });
+            let style = style.clone();
+            chunk.pieces.push(Piece::Text { text: content.to_owned(), shaped, node, style, level });
         };
         if cuts && text.len() > MAX_CUT {
             // Cutting a line off takes as long as what it is cut from.
@@ -321,7 +393,7 @@ impl Layout<'_> {
                 {
                     chunk.trailing += shaped.width;
                 }
-                Piece::OutOfFlow(_) => {}
+                Piece::OutOfFlow { .. } => {}
                 _ => break,
             }
         }
@@ -339,12 +411,12 @@ impl Layout<'_> {
         for (index, piece) in chunk.pieces.iter().enumerate() {
             let end = x + advance(piece, basis);
             match piece {
-                Piece::Text { text, style, .. } if any || text::cuts_words(style) => {
+                Piece::Text { text, style, level, .. } if any || text::cuts_words(style) => {
                     if some {
                         found = Some((index, 0));
                     }
                     if end > room + 0.01 {
-                        let at = self.fitting(text, style, room - x);
+                        let at = self.fitting(text, style, *level, room - x);
                         let first = text.graphemes(true).next().map_or(0, str::len);
                         let at = if some { at } else { at.max(first) };
                         if at > 0 {
@@ -364,16 +436,16 @@ impl Layout<'_> {
         }
         let (index, at) = found?;
         let mut rest = chunk.pieces.split_off(index);
-        if let Some(Piece::Text { text, shaped, node, style }) = rest.first_mut()
+        if let Some(Piece::Text { text, shaped, node, style, level }) = rest.first_mut()
             && at > 0
         {
-            let request = style.font();
+            let level = *level;
             let kept = text[..at].to_owned();
             text.drain(..at);
-            *shaped = self.shaper.shape(&request, text);
+            *shaped = self.shape(style, text, level);
             let whole = text.is_empty();
-            let shaped = self.shaper.shape(&request, &kept);
-            let kept = Piece::Text { text: kept, shaped, node: *node, style: style.clone() };
+            let shaped = self.shape(style, &kept, level);
+            let kept = Piece::Text { text: kept, shaped, node: *node, style: style.clone(), level };
             chunk.pieces.push(kept);
             if whole {
                 rest.remove(0);
@@ -398,15 +470,18 @@ impl Layout<'_> {
         Some(rest)
     }
 
+    fn shape(&self, style: &ComputedStyle, text: &str, level: u8) -> Rc<ShapedText> {
+        self.shaper.shape_in(&style.font(), text, Some(level % 2 == 1))
+    }
+
     /// How much of `text` fits, in whole letters.
-    fn fitting(&self, text: &str, style: &Style, room: f32) -> usize {
-        let request = style.font();
+    fn fitting(&self, text: &str, style: &Style, level: u8, room: f32) -> usize {
         let ends: Vec<usize> = text.grapheme_indices(true).map(|(at, c)| at + c.len()).collect();
         let count = ends.partition_point(|end| {
             let hangs = style.white_space.hangs();
             let text = &text[..*end];
             let text = if hangs { text.trim_end_matches(text::hangs) } else { text };
-            self.shaper.shape(&request, text).width <= room + 0.01
+            self.shape(style, text, level).width <= room + 0.01
         });
         count.checked_sub(1).map_or(0, |last| ends[last])
     }
@@ -460,16 +535,18 @@ impl Layout<'_> {
 
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
-    pub fn intrinsic_inline(&self, items: &[InlineItem], indent: f32, intrinsic: Intrinsic) -> f32 {
+    pub fn intrinsic_inline(&self, items: &[InlineItem], block: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
+        let indent = block.text_indent.resolve(0.0);
         let measure = |node: &BoxNode| Atomic {
             width: self.outer_intrinsic(node, intrinsic),
             height: 0.0,
             baseline: 0.0,
             align: VerticalAlign::Baseline,
+            level: 0,
             fragment: None,
         };
         let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, indent, 0.0, false);
-        for mut chunk in self.chunks(items, 0.0, intrinsic == Intrinsic::Min, &measure) {
+        for mut chunk in self.chunks(items, block, 0.0, intrinsic == Intrinsic::Min, &measure) {
             self.tabs(&mut chunk, line, 0.0, None);
             for float in &chunk.floats {
                 let width = self.outer_intrinsic(float, intrinsic);
@@ -510,7 +587,7 @@ impl Layout<'_> {
             let margin = laid.margin;
             laid.fragment.rect.x = margin.left;
             laid.fragment.rect.y = margin.top;
-            laid.fragment.shift(relative_offset(&node.style, width, height));
+            laid.fragment.shift(relative_offset(&node.style, width, height, block.rtl));
             let outer = margin.top + laid.fragment.rect.height + margin.bottom;
             // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
             let scrolls = node.style.overflow_y.scrolls() && node.style.display == Display::InlineBlock;
@@ -523,13 +600,14 @@ impl Layout<'_> {
                 height: outer,
                 baseline: baseline.map_or(outer, |b| margin.top + b),
                 align: node.style.vertical_align.clone(),
+                level: 0,
                 fragment: Some(laid.fragment),
             }
         };
         if flow.is_done() {
             return Contents::default();
         }
-        let chunks = self.chunks(items, width, false, &atomic);
+        let chunks = self.chunks(items, block, width, false, &atomic);
         self.fill(chunks, width, height, block, flow)
     }
 
@@ -584,7 +662,7 @@ impl Layout<'_> {
                     continue;
                 }
                 let top = lines.contents.height;
-                lines.contents.fragments.push(self.float(&float, top, width, height, flow));
+                lines.contents.fragments.push(self.float(&float, top, (width, height), block.rtl, flow));
                 lines.edges = flow.free(top, tall, width);
             }
             left -= usize::from(chunk.solid && !std::mem::take(&mut is_rest));
@@ -808,7 +886,7 @@ impl Lines<'_> {
                         groups[group].include(shift, above, below);
                     }
                 }
-                Piece::OutOfFlow(_) => {}
+                Piece::OutOfFlow { .. } => {}
             }
         }
         // Boxes aligned to the edges only matter if they are taller than the rest.
@@ -868,7 +946,7 @@ impl Lines<'_> {
     fn leave_out(&mut self, chunks: impl Iterator<Item = Chunk>) {
         let place = Rect { x: 0.0, y: self.contents.height, width: self.width, height: 0.0 };
         for piece in chunks.flat_map(|chunk| chunk.pieces) {
-            if let Piece::OutOfFlow(node) = piece {
+            if let Piece::OutOfFlow { node, .. } = piece {
                 self.contents.fragments.push(placeholder(&node, place, [0.0; 2]));
             }
         }
@@ -878,7 +956,8 @@ impl Lines<'_> {
     fn next(&mut self, waiting: &mut Vec<Rc<BoxNode>>, line_height: f32, flow: &mut Flow) {
         let top = self.contents.height;
         for float in waiting.drain(..) {
-            let fragment = self.layout.float(&float, top, self.width, self.height, flow);
+            let size = (self.width, self.height);
+            let fragment = self.layout.float(&float, top, size, self.block.rtl, flow);
             self.contents.fragments.push(fragment);
         }
         self.edges = flow.free(top, line_height, self.width);
@@ -887,6 +966,8 @@ impl Lines<'_> {
     /// Places a line. `last` lines are not justified.
     fn finish(&mut self, chunks: Vec<Chunk>, last: bool) {
         let solid = chunks.iter().any(|chunk| chunk.solid);
+        let base = chunks.first().map_or(u8::from(self.block.rtl), |chunk| chunk.base);
+        let rtl = base % 2 == 1;
         let hyphen = !last && chunks.last().is_some_and(|chunk| chunk.hyphen.is_some());
         let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
         pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
@@ -898,7 +979,7 @@ impl Lines<'_> {
             self.hyphenate(&mut pieces);
         }
         if self.block.ellipsis {
-            self.truncate(&mut pieces);
+            self.truncate(&mut pieces, base);
         }
         if let Some(shaped) = self.ellipsis.take() {
             // It is not part of any box on the line.
@@ -910,21 +991,20 @@ impl Lines<'_> {
                     _ => {}
                 }
             }
-            pieces.extend((0..open).map(|_| Piece::Close { style: self.block.clone(), end: false }));
-            pieces.push(Piece::Text { text: "…".into(), shaped, node: None, style: self.block.clone() });
+            pieces.extend((0..open).map(|_| Piece::Close {
+                style: self.block.clone(),
+                end: false,
+                level: None,
+            }));
+            let style = self.block.clone();
+            pieces.push(Piece::Text { text: "…".into(), shaped, node: None, style, level: base });
         }
         let top = self.contents.height;
-        let (groups, levels, height) = self.levels(&pieces);
-        let mut levels = levels.into_iter();
-        // The first line of a box that is only there to hold others has no height.
-        let bottom = if solid { top + height } else { top };
-
         let (left, right) = self.edges;
         let indent = std::mem::take(&mut self.indent);
-        let used: f32 = indent + pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() - hung;
-        let spare = (right - left - used).max(0.0);
-        let start = left + indent;
-        let mut x = start;
+        let content = pieces.iter().map(|piece| advance(piece, self.width)).sum::<f32>() - hung;
+        let spare = (right - left - indent - content).max(0.0);
+        let mut offset = 0.0;
         let mut gap = 0.0;
         let align = match (self.block.text_align, self.block.text.align_last) {
             (_, Some(align)) if last => align,
@@ -937,15 +1017,47 @@ impl Lines<'_> {
         let stretched = pieces.iter().rposition(is_tab).map_or(0, |tab| tab + 1).min(end)..end;
         let stretches = self.block.text.justifies;
         match align {
-            TextAlign::Start => {}
-            TextAlign::Center => x += spare / 2.0,
-            TextAlign::End => x += spare,
-            TextAlign::Justify | TextAlign::JustifyAll if !stretches => {}
-            TextAlign::Justify | TextAlign::JustifyAll => {
+            TextAlign::Center => offset = spare / 2.0,
+            TextAlign::End => offset = spare,
+            TextAlign::Left if rtl => offset = spare,
+            TextAlign::Right if !rtl => offset = spare,
+            TextAlign::Justify | TextAlign::JustifyAll if stretches => {
                 let gaps: usize = pieces[stretched.clone()].iter().map(final_spaces).sum();
-                gap = if gaps > 0 { spare / gaps as f32 } else { 0.0 };
+                if gaps > 0 {
+                    (gap, offset) = (spare / gaps as f32, if rtl { spare } else { 0.0 });
+                }
+            }
+            _ => {}
+        }
+        let mut gaps = Vec::new();
+        if gap > 0.0 {
+            let own = pieces.iter().enumerate().map(|(index, piece)| match stretched.contains(&index) {
+                true => gap * final_spaces(piece) as f32,
+                false => 0.0,
+            });
+            gaps.extend(own);
+        }
+        let start = if rtl { right - indent - content - offset - hung } else { left + indent };
+        let mut x = if rtl { start } else { start + offset };
+        let mut has_content = false;
+        for piece in &mut pieces {
+            has_content |= advance(piece, self.width) > 0.0;
+            if let Piece::OutOfFlow { after, .. } = piece {
+                *after = has_content;
             }
         }
+        let mut going_on = None;
+        if self.is_mixed(&pieces, base) {
+            self.loosen_end(&mut pieces, &mut gaps, base);
+            gaps.resize(pieces.len(), 0.0);
+            let boxes;
+            (pieces, gaps, boxes) = self.reorder(pieces, &gaps, base);
+            going_on = Some(boxes);
+        }
+        let (groups, levels, height) = self.levels(&pieces);
+        let mut levels = levels.into_iter();
+        // The first line of a box that is only there to hold others has no height.
+        let bottom = if solid { top + height } else { top };
 
         // Everything is placed relative to the block first. Boxes make their
         // children relative to themselves when they close.
@@ -958,7 +1070,7 @@ impl Lines<'_> {
         let own_baseline = top + groups[0].baseline;
         for (index, piece) in pieces.into_iter().enumerate() {
             let baseline = open.last().map_or(own_baseline, |open| open.baseline);
-            let gap = if stretched.contains(&index) { gap * final_spaces(&piece) as f32 } else { 0.0 };
+            let gap = gaps.get(index).copied().unwrap_or(0.0);
             // Text nearly always has the style of the box around it.
             let (own, metrics) = match open.last() {
                 Some(open) => (open.style.clone(), open.metrics),
@@ -969,7 +1081,13 @@ impl Lines<'_> {
                 None => &mut fragments,
             };
             match piece {
-                Piece::Text { text, shaped, node, style } => {
+                Piece::Text { text, mut shaped, node, style, level } => {
+                    if gap > 0.0 && level % 2 == 1 {
+                        // The space is to the left of the letters.
+                        let glyphs =
+                            Rc::make_mut(&mut shaped).runs.iter_mut().flat_map(|run| &mut run.glyphs);
+                        glyphs.for_each(|glyph| glyph.x += gap);
+                    }
                     let metrics = if Rc::ptr_eq(&own, &style) {
                         metrics
                     } else {
@@ -994,7 +1112,7 @@ impl Lines<'_> {
                         },
                         border: Edges::default(),
                         ends: [true; 2],
-                        content: FragmentContent::Text { text, shaped, metrics, lines },
+                        content: FragmentContent::Text { text, shaped, metrics, lines, rtl: level % 2 == 1 },
                         children: Vec::new(),
                     });
                     x += width + gap;
@@ -1008,17 +1126,18 @@ impl Lines<'_> {
                     }
                     x += atomic.width;
                 }
-                Piece::OutOfFlow(node) => {
+                Piece::OutOfFlow { node, after } => {
                     // A block would have started a line of its own.
                     let (x, y) = match node.style.was_inline {
                         true => (x, top),
-                        false if x > start => (0.0, bottom),
+                        false if after => (0.0, bottom),
                         false => (0.0, top),
                     };
                     let width = if node.style.was_inline { 0.0 } else { self.width };
-                    siblings.push(placeholder(&node, Rect { x, y, width, height: 0.0 }, [0.0; 2]));
+                    let align = [f32::from(base % 2), 0.0];
+                    siblings.push(placeholder(&node, Rect { x, y, width, height: 0.0 }, align));
                 }
-                Piece::Open { node, style, start } => {
+                Piece::Open { node, style, start, .. } => {
                     let edge = left_edge(&style, self.width, start);
                     x += edge.margin;
                     let Some(level) = levels.next() else { continue };
@@ -1033,7 +1152,7 @@ impl Lines<'_> {
                     });
                     x += edge.inset;
                 }
-                Piece::Close { style, end } => {
+                Piece::Close { style, end, .. } => {
                     let edge = right_edge(&style, self.width, end);
                     x += edge.inset;
                     if let Some(mut closed) = open.pop() {
@@ -1049,7 +1168,7 @@ impl Lines<'_> {
             let parent = index.checked_sub(1).map(|parent| &mut open[parent].children);
             parent.unwrap_or(&mut fragments).push(fragment);
         }
-        self.open = open;
+        self.open = going_on.unwrap_or(open);
 
         self.contents.fragments.append(&mut fragments);
         self.contents.height = bottom;
@@ -1061,7 +1180,7 @@ impl Lines<'_> {
 
     /// Replaces the end of a line that is too long with an ellipsis:
     /// <https://drafts.csswg.org/css-overflow/#text-overflow>
-    fn truncate(&self, pieces: &mut Vec<Piece>) {
+    fn truncate(&self, pieces: &mut Vec<Piece>, base: u8) {
         let shaper = self.layout.shaper;
         let width = self.edges.1 - self.edges.0;
         let mut used = self.indent;
@@ -1076,14 +1195,13 @@ impl Lines<'_> {
         for (index, piece) in pieces.iter_mut().enumerate() {
             let end = used + advance(piece, self.width);
             match piece {
-                Piece::Text { text, shaped, style, .. } if end > limit => {
-                    let request = style.font();
+                Piece::Text { text, shaped, style, level, .. } if end > limit => {
+                    let shape = |text: &str| self.layout.shape(style, text, *level);
                     let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-                    let fit =
-                        ends.partition_point(|at| used + shaper.shape(&request, &text[..*at]).width <= limit);
+                    let fit = ends.partition_point(|at| used + shape(&text[..*at]).width <= limit);
                     let fit = fit.saturating_sub(1).max(usize::from(first));
                     text.truncate(ends.get(fit).copied().unwrap_or(text.len()));
-                    *shaped = shaper.shape(&request, text);
+                    *shaped = shape(text);
                     cut = index + 1;
                     break;
                 }
@@ -1093,7 +1211,7 @@ impl Lines<'_> {
                 }
                 Piece::Text { text, .. } => first &= text.is_empty(),
                 Piece::Atomic(_) => first = false,
-                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
             used = end;
         }
@@ -1109,7 +1227,7 @@ impl Lines<'_> {
                 opened -= 1;
                 false
             }
-            Piece::Close { .. } | Piece::OutOfFlow(_) => true,
+            Piece::Close { .. } | Piece::OutOfFlow { .. } => true,
             _ => false,
         });
         pieces.push(Piece::Text {
@@ -1117,6 +1235,7 @@ impl Lines<'_> {
             shaped: ellipsis,
             node: None,
             style: self.block.clone(),
+            level: base,
         });
         pieces.extend(ends);
     }
@@ -1124,12 +1243,12 @@ impl Lines<'_> {
     /// Shows the hyphen of a word that goes on in the next line.
     fn hyphenate(&self, pieces: &mut [Piece]) {
         let last = pieces.iter_mut().rev().find_map(|piece| match piece {
-            Piece::Text { text, shaped, style, .. } => Some((text, shaped, style)),
+            Piece::Text { text, shaped, style, level, .. } => Some((text, shaped, style, *level)),
             _ => None,
         });
-        if let Some((text, shaped, style)) = last {
+        if let Some((text, shaped, style, level)) = last {
             text.push_str(hyphen(style));
-            *shaped = self.layout.shaper.shape(&style.font(), text);
+            *shaped = self.layout.shape(style, text, level);
         }
     }
 
@@ -1139,16 +1258,46 @@ impl Lines<'_> {
         for piece in pieces.iter_mut().rev() {
             match piece {
                 Piece::Text { text, .. } if text.is_empty() => {}
-                Piece::Text { text, shaped, style, .. } => {
+                Piece::Text { text, shaped, style, level, .. } => {
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
                         text.truncate(text.trim_end_matches(text::hangs).len());
-                        *shaped = self.layout.shaper.shape(&style.font(), text);
+                        *shaped = self.layout.shape(style, text, *level);
                     }
                     return;
                 }
                 Piece::Atomic(_) => return,
-                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
+        }
+    }
+
+    /// Spaces at the end of a line run in the direction of the paragraph,
+    /// whatever is before them.
+    fn loosen_end(&self, pieces: &mut Vec<Piece>, gaps: &mut Vec<f32>, base: u8) {
+        for index in (0..pieces.len()).rev() {
+            let Piece::Text { text, shaped, node, style, level } = &mut pieces[index] else {
+                if matches!(pieces[index], Piece::Atomic(_)) { return } else { continue }
+            };
+            let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
+            if kept == text.len() && kept > 0 {
+                return;
+            }
+            if kept == 0 {
+                *level = base;
+                continue;
+            }
+            if *level != base {
+                let spaces = text.split_off(kept);
+                *shaped = self.layout.shape(style, text, *level);
+                let shaped = self.layout.shape(style, &spaces, base);
+                let spaces =
+                    Piece::Text { text: spaces, shaped, node: *node, style: style.clone(), level: base };
+                pieces.insert(index + 1, spaces);
+                if index < gaps.len() {
+                    gaps.insert(index + 1, 0.0);
+                }
+            }
+            return;
         }
     }
 
@@ -1158,20 +1307,20 @@ impl Lines<'_> {
         let mut width = 0.0;
         for (index, piece) in pieces.iter().enumerate().rev() {
             match piece {
-                Piece::Text { text, shaped, style, .. } if style.white_space.hangs() => {
+                Piece::Text { text, shaped, style, level, .. } if style.white_space.hangs() => {
                     let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c));
                     width += shaped.width;
                     if !kept.is_empty() {
                         if kept.len() == text.len() {
                             width -= shaped.width;
                         } else {
-                            width -= self.layout.shaper.shape(&style.font(), kept).width;
+                            width -= self.layout.shape(style, kept, *level).width;
                         }
                         return (width, pieces.len() - index);
                     }
                 }
                 Piece::Text { .. } | Piece::Atomic(_) => return (width, pieces.len() - index - 1),
-                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow(_) => {}
+                Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
         }
         (width, pieces.len())
@@ -1205,7 +1354,7 @@ impl Lines<'_> {
             content: FragmentContent::Box,
             children,
         };
-        fragment.shift(relative_offset(style, self.width, self.height));
+        fragment.shift(relative_offset(style, self.width, self.height, self.block.rtl));
         fragment
     }
 }

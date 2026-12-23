@@ -4,7 +4,7 @@ use crate::web::{self, WebFace};
 use crate::{
     FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun, OutlineCommand, ShapedText, TextShaper,
 };
-use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag, shape};
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::font::{
@@ -26,7 +26,7 @@ const SLANT: f32 = 0.25;
 const BOLD: f32 = 1.0 / 32.0;
 
 type Options = Option<Rc<FontOptions>>;
-type WordKey = (usize, [u32; 3]);
+type WordKey = (usize, [u32; 3], Option<bool>);
 type ListKey = (Rc<[FontFamily]>, Look, Options);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,7 +64,7 @@ struct Cache {
     recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
     selections: Vec<Selection>,
-    /// Shaped words by selection, size and spacing.
+    /// Shaped words by selection, size, spacing and direction.
     words: HashMap<WordKey, HashMap<Box<str>, Rc<ShapedText>>>,
     word_count: usize,
 
@@ -352,12 +352,13 @@ impl Cache {
         selection: usize,
         request: &FontRequest,
         text: &str,
+        rtl: Option<bool>,
     ) -> ShapedText {
         let Some(primary) = self.primary(selection) else { return ShapedText::default() };
         // Split where the face changes. Marks and joiners stay with their base.
         let mut runs: Vec<(FaceId, usize)> = Vec::new();
         for (at, c) in text.char_indices() {
-            let is_unseen = matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}');
+            let is_unseen = matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}');
             let joins = is_unseen || c.is_control();
             let face = match runs.last() {
                 Some((face, _)) if joins || (is_mark(c) && self.covers(*face, c)) => *face,
@@ -385,11 +386,14 @@ impl Cache {
             *above = above.max(metrics.ascent + metrics.line_gap / 2.0);
             *below = below.max(metrics.descent + metrics.line_gap / 2.0);
         }
-        for (index, (id, start)) in runs.iter().enumerate() {
+        for step in 0..runs.len() {
+            // Glyphs go from left to right, wherever the text starts.
+            let index = if rtl == Some(true) { runs.len() - 1 - step } else { step };
+            let (id, start) = &runs[index];
             let text = &text[*start..runs.get(index + 1).map_or(text.len(), |r| r.1)];
             let Some(face) = self.get(*id) else { continue };
             match options.and_then(|options| made_up_caps(face, options)) {
-                None => shape_run(face, *id, request, text, 1.0, &mut shaped),
+                None => shape_run(face, *id, request, (text, rtl), 1.0, &mut shaped),
                 Some(capitals) => {
                     let is_small = |c: char| is_mark(c) || c.is_lowercase() || (capitals && c.is_uppercase());
                     let mut rest = text;
@@ -399,9 +403,16 @@ impl Cache {
                         let (part, after) = rest.split_at(end);
                         rest = after;
                         if small {
-                            shape_run(face, *id, request, &part.to_uppercase(), SMALL_CAPS, &mut shaped);
+                            shape_run(
+                                face,
+                                *id,
+                                request,
+                                (&part.to_uppercase(), rtl),
+                                SMALL_CAPS,
+                                &mut shaped,
+                            );
                         } else {
-                            shape_run(face, *id, request, part, 1.0, &mut shaped);
+                            shape_run(face, *id, request, (part, rtl), 1.0, &mut shaped);
                         }
                     }
                 }
@@ -557,13 +568,16 @@ fn shape_run(
     face: &Face,
     id: FaceId,
     request: &FontRequest,
-    text: &str,
+    (text, rtl): (&str, Option<bool>),
     scale: f32,
     shaped: &mut ShapedText,
 ) {
     let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
+    if let Some(rtl) = rtl {
+        buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+    }
     let features = features(face, request);
     if shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new().features(&features)).is_err() {
         return;
@@ -573,18 +587,25 @@ fn shape_run(
     let scale = request.size * run_scale / f32::from(face.font.units_per_em());
     let mut glyphs = Vec::with_capacity(buffer.len());
     let infos = buffer.glyph_infos();
+    let is_reversed = buffer.direction() == Direction::RightToLeft;
     for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
+        // It goes after the letter, wherever that is.
+        let next = if is_reversed { index.checked_sub(1) } else { Some(index + 1) };
+        let ends = next.and_then(|next| infos.get(next)).is_none_or(|next| next.cluster != info.cluster);
+        let mut extra = 0.0;
+        if is_spaced && ends {
+            let c = text.get(info.cluster as usize..).and_then(|rest| rest.chars().next());
+            extra = c.map_or(0.0, |c| spacing(request, c));
+        }
+        if is_reversed {
+            shaped.width += std::mem::take(&mut extra);
+        }
         glyphs.push(Glyph {
             id: info.glyph_id,
             x: shaped.width + position.x_offset as f32 * scale,
             y: -position.y_offset as f32 * scale,
         });
-        shaped.width += position.x_advance as f32 * scale;
-        let ends = infos.get(index + 1).is_none_or(|next| next.cluster != info.cluster);
-        if is_spaced && ends {
-            let c = text.get(info.cluster as usize..).and_then(|rest| rest.chars().next());
-            shaped.width += c.map_or(0.0, |c| spacing(request, c));
-        }
+        shaped.width += position.x_advance as f32 * scale + extra;
     }
     shaped.runs.push(GlyphRun { face: id, scale: run_scale, glyphs });
 }
@@ -625,14 +646,15 @@ impl TextShaper for Fonts {
         metrics(face, request.size)
     }
 
-    fn shape(&self, request: &FontRequest, text: &str) -> Rc<ShapedText> {
+    fn shape_in(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<ShapedText> {
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);
-        let key = (selection, [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits));
+        let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
+        let key = (selection, spacing, rtl);
         if let Some(shaped) = cache.words.get(&key).and_then(|words| words.get(text)) {
             return shaped.clone();
         }
-        let shaped = Rc::new(cache.shape(self.database, selection, request, text));
+        let shaped = Rc::new(cache.shape(self.database, selection, request, text, rtl));
         if cache.word_count >= MAX_CACHED_WORDS {
             cache.words.clear();
             cache.word_count = 0;

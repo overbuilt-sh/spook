@@ -367,9 +367,24 @@ pub enum TextAlign {
     Start,
     Center,
     End,
+    Left,
+    Right,
     Justify,
     /// The last line as well.
     JustifyAll,
+}
+
+/// How a box takes part in ordering text that runs in both directions:
+/// <https://drafts.csswg.org/css-writing-modes/#unicode-bidi>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnicodeBidi {
+    #[default]
+    Normal,
+    Embed,
+    Isolate,
+    Override,
+    IsolateOverride,
+    Plaintext,
 }
 
 /// <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>

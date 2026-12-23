@@ -16,8 +16,9 @@ use crate::values::transform::TransformStyle;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow, Position,
-    Size, TextAlign, TextStyle, Value, VerticalAlign, WhiteSpace,
+    Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
 };
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// One value per side of a box.
@@ -79,6 +80,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub font_family: Rc<[FontFamily]>,
     pub line_height: LineHeight,
+    /// Whether text runs from right to left.
+    pub rtl: bool,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub text: TextStyle,
@@ -117,6 +120,7 @@ pub struct ComputedStyle {
     pub opacity: f32,
     pub float: Float,
     pub clear: Clear,
+    pub unicode_bidi: UnicodeBidi,
     pub vertical_align: VerticalAlign,
     pub background_color: Color,
     pub background: Rc<BackgroundStyle>,
@@ -263,6 +267,7 @@ impl Default for ComputedStyle {
             font_style: FontStyle::Normal,
             font_family,
             line_height: LineHeight::Normal,
+            rtl: false,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
             text: TextStyle::default(),
@@ -293,6 +298,7 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             float: Float::None,
             clear: Clear::default(),
+            unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
             background,
@@ -432,6 +438,7 @@ impl ComputedStyle {
             font_style: parent.font_style,
             font_family: parent.font_family.clone(),
             line_height: parent.line_height,
+            rtl: parent.rtl,
             text_align: parent.text_align,
             white_space: parent.white_space,
             text: parent.text.clone(),
@@ -480,6 +487,20 @@ impl ComputedStyle {
             root,
             viewport,
         };
+        let mirrored: Vec<_>;
+        let mirrored_refs: Vec<_>;
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Direction) {
+            style.apply(winner, &context);
+        }
+        if style.rtl && declarations.iter().any(|d| d.logical) {
+            let mirror = declarations.iter().map(|d| match d.logical {
+                true => Cow::Owned(d.mirrored()),
+                false => Cow::Borrowed(*d),
+            });
+            mirrored = mirror.collect::<Vec<_>>();
+            mirrored_refs = mirrored.iter().map(|d| &**d).collect();
+            declarations = &mirrored_refs;
+        }
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
         for pass in [Longhand::FontSize, Longhand::Color] {
@@ -815,6 +836,8 @@ impl ComputedStyle {
             (Longhand::LineHeight, _) => {
                 self.line_height = LineHeight::Px(length().resolve(font_size).max(0.0))
             }
+            (Longhand::Direction, Value::Flag(rtl)) => self.rtl = *rtl,
+            (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
@@ -1187,6 +1210,8 @@ impl ComputedStyle {
             }
             Longhand::FontFamily => self.font_family = from.font_family.clone(),
             Longhand::LineHeight => self.line_height = from.line_height,
+            Longhand::Direction => self.rtl = from.rtl,
+            Longhand::UnicodeBidi => self.unicode_bidi = from.unicode_bidi,
             Longhand::TextAlign => self.text_align = from.text_align,
             Longhand::DecorationLine
             | Longhand::DecorationStyle

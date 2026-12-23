@@ -61,6 +61,8 @@ fn borders(style: &ComputedStyle) -> Edges<Border> {
 struct Grid {
     rows: usize,
     columns: usize,
+    /// Whether the columns count from the right.
+    rtl: bool,
     /// Whether a cell goes on across the line above or before each place.
     covered: Vec<[bool; 2]>,
     /// Borders above each place, with one more row at the end.
@@ -100,6 +102,7 @@ impl Grid {
             return;
         }
         let Edges { top, right, bottom, left } = borders(style);
+        let (left, right) = if self.rtl { (right, left) } else { (left, right) };
         self.offer_above(rows.start, columns.clone(), top);
         self.offer_before(columns.start, rows.clone(), left);
         self.offer_above(rows.end, columns.clone(), bottom);
@@ -171,6 +174,7 @@ pub fn collapse(table: &mut Table, style: &mut Rc<ComputedStyle>) {
     let mut grid = Grid {
         rows,
         columns,
+        rtl: style.rtl,
         covered: vec![[false; 2]; slots],
         above: vec![NONE; slots + columns],
         before: vec![NONE; slots + rows],
@@ -206,8 +210,10 @@ pub fn collapse(table: &mut Table, style: &mut Rc<ComputedStyle>) {
     }
     grid.offer(0..rows, 0..columns, style);
 
+    let rtl = style.rtl;
     let half = |widths: [f32; 4]| {
         let [top, right, bottom, left] = widths.map(|width| width / 2.0);
+        let (left, right) = if rtl { (right, left) } else { (left, right) };
         Edges { top, right, bottom, left }
     };
     for cell in &mut table.cells {

@@ -161,6 +161,7 @@ impl Layout<'_> {
         let width = width - removed;
         let mut contents = Contents { height: bottom, removed, ..Contents::default() };
         let (left, right) = (across, (width - across).max(across));
+        let rtl = style.rtl;
         // Where things are: from the first to the last line, inside the spacing.
         let row_area = |from: usize, to: usize| {
             let top = ys[from] + if from == rows.len() { down } else { 0.0 };
@@ -169,9 +170,15 @@ impl Layout<'_> {
         };
         let cell_area = |cell: &Cell| {
             let area = row_area(cell.row, cell.row + cell.rows);
-            Rect { x: xs[cell.column], width: seen_width(cell), ..area }
+            let (x, length) = (xs[cell.column], seen_width(cell));
+            Rect { x: if rtl { width - x - length } else { x }, width: length, ..area }
         };
-        self.column_backgrounds(table, &xs, &widths, row_area(0, rows.len()), &cell_area, &mut contents);
+        let column_area = |from: usize, to: usize| {
+            let (x, end) = (xs[from], xs[to - 1] + widths[to - 1]);
+            let left = if rtl { width - end } else { x };
+            Rect { x: left, width: end - x, ..row_area(0, rows.len()) }
+        };
+        column_backgrounds(table, &column_area, &cell_area, &mut contents);
 
         let mut cells = table.cells.iter().zip(&mut measured).peekable();
         for (section, range) in &table.sections {
@@ -197,7 +204,7 @@ impl Layout<'_> {
                     }
                     fragment.rect.x -= place.x;
                     fragment.rect.y -= place.y;
-                    fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height)));
+                    fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height), rtl));
                     if index == 0 {
                         // Without any text, the bottom of the content stands in.
                         let empty = area.height - inset(&cell.node.style, width).bottom;
@@ -209,18 +216,18 @@ impl Layout<'_> {
                 }
                 let mut fragment =
                     track(row, place.translate(-section_area.x, -section_area.y), rects, inside);
-                fragment.shift(relative_offset(&row.style, width, None));
+                fragment.shift(relative_offset(&row.style, width, None, rtl));
                 children.push(fragment);
             }
             let mut fragment = track(section, section_area, section_rects, children);
-            fragment.shift(relative_offset(&section.style, width, None));
+            fragment.shift(relative_offset(&section.style, width, None, rtl));
             contents.fragments.push(fragment);
         }
         let has_text = rows.first().is_some_and(|row| row.above > 0.0);
         contents.last_baseline = contents.first_baseline.filter(|_| has_text);
         for (node, row) in &table.asides {
             let place = Rect { x: left, y: row_area(*row, *row).y, width: right - left, height: 0.0 };
-            contents.fragments.push(placeholder(node, place, [0.0; 2]));
+            contents.fragments.push(placeholder(node, place, [f32::from(rtl), 0.0]));
         }
         if !table.lines.is_empty() {
             contents.fragments.push(lines(table, style, &xs, &ys));
@@ -289,38 +296,6 @@ impl Layout<'_> {
         fragment
     }
 
-    /// Adds what is behind the cells of each column.
-    fn column_backgrounds(
-        &self,
-        table: &Table,
-        xs: &[f32],
-        widths: &[f32],
-        rows: Rect,
-        cell_area: &dyn Fn(&Cell) -> Rect,
-        contents: &mut Contents,
-    ) {
-        let shows = |node: &BoxNode| node.style.background_color.a > 0 || node.style.background.is_visible();
-        let mut add = |node: &Rc<BoxNode>, from: usize, to: usize| {
-            if from == to || !shows(node) {
-                return;
-            }
-            let end = xs[to - 1] + widths[to - 1];
-            let area = Rect { x: xs[from], width: end - xs[from], ..rows };
-            let inside = |cell: &&Cell| (from..to).contains(&cell.column) && !cell.hidden;
-            let cells = table.cells.iter().filter(inside);
-            let rects = cells.map(|cell| cell_area(cell).translate(-area.x, -area.y)).collect();
-            contents.fragments.push(track(node, area, rects, Vec::new()));
-        };
-        for (group, range) in &table.column_groups {
-            add(group, range.start, range.end);
-        }
-        for (index, column) in table.columns.iter().enumerate() {
-            if let Some(node) = &column.node {
-                add(node, index, index + 1);
-            }
-        }
-    }
-
     /// The width that a table and its captions take up.
     pub fn captioned_width(&self, parts: &Captioned, basis: (f32, Option<f32>), available: f32) -> f32 {
         let inset = inset(&parts.table.style, basis.0);
@@ -350,11 +325,13 @@ impl Layout<'_> {
     ) -> Contents {
         let mut contents = Contents::default();
         let caption = |node: &Rc<BoxNode>, contents: &mut Contents| {
-            let mut laid = self.block(node, Space::new(width, None, Sizing::Stretch, true));
+            let mut space = Space::new(width, None, Sizing::Stretch, true);
+            space.rtl = node.style.rtl;
+            let mut laid = self.block(node, space);
             laid.fragment.rect.x = laid.margin.left;
             laid.fragment.rect.y = contents.height + laid.margin.top;
             contents.height += laid.margin.top + laid.fragment.rect.height + laid.margin.bottom;
-            laid.fragment.shift(relative_offset(&node.style, width, None));
+            laid.fragment.shift(relative_offset(&node.style, width, None, node.style.rtl));
             contents.fragments.push(laid.fragment);
         };
         parts.top.iter().for_each(|node| caption(node, &mut contents));
@@ -474,8 +451,37 @@ fn row_heights(table: &Table, cells: &[Measured], height: f32) -> Vec<Row> {
     rows
 }
 
+/// Adds what is behind the cells of each column.
+fn column_backgrounds(
+    table: &Table,
+    column_area: &dyn Fn(usize, usize) -> Rect,
+    cell_area: &dyn Fn(&Cell) -> Rect,
+    contents: &mut Contents,
+) {
+    let shows = |node: &BoxNode| node.style.background_color.a > 0 || node.style.background.is_visible();
+    let mut add = |node: &Rc<BoxNode>, from: usize, to: usize| {
+        if from == to || !shows(node) {
+            return;
+        }
+        let area = column_area(from, to);
+        let inside = |cell: &&Cell| (from..to).contains(&cell.column) && !cell.hidden;
+        let cells = table.cells.iter().filter(inside);
+        let rects = cells.map(|cell| cell_area(cell).translate(-area.x, -area.y)).collect();
+        contents.fragments.push(track(node, area, rects, Vec::new()));
+    };
+    for (group, range) in &table.column_groups {
+        add(group, range.start, range.end);
+    }
+    for (index, column) in table.columns.iter().enumerate() {
+        if let Some(node) = &column.node {
+            add(node, index, index + 1);
+        }
+    }
+}
+
 /// The collapsed borders, drawn over all cells.
 fn lines(table: &Table, style: &ComputedStyle, xs: &[f32], ys: &[f32]) -> Fragment {
+    let whole = xs.last().copied().unwrap_or(0.0);
     let segments = table.lines.iter().map(|line| {
         let (along, across) = if line.horizontal { (xs, ys) } else { (ys, xs) };
         let width = line.border.width;
@@ -487,7 +493,8 @@ fn lines(table: &Table, style: &ComputedStyle, xs: &[f32], ys: &[f32]) -> Fragme
         } else {
             Rect { x: side, y: start, width, height: length }
         };
-        Segment { rect, horizontal: line.horizontal, border: line.border }
+        let x = if style.rtl { whole - rect.x - rect.width } else { rect.x };
+        Segment { rect: Rect { x, ..rect }, horizontal: line.horizontal, border: line.border }
     });
     let mut own = ComputedStyle::inheriting(style);
     own.display = Display::Block;
