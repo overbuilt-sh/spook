@@ -749,19 +749,22 @@ fn finish(cx: &mut Cx) {
     super::navigable::loaded(cx, &window.navigable);
 }
 
-/// Pictures and style sheets from the markup send events too.
+/// Pictures and style sheets from the markup send events too, and handlers of
+/// the body are those of the window, which has them once the body has its object.
 fn watch_parsed(cx: &mut Cx, document: NodeId) {
     let found: Vec<(NodeId, String)> = {
         let tree = cx.world.document.borrow();
         let html = tree.descendants(document).filter_map(|n| Some((n, tree.element(n)?)));
         html.filter(|(_, e)| {
-            e.namespace == Namespace::Html && matches!(e.name.as_str(), "img" | "link" | "style")
+            e.namespace == Namespace::Html
+                && matches!(e.name.as_str(), "img" | "link" | "style" | "body" | "frameset")
         })
         .map(|(n, e)| (n, e.name.clone()))
         .collect()
     };
     for (node, name) in found {
         match name.as_str() {
+            "body" | "frameset" => _ = cx.wrap(node),
             "img" => super::loads::image_changed(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),

@@ -80,6 +80,12 @@ fn inserted_scripts_run() {
 }
 
 #[test]
+fn body_handlers_run_on_load() {
+    let markup = "<script>function go() { console.log('loaded') }</script><body onload='go()'>";
+    assert_eq!(output(markup, &[]), "loaded");
+}
+
+#[test]
 fn written_markup_comes_next() {
     let markup = "<p>a<script>document.write('<b>b</b><script>document.write(\"<i>c</i>\")<\\/script>')</script>d
         <script>console.log(document.querySelector('p').textContent.replace(/document.write[^)]*\\)+|\\s/g, ''))</script>";
