@@ -377,6 +377,8 @@ pub const TRANSITION_EVENT: Interface = event(
 pub const MEDIA_QUERY_EVENT: Interface =
     event("MediaQueryListEvent", &[Field("media", Str("")), Field("matches", Bool)]);
 
+pub const FONTS_EVENT: Interface = event("FontFaceSetLoadEvent", &[Field("fontfaces", Object)]);
+
 pub const CLOSE_EVENT: Interface =
     event("CloseEvent", &[Field("wasClean", Bool), Field("code", Long(0)), Field("reason", Str(""))])
         .everywhere();

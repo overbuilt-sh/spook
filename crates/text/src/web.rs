@@ -42,19 +42,31 @@ impl WebFace {
         *self.state.borrow_mut() = State::Done(data);
     }
 
-    pub(crate) fn is_done(&self) -> bool {
+    pub fn is_loading(&self) -> bool {
+        matches!(*self.state.borrow(), State::Wanted | State::Loading)
+    }
+
+    pub fn is_unused(&self) -> bool {
+        matches!(*self.state.borrow(), State::Unused)
+    }
+
+    pub fn is_usable(&self) -> bool {
+        matches!(*self.state.borrow(), State::Done(Some(_)))
+    }
+
+    pub fn is_done(&self) -> bool {
         matches!(*self.state.borrow(), State::Done(_))
     }
 
     /// Asks for the font.
-    pub(crate) fn want(&self) {
+    pub fn want(&self) {
         let mut state = self.state.borrow_mut();
         if matches!(*state, State::Unused) {
             *state = State::Wanted;
         }
     }
 
-    pub(crate) fn data(&self) -> Option<FontData> {
+    pub fn data(&self) -> Option<FontData> {
         match &*self.state.borrow() {
             State::Done(data) => data.clone(),
             _ => None,

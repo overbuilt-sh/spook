@@ -8,6 +8,7 @@ pub use import::{Import, imports};
 pub use media::MediaQueryList;
 pub(crate) use parser::{CounterStyleRule, FontFaceRule, FontPaletteRule};
 pub use parser::{
-    Stylesheet, parse_counter_styles, parse_declarations, parse_stylesheet, parse_stylesheet_at, supports,
+    Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,
+    parse_stylesheet_at, supports,
 };
 pub use tokenizer::{Cursor, Token, tokenize, tokenize_with_starts};

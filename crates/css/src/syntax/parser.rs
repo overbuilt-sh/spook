@@ -52,6 +52,13 @@ pub(crate) struct CounterStyleRule {
     pub style: Rc<CounterStyle>,
 }
 
+/// Reads the contents of a `@font-face` rule.
+pub fn parse_font_face(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> Option<FontFace> {
+    let sheet = parse_stylesheet_at(&format!("@font-face {{ {css} }}"), absolute);
+    let [rule] = sheet.font_faces.as_slice() else { return None };
+    Some((*rule.face).clone())
+}
+
 impl Stylesheet {
     pub fn rule_count(&self) -> usize {
         self.rules.len()

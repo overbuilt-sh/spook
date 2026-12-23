@@ -3,6 +3,7 @@
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
 pub use crate::svg::Side;
+use spook_css::font::FontFace;
 use spook_databases::Databases;
 use spook_dom::{Element, NodeId};
 use spook_net::policies::Cause;
@@ -26,6 +27,14 @@ pub struct Rect {
 
 /// Values that a script stored with a history entry.
 pub type State = Rc<crate::html::structured_clone::Stored>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontState {
+    Unloaded,
+    Loading,
+    Loaded,
+    Failed,
+}
 
 /// A change to what the window shows, asked for by a script.
 #[derive(Clone, Debug)]
@@ -207,6 +216,34 @@ pub trait Embedder {
     /// Whether the sheet of a `<style>` or `<link>` could be loaded, or `None`
     /// while that is not known yet.
     fn sheet_state(&self, node: NodeId) -> Option<bool>;
+
+    /// The fonts of style sheets.
+    fn font_faces(&self) -> Vec<std::rc::Rc<FontFace>> {
+        Vec::new()
+    }
+
+    /// Lets text use these too.
+    fn add_fonts(&self, _faces: Vec<std::rc::Rc<FontFace>>) {}
+
+    /// Puts another description in place of one, for the same font.
+    fn change_font(&self, _old: &std::rc::Rc<FontFace>, _new: &std::rc::Rc<FontFace>) {}
+
+    /// Loads a font, or takes it from `data`.
+    fn load_font(&self, _face: &std::rc::Rc<FontFace>, _data: Option<Vec<u8>>) {}
+
+    fn font_state(&self, _face: &std::rc::Rc<FontFace>) -> FontState {
+        FontState::Unloaded
+    }
+
+    fn is_loading_fonts(&self) -> bool {
+        false
+    }
+
+    /// Lays the page out, and tells whether all fonts that its text needs are
+    /// there.
+    fn has_fonts_for_text(&self) -> bool {
+        true
+    }
 
     /// The style sheet of an element, once it is loaded.
     fn sheet(&self, _node: NodeId) -> Option<std::rc::Rc<crate::ScriptSheet>> {

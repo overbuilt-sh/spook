@@ -1,11 +1,13 @@
 //! Loading the fonts of a page in the background, once some text needs them.
 
 use crate::network::{Network, Signal, Workers};
-use spook_css::font::{FontPalette, FontSource};
+use spook_bindings::FontState;
+use spook_css::font::{FontFace, FontPalette, FontSource};
 use spook_css::{StyleEngine, Viewport};
 use spook_net::policies::Destination;
 use spook_net::{Credentials, Mode, Request, Url};
 use spook_text::{FontData, Fonts, WebFace};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -19,6 +21,10 @@ pub struct WebFonts {
     faces: Vec<Rc<WebFace>>,
     /// Those that text can use now.
     current: Vec<Rc<WebFace>>,
+    /// Those that scripts let text use.
+    added: Vec<Rc<FontFace>>,
+    /// All that scripts made.
+    given: HashMap<*const FontFace, Rc<FontFace>>,
     palettes: Vec<Rc<FontPalette>>,
     pending: usize,
     network: Network,
@@ -37,6 +43,8 @@ impl WebFonts {
             fonts,
             faces: Vec::new(),
             current: Vec::new(),
+            added: Vec::new(),
+            given: HashMap::new(),
             palettes: Vec::new(),
             pending: 0,
             network,
@@ -50,19 +58,77 @@ impl WebFonts {
 
     /// Makes those of a style sheet the only web fonts that text can use.
     pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) {
-        self.current.clear();
-        for rule in styles.font_faces(viewport) {
-            let known = self.faces.iter().find(|face| Rc::ptr_eq(&face.rule, rule) || face.rule == *rule);
-            if let Some(face) = known {
-                self.current.push(face.clone());
-            } else if self.faces.len() < MAX_FONTS {
-                let face = self.fonts.web_face(rule.clone());
-                self.faces.push(face.clone());
-                self.current.push(face);
-            }
-        }
+        let rules: Vec<Rc<FontFace>> =
+            styles.font_faces(viewport).chain(self.added.iter()).cloned().collect();
+        self.current = rules.iter().filter_map(|rule| self.face(rule)).collect();
         self.palettes = styles.font_palettes(viewport).cloned().collect();
         self.activate();
+    }
+
+    fn face(&mut self, rule: &Rc<FontFace>) -> Option<Rc<WebFace>> {
+        let is_it = |face: &&Rc<WebFace>| Rc::ptr_eq(&face.rule, rule);
+        let known = self.faces.iter().find(is_it).or_else(|| {
+            // The same description means the same, unless a script made it.
+            let mut own = self.faces.iter().filter(|face| !self.given.contains_key(&Rc::as_ptr(&face.rule)));
+            own.find(|face| face.rule == *rule).filter(|_| !self.given.contains_key(&Rc::as_ptr(rule)))
+        });
+        if let Some(face) = known {
+            return Some(face.clone());
+        }
+        if self.faces.len() >= MAX_FONTS {
+            return None;
+        }
+        let face = self.fonts.web_face(rule.clone());
+        self.faces.push(face.clone());
+        Some(face)
+    }
+
+    fn give(&mut self, rule: &Rc<FontFace>) {
+        if self.faces.len() < MAX_FONTS && self.given.len() < MAX_FONTS {
+            self.given.insert(Rc::as_ptr(rule), rule.clone());
+        }
+    }
+
+    /// Lets text use the fonts of scripts too.
+    pub fn add(&mut self, rules: Vec<Rc<FontFace>>) {
+        rules.iter().for_each(|rule| self.give(rule));
+        self.added = rules;
+        self.generation += 1;
+    }
+
+    pub fn change(&mut self, old: &Rc<FontFace>, new: &Rc<FontFace>) {
+        self.give(new);
+        let data = self.face(old).filter(|face| face.is_usable()).and_then(|face| face.data());
+        if let (Some(data), Some(face)) = (data, self.face(new)) {
+            face.finish(Some(data));
+        }
+    }
+
+    pub fn load(&mut self, rule: &Rc<FontFace>, data: Option<Vec<u8>>) {
+        if data.is_some() {
+            self.give(rule);
+        }
+        let Some(face) = self.face(rule) else { return };
+        match data {
+            Some(data) => {
+                let unpack = std::panic::AssertUnwindSafe(|| FontData::unpack(data));
+                face.finish(std::panic::catch_unwind(unpack).unwrap_or(None));
+                self.generation += 1;
+            }
+            None => {
+                face.want();
+                self.start();
+            }
+        }
+    }
+
+    pub fn state(&mut self, rule: &Rc<FontFace>) -> FontState {
+        match self.face(rule) {
+            Some(face) if face.is_usable() => FontState::Loaded,
+            Some(face) if face.is_loading() => FontState::Loading,
+            Some(face) if face.is_unused() => FontState::Unloaded,
+            _ => FontState::Failed,
+        }
     }
 
     /// Pages share their caches, so this has to come before any layout.

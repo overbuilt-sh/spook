@@ -347,3 +347,24 @@ fn import_maps_say_what_modules_have_to_be() {
 }
 
 const MODULE: &str = "export default 'good'";
+
+#[test]
+fn scripts_load_fonts() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>@font-face { font-family: A; src: url(data:,x) }</style><script>
+        const found = [document.fonts.size, document.fonts.check('10px A'), document.fonts.check('10px B')];
+        const own = new FontFace('Own', new Uint8Array(9), { weight: 'bold' });
+        document.fonts.add(own);
+        found.push(document.fonts.size, own.weight, own.status);
+        document.fonts.load('10px A').catch(error => {
+            found.push(error.name);
+            return document.fonts.ready;
+        }).then(fonts => {
+            found.push(fonts === document.fonts, fonts.status);
+            document.title = found.join();
+        });
+        </script>";
+    page.load_html(html, None);
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
+    assert_eq!(page.title(), "1,false,true,2,bold,error,NetworkError,true,loaded");
+}

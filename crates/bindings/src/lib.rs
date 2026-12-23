@@ -22,6 +22,7 @@ mod workers;
 mod world;
 
 pub use cssom::sheets::ScriptSheet;
+pub use embedder::FontState;
 pub use embedder::{
     BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect,
     Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
@@ -247,6 +248,9 @@ const MAIN: &[&Interface] = &[
     &workers::WORKER_LOCATION,
     &workers::WORKER_NAVIGATOR,
     &cssom::declaration::STYLE_DECLARATION,
+    &cssom::fonts::FONT_FACE,
+    &cssom::fonts::FONT_FACE_SET,
+    &dom::ui_events::FONTS_EVENT,
     &cssom::sheets::STYLE_SHEET,
     &cssom::sheets::SHEET,
     &cssom::sheets::SHEET_LIST,

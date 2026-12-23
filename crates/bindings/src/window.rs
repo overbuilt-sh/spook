@@ -60,6 +60,8 @@ pub struct Window {
     /// Whether an error is being reported at the moment.
     pub reporting: Cell<bool>,
     pub scripts: Scripts,
+    /// Whether a script has asked for `document.fonts`.
+    pub watches_fonts: Cell<bool>,
     pub loads: Loads,
     pub reports: Reports,
     pub types: Types,
@@ -412,6 +414,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         event: Cell::new(Value::Undefined),
         reporting: Cell::new(false),
         scripts: Scripts::default(),
+        watches_fonts: Cell::new(false),
         loads: Loads::default(),
         reports: Reports::default(),
         iterators: RefCell::default(),

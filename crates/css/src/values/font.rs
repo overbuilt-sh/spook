@@ -321,11 +321,15 @@ fn index(cursor: &mut Cursor) -> Option<u32> {
 }
 
 /// The name of a font, in lower case.
-fn family(mut cursor: Cursor) -> Option<String> {
+fn family(cursor: Cursor) -> Option<String> {
+    family_name(cursor).map(|name| name.to_lowercase())
+}
+
+fn family_name(mut cursor: Cursor) -> Option<String> {
     cursor.trim();
     if let Some(Token::String(name)) = cursor.peek() {
         cursor.next();
-        return cursor.is_empty().then(|| name.to_lowercase());
+        return cursor.is_empty().then(|| name.clone());
     }
     let mut words = Vec::new();
     while let Some(token) = cursor.next() {
@@ -335,7 +339,7 @@ fn family(mut cursor: Cursor) -> Option<String> {
             _ => return None,
         }
     }
-    (!words.is_empty()).then(|| words.join(" ").to_lowercase())
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Reads what is in a block. Those that are not valid are as good as absent.
@@ -365,6 +369,7 @@ pub enum FontSource {
 pub struct FontFace {
     /// In lower case.
     pub family: String,
+    pub name: String,
     pub sources: Vec<FontSource>,
     /// The lightest and the heaviest that it is for. `None` leaves it to the
     /// font.
@@ -382,6 +387,8 @@ pub struct FontFace {
     pub line_gap: Option<f32>,
     pub features: Vec<Setting<u32>>,
     pub variations: Vec<Setting<u32>>,
+    /// The descriptors that are valid, as text.
+    pub written: Vec<(String, String)>,
 }
 
 impl FontFace {
@@ -393,7 +400,10 @@ impl FontFace {
     fn set(&mut self, descriptor: &str, mut value: Cursor) -> Option<()> {
         let whole = |cursor: Cursor| cursor.is_empty().then_some(());
         match descriptor {
-            "font-family" => self.family = family(value)?,
+            "font-family" => {
+                self.name = family_name(value)?;
+                self.family = self.name.to_lowercase();
+            }
             "src" => self.sources = value.split_commas().into_iter().filter_map(source).collect(),
             "font-weight" => {
                 self.weight = range(&mut value, weight)?;
@@ -548,6 +558,7 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
 pub fn font_face(body: Cursor) -> Option<FontFace> {
     let mut face = FontFace {
         family: String::new(),
+        name: String::new(),
         sources: Vec::new(),
         weight: None,
         style: FontStyle::Normal,
@@ -559,8 +570,15 @@ pub fn font_face(body: Cursor) -> Option<FontFace> {
         line_gap: None,
         features: Vec::new(),
         variations: Vec::new(),
+        written: Vec::new(),
     };
-    descriptors(body, |descriptor, value| face.set(descriptor, value));
+    descriptors(body, |descriptor, value| {
+        face.set(descriptor, value)?;
+        let text = crate::cssom::write_tokens(value.tokens());
+        face.written.retain(|(known, _)| known != descriptor);
+        face.written.push((descriptor.to_owned(), text));
+        Some(())
+    });
     (!face.family.is_empty() && !face.sources.is_empty()).then_some(face)
 }
 

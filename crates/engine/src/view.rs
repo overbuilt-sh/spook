@@ -12,9 +12,10 @@ use crate::svg_queries;
 use crate::vector::{Foreign, Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    BlobLoader, Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect, Region,
-    Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
+    BlobLoader, Embedder, FontState, Loader, Navigation, Picture as PictureState, PictureSource, Post, Rect,
+    Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter,
 };
+use spook_css::font::FontFace;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
     StyleMap, Styles, Viewport, media_matches,
@@ -898,6 +899,37 @@ impl Embedder for View {
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
         self.update_sheets();
         self.sheets.borrow().state(node)
+    }
+
+    fn font_faces(&self) -> Vec<Rc<FontFace>> {
+        self.update_sheets();
+        let engine = self.sheets.borrow_mut().engine(self.root);
+        engine.font_faces(self.current_viewport()).cloned().collect()
+    }
+
+    fn add_fonts(&self, faces: Vec<Rc<FontFace>>) {
+        self.web_fonts.borrow_mut().add(faces);
+    }
+
+    fn change_font(&self, old: &Rc<FontFace>, new: &Rc<FontFace>) {
+        self.web_fonts.borrow_mut().change(old, new);
+    }
+
+    fn load_font(&self, face: &Rc<FontFace>, data: Option<Vec<u8>>) {
+        self.web_fonts.borrow_mut().load(face, data);
+    }
+
+    fn font_state(&self, face: &Rc<FontFace>) -> FontState {
+        self.web_fonts.borrow_mut().state(face)
+    }
+
+    fn is_loading_fonts(&self) -> bool {
+        self.web_fonts.borrow().is_pending()
+    }
+
+    fn has_fonts_for_text(&self) -> bool {
+        self.frame();
+        !self.web_fonts.borrow().is_pending()
     }
 
     fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {

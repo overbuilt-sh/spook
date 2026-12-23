@@ -70,7 +70,7 @@ struct Script {
 pub struct Scripts {
     parser: RefCell<Option<AnyParser>>,
     /// Set while the document is parsed, also while scripts run in between.
-    parsing: Cell<bool>,
+    pub parsing: Cell<bool>,
     /// Set after `document.open()`.
     pub opened: Cell<bool>,
     pub current: Cell<Option<NodeId>>,
@@ -274,6 +274,7 @@ impl Scripts {
             || !self.ordered.borrow().is_empty()
             || !self.unordered.borrow().is_empty()
             || !window.loads.is_empty()
+            || window.watches_fonts.get()
             || !self.is_done(world, window)
     }
 
@@ -792,6 +793,7 @@ pub fn progress(cx: &mut Cx) {
     }
     fetch_modules(cx);
     super::loads::progress(cx);
+    crate::cssom::fonts::progress(cx);
     run_ready(cx);
     if scripts.parsing.get() {
         parse(cx);

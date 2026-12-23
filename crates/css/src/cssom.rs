@@ -229,7 +229,7 @@ fn write_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-fn write_tokens(tokens: &[Token]) -> String {
+pub(crate) fn write_tokens(tokens: &[Token]) -> String {
     let mut out = String::new();
     for token in tokens {
         match token {

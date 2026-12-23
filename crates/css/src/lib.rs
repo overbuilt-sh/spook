@@ -23,7 +23,9 @@ pub use cssom::{
     selector_text, value_text, write_declarations, write_rule,
 };
 pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
-pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet_at, supports};
+pub use syntax::{
+    Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
+};
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
     FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
