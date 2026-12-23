@@ -1,0 +1,109 @@
+//! Attributes of SVG elements that are properties:
+//! <https://svgwg.org/svg2-draft/styling.html#PresentationAttributes>
+
+use crate::syntax::{Cursor, Token, tokenize};
+use crate::values::svg::{SvgProperty, path_attribute, transform_attribute};
+use crate::values::transform::Transform;
+use crate::values::{Declaration, Longhand, Value, longhands, parse_property};
+use spook_dom::Element;
+
+/// Properties that are not only about SVG but have an attribute there.
+const OTHERS: [&str; 32] = [
+    "clip-path",
+    "color",
+    "cursor",
+    "direction",
+    "display",
+    "filter",
+    "font-family",
+    "font-feature-settings",
+    "font-kerning",
+    "font-size",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "letter-spacing",
+    "line-height",
+    "mask",
+    "opacity",
+    "overflow",
+    "pointer-events",
+    "text-decoration",
+    "text-decoration-color",
+    "text-decoration-line",
+    "text-decoration-style",
+    "text-overflow",
+    "transform-origin",
+    "unicode-bidi",
+    "vertical-align",
+    "visibility",
+    "white-space",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// Whether an attribute is a property on elements of this name.
+fn applies(tag: &str, name: &str) -> bool {
+    match name {
+        "x" | "y" | "width" | "height" => matches!(tag, "svg" | "rect" | "image" | "foreignObject"),
+        "cx" | "cy" => matches!(tag, "circle" | "ellipse"),
+        "r" => tag == "circle",
+        "rx" | "ry" => matches!(tag, "rect" | "ellipse"),
+        "d" => tag == "path",
+        "path-length" => false,
+        // How an animation ends, not what it paints with.
+        "fill" => !matches!(tag, "animate" | "animateColor" | "animateMotion" | "animateTransform" | "set"),
+        _ => SvgProperty::from_name(name).is_some() || OTHERS.contains(&name),
+    }
+}
+
+pub fn attributes(element: &Element) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    let tag = element.name.as_str();
+    let mut push =
+        |property, value| out.push(Declaration { property, value, important: false, logical: false });
+    let mut parsed = Vec::new();
+    for attribute in &element.attributes {
+        let (name, value) = (attribute.name.as_str(), attribute.value.as_str());
+        match name {
+            "id" | "class" | "style" => {}
+            "transform" | "gradientTransform" | "patternTransform" => {
+                let applies = match tag {
+                    "linearGradient" | "radialGradient" => name == "gradientTransform",
+                    "pattern" => name == "patternTransform",
+                    _ => name == "transform",
+                };
+                if applies && let Some([a, b, c, d, e, f]) = transform_attribute(value) {
+                    let matrix = [[a, b, 0.0, 0.0], [c, d, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [e, f, 0.0, 1.0]];
+                    let list = [Transform::Matrix(matrix.into())];
+                    push(Longhand::Transform, Value::Transforms(list.into()));
+                }
+            }
+            "d" if tag == "path" => push(Longhand::Svg(SvgProperty::D), Value::Svg(path_attribute(value))),
+            "xml:space" if value == "preserve" => {
+                parse_property("white-space", Cursor::new(&tokenize("pre")), false, &mut parsed);
+            }
+            _ if applies(tag, name) => {
+                let mut tokens = tokenize(value);
+                if takes_plain_numbers(name) {
+                    for token in &mut tokens {
+                        if let Token::Number(n) = token {
+                            *token = Token::Dimension(*n, "px".to_owned());
+                        }
+                    }
+                }
+                parse_property(name, Cursor::new(&tokens), false, &mut parsed);
+            }
+            _ => {}
+        }
+    }
+    out.extend(parsed);
+    out
+}
+
+/// Whether plain numbers are lengths in the attribute, unlike in style sheets.
+fn takes_plain_numbers(name: &str) -> bool {
+    matches!(name, "width" | "height" | "font-size" | "letter-spacing" | "word-spacing" | "transform-origin")
+        || matches!(longhands(name).as_deref(), Some([Longhand::Svg(property)]) if property.is_length())
+}

@@ -2,6 +2,7 @@ use super::{
     AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList, State,
 };
 use spook_dom::{Document, Element, Namespace, NodeData, NodeId, is_custom_element_name};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
@@ -179,15 +180,24 @@ fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Tree, id: Node
 
 fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
     let Some(element) = document.element(id) else { return false };
-    compound.tag.as_ref().is_none_or(|t| *t == element.name)
+    compound.tag.as_ref().is_none_or(|tag| *named(tag, element) == element.name)
         && compound.ids.iter().all(|i| element.attr("id") == Some(i))
         && compound.classes.iter().all(|c| element.has_class(c))
         && compound.attributes.iter().all(|a| matches_attribute(a, element))
         && compound.pseudo_classes.iter().all(|p| matches_pseudo(p, document, id, element))
 }
 
+/// A name from a selector the way an element would have it. Only HTML ignores
+/// the case.
+fn named<'a>(name: &'a str, element: &Element) -> Cow<'a, str> {
+    if element.namespace == Namespace::Html && name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name.to_ascii_lowercase().into();
+    }
+    name.into()
+}
+
 fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
-    let Some(actual) = element.attr(&selector.name) else { return false };
+    let Some(actual) = element.attr(&named(&selector.name, element)) else { return false };
     let (actual, expected) = if selector.ignore_case {
         (actual.to_ascii_lowercase(), selector.value.to_ascii_lowercase())
     } else {

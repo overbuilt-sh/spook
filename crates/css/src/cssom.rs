@@ -10,11 +10,12 @@ use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap,
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::shape::ShapeBox;
+use crate::values::svg::{self, SvgProperty, SvgValue};
 use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
 use crate::values::{
-    BorderStyle, Color, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage, LineHeight,
-    ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, VerticalAlign, longhands, parse_property,
-    placed,
+    BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
+    LineHeight, ListStyle, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, VerticalAlign, longhands,
+    parse_property, placed,
 };
 use std::fmt::Write;
 
@@ -109,7 +110,19 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if name.starts_with("--") {
         return Some(write_tokens(value.tokens()));
     }
-    if name.contains("color") && !crate::cascade::has_references(value.tokens()) {
+    let has_references = crate::cascade::has_references(value.tokens());
+    if name.ends_with("opacity")
+        && !has_references
+        && let [Token::Percentage(percent)] = value.tokens()
+    {
+        return Some(number(percent / 100.0));
+    }
+    if name == "paint-order"
+        && let Some(Declaration { value: Value::Svg(SvgValue::Word(order)), .. }) = declarations.first()
+    {
+        return Some((*order).to_owned());
+    }
+    if (name.contains("color") || matches!(name, "fill" | "stroke")) && !has_references {
         let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
         let mut cursor = value;
         if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
@@ -684,7 +697,12 @@ impl ComputedStyle {
             "table-layout" => on(self.fixed_table, "fixed", "auto"),
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
-            "pointer-events" => on(self.pointer_events, "auto", "none"),
+            "pointer-events" => word(self.pointer_events.name()),
+            "marker" => {
+                let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
+                if start == middle && middle == end { start } else { String::new() }
+            }
+            _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
@@ -774,7 +792,7 @@ impl ComputedStyle {
                         translate: None,
                         rotate: None,
                         scale: None,
-                        origin: [const { LengthPercentage::ZERO }; 3],
+                        origin: Some([const { LengthPercentage::ZERO }; 3]),
                         ..(**transform).clone()
                     };
                     format!("matrix({})", only.matrix(0.0, 0.0).map(number).join(", "))
@@ -827,6 +845,17 @@ impl ComputedStyle {
             "grid-column-end" => grid_line(&grid.column[1]),
             _ => return self.initial_text(name),
         })
+    }
+
+    fn svg_text(&self, property: SvgProperty) -> String {
+        let writer = svg::Writer {
+            current: self.color,
+            color: &color_text,
+            number: &number,
+            length: &length,
+            string: &quoted,
+        };
+        self.svg.text(property, &writer)
     }
 
     /// Properties with a value for each side or corner, and their shorthands.

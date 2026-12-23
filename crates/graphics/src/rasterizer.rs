@@ -1,12 +1,12 @@
+use crate::brush::matrix;
 use crate::canvas::{Bounds, Canvas, intersect};
 use crate::display_list::text_reach;
 use crate::filter::{self, Edge};
 use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
-use crate::{
-    Bitmap, DisplayItem, DisplayList, Gradient, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
-};
+use crate::stroke;
+use crate::{Bitmap, Brush, DisplayItem, DisplayList, Gradient, MaskLayer, Radii, Stroke, TextRun, Tiling};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::Filter;
@@ -102,7 +102,20 @@ impl Rasterizer {
                     draw_border(canvas, *rect, *radii, *widths, *colors, *styles);
                 }
                 DisplayItem::Path { path, transform, fill, even_odd, stroke } => {
-                    draw_path(canvas, path, *transform, *fill, *even_odd, *stroke);
+                    let Some(path) = self::path(path) else { continue };
+                    let transform = canvas.transform.pre_concat(matrix(*transform));
+                    if let Some(brush) = fill {
+                        let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+                        self.brush(canvas, fonts, brush, transform, |canvas, paint| {
+                            canvas.fill_path(&path, paint, rule, transform);
+                        });
+                    }
+                    if let Some(Stroke { brush, shape }) = stroke {
+                        let shape = stroke::shape(shape);
+                        self.brush(canvas, fonts, brush, transform, |canvas, paint| {
+                            canvas.stroke_path(&path, paint, &shape, transform);
+                        });
+                    }
                 }
                 DisplayItem::Image { bitmap, rect, tiling } => {
                     if let Some(place) = Placement::new(canvas, *rect, tiling) {
@@ -228,6 +241,56 @@ impl Rasterizer {
         inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
         self.items(&mut inner, fonts, items, &[]);
         place.fill(canvas, &pixmap);
+    }
+
+    /// Calls `draw` with a paint for a path that has this transform.
+    fn brush(
+        &mut self,
+        canvas: &mut Canvas,
+        fonts: &Fonts,
+        brush: &Brush,
+        transform: Transform,
+        draw: impl FnOnce(&mut Canvas, &Paint),
+    ) {
+        match brush {
+            Brush::Color(color) => {
+                let paint = canvas.paint(*color, true);
+                draw(canvas, &paint);
+            }
+            Brush::Gradient(gradient) => {
+                let Some(shader) = gradient.shader(canvas.alpha()) else { return };
+                draw(canvas, &Paint { shader, anti_alias: true, ..Paint::default() });
+            }
+            Brush::Pattern(pattern) => {
+                if canvas.depth >= MAX_DEPTH {
+                    return;
+                }
+                let [x, y, width, height] = pattern.tile;
+                let own = matrix(pattern.transform);
+                let whole = transform.pre_concat(own);
+                let sides = [width * whole.sx.hypot(whole.ky), height * whole.kx.hypot(whole.sy)];
+                if !sides.iter().all(|side| *side > 0.0 && side.is_finite()) {
+                    return;
+                }
+                let [across, down] = sides.map(|side| side.round().clamp(1.0, MAX_DRAWING));
+                let Some(mut pixmap) = Pixmap::new(across as u32, down as u32) else { return };
+                let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+                inner.depth = canvas.depth + 1;
+                let (sx, sy) = (across / width, down / height);
+                inner.transform = Transform::from_row(sx, 0.0, 0.0, sy, -x * sx, -y * sy);
+                self.items(&mut inner, fonts, &pattern.items, &[]);
+                // Pixels are only kept as they are if they line up.
+                let exact = whole.kx == 0.0
+                    && whole.ky == 0.0
+                    && [sides[0] - across, sides[1] - down].iter().all(|rest| rest.abs() < 1e-3)
+                    && canvas.device(0.0, 0.0).iter().all(|n| n.fract() == 0.0);
+                let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+                let place = own.pre_concat(Transform::from_row(1.0 / sx, 0.0, 0.0, 1.0 / sy, x, y));
+                let alpha = canvas.alpha() * pattern.opacity;
+                let shader = Pattern::new(pixmap.as_ref(), SpreadMode::Repeat, quality, alpha, place);
+                draw(canvas, &Paint { shader, anti_alias: true, ..Paint::default() });
+            }
+        }
     }
 
     /// Draws masks for an area whose top left corner is a point in device
@@ -683,40 +746,5 @@ fn draw_border(
         let [x, y, width, height] = rect;
         let outer = [x, y, x + width, y + height];
         Border { outer, radii, widths, colors, styles }.draw(canvas, canvas.transform);
-    }
-}
-
-fn draw_path(
-    canvas: &mut Canvas,
-    commands: &[OutlineCommand],
-    [a, b, c, d, e, f]: [f32; 6],
-    fill: Option<Color>,
-    even_odd: bool,
-    stroke: Option<Stroke>,
-) {
-    let Some(path) = path(commands) else { return };
-    let transform = canvas.transform.pre_concat(Transform::from_row(a, b, c, d, e, f));
-    if let Some(color) = fill {
-        let rule = if even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-        let paint = canvas.paint(color, true);
-        canvas.fill_path(&path, &paint, rule, transform);
-    }
-    if let Some(stroke) = stroke {
-        let style = tiny_skia::Stroke {
-            width: stroke.width,
-            line_cap: match stroke.cap {
-                LineCap::Butt => tiny_skia::LineCap::Butt,
-                LineCap::Round => tiny_skia::LineCap::Round,
-                LineCap::Square => tiny_skia::LineCap::Square,
-            },
-            line_join: match stroke.join {
-                LineJoin::Miter => tiny_skia::LineJoin::Miter,
-                LineJoin::Round => tiny_skia::LineJoin::Round,
-                LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
-            },
-            ..tiny_skia::Stroke::default()
-        };
-        let paint = canvas.paint(stroke.color, true);
-        canvas.stroke_path(&path, &paint, &style, transform);
     }
 }

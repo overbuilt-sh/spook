@@ -563,3 +563,25 @@ fn margins_of_a_page_from_attributes() {
     let sides = [&margin.top, &margin.right, &margin.bottom, &margin.left].map(|side| side.resolve(0.0));
     assert_eq!(sides, [Some(1.0), Some(2.0), Some(8.0), Some(2.0)]);
 }
+
+#[test]
+fn svg_attributes_are_weaker_than_any_rule() {
+    use spook_css::svg::SvgProperty;
+    let page = "<svg><g fill=red stroke-width=3><circle id=t r=5 cx='10%' stroke-width=4></g></svg>";
+    let style = style_of("", page);
+    assert_eq!(style.svg.color(SvgProperty::Fill, Color::BLACK), Color { r: 255, ..Color::BLACK });
+    assert_eq!(style.svg.length(SvgProperty::Cx, 50.0), Some(5.0));
+    assert_eq!(style.svg.length(SvgProperty::StrokeWidth, 0.0), Some(4.0));
+    let style = style_of("* { r: 7px }", page);
+    assert_eq!(style.svg.length(SvgProperty::R, 0.0), Some(7.0));
+}
+
+#[test]
+fn only_html_ignores_the_case_of_names() {
+    let page = "<svg><linearGradient id=t viewBox='0 0 1 1'></svg>";
+    let color = |css: &str| style_of(css, page).color.r;
+    assert_eq!(color("linearGradient { color: #070000 }"), 7);
+    assert_eq!(color("lineargradient { color: #070000 }"), 0);
+    assert_eq!(color("[viewBox] { color: #070000 }"), 7);
+    assert_eq!(style_of("P[TITLE] { color: #070000 }", "<p id=t title=a>").color.r, 7);
+}

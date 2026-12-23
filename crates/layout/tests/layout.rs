@@ -164,7 +164,9 @@ fn list_markers_hang_left() {
 fn pictures_keep_their_proportions() {
     let svg = "<p><svg id=t viewBox='0 0 20 10' width=40></svg>";
     assert_eq!(boxes("", svg, "t"), [[0.0, 0.0, 40.0, 20.0]]);
-    assert_eq!(boxes("#t{height:50px}", svg, "t")[0][2..], [100.0, 50.0]);
+    assert_eq!(boxes("#t{width:auto;height:50px}", svg, "t")[0][2..], [100.0, 50.0]);
+    // The attribute is as good as the property.
+    assert_eq!(boxes("#t{height:50px}", svg, "t")[0][2..], [40.0, 50.0]);
     assert_eq!(boxes("#t{width:10px}", svg, "t")[0][2..], [10.0, 5.0]);
 }
 

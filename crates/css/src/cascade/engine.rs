@@ -93,7 +93,7 @@ impl Buckets {
         } else if let Some(class) = subject.classes.first() {
             self.by_class.entry(class.clone()).or_default()
         } else if let Some(tag) = &subject.tag {
-            self.by_tag.entry(tag.clone()).or_default()
+            self.by_tag.entry(tag.to_ascii_lowercase()).or_default()
         } else if let Some(around) = subject.pseudo_classes.iter().find_map(only_parent) {
             return self.add(around, index);
         } else {
@@ -106,10 +106,14 @@ impl Buckets {
     fn candidates<'a>(&'a self, element: &'a Element) -> impl Iterator<Item = usize> + 'a {
         let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
         let by_class = element.classes().filter_map(|c| self.by_class.get(c));
+        let by_tag = match element.name.bytes().any(|b| b.is_ascii_uppercase()) {
+            true => self.by_tag.get(&element.name.to_ascii_lowercase()),
+            false => self.by_tag.get(&element.name),
+        };
         by_id
             .into_iter()
             .chain(by_class)
-            .chain(self.by_tag.get(&element.name))
+            .chain(by_tag)
             .chain(std::iter::once(&self.universal))
             .flatten()
             .copied()

@@ -4,6 +4,7 @@
 //! the same [`DisplayList`].
 
 mod bitmap;
+mod brush;
 mod canvas;
 mod display_list;
 mod filter;
@@ -12,13 +13,16 @@ mod line;
 mod rasterizer;
 mod shadow;
 mod shapes;
+pub mod stroke;
 pub mod surface;
 mod trim;
 
 pub use bitmap::Bitmap;
+pub use brush::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
 pub use display_list::{
-    DisplayItem, DisplayList, LineCap, LineJoin, MaskLayer, Radii, Stroke, TextRun, Tiling,
+    DisplayItem, DisplayList, LineCap, LineJoin, MaskLayer, Radii, Stroke, StrokeShape, TextRun, Tiling,
 };
 pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;
+pub use stroke::outline as stroke_outline;
 pub use surface::Surface;

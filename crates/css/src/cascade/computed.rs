@@ -13,12 +13,13 @@ use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::shape::ClipPath;
+use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow, Position,
-    Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
+    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
+    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Value, VerticalAlign, WhiteSpace,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -96,14 +97,15 @@ pub struct ComputedStyle {
     pub text_indent: LengthPercentage,
     pub together: TogetherLines,
     pub table: TableStyle,
-    /// Whether the mouse can hit this.
-    pub pointer_events: bool,
+    pub pointer_events: PointerEvents,
     pub cursor: MouseCursor,
     /// The lines on the text in this box, those of outer elements first. They
     /// are not inherited but apply to nearly all descendants.
     pub decorations: Option<Rc<[AppliedDecoration]>>,
     pub text_shadows: Option<Rc<[Shadow]>>,
     pub(crate) custom: CustomProperties,
+    /// Only some of these are inherited.
+    pub svg: SvgStyle,
     // Not inherited.
     /// Whether a control looks like the system's.
     pub appearance: bool,
@@ -291,7 +293,7 @@ impl Default for ComputedStyle {
             visible: true,
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
-            pointer_events: true,
+            pointer_events: PointerEvents::Auto,
             cursor: MouseCursor::Auto,
             appearance: true,
             decorations: None,
@@ -301,6 +303,7 @@ impl Default for ComputedStyle {
             blend_mode: BlendMode::Normal,
             text_shadows: None,
             custom,
+            svg: SvgStyle::default(),
             display: Display::Inline,
             blockifies: false,
             is_item: false,
@@ -473,6 +476,7 @@ impl ComputedStyle {
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
             custom: parent.custom.clone(),
+            svg: parent.svg.inherit(),
             ..Self::default()
         }
     }
@@ -775,7 +779,7 @@ impl ComputedStyle {
                 | Longhand::UnderlineOffset
                 | Longhand::UnderlinePosition
                 | Longhand::SkipInk
-        );
+        ) || matches!(property, Longhand::Svg(property) if property.is_inherited());
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
             Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
@@ -1063,7 +1067,7 @@ impl ComputedStyle {
                     list.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
             }
             (Longhand::TransformOrigin, Value::TransformOrigin(at)) => {
-                self.transform_mut().origin = at.each_ref().map(|l| context.length(l, font_size));
+                self.transform_mut().origin = Some(at.each_ref().map(|l| context.length(l, font_size)));
             }
             (Longhand::Translate | Longhand::Rotate | Longhand::Scale, Value::Transform(value)) => {
                 let value = value.as_ref().map(|t| t.map(&|l| context.length(l, font_size)));
@@ -1106,7 +1110,7 @@ impl ComputedStyle {
                     isolates: *isolates,
                 };
             }
-            (Longhand::PointerEvents, Value::Flag(on)) => self.pointer_events = *on,
+            (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
@@ -1168,6 +1172,11 @@ impl ComputedStyle {
             }
             (Longhand::GridLine(edge), Value::GridLine(line)) => {
                 *grid_edge(self.grid_mut(), edge) = line.clone();
+            }
+            (Longhand::Svg(property), Value::Svg(value)) => {
+                let color = |tokens: &[Token]| mixed(tokens, self.color);
+                let value = value.compute(property, color, |l| context.length(l, font_size));
+                self.svg.set(property, Some(value));
             }
             // The parser never pairs a property with another property's value.
             _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
@@ -1342,6 +1351,7 @@ impl ComputedStyle {
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
             Longhand::Custom => {}
+            Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {
                 *self.border_width.side(side) = *from.border_width.get(side);

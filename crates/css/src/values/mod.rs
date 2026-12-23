@@ -17,6 +17,7 @@ pub mod grid;
 pub mod image;
 mod property;
 pub mod shape;
+pub mod svg;
 pub mod text;
 pub mod transform;
 
@@ -294,6 +295,44 @@ pub enum FontFamily {
     Cursive,
     Fantasy,
     SystemUi,
+}
+
+/// Which parts of an element the mouse can hit:
+/// <https://svgwg.org/svg2-draft/interact.html#PointerEventsProp>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerEvents {
+    #[default]
+    Auto,
+    None,
+    BoundingBox,
+    VisiblePainted,
+    VisibleFill,
+    VisibleStroke,
+    Visible,
+    Painted,
+    Fill,
+    Stroke,
+    All,
+}
+
+impl PointerEvents {
+    pub(crate) const NAMES: [(&str, Self); 11] = [
+        ("auto", Self::Auto),
+        ("none", Self::None),
+        ("bounding-box", Self::BoundingBox),
+        ("visiblepainted", Self::VisiblePainted),
+        ("visiblefill", Self::VisibleFill),
+        ("visiblestroke", Self::VisibleStroke),
+        ("visible", Self::Visible),
+        ("painted", Self::Painted),
+        ("fill", Self::Fill),
+        ("stroke", Self::Stroke),
+        ("all", Self::All),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(_, value)| *value == self).map_or("auto", |(name, _)| name)
+    }
 }
 
 /// What the mouse pointer looks like.

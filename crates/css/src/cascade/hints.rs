@@ -3,7 +3,7 @@
 
 use crate::syntax::parse_declarations;
 use crate::values::Declaration;
-use spook_dom::{Document, Element, NodeId};
+use spook_dom::{Document, Element, Namespace, NodeId};
 use std::fmt::Write;
 
 /// The declarations that an element's attributes stand for.
@@ -15,6 +15,9 @@ pub fn hints(
     element: &Element,
     container: Option<&Element>,
 ) -> Vec<Declaration> {
+    if element.namespace == Namespace::Svg {
+        return super::presentation::attributes(element);
+    }
     let mut css = String::new();
     let tag = element.name.as_str();
     if tag == "body" {

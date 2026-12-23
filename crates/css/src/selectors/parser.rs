@@ -139,7 +139,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
     let mut compound = Compound::default();
     let mut any = true;
     match cursor.peek() {
-        Some(Token::Ident(name)) => compound.tag = Some(name.to_ascii_lowercase()),
+        Some(Token::Ident(name)) => compound.tag = Some(name.clone()),
         Some(Token::Delim('*')) => {}
         _ => any = false,
     }
@@ -188,7 +188,7 @@ fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
     cursor.skip_whitespace();
     let Some(Token::Ident(name)) = cursor.next() else { return None };
     let mut selector = AttributeSelector {
-        name: name.to_ascii_lowercase(),
+        name: name.clone(),
         operator: AttributeMatch::Exists,
         value: String::new(),
         ignore_case: false,

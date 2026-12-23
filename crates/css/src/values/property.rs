@@ -16,11 +16,13 @@ use super::font::{self, FeatureGroup, Palette, Setting, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::shape::{self, ClipPath};
+use super::svg::{self, SvgProperty, SvgValue};
 use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::{
     AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
-    Length, LineHeight, ListStyle, Overflow, Position, TextAlign, UnicodeBidi, VerticalAlign, WhiteSpace,
+    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, VerticalAlign,
+    WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -183,6 +185,7 @@ pub enum Longhand {
     /// Whether text runs from right to left.
     Direction,
     UnicodeBidi,
+    Svg(SvgProperty),
     /// Any custom property. The value holds its name.
     Custom,
 }
@@ -299,7 +302,9 @@ pub enum Value {
     Contain(Containment),
     ContentVisibility(ContentVisibility),
     Cursor(MouseCursor),
+    PointerEvents(PointerEvents),
     ContainIntrinsic(Option<Length>),
+    Svg(SvgValue<Length>),
     /// What announced changes do already.
     WillChange {
         stacks: bool,
@@ -407,6 +412,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
+        "marker" => single(cursor, targets[0])
+            .map(|value| targets.iter().map(|target| (*target, value.clone())).collect()),
         "text-decoration" => decoration::text_decoration(cursor),
         "line-clamp" => clamp::line_clamp(cursor, false),
         "-webkit-line-clamp" => clamp::line_clamp(cursor, true),
@@ -785,6 +792,8 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "right" => vec![Longhand::Inset(1)],
         "bottom" => vec![Longhand::Inset(2)],
         "left" => vec![Longhand::Inset(3)],
+        "marker" => SvgProperty::MARKERS.map(Longhand::Svg).to_vec(),
+        _ if let Some(property) = SvgProperty::from_name(name) => vec![Longhand::Svg(property)],
         _ => {
             let (group, rest) = name.split_once('-')?;
             let (side, detail) = rest.split_once('-').unwrap_or((rest, ""));
@@ -917,21 +926,14 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
         Longhand::Custom => return None,
+        Longhand::Svg(property) => return svg::value(cursor, property).map(Value::Svg),
         Longhand::Position => position(&mut cursor)?,
         Longhand::ZIndex => {
             keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| integer(&mut cursor))?
         }
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
-        Longhand::Opacity => match cursor.peek()? {
-            Token::Percentage(percent) => {
-                cursor.next();
-                Value::Number(percent / 100.0)
-            }
-            _ => Value::Number(number(&mut cursor)?),
-        },
-        Longhand::PointerEvents => {
-            keyword(&mut cursor, &[("auto", Value::Flag(true)), ("none", Value::Flag(false))])?
-        }
+        Longhand::Opacity => Value::Number(svg::opacity(&mut cursor)?),
+        Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         // Only whether controls look like the system's.
         Longhand::Appearance => {
             let Some(Token::Ident(word)) = cursor.next() else { return None };
@@ -1337,6 +1339,7 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "vmin" => Length::Vmin(*n),
             "vmax" => Length::Vmax(*n),
             "in" => Length::Px(n * 96.0),
+            "q" => Length::Px(n * 96.0 / 101.6),
             "cm" => Length::Px(n * 96.0 / 2.54),
             "mm" => Length::Px(n * 96.0 / 25.4),
             "pt" => Length::Px(n * 96.0 / 72.0),

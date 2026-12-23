@@ -37,22 +37,15 @@ pub struct TransformStyle {
     pub rotate: Option<Transform<LengthPercentage>>,
     pub scale: Option<Transform<LengthPercentage>>,
     pub list: Vec<Transform<LengthPercentage>>,
-    pub origin: [LengthPercentage; 3],
+    /// `None` is the middle of a box, or the origin of a shape in SVG.
+    pub origin: Option<[LengthPercentage; 3]>,
     /// Whether this shows when seen from behind.
     pub backface: bool,
 }
 
 impl Default for TransformStyle {
     fn default() -> Self {
-        let center = LengthPercentage::Percent(50.0);
-        Self {
-            translate: None,
-            rotate: None,
-            scale: None,
-            list: Vec::new(),
-            origin: [center.clone(), center, LengthPercentage::ZERO],
-            backface: true,
-        }
+        Self { translate: None, rotate: None, scale: None, list: Vec::new(), origin: None, backface: true }
     }
 }
 
@@ -82,9 +75,22 @@ impl TransformStyle {
     /// Nothing is left of a box that only shows from the front, if it is seen
     /// from behind.
     pub fn matrix(&self, width: f32, height: f32) -> [f32; 6] {
+        self.around([width / 2.0, height / 2.0], [0.0, 0.0, width, height])
+    }
+
+    /// The transform of a shape in SVG. Its reference box, `[x, y, width,
+    /// height]`, is what percentages and the origin go by.
+    pub fn shape_matrix(&self, area: [f32; 4]) -> [f32; 6] {
+        self.around([-area[0], -area[1]], area)
+    }
+
+    /// `usual` is the origin if none is set, from the corner of the area.
+    fn around(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4]) -> [f32; 6] {
         let vector =
             |[x, y, z]: &[LengthPercentage; 3]| [x.resolve(width), y.resolve(height), z.resolve(0.0)];
-        let origin = vector(&self.origin);
+        let mut origin = self.origin.as_ref().map_or([usual[0], usual[1], 0.0], vector);
+        origin[0] += x;
+        origin[1] += y;
         let mut matrix = translation(origin);
         let single = [&self.translate, &self.rotate, &self.scale];
         for transform in single.into_iter().flatten().chain(&self.list) {

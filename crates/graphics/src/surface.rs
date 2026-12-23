@@ -207,6 +207,7 @@ pub fn outline(commands: &[OutlineCommand], line: &Line, transform: Matrix) -> O
         },
         line_join: match line.join {
             LineJoin::Miter => tiny_skia::LineJoin::Miter,
+            LineJoin::MiterClip => tiny_skia::LineJoin::MiterClip,
             LineJoin::Round => tiny_skia::LineJoin::Round,
             LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
         },

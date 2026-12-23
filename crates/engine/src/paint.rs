@@ -12,7 +12,7 @@ use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::image;
-use spook_css::{BorderStyle, Color, Display, Float, Position, Viewport};
+use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport};
 use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
@@ -694,7 +694,7 @@ impl<'a> Painter<'a> {
         }
         let rect = fragment.rect.translate(x, y);
         let area = sides(rect);
-        if let Some(node) = fragment.node.filter(|_| style.pointer_events) {
+        if let Some(node) = fragment.node.filter(|_| style.pointer_events != PointerEvents::None) {
             self.hits.add(area, node, around.flow, self.space);
         }
         match &fragment.content {

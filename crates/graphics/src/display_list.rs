@@ -1,4 +1,4 @@
-use crate::{Bitmap, Gradient, Surface};
+use crate::{Bitmap, Brush, Gradient, Surface};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::{BlendMode, Filter};
@@ -17,17 +17,34 @@ pub enum LineCap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineJoin {
     Miter,
+    /// Cuts corners that are too long instead of leaving them out.
+    MiterClip,
     Round,
     Bevel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Stroke {
-    pub color: Color,
-    /// In the path's own units.
+    pub brush: Brush,
+    pub shape: StrokeShape,
+}
+
+/// Lengths are in the path's own units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeShape {
     pub width: f32,
     pub cap: LineCap,
     pub join: LineJoin,
+    pub miter_limit: f32,
+    /// The lengths of dashes and of the gaps after them, and where along them
+    /// the line starts.
+    pub dashes: Option<(Vec<f32>, f32)>,
+}
+
+impl StrokeShape {
+    pub fn plain(width: f32) -> Self {
+        Self { width, cap: LineCap::Butt, join: LineJoin::Miter, miter_limit: 4.0, dashes: None }
+    }
 }
 
 /// `[horizontal, vertical]` corner radii, clockwise from the top left.
@@ -116,7 +133,7 @@ pub enum DisplayItem {
     Path {
         path: Rc<[OutlineCommand]>,
         transform: [f32; 6],
-        fill: Option<Color>,
+        fill: Option<Brush>,
         even_odd: bool,
         stroke: Option<Stroke>,
     },

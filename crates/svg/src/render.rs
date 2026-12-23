@@ -2,7 +2,7 @@ use crate::path::{ellipse, numbers, parse_path, rectangle};
 use crate::transform::{self, Matrix, multiply};
 use spook_css::Color;
 use spook_dom::{Document, Element, NodeId};
-use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke};
+use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
 use spook_text::OutlineCommand;
 use std::collections::HashMap;
 
@@ -310,13 +310,15 @@ impl Renderer<'_> {
         self.out.push(DisplayItem::Path {
             path: path.into(),
             transform: matrix,
-            fill: style.fill.map(|c| fade(c, style.fill_opacity)),
+            fill: style.fill.map(|c| fade(c, style.fill_opacity).into()),
             even_odd: style.even_odd,
             stroke: style.stroke.filter(|_| style.stroke_width > 0.0).map(|c| Stroke {
-                color: fade(c, style.stroke_opacity),
-                width: style.stroke_width,
-                cap: style.cap,
-                join: style.join,
+                brush: fade(c, style.stroke_opacity).into(),
+                shape: StrokeShape {
+                    cap: style.cap,
+                    join: style.join,
+                    ..StrokeShape::plain(style.stroke_width)
+                },
             }),
         });
     }

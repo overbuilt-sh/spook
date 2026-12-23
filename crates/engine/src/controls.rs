@@ -3,7 +3,7 @@
 
 use spook_css::{Color, ComputedStyle, LineHeight};
 use spook_dom::{Document, NodeId};
-use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke};
+use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, OutlineCommand, TextShaper};
 
@@ -201,7 +201,14 @@ pub fn draw(
             transform,
             fill: None,
             even_odd: false,
-            stroke: Some(Stroke { color, width, cap: LineCap::Round, join: LineJoin::Round }),
+            stroke: Some(Stroke {
+                brush: color.into(),
+                shape: StrokeShape {
+                    cap: LineCap::Round,
+                    join: LineJoin::Round,
+                    ..StrokeShape::plain(width)
+                },
+            }),
         }
     };
     if element.is_html("select") {
