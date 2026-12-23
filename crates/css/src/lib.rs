@@ -18,5 +18,5 @@ pub use selectors::{SelectorList, Specificity, parse_selector_list};
 pub use syntax::{Stylesheet, parse_stylesheet};
 pub use values::{
     Align, BorderStyle, Color, Display, Distribute, FlexStyle, FlexWrap, FontFamily, FontStyle,
-    LengthPercentage, LineHeight, ListStyle, Size, TextAlign, VerticalAlign, WhiteSpace,
+    LengthPercentage, LineHeight, ListStyle, Overflow, Size, TextAlign, VerticalAlign, WhiteSpace,
 };

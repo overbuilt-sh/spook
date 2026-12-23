@@ -159,6 +159,26 @@ fn vertical_align_middle_centers_tall_boxes() {
 }
 
 #[test]
+fn long_lines_end_in_an_ellipsis() {
+    // 200px hold 20 characters, one of which is the ellipsis.
+    let css = "p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+    let words = texts(css, "<p>aaaa bbbb <b>cccc dddd</b> eeee");
+    assert_eq!(words.last(), Some(&[190.0, 0.0, 10.0, 20.0]));
+    assert_eq!(words.iter().map(|w| w[2]).sum::<f32>(), 200.0);
+    assert_eq!(texts(css, "<p>aaaa").len(), 1);
+    // The first letter stays even if nothing fits.
+    assert_eq!(texts(&format!("{css} p{{width:5px}}"), "<p>aaaa").len(), 2);
+}
+
+#[test]
+fn overflow_keeps_margins_inside() {
+    let html = "<div id=t><p>a</p></div>";
+    assert_eq!(boxes("p{margin:10px}", html, "t")[0], [0.0, 10.0, 200.0, 20.0]);
+    assert_eq!(boxes("p{margin:10px} #t{overflow:hidden}", html, "t")[0], [0.0, 0.0, 200.0, 40.0]);
+    assert_eq!(boxes("p{margin:10px} #t{display:flow-root}", html, "t")[0][3], 40.0);
+}
+
+#[test]
 fn page_height() {
     assert_eq!(run("", "a").1.height, 100.0);
     assert_eq!(run("div{height:300px;margin-bottom:7px}", "<div>").1.height, 307.0);
@@ -201,6 +221,7 @@ fn flex_grow_and_shrink() {
     let long = "<div id=a>aaaaaaaaaaaaaaa bb</div><div id=b>b</div>";
     assert_eq!(flex("#b{width:100px}", long)[0][2], 150.0);
     assert_eq!(flex("#b{width:100px;flex-shrink:0} #a{min-width:0}", long)[0][2], 100.0);
+    assert_eq!(flex("#b{width:100px;flex-shrink:0} #a{overflow:hidden}", long)[0][2], 100.0);
 }
 
 #[test]

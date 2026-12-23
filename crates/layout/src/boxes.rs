@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use spook_css::{ComputedStyle, Display, ListStyle, StyleMap};
+use spook_css::{ComputedStyle, Display, ListStyle, Overflow, StyleMap};
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
 
@@ -40,17 +40,37 @@ enum Item {
 pub fn build(document: &Document, styles: &StyleMap) -> Option<BoxNode> {
     let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
-    let builder = Builder { document, styles };
+    let body = document
+        .children(root)
+        .find(|n| document.element(*n).is_some_and(|e| e.name == "body"))
+        .and_then(|body| Some((body, styles.get(&body)?)));
+    // The window clips and scrolls in place of the root element, or else the body:
+    // <https://drafts.csswg.org/css-overflow/#overflow-propagation>
+    let mut propagated = None;
+    for (node, style) in std::iter::once((root, style)).chain(body) {
+        if propagated.is_none() && style.clips_overflow() {
+            let mut style = (**style).clone();
+            (style.overflow_x, style.overflow_y) = (Overflow::Visible, Overflow::Visible);
+            propagated = Some((node, Rc::new(style)));
+        }
+    }
+    let builder = Builder { document, styles, propagated };
     (style.display != Display::None).then(|| builder.container(root, style))
 }
 
 struct Builder<'a> {
     document: &'a Document,
     styles: &'a StyleMap,
+    /// The element whose overflow applies to the window, and its style without it.
+    propagated: Option<(NodeId, Rc<ComputedStyle>)>,
 }
 
 impl Builder<'_> {
     fn container(&self, id: NodeId, style: &Rc<ComputedStyle>) -> BoxNode {
+        let style = match &self.propagated {
+            Some((node, style)) if *node == id => style,
+            _ => style,
+        };
         let mut items = Vec::new();
         let mut flex = matches!(style.display, Display::Flex | Display::InlineFlex);
         let replaced = self.document.element(id).filter(|e| e.name == "svg").map(svg_size);
@@ -136,7 +156,7 @@ impl Builder<'_> {
                 Display::InlineBlock | Display::InlineFlex => {
                     items.push(Item::Inline(InlineItem::Atomic(self.container(child, style))));
                 }
-                Display::Block | Display::ListItem | Display::Flex => {
+                Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex => {
                     items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close)));
                     items.push(Item::Block(self.container(child, style)));
                     items.extend(open.iter().map(|(node, style)| {
@@ -252,6 +272,7 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
 fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<BoxNode> {
     let mut anonymous = ComputedStyle::inheriting(parent);
     anonymous.display = Display::Block;
+    anonymous.ellipsis = parent.ellipsis && !matches!(parent.display, Display::Flex | Display::InlineFlex);
     let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();

@@ -1,8 +1,10 @@
-use crate::{DisplayItem, DisplayList, LineCap, LineJoin, Stroke};
-use spook_css::Color;
+use crate::canvas::Canvas;
+use crate::shapes::{Border, rounded};
+use crate::{DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke};
+use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Rect, Transform};
+use tiny_skia::{FillRule, Path, PathBuilder, PixmapMut, Transform};
 
 const MAX_CACHED_GLYPHS: usize = 20_000;
 
@@ -31,17 +33,25 @@ impl Rasterizer {
     ) -> bool {
         let Some(mut target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
         target.fill(tiny_skia::Color::WHITE);
-        let mut canvas = Canvas { target: &mut target, scale, scroll };
-        canvas.fill_background(background);
-        for item in &list.items {
+        let mut canvas = Canvas::new(target, scale, scroll);
+        let paint = canvas.paint(background, false);
+        canvas.fill_rect(canvas.whole(), &paint);
+        for (index, item) in list.items.iter().enumerate() {
             match item {
-                DisplayItem::Rect { rect, radius, color } => canvas.rect(*rect, *radius, *color),
-                DisplayItem::Border { rect, radius, widths, colors } => {
-                    canvas.border(*rect, *radius, *widths, *colors);
+                DisplayItem::Rect { rect, radii, color } => draw_rect(&mut canvas, *rect, *radii, *color),
+                DisplayItem::Border { rect, radii, widths, colors, styles } => {
+                    draw_border(&mut canvas, *rect, *radii, *widths, *colors, *styles);
                 }
                 DisplayItem::Path { path, transform, fill, even_odd, stroke } => {
-                    canvas.path(path, *transform, *fill, *even_odd, *stroke);
+                    draw_path(&mut canvas, path, *transform, *fill, *even_odd, *stroke);
                 }
+                DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
+                DisplayItem::PushOpacity(opacity) => {
+                    canvas.push_opacity(*opacity, &list.items[index + 1..]);
+                }
+                DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
+                DisplayItem::PushFixed => canvas.push_fixed(),
+                DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color } => {
                     self.text(&mut canvas, fonts, shaped, *origin, *size, *color);
                 }
@@ -62,13 +72,19 @@ impl Rasterizer {
         if self.glyphs.len() > MAX_CACHED_GLYPHS {
             self.glyphs.clear();
         }
-        // Glyphs reach at most a couple of ems from their baseline.
-        let [_, baseline] = canvas.device(origin[0], origin[1]);
-        let reach = 2.0 * size * canvas.scale;
-        if baseline + reach < 0.0 || baseline - reach > canvas.target.height() as f32 {
-            return;
+        let upright = canvas.is_upright();
+        if upright {
+            // Glyphs reach at most a couple of ems from their baseline.
+            let [_, baseline] = canvas.device(origin[0], origin[1]);
+            let reach = 2.0 * size * canvas.transform.sy;
+            let [_, top, _, bottom] = canvas.visible();
+            if baseline + reach < top || baseline - reach > bottom {
+                return;
+            }
         }
-        let paint = paint(color, true);
+        let paint = canvas.paint(color, true);
+        let t = canvas.transform;
+        let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
         for run in &shaped.runs {
             for glyph in &run.glyphs {
                 let outline = self
@@ -77,10 +93,9 @@ impl Rasterizer {
                     .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
                 let Some(outline) = outline else { continue };
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
-                let em = size * canvas.scale;
                 // Whole-pixel baselines keep a line of text evenly sharp.
-                let transform = Transform::from_row(em, 0.0, 0.0, em, x, y.round());
-                canvas.target.fill_path(outline, &paint, FillRule::Winding, transform, None);
+                let y = if upright { y.round() } else { y };
+                canvas.fill_path(outline, &paint, FillRule::Winding, Transform { tx: x, ty: y, ..em });
             }
         }
     }
@@ -100,158 +115,87 @@ fn path(outline: &[OutlineCommand]) -> Option<Path> {
     builder.finish()
 }
 
-fn paint(color: Color, anti_alias: bool) -> Paint<'static> {
-    let mut paint = Paint { anti_alias, ..Paint::default() };
-    paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-    paint
-}
-
-struct Canvas<'a, 'p> {
-    target: &'a mut PixmapMut<'p>,
-    scale: f32,
-    scroll: [f32; 2],
-}
-
-impl Canvas<'_, '_> {
-    fn device(&self, x: f32, y: f32) -> [f32; 2] {
-        [(x - self.scroll[0]) * self.scale, (y - self.scroll[1]) * self.scale]
-    }
-
-    fn fill_background(&mut self, color: Color) {
-        let (width, height) = (self.target.width() as f32, self.target.height() as f32);
-        if let Some(rect) = Rect::from_xywh(0.0, 0.0, width, height) {
-            self.target.fill_rect(rect, &paint(color, false), Transform::identity(), None);
-        }
-    }
-
-    /// Converts to device pixels, with edges on whole pixels so that they are
-    /// sharp and neighbors meet exactly. `None` if nothing would show.
-    fn snap(&self, [x, y, width, height]: [f32; 4]) -> Option<[f32; 4]> {
-        let [left, top] = self.device(x, y).map(f32::round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(f32::round);
-        // Thin lines never disappear.
-        if width > 0.0 {
-            right = right.max(left + 1.0);
-        }
-        if height > 0.0 {
-            bottom = bottom.max(top + 1.0);
-        }
-        // Stay just outside the canvas; the rasterizer has a limited range.
-        let (w, h) = (self.target.width() as f32, self.target.height() as f32);
-        let far = 4096.0;
-        let (left, right) = (left.clamp(-far, w + far), right.clamp(-far, w + far));
-        let (top, bottom) = (top.clamp(-far, h + far), bottom.clamp(-far, h + far));
-        let visible = right > left && bottom > top && right > 0.0 && bottom > 0.0 && left < w && top < h;
-        visible.then_some([left, top, right, bottom])
-    }
-
-    fn rect(&mut self, rect: [f32; 4], radius: f32, color: Color) {
-        let Some([left, top, right, bottom]) = self.snap(rect) else { return };
-        if radius > 0.0 {
-            let mut builder = PathBuilder::new();
-            rounded(&mut builder, [left, top, right, bottom], [radius * self.scale; 2]);
-            self.fill(builder, color, FillRule::Winding);
-        } else if let Some(rect) = Rect::from_ltrb(left, top, right, bottom) {
-            self.target.fill_rect(rect, &paint(color, false), Transform::identity(), None);
-        }
-    }
-
-    fn border(&mut self, rect: [f32; 4], radius: f32, widths: [f32; 4], colors: [Color; 4]) {
-        let Some(outer) = self.snap(rect) else { return };
-        let [left, top, right, bottom] = outer;
-        let widths = widths.map(|w| if w > 0.0 { (w * self.scale).round().max(1.0) } else { 0.0 });
-        let inner_left = (left + widths[3]).min(right);
-        let inner_top = (top + widths[0]).min(bottom);
-        let inner =
-            [inner_left, inner_top, (right - widths[1]).max(inner_left), (bottom - widths[2]).max(inner_top)];
-        let uniform = (0..4).all(|i| widths[i] > 0.0 && colors[i] == colors[0]);
-        if uniform {
-            let mut builder = PathBuilder::new();
-            let radius = radius * self.scale;
-            rounded(&mut builder, outer, [radius; 2]);
-            rounded(&mut builder, inner, [(radius - widths[3]).max(0.0), (radius - widths[0]).max(0.0)]);
-            self.fill(builder, colors[0], FillRule::EvenOdd);
+fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {
+    let mut builder = PathBuilder::new();
+    if canvas.is_upright() {
+        let bounds = canvas.snap(rect);
+        if !canvas.shows(bounds) {
             return;
         }
-        // Each side is a trapezoid, so that corners meet on the diagonal.
-        let outer = [[left, top], [right, top], [right, bottom], [left, bottom]];
-        let inner = [[inner[0], inner[1]], [inner[2], inner[1]], [inner[2], inner[3]], [inner[0], inner[3]]];
-        for side in 0..4 {
-            if widths[side] == 0.0 {
-                continue;
-            }
-            let next = (side + 1) % 4;
-            let mut builder = PathBuilder::new();
-            builder.move_to(outer[side][0], outer[side][1]);
-            for [x, y] in [outer[next], inner[next], inner[side]] {
-                builder.line_to(x, y);
-            }
-            builder.close();
-            self.fill(builder, colors[side], FillRule::Winding);
+        if radii == Radii::default() {
+            let paint = canvas.paint(color, false);
+            canvas.fill_rect(bounds, &paint);
+            return;
         }
+        rounded(&mut builder, bounds, device_radii(canvas, radii));
+    } else {
+        let [x, y, width, height] = rect;
+        rounded(&mut builder, [x, y, x + width, y + height], radii);
     }
-
-    fn path(
-        &mut self,
-        commands: &[OutlineCommand],
-        [a, b, c, d, e, f]: [f32; 6],
-        fill: Option<Color>,
-        even_odd: bool,
-        stroke: Option<Stroke>,
-    ) {
-        let Some(path) = path(commands) else { return };
-        let s = self.scale;
-        let [e, f] = self.device(e, f);
-        let transform = Transform::from_row(a * s, b * s, c * s, d * s, e, f);
-        if let Some(color) = fill {
-            let rule = if even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-            self.target.fill_path(&path, &paint(color, true), rule, transform, None);
-        }
-        if let Some(stroke) = stroke {
-            let style = tiny_skia::Stroke {
-                width: stroke.width,
-                line_cap: match stroke.cap {
-                    LineCap::Butt => tiny_skia::LineCap::Butt,
-                    LineCap::Round => tiny_skia::LineCap::Round,
-                    LineCap::Square => tiny_skia::LineCap::Square,
-                },
-                line_join: match stroke.join {
-                    LineJoin::Miter => tiny_skia::LineJoin::Miter,
-                    LineJoin::Round => tiny_skia::LineJoin::Round,
-                    LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
-                },
-                ..tiny_skia::Stroke::default()
-            };
-            self.target.stroke_path(&path, &paint(stroke.color, true), &style, transform, None);
-        }
-    }
-
-    fn fill(&mut self, builder: PathBuilder, color: Color, rule: FillRule) {
-        if let Some(path) = builder.finish() {
-            self.target.fill_path(&path, &paint(color, true), rule, Transform::identity(), None);
-        }
+    let transform = if canvas.is_upright() { Transform::identity() } else { canvas.transform };
+    if let Some(path) = builder.finish() {
+        let paint = canvas.paint(color, true);
+        canvas.fill_path(&path, &paint, FillRule::Winding, transform);
     }
 }
 
-/// Adds a rectangle with elliptical corners of the given x and y radii.
-fn rounded(builder: &mut PathBuilder, [left, top, right, bottom]: [f32; 4], [rx, ry]: [f32; 2]) {
-    let (width, height) = (right - left, bottom - top);
-    if width <= 0.0 || height <= 0.0 {
-        return;
+fn device_radii(canvas: &Canvas, radii: Radii) -> Radii {
+    radii.map(|[x, y]| [x * canvas.transform.sx, y * canvas.transform.sy])
+}
+
+fn draw_border(
+    canvas: &mut Canvas,
+    rect: [f32; 4],
+    radii: Radii,
+    widths: [f32; 4],
+    colors: [Color; 4],
+    styles: [BorderStyle; 4],
+) {
+    if canvas.is_upright() {
+        let whole = |w: f32| if w > 0.0 { (w * canvas.transform.sx).round().max(1.0) } else { 0.0 };
+        let (outer, radii, widths) = (canvas.snap(rect), device_radii(canvas, radii), widths.map(whole));
+        if !canvas.shows(outer) {
+            return;
+        }
+        Border { outer, radii, widths, colors, styles }.draw(canvas, Transform::identity());
+    } else {
+        let [x, y, width, height] = rect;
+        let outer = [x, y, x + width, y + height];
+        Border { outer, radii, widths, colors, styles }.draw(canvas, canvas.transform);
     }
-    // Radii that do not fit shrink together.
-    let fit = (width / (2.0 * rx.max(0.001))).min(height / (2.0 * ry.max(0.001))).min(1.0);
-    let (rx, ry) = (rx * fit, ry * fit);
-    // Distance of cubic control points that approximates a quarter circle.
-    let (cx, cy) = (rx * 0.447_715_2, ry * 0.447_715_2);
-    builder.move_to(left + rx, top);
-    builder.line_to(right - rx, top);
-    builder.cubic_to(right - cx, top, right, top + cy, right, top + ry);
-    builder.line_to(right, bottom - ry);
-    builder.cubic_to(right, bottom - cy, right - cx, bottom, right - rx, bottom);
-    builder.line_to(left + rx, bottom);
-    builder.cubic_to(left + cx, bottom, left, bottom - cy, left, bottom - ry);
-    builder.line_to(left, top + ry);
-    builder.cubic_to(left, top + cy, left + cx, top, left + rx, top);
-    builder.close();
+}
+
+fn draw_path(
+    canvas: &mut Canvas,
+    commands: &[OutlineCommand],
+    [a, b, c, d, e, f]: [f32; 6],
+    fill: Option<Color>,
+    even_odd: bool,
+    stroke: Option<Stroke>,
+) {
+    let Some(path) = path(commands) else { return };
+    let transform = canvas.transform.pre_concat(Transform::from_row(a, b, c, d, e, f));
+    if let Some(color) = fill {
+        let rule = if even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+        let paint = canvas.paint(color, true);
+        canvas.fill_path(&path, &paint, rule, transform);
+    }
+    if let Some(stroke) = stroke {
+        let style = tiny_skia::Stroke {
+            width: stroke.width,
+            line_cap: match stroke.cap {
+                LineCap::Butt => tiny_skia::LineCap::Butt,
+                LineCap::Round => tiny_skia::LineCap::Round,
+                LineCap::Square => tiny_skia::LineCap::Square,
+            },
+            line_join: match stroke.join {
+                LineJoin::Miter => tiny_skia::LineJoin::Miter,
+                LineJoin::Round => tiny_skia::LineJoin::Round,
+                LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
+            },
+            ..tiny_skia::Stroke::default()
+        };
+        let paint = canvas.paint(stroke.color, true);
+        canvas.stroke_path(&path, &paint, &style, transform);
+    }
 }

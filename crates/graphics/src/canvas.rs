@@ -1,0 +1,396 @@
+//! Where drawing goes: clips, layers and transforms on top of a pixel buffer.
+//!
+//! Coordinates are in device pixels of the whole canvas. Only the last step
+//! of drawing knows that a layer may cover less than that.
+
+use crate::shapes::rounded;
+use crate::{DisplayItem, Radii};
+use spook_css::Color;
+use tiny_skia::{
+    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke, Transform,
+};
+
+/// Groups nested deeper than this lose some accuracy instead of memory.
+const MAX_LAYERS: usize = 16;
+
+/// `[left, top, right, bottom]`
+pub type Bounds = [f32; 4];
+
+pub fn intersect(a: Bounds, b: Bounds) -> Bounds {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+
+fn union(a: Bounds, b: Bounds) -> Bounds {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn is_empty(b: Bounds) -> bool {
+    // Written so that NaN counts as empty.
+    !(b[0] < b[2] && b[1] < b[3])
+}
+
+fn contains(outer: Bounds, inner: Bounds) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+}
+
+struct Clip {
+    /// Nothing outside shows.
+    bounds: Bounds,
+    /// Everything inside shows, so drawing there needs no mask.
+    clear: Bounds,
+    /// Set if this clip is not a rectangle of whole pixels.
+    shape: Option<Path>,
+    /// Made when first needed, for the layer with this index.
+    mask: Option<(usize, Mask)>,
+}
+
+struct Layer {
+    pixmap: Pixmap,
+    left: i32,
+    top: i32,
+    opacity: f32,
+}
+
+enum Undo {
+    Clip,
+    Transform(Transform),
+    Alpha(f32),
+    Layer,
+}
+
+pub struct Canvas<'a> {
+    base: PixmapMut<'a>,
+    layers: Vec<Layer>,
+    clips: Vec<Clip>,
+    undo: Vec<Undo>,
+    /// From CSS pixels to device pixels.
+    pub transform: Transform,
+    /// The same, for what does not scroll.
+    unscrolled: Transform,
+    alpha: f32,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(base: PixmapMut<'a>, scale: f32, scroll: [f32; 2]) -> Self {
+        let unscrolled = Transform::from_scale(scale, scale);
+        Self {
+            base,
+            layers: Vec::new(),
+            clips: Vec::new(),
+            undo: Vec::new(),
+            transform: unscrolled.pre_translate(-scroll[0], -scroll[1]),
+            unscrolled,
+            alpha: 1.0,
+        }
+    }
+
+    pub fn whole(&self) -> Bounds {
+        [0.0, 0.0, self.base.width() as f32, self.base.height() as f32]
+    }
+
+    /// What can still show at this point.
+    pub fn visible(&self) -> Bounds {
+        self.clips.last().map_or(self.whole(), |clip| clip.bounds)
+    }
+
+    pub fn shows(&self, bounds: Bounds) -> bool {
+        !is_empty(intersect(bounds, self.visible()))
+    }
+
+    /// Whether horizontal and vertical lines stay that way, and rectangles can
+    /// be lined up with pixels.
+    pub fn is_upright(&self) -> bool {
+        let t = &self.transform;
+        t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0
+    }
+
+    pub fn device(&self, x: f32, y: f32) -> [f32; 2] {
+        let t = &self.transform;
+        [t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty]
+    }
+
+    fn device_bounds(&self, transform: Transform, [x, y, width, height]: [f32; 4]) -> Bounds {
+        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for (x, y) in [(x, y), (x + width, y), (x, y + height), (x + width, y + height)] {
+            let t = &transform;
+            let (x, y) = (t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty);
+            bounds = union(bounds, [x, y, x, y]);
+        }
+        bounds
+    }
+
+    /// Converts to device pixels, with edges on whole pixels so that they are
+    /// sharp and neighbors meet exactly.
+    pub fn snap(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
+        let [left, top] = self.device(x, y).map(f32::round);
+        let [mut right, mut bottom] = self.device(x + width, y + height).map(f32::round);
+        // Thin lines never disappear.
+        if width > 0.0 {
+            right = right.max(left + 1.0);
+        }
+        if height > 0.0 {
+            bottom = bottom.max(top + 1.0);
+        }
+        // Stay just outside the canvas; the rasterizer has a limited range.
+        let [_, _, w, h] = self.whole();
+        let far = 4096.0;
+        [
+            left.clamp(-far, w + far),
+            top.clamp(-far, h + far),
+            right.clamp(-far, w + far),
+            bottom.clamp(-far, h + far),
+        ]
+    }
+
+    // State.
+
+    pub fn push_clip(&mut self, rect: [f32; 4], radii: Radii) {
+        let sharp = radii.iter().flatten().all(|r| *r <= 0.0);
+        let mut bounds;
+        let mut clear;
+        let mut shape = None;
+        if self.is_upright() {
+            bounds = self.snap(rect);
+            clear = bounds;
+            if rect[2] <= 0.0 || rect[3] <= 0.0 {
+                bounds = [0.0; 4];
+            }
+            if !sharp {
+                let radii = radii.map(|[x, y]| [x * self.transform.sx, y * self.transform.sy]);
+                let mut builder = PathBuilder::new();
+                rounded(&mut builder, bounds, radii);
+                shape = builder.finish();
+                let most = |list: [f32; 2]| list[0].max(list[1]);
+                clear[1] += most([radii[0][1], radii[1][1]]);
+                clear[3] -= most([radii[2][1], radii[3][1]]);
+            }
+        } else {
+            bounds = self.device_bounds(self.transform, rect);
+            clear = [0.0; 4];
+            let mut builder = PathBuilder::new();
+            rounded(&mut builder, [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]], radii);
+            shape = builder.finish().and_then(|path| path.transform(self.transform));
+            if shape.is_none() {
+                bounds = [0.0; 4];
+            }
+        }
+        self.add_clip(bounds, clear, shape);
+    }
+
+    /// Shows only what is inside a path of device pixels.
+    pub fn push_clip_path(&mut self, path: Path) {
+        let b = path.bounds();
+        self.add_clip([b.left(), b.top(), b.right(), b.bottom()], [0.0; 4], Some(path));
+    }
+
+    fn add_clip(&mut self, bounds: Bounds, clear: Bounds, shape: Option<Path>) {
+        let (outer, outer_clear) = match self.clips.last() {
+            Some(clip) => (clip.bounds, clip.clear),
+            None => (self.whole(), [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]),
+        };
+        self.clips.push(Clip {
+            bounds: intersect(outer, bounds),
+            clear: intersect(outer_clear, clear),
+            shape,
+            mask: None,
+        });
+        self.undo.push(Undo::Clip);
+    }
+
+    pub fn push_transform(&mut self, [a, b, c, d, e, f]: [f32; 6]) {
+        self.undo.push(Undo::Transform(self.transform));
+        self.transform = self.transform.pre_concat(Transform::from_row(a, b, c, d, e, f));
+    }
+
+    pub fn push_fixed(&mut self) {
+        self.undo.push(Undo::Transform(self.transform));
+        self.transform = self.unscrolled;
+    }
+
+    /// `items` is everything after the push, of which only the part up to the
+    /// matching pop matters.
+    pub fn push_opacity(&mut self, opacity: f32, items: &[DisplayItem]) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        let (bounds, count) = self.group(items);
+        let [left, top, right, bottom] = intersect(bounds, self.visible());
+        // A single thing cannot overlap itself, so it needs no layer.
+        let layer = if count < 2 || is_empty([left, top, right, bottom]) || self.layers.len() >= MAX_LAYERS {
+            None
+        } else {
+            let (left, top) = (left.floor(), top.floor());
+            let size = ((right.ceil() - left) as u32, (bottom.ceil() - top) as u32);
+            Pixmap::new(size.0, size.1).map(|pixmap| (pixmap, left as i32, top as i32))
+        };
+        match layer {
+            Some((pixmap, left, top)) => {
+                self.layers.push(Layer { pixmap, left, top, opacity });
+                self.undo.push(Undo::Layer);
+            }
+            None => {
+                self.undo.push(Undo::Alpha(self.alpha));
+                self.alpha *= opacity;
+            }
+        }
+    }
+
+    /// Roughly where a group draws, and how many things it has.
+    fn group(&self, items: &[DisplayItem]) -> (Bounds, usize) {
+        let nothing = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let (mut bounds, mut count) = (nothing, 0);
+        let mut transforms = vec![self.transform];
+        for item in items {
+            let transform = transforms.last().copied().unwrap_or_default();
+            let mut add = |rect: [f32; 4], margin: f32| {
+                let [x, y, w, h] = rect;
+                let rect = [x - margin, y - margin, w + 2.0 * margin, h + 2.0 * margin];
+                bounds = union(bounds, self.device_bounds(transform, rect));
+                count += 1;
+            };
+            match item {
+                DisplayItem::Rect { rect, .. } | DisplayItem::Border { rect, .. } => add(*rect, 1.0),
+                DisplayItem::Text { shaped, origin: [x, y], size, .. } => {
+                    add([*x, *y, shaped.width, 0.0], 2.0 * size);
+                }
+                // Working out where a path goes is not worth it.
+                DisplayItem::Path { .. } => {
+                    bounds = union(bounds, self.whole());
+                    count += 2;
+                }
+                DisplayItem::PushTransform([a, b, c, d, e, f]) => {
+                    transforms.push(transform.pre_concat(Transform::from_row(*a, *b, *c, *d, *e, *f)));
+                }
+                DisplayItem::PushFixed => transforms.push(self.unscrolled),
+                DisplayItem::PushClip { .. } | DisplayItem::PushOpacity(_) => transforms.push(transform),
+                DisplayItem::Pop => {
+                    transforms.pop();
+                    if transforms.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        (bounds, count)
+    }
+
+    pub fn pop(&mut self) {
+        match self.undo.pop() {
+            Some(Undo::Clip) => _ = self.clips.pop(),
+            Some(Undo::Transform(transform)) => self.transform = transform,
+            Some(Undo::Alpha(alpha)) => self.alpha = alpha,
+            Some(Undo::Layer) => {
+                let Some(layer) = self.layers.pop() else { return };
+                let paint = PixmapPaint { opacity: layer.opacity, ..PixmapPaint::default() };
+                let picture = layer.pixmap.as_ref();
+                let draw = |target: &mut PixmapMut, left, top| {
+                    let (x, y) = (layer.left - left, layer.top - top);
+                    target.draw_pixmap(x, y, picture, &paint, Transform::identity(), None);
+                };
+                match self.layers.last_mut() {
+                    Some(below) => draw(&mut below.pixmap.as_mut(), below.left, below.top),
+                    None => draw(&mut self.base, 0, 0),
+                }
+            }
+            None => {}
+        }
+    }
+
+    // Drawing.
+
+    pub fn paint(&self, color: Color, anti_alias: bool) -> Paint<'static> {
+        let mut paint = Paint { anti_alias, ..Paint::default() };
+        let alpha = (f32::from(color.a) * self.alpha).round() as u8;
+        paint.set_color_rgba8(color.r, color.g, color.b, alpha);
+        paint
+    }
+
+    /// Fills a rectangle of whole device pixels.
+    pub fn fill_rect(&mut self, bounds: Bounds, paint: &Paint) {
+        let rectangular = self.clips.iter().all(|clip| clip.shape.is_none());
+        let bounds = if rectangular { intersect(bounds, self.visible()) } else { bounds };
+        self.draw(bounds, |target, [x, y], mask| {
+            let [left, top, right, bottom] = bounds;
+            if let Some(rect) = Rect::from_ltrb(left - x, top - y, right - x, bottom - y) {
+                target.fill_rect(rect, paint, Transform::identity(), mask);
+            }
+        });
+    }
+
+    pub fn fill_path(&mut self, path: &Path, paint: &Paint, rule: FillRule, transform: Transform) {
+        let b = path.bounds();
+        let rect = [b.left(), b.top(), b.width(), b.height()];
+        // Without clips, tiny-skia skips what is outside by itself.
+        let bounds = if self.clips.is_empty() {
+            self.whole()
+        } else {
+            // Edges may touch the pixels around them.
+            let [left, top, right, bottom] = self.device_bounds(transform, rect);
+            [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0]
+        };
+        self.draw(bounds, |target, [x, y], mask| {
+            target.fill_path(path, paint, rule, transform.post_translate(-x, -y), mask);
+        });
+    }
+
+    pub fn stroke_path(&mut self, path: &Path, paint: &Paint, stroke: &Stroke, transform: Transform) {
+        // Strokes reach outside their path by an amount that depends on joins.
+        self.draw(self.whole(), |target, [x, y], mask| {
+            target.stroke_path(path, paint, stroke, transform.post_translate(-x, -y), mask);
+        });
+    }
+
+    /// Calls `draw` with the current layer, its position, and a mask if one is
+    /// needed for what is within `bounds`.
+    fn draw(&mut self, bounds: Bounds, draw: impl FnOnce(&mut PixmapMut, [f32; 2], Option<&Mask>)) {
+        if is_empty(intersect(bounds, self.visible())) {
+            return;
+        }
+        let masked = self.clips.last().is_some_and(|c| !contains(c.clear, intersect(bounds, self.whole())));
+        if masked {
+            self.prepare_mask();
+        }
+        let mask = self.clips.last().and_then(|clip| clip.mask.as_ref()).filter(|_| masked);
+        let mask = mask.map(|(_, mask)| mask);
+        match self.layers.last_mut() {
+            Some(layer) => {
+                draw(&mut layer.pixmap.as_mut(), [layer.left as f32, layer.top as f32], mask);
+            }
+            None => draw(&mut self.base, [0.0, 0.0], mask),
+        }
+    }
+
+    fn prepare_mask(&mut self) {
+        let layer = self.layers.len();
+        let (width, height, x, y) = match self.layers.last() {
+            Some(l) => (l.pixmap.width(), l.pixmap.height(), l.left as f32, l.top as f32),
+            None => (self.base.width(), self.base.height(), 0.0, 0.0),
+        };
+        let current = |clip: &Clip| clip.mask.as_ref().is_some_and(|(owner, _)| *owner == layer);
+        let Some(last) = self.clips.last() else { return };
+        if current(last) {
+            return;
+        }
+        let bounds = last.bounds;
+        let shift = Transform::from_translate(-x, -y);
+        // Continue from the closest clip around this one that has a mask.
+        let start = self.clips.iter().rposition(current);
+        let mut mask = match start.and_then(|index| self.clips[index].mask.clone()) {
+            Some((_, mask)) => mask,
+            None => {
+                let Some(mut mask) = Mask::new(width, height) else { return };
+                mask.data_mut().fill(255);
+                mask
+            }
+        };
+        for clip in &self.clips[start.map_or(0, |index| index + 1)..] {
+            if let Some(shape) = &clip.shape {
+                mask.intersect_path(shape, FillRule::Winding, true, shift);
+            }
+        }
+        if let Some(rect) = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]) {
+            mask.intersect_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, shift);
+        }
+        if let Some(last) = self.clips.last_mut() {
+            last.mask = Some((layer, mask));
+        }
+    }
+}

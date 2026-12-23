@@ -4,7 +4,7 @@
 use super::calc;
 use super::{
     Align, BorderStyle, Color, Display, Distribute, FlexWrap, FontFamily, FontStyle, Length, LineHeight,
-    ListStyle, TextAlign, VerticalAlign, WhiteSpace,
+    ListStyle, Overflow, TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -32,7 +32,12 @@ pub enum Longhand {
     BorderWidth(u8),
     BorderStyle(u8),
     BorderColor(u8),
-    BorderRadius,
+    /// Corners count from the top left, clockwise.
+    BorderRadius(u8),
+    OverflowX,
+    OverflowY,
+    TextOverflow,
+    Visibility,
     Width,
     Height,
     MinWidth,
@@ -74,6 +79,11 @@ pub enum Value {
     CurrentColor,
     Display(Display),
     BorderStyle(BorderStyle),
+    /// Horizontal and vertical.
+    Radius(Length, Length),
+    Overflow(Overflow),
+    /// Any property that is either on or off.
+    Flag(bool),
     FontStyle(FontStyle),
     FontWeight(u16),
     Bolder,
@@ -147,6 +157,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
 
     let parsed = match name {
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
+        "border-radius" => border_radius(cursor),
+        "overflow" => start_and_end(cursor, &targets, overflow),
         "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
             start_and_end(cursor, &targets, length_or_auto)
         }
@@ -269,7 +281,16 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "vertical-align" => vec![Longhand::VerticalAlign],
         "white-space" => vec![Longhand::WhiteSpace],
         "list-style" | "list-style-type" => vec![Longhand::ListStyle],
-        "border-radius" => vec![Longhand::BorderRadius],
+        "border-radius" => all(Longhand::BorderRadius),
+        "border-top-left-radius" => vec![Longhand::BorderRadius(0)],
+        "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
+        "border-bottom-right-radius" => vec![Longhand::BorderRadius(2)],
+        "border-bottom-left-radius" => vec![Longhand::BorderRadius(3)],
+        "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
+        "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
+        "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
+        "text-overflow" => vec![Longhand::TextOverflow],
+        "visibility" => vec![Longhand::Visibility],
         "width" => vec![Longhand::Width],
         "height" => vec![Longhand::Height],
         "min-width" => vec![Longhand::MinWidth],
@@ -350,12 +371,24 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
         Longhand::Custom => return None,
         Longhand::Padding(_) => non_negative(&mut cursor)?,
-        Longhand::BorderRadius => {
-            // Only one radius for all corners is supported; the first wins.
-            let value = non_negative(&mut cursor)?;
-            cursor = Cursor::new(&[]);
-            value
+        Longhand::BorderRadius(_) => {
+            let horizontal = radius(&mut cursor)?;
+            cursor.skip_whitespace();
+            let vertical = if cursor.is_empty() { horizontal.clone() } else { radius(&mut cursor)? };
+            Value::Radius(horizontal, vertical)
         }
+        Longhand::OverflowX | Longhand::OverflowY => overflow(&mut cursor)?,
+        Longhand::TextOverflow => {
+            keyword(&mut cursor, &[("clip", Value::Flag(false)), ("ellipsis", Value::Flag(true))])?
+        }
+        Longhand::Visibility => keyword(
+            &mut cursor,
+            &[
+                ("visible", Value::Flag(true)),
+                ("hidden", Value::Flag(false)),
+                ("collapse", Value::Flag(false)),
+            ],
+        )?,
         Longhand::BorderWidth(_) => border_width(&mut cursor)?,
         Longhand::BorderStyle(_) => border_style(&mut cursor)?,
         Longhand::Width | Longhand::Height | Longhand::MinWidth | Longhand::MinHeight => {
@@ -448,6 +481,12 @@ fn sides(
         values.push(parse(&mut cursor)?);
         cursor.skip_whitespace();
     }
+    let values = four_sides(&values)?;
+    Some((0..4).map(property).zip(values).collect())
+}
+
+/// Repeats one to four values for the sides they leave out.
+fn four_sides<T: Clone>(values: &[T]) -> Option<Vec<T>> {
     let order = match values.len() {
         1 => [0, 0, 0, 0],
         2 => [0, 1, 0, 1],
@@ -455,7 +494,7 @@ fn sides(
         4 => [0, 1, 2, 3],
         _ => return None,
     };
-    Some((0..4).map(|side| (property(side), values[order[side as usize]].clone())).collect())
+    Some(order.map(|index| values[index].clone()).to_vec())
 }
 
 /// One value for both sides, or one for each. `targets` has the start first.
@@ -520,6 +559,45 @@ fn non_negative(cursor: &mut Cursor) -> Option<Value> {
     }
     *cursor = ahead;
     Some(Value::Length(length))
+}
+
+fn radius(cursor: &mut Cursor) -> Option<Length> {
+    match non_negative(cursor)? {
+        Value::Length(length) => Some(length),
+        _ => None,
+    }
+}
+
+/// `1px 2px / 3px`: horizontal radii, then vertical ones.
+fn border_radius(mut cursor: Cursor) -> Parsed {
+    let corners = |mut cursor: Cursor| {
+        cursor.trim();
+        let mut radii = Vec::new();
+        while !cursor.is_empty() {
+            radii.push(radius(&mut cursor)?);
+            cursor.skip_whitespace();
+        }
+        four_sides(&radii)
+    };
+    let horizontal = corners(cursor.take_until(|t| *t == Token::Delim('/')))?;
+    let vertical = if cursor.next().is_some() { corners(cursor)? } else { horizontal.clone() };
+    let pairs = horizontal.into_iter().zip(vertical).enumerate();
+    Some(pairs.map(|(i, (h, v))| (Longhand::BorderRadius(i as u8), Value::Radius(h, v))).collect())
+}
+
+fn overflow(cursor: &mut Cursor) -> Option<Value> {
+    let overflow = Value::Overflow;
+    keyword(
+        cursor,
+        &[
+            ("visible", overflow(Overflow::Visible)),
+            ("hidden", overflow(Overflow::Hidden)),
+            ("clip", overflow(Overflow::Clip)),
+            ("auto", overflow(Overflow::Auto)),
+            ("overlay", overflow(Overflow::Auto)),
+            ("scroll", overflow(Overflow::Scroll)),
+        ],
+    )
 }
 
 fn length_or_auto(cursor: &mut Cursor) -> Option<Value> {
@@ -708,7 +786,8 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
         "list-item" => Display::ListItem,
-        "block" | "flow-root" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
+        "flow-root" | "block flow-root" => Display::FlowRoot,
+        "block" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
         | "table-header-group" | "table-footer-group" | "table-caption" | "block grid" | "block flow" => {
             Display::Block
         }
@@ -732,15 +811,15 @@ fn border_style(cursor: &mut Cursor) -> Option<Value> {
         cursor,
         &[
             ("none", style(BorderStyle::None)),
-            ("hidden", style(BorderStyle::None)),
+            ("hidden", style(BorderStyle::Hidden)),
             ("solid", style(BorderStyle::Solid)),
             ("dashed", style(BorderStyle::Dashed)),
             ("dotted", style(BorderStyle::Dotted)),
             ("double", style(BorderStyle::Double)),
-            ("groove", style(BorderStyle::Solid)),
-            ("ridge", style(BorderStyle::Solid)),
-            ("inset", style(BorderStyle::Solid)),
-            ("outset", style(BorderStyle::Solid)),
+            ("groove", style(BorderStyle::Groove)),
+            ("ridge", style(BorderStyle::Ridge)),
+            ("inset", style(BorderStyle::Inset)),
+            ("outset", style(BorderStyle::Outset)),
         ],
     )
 }

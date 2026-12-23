@@ -322,6 +322,9 @@ impl Lines<'_> {
     fn finish(&mut self, chunks: Vec<Chunk>) {
         let mut pieces: Vec<Piece> = chunks.into_iter().flat_map(|c| c.pieces).collect();
         self.trim_end(&mut pieces);
+        if self.block.ellipsis {
+            self.truncate(&mut pieces);
+        }
 
         // The block's own font sets a minimum height for every line.
         let (_, mut above, mut below) = self.extent(self.block);
@@ -364,6 +367,7 @@ impl Lines<'_> {
                             height: metrics.ascent + metrics.descent,
                         },
                         border: Edges::default(),
+                        ends: [true; 2],
                         content: FragmentContent::Text { shaped, metrics },
                         children: Vec::new(),
                     });
@@ -413,6 +417,79 @@ impl Lines<'_> {
         self.contents.last_baseline = Some(baseline);
     }
 
+    /// Replaces the end of a line that is too long with an ellipsis:
+    /// <https://drafts.csswg.org/css-overflow/#text-overflow>
+    fn truncate(&self, pieces: &mut Vec<Piece>) {
+        let shaper = self.layout.shaper;
+        let advance = |piece: &Piece| match piece {
+            Piece::Text { shaped, .. } => shaped.width,
+            Piece::Atomic(atomic) => atomic.width,
+            Piece::Open { style, .. } => {
+                let edge = left_edge(style, self.width);
+                edge.margin + edge.inset
+            }
+            Piece::Close { style } => {
+                let edge = right_edge(style, self.width);
+                edge.margin + edge.inset
+            }
+        };
+        if pieces.iter().map(advance).sum::<f32>() <= self.width + 0.01 {
+            return;
+        }
+        let ellipsis = shaper.shape(&font_request(self.block), "…");
+        let limit = self.width - ellipsis.width;
+        let mut used = 0.0;
+        // The first letter or box stays, however little room there is.
+        let mut first = true;
+        let mut cut = pieces.len();
+        for (index, piece) in pieces.iter_mut().enumerate() {
+            let end = used + advance(piece);
+            match piece {
+                Piece::Text { text, shaped, style, .. } if end > limit => {
+                    let request = font_request(style);
+                    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+                    let fit =
+                        ends.partition_point(|at| used + shaper.shape(&request, &text[..*at]).width <= limit);
+                    let fit = fit.saturating_sub(1).max(usize::from(first));
+                    text.truncate(ends.get(fit).copied().unwrap_or(text.len()));
+                    *shaped = shaper.shape(&request, text);
+                    cut = index + 1;
+                    break;
+                }
+                Piece::Atomic(_) if end > limit => {
+                    cut = index + usize::from(first);
+                    break;
+                }
+                Piece::Text { text, .. } => first &= text.is_empty(),
+                Piece::Atomic(_) => first = false,
+                Piece::Open { .. } | Piece::Close { .. } => {}
+            }
+            used = end;
+        }
+        // Boxes that were open still need their end.
+        let rest = pieces.split_off(cut);
+        let mut opened = 0;
+        let ends = rest.into_iter().filter(|piece| match piece {
+            Piece::Open { .. } => {
+                opened += 1;
+                false
+            }
+            Piece::Close { .. } if opened > 0 => {
+                opened -= 1;
+                false
+            }
+            Piece::Close { .. } => true,
+            _ => false,
+        });
+        pieces.push(Piece::Text {
+            text: "…".to_owned(),
+            shaped: ellipsis,
+            node: None,
+            style: self.block.clone(),
+        });
+        pieces.extend(ends);
+    }
+
     /// Removes the spaces at the end of a line, so that alignment and
     /// underlines ignore them.
     fn trim_end(&self, pieces: &mut [Piece]) {
@@ -436,6 +513,7 @@ impl Lines<'_> {
             style: style.clone(),
             rect: Rect::default(),
             border: Edges::default(),
+            ends: [true; 2],
             content: FragmentContent::Box,
             children: Vec::new(),
         }
@@ -454,6 +532,7 @@ impl Lines<'_> {
             width: (end - open.start).max(0.0),
             height: above + below,
         };
+        fragment.ends = [open.first, last];
         fragment.border = Edges {
             left: if open.first { style.border_width.left } else { 0.0 },
             right: if last { style.border_width.right } else { 0.0 },

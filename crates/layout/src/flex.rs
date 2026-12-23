@@ -3,8 +3,7 @@
 //! The main axis is the one items follow each other along; the cross axis is
 //! the other one. Sizes here are border boxes unless they say otherwise.
 //!
-//! Known gaps: `overflow` does not lower an item's automatic minimum size, and
-//! `start` and `end` mean `flex-start` and `flex-end`.
+//! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size};
@@ -275,7 +274,8 @@ impl Layout<'_> {
             fixed => border_size(fixed),
         };
         let base = base.unwrap_or_else(|| content(Intrinsic::Max));
-        if *min_size == Size::Auto {
+        let overflow = if row { style.overflow_x } else { style.overflow_y };
+        if *min_size == Size::Auto && !overflow.scrolls() {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
             let least = content(Intrinsic::Min).min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
             main.min = main.min.max(least);

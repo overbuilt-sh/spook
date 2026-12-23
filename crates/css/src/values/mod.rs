@@ -103,6 +103,8 @@ pub enum Display {
     Block,
     Inline,
     InlineBlock,
+    /// A block that keeps floats and margins inside it.
+    FlowRoot,
     ListItem,
     Flex,
     InlineFlex,
@@ -110,13 +112,48 @@ pub enum Display {
     Contents,
 }
 
+impl Display {
+    /// What an element becomes where only blocks can be:
+    /// <https://drafts.csswg.org/css-display/#blockify>
+    pub fn blockify(self) -> Self {
+        match self {
+            Self::Inline | Self::InlineBlock => Self::Block,
+            Self::InlineFlex => Self::Flex,
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BorderStyle {
     None,
+    /// Like `none`, but wins over other borders of a table cell.
+    Hidden,
     Solid,
     Dashed,
     Dotted,
     Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+/// What happens to content that sticks out of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Clip,
+    Hidden,
+    Auto,
+    Scroll,
+}
+
+impl Overflow {
+    /// Whether scripts or the user could scroll the box.
+    pub fn scrolls(self) -> bool {
+        !matches!(self, Self::Visible | Self::Clip)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

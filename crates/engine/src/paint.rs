@@ -29,28 +29,33 @@ fn paint_fragment(
     list: &mut DisplayList,
 ) {
     let style = &fragment.style;
+    let visible = style.visible;
     let rect = fragment.rect.translate(x, y);
     let area = [rect.x, rect.y, rect.width, rect.height];
     match &fragment.content {
+        _ if !visible => {}
         FragmentContent::Box => {
-            let radius = style.border_radius.resolve(rect.width);
+            let radii = fragment.corner_radii();
             let shown = canvas.is_none() || fragment.node != canvas;
             if style.background_color.a > 0 && shown && rect.width > 0.0 && rect.height > 0.0 {
-                list.items.push(DisplayItem::Rect { rect: area, radius, color: style.background_color });
+                list.items.push(DisplayItem::Rect { rect: area, radii, color: style.background_color });
             }
-            let (widths, colors) = (fragment.border, style.border_color);
+            let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
             let widths = [widths.top, widths.right, widths.bottom, widths.left];
             if widths.iter().any(|w| *w > 0.0) {
                 list.items.push(DisplayItem::Border {
                     rect: area,
-                    radius,
+                    radii,
                     widths,
                     colors: [colors.top, colors.right, colors.bottom, colors.left],
+                    styles: [styles.top, styles.right, styles.bottom, styles.left],
                 });
             }
             if let Some(svg) = fragment.node.filter(|n| document.element(*n).is_some_and(|e| e.name == "svg"))
             {
+                list.items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
                 spook_svg::render(document, svg, area, style.color, &mut list.items);
+                list.items.push(DisplayItem::Pop);
             }
         }
         FragmentContent::Text { shaped, metrics } => {
@@ -58,7 +63,7 @@ fn paint_fragment(
             let thickness = (style.font_size / 16.0).max(1.0);
             let mut line = |y: f32| {
                 let rect = [rect.x, y, rect.width, thickness];
-                list.items.push(DisplayItem::Rect { rect, radius: 0.0, color: style.color });
+                list.items.push(DisplayItem::Rect { rect, radii: Default::default(), color: style.color });
             };
             if style.underline {
                 line(baseline + style.font_size * 0.1);
@@ -74,7 +79,18 @@ fn paint_fragment(
             });
         }
     }
+    let clip = fragment.clip();
+    if let Some(clip) = clip {
+        let rect = clip.rect.translate(x, y);
+        list.items.push(DisplayItem::PushClip {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            radii: clip.radii,
+        });
+    }
     for child in &fragment.children {
         paint_fragment(document, child, rect.x, rect.y, canvas, list);
+    }
+    if clip.is_some() {
+        list.items.push(DisplayItem::Pop);
     }
 }

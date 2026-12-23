@@ -4,7 +4,7 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: floats, positioning, grid, table layout, overflow,
+//! Known gaps: floats, positioning, grid, table layout, scrolling inside boxes,
 //! `vertical-align` and justified text.
 
 mod block;
@@ -13,7 +13,7 @@ mod flex;
 mod fragment;
 mod inline;
 
-pub use fragment::{Fragment, FragmentContent, Rect};
+pub use fragment::{Clip, Fragment, FragmentContent, Rect};
 
 use spook_css::{StyleMap, Viewport};
 use spook_dom::Document;

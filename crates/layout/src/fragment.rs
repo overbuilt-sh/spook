@@ -1,4 +1,4 @@
-use spook_css::{ComputedStyle, Edges};
+use spook_css::{ComputedStyle, Display, Edges, Overflow};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
@@ -27,6 +27,14 @@ pub enum FragmentContent {
     Text { shaped: Rc<ShapedText>, metrics: FontMetrics },
 }
 
+/// What a box lets its content show through, relative to the same point as the
+/// box's own rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub rect: Rect,
+    pub radii: [[f32; 2]; 4],
+}
+
 /// A positioned piece of a box. An inline box has one fragment per line.
 #[derive(Clone, Debug)]
 pub struct Fragment {
@@ -38,6 +46,53 @@ pub struct Fragment {
     pub rect: Rect,
     /// Borders actually present: a box split across lines loses its inner ones.
     pub border: Edges<f32>,
+    /// Whether this holds the start and the end of its box. The corners of a
+    /// box that goes on in another line are square there.
+    pub ends: [bool; 2],
     pub content: FragmentContent,
     pub children: Vec<Fragment>,
+}
+
+impl Fragment {
+    pub fn corner_radii(&self) -> [[f32; 2]; 4] {
+        let mut radii = self.style.corner_radii(self.rect.width, self.rect.height);
+        let [start, end] = self.ends;
+        for (radius, kept) in radii.iter_mut().zip([start, end, end, start]) {
+            if !kept {
+                *radius = [0.0; 2];
+            }
+        }
+        radii
+    }
+
+    /// How this box clips its content, if it does:
+    /// <https://drafts.csswg.org/css-overflow/#overflow-properties>
+    pub fn clip(&self) -> Option<Clip> {
+        let style = &self.style;
+        let applies = matches!(self.content, FragmentContent::Box) && style.display != Display::Inline;
+        if !applies || !style.clips_overflow() {
+            return None;
+        }
+        let Edges { top, right, bottom, left } = self.border;
+        let mut rect = Rect {
+            x: self.rect.x + left,
+            y: self.rect.y + top,
+            width: (self.rect.width - left - right).max(0.0),
+            height: (self.rect.height - top - bottom).max(0.0),
+        };
+        let mut radii = style.corner_radii(self.rect.width, self.rect.height);
+        let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (radius, inset) in radii.iter_mut().zip(insets) {
+            *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
+        }
+        // `clip` can leave the other axis open.
+        const FAR: f32 = 1e6;
+        if style.overflow_x == Overflow::Visible {
+            (rect.x, rect.width, radii) = (rect.x - FAR, rect.width + 2.0 * FAR, Default::default());
+        }
+        if style.overflow_y == Overflow::Visible {
+            (rect.y, rect.height, radii) = (rect.y - FAR, rect.height + 2.0 * FAR, Default::default());
+        }
+        Some(Clip { rect, radii })
+    }
 }

@@ -2,7 +2,7 @@ use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexStyle, FontFamily, FontStyle, Length, LengthPercentage,
-    LineHeight, ListStyle, Longhand, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
+    LineHeight, ListStyle, Longhand, Overflow, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
 };
 use std::rc::Rc;
 
@@ -56,6 +56,7 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub list_style: ListStyle,
+    pub visible: bool,
     // Decorations are not inherited in the spec, but they do apply to
     // descendants, which comes to the same thing for inline content.
     pub underline: bool,
@@ -63,6 +64,8 @@ pub struct ComputedStyle {
     pub(super) custom: CustomProperties,
     // Not inherited.
     pub display: Display,
+    /// Whether children become blocks, as they do in a flex container.
+    blockifies: bool,
     pub vertical_align: VerticalAlign,
     pub background_color: Color,
     pub margin: Edges<Size>,
@@ -71,7 +74,12 @@ pub struct ComputedStyle {
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
-    pub border_radius: LengthPercentage,
+    /// Horizontal and vertical, clockwise from the top left corner.
+    pub border_radius: [[LengthPercentage; 2]; 4],
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    /// Whether lines that do not fit end in an ellipsis.
+    pub ellipsis: bool,
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -102,10 +110,12 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
             list_style: ListStyle::Disc,
+            visible: true,
             underline: false,
             line_through: false,
             custom: SHARED.with(|(_, custom)| custom.clone()),
             display: Display::Inline,
+            blockifies: false,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
@@ -113,7 +123,10 @@ impl Default for ComputedStyle {
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
-            border_radius: LengthPercentage::ZERO,
+            border_radius: [const { [LengthPercentage::ZERO; 2] }; 4],
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            ellipsis: false,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -178,6 +191,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             white_space: parent.white_space,
             list_style: parent.list_style,
+            visible: parent.visible,
             underline: parent.underline,
             line_through: parent.line_through,
             custom: parent.custom.clone(),
@@ -224,11 +238,41 @@ impl ComputedStyle {
             }
         }
         for side in 0..4 {
-            if *style.border_style.side(side) == BorderStyle::None {
+            if matches!(style.border_style.get(side), BorderStyle::None | BorderStyle::Hidden) {
                 *style.border_width.side(side) = 0.0;
             }
         }
+        if parent.blockifies || root_font_size.is_none() {
+            style.display = style.display.blockify();
+        }
+        style.blockifies = match style.display {
+            Display::Flex | Display::InlineFlex => true,
+            Display::Contents => parent.blockifies,
+            _ => false,
+        };
+        // It takes both properties, and the lines may be in an anonymous block.
+        style.ellipsis &= style.overflow_x != Overflow::Visible;
+        // Scrolling in one direction rules out plain overflow in the other.
+        if style.overflow_x.scrolls() != style.overflow_y.scrolls() {
+            for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+                *overflow = match *overflow {
+                    Overflow::Visible => Overflow::Auto,
+                    Overflow::Clip => Overflow::Hidden,
+                    other => other,
+                };
+            }
+        }
         style
+    }
+
+    /// The radii of a border box of this size, as `[horizontal, vertical]`
+    /// pairs clockwise from the top left corner.
+    pub fn corner_radii(&self, width: f32, height: f32) -> [[f32; 2]; 4] {
+        self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
+    }
+
+    pub fn clips_overflow(&self) -> bool {
+        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
@@ -247,6 +291,7 @@ impl ComputedStyle {
                 | Longhand::TextAlign
                 | Longhand::WhiteSpace
                 | Longhand::ListStyle
+                | Longhand::Visibility
         );
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
@@ -332,7 +377,14 @@ impl ComputedStyle {
             (Longhand::BorderStyle(side), Value::BorderStyle(style)) => {
                 *self.border_style.side(side) = *style;
             }
-            (Longhand::BorderRadius, _) => self.border_radius = length(),
+            (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)) => {
+                self.border_radius[usize::from(corner)] =
+                    [horizontal, vertical].map(|radius| context.length(radius, font_size));
+            }
+            (Longhand::OverflowX, Value::Overflow(overflow)) => self.overflow_x = *overflow,
+            (Longhand::OverflowY, Value::Overflow(overflow)) => self.overflow_y = *overflow,
+            (Longhand::TextOverflow, Value::Flag(ellipsis)) => self.ellipsis = *ellipsis,
+            (Longhand::Visibility, Value::Flag(visible)) => self.visible = *visible,
             (Longhand::Width, _) => self.width = size(),
             (Longhand::Height, _) => self.height = size(),
             (Longhand::MinWidth, _) => self.min_width = size(),
@@ -391,7 +443,13 @@ impl ComputedStyle {
             Longhand::BorderColor(side) => {
                 *self.border_color.side(side) = *from.border_color.get(side);
             }
-            Longhand::BorderRadius => self.border_radius = from.border_radius.clone(),
+            Longhand::BorderRadius(corner) => {
+                self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();
+            }
+            Longhand::OverflowX => self.overflow_x = from.overflow_x,
+            Longhand::OverflowY => self.overflow_y = from.overflow_y,
+            Longhand::TextOverflow => self.ellipsis = from.ellipsis,
+            Longhand::Visibility => self.visible = from.visible,
             Longhand::Width => self.width = from.width.clone(),
             Longhand::Height => self.height = from.height.clone(),
             Longhand::MinWidth => self.min_width = from.min_width.clone(),

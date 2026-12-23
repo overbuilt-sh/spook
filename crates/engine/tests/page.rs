@@ -55,6 +55,36 @@ fn draws_boxes_exactly() {
     assert_eq!(pixel(&mut page, 60, 30), [250, 250, 250, 255]);
 }
 
+const CLIP: &str = "<body style='margin:0'><style>div{width:40px;height:40px} a{display:block;width:90px;height:90px;\
+    background:red}</style>";
+
+#[test]
+fn clips_overflow() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("{CLIP}<div style='overflow:hidden;border:5px solid blue'><a href=x>"), None);
+    assert_eq!(pixel(&mut page, 44, 44), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 47, 47), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 52, 20), [255; 4]);
+    assert_eq!(pixel(&mut page, 20, 52), [255; 4]);
+    page.load_html(&format!("{CLIP}<div style='overflow:hidden;border-radius:20px'><a href=x>"), None);
+    assert_eq!(pixel(&mut page, 20, 1), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 1, 1), [255; 4]);
+    page.load_html(&format!("{CLIP}<div style='overflow-x:clip'><a href=x>"), None);
+    assert_eq!(pixel(&mut page, 20, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 60, 20), [255; 4]);
+}
+
+#[test]
+fn clicks_miss_what_is_clipped() {
+    let base = Url::parse("http://127.0.0.1:1/").ok();
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("{CLIP}<div style='overflow:hidden'><a href=x>"), base.clone());
+    assert!(page.link_at(20.0, 20.0).is_some() && page.link_at(60.0, 20.0).is_none());
+    // The window takes over the clipping of the body.
+    page.load_html(&format!("{CLIP}<style>body{{overflow:hidden;height:9px}}</style><a href=x>"), base);
+    assert!(page.link_at(60.0, 60.0).is_some());
+}
+
 #[test]
 fn rejects_buffers_of_the_wrong_size() {
     let mut page = Page::new(10.0, 10.0);

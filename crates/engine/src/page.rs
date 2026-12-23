@@ -451,9 +451,10 @@ impl Shown {
 /// The deepest node at a point, preferring what is painted last.
 fn hit_test(fragment: &Fragment, x: f32, y: f32) -> Option<NodeId> {
     let (inner_x, inner_y) = (x - fragment.rect.x, y - fragment.rect.y);
+    let clipped = fragment.clip().is_some_and(|clip| !clip.rect.contains(x, y));
     // Children can stick out of their parents, so always look at them.
-    fragment
-        .children
+    let children = if clipped { &[][..] } else { &fragment.children };
+    children
         .iter()
         .rev()
         .find_map(|child| hit_test(child, inner_x, inner_y))

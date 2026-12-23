@@ -1,4 +1,4 @@
-use spook_css::Color;
+use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
 
@@ -25,20 +25,24 @@ pub struct Stroke {
     pub join: LineJoin,
 }
 
+/// `[horizontal, vertical]` corner radii, clockwise from the top left.
+pub type Radii = [[f32; 2]; 4];
+
 /// Rectangles are `[x, y, width, height]` in CSS pixels.
 #[derive(Clone, Debug)]
 pub enum DisplayItem {
     Rect {
         rect: [f32; 4],
-        radius: f32,
+        radii: Radii,
         color: Color,
     },
-    /// Widths and colors are top, right, bottom, left.
+    /// Widths, colors and styles are top, right, bottom, left.
     Border {
         rect: [f32; 4],
-        radius: f32,
+        radii: Radii,
         widths: [f32; 4],
         colors: [Color; 4],
+        styles: [BorderStyle; 4],
     },
     /// `origin` is the start of the baseline.
     Text {
@@ -55,6 +59,18 @@ pub enum DisplayItem {
         even_odd: bool,
         stroke: Option<Stroke>,
     },
+    /// Shows only what is inside a rectangle, until the matching [`Self::Pop`].
+    PushClip {
+        rect: [f32; 4],
+        radii: Radii,
+    },
+    /// Draws what follows as one picture that is then made see-through.
+    PushOpacity(f32),
+    /// Applies a transform to the coordinates that follow.
+    PushTransform([f32; 6]),
+    /// Stops scrolling what follows with the page.
+    PushFixed,
+    Pop,
 }
 
 #[derive(Clone, Debug, Default)]

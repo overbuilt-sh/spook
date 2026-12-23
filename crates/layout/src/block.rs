@@ -3,7 +3,7 @@
 use crate::boxes::{BoxContent, BoxNode};
 use crate::inline::font_request;
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{ComputedStyle, Edges, FlexWrap, Size, Viewport};
+use spook_css::{ComputedStyle, Display, Edges, FlexWrap, Size, Viewport};
 use spook_text::TextShaper;
 use std::cell::{Cell, RefCell};
 
@@ -210,16 +210,13 @@ impl Layout<'_> {
             contents.fragments.push(self.marker(marker, style, inset.left, first_baseline));
         }
         LaidOut {
-            empty: !isolated
-                && !matches!(node.content, BoxContent::Flex(_))
-                && height == 0.0
-                && vertical == 0.0
-                && contents.first_baseline.is_none(),
+            empty: !isolated && height == 0.0 && vertical == 0.0 && contents.first_baseline.is_none(),
             fragment: Fragment {
                 node: node.node,
                 style: style.clone(),
                 rect: Rect { x: 0.0, y: 0.0, width: width + horizontal, height: height + vertical },
                 border,
+                ends: [true; 2],
                 content: FragmentContent::Box,
                 children: contents.fragments,
             },
@@ -247,7 +244,8 @@ impl Layout<'_> {
         // Whether anything so far separates `pending` from the parent's top.
         let mut at_top = true;
         for block in blocks {
-            let mut laid = self.block(block, Space::new(width, height, Sizing::Stretch, false));
+            let isolated = establishes_context(&block.style);
+            let mut laid = self.block(block, Space::new(width, height, Sizing::Stretch, isolated));
             pending = pending.join(laid.top);
             let offset = if at_top && outer_top.is_some() { 0.0 } else { pending.resolve() };
             laid.fragment.rect.x = laid.margin.left;
@@ -299,6 +297,7 @@ impl Layout<'_> {
                 height: metrics.ascent + metrics.descent,
             },
             border: Edges::default(),
+            ends: [true; 2],
             content: FragmentContent::Text { shaped, metrics },
             children: Vec::new(),
         }
@@ -361,6 +360,14 @@ impl Layout<'_> {
             .max(specified(&style.min_width).unwrap_or(0.0));
         width + inset + margin.left + margin.right
     }
+}
+
+/// Whether a box keeps its children's margins inside it:
+/// <https://drafts.csswg.org/css-display/#block-formatting-context>
+fn establishes_context(style: &ComputedStyle) -> bool {
+    !matches!(style.display, Display::Block | Display::ListItem | Display::Inline)
+        || style.overflow_x.scrolls()
+        || style.overflow_y.scrolls()
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a
