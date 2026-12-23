@@ -1,5 +1,52 @@
 use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector};
 use spook_dom::{Document, Element, NodeId};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Deref;
+
+/// A document that remembers where elements are among their siblings.
+pub struct Tree<'a> {
+    document: &'a Document,
+    positions: RefCell<HashMap<(NodeId, bool, bool), i64>>,
+}
+
+impl Deref for Tree<'_> {
+    type Target = Document;
+
+    fn deref(&self) -> &Document {
+        self.document
+    }
+}
+
+impl<'a> Tree<'a> {
+    pub fn new(document: &'a Document) -> Self {
+        Self { document, positions: RefCell::default() }
+    }
+
+    /// Counts from one, from either end, and maybe only elements of the same
+    /// type.
+    fn position(&self, id: NodeId, from_end: bool, of_type: bool) -> i64 {
+        let mut positions = self.positions.borrow_mut();
+        let name = |id: NodeId| self.element(id).map(|element| &element.name);
+        let (own, mut uncounted) = (name(id), Vec::new());
+        let (mut next, mut count) = (Some(id), 0);
+        while let Some(sibling) = next {
+            if !of_type || name(sibling) == own {
+                if let Some(known) = positions.get(&(sibling, from_end, of_type)) {
+                    count = *known;
+                    break;
+                }
+                uncounted.push(sibling);
+            }
+            next = if from_end { self.next_element(sibling) } else { self.previous_element(sibling) };
+        }
+        for sibling in uncounted.into_iter().rev() {
+            count += 1;
+            positions.insert((sibling, from_end, of_type), count);
+        }
+        count
+    }
+}
 
 /// Why a match failed, so that callers stop retrying when no other ancestor or
 /// sibling could succeed. This keeps matching linear in the depth of the tree
@@ -15,12 +62,12 @@ enum Outcome {
     NoAncestor,
 }
 
-pub fn matches(selector: &Selector, document: &Document, id: NodeId) -> bool {
+pub fn matches(selector: &Selector, document: &Tree, id: NodeId) -> bool {
     matches_compound(&selector.subject, document, id)
         && match_ancestry(&selector.ancestry, document, id) == Outcome::Matched
 }
 
-fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Document, id: NodeId) -> Outcome {
+fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Tree, id: NodeId) -> Outcome {
     let Some(((combinator, compound), rest)) = ancestry.split_first() else {
         return Outcome::Matched;
     };
@@ -47,7 +94,7 @@ fn match_ancestry(ancestry: &[(Combinator, Compound)], document: &Document, id: 
     }
 }
 
-fn matches_compound(compound: &Compound, document: &Document, id: NodeId) -> bool {
+fn matches_compound(compound: &Compound, document: &Tree, id: NodeId) -> bool {
     let Some(element) = document.element(id) else { return false };
     compound.tag.as_ref().is_none_or(|t| *t == element.name)
         && compound.ids.iter().all(|i| element.attr("id") == Some(i))
@@ -77,7 +124,7 @@ fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
     }
 }
 
-fn matches_pseudo(pseudo: &PseudoClass, document: &Document, id: NodeId, element: &Element) -> bool {
+fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &Element) -> bool {
     match pseudo {
         PseudoClass::Never => false,
         PseudoClass::Lang(ranges) => {
@@ -93,14 +140,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Document, id: NodeId, element
             document.previous_element(id).is_none() && document.next_element(id).is_none()
         }
         PseudoClass::Nth { a, b, from_end, of_type } => {
-            let step = |n: &NodeId| {
-                if *from_end { document.next_element(*n) } else { document.previous_element(*n) }
-            };
-            let siblings = std::iter::successors(step(&id), step);
-            let index = 1 + siblings
-                .filter(|n| !of_type || document.element(*n).is_some_and(|e| e.name == element.name))
-                .count() as i64;
-            let (a, offset) = (i64::from(*a), index - i64::from(*b));
+            let (a, offset) = (i64::from(*a), document.position(id, *from_end, *of_type) - i64::from(*b));
             if a == 0 { offset == 0 } else { offset % a == 0 && offset / a >= 0 }
         }
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),

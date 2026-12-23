@@ -43,6 +43,11 @@ pub fn hints(element: &Element) -> Vec<Declaration> {
             "bgcolor" if is_cell || matches!(tag, "body" | "table" | "tr" | "thead" | "tbody" | "tfoot") => {
                 color(&mut css, "background-color", value)
             }
+            // Quoted as a whole, so nothing in it can end the string.
+            "background" if tag == "body" || tag == "table" || is_cell => {
+                let address = value.replace(['"', '\\', '\n', '\r', '\u{c}'], "");
+                write!(css, "background-image:url(\"{address}\");")
+            }
             "text" if tag == "body" => color(&mut css, "color", value),
             "color" if tag == "font" => color(&mut css, "color", value),
             "align" => {

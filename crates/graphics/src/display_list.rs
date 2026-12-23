@@ -1,4 +1,4 @@
-use crate::Bitmap;
+use crate::{Bitmap, Gradient};
 use spook_css::{BorderStyle, Color};
 use spook_text::{OutlineCommand, ShapedText};
 use std::rc::Rc;
@@ -30,6 +30,30 @@ pub struct Stroke {
 /// `[horizontal, vertical]` corner radii, clockwise from the top left.
 pub type Radii = [[f32; 2]; 4];
 
+/// Some text on one line. `origin` is the start of the baseline.
+#[derive(Clone, Debug)]
+pub struct TextRun {
+    pub shaped: Rc<ShapedText>,
+    pub origin: [f32; 2],
+    pub size: f32,
+}
+
+/// How copies of a picture are laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tiling {
+    /// Where one of them goes.
+    pub tile: [f32; 4],
+    /// The space between two.
+    pub gap: [f32; 2],
+}
+
+impl Tiling {
+    /// A single copy.
+    pub fn once(tile: [f32; 4]) -> Self {
+        Self { tile, gap: [0.0; 2] }
+    }
+}
+
 /// Rectangles are `[x, y, width, height]` in CSS pixels.
 #[derive(Clone)]
 pub enum DisplayItem {
@@ -52,6 +76,17 @@ pub enum DisplayItem {
         origin: [f32; 2],
         size: f32,
         color: Color,
+        /// How soft the edges are, as for shadows.
+        blur: f32,
+    },
+    /// The shadow of `shape`, which shows only outside of `edge`. An inset one
+    /// is around `shape` instead and shows only inside of `edge`.
+    Shadow {
+        shape: ([f32; 4], Radii),
+        edge: ([f32; 4], Radii),
+        color: Color,
+        blur: f32,
+        inset: bool,
     },
     /// `transform` is `[a, b, c, d, e, f]`, from the path's units to CSS pixels.
     Path {
@@ -61,17 +96,31 @@ pub enum DisplayItem {
         even_odd: bool,
         stroke: Option<Stroke>,
     },
-    /// Fills `rect` with copies of a picture. `tile` is where one of them goes.
+    /// Fills `rect` with copies of a picture.
     Image {
         bitmap: Arc<Bitmap>,
         rect: [f32; 4],
-        tile: [f32; 4],
+        tiling: Tiling,
+    },
+    /// The same for a gradient, whose points are relative to a copy.
+    Gradient {
+        gradient: Rc<Gradient>,
+        rect: [f32; 4],
+        tiling: Tiling,
+    },
+    /// The same for a small drawing, whose points are too.
+    Drawing {
+        items: Rc<[DisplayItem]>,
+        rect: [f32; 4],
+        tiling: Tiling,
     },
     /// Shows only what is inside a rectangle, until the matching [`Self::Pop`].
     PushClip {
         rect: [f32; 4],
         radii: Radii,
     },
+    /// The same, but shows only what is inside the letters of a text.
+    PushClipText(Rc<[TextRun]>),
     /// Draws what follows as one picture that is then made see-through.
     PushOpacity(f32),
     /// Applies a transform to the coordinates that follow.

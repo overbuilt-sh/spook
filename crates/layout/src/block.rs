@@ -5,7 +5,7 @@ use crate::floats::Flow;
 use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
-use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, Viewport};
+use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, TextAlign, Viewport};
 use spook_text::TextShaper;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -226,7 +226,8 @@ impl Layout<'_> {
             BoxContent::Blocks(blocks) => {
                 let open_top = !isolated && inset.top == 0.0;
                 let open_bottom = !isolated && inset.bottom == 0.0 && fixed_height.is_none();
-                self.stack(blocks, width, height_basis, open_top, open_bottom.then_some(&mut bottom), flow)
+                let bottom = open_bottom.then_some(&mut bottom);
+                self.stack(blocks, style, (width, height_basis), open_top, bottom, flow)
             }
         };
         if isolated {
@@ -384,8 +385,8 @@ impl Layout<'_> {
     fn stack(
         &self,
         blocks: &[Rc<BoxNode>],
-        width: f32,
-        height: Option<f32>,
+        parent: &ComputedStyle,
+        (width, height): (f32, Option<f32>),
         open_top: bool,
         outer_bottom: Option<&mut MarginStrut>,
         flow: &mut Flow,
@@ -399,7 +400,18 @@ impl Layout<'_> {
             let style = &block.style;
             let here = if at_top { y } else { y + pending.resolve() };
             if style.position.leaves_flow() {
-                let place = Rect { x: 0.0, y: here, width, height: 0.0 };
+                let mut place = Rect { x: 0.0, y: here, width, height: 0.0 };
+                if style.was_inline {
+                    // It goes where an empty line would start.
+                    let (left, right) = flow.free(here, 0.0, width);
+                    let part = match parent.text_align {
+                        TextAlign::Center => 0.5,
+                        TextAlign::End => 1.0,
+                        TextAlign::Start | TextAlign::Justify => 0.0,
+                    };
+                    place.x = left + (right - left).max(0.0) * part;
+                    place.width = 0.0;
+                }
                 contents.fragments.push(placeholder(block, place, [0.0; 2]));
                 continue;
             }

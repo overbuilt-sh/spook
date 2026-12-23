@@ -88,6 +88,22 @@ impl Fragment {
         self.rect = self.rect.translate(x, y);
     }
 
+    fn is_replaced(&self) -> bool {
+        matches!(self.content, FragmentContent::Replaced { .. })
+    }
+
+    /// Whether this is painted as a unit, with its own order of layers.
+    pub fn is_stacking_context(&self) -> bool {
+        self.style.is_stacking_context() || (self.is_replaced() && self.style.is_transformed())
+    }
+
+    /// The transform of the box and what is in it, around its top left corner.
+    pub fn transform(&self) -> Option<[f32; 6]> {
+        let transform = self.style.transform.as_ref()?;
+        let is_box = matches!(self.content, FragmentContent::Box) && self.style.display != Display::Inline;
+        (is_box || self.is_replaced()).then(|| transform.matrix(self.rect.width, self.rect.height))
+    }
+
     pub fn corner_radii(&self) -> [[f32; 2]; 4] {
         let mut radii = self.style.corner_radii(self.rect.width, self.rect.height);
         let [start, end] = self.ends;

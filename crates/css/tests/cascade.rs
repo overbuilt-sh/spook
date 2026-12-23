@@ -354,3 +354,57 @@ fn languages() {
     assert_eq!(color("p:lang('*-ch'){color:red}"), RED);
     assert_eq!(color(":lang(d){color:red}"), Color::BLACK);
 }
+
+#[test]
+fn color_spaces() {
+    let color = |css: &str| Color::from_css(css);
+    assert_eq!(color("oklch(51.975% 0.17686 142.495)"), Some(GREEN));
+    assert_eq!(color("lab(46.2775% -47.5621 48.5837)"), Some(GREEN));
+    assert_eq!(color("color(display-p3 0.21604 0.49418 0.13151)"), Some(GREEN));
+    assert_eq!(color("hwb(120 0% 49.8039%)"), Some(GREEN));
+    assert_eq!(color("color-mix(in srgb, red, blue 25%)"), Some(Color::rgb(191, 0, 64)));
+    assert_eq!(color("rgb(from red g calc(r / 2) b)"), Some(Color::rgb(0, 128, 0)));
+    assert_eq!(color("color-mix(in hsl longer hue, red, lime)"), Some(Color::rgb(0, 0, 255)));
+    assert_eq!(color("rgb(255, 0, 0%)"), None);
+    assert_eq!(color("oklch(1, 2, 3)"), None);
+    assert_eq!(
+        style_of("p{color:color-mix(in srgb,currentcolor,red)}", "<div style=color:#00f><p id=t>").color,
+        Color::rgb(128, 0, 128)
+    );
+    // Deeply nested colors are refused rather than followed.
+    assert_eq!(color(&format!("{}red", "color-mix(in lab,red,".repeat(9999))), None);
+}
+
+#[test]
+fn backgrounds() {
+    let background = |css: &str| style_of(&format!("#t{{background:{css}}}"), "<p id=t>").background.clone();
+    let layers =
+        background("url(a) right 10px top/cover no-repeat, linear-gradient(red, blue) content-box red");
+    let first = layers.layer(0).unwrap();
+    assert_eq!([first.at[0].resolve(50.0), first.at[1].resolve(50.0)], [40.0, 0.0]);
+    assert_eq!((first.repeat, first.size), ([background::Repeat::No; 2], &background::BackgroundSize::Cover));
+    assert_eq!(layers.color_clip(), background::BoxArea::Content);
+    // A color is only allowed in the last layer.
+    assert!(!background("red, url(a)").is_visible());
+    assert!(!background("linear-gradient(red, 10%)").is_visible());
+}
+
+#[test]
+fn transforms() {
+    let matrix = |css: &str| {
+        let style = style_of(&format!("#t{{{css}}}"), "<p id=t>");
+        style.transform.as_ref().map(|transform| transform.matrix(100.0, 50.0))
+    };
+    assert_eq!(matrix("translate:10px 50%"), Some([1.0, 0.0, 0.0, 1.0, 10.0, 25.0]));
+    assert_eq!(matrix("transform:rotate(90deg);transform-origin:0 0"), Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+    assert_eq!(matrix("transform:scale(2) translateX(5px)"), Some([2.0, 0.0, 0.0, 2.0, -40.0, -25.0]));
+    assert_eq!(matrix("transform:rotateY(180deg);backface-visibility:hidden"), Some([0.0; 6]));
+    assert_eq!(matrix("transform:scale(2,)"), None);
+}
+
+#[test]
+fn positions_among_siblings() {
+    let color = |css: &str| style_of(css, "<b></b><p></p><p id=t></p><b></b><p></p><p></p>").color;
+    assert_eq!(color("p:nth-child(3):nth-last-child(4):nth-of-type(2):nth-last-of-type(3){color:red}"), RED);
+    assert_eq!(color("p:nth-child(2){color:red}"), Color::BLACK);
+}

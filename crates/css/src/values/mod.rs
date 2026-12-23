@@ -1,11 +1,15 @@
 //! Specified values and the properties they belong to.
 
+pub mod background;
 mod calc;
 mod color;
+pub mod color_space;
 pub mod content;
 pub mod counter_style;
 pub mod grid;
+pub mod image;
 mod property;
+pub mod transform;
 
 pub use color::Color;
 pub use property::{Declaration, Longhand, Unparsed, Value, parse_property, wide_keyword};

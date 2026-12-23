@@ -1,7 +1,11 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
+use crate::syntax::{Cursor, Token};
+use crate::values::background::{BackgroundSize, BackgroundStyle, LayerValues, Shadow, ShadowValue};
 use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
+use crate::values::image::ObjectFit;
+use crate::values::transform::TransformStyle;
 use crate::values::{
     BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
     LengthPercentage, LineHeight, ListStyle, Longhand, Overflow, Position, Size, TextAlign, Value,
@@ -72,6 +76,7 @@ pub struct ComputedStyle {
     // descendants, which comes to the same thing for inline content.
     pub underline: bool,
     pub line_through: bool,
+    pub text_shadows: Option<Rc<[Shadow]>>,
     pub(super) custom: CustomProperties,
     // Not inherited.
     pub display: Display,
@@ -92,6 +97,17 @@ pub struct ComputedStyle {
     pub clear: Clear,
     pub vertical_align: VerticalAlign,
     pub background_color: Color,
+    pub background: Rc<BackgroundStyle>,
+    pub object_fit: ObjectFit,
+    /// `None` is the center.
+    pub object_position: Option<Rc<[LengthPercentage; 2]>>,
+    /// From the topmost to the lowest.
+    pub shadows: Option<Rc<[Shadow]>>,
+    pub outline: Option<Rc<Outline>>,
+    pub transform: Option<Rc<TransformStyle>>,
+    /// Whether `isolation` or `will-change` asks for a stacking context.
+    pub isolated: bool,
+    pub will_change: WillChange,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
     /// Zero wherever the border style is `none`.
@@ -130,6 +146,31 @@ pub struct Parts {
     pub first_letter: Option<Rc<ComputedStyle>>,
 }
 
+/// A line around a box that takes up no space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub width: f32,
+    pub style: BorderStyle,
+    /// `None` is the color of the text.
+    pub color: Option<Color>,
+    pub offset: f32,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self { width: MEDIUM_BORDER, style: BorderStyle::None, color: None, offset: 0.0 }
+    }
+}
+
+/// What changes that are announced to come already do to a box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WillChange {
+    pub stacks: bool,
+    pub contains: bool,
+    /// Like any `z-index` other than `auto`.
+    pub z_index: bool,
+}
+
 /// Parts of the initial style that would otherwise be allocated for every
 /// element.
 #[derive(Clone)]
@@ -137,6 +178,7 @@ struct Shared {
     font_family: Rc<[FontFamily]>,
     custom: CustomProperties,
     grid: Rc<GridStyle>,
+    background: Rc<BackgroundStyle>,
     generated: Rc<GeneratedStyle>,
     disc: Rc<str>,
 }
@@ -146,6 +188,7 @@ thread_local! {
         font_family: Rc::new([FontFamily::Serif]),
         custom: Rc::default(),
         grid: Rc::default(),
+        background: Rc::default(),
         generated: Rc::default(),
         disc: "disc".into(),
     };
@@ -153,7 +196,7 @@ thread_local! {
 
 impl Default for ComputedStyle {
     fn default() -> Self {
-        let Shared { font_family, custom, grid, generated, disc } = SHARED.with(Clone::clone);
+        let Shared { font_family, custom, grid, background, generated, disc } = SHARED.with(Clone::clone);
         Self {
             color: Color::BLACK,
             font_size: 16.0,
@@ -172,6 +215,7 @@ impl Default for ComputedStyle {
             pointer_events: true,
             underline: false,
             line_through: false,
+            text_shadows: None,
             custom,
             display: Display::Inline,
             blockifies: false,
@@ -185,6 +229,14 @@ impl Default for ComputedStyle {
             clear: Clear::default(),
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
+            background,
+            object_fit: ObjectFit::Fill,
+            object_position: None,
+            shadows: None,
+            outline: None,
+            transform: None,
+            isolated: false,
+            will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
             border_width: Edges::all(0.0),
@@ -291,6 +343,7 @@ impl ComputedStyle {
             pointer_events: parent.pointer_events,
             underline: parent.underline,
             line_through: parent.line_through,
+            text_shadows: parent.text_shadows.clone(),
             custom: parent.custom.clone(),
             ..Self::default()
         }
@@ -403,6 +456,10 @@ impl ComputedStyle {
         self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
     }
 
+    fn outline(&self) -> Outline {
+        self.outline.as_deref().copied().unwrap_or_default()
+    }
+
     pub fn clips_overflow(&self) -> bool {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
@@ -411,8 +468,12 @@ impl ComputedStyle {
     /// <https://drafts.csswg.org/css-position/#stacking-context>
     pub fn is_stacking_context(&self) -> bool {
         self.opacity < 1.0
+            || self.isolated
+            || self.will_change.stacks
+            || self.contains_fixed()
             || matches!(self.position, Position::Fixed | Position::Sticky)
-            || (self.z_index.is_some() && (self.position != Position::Static || self.is_item))
+            || ((self.z_index.is_some() || self.will_change.z_index)
+                && (self.position != Position::Static || self.is_item))
     }
 
     /// Whether absolutely positioned descendants are placed relative to this.
@@ -422,7 +483,13 @@ impl ComputedStyle {
 
     /// The same for `position: fixed`.
     pub fn contains_fixed(&self) -> bool {
-        false
+        (self.is_transformed() || self.will_change.contains) && self.display != Display::Inline
+    }
+
+    /// Whether any transform applies. Inline boxes other than pictures ignore
+    /// them.
+    pub fn is_transformed(&self) -> bool {
+        self.transform.as_ref().is_some_and(|transform| !transform.is_none())
     }
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
@@ -447,6 +514,7 @@ impl ComputedStyle {
                 | Longhand::Visibility
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
+                | Longhand::TextShadow
         );
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
@@ -478,10 +546,12 @@ impl ComputedStyle {
         };
         let color = || match value {
             Value::Color(color) => *color,
+            Value::MixedColor(tokens) => mixed(tokens, self.color),
             _ => self.color,
         };
         match (property, value) {
             (Longhand::Color, Value::Color(color)) => self.color = *color,
+            (Longhand::Color, Value::MixedColor(tokens)) => self.color = mixed(tokens, context.parent.color),
             (Longhand::Color, _) => self.color = context.parent.color,
             (Longhand::BackgroundColor, _) => self.background_color = color(),
             (Longhand::BorderColor(side), _) => *self.border_color.side(side) = color(),
@@ -568,6 +638,99 @@ impl ComputedStyle {
             }
             (Longhand::Clip, _) => self.clip = None,
             (Longhand::Opacity, Value::Number(n)) => self.opacity = n.clamp(0.0, 1.0),
+            (Longhand::BackgroundImage, Value::Layers(values))
+                if let LayerValues::Images(list) = &**values =>
+            {
+                let current = self.color;
+                self.background_mut().images =
+                    list.iter().map(|image| image.map(current, &|l| context.length(l, font_size))).collect();
+            }
+            (Longhand::BackgroundX | Longhand::BackgroundY, Value::Layers(values))
+                if let LayerValues::Offsets(list) = &**values =>
+            {
+                let list = list.iter().map(|l| context.length(l, font_size)).collect();
+                let background = self.background_mut();
+                *(if property == Longhand::BackgroundX { &mut background.x } else { &mut background.y }) =
+                    list;
+            }
+            (Longhand::BackgroundSize, Value::Layers(values)) if let LayerValues::Sizes(list) = &**values => {
+                let size = |size: &BackgroundSize<Length>| match size {
+                    BackgroundSize::Cover => BackgroundSize::Cover,
+                    BackgroundSize::Contain => BackgroundSize::Contain,
+                    BackgroundSize::Sizes(sizes) => BackgroundSize::Sizes(
+                        sizes.each_ref().map(|size| size.as_ref().map(|l| context.length(l, font_size))),
+                    ),
+                };
+                self.background_mut().sizes = list.iter().map(size).collect();
+            }
+            (Longhand::BackgroundRepeat, Value::Layers(values))
+                if let LayerValues::Repeats(list) = &**values =>
+            {
+                self.background_mut().repeats.clone_from(list);
+            }
+            (Longhand::BackgroundAttachment, Value::Layers(values))
+                if let LayerValues::Fixed(list) = &**values =>
+            {
+                self.background_mut().fixed.clone_from(list);
+            }
+            (Longhand::BackgroundOrigin, Value::Layers(values))
+                if let LayerValues::Areas(list) = &**values =>
+            {
+                self.background_mut().origins.clone_from(list);
+            }
+            (Longhand::BackgroundClip, Value::Layers(values)) if let LayerValues::Areas(list) = &**values => {
+                self.background_mut().clips.clone_from(list);
+            }
+            (Longhand::BoxShadow | Longhand::TextShadow, Value::Shadows(list)) => {
+                let shadow = |shadow: &ShadowValue| {
+                    let [x, y, blur, spread] =
+                        shadow.lengths.each_ref().map(|l| context.length(l, font_size).resolve(0.0));
+                    Shadow {
+                        color: shadow.color,
+                        offset: [x, y],
+                        blur: blur.max(0.0),
+                        spread,
+                        inset: shadow.inset,
+                    }
+                };
+                let shadows = (!list.is_empty()).then(|| list.iter().map(shadow).collect());
+                if property == Longhand::BoxShadow {
+                    self.shadows = shadows;
+                } else {
+                    self.text_shadows = shadows;
+                }
+            }
+            (Longhand::ObjectFit, Value::ObjectFit(fit)) => self.object_fit = *fit,
+            (Longhand::ObjectPosition, Value::ObjectPosition(at)) => {
+                self.object_position = Some(at.each_ref().map(|l| context.length(l, font_size)).into());
+            }
+            (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
+            (Longhand::OutlineStyle, Value::BorderStyle(style)) => self.outline_mut().style = *style,
+            (Longhand::OutlineColor, _) => {
+                self.outline_mut().color = (*value != Value::CurrentColor).then(color);
+            }
+            (Longhand::OutlineOffset, _) => self.outline_mut().offset = length().resolve(0.0),
+            (Longhand::Transform, Value::Transforms(list)) => {
+                self.transform_mut().list =
+                    list.iter().map(|t| t.map(&|l| context.length(l, font_size))).collect();
+            }
+            (Longhand::TransformOrigin, Value::TransformOrigin(at)) => {
+                self.transform_mut().origin = at.each_ref().map(|l| context.length(l, font_size));
+            }
+            (Longhand::Translate | Longhand::Rotate | Longhand::Scale, Value::Transform(value)) => {
+                let value = value.as_ref().map(|t| t.map(&|l| context.length(l, font_size)));
+                let transform = self.transform_mut();
+                match property {
+                    Longhand::Translate => transform.translate = value,
+                    Longhand::Rotate => transform.rotate = value,
+                    _ => transform.scale = value,
+                }
+            }
+            (Longhand::BackfaceVisibility, Value::Flag(shown)) => self.transform_mut().backface = *shown,
+            (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
+            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index }) => {
+                self.will_change = WillChange { stacks: *stacks, contains: *contains, z_index: *z_index };
+            }
             (Longhand::PointerEvents, Value::Flag(on)) => self.pointer_events = *on,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
@@ -624,6 +787,18 @@ impl ComputedStyle {
             // The parser never pairs a property with another property's value.
             _ => debug_assert!(false, "{property:?} cannot be {value:?}"),
         }
+    }
+
+    fn background_mut(&mut self) -> &mut BackgroundStyle {
+        Rc::make_mut(&mut self.background)
+    }
+
+    fn outline_mut(&mut self) -> &mut Outline {
+        Rc::make_mut(self.outline.get_or_insert_default())
+    }
+
+    fn transform_mut(&mut self) -> &mut TransformStyle {
+        Rc::make_mut(self.transform.get_or_insert_default())
     }
 
     fn generated_mut(&mut self) -> &mut GeneratedStyle {
@@ -683,6 +858,45 @@ impl ComputedStyle {
             Longhand::ZIndex => self.z_index = from.z_index,
             Longhand::Clip => self.clip = from.clip.clone(),
             Longhand::Opacity => self.opacity = from.opacity,
+            Longhand::BackgroundImage => {
+                self.background_mut().images.clone_from(&from.background.images);
+            }
+            Longhand::BackgroundX => self.background_mut().x.clone_from(&from.background.x),
+            Longhand::BackgroundY => self.background_mut().y.clone_from(&from.background.y),
+            Longhand::BackgroundSize => self.background_mut().sizes.clone_from(&from.background.sizes),
+            Longhand::BackgroundRepeat => {
+                self.background_mut().repeats.clone_from(&from.background.repeats);
+            }
+            Longhand::BackgroundAttachment => self.background_mut().fixed.clone_from(&from.background.fixed),
+            Longhand::BackgroundOrigin => self.background_mut().origins.clone_from(&from.background.origins),
+            Longhand::BackgroundClip => self.background_mut().clips.clone_from(&from.background.clips),
+            Longhand::ObjectFit => self.object_fit = from.object_fit,
+            Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
+            Longhand::BoxShadow => self.shadows = from.shadows.clone(),
+            Longhand::TextShadow => self.text_shadows = from.text_shadows.clone(),
+            Longhand::OutlineWidth => self.outline_mut().width = from.outline().width,
+            Longhand::OutlineStyle => self.outline_mut().style = from.outline().style,
+            Longhand::OutlineColor => self.outline_mut().color = from.outline().color,
+            Longhand::OutlineOffset => self.outline_mut().offset = from.outline().offset,
+            Longhand::Transform
+            | Longhand::TransformOrigin
+            | Longhand::Translate
+            | Longhand::Rotate
+            | Longhand::Scale
+            | Longhand::BackfaceVisibility => {
+                let from = from.transform.as_deref().cloned().unwrap_or_default();
+                let to = self.transform_mut();
+                match property {
+                    Longhand::Transform => to.list = from.list,
+                    Longhand::TransformOrigin => to.origin = from.origin,
+                    Longhand::Translate => to.translate = from.translate,
+                    Longhand::Rotate => to.rotate = from.rotate,
+                    Longhand::Scale => to.scale = from.scale,
+                    _ => to.backface = from.backface,
+                }
+            }
+            Longhand::Isolation => self.isolated = from.isolated,
+            Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::Float => self.float = from.float,
             Longhand::Clear => self.clear = from.clear,
@@ -725,6 +939,11 @@ impl ComputedStyle {
             }
         }
     }
+}
+
+/// A color that is made from the current one.
+fn mixed(tokens: &[Token], current: Color) -> Color {
+    Color::parse_with(&mut Cursor::new(tokens), current).unwrap_or(current)
 }
 
 /// Edges count as in [`Longhand::GridLine`].

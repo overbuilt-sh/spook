@@ -4,8 +4,7 @@
 //! <https://drafts.csswg.org/css-flexbox/>,
 //! <https://drafts.csswg.org/css-inline/>, <https://drafts.csswg.org/css-text/>
 //!
-//! Known gaps: table layout, scrolling inside boxes,
-//! and right-to-left text.
+//! Known gaps: table layout, scrolling inside boxes, and right-to-left text.
 
 mod block;
 mod boxes;

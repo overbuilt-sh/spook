@@ -4,7 +4,7 @@ use super::{ComputedStyle, FontUnits};
 
 use super::CounterStyles;
 use super::computed::Parts;
-use crate::selectors::{Compound, PseudoElement, Selector, Specificity, matches};
+use crate::selectors::{Compound, PseudoElement, Selector, Specificity, Tree, matches};
 use crate::syntax::{CounterStyleRule, MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
 use crate::values::{Declaration, Longhand, Value};
 use spook_dom::{Document, Element, NodeId};
@@ -29,7 +29,7 @@ enum Origin {
 
 /// What styling any element needs to know.
 struct Context<'a> {
-    document: &'a Document,
+    document: &'a Tree<'a>,
     viewport: Viewport,
     /// Whether each rule's media queries match.
     active: Vec<bool>,
@@ -193,7 +193,13 @@ impl StyleEngine {
     pub fn style(&self, document: &Document, viewport: Viewport, units: FontUnits) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
-        let context = Context { document, viewport, active, substitutions: Substitutions::default(), units };
+        let context = Context {
+            document: &Tree::new(document),
+            viewport,
+            active,
+            substitutions: Substitutions::default(),
+            units,
+        };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
         let mut root_font_size = None;

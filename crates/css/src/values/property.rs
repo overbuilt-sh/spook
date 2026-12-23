@@ -1,10 +1,13 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
+use super::background::{self, LayerValues, ShadowValue};
 use super::calc;
 use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::grid::{self, Areas, GridLine, Template, Track};
+use super::image::{self, ObjectFit};
+use super::transform::{self, Transform};
 use super::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
     LineHeight, ListStyle, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
@@ -20,6 +23,16 @@ pub enum Longhand {
     Display,
     Color,
     BackgroundColor,
+    BackgroundImage,
+    BackgroundX,
+    BackgroundY,
+    BackgroundSize,
+    BackgroundRepeat,
+    BackgroundAttachment,
+    BackgroundOrigin,
+    BackgroundClip,
+    ObjectFit,
+    ObjectPosition,
     FontSize,
     FontWeight,
     FontStyle,
@@ -83,6 +96,20 @@ pub enum Longhand {
     ZIndex,
     Clip,
     Opacity,
+    BoxShadow,
+    TextShadow,
+    OutlineWidth,
+    OutlineStyle,
+    OutlineColor,
+    OutlineOffset,
+    Transform,
+    TransformOrigin,
+    Translate,
+    Rotate,
+    Scale,
+    BackfaceVisibility,
+    Isolation,
+    WillChange,
     PointerEvents,
     Float,
     Clear,
@@ -109,6 +136,8 @@ pub enum Value {
     Length(Length),
     Color(Color),
     CurrentColor,
+    /// Made from `currentcolor`, so only an element can tell.
+    MixedColor(Rc<[Token]>),
     Display(Display),
     BorderStyle(BorderStyle),
     /// Horizontal and vertical.
@@ -164,6 +193,20 @@ pub enum Value {
         dense: bool,
     },
     GridLine(GridLine),
+    Layers(Rc<LayerValues>),
+    Shadows(Rc<[ShadowValue]>),
+    Transforms(Rc<[Transform<Length>]>),
+    /// A transform that has a property of its own, or `none`.
+    Transform(Option<Rc<Transform<Length>>>),
+    TransformOrigin(Rc<[Length; 3]>),
+    ObjectFit(ObjectFit),
+    ObjectPosition(Rc<[Length; 2]>),
+    /// What announced changes do already.
+    WillChange {
+        stacks: bool,
+        contains: bool,
+        z_index: bool,
+    },
 }
 
 /// A whole declaration that waits for its `var()`s.
@@ -243,7 +286,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "grid-template" => grid::whole(cursor).map(grid_whole),
         "grid" => grid_shorthand(cursor),
-        "background" => background(cursor),
+        "background" => background::shorthand(cursor),
+        "background-position" => background::positions(cursor),
+        "outline" => border(cursor, &targets),
         "font" => font(cursor),
         "list-style" => list_style_shorthand(cursor),
         _ => single(cursor, targets[0]).map(|value| vec![(targets[0], value)]),
@@ -330,7 +375,29 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
     Some(match name {
         "display" => vec![Longhand::Display],
         "color" => vec![Longhand::Color],
-        "background" | "background-color" => vec![Longhand::BackgroundColor],
+        "background-color" => vec![Longhand::BackgroundColor],
+        "background-image" => vec![Longhand::BackgroundImage],
+        "background-position" => vec![Longhand::BackgroundX, Longhand::BackgroundY],
+        "background-position-x" => vec![Longhand::BackgroundX],
+        "background-position-y" => vec![Longhand::BackgroundY],
+        "background-size" => vec![Longhand::BackgroundSize],
+        "background-repeat" => vec![Longhand::BackgroundRepeat],
+        "background-attachment" => vec![Longhand::BackgroundAttachment],
+        "background-origin" => vec![Longhand::BackgroundOrigin],
+        "background-clip" | "-webkit-background-clip" => vec![Longhand::BackgroundClip],
+        "object-fit" => vec![Longhand::ObjectFit],
+        "object-position" => vec![Longhand::ObjectPosition],
+        "background" => vec![
+            Longhand::BackgroundColor,
+            Longhand::BackgroundImage,
+            Longhand::BackgroundX,
+            Longhand::BackgroundY,
+            Longhand::BackgroundSize,
+            Longhand::BackgroundRepeat,
+            Longhand::BackgroundAttachment,
+            Longhand::BackgroundOrigin,
+            Longhand::BackgroundClip,
+        ],
         "font-size" => vec![Longhand::FontSize],
         "font-weight" => vec![Longhand::FontWeight],
         "font-style" => vec![Longhand::FontStyle],
@@ -409,6 +476,21 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "clip" => vec![Longhand::Clip],
         "z-index" => vec![Longhand::ZIndex],
         "opacity" => vec![Longhand::Opacity],
+        "box-shadow" => vec![Longhand::BoxShadow],
+        "text-shadow" => vec![Longhand::TextShadow],
+        "outline" => vec![Longhand::OutlineWidth, Longhand::OutlineStyle, Longhand::OutlineColor],
+        "outline-width" => vec![Longhand::OutlineWidth],
+        "outline-style" => vec![Longhand::OutlineStyle],
+        "outline-color" => vec![Longhand::OutlineColor],
+        "outline-offset" => vec![Longhand::OutlineOffset],
+        "transform" | "-webkit-transform" => vec![Longhand::Transform],
+        "transform-origin" | "-webkit-transform-origin" => vec![Longhand::TransformOrigin],
+        "translate" => vec![Longhand::Translate],
+        "rotate" => vec![Longhand::Rotate],
+        "scale" => vec![Longhand::Scale],
+        "backface-visibility" | "-webkit-backface-visibility" => vec![Longhand::BackfaceVisibility],
+        "isolation" => vec![Longhand::Isolation],
+        "will-change" => vec![Longhand::WillChange],
         "pointer-events" => vec![Longhand::PointerEvents],
         "float" => vec![Longhand::Float],
         "clear" => vec![Longhand::Clear],
@@ -472,6 +554,54 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::CounterSet => return content::counter_changes(cursor, 0).map(Value::Counters),
         Longhand::CounterIncrement => return content::counter_changes(cursor, 1).map(Value::Counters),
         Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
+        Longhand::BackgroundImage
+        | Longhand::BackgroundX
+        | Longhand::BackgroundY
+        | Longhand::BackgroundSize
+        | Longhand::BackgroundRepeat
+        | Longhand::BackgroundAttachment
+        | Longhand::BackgroundOrigin
+        | Longhand::BackgroundClip => return background::longhand(cursor, property),
+        Longhand::ObjectFit => {
+            let fit = Value::ObjectFit;
+            keyword(
+                &mut cursor,
+                &[
+                    ("fill", fit(ObjectFit::Fill)),
+                    ("contain", fit(ObjectFit::Contain)),
+                    ("cover", fit(ObjectFit::Cover)),
+                    ("none", fit(ObjectFit::None)),
+                    ("scale-down", fit(ObjectFit::ScaleDown)),
+                ],
+            )?
+        }
+        Longhand::ObjectPosition => Value::ObjectPosition(image::position(&mut cursor)?.into()),
+        Longhand::BoxShadow => return background::shadows(cursor, false).map(Value::Shadows),
+        Longhand::TextShadow => return background::shadows(cursor, true).map(Value::Shadows),
+        Longhand::OutlineColor => {
+            keyword(&mut cursor, &[("auto", Value::CurrentColor)]).or_else(|| color(&mut cursor))?
+        }
+        Longhand::OutlineWidth => border_width(&mut cursor)?,
+        Longhand::OutlineStyle => outline_style(&mut cursor)?,
+        Longhand::OutlineOffset => {
+            length(&mut cursor).filter(|l| !matches!(l, Length::Percent(_))).map(Value::Length)?
+        }
+        Longhand::Transform => return transform::transforms(cursor).map(|t| Value::Transforms(t.into())),
+        Longhand::TransformOrigin => {
+            return transform::origin(cursor).map(|at| Value::TransformOrigin(at.into()));
+        }
+        Longhand::Translate => {
+            return transform::translate(cursor).map(|t| Value::Transform(t.map(Rc::new)));
+        }
+        Longhand::Rotate => return transform::rotate(cursor).map(|t| Value::Transform(t.map(Rc::new))),
+        Longhand::Scale => return transform::scale(cursor).map(|t| Value::Transform(t.map(Rc::new))),
+        Longhand::BackfaceVisibility => {
+            keyword(&mut cursor, &[("visible", Value::Flag(true)), ("hidden", Value::Flag(false))])?
+        }
+        Longhand::Isolation => {
+            keyword(&mut cursor, &[("auto", Value::Flag(false)), ("isolate", Value::Flag(true))])?
+        }
+        Longhand::WillChange => return will_change(cursor),
         Longhand::FontSize => font_size(&mut cursor)?,
         Longhand::FontWeight => font_weight(&mut cursor)?,
         Longhand::FontStyle => font_style(&mut cursor)?,
@@ -703,7 +833,7 @@ fn vertical_align(cursor: &mut Cursor) -> Option<Value> {
     )
 }
 
-fn keyword(cursor: &mut Cursor, options: &[(&str, Value)]) -> Option<Value> {
+pub(super) fn keyword<T: Clone>(cursor: &mut Cursor, options: &[(&str, T)]) -> Option<T> {
     let Some(Token::Ident(word)) = cursor.peek() else { return None };
     let (_, value) = options.iter().find(|(k, _)| k.eq_ignore_ascii_case(word))?;
     cursor.next();
@@ -850,13 +980,19 @@ fn length_or_auto(cursor: &mut Cursor) -> Option<Value> {
     length(cursor).map(Value::Length).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
 }
 
-fn color(cursor: &mut Cursor) -> Option<Value> {
-    Color::parse(cursor)
+pub(super) fn color(cursor: &mut Cursor) -> Option<Value> {
+    let simple = Color::parse(cursor)
         .map(Value::Color)
-        .or_else(|| keyword(cursor, &[("currentcolor", Value::CurrentColor)]))
+        .or_else(|| keyword(cursor, &[("currentcolor", Value::CurrentColor)]));
+    if simple.is_some() {
+        return simple;
+    }
+    let before = cursor.tokens();
+    Color::parse_with(cursor, Color::BLACK)?;
+    Some(Value::MixedColor(before[..before.len() - cursor.tokens().len()].into()))
 }
 
-fn number(cursor: &mut Cursor) -> Option<f32> {
+pub(super) fn number(cursor: &mut Cursor) -> Option<f32> {
     if let Some(Token::Number(n)) = cursor.peek() {
         cursor.next();
         return Some(*n);
@@ -1127,7 +1263,37 @@ fn border_style(cursor: &mut Cursor) -> Option<Value> {
     )
 }
 
+fn outline_style(cursor: &mut Cursor) -> Option<Value> {
+    keyword(cursor, &[("auto", Value::BorderStyle(BorderStyle::Solid))])
+        .or_else(|| border_style(cursor).filter(|style| *style != Value::BorderStyle(BorderStyle::Hidden)))
+}
+
+/// <https://drafts.csswg.org/css-will-change/>
+fn will_change(cursor: Cursor) -> Option<Value> {
+    let (mut stacks, mut contains, mut z_index) = (false, false, false);
+    for mut part in cursor.split_commas() {
+        part.trim();
+        let Some(Token::Ident(word)) = part.next() else { return None };
+        if !part.is_empty() {
+            return None;
+        }
+        match word.to_ascii_lowercase().as_str() {
+            "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter" | "perspective" => {
+                (stacks, contains) = (true, true);
+            }
+            "z-index" => z_index = true,
+            "opacity" | "isolation" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "position" => {
+                stacks = true
+            }
+            "none" | "all" | "will-change" => return None,
+            _ => {}
+        }
+    }
+    Some(Value::WillChange { stacks, contains, z_index })
+}
+
 /// `border` and its per-side forms: a width, style and color in any order.
+/// The same goes for `outline`.
 fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let (mut width, mut style, mut line_color) = (None, None, None);
     if cursor.is_empty() {
@@ -1139,7 +1305,8 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         {
             width = Some(value);
         } else if style.is_none()
-            && let Some(value) = border_style(&mut cursor)
+            && let Some(value) =
+                if targets[0] == Longhand::OutlineWidth { outline_style } else { border_style }(&mut cursor)
         {
             style = Some(value);
         } else if line_color.is_none()
@@ -1152,24 +1319,11 @@ fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
         cursor.skip_whitespace();
     }
     let pick = |target: &Longhand| match target {
-        Longhand::BorderWidth(_) => width.clone(),
-        Longhand::BorderStyle(_) => style.clone(),
+        Longhand::BorderWidth(_) | Longhand::OutlineWidth => width.clone(),
+        Longhand::BorderStyle(_) | Longhand::OutlineStyle => style.clone(),
         _ => line_color.clone(),
     };
     Some(targets.iter().map(|t| (*t, pick(t).unwrap_or(Value::Initial))).collect())
-}
-
-/// Only the color is kept; images, positions and repeats are skipped.
-fn background(mut cursor: Cursor) -> Parsed {
-    let mut found = Value::Initial;
-    while !cursor.is_empty() {
-        if let Some(value) = color(&mut cursor) {
-            found = value;
-        } else if let Some(Token::Function(_)) = cursor.next() {
-            cursor.block(&Token::CloseParen);
-        }
-    }
-    Some(vec![(Longhand::BackgroundColor, found)])
 }
 
 fn font(mut cursor: Cursor) -> Parsed {

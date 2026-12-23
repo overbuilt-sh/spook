@@ -1,12 +1,22 @@
-use crate::canvas::Canvas;
+use crate::canvas::{Bounds, Canvas, intersect};
+use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
-use crate::{Bitmap, DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke};
+use crate::{DisplayItem, DisplayList, Gradient, LineCap, LineJoin, Radii, Stroke, TextRun, Tiling};
 use spook_css::{BorderStyle, Color};
 use spook_text::{FaceId, Fonts, OutlineCommand, ShapedText};
 use std::collections::HashMap;
-use tiny_skia::{FillRule, FilterQuality, Path, PathBuilder, Pattern, PixmapMut, SpreadMode, Transform};
+use tiny_skia::{
+    FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
+    Transform,
+};
 
 const MAX_CACHED_GLYPHS: usize = 20_000;
+/// The most copies of a picture that are drawn one by one.
+const MAX_COPIES: usize = 100_000;
+/// The longest side of a repeated drawing, in device pixels.
+const MAX_DRAWING: f32 = 2048.0;
+/// The most that shadows are blurred, in device pixels.
+const MAX_DEVIATION: f32 = 500.0;
 
 /// Draws display lists on the CPU. Keeps glyph outlines between frames.
 #[derive(Default)]
@@ -36,31 +46,97 @@ impl Rasterizer {
         let mut canvas = Canvas::new(target, scale, scroll);
         let paint = canvas.paint(background, false);
         canvas.fill_rect(canvas.whole(), &paint);
-        for (index, item) in list.items.iter().enumerate() {
+        self.items(&mut canvas, fonts, &list.items);
+        true
+    }
+
+    fn items(&mut self, canvas: &mut Canvas, fonts: &Fonts, items: &[DisplayItem]) {
+        for (index, item) in items.iter().enumerate() {
             match item {
-                DisplayItem::Rect { rect, radii, color } => draw_rect(&mut canvas, *rect, *radii, *color),
+                DisplayItem::Rect { rect, radii, color } => draw_rect(canvas, *rect, *radii, *color),
                 DisplayItem::Border { rect, radii, widths, colors, styles } => {
-                    draw_border(&mut canvas, *rect, *radii, *widths, *colors, *styles);
+                    draw_border(canvas, *rect, *radii, *widths, *colors, *styles);
                 }
                 DisplayItem::Path { path, transform, fill, even_odd, stroke } => {
-                    draw_path(&mut canvas, path, *transform, *fill, *even_odd, *stroke);
+                    draw_path(canvas, path, *transform, *fill, *even_odd, *stroke);
                 }
-                DisplayItem::Image { bitmap, rect, tile } => draw_image(&mut canvas, bitmap, *rect, *tile),
+                DisplayItem::Image { bitmap, rect, tiling } => {
+                    if let Some(place) = Placement::new(canvas, *rect, tiling) {
+                        let [width, height] = place.size;
+                        let scale = (width / bitmap.width()).max(height / bitmap.height());
+                        place.fill(canvas, bitmap.level(scale));
+                    }
+                }
+                DisplayItem::Gradient { gradient, rect, tiling } => {
+                    draw_gradient(canvas, gradient, *rect, tiling);
+                }
+                DisplayItem::Drawing { items, rect, tiling } => {
+                    self.drawing(canvas, fonts, items, *rect, tiling);
+                }
+                DisplayItem::Shadow { shape, edge, color, blur, inset } => {
+                    draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
+                }
                 DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
+                DisplayItem::PushClipText(runs) => self.clip_text(canvas, fonts, runs),
                 DisplayItem::PushOpacity(opacity) => {
-                    canvas.push_opacity(*opacity, &list.items[index + 1..]);
+                    canvas.push_opacity(*opacity, &items[index + 1..]);
                 }
                 DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
                 DisplayItem::PushFixed => canvas.push_fixed(),
                 DisplayItem::Pop => canvas.pop(),
-                DisplayItem::Text { shaped, origin, size, color } => {
-                    self.text(&mut canvas, fonts, shaped, *origin, *size, *color);
+                DisplayItem::Text { shaped, origin, size, color, blur } => {
+                    self.text(canvas, fonts, shaped, *origin, *size, *color, *blur);
                 }
             }
         }
-        true
     }
 
+    /// Draws a small drawing once and copies the result.
+    fn drawing(
+        &mut self,
+        canvas: &mut Canvas,
+        fonts: &Fonts,
+        items: &[DisplayItem],
+        rect: [f32; 4],
+        tiling: &Tiling,
+    ) {
+        let Some(place) = Placement::new(canvas, rect, tiling) else { return };
+        let [width, height] = place.size.map(|side| side.ceil().clamp(1.0, MAX_DRAWING));
+        let Some(mut pixmap) = Pixmap::new(width as u32, height as u32) else { return };
+        let mut inner = Canvas::new(pixmap.as_mut(), 1.0, [0.0; 2]);
+        inner.transform = Transform::from_scale(width / tiling.tile[2], height / tiling.tile[3]);
+        self.items(&mut inner, fonts, items);
+        place.fill(canvas, &pixmap);
+    }
+
+    /// Makes the letters of a text the clip for what follows.
+    fn clip_text(&mut self, canvas: &mut Canvas, fonts: &Fonts, runs: &[TextRun]) {
+        let mut builder = PathBuilder::new();
+        for TextRun { shaped, origin, size } in runs {
+            let t = canvas.transform;
+            let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
+            for run in &shaped.runs {
+                for glyph in &run.glyphs {
+                    let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
+                    let y = if canvas.is_upright() { y.round() } else { y };
+                    let outline = self
+                        .glyphs
+                        .entry((run.face, glyph.id))
+                        .or_insert_with(|| path(&fonts.outline(run.face, glyph.id)?));
+                    let place = Transform { tx: x, ty: y, ..em };
+                    if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
+                        builder.push_path(&outline);
+                    }
+                }
+            }
+        }
+        match builder.finish() {
+            Some(path) => canvas.push_clip_path(path),
+            None => canvas.push_clip_all(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
         canvas: &mut Canvas,
@@ -69,6 +145,7 @@ impl Rasterizer {
         origin: [f32; 2],
         size: f32,
         color: Color,
+        blur: f32,
     ) {
         if self.glyphs.len() > MAX_CACHED_GLYPHS {
             self.glyphs.clear();
@@ -77,7 +154,7 @@ impl Rasterizer {
         if upright {
             // Glyphs reach at most a couple of ems from their baseline.
             let [_, baseline] = canvas.device(origin[0], origin[1]);
-            let reach = 2.0 * size * canvas.transform.sy;
+            let reach = (2.0 * size + 1.5 * blur) * canvas.transform.sy;
             let [_, top, _, bottom] = canvas.visible();
             if baseline + reach < top || baseline - reach > bottom {
                 return;
@@ -85,6 +162,7 @@ impl Rasterizer {
         }
         let paint = canvas.paint(color, true);
         let t = canvas.transform;
+        let mut soft = Vec::new();
         let em = Transform::from_row(t.sx * size, t.ky * size, t.kx * size, t.sy * size, 0.0, 0.0);
         for run in &shaped.runs {
             for glyph in &run.glyphs {
@@ -96,7 +174,28 @@ impl Rasterizer {
                 let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                 // Whole-pixel baselines keep a line of text evenly sharp.
                 let y = if upright { y.round() } else { y };
-                canvas.fill_path(outline, &paint, FillRule::Winding, Transform { tx: x, ty: y, ..em });
+                let place = Transform { tx: x, ty: y, ..em };
+                if blur > 0.0 {
+                    soft.push((outline.clone(), place));
+                } else {
+                    canvas.fill_path(outline, &paint, FillRule::Winding, place);
+                }
+            }
+        }
+        if let Some(first) = soft.first() {
+            let deviation = blur / 2.0 * device_scale(canvas);
+            let mut area = [first.1.tx, first.1.ty, first.1.tx, first.1.ty];
+            for (_, place) in &soft {
+                area[0] = area[0].min(place.tx);
+                area[1] = area[1].min(place.ty);
+                area[2] = area[2].max(place.tx);
+                area[3] = area[3].max(place.ty);
+            }
+            let reach = 2.0 * size * device_scale(canvas) + 3.0 * deviation;
+            let area = [area[0] - reach, area[1] - reach, area[2] + reach, area[3] + reach];
+            let Some(region) = canvas.region(area) else { return };
+            if let Some(mask) = blurred(&soft, deviation, region) {
+                canvas.fill_mask(&mask, [region[0], region[1]], color);
             }
         }
     }
@@ -140,34 +239,148 @@ fn draw_rect(canvas: &mut Canvas, rect: [f32; 4], radii: Radii, color: Color) {
     }
 }
 
-fn draw_image(canvas: &mut Canvas, bitmap: &Bitmap, rect: [f32; 4], tile: [f32; 4]) {
-    let (area, transform, [left, top, right, bottom]) = if canvas.is_upright() {
-        let area = canvas.snap(rect);
-        if !canvas.shows(area) {
-            return;
+/// Device pixels per CSS pixel, roughly if they are not square.
+fn device_scale(canvas: &Canvas) -> f32 {
+    canvas.transform.sx.hypot(canvas.transform.ky)
+}
+
+/// Where copies of a picture go.
+struct Placement {
+    /// What they fill, and one of them. In device pixels if possible, or else
+    /// in the coordinates that `transform` is for.
+    area: Bounds,
+    tile: Bounds,
+    transform: Transform,
+    gap: [f32; 2],
+    /// Of one copy, in device pixels.
+    size: [f32; 2],
+}
+
+impl Placement {
+    /// Returns `None` if nothing shows.
+    fn new(canvas: &Canvas, rect: [f32; 4], tiling: &Tiling) -> Option<Self> {
+        let (area, tile, transform, gap, scale);
+        if canvas.is_upright() {
+            area = canvas.snap(rect);
+            if !canvas.shows(area) {
+                return None;
+            }
+            tile = canvas.align(tiling.tile);
+            transform = Transform::identity();
+            gap = [tiling.gap[0] * canvas.transform.sx, tiling.gap[1] * canvas.transform.sy];
+            scale = 1.0;
+        } else {
+            let corners = |[x, y, width, height]: [f32; 4]| [x, y, x + width, y + height];
+            (area, tile, transform) = (corners(rect), corners(tiling.tile), canvas.transform);
+            gap = tiling.gap;
+            scale = device_scale(canvas);
         }
-        (area, Transform::identity(), if tile == rect { area } else { canvas.snap(tile) })
-    } else {
-        let corners = |[x, y, width, height]: [f32; 4]| [x, y, x + width, y + height];
-        (corners(rect), canvas.transform, corners(tile))
+        let size = [(tile[2] - tile[0]) * scale, (tile[3] - tile[1]) * scale];
+        let visible = size.iter().all(|side| *side > 0.0 && side.is_finite());
+        visible.then_some(Self { area, tile, transform, gap, size })
+    }
+
+    fn fill(&self, canvas: &mut Canvas, picture: &Pixmap) {
+        let Self { area, tile, gap, .. } = *self;
+        let (width, height) = (tile[2] - tile[0], tile[3] - tile[1]);
+        if gap == [0.0; 2] {
+            return self.copy(canvas, picture, area, [tile[0], tile[1]]);
+        }
+        // Only the copies that can show, going by the first one that does.
+        let (across, down) = (width + gap[0].max(0.0), height + gap[1].max(0.0));
+        let limits = if self.transform.is_identity() { intersect(area, canvas.visible()) } else { area };
+        let first = |tile: f32, limit: f32, period: f32| tile + ((limit - tile) / period).floor() * period;
+        let (mut y, mut count) = (first(tile[1], limits[1], down), 0);
+        while y < limits[3] {
+            let mut x = first(tile[0], limits[0], across);
+            while x < limits[2] && count < MAX_COPIES {
+                let at = if self.transform.is_identity() { [x.round(), y.round()] } else { [x, y] };
+                let one = intersect(area, [at[0], at[1], at[0] + width, at[1] + height]);
+                self.copy(canvas, picture, one, at);
+                (x, count) = (x + across, count + 1);
+            }
+            if count >= MAX_COPIES {
+                return;
+            }
+            y += down;
+        }
+    }
+
+    fn copy(&self, canvas: &mut Canvas, picture: &Pixmap, area: Bounds, [mut left, mut top]: [f32; 2]) {
+        let (width, height) = (self.tile[2] - self.tile[0], self.tile[3] - self.tile[1]);
+        let (sx, sy) = (width / picture.width() as f32, height / picture.height() as f32);
+        let exact = self.transform.is_identity() && sx == 1.0 && sy == 1.0;
+        let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        // Repeating would blend each edge with the opposite one.
+        let once = area[0] >= left && area[1] >= top && area[2] <= left + width && area[3] <= top + height;
+        let spread = if once { SpreadMode::Pad } else { SpreadMode::Repeat };
+        if !once {
+            // Small numbers are more exact.
+            left += ((area[0] - left) / width).floor() * width;
+            top += ((area[1] - top) / height).floor() * height;
+        }
+        let place = Transform::from_row(sx, 0.0, 0.0, sy, left, top);
+        canvas.fill_shader(area, self.transform, |alpha| {
+            Some(Pattern::new(picture.as_ref(), spread, quality, alpha, place))
+        });
+    }
+}
+
+fn draw_gradient(canvas: &mut Canvas, gradient: &Gradient, rect: [f32; 4], tiling: &Tiling) {
+    let Tiling { tile, gap } = *tiling;
+    let Some(outline) = canvas.outline(rect, Radii::default()) else { return };
+    let b = outline.bounds();
+    let Some(region) = canvas.region([b.left(), b.top(), b.right(), b.bottom()]) else { return };
+    let [left, top, width, height] = region;
+    let (Some(inverse), Some(mut pixmap)) = (canvas.transform.invert(), Pixmap::new(width, height)) else {
+        return;
     };
-    let scale = canvas.transform.sx.hypot(canvas.transform.ky);
-    let (width, height) = (right - left, bottom - top);
-    let shrink = if canvas.is_upright() { 1.0 } else { scale };
-    let picture = bitmap.level((width / bitmap.width()).max(height / bitmap.height()) * shrink);
-    let (sx, sy) = (width / picture.width() as f32, height / picture.height() as f32);
-    if !(sx > 0.0 && sy > 0.0) {
+    let once = |axis: usize| {
+        rect[axis] >= tile[axis] && rect[axis] + rect[axis + 2] <= tile[axis] + tile[axis + 2] + 0.01
+    };
+    let period = [0, 1].map(|axis| (!once(axis)).then(|| tile[axis + 2] + gap[axis]));
+    gradient.fill(&mut pixmap, [left as f32, top as f32], inverse, tile, period);
+    if canvas.is_upright() {
+        canvas.draw_pixmap(&pixmap, [left, top]);
         return;
     }
-    let exact = canvas.is_upright() && sx == 1.0 && sy == 1.0;
-    let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
-    // Repeating would blend each edge with the opposite one.
-    let once = area[0] >= left && area[1] >= top && area[2] <= right && area[3] <= bottom;
-    let spread = if once { SpreadMode::Pad } else { SpreadMode::Repeat };
-    let place = Transform::from_row(sx, 0.0, 0.0, sy, left, top);
-    canvas.fill_shader(area, transform, |alpha| {
-        Some(Pattern::new(picture.as_ref(), spread, quality, alpha, place))
-    });
+    let place = Transform::from_translate(left as f32, top as f32);
+    let shader = |alpha| Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, alpha, place);
+    let paint = Paint { shader: shader(canvas.alpha()), ..Paint::default() };
+    canvas.fill_path(&outline, &paint, FillRule::Winding, Transform::identity());
+}
+
+fn draw_shadow(
+    canvas: &mut Canvas,
+    (rect, radii): ([f32; 4], Radii),
+    edge: ([f32; 4], Radii),
+    color: Color,
+    blur: f32,
+    inset: bool,
+) {
+    let identity = Transform::identity();
+    let deviation = (blur / 2.0 * device_scale(canvas)).min(MAX_DEVIATION);
+    let shape = canvas.outline(rect, radii);
+    let edge = canvas.outline(edge.0, edge.1);
+    let Some(bounds) = (if inset { &edge } else { &shape }).as_ref().map(Path::bounds) else { return };
+    let reach = if inset { 0.0 } else { 3.0 * deviation + 1.0 };
+    let area = [bounds.left() - reach, bounds.top() - reach, bounds.right() + reach, bounds.bottom() + reach];
+    let Some(region) = canvas.region(area) else { return };
+    let [left, top, width, height] = region;
+    let shape: Vec<_> = shape.map(|path| (path, identity)).into_iter().collect();
+    let (Some(mut mask), Some(mut cover)) = (blurred(&shape, deviation, region), Mask::new(width, height))
+    else {
+        return;
+    };
+    if let Some(edge) = &edge {
+        let shift = Transform::from_translate(-(left as f32), -(top as f32));
+        cover.fill_path(edge, FillRule::Winding, true, shift);
+    }
+    for (value, inside) in mask.data_mut().iter_mut().zip(cover.data()) {
+        let (shadow, shown) = if inset { (255 - *value, *inside) } else { (*value, 255 - inside) };
+        *value = ((u16::from(shadow) * u16::from(shown) + 127) / 255) as u8;
+    }
+    canvas.fill_mask(&mask, [left, top], color);
 }
 
 fn device_radii(canvas: &Canvas, radii: Radii) -> Radii {

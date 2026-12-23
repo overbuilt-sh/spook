@@ -324,3 +324,75 @@ fn style_sheets_import_others() {
     assert_eq!(pixel(&mut page, 5, 90), [0, 136, 0, 255]);
     assert_eq!(pixel(&mut page, 5, 20), [0, 0, 255, 255]);
 }
+
+/// Draws a 100px box with a style at 20, 20.
+fn styled(css: &str) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!("<body style='margin:20px'><div id=t style='width:100px;height:100px;{css}'>");
+    page.load_html(&html, None);
+    page
+}
+
+#[test]
+fn draws_gradients() {
+    let mut page = styled("background:linear-gradient(to right,red 50%,blue 0)");
+    assert_eq!(pixel(&mut page, 69, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 70, 50), [0, 0, 255, 255]);
+    let mut page = styled("background:repeating-linear-gradient(red 0 10px,blue 0 20px) 0 0/50px no-repeat");
+    assert_eq!(pixel(&mut page, 20, 45), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 20, 55), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 80, 55), [255, 255, 255, 255]);
+    let mut page = styled("background:radial-gradient(circle 20px,red 100%,blue 0) 0 0/50px 50px space");
+    assert_eq!(pixel(&mut page, 95, 95), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 70, 70), [0, 0, 255, 255]);
+}
+
+#[test]
+fn draws_shadows() {
+    let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
+    assert_eq!(pixel(&mut page, 125, 90), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 22, 50), [0, 0, 255, 255]);
+    // Nothing of it is under the box.
+    assert_eq!(pixel(&mut page, 60, 60), [255, 255, 255, 255]);
+    let mut page = styled("box-shadow:0 0 20px black");
+    let edge = pixel(&mut page, 120, 60)[0];
+    assert!((120..140).contains(&edge), "{edge}");
+    assert!((200..225).contains(&pixel(&mut page, 130, 60)[0]));
+}
+
+#[test]
+fn transforms_move_boxes_and_clicks() {
+    let mut page = styled("background:red;transform:translateX(50px) scale(.5)");
+    assert_eq!(pixel(&mut page, 100, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 90, 60), [255, 255, 255, 255]);
+    assert_eq!(page.element_id_at(100.0, 60.0).as_deref(), Some("t"));
+    assert_eq!(page.element_id_at(90.0, 60.0), None);
+    let mut page = styled("background:red;rotate:45deg");
+    assert_eq!(page.element_id_at(25.0, 25.0), None);
+    assert_eq!(page.element_id_at(70.0, 5.0).as_deref(), Some("t"));
+}
+
+#[test]
+fn backgrounds_can_be_cut_to_the_text() {
+    let mut page = styled("background:red;background-clip:text;color:transparent;font-size:100px");
+    assert_eq!(pixel(&mut page, 60, 60), [255, 255, 255, 255]);
+}
+
+#[test]
+fn absurd_values_do_no_harm() {
+    let huge = "transform:matrix3d(1,1,1,1,7e40,1,1,1,1,1,1,1,1,1,1,1)";
+    for css in [
+        huge,
+        "transform:scale(1e30);background:linear-gradient(red,blue)",
+        "transform:rotate(1e9turn) scale(0)",
+        "box-shadow:0 0 1e9px 1e9px red,inset 1e30px 0 1e30px red",
+        "background:repeating-linear-gradient(red 0,blue 1e-30px) 0 0/1e-20px 1e-20px",
+        "background:repeating-radial-gradient(red,blue 0) space 0 0/.001px .001px",
+        "background:conic-gradient(at 1e30px,red,blue) 1e30px 0/1e30px",
+        "text-shadow:0 0 1e9px red;outline:1e9px solid;outline-offset:-1e9px",
+    ] {
+        let mut page = styled(css);
+        pixel(&mut page, 60, 60);
+        page.element_id_at(60.0, 60.0);
+    }
+}

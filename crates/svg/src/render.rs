@@ -19,18 +19,39 @@ struct Style {
 }
 
 /// Draws an `<svg>` element into `area`, an `[x, y, width, height]` in CSS
-/// pixels. `color` is what `currentColor` means.
-pub fn render(document: &Document, svg: NodeId, area: [f32; 4], color: Color, out: &mut Vec<DisplayItem>) {
+/// pixels. `color` is what `currentColor` means. A picture of its own, unlike
+/// an element of a page, is drawn as large as the area.
+pub fn render(
+    document: &Document,
+    svg: NodeId,
+    area: [f32; 4],
+    color: Color,
+    is_picture: bool,
+    out: &mut Vec<DisplayItem>,
+) {
     let Some(element) = document.element(svg) else { return };
     let [x, y, width, height] = area;
-    let matrix = match view_box(element) {
-        // Fit the whole view box, centered: `preserveAspectRatio="xMidYMid"`.
-        Some([left, top, w, h]) => {
-            let scale = (width / w).min(height / h);
-            let (dx, dy) = ((width - w * scale) / 2.0, (height - h * scale) / 2.0);
-            [scale, 0.0, 0.0, scale, x + dx - left * scale, y + dy - top * scale]
+    // An empty view box turns off drawing.
+    let zero = |values: Vec<f32>| values.len() == 4 && (values[2] == 0.0 || values[3] == 0.0);
+    if element.attr("viewbox").map(numbers).is_some_and(zero) {
+        return;
+    }
+    let own_size = || {
+        let side = |name: &str| element.attr(name).filter(|v| !v.contains('%')).and_then(|v| length(v, 0.0));
+        let size = [0.0, 0.0, side("width")?, side("height")?];
+        (is_picture && size[2] > 0.0 && size[3] > 0.0).then_some(size)
+    };
+    let (matrix, viewport) = match (view_box(element), own_size()) {
+        (Some([left, top, w, h]), _) => {
+            let ([across, down], stretch, cover) = fitting(element.attr("preserveaspectratio").unwrap_or(""));
+            let (sx, sy) = (width / w, height / h);
+            let even = if cover { sx.max(sy) } else { sx.min(sy) };
+            let (sx, sy) = if stretch { (sx, sy) } else { (even, even) };
+            let (dx, dy) = ((width - w * sx) * across, (height - h * sy) * down);
+            ([sx, 0.0, 0.0, sy, x + dx - left * sx, y + dy - top * sy], [w, h])
         }
-        None => [1.0, 0.0, 0.0, 1.0, x, y],
+        (None, Some([_, _, w, h])) => ([width / w, 0.0, 0.0, height / h, x, y], [w, h]),
+        (None, None) => ([1.0, 0.0, 0.0, 1.0, x, y], [width, height]),
     };
     let style = Style {
         fill: Some(Color::BLACK),
@@ -43,7 +64,38 @@ pub fn render(document: &Document, svg: NodeId, area: [f32; 4], color: Color, ou
         fill_opacity: 1.0,
         stroke_opacity: 1.0,
     };
-    Renderer { document, color, out }.element(svg, element, style, matrix);
+    Renderer { document, color, viewport, out }.element(svg, element, style, matrix);
+}
+
+/// How `preserveAspectRatio` places a view box: where it goes in the space left
+/// over, whether it is stretched to fill it, and whether it covers it.
+fn fitting(value: &str) -> ([f32; 2], bool, bool) {
+    let mut words = value.split_ascii_whitespace();
+    let align = words.next().unwrap_or("xMidYMid");
+    let part = |name: &str| match align.split_once(name).map(|(_, rest)| rest.get(..3).unwrap_or("")) {
+        Some("Min") => 0.0,
+        Some("Max") => 1.0,
+        _ => 0.5,
+    };
+    ([part("x"), part("Y")], align == "none", words.next() == Some("slice"))
+}
+
+/// A length in user units. Percentages are of `basis`.
+fn length(value: &str, basis: f32) -> Option<f32> {
+    let value = value.trim();
+    let number = numbers(value).first().copied()?;
+    let unit = value.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
+    Some(match unit {
+        "%" => number / 100.0 * basis,
+        "in" => number * 96.0,
+        "cm" => number * 96.0 / 2.54,
+        "mm" => number * 96.0 / 25.4,
+        "pt" => number * 96.0 / 72.0,
+        "pc" => number * 16.0,
+        "em" | "rem" => number * 16.0,
+        "ex" => number * 8.0,
+        _ => number,
+    })
 }
 
 /// The HTML parser lowercases attribute names, `viewBox` included.
@@ -55,6 +107,8 @@ fn view_box(element: &Element) -> Option<[f32; 4]> {
 struct Renderer<'a> {
     document: &'a Document,
     color: Color,
+    /// What percentages refer to.
+    viewport: [f32; 2],
     out: &'a mut Vec<DisplayItem>,
 }
 
@@ -65,7 +119,15 @@ impl Renderer<'_> {
             Some(Some(own)) => multiply(matrix, own),
             _ => matrix,
         };
-        let number = |name: &str| element.attr(name).and_then(|v| numbers(v).first().copied()).unwrap_or(0.0);
+        let [width, height] = self.viewport;
+        let number = |name: &str| {
+            let basis = match name {
+                "x" | "width" | "cx" | "rx" | "x1" | "x2" => width,
+                "y" | "height" | "cy" | "ry" | "y1" | "y2" => height,
+                _ => width.hypot(height) / std::f32::consts::SQRT_2,
+            };
+            element.attr(name).and_then(|value| length(value, basis)).unwrap_or(0.0)
+        };
         let points = |close: bool| {
             let numbers = numbers(element.attr("points").unwrap_or(""));
             let mut path: Vec<_> =

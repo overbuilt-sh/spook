@@ -125,6 +125,13 @@ impl Layout<'_> {
             }
             end = end.max(self.settle(child, rect.x, rect.y, around));
         }
+        if let Some([_, b, _, d, _, f]) = fragment.transform()
+            && end > 0.0
+        {
+            // The lowest corner of what was found so far.
+            let height = (end - rect.y).max(0.0);
+            end = rect.y + f + (b * rect.width).max(0.0) + (d * height).max(0.0);
+        }
         end
     }
 

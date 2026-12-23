@@ -1,0 +1,320 @@
+//! Transforms: <https://drafts.csswg.org/css-transforms/>
+//!
+//! Known gaps: `perspective()` and elements that share a 3D space. Transforms
+//! into depth are looked at from straight ahead.
+
+use super::image::{angle, fraction, position};
+use super::property::{keyword, length, number};
+use super::{Length, LengthPercentage};
+use crate::syntax::{Cursor, Token};
+
+/// In columns, as `matrix3d()` has it.
+pub type Matrix = [[f32; 4]; 4];
+
+const IDENTITY: Matrix =
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// One transform function.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Transform<L> {
+    Translate([L; 3]),
+    Matrix(Box<Matrix>),
+}
+
+impl<L> Transform<L> {
+    pub fn map<M>(&self, length: &impl Fn(&L) -> M) -> Transform<M> {
+        match self {
+            Self::Translate(by) => Transform::Translate(by.each_ref().map(length)),
+            Self::Matrix(matrix) => Transform::Matrix(matrix.clone()),
+        }
+    }
+}
+
+/// Everything that transforms an element.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformStyle {
+    pub translate: Option<Transform<LengthPercentage>>,
+    pub rotate: Option<Transform<LengthPercentage>>,
+    pub scale: Option<Transform<LengthPercentage>>,
+    pub list: Vec<Transform<LengthPercentage>>,
+    pub origin: [LengthPercentage; 3],
+    /// Whether this shows when seen from behind.
+    pub backface: bool,
+}
+
+impl Default for TransformStyle {
+    fn default() -> Self {
+        let center = LengthPercentage::Percent(50.0);
+        Self {
+            translate: None,
+            rotate: None,
+            scale: None,
+            list: Vec::new(),
+            origin: [center.clone(), center, LengthPercentage::ZERO],
+            backface: true,
+        }
+    }
+}
+
+fn multiply(outer: &Matrix, inner: &Matrix) -> Matrix {
+    let mut out = [[0.0; 4]; 4];
+    for (column, from) in out.iter_mut().zip(inner) {
+        for (row, value) in column.iter_mut().enumerate() {
+            *value = (0..4).map(|k| outer[k][row] * from[k]).sum();
+        }
+    }
+    out
+}
+
+fn translation([x, y, z]: [f32; 3]) -> Matrix {
+    let mut matrix = IDENTITY;
+    matrix[3] = [x, y, z, 1.0];
+    matrix
+}
+
+impl TransformStyle {
+    pub fn is_none(&self) -> bool {
+        self.translate.is_none() && self.rotate.is_none() && self.scale.is_none() && self.list.is_empty()
+    }
+
+    /// The transform of a box of this size around its top left corner, as
+    /// `[a, b, c, d, e, f]`, mapping (x, y) to (ax + cy + e, bx + dy + f).
+    /// Nothing is left of a box that only shows from the front, if it is seen
+    /// from behind.
+    pub fn matrix(&self, width: f32, height: f32) -> [f32; 6] {
+        let vector =
+            |[x, y, z]: &[LengthPercentage; 3]| [x.resolve(width), y.resolve(height), z.resolve(0.0)];
+        let origin = vector(&self.origin);
+        let mut matrix = translation(origin);
+        let single = [&self.translate, &self.rotate, &self.scale];
+        for transform in single.into_iter().flatten().chain(&self.list) {
+            matrix = match transform {
+                Transform::Translate(by) => multiply(&matrix, &translation(vector(by))),
+                Transform::Matrix(inner) => multiply(&matrix, inner),
+            };
+        }
+        let m = multiply(&matrix, &translation(origin.map(|n| -n)));
+        let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
+        if turned && !self.backface {
+            return [0.0; 6];
+        }
+        let w = if m[3][3] == 0.0 { 1.0 } else { m[3][3] };
+        let flat = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]].map(|n| n / w);
+        if flat.iter().all(|n| n.is_finite()) { flat } else { [0.0; 6] }
+    }
+}
+
+/// Both of an angle. Quarter turns are exact, so that edges stay sharp.
+fn sin_cos(angle: f32) -> (f32, f32) {
+    let quarters = angle / std::f32::consts::FRAC_PI_2;
+    if (quarters - quarters.round()).abs() < 1e-5 {
+        return match (quarters.round() as i64).rem_euclid(4) {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    angle.sin_cos()
+}
+
+fn rotation([x, y, z]: [f32; 3], angle: f32) -> Matrix {
+    let length = (x * x + y * y + z * z).sqrt();
+    if !(length > 0.0 && length.is_finite()) {
+        return IDENTITY;
+    }
+    let (x, y, z) = (x / length, y / length, z / length);
+    let (sin, cos) = sin_cos(angle);
+    let rest = 1.0 - cos;
+    [
+        [cos + x * x * rest, y * x * rest + z * sin, z * x * rest - y * sin, 0.0],
+        [x * y * rest - z * sin, cos + y * y * rest, z * y * rest + x * sin, 0.0],
+        [x * z * rest + y * sin, y * z * rest - x * sin, cos + z * z * rest, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+fn scaling([x, y, z]: [f32; 3]) -> Matrix {
+    [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]]
+}
+
+fn is_length(length: &Length) -> bool {
+    !matches!(length, Length::Percent(_))
+}
+
+/// The value of `transform`. Empty for `none`.
+pub fn transforms(mut cursor: Cursor) -> Option<Vec<Transform<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then(Vec::new);
+    }
+    let mut list = Vec::new();
+    while !cursor.is_empty() {
+        let Token::Function(name) = cursor.next()? else { return None };
+        list.push(function(&name.to_ascii_lowercase(), cursor.block(&Token::CloseParen))?);
+        cursor.skip_whitespace();
+    }
+    (!list.is_empty()).then_some(list)
+}
+
+fn function(name: &str, body: Cursor) -> Option<Transform<Length>> {
+    fn all<T>(parts: &[Cursor], parse: impl Fn(&mut Cursor) -> Option<T>) -> Option<Vec<T>> {
+        let one = |mut part: Cursor| parse(&mut part).filter(|_| part.is_empty());
+        parts.iter().map(|part| one(*part)).collect()
+    }
+    let mut parts = body.split_commas();
+    parts.iter_mut().for_each(Cursor::trim);
+    let count = parts.len();
+    let zero = || Length::Px(0.0);
+    if name.starts_with("translate") {
+        let lengths = all(&parts, length)?;
+        let depth = |length: &Length| is_length(length).then(|| length.clone());
+        let by = match (name, lengths.as_slice()) {
+            ("translate" | "translatex", [x]) => [x.clone(), zero(), zero()],
+            ("translate", [x, y]) => [x.clone(), y.clone(), zero()],
+            ("translatey", [y]) => [zero(), y.clone(), zero()],
+            ("translatez", [z]) => [zero(), zero(), depth(z)?],
+            ("translate3d", [x, y, z]) => [x.clone(), y.clone(), depth(z)?],
+            _ => return None,
+        };
+        return Some(Transform::Translate(by));
+    }
+    let matrix = match name {
+        "matrix" => {
+            let [a, b, c, d, e, f] = <[f32; 6]>::try_from(all(&parts, number)?).ok()?;
+            [[a, b, 0.0, 0.0], [c, d, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [e, f, 0.0, 1.0]]
+        }
+        "matrix3d" => {
+            let numbers = all(&parts, number)?;
+            <Matrix>::try_from(numbers.as_chunks::<4>().0).ok().filter(|_| count == 16)?
+        }
+        "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => {
+            let factors = all(&parts, fraction)?;
+            scaling(match (name, factors.as_slice()) {
+                ("scale", [both]) => [*both, *both, 1.0],
+                ("scale", [x, y]) => [*x, *y, 1.0],
+                ("scalex", [x]) => [*x, 1.0, 1.0],
+                ("scaley", [y]) => [1.0, *y, 1.0],
+                ("scalez", [z]) => [1.0, 1.0, *z],
+                ("scale3d", [x, y, z]) => [*x, *y, *z],
+                _ => return None,
+            })
+        }
+        "rotate3d" => {
+            let axis = <[f32; 3]>::try_from(all(parts.get(..3)?, number)?).ok()?;
+            rotation(axis, *all(parts.get(3..).filter(|_| count == 4)?, angle)?.first()?)
+        }
+        "perspective" => keyword(&mut parts[0], &[("none", ())])
+            .is_some_and(|()| count == 1)
+            .then_some(IDENTITY)
+            .or_else(|| all(&parts, length).filter(|l| l.len() == 1).map(|_| IDENTITY))?,
+        _ => {
+            let angles = all(&parts, angle)?;
+            match (name, angles.as_slice()) {
+                ("rotate" | "rotatez", [angle]) => rotation([0.0, 0.0, 1.0], *angle),
+                ("rotatex", [angle]) => rotation([1.0, 0.0, 0.0], *angle),
+                ("rotatey", [angle]) => rotation([0.0, 1.0, 0.0], *angle),
+                ("skewx", [x]) => skewing(*x, 0.0),
+                ("skewy", [y]) => skewing(0.0, *y),
+                ("skew", [x]) => skewing(*x, 0.0),
+                ("skew", [x, y]) => skewing(*x, *y),
+                _ => return None,
+            }
+        }
+    };
+    Some(Transform::Matrix(matrix.into()))
+}
+
+fn skewing(x: f32, y: f32) -> Matrix {
+    let mut matrix = IDENTITY;
+    (matrix[1][0], matrix[0][1]) = (x.tan(), y.tan());
+    matrix
+}
+
+/// `translate`, where `None` inside is `none`.
+pub fn translate(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then_some(None);
+    }
+    let mut by = [Length::Px(0.0), Length::Px(0.0), Length::Px(0.0)];
+    let mut count = 0;
+    while !cursor.is_empty() {
+        *by.get_mut(count)? = length(&mut cursor)?;
+        count += 1;
+        cursor.skip_whitespace();
+    }
+    (count > 0 && is_length(&by[2])).then_some(Some(Transform::Translate(by)))
+}
+
+/// `scale`, likewise.
+pub fn scale(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then_some(None);
+    }
+    let mut factors = Vec::new();
+    while !cursor.is_empty() {
+        factors.push(fraction(&mut cursor)?);
+        cursor.skip_whitespace();
+    }
+    let factors = match factors.as_slice() {
+        [both] => [*both, *both, 1.0],
+        [x, y] => [*x, *y, 1.0],
+        [x, y, z] => [*x, *y, *z],
+        _ => return None,
+    };
+    Some(Some(Transform::Matrix(scaling(factors).into())))
+}
+
+/// `rotate`, likewise: an angle, and an axis before or after it.
+pub fn rotate(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then_some(None);
+    }
+    let (mut turn, mut axis) = (None, None);
+    while !cursor.is_empty() {
+        let axes = [("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])];
+        if axis.is_none()
+            && let Some(named) = keyword(&mut cursor, &axes)
+        {
+            axis = Some(named);
+        } else if axis.is_none() && matches!(cursor.peek(), Some(Token::Number(_))) {
+            let mut numbers = [0.0; 3];
+            for value in &mut numbers {
+                *value = number(&mut cursor)?;
+                cursor.skip_whitespace();
+            }
+            axis = Some(numbers);
+        } else if turn.is_none() {
+            turn = Some(angle(&mut cursor)?);
+        } else {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    Some(Some(Transform::Matrix(rotation(axis.unwrap_or([0.0, 0.0, 1.0]), turn?).into())))
+}
+
+pub fn origin(mut cursor: Cursor) -> Option<[Length; 3]> {
+    // A third value is the depth, which `position` would misread.
+    let mut words = 0;
+    let mut depth = cursor;
+    while words < 2 && !depth.is_empty() {
+        let mut one = depth;
+        if length(&mut one).is_none() {
+            one.next();
+        }
+        depth = one;
+        depth.skip_whitespace();
+        words += 1;
+    }
+    let used = cursor.tokens().len() - depth.tokens().len();
+    let mut place = Cursor::new(&cursor.tokens()[..used]);
+    place.trim();
+    let [x, y] = position(&mut place).filter(|_| place.is_empty())?;
+    cursor = depth;
+    if cursor.is_empty() {
+        return Some([x, y, Length::Px(0.0)]);
+    }
+    let z = length(&mut cursor).filter(is_length)?;
+    cursor.skip_whitespace();
+    cursor.is_empty().then_some([x, y, z])
+}

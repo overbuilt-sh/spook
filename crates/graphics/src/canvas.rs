@@ -7,7 +7,8 @@ use crate::shapes::rounded;
 use crate::{DisplayItem, Radii};
 use spook_css::Color;
 use tiny_skia::{
-    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Shader, Stroke, Transform,
+    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect,
+    Shader, Stroke, Transform,
 };
 
 /// Groups nested deeper than this lose some accuracy instead of memory.
@@ -84,6 +85,10 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
     pub fn whole(&self) -> Bounds {
         [0.0, 0.0, self.base.width() as f32, self.base.height() as f32]
     }
@@ -121,16 +126,8 @@ impl<'a> Canvas<'a> {
 
     /// Converts to device pixels, with edges on whole pixels so that they are
     /// sharp and neighbors meet exactly.
-    pub fn snap(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
-        let [left, top] = self.device(x, y).map(f32::round);
-        let [mut right, mut bottom] = self.device(x + width, y + height).map(f32::round);
-        // Thin lines never disappear.
-        if width > 0.0 {
-            right = right.max(left + 1.0);
-        }
-        if height > 0.0 {
-            bottom = bottom.max(top + 1.0);
-        }
+    pub fn snap(&self, rect: [f32; 4]) -> Bounds {
+        let [left, top, right, bottom] = self.align(rect);
         // Stay just outside the canvas; the rasterizer has a limited range.
         let [_, _, w, h] = self.whole();
         let far = 4096.0;
@@ -140,6 +137,46 @@ impl<'a> Canvas<'a> {
             right.clamp(-far, w + far),
             bottom.clamp(-far, h + far),
         ]
+    }
+
+    /// The same, however far away the rectangle is.
+    pub fn align(&self, [x, y, width, height]: [f32; 4]) -> Bounds {
+        let [left, top] = self.device(x, y).map(f32::round);
+        let [mut right, mut bottom] = self.device(x + width, y + height).map(f32::round);
+        // Thin lines never disappear.
+        if width > 0.0 {
+            right = right.max(left + 1.0);
+        }
+        if height > 0.0 {
+            bottom = bottom.max(top + 1.0);
+        }
+        [left, top, right, bottom]
+    }
+
+    /// The outline of a rounded rectangle, in device pixels.
+    pub fn outline(&self, rect: [f32; 4], radii: Radii) -> Option<Path> {
+        let mut builder = PathBuilder::new();
+        if self.is_upright() {
+            if rect[2] > 0.0 && rect[3] > 0.0 {
+                let radii = radii.map(|[x, y]| [x * self.transform.sx, y * self.transform.sy]);
+                rounded(&mut builder, self.snap(rect), radii);
+            }
+            return builder.finish();
+        }
+        let [x, y, width, height] = rect;
+        rounded(&mut builder, [x, y, x + width, y + height], radii);
+        builder.finish()?.transform(self.transform)
+    }
+
+    /// The whole pixels of an area that can show, as `[left, top, width,
+    /// height]`.
+    pub fn region(&self, area: Bounds) -> Option<[u32; 4]> {
+        let [left, top, right, bottom] = intersect(intersect(area, self.visible()), self.whole());
+        if is_empty([left, top, right, bottom]) {
+            return None;
+        }
+        let (left, top) = (left.floor() as u32, top.floor() as u32);
+        Some([left, top, right.ceil() as u32 - left, bottom.ceil() as u32 - top])
     }
 
     // State.
@@ -177,6 +214,11 @@ impl<'a> Canvas<'a> {
         self.add_clip(bounds, clear, shape);
     }
 
+    /// Shows nothing.
+    pub fn push_clip_all(&mut self) {
+        self.add_clip([0.0; 4], [0.0; 4], None);
+    }
+
     /// Shows only what is inside a path of device pixels.
     pub fn push_clip_path(&mut self, path: Path) {
         let b = path.bounds();
@@ -199,7 +241,11 @@ impl<'a> Canvas<'a> {
 
     pub fn push_transform(&mut self, [a, b, c, d, e, f]: [f32; 6]) {
         self.undo.push(Undo::Transform(self.transform));
-        self.transform = self.transform.pre_concat(Transform::from_row(a, b, c, d, e, f));
+        let next = self.transform.pre_concat(Transform::from_row(a, b, c, d, e, f));
+        // The rasterizer cannot handle what is drawn absurdly large.
+        let parts = [next.sx, next.ky, next.kx, next.sy, next.tx, next.ty];
+        let sane = parts.iter().all(|n| n.abs() < 1e6);
+        self.transform = if sane { next } else { Transform::from_scale(0.0, 0.0) };
     }
 
     pub fn push_fixed(&mut self) {
@@ -249,9 +295,18 @@ impl<'a> Canvas<'a> {
             match item {
                 DisplayItem::Rect { rect, .. }
                 | DisplayItem::Border { rect, .. }
-                | DisplayItem::Image { rect, .. } => add(*rect, 1.0),
-                DisplayItem::Text { shaped, origin: [x, y], size, .. } => {
-                    add([*x, *y, shaped.width, 0.0], 2.0 * size);
+                | DisplayItem::Image { rect, .. }
+                | DisplayItem::Gradient { rect, .. }
+                | DisplayItem::Drawing { rect, .. } => add(*rect, 1.0),
+                DisplayItem::Shadow { shape, edge, blur, inset, .. } => {
+                    if *inset {
+                        add(edge.0, 1.0)
+                    } else {
+                        add(shape.0, 1.5 * blur + 1.0)
+                    }
+                }
+                DisplayItem::Text { shaped, origin: [x, y], size, blur, .. } => {
+                    add([*x, *y, shaped.width, 0.0], 2.0 * size + 1.5 * blur);
                 }
                 // Working out where a path goes is not worth it.
                 DisplayItem::Path { .. } => {
@@ -262,7 +317,9 @@ impl<'a> Canvas<'a> {
                     transforms.push(transform.pre_concat(Transform::from_row(*a, *b, *c, *d, *e, *f)));
                 }
                 DisplayItem::PushFixed => transforms.push(self.unscrolled),
-                DisplayItem::PushClip { .. } | DisplayItem::PushOpacity(_) => transforms.push(transform),
+                DisplayItem::PushClip { .. } | DisplayItem::PushClipText(_) | DisplayItem::PushOpacity(_) => {
+                    transforms.push(transform)
+                }
                 DisplayItem::Pop => {
                     transforms.pop();
                     if transforms.is_empty() {
@@ -317,6 +374,29 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    /// Draws a picture whose top left corner is at a device pixel.
+    pub fn draw_pixmap(&mut self, pixmap: &Pixmap, [left, top]: [u32; 2]) {
+        let (x, y) = (left as f32, top as f32);
+        let paint = PixmapPaint { opacity: self.alpha, ..PixmapPaint::default() };
+        let bounds = [x, y, x + pixmap.width() as f32, y + pixmap.height() as f32];
+        self.draw(bounds, |target, origin, mask| {
+            let (x, y) = ((x - origin[0]) as i32, (y - origin[1]) as i32);
+            target.draw_pixmap(x, y, pixmap.as_ref(), &paint, Transform::identity(), mask);
+        });
+    }
+
+    /// Fills the pixels of `mask`, whose top left corner is at a device pixel.
+    pub fn fill_mask(&mut self, mask: &Mask, at: [u32; 2], color: Color) {
+        let Some(mut pixmap) = Pixmap::new(mask.width(), mask.height()) else { return };
+        let part = |channel: u8, alpha: u16| ((u16::from(channel) * alpha + 127) / 255) as u8;
+        for (pixel, cover) in pixmap.pixels_mut().iter_mut().zip(mask.data()) {
+            let alpha = (u16::from(color.a) * u16::from(*cover) + 127) / 255;
+            let [r, g, b] = [color.r, color.g, color.b].map(|channel| part(channel, alpha));
+            *pixel = PremultipliedColorU8::from_rgba(r, g, b, alpha as u8).unwrap_or(*pixel);
+        }
+        self.draw_pixmap(&pixmap, at);
+    }
+
     /// Fills an area with what `shader` makes for a mapping from the shader's
     /// coordinates. `transform` applies to both the area and the shader.
     pub fn fill_shader<'s>(
@@ -338,6 +418,9 @@ impl<'a> Canvas<'a> {
     pub fn fill_path(&mut self, path: &Path, paint: &Paint, rule: FillRule, transform: Transform) {
         let b = path.bounds();
         let rect = [b.left(), b.top(), b.width(), b.height()];
+        if self.device_bounds(transform, rect).iter().any(|n| n.is_nan() || n.abs() > 1e7) {
+            return;
+        }
         // Without clips, tiny-skia skips what is outside by itself.
         let bounds = if self.clips.is_empty() {
             self.whole()

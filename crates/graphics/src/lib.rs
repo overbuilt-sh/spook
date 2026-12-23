@@ -6,9 +6,12 @@
 mod bitmap;
 mod canvas;
 mod display_list;
+mod gradient;
 mod rasterizer;
+mod shadow;
 mod shapes;
 
 pub use bitmap::Bitmap;
-pub use display_list::{DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke};
+pub use display_list::{DisplayItem, DisplayList, LineCap, LineJoin, Radii, Stroke, TextRun, Tiling};
+pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;

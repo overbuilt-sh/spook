@@ -14,12 +14,13 @@ mod syntax;
 mod values;
 
 pub use cascade::{
-    ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Parts, StyleEngine, StyleMap, Viewport,
+    ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Parts, StyleEngine, StyleMap,
+    Viewport,
 };
 pub use selectors::{SelectorList, Specificity, parse_selector_list};
 pub use syntax::{Import, Stylesheet, imports, parse_stylesheet, parse_stylesheet_at};
 pub use values::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float, FontFamily, FontStyle,
     LengthPercentage, LineHeight, ListStyle, Overflow, Position, Size, TextAlign, VerticalAlign, WhiteSpace,
-    content, grid,
+    background, color_space, content, grid, image,
 };

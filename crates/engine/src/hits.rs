@@ -32,6 +32,8 @@ pub struct Clip {
 pub enum Space {
     /// Does not scroll with the page.
     Fixed,
+    /// Has a transform. This is the way back, from the space around it.
+    Transformed { around: Option<u32>, inverse: [f32; 6] },
 }
 
 fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
@@ -46,13 +48,17 @@ impl HitMap {
     /// The topmost node at a point in the window.
     pub fn find(&self, window: [f32; 2], scroll: f32) -> Option<NodeId> {
         let page = [window[0], window[1] + scroll];
-        let points: Vec<[f32; 2]> = self
-            .spaces
-            .iter()
-            .map(|space| match space {
+        let mut points: Vec<[f32; 2]> = Vec::with_capacity(self.spaces.len());
+        for space in &self.spaces {
+            points.push(match space {
                 Space::Fixed => window,
-            })
-            .collect();
+                Space::Transformed { around, inverse: [a, b, c, d, e, f] } => {
+                    // Spaces come after those they are in.
+                    let [x, y] = around.map_or(page, |space| points[space as usize]);
+                    [a * x + c * y + e, b * x + d * y + f]
+                }
+            });
+        }
         let point = |space: Option<u32>| space.map_or(page, |space| points[space as usize]);
         let shown = |mut clip: Option<u32>| {
             while let Some(index) = clip {

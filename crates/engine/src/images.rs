@@ -3,7 +3,7 @@
 
 use crate::page::Waker;
 use spook_dom::{Document, Element, NodeId};
-use spook_graphics::{Bitmap, DisplayItem};
+use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture, svg_size};
 use spook_net::{Url, fetch};
 use std::cell::RefCell;
@@ -50,11 +50,15 @@ impl Image {
     pub fn draw(&self, area: [f32; 4], items: &mut Vec<DisplayItem>) {
         match self {
             Self::Bitmap(bitmap) => {
-                items.push(DisplayItem::Image { bitmap: bitmap.clone(), rect: area, tile: area });
+                items.push(DisplayItem::Image {
+                    bitmap: bitmap.clone(),
+                    rect: area,
+                    tiling: Tiling::once(area),
+                });
             }
             Self::Vector(document, root) => {
                 items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
-                spook_svg::render(document, *root, area, spook_css::Color::BLACK, items);
+                spook_svg::render(document, *root, area, spook_css::Color::BLACK, true, items);
                 items.push(DisplayItem::Pop);
             }
         }

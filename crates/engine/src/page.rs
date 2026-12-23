@@ -438,7 +438,7 @@ impl Page {
             });
             let sizes = |picture: Picture| pictures.get(picture).as_ref().map(Image::natural_size);
             let tree = layout(document, &styles, &counter_styles, self.viewport, &*self.fonts, &sizes);
-            let painting = paint::paint(document, &tree, &|picture| pictures.get(picture));
+            let painting = paint::paint(document, &tree, self.viewport, &|picture| pictures.get(picture));
             Frame { tree, painting }
         })
     }

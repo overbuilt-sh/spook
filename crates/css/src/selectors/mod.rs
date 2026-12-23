@@ -3,7 +3,7 @@
 mod matching;
 mod parser;
 
-pub use matching::matches;
+pub use matching::{Tree, matches};
 pub use parser::{parse_selector_list, parse_selectors};
 
 /// (ids; classes, attributes and pseudo-classes; types)

@@ -1,5 +1,7 @@
 //! <https://drafts.csswg.org/css-color/>
 
+use super::color_space::{AnyColor, HueMethod, Space};
+use super::{Length, calc};
 use crate::syntax::{Cursor, Token, tokenize};
 
 /// A non-premultiplied sRGB color.
@@ -34,27 +36,12 @@ impl Color {
     /// Reads one color, or leaves the cursor where it was. `currentcolor` is
     /// not a color by itself and is left to the caller.
     pub fn parse(cursor: &mut Cursor) -> Option<Self> {
-        let mut ahead = *cursor;
-        let color = match ahead.next()? {
-            Token::Hash(digits) => Self::from_hex(digits)?,
-            Token::Ident(name) => Self::from_name(&name.to_ascii_lowercase())?,
-            Token::Function(name) => {
-                let mut body = ahead.block(&Token::CloseParen);
-                match name.as_str() {
-                    "rgb" | "rgba" => rgb_function(body)?,
-                    "hsl" | "hsla" => hsl_function(body)?,
-                    // Pages are always shown in the light scheme.
-                    "light-dark" => {
-                        body.skip_whitespace();
-                        Self::parse(&mut body)?
-                    }
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        *cursor = ahead;
-        Some(color)
+        parse_any(cursor, None, 0).map(AnyColor::to_srgb)
+    }
+
+    /// The same, for text in the color `current`.
+    pub fn parse_with(cursor: &mut Cursor, current: Self) -> Option<Self> {
+        parse_any(cursor, Some(current), 0).map(AnyColor::to_srgb)
     }
 
     fn from_hex(digits: &str) -> Option<Self> {
@@ -73,72 +60,355 @@ impl Color {
         if name == "transparent" {
             return Some(Self::TRANSPARENT);
         }
-        NAMED.iter().find(|(n, _)| *n == name).map(|(_, rgb)| Self::hex(*rgb))
+        let is_name = |(n, _): &&(&str, u32)| *n == name;
+        NAMED.iter().find(is_name).or_else(|| SYSTEM.iter().find(is_name)).map(|(_, rgb)| Self::hex(*rgb))
+    }
+}
+
+/// How deeply colors may be made of others.
+const MAX_DEPTH: usize = 16;
+
+/// Reads a color in any space.
+pub fn parse_any(cursor: &mut Cursor, current: Option<Color>, depth: usize) -> Option<AnyColor> {
+    let mut ahead = *cursor;
+    let color = match ahead.next()? {
+        Token::Hash(digits) => Color::from_hex(digits)?.into(),
+        Token::Ident(name) if name.eq_ignore_ascii_case("currentcolor") => current?.into(),
+        Token::Ident(name) => Color::from_name(&name.to_ascii_lowercase())?.into(),
+        Token::Function(name) if depth < MAX_DEPTH => {
+            let mut body = ahead.block(&Token::CloseParen);
+            body.trim();
+            function(&name.to_ascii_lowercase(), body, current, depth + 1)?
+        }
+        _ => return None,
+    };
+    *cursor = ahead;
+    Some(color)
+}
+
+fn function(name: &str, mut body: Cursor, current: Option<Color>, depth: usize) -> Option<AnyColor> {
+    match name {
+        "color-mix" => return color_mix(body, current, depth),
+        "light-dark" => {
+            // Pages are always shown in the light scheme, but both must be colors.
+            let colors = body.split_commas().into_iter().map(|part| whole(part, current, depth));
+            let colors: Vec<_> = colors.collect::<Option<_>>()?;
+            return colors.first().copied().filter(|_| colors.len() == 2);
+        }
+        "contrast-color" => {
+            let color = whole(body, current, depth)?.convert(Space::XyzD65);
+            let (white, black) = (1.05 / (color.values[1] + 0.05), (color.values[1] + 0.05) / 0.05);
+            return Some(if white >= black { Color::WHITE } else { Color::BLACK }.into());
+        }
+        _ => {}
+    }
+    let mut origin = None;
+    if word(&mut body, "from") {
+        origin = Some(parse_any(&mut body, current, depth)?);
+        body.skip_whitespace();
+    }
+    let space = match name {
+        "rgb" | "rgba" => Space::Srgb,
+        "hsl" | "hsla" => Space::Hsl,
+        "hwb" => Space::Hwb,
+        "lab" => Space::Lab,
+        "lch" => Space::Lch,
+        "oklab" => Space::Oklab,
+        "oklch" => Space::Oklch,
+        "color" => {
+            let Token::Ident(name) = body.next()? else { return None };
+            body.skip_whitespace();
+            space(name).filter(|space| !matches!(space, Space::Hsl | Space::Hwb))?
+        }
+        _ => return None,
+    };
+    if let Some(origin) = origin {
+        // The parts of the color stand for their numbers.
+        let mut tokens = body.tokens().to_vec();
+        let origin = origin.convert(space);
+        let names = match (name, space) {
+            ("color", Space::XyzD50 | Space::XyzD65) => ["x", "y", "z"],
+            ("color", _) | ("rgb" | "rgba", _) => ["r", "g", "b"],
+            _ => match space {
+                Space::Hsl => ["h", "s", "l"],
+                Space::Hwb => ["h", "w", "b"],
+                Space::Lch | Space::Oklch => ["l", "c", "h"],
+                _ => ["l", "a", "b"],
+            },
+        };
+        let units = units(name, space);
+        for token in &mut tokens {
+            let Token::Ident(word) = &*token else { continue };
+            let word = word.to_ascii_lowercase();
+            if word == "alpha" {
+                *token = Token::Number(origin.alpha as f32);
+            } else if let Some(index) = names.iter().position(|name| **name == word) {
+                *token = Token::Number((origin.values[index] / units[index].0) as f32);
+            }
+        }
+        let alpha = tokens.contains(&Token::Delim('/'));
+        let mut color = components(name, space, Cursor::new(&tokens))?;
+        if !alpha {
+            color.alpha = origin.alpha;
+        }
+        color.legacy = false;
+        return Some(color);
+    }
+    components(name, space, body)
+}
+
+fn space(name: &str) -> Option<Space> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "srgb" => Space::Srgb,
+        "srgb-linear" => Space::SrgbLinear,
+        "display-p3" => Space::DisplayP3,
+        "display-p3-linear" => Space::DisplayP3Linear,
+        "a98-rgb" => Space::A98,
+        "prophoto-rgb" => Space::ProPhoto,
+        "rec2020" => Space::Rec2020,
+        "xyz" | "xyz-d65" => Space::XyzD65,
+        "xyz-d50" => Space::XyzD50,
+        _ => return None,
+    })
+}
+
+/// What a plain `1` and what `1%` mean for each value, except for hues.
+fn units(name: &str, space: Space) -> [(f64, f64); 3] {
+    let plain = (1.0, 0.01);
+    match (name, space) {
+        ("rgb" | "rgba", _) => [(1.0 / 255.0, 0.01); 3],
+        ("hsl" | "hsla" | "hwb", _) => [plain, (0.01, 0.01), (0.01, 0.01)],
+        (_, Space::Lab) => [(1.0, 1.0), (1.0, 1.25), (1.0, 1.25)],
+        (_, Space::Lch) => [(1.0, 1.0), (1.0, 1.5), plain],
+        (_, Space::Oklab | Space::Oklch) => [plain, (1.0, 0.004), (1.0, 0.004)],
+        _ => [plain; 3],
     }
 }
 
 enum Component {
-    Number(f32),
-    Percent(f32),
+    None,
+    Number(f64),
+    Percent(f64),
+    /// In degrees.
+    Angle(f64),
 }
 
-/// Reads the components of a color function in either the comma or the space
-/// separated syntax. The fourth, if any, is alpha.
-fn components(mut cursor: Cursor) -> Option<([Component; 3], f32)> {
+fn component(cursor: &mut Cursor) -> Option<Component> {
+    let simple = match cursor.peek()? {
+        Token::Ident(word) if word.eq_ignore_ascii_case("none") => Component::None,
+        Token::Number(n) => Component::Number(f64::from(*n)),
+        Token::Percentage(n) => Component::Percent(f64::from(*n)),
+        Token::Dimension(n, unit) => Component::Angle(f64::from(calc::angle(*n, unit)?).to_degrees()),
+        _ => {
+            if let Some(number) = calc::parse_number(cursor) {
+                return Some(Component::Number(f64::from(number)));
+            }
+            let Length::Percent(n) = calc::parse_length(cursor)? else { return None };
+            return Some(Component::Percent(f64::from(n)));
+        }
+    };
+    cursor.next();
+    Some(simple)
+}
+
+/// Reads the values of a color function, separated by either commas or white
+/// space. The fourth, if any, is alpha.
+fn components(name: &str, space: Space, mut cursor: Cursor) -> Option<AnyColor> {
     let mut values = Vec::new();
-    while let Some(token) = cursor.next() {
-        values.push(match token {
-            Token::Whitespace | Token::Comma | Token::Delim('/') => continue,
-            Token::Number(n) => Component::Number(*n),
-            Token::Percentage(p) => Component::Percent(*p),
-            Token::Dimension(n, unit) => Component::Number(match unit.as_str() {
-                "deg" => *n,
-                "turn" => n * 360.0,
-                "rad" => n.to_degrees(),
-                "grad" => n * 0.9,
-                _ => return None,
-            }),
-            Token::Ident(word) if word.eq_ignore_ascii_case("none") => Component::Number(0.0),
-            _ => return None,
-        });
+    let parts = cursor.split_commas();
+    let legacy = matches!(name, "rgb" | "rgba" | "hsl" | "hsla");
+    let commas = parts.len() > 1;
+    if commas {
+        if !legacy {
+            return None;
+        }
+        for mut part in parts {
+            part.trim();
+            values.push(component(&mut part).filter(|_| part.is_empty())?);
+        }
+        // The old syntax is stricter.
+        let mixed = match values.get(..3)? {
+            [Component::Number(_) | Component::Angle(_), Component::Percent(_), Component::Percent(_)] => {
+                space == Space::Srgb
+            }
+            [Component::Number(_), Component::Number(_), Component::Number(_)]
+            | [Component::Percent(_), Component::Percent(_), Component::Percent(_)] => space != Space::Srgb,
+            _ => true,
+        };
+        if mixed || values.iter().any(|value| matches!(value, Component::None)) {
+            return None;
+        }
+    } else {
+        while !cursor.is_empty() {
+            if values.len() == 3 && !cursor.eat(&Token::Delim('/')) {
+                return None;
+            }
+            cursor.skip_whitespace();
+            values.push(component(&mut cursor)?);
+            cursor.skip_whitespace();
+        }
     }
     let alpha = match values.len() {
         3 => 1.0,
         4 => match values.pop()? {
-            Component::Number(n) => n,
-            Component::Percent(p) => p / 100.0,
+            Component::None => f64::NAN,
+            Component::Number(n) => n.clamp(0.0, 1.0),
+            Component::Percent(n) => (n / 100.0).clamp(0.0, 1.0),
+            Component::Angle(_) => return None,
         },
         _ => return None,
     };
-    Some((values.try_into().ok()?, alpha.clamp(0.0, 1.0)))
-}
-
-fn byte(value: f32) -> u8 {
-    value.round().clamp(0.0, 255.0) as u8
-}
-
-fn rgb_function(cursor: Cursor) -> Option<Color> {
-    let (rgb, alpha) = components(cursor)?;
-    let [r, g, b] = rgb.map(|c| match c {
-        Component::Number(n) => byte(n),
-        Component::Percent(p) => byte(p * 2.55),
-    });
-    Some(Color { r, g, b, a: byte(alpha * 255.0) })
-}
-
-fn hsl_function(cursor: Cursor) -> Option<Color> {
-    let (hsl, alpha) = components(cursor)?;
-    let [h, s, l] = hsl.map(|c| match c {
-        Component::Number(n) | Component::Percent(n) => n,
-    });
-    let (s, l) = (s.clamp(0.0, 100.0) / 100.0, l.clamp(0.0, 100.0) / 100.0);
-    let channel = |n: f32| {
-        let k = (n + h / 30.0).rem_euclid(12.0);
-        let a = s * l.min(1.0 - l);
-        byte(255.0 * (l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)))
+    let units = units(name, space);
+    let hue = match space {
+        Space::Hsl | Space::Hwb => 0,
+        Space::Lch | Space::Oklch => 2,
+        _ => 3,
     };
-    Some(Color { r: channel(0.0), g: channel(8.0), b: channel(4.0), a: byte(alpha * 255.0) })
+    let mut out = [0.0; 3];
+    for (index, value) in values.into_iter().enumerate() {
+        out[index] = match value {
+            Component::None => f64::NAN,
+            Component::Number(n) | Component::Angle(n) if index == hue => n,
+            Component::Number(n) => n * units[index].0,
+            Component::Percent(n) if index != hue => n * units[index].1,
+            _ => return None,
+        };
+    }
+    match space {
+        Space::Srgb if name != "color" => out = out.map(|n| if n.is_nan() { n } else { n.clamp(0.0, 1.0) }),
+        // `max` and `clamp` treat missing values differently.
+        Space::Hsl if out[1] < 0.0 => out[1] = 0.0,
+        Space::Lab | Space::Lch if !out[0].is_nan() => out[0] = out[0].clamp(0.0, 100.0),
+        Space::Oklab | Space::Oklch if !out[0].is_nan() => out[0] = out[0].clamp(0.0, 1.0),
+        _ => {}
+    }
+    if matches!(space, Space::Lch | Space::Oklch) && out[1] < 0.0 {
+        out[1] = 0.0;
+    }
+    Some(AnyColor { space, values: out, alpha, legacy: legacy || name == "hwb" })
 }
+
+fn word(cursor: &mut Cursor, expected: &str) -> bool {
+    let found = matches!(cursor.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case(expected));
+    if found {
+        cursor.next();
+        cursor.skip_whitespace();
+    }
+    found
+}
+
+/// A color and nothing else.
+fn whole(mut cursor: Cursor, current: Option<Color>, depth: usize) -> Option<AnyColor> {
+    cursor.trim();
+    parse_any(&mut cursor, current, depth).filter(|_| cursor.is_empty())
+}
+
+/// `in oklch longer hue`: where and how to mix colors. Leaves the cursor where
+/// it was if there is no `in`.
+pub fn interpolation(cursor: &mut Cursor) -> Option<Option<(Space, HueMethod)>> {
+    if !word(cursor, "in") {
+        return Some(None);
+    }
+    let Token::Ident(name) = cursor.next()? else { return None };
+    cursor.skip_whitespace();
+    let space = match name.to_ascii_lowercase().as_str() {
+        "lab" => Space::Lab,
+        "oklab" => Space::Oklab,
+        "lch" => Space::Lch,
+        "oklch" => Space::Oklch,
+        "hsl" => Space::Hsl,
+        "hwb" => Space::Hwb,
+        name => space(name)?,
+    };
+    let mut method = HueMethod::default();
+    if matches!(space, Space::Lch | Space::Oklch | Space::Hsl | Space::Hwb) {
+        let methods = [
+            ("shorter", HueMethod::Shorter),
+            ("longer", HueMethod::Longer),
+            ("increasing", HueMethod::Increasing),
+            ("decreasing", HueMethod::Decreasing),
+        ];
+        if let Some((_, found)) = methods.into_iter().find(|(name, _)| word(cursor, name)) {
+            method = found;
+            if !word(cursor, "hue") {
+                return None;
+            }
+        }
+    }
+    Some(Some((space, method)))
+}
+
+/// <https://drafts.csswg.org/css-color-5/#color-mix>
+fn color_mix(body: Cursor, current: Option<Color>, depth: usize) -> Option<AnyColor> {
+    let mut parts = body.split_commas();
+    parts.iter_mut().for_each(Cursor::trim);
+    let mut first = *parts.first()?;
+    let how = interpolation(&mut first)?;
+    if how.is_some() {
+        if !first.is_empty() {
+            return None;
+        }
+        parts.remove(0);
+    }
+    let (space, method) = how.unwrap_or((Space::Oklab, HueMethod::Shorter));
+    let mut colors = Vec::new();
+    for mut part in parts {
+        let percent = |cursor: &mut Cursor| {
+            let mut ahead = *cursor;
+            let Some(Component::Percent(n)) = component(&mut ahead) else { return None };
+            *cursor = ahead;
+            cursor.skip_whitespace();
+            Some(n)
+        };
+        let mut share = percent(&mut part);
+        let color = parse_any(&mut part, current, depth)?;
+        part.skip_whitespace();
+        share = share.or_else(|| percent(&mut part));
+        if !part.is_empty() || share.is_some_and(|n| !(0.0..=100.0).contains(&n)) {
+            return None;
+        }
+        colors.push((color, share));
+    }
+    // Colors without a share divide what is left.
+    let given: f64 = colors.iter().filter_map(|(_, share)| *share).sum();
+    let open = colors.iter().filter(|(_, share)| share.is_none()).count();
+    let rest = (100.0 - given).max(0.0) / open.max(1) as f64;
+    let total: f64 = colors.iter().map(|(_, share)| share.unwrap_or(rest)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut colors = colors.into_iter().map(|(color, share)| (color, share.unwrap_or(rest)));
+    let (mut mixed, mut weight) = colors.next()?;
+    if colors.len() == 0 {
+        mixed = mixed.mix(mixed, 0.0, space, method);
+    }
+    for (color, share) in colors {
+        weight += share;
+        let part = if weight > 0.0 { share / weight } else { 0.0 };
+        mixed = mixed.mix(color, part, space, method);
+    }
+    mixed.alpha *= (total / 100.0).min(1.0);
+    Some(mixed)
+}
+
+/// System colors, with the deprecated ones that stand for others:
+/// <https://drafts.csswg.org/css-color/#css-system-colors>
+#[rustfmt::skip]
+const SYSTEM: &[(&str, u32)] = &[
+    ("canvas", 0xffffff), ("canvastext", 0x000000), ("linktext", 0x0000ee), ("visitedtext", 0x551a8b),
+    ("activetext", 0xff0000), ("buttonface", 0xefefef), ("buttontext", 0x000000),
+    ("buttonborder", 0x767676), ("field", 0xffffff), ("fieldtext", 0x000000), ("highlight", 0xb5d5ff),
+    ("highlighttext", 0x000000), ("selecteditem", 0xb5d5ff), ("selecteditemtext", 0x000000),
+    ("mark", 0xffff00), ("marktext", 0x000000), ("graytext", 0x808080), ("accentcolor", 0x0075ff),
+    ("accentcolortext", 0xffffff), ("activeborder", 0x767676), ("activecaption", 0xffffff),
+    ("appworkspace", 0xffffff), ("background", 0xffffff), ("buttonhighlight", 0xefefef),
+    ("buttonshadow", 0xefefef), ("captiontext", 0x000000), ("inactiveborder", 0x767676),
+    ("inactivecaption", 0xffffff), ("inactivecaptiontext", 0x808080), ("infobackground", 0xffffff),
+    ("infotext", 0x000000), ("menu", 0xffffff), ("menutext", 0x000000), ("scrollbar", 0xffffff),
+    ("threeddarkshadow", 0x767676), ("threedface", 0xefefef), ("threedhighlight", 0x767676),
+    ("threedlightshadow", 0x767676), ("threedshadow", 0x767676), ("window", 0xffffff),
+    ("windowframe", 0x767676), ("windowtext", 0x000000),
+];
 
 #[rustfmt::skip]
 const NAMED: &[(&str, u32)] = &[
