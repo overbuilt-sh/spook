@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use common::{new_vm, run_in, text};
 use spook_js::{
-    Error, Hooks, HostClass, JsResult, Limits, ModuleSource, NoHooks, ObjectId, PropertyKey, Value, Vm,
+    Error, Flags, Hooks, HostClass, HostData, JsResult, Limits, ModuleSource, NoHooks, ObjectId, PropertyKey,
+    Tracer, Value, Vm,
 };
 
 #[test]
@@ -79,16 +80,16 @@ impl Dataset {
 }
 
 impl HostClass for Dataset {
-    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<Value>> {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         let Some(name) = Self::name(vm, object, key) else { return Ok(None) };
-        Ok(self.0.borrow().get(&name).map(|text| vm.new_string(text)))
+        Ok(self.0.borrow().get(&name).map(|text| (vm.new_string(text), Flags::ALL)))
     }
 
-    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, value: Value) -> JsResult<bool> {
-        let Some(name) = Self::name(vm, object, key) else { return Ok(false) };
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, value: Value) -> JsResult<Option<bool>> {
+        let Some(name) = Self::name(vm, object, key) else { return Ok(None) };
         let value = vm.to_js_string(value)?.to_string();
         self.0.borrow_mut().insert(name, value);
-        Ok(true)
+        Ok(Some(true))
     }
 
     fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
@@ -111,7 +112,7 @@ fn host_objects_intercept_properties() {
     let class = Rc::new(Dataset(RefCell::default()));
     let global = vm.global();
     for (name, id) in [("one", 1), ("two", 2)] {
-        let object = vm.new_host_object(class.clone(), id, None, None);
+        let object = vm.new_host_object(Some(class.clone()), id, None, None);
         let key = vm.key(name);
         vm.set(global, key, object.into()).unwrap();
     }
@@ -329,4 +330,88 @@ fn memory_is_limited() {
         let result = run_in(&mut vm, source);
         assert!(result == "terminated" || result.starts_with("throws RangeError"), "{source}: {result}");
     }
+}
+
+/// A tree of the host's: node 1 is in the document, 2 and 3 are not but belong
+/// together. Every node lives as long as something in its tree does.
+#[derive(Default)]
+struct Forest {
+    wrappers: RefCell<HashMap<u64, ObjectId>>,
+    traced: RefCell<Vec<u64>>,
+}
+
+struct TreeNode {
+    id: u64,
+    forest: Rc<Forest>,
+    listeners: RefCell<Vec<Value>>,
+}
+
+impl Forest {
+    fn keep_tree(&self, id: u64, tracer: &mut Tracer) {
+        let tree: &[u64] = if id == 1 { &[1] } else { &[2, 3] };
+        if !self.traced.borrow().contains(&id) {
+            self.traced.borrow_mut().extend(tree);
+            tree.iter().filter_map(|n| self.wrappers.borrow().get(n).copied()).for_each(|o| tracer.object(o));
+        }
+    }
+}
+
+impl HostData for TreeNode {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.forest.keep_tree(self.id, tracer);
+        self.listeners.borrow().iter().for_each(|l| tracer.value(*l));
+    }
+}
+
+struct ForestHooks(Rc<Forest>);
+
+impl Hooks for ForestHooks {
+    fn trace_roots(&self, tracer: &mut Tracer) {
+        self.0.keep_tree(1, tracer);
+    }
+
+    fn collected(&mut self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.0.traced.borrow_mut().clear();
+        self.0.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+    }
+}
+
+#[test]
+fn host_objects_live_as_long_as_their_tree() {
+    let forest = Rc::new(Forest::default());
+    let mut vm = Vm::new(Box::new(ForestHooks(forest.clone())), Limits::default());
+    let global = vm.global();
+    let shared = forest.clone();
+    vm.define_function(global, "node", 1, move |vm, call| {
+        let id = vm.to_number(call.arg(vm, 0))? as u64;
+        if let Some(known) = shared.wrappers.borrow().get(&id).copied() {
+            return Ok(vm.keep(known.into()));
+        }
+        let data = TreeNode { id, forest: shared.clone(), listeners: RefCell::default() };
+        let object = vm.new_host_object(None, id, Some(Rc::new(data)), None);
+        shared.wrappers.borrow_mut().insert(id, object);
+        Ok(object.into())
+    });
+    vm.define_function(global, "listen", 2, |vm, call| {
+        let node = vm.host_object_data::<TreeNode>(call.arg(vm, 0)).expect("a node");
+        node.listeners.borrow_mut().push(call.arg(vm, 1));
+        Ok(Value::Undefined)
+    });
+    let live = |vm: &mut Vm| {
+        vm.collect_garbage();
+        let mut ids: Vec<_> = forest.wrappers.borrow().keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    };
+    // Expandos survive on a node nothing but the document refers to, and on one
+    // that is only reachable through another part of its tree.
+    run_in(&mut vm, "node(1).mark = 'one'; node(3).mark = 'three'; var two = node(2); node(2) === two");
+    assert_eq!(live(&mut vm), [1, 2, 3]);
+    assert_eq!(run_in(&mut vm, "[node(1).mark, node(3).mark]"), "one,three");
+    // A listener that refers back to its node does not keep it.
+    run_in(&mut vm, "{ const n = node(3); listen(n, () => n) }");
+    assert_eq!(live(&mut vm), [1, 2, 3]);
+    run_in(&mut vm, "two = null");
+    assert_eq!(live(&mut vm), [1]);
+    assert_eq!(run_in(&mut vm, "[node(1).mark, node(3).mark]"), "one,");
 }

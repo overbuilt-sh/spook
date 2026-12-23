@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -8,7 +7,7 @@ use super::shape::{Flags, ShapeId};
 use super::{Atom, BigIntId, EnvironmentId, ObjectId, StringId};
 use crate::compiler::Code;
 use crate::hash::FastMap;
-use crate::host::HostClass;
+use crate::host::{HostClass, HostData};
 use crate::regexp::Program;
 use crate::string::JsString;
 use crate::value::Value;
@@ -154,7 +153,11 @@ impl Object {
     /// Whether property lookups must go through the object's own rules, so that
     /// they cannot be cached.
     pub fn is_exotic(&self) -> bool {
-        matches!(self.kind, Kind::Proxy(_) | Kind::Host(_) | Kind::Namespace(_) | Kind::TypedArray(_))
+        match &self.kind {
+            Kind::Proxy(_) | Kind::Namespace(_) | Kind::TypedArray(_) => true,
+            Kind::Host(host) => host.class.is_some(),
+            _ => false,
+        }
     }
 
     pub fn is_callable(&self) -> bool {
@@ -543,10 +546,11 @@ pub struct Resource {
 /// An object the host defines, such as a DOM node.
 #[derive(Clone)]
 pub struct Host {
-    pub class: Rc<dyn HostClass>,
+    /// Without one, properties work as they do for any object, and as fast.
+    pub class: Option<Rc<dyn HostClass>>,
     /// Whatever the host needs to find its side of the object.
     pub id: u64,
-    pub data: Option<Rc<dyn Any>>,
+    pub data: Option<Rc<dyn HostData>>,
 }
 
 impl std::fmt::Debug for Host {

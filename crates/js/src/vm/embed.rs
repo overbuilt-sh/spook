@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::heap::{Host, PropertyKey};
-use crate::host::HostClass;
+use crate::host::{HostClass, HostData};
 
 /// Keeps a value alive until it is given to [`Vm::release`].
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -66,6 +66,139 @@ impl Vm {
             _ => ErrorKind::Error,
         };
         self.new_error(kind, message)
+    }
+
+    // The host's side of running scripts.
+
+    /// Runs `f`, which may call into scripts any number of times. Values it
+    /// gets stay valid until it returns.
+    pub fn task<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let recent = self.heap.recent.len();
+        let mut result = None;
+        let _ = self.enter(|vm| {
+            result = Some(f(vm));
+            Ok(())
+        });
+        self.heap.recent.truncate(recent);
+        match result {
+            Some(result) => result,
+            None => unreachable!("enter always calls its argument"),
+        }
+    }
+
+    /// Counts memory the host allocated for scripts, so that the collector runs
+    /// often enough to free it.
+    pub fn add_external_bytes(&mut self, bytes: usize) {
+        self.heap.allocated += bytes;
+    }
+
+    /// The realm of the running function.
+    pub fn current_realm(&self) -> u32 {
+        self.realm
+    }
+
+    /// The running functions, innermost first, one per line.
+    pub fn trace_stack(&self) -> String {
+        self.stack_trace()
+    }
+
+    /// Gives an object another prototype, whatever scripts did to it.
+    pub fn set_prototype(&mut self, object: ObjectId, prototype: Option<ObjectId>) {
+        self.heap.set_prototype(object, prototype);
+    }
+
+    pub fn prototype(&self, object: ObjectId) -> Option<ObjectId> {
+        self.heap.prototype(object)
+    }
+
+    /// A property's value and flags, without asking the host or running any
+    /// script. Accessors have an undefined value.
+    pub fn plain_property(&mut self, object: ObjectId, key: PropertyKey) -> Option<(Value, Flags)> {
+        let property = self.ordinary_own_property(object, key)?;
+        Some(match property.slot {
+            property::Slot::Data(value) => (value, property.flags),
+            property::Slot::Accessor { .. } => (Value::Undefined, property.flags),
+        })
+    }
+
+    /// The prototype for an object made by `new new_target()`.
+    pub fn prototype_from(&mut self, new_target: Value, default: ObjectId) -> JsResult<ObjectId> {
+        let Value::Object(target) = new_target else { return Ok(default) };
+        let prototype = self.get(target, self.names.prototype)?;
+        Ok(prototype.as_object().unwrap_or(default))
+    }
+
+    /// The realm a function belongs to.
+    pub fn realm_of(&self, function: Value) -> Option<u32> {
+        match &self.heap[function.as_object()?].kind {
+            Kind::Closure(closure) => Some(closure.realm),
+            Kind::Native(native) => Some(native.realm),
+            Kind::Bound(bound) => self.realm_of(bound.target.into()),
+            Kind::Proxy(proxy) => self.realm_of(proxy.parts?.0.into()),
+            _ => None,
+        }
+    }
+
+    /// The values of anything that `for (const value of object)` takes.
+    pub fn values_of(&mut self, iterable: Value) -> JsResult<Vec<Value>> {
+        self.collect_iterable(iterable)
+    }
+
+    /// The method that makes an object iterable, or undefined.
+    pub fn iterator_method(&mut self, value: Value) -> JsResult {
+        self.get_method(value, self.names.sym_iterator)
+    }
+
+    pub fn symbol_iterator(&self) -> PropertyKey {
+        self.names.sym_iterator.into()
+    }
+
+    pub fn symbol_to_string_tag(&self) -> PropertyKey {
+        self.names.sym_to_string_tag.into()
+    }
+
+    pub fn symbol_unscopables(&self) -> PropertyKey {
+        self.names.sym_unscopables.into()
+    }
+
+    /// The built-in object at a path such as "Array.prototype.values", as it is now.
+    pub fn builtin(&mut self, path: &str) -> JsResult {
+        let mut value = Value::Object(self.global());
+        for name in path.split('.') {
+            let key = self.key(name);
+            value = self.get_value(value, key)?;
+        }
+        Ok(value)
+    }
+
+    /// The bytes that a typed array, `DataView` or `ArrayBuffer` shows, or
+    /// `None` for other values.
+    pub fn buffer_source_bytes(&self, value: Value) -> Option<Vec<u8>> {
+        let (buffer, start, length) = self.buffer_source_range(value)?;
+        let bytes = buffer.borrow();
+        Some(bytes.get(start..start + length).unwrap_or_default().to_vec())
+    }
+
+    /// The memory behind a typed array, `DataView` or `ArrayBuffer`, and the
+    /// start and length in bytes of the part it shows.
+    pub fn buffer_source_range(&self, value: Value) -> Option<(crate::heap::SharedBytes, usize, usize)> {
+        let empty = || (crate::heap::SharedBytes::default(), 0, 0);
+        match &self.heap[value.as_object()?].kind {
+            Kind::ArrayBuffer(buffer) => {
+                let Some(bytes) = buffer.bytes.clone() else { return Some(empty()) };
+                let length = bytes.borrow().len();
+                Some((bytes, 0, length))
+            }
+            Kind::TypedArray(view) | Kind::DataView(view) => {
+                let Kind::ArrayBuffer(buffer) = &self.heap[view.buffer].kind else { return None };
+                let Some(bytes) = buffer.bytes.clone() else { return Some(empty()) };
+                let size = view.element.size();
+                let available = bytes.borrow().len().saturating_sub(view.offset);
+                let length = view.length.map_or(available / size * size, |length| length * size);
+                Some((bytes, view.offset, length.min(available)))
+            }
+            _ => None,
+        }
     }
 
     // Functions.
@@ -141,9 +274,9 @@ impl Vm {
     /// An object that stands for something of the host's, found again by `id` and `data`.
     pub fn new_host_object(
         &mut self,
-        class: Rc<dyn HostClass>,
+        class: Option<Rc<dyn HostClass>>,
         id: u64,
-        data: Option<Rc<dyn Any>>,
+        data: Option<Rc<dyn HostData>>,
         prototype: Option<ObjectId>,
     ) -> ObjectId {
         let prototype = prototype.unwrap_or(self.intrinsics().object_prototype);
@@ -155,8 +288,10 @@ impl Vm {
         self.host(value).map(|host| host.id)
     }
 
-    pub fn host_object_data(&self, value: Value) -> Option<Rc<dyn Any>> {
-        self.host(value)?.data.clone()
+    /// The data of a host object, if it is of this type.
+    pub fn host_object_data<T: HostData>(&self, value: Value) -> Option<Rc<T>> {
+        let data: Rc<dyn Any> = self.host(value)?.data.clone()?;
+        data.downcast().ok()
     }
 
     fn host(&self, value: Value) -> Option<&Host> {
@@ -200,6 +335,11 @@ impl Vm {
         let result = f(self);
         self.realm = outer;
         result
+    }
+
+    /// What `this` is at the top level.
+    pub fn global_this(&self) -> ObjectId {
+        self.realms[self.realm as usize].global_this
     }
 
     /// Makes scripts see `this` as `object` at the top level, as `window` proxies need.

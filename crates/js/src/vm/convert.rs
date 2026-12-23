@@ -13,7 +13,7 @@ pub(crate) enum Numeric {
 
 impl Vm {
     #[inline]
-    pub(crate) fn to_boolean(&self, value: Value) -> bool {
+    pub fn to_boolean(&self, value: Value) -> bool {
         match value {
             Value::Bool(b) => b,
             Value::Undefined | Value::Null | Value::Empty => false,
@@ -84,17 +84,17 @@ impl Vm {
     }
 
     /// `ToIntegerOrInfinity`
-    pub(crate) fn to_integer(&mut self, value: Value) -> JsResult<f64> {
+    pub fn to_integer(&mut self, value: Value) -> JsResult<f64> {
         let n = self.to_number(value)?;
         // Adding zero turns -0 into 0.
         Ok(if n.is_nan() { 0.0 } else { n.trunc() + 0.0 })
     }
 
-    pub(crate) fn to_int32(&mut self, value: Value) -> JsResult<i32> {
+    pub fn to_int32(&mut self, value: Value) -> JsResult<i32> {
         Ok(numeric::to_int32(self.to_number(value)?))
     }
 
-    pub(crate) fn to_uint32(&mut self, value: Value) -> JsResult<u32> {
+    pub fn to_uint32(&mut self, value: Value) -> JsResult<u32> {
         Ok(self.to_int32(value)? as u32)
     }
 
@@ -104,7 +104,7 @@ impl Vm {
     }
 
     /// `ToIndex`
-    pub(crate) fn to_index(&mut self, value: Value) -> JsResult<usize> {
+    pub fn to_index(&mut self, value: Value) -> JsResult<usize> {
         let n = self.to_integer(value)?;
         if !(0.0..=9_007_199_254_740_991.0).contains(&n) {
             return self.throw_range("Invalid index or length");

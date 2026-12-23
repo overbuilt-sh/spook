@@ -1,6 +1,8 @@
 //! What the host provides to a runtime.
 
-use crate::heap::{ObjectId, PropertyKey};
+use std::any::Any;
+
+use crate::heap::{Flags, Marker, ObjectId, PropertyKey};
 use crate::value::Value;
 use crate::vm::{JsResult, Vm};
 
@@ -11,6 +13,33 @@ pub enum ModuleSource {
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,
+}
+
+/// Tells the collector what the host still needs. See [`HostData`].
+pub struct Tracer<'a, 'h>(pub(crate) &'a mut Marker<'h>);
+
+impl Tracer<'_, '_> {
+    pub fn value(&mut self, value: Value) {
+        self.0.value(value);
+    }
+
+    pub fn object(&mut self, object: ObjectId) {
+        self.0.object(object);
+    }
+
+    /// Counts memory of the host's that scripts keep in use.
+    pub fn add_bytes(&mut self, bytes: usize) {
+        self.0.add_bytes(bytes);
+    }
+}
+
+/// The host's side of an object. Values in here do not need persistent
+/// handles, and must not have them: a cycle through a persistent handle is
+/// never freed, one through `trace` is.
+pub trait HostData: Any {
+    /// Marks every value this holds. Called once per collection if a script or
+    /// the host can still reach the object.
+    fn trace(&self, _tracer: &mut Tracer) {}
 }
 
 /// Services a runtime needs from outside. Every method has a usable default.
@@ -29,6 +58,14 @@ pub trait Hooks {
     fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
         ModuleSource::Failed(format!("Cannot find module '{address}'"))
     }
+
+    /// Marks what the host needs whether or not scripts can reach it, such as
+    /// the callbacks of timers.
+    fn trace_roots(&self, _tracer: &mut Tracer) {}
+
+    /// Called after a collection, to forget objects that are gone. Their
+    /// handles must not be used again.
+    fn collected(&mut self, _is_live: &dyn Fn(ObjectId) -> bool) {}
 
     /// Milliseconds since the Unix epoch.
     fn now(&mut self) -> f64 {
@@ -58,14 +95,21 @@ impl Hooks for NoHooks {}
 /// The behaviour of host objects: a chance to answer property operations
 /// before the object's ordinary properties are looked at.
 pub trait HostClass {
-    /// The value of a property the host provides, or `None` for all others.
-    fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<Value>> {
+    /// The value and flags of a property the host provides, or `None` for all others.
+    fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         Ok(None)
     }
 
-    /// Whether the host took care of the assignment.
-    fn set(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey, _value: Value) -> JsResult<bool> {
-        Ok(false)
+    /// Assigns or defines a property. Returns whether that worked, or `None` if
+    /// the property is not the host's.
+    fn set(
+        &self,
+        _vm: &mut Vm,
+        _object: ObjectId,
+        _key: PropertyKey,
+        _value: Value,
+    ) -> JsResult<Option<bool>> {
+        Ok(None)
     }
 
     /// Whether the property could be deleted, or `None` if it is not the host's.

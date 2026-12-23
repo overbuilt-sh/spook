@@ -301,6 +301,7 @@ impl Vm {
             names,
             joining,
             waiters,
+            hooks,
             ..
         } = self;
         let registries = heap.collect(self.collections, |m| {
@@ -313,7 +314,10 @@ impl Vm {
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|(.., p)| m.object(*p));
             names.all().into_iter().for_each(|n| m.atom(n));
+            hooks.trace_roots(&mut crate::host::Tracer(m));
         });
+        let objects = &self.heap.objects;
+        self.hooks.collected(&|object| objects.contains(object));
         self.collect_at = MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {
             self.jobs.push_back(Job::Finalize(registry));

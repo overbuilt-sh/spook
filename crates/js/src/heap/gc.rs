@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::compiler::Code;
+use crate::host::Tracer;
 
 /// Something that holds values and must show them to the collector.
 pub trait Trace {
@@ -60,6 +61,10 @@ impl<'h> Marker<'h> {
             }
             Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Empty => {}
         }
+    }
+
+    pub fn add_bytes(&mut self, bytes: usize) {
+        self.live += bytes;
     }
 
     pub fn values(&mut self, values: &[Value]) {
@@ -274,8 +279,12 @@ impl Trace for Kind {
             | Kind::WeakMap(_)
             | Kind::WeakSet(_)
             | Kind::WeakRef(_)
-            | Kind::RawJson
-            | Kind::Host(_) => {}
+            | Kind::RawJson => {}
+            Kind::Host(host) => {
+                if let Some(data) = &host.data {
+                    data.trace(&mut Tracer(m));
+                }
+            }
             Kind::Closure(c) => {
                 m.code(&c.code);
                 c.environment.iter().for_each(|e| m.environment(*e));

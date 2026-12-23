@@ -2,7 +2,7 @@
 
 use super::property::{Property, Slot};
 use super::*;
-use crate::heap::{AtomKind, Elements, PropertyKey};
+use crate::heap::{AtomKind, Elements, Host, PropertyKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreferredType {
@@ -61,7 +61,7 @@ impl From<Property> for Descriptor {
 impl Vm {
     /// Protects a value that native code may hold while scripts run.
     #[inline]
-    pub(crate) fn keep(&mut self, value: Value) -> Value {
+    pub fn keep(&mut self, value: Value) -> Value {
         if matches!(value, Value::Object(_) | Value::String(_) | Value::BigInt(_) | Value::Symbol(_)) {
             self.heap.recent.push(value);
         }
@@ -86,10 +86,11 @@ impl Vm {
                     return Ok(value.map(|v| Property::data(v, flags)));
                 }
             }
-            Kind::Host(host) => {
-                let class = Rc::clone(&host.class);
-                if let Some(value) = class.get(self, object, key)? {
-                    return Ok(Some(Property::data(value, Flags::ALL)));
+            Kind::Host(Host { class: Some(class), .. }) => {
+                let class = Rc::clone(class);
+                if let Some((value, flags)) = class.get(self, object, key)? {
+                    self.keep(value);
+                    return Ok(Some(Property::data(value, flags)));
                 }
             }
             _ => {}
@@ -226,6 +227,18 @@ impl Vm {
                     && same_value);
             }
             (Kind::Namespace(_), _) => return Ok(false),
+            (Kind::Host(Host { class: Some(class), .. }), _) => {
+                let class = Rc::clone(class);
+                if descriptor.is_accessor() {
+                    if class.get(self, object, key)?.is_some() {
+                        return Ok(false);
+                    }
+                } else if let Some(done) =
+                    class.set(self, object, key, descriptor.value.unwrap_or_default())?
+                {
+                    return Ok(done);
+                }
+            }
             _ => {}
         }
         Ok(self.ordinary_define(object, key, descriptor))
@@ -560,10 +573,10 @@ impl Vm {
                         }
                     }
                 }
-                Kind::Host(host) if receiver == Value::Object(object) => {
-                    let class = Rc::clone(&host.class);
-                    if class.set(self, object, key, value)? {
-                        return Ok(true);
+                Kind::Host(Host { class: Some(class), .. }) if receiver == Value::Object(object) => {
+                    let class = Rc::clone(class);
+                    if let Some(done) = class.set(self, object, key, value)? {
+                        return Ok(done);
                     }
                 }
                 _ => {}
@@ -606,7 +619,7 @@ impl Vm {
 
     // [[Delete]]
 
-    pub(crate) fn delete(&mut self, object: ObjectId, key: PropertyKey) -> JsResult<bool> {
+    pub fn delete(&mut self, object: ObjectId, key: PropertyKey) -> JsResult<bool> {
         match &self.heap[object].kind {
             Kind::Proxy(_) => return self.proxy_delete(object, key),
             Kind::TypedArray(_) => {
@@ -615,8 +628,8 @@ impl Vm {
                 }
             }
             Kind::Namespace(_) if !self.heap.is_symbol(key) => return Ok(!self.namespace_has(object, key)?),
-            Kind::Host(host) => {
-                let class = Rc::clone(&host.class);
+            Kind::Host(Host { class: Some(class), .. }) => {
+                let class = Rc::clone(class);
                 if let Some(deleted) = class.delete(self, object, key)? {
                     return Ok(deleted);
                 }
@@ -648,7 +661,7 @@ impl Vm {
 
     // [[OwnPropertyKeys]]
 
-    pub(crate) fn own_keys(&mut self, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+    pub fn own_keys(&mut self, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let mut keys = Vec::new();
         let mut names = Vec::new();
         match &self.heap[object].kind {
@@ -670,8 +683,8 @@ impl Vm {
                 names.push(PropertyKey::Atom(self.names.length));
             }
             Kind::Array { .. } => names.push(PropertyKey::Atom(self.names.length)),
-            Kind::Host(host) => {
-                let class = Rc::clone(&host.class);
+            Kind::Host(Host { class: Some(class), .. }) => {
+                let class = Rc::clone(class);
                 keys = class.keys(self, object)?;
             }
             _ => {}
@@ -700,11 +713,7 @@ impl Vm {
         Ok(self.heap.prototype(object))
     }
 
-    pub(crate) fn set_prototype_of(
-        &mut self,
-        object: ObjectId,
-        prototype: Option<ObjectId>,
-    ) -> JsResult<bool> {
+    pub fn set_prototype_of(&mut self, object: ObjectId, prototype: Option<ObjectId>) -> JsResult<bool> {
         if let Kind::Proxy(_) = self.heap[object].kind {
             return self.proxy_set_prototype_of(object, prototype);
         }
