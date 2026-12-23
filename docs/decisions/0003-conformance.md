@@ -20,3 +20,17 @@ Reference tests compare a page with its reference, so ignoring a feature in both
 baseline has 264 WOFF2 passes without any support for web fonts. We count these, as WPT itself does, but a pass rate
 in an area we have not built means nothing. Such tests may also stop passing once work on the area begins. That is the
 one good reason to accept a lost pass, and the commit should say so.
+
+## Where we are aiming
+
+Being first on [wpt.fyi](https://wpt.fyi/results/?label=experimental&label=master&aligned). Share of 130,238 test files
+passed completely, from the published runs of 18 to 23 December 2026:
+
+| Chrome | Edge | Firefox | Safari | Ladybird | Servo | Flow |
+|---|---|---|---|---|---|---|
+| 93.2% | 92.9% | 85.4% | 84.1% | 82.7% | 71.6% | 59.3% |
+
+- `third_party`, which is where WPT keeps its copy of Test262, is 41% of all files. CSS is 29% and HTML 9%.
+- Our own numbers are not comparable yet: `tests/wpt/run.sh` leaves out `third_party` and counts files, not the
+  variants generated from them. Comparing needs WPT's own runner to drive Spook.
+- We get there by implementing the standards. Recognizing a test and treating it specially is never acceptable.
