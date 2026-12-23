@@ -140,27 +140,27 @@ impl Layout<'_> {
 
         let horizontal = inset.left + inset.right;
         let available = (containing_width - margin.left - margin.right - horizontal).max(0.0);
-        let specified = |size: Size| content_size(size, Some(containing_width), horizontal, style);
+        let specified = |size: &Size| content_size(size, Some(containing_width), horizontal, style);
         let natural_width = || {
             let (width, height) = node.replaced?;
             // A picture's missing side follows from the other and its proportions.
-            Some(match content_size(style.height, containing_height, inset.top + inset.bottom, style) {
+            Some(match content_size(&style.height, containing_height, inset.top + inset.bottom, style) {
                 Some(fixed) if height > 0.0 => fixed * width / height,
                 _ => width,
             })
         };
-        let width = specified(style.width).or_else(natural_width).unwrap_or_else(|| match sizing {
+        let width = specified(&style.width).or_else(natural_width).unwrap_or_else(|| match sizing {
             Sizing::Stretch => available,
             Sizing::ShrinkToFit => self.fit_content(node, available),
         });
         let width = width
-            .min(specified(style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(style.min_width).unwrap_or(0.0));
+            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
+            .max(specified(&style.min_width).unwrap_or(0.0));
         let width = space.exact_width.map_or(width, |exact| (exact - horizontal).max(0.0));
 
         if sizing == Sizing::Stretch {
             let spare = (containing_width - width - horizontal - margin.left - margin.right).max(0.0);
-            match (style.margin.left, style.margin.right) {
+            match (&style.margin.left, &style.margin.right) {
                 (Size::Auto, Size::Auto) => (margin.left, margin.right) = (spare / 2.0, spare / 2.0),
                 (Size::Auto, _) => margin.left = spare,
                 (_, Size::Auto) => margin.right = spare,
@@ -169,15 +169,15 @@ impl Layout<'_> {
         }
 
         let vertical = inset.top + inset.bottom;
-        let specified = |size: Size| content_size(size, containing_height, vertical, style);
+        let specified = |size: &Size| content_size(size, containing_height, vertical, style);
         let natural_height = node
             .replaced
             .map(|(natural, height)| if natural > 0.0 { height * width / natural } else { height });
-        let min_height = specified(style.min_height).unwrap_or(0.0);
-        let max_height = specified(style.max_height).unwrap_or(f32::INFINITY);
+        let min_height = specified(&style.min_height).unwrap_or(0.0);
+        let max_height = specified(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
             Some(exact) => Some((exact - vertical).max(0.0)),
-            None => specified(style.height)
+            None => specified(&style.height)
                 .filter(|_| !space.ignore_height)
                 .or(natural_height)
                 .map(|height| height.min(max_height).max(min_height)),
@@ -319,7 +319,7 @@ impl Layout<'_> {
         let widest =
             |boxes: &[BoxNode]| boxes.iter().map(|b| self.outer_intrinsic(b, intrinsic)).fold(0.0, f32::max);
         let width = match (&node.content, node.replaced) {
-            (_, Some((width, height))) => match content_size(node.style.height, None, 0.0, &node.style) {
+            (_, Some((width, height))) => match content_size(&node.style.height, None, 0.0, &node.style) {
                 Some(fixed) if height > 0.0 => fixed * width / height,
                 _ => width,
             },
@@ -342,7 +342,7 @@ impl Layout<'_> {
     /// [`Self::intrinsic`] including margins, borders and padding.
     pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
         self.outer_width(node, |inset| {
-            content_size(node.style.width, None, inset, &node.style)
+            content_size(&node.style.width, None, inset, &node.style)
                 .unwrap_or_else(|| self.intrinsic(node, intrinsic))
         })
     }
@@ -355,20 +355,20 @@ impl Layout<'_> {
         let padding = style.padding.map(|p| p.resolve(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
-        let specified = |size: Size| content_size(size, None, inset, style);
+        let specified = |size: &Size| content_size(size, None, inset, style);
         let width = content(inset)
-            .min(specified(style.max_width).unwrap_or(f32::INFINITY))
-            .max(specified(style.min_width).unwrap_or(0.0));
+            .min(specified(&style.max_width).unwrap_or(f32::INFINITY))
+            .max(specified(&style.min_width).unwrap_or(0.0));
         width + inset + margin.left + margin.right
     }
 }
 
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a
 /// percentage of something unknown.
-pub fn content_size(size: Size, basis: Option<f32>, inset: f32, style: &ComputedStyle) -> Option<f32> {
+pub fn content_size(size: &Size, basis: Option<f32>, inset: f32, style: &ComputedStyle) -> Option<f32> {
     let Size::Fixed(length) = size else { return None };
     let size = match (length, basis) {
-        (spook_css::LengthPercentage::Percent(_), None) => return None,
+        (length, None) if length.has_percentage() => return None,
         _ => length.resolve(basis.unwrap_or(0.0)),
     };
     Some(if style.border_box { (size - inset).max(0.0) } else { size.max(0.0) })

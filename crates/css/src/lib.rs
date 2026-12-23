@@ -3,9 +3,10 @@
 //! References: <https://drafts.csswg.org/css-syntax/>,
 //! <https://drafts.csswg.org/selectors/>, <https://drafts.csswg.org/css-cascade/>
 //!
-//! Known gaps: custom properties, `calc()`, layers, containers, `:has()`,
-//! dynamic pseudo-classes and pseudo-element boxes. Declarations and rules that
-//! use them are dropped, as the specs require for anything unsupported.
+//! Known gaps: layers, containers, nesting, `:has()`, dynamic pseudo-classes and
+//! pseudo-element boxes. Declarations and rules that use them are dropped, as
+//! the specs require for anything unsupported. Flow-relative properties assume
+//! horizontal left-to-right text.
 
 mod cascade;
 mod selectors;

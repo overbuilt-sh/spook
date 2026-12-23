@@ -1,11 +1,14 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
+use super::calc;
 use super::{
     Align, BorderStyle, Color, Display, Distribute, FlexWrap, FontFamily, FontStyle, Length, LineHeight,
     ListStyle, TextAlign, VerticalAlign, WhiteSpace,
 };
+use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// Box sides are indexed top, right, bottom, left.
@@ -49,6 +52,9 @@ pub enum Longhand {
     RowGap,
     ColumnGap,
     Order,
+    Inset(u8),
+    /// Any custom property. The value holds its name.
+    Custom,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +62,12 @@ pub enum Value {
     Inherit,
     Initial,
     Unset,
+    Revert,
+    /// The value of a custom property, not parsed any further.
+    Tokens(Rc<[Token]>),
+    Custom(Rc<str>, Rc<Value>),
+    /// Has a `var()`, so only an element can tell what it means.
+    Unparsed(Rc<Unparsed>),
     Auto,
     Length(Length),
     Color(Color),
@@ -71,16 +83,29 @@ pub enum Value {
     FontFamily(Rc<[FontFamily]>),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
-    TextDecoration { underline: bool, line_through: bool },
+    TextDecoration {
+        underline: bool,
+        line_through: bool,
+    },
     VerticalAlign(VerticalAlign),
     WhiteSpace(WhiteSpace),
     ListStyle(ListStyle),
     BorderBox(bool),
     Number(f32),
-    FlexDirection { column: bool, reverse: bool },
+    FlexDirection {
+        column: bool,
+        reverse: bool,
+    },
     FlexWrap(FlexWrap),
     Align(Align),
     Distribute(Distribute),
+}
+
+/// A whole declaration that waits for its `var()`s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unparsed {
+    pub property: String,
+    pub tokens: Rc<[Token]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,39 +119,48 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Parses one declaration, adding the longhands it sets to `out`. An unknown
 /// property or invalid value adds nothing.
-pub fn parse_property(name: &str, cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
-    // One cursor position per whitespace-separated component is easier to read.
-    let mut cursor = cursor;
-    cursor.skip_whitespace();
-    let Some(targets) = longhands(name) else { return };
+pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
+    cursor.trim();
     let mut push = |property, value| out.push(Declaration { property, value, important });
-
-    let mut ahead = cursor;
-    if let Some(Token::Ident(word)) = ahead.next() {
-        let wide = match word.to_ascii_lowercase().as_str() {
-            "inherit" => Some(Value::Inherit),
-            "initial" => Some(Value::Initial),
-            "unset" | "revert" | "revert-layer" => Some(Value::Unset),
-            _ => None,
-        };
-        ahead.skip_whitespace();
-        if let Some(value) = wide {
-            if ahead.is_empty() {
-                targets.into_iter().for_each(|t| push(t, value.clone()));
-            }
-            return;
+    if name.starts_with("--") {
+        // Just the dashes are reserved.
+        if name.len() > 2
+            && let Some(value) = wide_keyword(cursor).or_else(|| custom(cursor))
+        {
+            push(Longhand::Custom, Value::Custom(name.into(), value.into()));
         }
+        return;
+    }
+    let name = &*physical(&name.to_ascii_lowercase()).into_owned();
+    let Some(targets) = longhands(name) else { return };
+    if has_references(cursor.tokens()) {
+        if is_valid(cursor.tokens(), 0) {
+            let unparsed = Rc::new(Unparsed { property: name.to_owned(), tokens: cursor.tokens().into() });
+            targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+        }
+        return;
+    }
+    if let Some(value) = wide_keyword(cursor) {
+        targets.into_iter().for_each(|t| push(t, value.clone()));
+        return;
     }
 
     let parsed = match name {
+        "inset" => sides(cursor, Longhand::Inset, length_or_auto),
+        "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
+            start_and_end(cursor, &targets, length_or_auto)
+        }
+        "padding-inline" | "padding-block" => start_and_end(cursor, &targets, non_negative),
+        "border-inline-width" | "border-block-width" => start_and_end(cursor, &targets, border_width),
+        "border-inline-style" | "border-block-style" => start_and_end(cursor, &targets, border_style),
+        "border-inline-color" | "border-block-color" => start_and_end(cursor, &targets, color),
         "margin" => sides(cursor, Longhand::Margin, length_or_auto),
         "padding" => sides(cursor, Longhand::Padding, non_negative),
         "border-width" => sides(cursor, Longhand::BorderWidth, border_width),
         "border-style" => sides(cursor, Longhand::BorderStyle, border_style),
         "border-color" => sides(cursor, Longhand::BorderColor, color),
-        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
-            border(cursor, &targets)
-        }
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
+        | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
         "flex-flow" => flex_flow(cursor),
         "gap" | "grid-gap" => gap(cursor),
@@ -140,9 +174,77 @@ pub fn parse_property(name: &str, cursor: Cursor, important: bool, out: &mut Vec
     }
 }
 
+/// `inherit` and the other values every property takes.
+pub fn wide_keyword(mut cursor: Cursor) -> Option<Value> {
+    cursor.trim();
+    let Some(Token::Ident(word)) = cursor.next() else { return None };
+    let value = match word.to_ascii_lowercase().as_str() {
+        "inherit" => Value::Inherit,
+        "initial" => Value::Initial,
+        "unset" => Value::Unset,
+        // Without layers, going back one is going back to the browser's style.
+        "revert" | "revert-layer" => Value::Revert,
+        _ => return None,
+    };
+    cursor.is_empty().then_some(value)
+}
+
+/// The value of a custom property can be nearly anything.
+fn custom(cursor: Cursor) -> Option<Value> {
+    let tokens = cursor.tokens();
+    let mut closers = Vec::new();
+    for token in tokens {
+        match token {
+            Token::BadString | Token::BadUrl => return None,
+            Token::Function(_) | Token::OpenParen => closers.push(Token::CloseParen),
+            Token::OpenSquare => closers.push(Token::CloseSquare),
+            Token::OpenCurly => closers.push(Token::CloseCurly),
+            Token::CloseParen | Token::CloseSquare | Token::CloseCurly
+                if closers.pop().as_ref() != Some(token) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    is_valid(tokens, 0).then(|| {
+        let mut tokens = tokens.to_vec();
+        // The end of the file closes everything, but text after a `var()` must not end up inside.
+        tokens.extend(closers.into_iter().rev());
+        Value::Tokens(tokens.into())
+    })
+}
+
+/// Maps flow-relative names to physical ones. Text always runs from left to
+/// right and lines from top to bottom for now.
+fn physical(name: &str) -> Cow<'_, str> {
+    let corner = match name {
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
+        _ if name.contains("inline") || name.contains("block") => {
+            let name = name
+                .replace("inline-start", "left")
+                .replace("inline-end", "right")
+                .replace("block-start", "top")
+                .replace("block-end", "bottom")
+                .replace("inline-size", "width")
+                .replace("block-size", "height");
+            return Cow::Owned(
+                name.strip_prefix("inset-").filter(|n| SIDES.contains(n)).unwrap_or(&name).to_owned(),
+            );
+        }
+        _ => return Cow::Borrowed(name),
+    };
+    Cow::Borrowed(corner)
+}
+
 /// The longhands a property name covers.
 fn longhands(name: &str) -> Option<Vec<Longhand>> {
     let all = |f: fn(u8) -> Longhand| (0..4).map(f).collect::<Vec<_>>();
+    let inline = |f: fn(u8) -> Longhand| vec![f(3), f(1)];
+    let block = |f: fn(u8) -> Longhand| vec![f(0), f(2)];
     let line = |side: u8| {
         vec![Longhand::BorderWidth(side), Longhand::BorderStyle(side), Longhand::BorderColor(side)]
     };
@@ -196,11 +298,25 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "border-style" => all(Longhand::BorderStyle),
         "border-color" => all(Longhand::BorderColor),
         "border" => (0..4).flat_map(line).collect(),
-        // In left-to-right text, inline-start is left and block-start is top.
-        "margin-inline" => vec![Longhand::Margin(3), Longhand::Margin(1)],
-        "margin-block" => vec![Longhand::Margin(0), Longhand::Margin(2)],
-        "padding-inline" => vec![Longhand::Padding(3), Longhand::Padding(1)],
-        "padding-block" => vec![Longhand::Padding(0), Longhand::Padding(2)],
+        "inset" => all(Longhand::Inset),
+        "inset-inline" => inline(Longhand::Inset),
+        "inset-block" => block(Longhand::Inset),
+        "margin-inline" => inline(Longhand::Margin),
+        "margin-block" => block(Longhand::Margin),
+        "padding-inline" => inline(Longhand::Padding),
+        "padding-block" => block(Longhand::Padding),
+        "border-inline" => [3, 1].into_iter().flat_map(line).collect(),
+        "border-block" => [0, 2].into_iter().flat_map(line).collect(),
+        "border-inline-width" => inline(Longhand::BorderWidth),
+        "border-block-width" => block(Longhand::BorderWidth),
+        "border-inline-style" => inline(Longhand::BorderStyle),
+        "border-block-style" => block(Longhand::BorderStyle),
+        "border-inline-color" => inline(Longhand::BorderColor),
+        "border-block-color" => block(Longhand::BorderColor),
+        "top" => vec![Longhand::Inset(0)],
+        "right" => vec![Longhand::Inset(1)],
+        "bottom" => vec![Longhand::Inset(2)],
+        "left" => vec![Longhand::Inset(3)],
         _ => {
             let (group, rest) = name.split_once('-')?;
             let (side, detail) = rest.split_once('-').unwrap_or((rest, ""));
@@ -231,7 +347,8 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontWeight => font_weight(&mut cursor)?,
         Longhand::FontStyle => font_style(&mut cursor)?,
         Longhand::LineHeight => line_height(&mut cursor)?,
-        Longhand::Margin(_) => length_or_auto(&mut cursor)?,
+        Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
+        Longhand::Custom => return None,
         Longhand::Padding(_) => non_negative(&mut cursor)?,
         Longhand::BorderRadius => {
             // Only one radius for all corners is supported; the first wins.
@@ -341,7 +458,24 @@ fn sides(
     Some((0..4).map(|side| (property(side), values[order[side as usize]].clone())).collect())
 }
 
-fn length(cursor: &mut Cursor) -> Option<Length> {
+/// One value for both sides, or one for each. `targets` has the start first.
+fn start_and_end(
+    mut cursor: Cursor,
+    targets: &[Longhand],
+    parse: fn(&mut Cursor) -> Option<Value>,
+) -> Parsed {
+    let start = parse(&mut cursor)?;
+    cursor.skip_whitespace();
+    let end = if cursor.is_empty() { start.clone() } else { parse(&mut cursor)? };
+    cursor.is_empty().then(|| targets.iter().copied().zip([start, end]).collect())
+}
+
+pub(super) fn length(cursor: &mut Cursor) -> Option<Length> {
+    simple_length(cursor).or_else(|| calc::parse_length(cursor))
+}
+
+/// A length or percentage that is not a math function.
+pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
     let length = match cursor.peek()? {
         Token::Number(n) if *n == 0.0 => Length::Px(0.0),
         Token::Percentage(p) => Length::Percent(*p),
@@ -370,7 +504,8 @@ fn length(cursor: &mut Cursor) -> Option<Length> {
 fn non_negative(cursor: &mut Cursor) -> Option<Value> {
     let mut ahead = *cursor;
     let length = length(&mut ahead)?;
-    let (Length::Px(n)
+    // Math functions are clamped later instead.
+    if let Length::Px(n)
     | Length::Em(n)
     | Length::Rem(n)
     | Length::Ex(n)
@@ -378,8 +513,9 @@ fn non_negative(cursor: &mut Cursor) -> Option<Value> {
     | Length::Vh(n)
     | Length::Vmin(n)
     | Length::Vmax(n)
-    | Length::Percent(n)) = length;
-    if n < 0.0 {
+    | Length::Percent(n) = length
+        && n < 0.0
+    {
         return None;
     }
     *cursor = ahead;
@@ -397,9 +533,11 @@ fn color(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn number(cursor: &mut Cursor) -> Option<f32> {
-    let Some(Token::Number(n)) = cursor.peek() else { return None };
-    cursor.next();
-    Some(*n)
+    if let Some(Token::Number(n)) = cursor.peek() {
+        cursor.next();
+        return Some(*n);
+    }
+    calc::parse_number(cursor)
 }
 
 fn flex_direction(cursor: &mut Cursor) -> Option<Value> {
@@ -733,12 +871,13 @@ fn font_style(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn line_height(cursor: &mut Cursor) -> Option<Value> {
-    if let Some(Token::Number(n)) = cursor.peek() {
-        if *n < 0.0 {
+    let mut ahead = *cursor;
+    if let Some(n) = number(&mut ahead) {
+        if n < 0.0 {
             return None;
         }
-        cursor.next();
-        return Some(Value::LineHeight(LineHeight::Number(*n)));
+        *cursor = ahead;
+        return Some(Value::LineHeight(LineHeight::Number(n)));
     }
     non_negative(cursor).or_else(|| keyword(cursor, &[("normal", Value::LineHeight(LineHeight::Normal))]))
 }

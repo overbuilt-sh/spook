@@ -83,6 +83,30 @@ fn media_queries() {
     assert_eq!(color("print, (min-width:1px)"), GREEN);
     assert_eq!(color("not print"), GREEN);
     assert_eq!(color("(unknown:1)"), RED);
+    assert_eq!(color("not (unknown:1)"), RED);
+    assert_eq!(color("(unknown:1) or (width >= 800px)"), GREEN);
+    assert_eq!(color("(width < 800px)"), RED);
+    assert_eq!(color("(600px < width <= 50em)"), GREEN);
+    assert_eq!(color("not ((min-width:1px) and (max-height:10px))"), GREEN);
+    assert_eq!(color("(orientation:landscape) and (min-aspect-ratio:4/3)"), GREEN);
+    assert_eq!(color("(prefers-color-scheme:dark)"), RED);
+}
+
+#[test]
+fn supports() {
+    let color = |q: &str| {
+        style_of(&format!("#t{{color:red}} @supports {q}{{#t{{color:green}}}}"), "<div id=t>").color
+    };
+    for query in
+        ["(color:red)", "(--a:b)", "not (color:1px)", "(color:red) and (selector(a > b))", "selector(a)"]
+    {
+        assert_eq!(color(query), GREEN, "{query}");
+    }
+    for query in
+        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "not unknown(x)"]
+    {
+        assert_eq!(color(query), RED, "{query}");
+    }
 }
 
 #[test]
@@ -150,6 +174,91 @@ fn selectors() {
 }
 
 #[test]
+fn custom_properties() {
+    let color = |css: &str| style_of(css, "<div id=p><div id=t>").color;
+    assert_eq!(color("#p{--a:green} #t{color:var(--a)}"), GREEN);
+    assert_eq!(color("#t{color:var(--none,green)}"), GREEN);
+    assert_eq!(color("#t{color:var(--none,var(--nope, green))}"), GREEN);
+    // Case matters, and the cascade applies before substitution.
+    assert_eq!(color("#t{--A:red;--a:var(--b);--b:red;color:var(--a)} #t{--b:green}"), GREEN);
+    // The parent's value was worked out on the parent.
+    assert_eq!(color("#p{--b:green;--a:var(--b)} #t{--b:red;color:var(--a)}"), GREEN);
+    // Invalid once substituted: inherits instead of falling back to `red`.
+    assert_eq!(color("#p{color:green} #t{--a:1px;color:red;color:var(--a)}"), GREEN);
+    // Cycles make every property in them invalid, even with a fallback.
+    assert_eq!(color("#t{--a:var(--b,red);--b:var(--a,red);color:var(--a,green)}"), GREEN);
+    assert_eq!(color("#t{--a:var(--a);color:var(--a,green)}"), GREEN);
+    assert_eq!(color("#p{--a:red} #t{--a:initial;color:var(--a,green)}"), GREEN);
+    // An empty value is still a value.
+    assert_eq!(color("#t{--a:;color:var(--a)green}"), GREEN);
+    assert_eq!(color("#t{color:var(a, green)}"), GREEN);
+    assert_eq!(color("#p{--a:green} #t{--a:var(--none, inherit);color:var(--a)}"), GREEN);
+    assert_eq!(color("<!-- #t{color:green} -->"), GREEN);
+}
+
+#[test]
+fn custom_properties_in_shorthands() {
+    let style = style_of("#t{--a:1px 2px;margin:var(--a) 3px;margin-top:4px}", "<div id=t>");
+    let px = |n| Size::Fixed(LengthPercentage::Px(n));
+    assert_eq!(style.margin, Edges { top: px(4.0), right: px(2.0), bottom: px(3.0), left: px(2.0) });
+}
+
+#[test]
+fn hostile_custom_properties_finish() {
+    let mut css = String::from("#t{--v0:x x;");
+    (1..200).for_each(|i| css += &format!("--v{i}:var(--v{0}) var(--v{0});", i - 1));
+    css += "color:var(--v199,green)}";
+    assert_eq!(style_of(&css, "<div id=t>").color, GREEN);
+    let mut css = String::from("#t{");
+    (0..20_000).for_each(|i| css += &format!("--v{i}:var(--v{});", i + 1));
+    style_of(&(css + "}"), "<div id=t>");
+    for open in ["calc(", "(", "var(--a,", "min(1px,"] {
+        style_of(&format!("#t{{width:calc({})}}", open.repeat(20_000)), "<div id=t>");
+        style_of(&format!("@media {} {{}}", open.repeat(20_000)), "<div id=t>");
+    }
+}
+
+#[test]
+fn math_functions() {
+    let width = |value: &str| {
+        let style = style_of(&format!("#t{{font-size:10px;width:{value}}}"), "<div id=t>");
+        style.width.resolve(200.0)
+    };
+    assert_eq!(width("calc(1px + 2em)"), Some(21.0));
+    assert_eq!(width("calc(50% - 10px)"), Some(90.0));
+    assert_eq!(width("calc((100% - 20px) / 3 * 2)"), Some(120.0));
+    assert_eq!(width("calc(2 * (3px + 1px) - -1px)"), Some(9.0));
+    assert_eq!(width("min(50%, 80px, 9em)"), Some(80.0));
+    assert_eq!(width("max(50%, 80px)"), Some(100.0));
+    assert_eq!(width("clamp(10px, 50vw, 30px)"), Some(30.0));
+    assert_eq!(width("clamp(50px, 1px, 30px)"), Some(50.0));
+    assert_eq!(width("round(up, 14px, 10px)"), Some(20.0));
+    assert_eq!(width("calc(1px * pow(2, 3))"), Some(8.0));
+    for invalid in ["calc(1px+2px)", "calc(1px + 2)", "calc(1px * 1px)", "calc(1 / 1px)", "calc()", "min()"] {
+        assert_eq!(width(invalid), None, "{invalid}");
+    }
+    assert_eq!(style_of("#t{flex-grow:calc(1 + 2)}", "<div id=t>").flex.grow, 3.0);
+}
+
+#[test]
+fn logical_properties() {
+    let px = |n| Size::Fixed(LengthPercentage::Px(n));
+    let style = style_of("#t{inset:1px 2px;inset-inline-start:5px;margin-inline:3px 4px}", "<div id=t>");
+    assert_eq!(style.inset, Edges { top: px(1.0), right: px(2.0), bottom: px(1.0), left: px(5.0) });
+    assert_eq!((&style.margin.left, &style.margin.right), (&px(3.0), &px(4.0)));
+    let style = style_of("#t{border-block:2px solid red;inline-size:7px}", "<div id=t>");
+    assert_eq!(style.border_width, Edges { top: 2.0, right: 0.0, bottom: 2.0, left: 0.0 });
+    assert_eq!(style.width, px(7.0));
+}
+
+#[test]
+fn revert_restores_the_default_style() {
+    let style = style_of("p{display:inline;margin:0} #t{display:revert;margin:unset}", "<p id=t>");
+    assert_eq!(style.display, Display::Block);
+    assert_eq!(style.margin.top, Size::Fixed(LengthPercentage::ZERO));
+}
+
+#[test]
 fn hostile_selectors_finish() {
     let html = format!("{}<p id=t>", "<div>".repeat(400));
     let css = format!("x {} p{{color:red}}", "div ".repeat(60));
@@ -158,7 +267,7 @@ fn hostile_selectors_finish() {
 
 #[test]
 fn mutated_css_never_panics() {
-    let seed = "@media (min-width:1px){a>b,c:not(.d)::before{font:bold 1em/2 'x',serif;margin:1px auto}}/*c*/#e[f='g' i]{color:rgb(1 2 3/4%)!important;background:url(x y)}é\\41 ";
+    let seed = "@media (1px<width) and (not (hover)){i{--a:var(--b,x) {;};width:calc(1px + min(2%,3em)*var(--a))}a>b,c:not(.d)::before{font:bold 1em/2 'x',serif;margin:1px auto}}/*c*/#e[f='g' i]{color:rgb(1 2 3/4%)!important;background:url(x y)}é\\41 ";
     let chars: Vec<char> = seed.chars().collect();
     let mut state = 88_172_645_463_325_252u64;
     let mut random = move |n: usize| {

@@ -20,7 +20,12 @@ pub fn load(url: &Url, initiator: Option<&Url>) -> Loaded {
     }
     match fetch(url, initiator) {
         Ok(response) => {
-            let loaded = parse(&to_html(&response), Some(response.url));
+            let loaded = if is_xml(&response.mime_type) {
+                let text = spook_html::decode(&response.body, response.charset.as_deref());
+                gather(spook_html::parse_xml(&text), Some(response.url))
+            } else {
+                parse(&to_html(&response), Some(response.url))
+            };
             if needs_scripts(&loaded.document) { explain_scripts(loaded) } else { loaded }
         }
         Err(error) => {
@@ -79,10 +84,14 @@ fn explain_scripts(loaded: Loaded) -> Loaded {
 const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 24px;\
     color:#333}h1{font-size:22px}.detail{color:#888;font-size:14px}";
 
+fn is_xml(mime_type: &str) -> bool {
+    matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
+}
+
 fn to_html(response: &Response) -> String {
     let text = spook_html::decode(&response.body, response.charset.as_deref());
     match response.mime_type.as_str() {
-        "" | "text/html" | "application/xhtml+xml" => text,
+        "" | "text/html" => text,
         kind if kind.starts_with("text/") || kind == "application/json" => {
             format!("<pre>\n{}</pre>", escape(&text))
         }
@@ -95,7 +104,11 @@ pub fn escape(text: &str) -> String {
 }
 
 pub fn parse(html: &str, url: Option<Url>) -> Loaded {
-    let document = spook_html::parse(html);
+    gather(spook_html::parse(html), url)
+}
+
+/// Loads the style sheets a document asks for.
+fn gather(document: Document, url: Option<Url>) -> Loaded {
     let base = document
         .descendants(document.root())
         .filter_map(|n| document.element(n))

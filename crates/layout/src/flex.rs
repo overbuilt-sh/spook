@@ -97,13 +97,12 @@ fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
 
 /// Whether being given a height changes anything inside a box.
 fn height_matters(node: &BoxNode) -> bool {
-    let percentage = |size| matches!(size, Size::Fixed(LengthPercentage::Percent(_)));
     match &node.content {
         BoxContent::Inlines(_) => false,
         BoxContent::Flex(_) => true,
         BoxContent::Blocks(blocks) => blocks.iter().any(|block| {
             let style = &block.style;
-            percentage(style.height) || percentage(style.min_height) || percentage(style.max_height)
+            [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
         }),
     }
 }
@@ -223,33 +222,33 @@ impl Layout<'_> {
         let horizontal = border.left + border.right + padding.left + padding.right;
         let vertical = border.top + border.bottom + padding.top + padding.bottom;
 
-        let axis = |min: Size, max: Size, basis, inset, before: Size, after: Size| {
+        let axis = |min: &Size, max: &Size, basis, inset, before: &Size, after: &Size| {
             let size = |size| content_size(size, basis, inset, style).map(|size| size + inset);
             Axis {
                 size: 0.0,
                 min: size(min).unwrap_or(0.0).max(inset),
                 max: size(max).unwrap_or(f32::INFINITY),
                 margin: [before, after].map(|m| m.resolve(width).unwrap_or(0.0)),
-                auto: [before, after].map(|m| m == Size::Auto),
+                auto: [before, after].map(|m| *m == Size::Auto),
                 position: 0.0,
             }
         };
-        let Edges { top, right, bottom, left } = style.margin;
-        let across = axis(style.min_width, style.max_width, Some(width), horizontal, left, right);
-        let down = axis(style.min_height, style.max_height, height, vertical, top, bottom);
+        let Edges { top, right, bottom, left } = &style.margin;
+        let across = axis(&style.min_width, &style.max_width, Some(width), horizontal, left, right);
+        let down = axis(&style.min_height, &style.max_height, height, vertical, top, bottom);
         let (mut main, mut cross) = if row { (across, down) } else { (down, across) };
         let (inset, basis, size, min_size, cross_size) = if row {
-            (horizontal, Some(width), style.width, style.min_width, style.height)
+            (horizontal, Some(width), &style.width, &style.min_width, &style.height)
         } else {
-            (vertical, height, style.height, style.min_height, style.width)
+            (vertical, height, &style.height, &style.min_height, &style.width)
         };
         let align = style.flex.align_self.unwrap_or(container.style.flex.align_items);
-        let stretch = align == Align::Stretch && cross_size == Size::Auto && cross.auto == [false; 2];
+        let stretch = align == Align::Stretch && *cross_size == Size::Auto && cross.auto == [false; 2];
 
         if !row {
             // Heights depend on the width, so that comes first.
             let available = (width - cross.margins() - horizontal).max(0.0);
-            let fixed = content_size(style.width, Some(width), horizontal, style);
+            let fixed = content_size(&style.width, Some(width), horizontal, style);
             let content = match fixed {
                 Some(width) => width,
                 None if stretch && !container.wraps => available,
@@ -271,12 +270,12 @@ impl Layout<'_> {
         };
         let border_size = |size| content_size(size, basis, inset, style).map(|size| size + inset);
         let own_size = border_size(size);
-        let base = match style.flex.basis {
+        let base = match &style.flex.basis {
             Size::Auto => own_size,
             fixed => border_size(fixed),
         };
         let base = base.unwrap_or_else(|| content(Intrinsic::Max));
-        if min_size == Size::Auto {
+        if *min_size == Size::Auto {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
             let least = content(Intrinsic::Min).min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
             main.min = main.min.max(least);
@@ -329,9 +328,9 @@ impl Layout<'_> {
     pub fn flex_contribution(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
         let flex = &node.style.flex;
         let own = self.outer_intrinsic(node, intrinsic);
-        let Some(Size::Fixed(LengthPercentage::Px(_))) = Some(flex.basis) else { return own };
-        let basis =
-            self.outer_width(node, |inset| content_size(flex.basis, None, inset, &node.style).unwrap_or(0.0));
+        let Some(Size::Fixed(LengthPercentage::Px(_))) = Some(&flex.basis) else { return own };
+        let basis = self
+            .outer_width(node, |inset| content_size(&flex.basis, None, inset, &node.style).unwrap_or(0.0));
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         if flex.shrink == 0.0 { own.max(basis) } else { own }

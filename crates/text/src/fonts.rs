@@ -11,6 +11,7 @@ use std::rc::Rc;
 const MAX_CACHED_WORDS: usize = 50_000;
 
 type FaceKey = (usize, u16);
+type Recent = (Rc<[FontFamily]>, u16, FontStyle, usize);
 
 /// The system's fonts, with caches for one thread.
 pub struct Fonts {
@@ -23,6 +24,9 @@ struct Cache {
     faces: Vec<Face>,
     face_ids: HashMap<FaceKey, Option<FaceId>>,
     lists: HashMap<(Rc<[FontFamily]>, u16, FontStyle), usize>,
+    /// The last few selections, which nearly every request repeats.
+    recent: [Option<Recent>; 4],
+    next_recent: usize,
     selections: Vec<Selection>,
     /// Shaped words by selection and size.
     words: HashMap<(usize, u32), HashMap<Box<str>, Rc<ShapedText>>>,
@@ -78,6 +82,20 @@ impl Cache {
     }
 
     fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
+        let same = |(families, weight, style, _): &&Recent| {
+            Rc::ptr_eq(families, &request.families) && *weight == request.weight && *style == request.style
+        };
+        if let Some((.., index)) = self.recent.iter().flatten().find(same) {
+            return *index;
+        }
+        let index = self.find_selection(database, request);
+        self.recent[self.next_recent] =
+            Some((request.families.clone(), request.weight, request.style, index));
+        self.next_recent = (self.next_recent + 1) % self.recent.len();
+        index
+    }
+
+    fn find_selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
         let key = (request.families.clone(), request.weight, request.style);
         if let Some(index) = self.lists.get(&key) {
             return *index;

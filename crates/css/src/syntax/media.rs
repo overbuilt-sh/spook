@@ -1,39 +1,46 @@
-//! <https://drafts.csswg.org/mediaqueries/>, limited to media types and
-//! width/height/color-scheme features joined by `and`.
+//! <https://drafts.csswg.org/mediaqueries/>
 
+use super::condition::{Condition, eat_word};
 use super::{Cursor, Token};
 use crate::Viewport;
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Quantity {
+    Width,
+    Height,
+    AspectRatio,
+}
 
 #[derive(Clone, Debug, PartialEq)]
-enum Condition {
-    Type {
-        matches: bool,
-    },
-    MinWidth(f32),
-    MaxWidth(f32),
-    MinHeight(f32),
-    MaxHeight(f32),
-    /// Unsupported features evaluate to "unknown", which never matches.
-    Unknown,
+enum Feature {
+    Fixed(bool),
+    /// Whether the quantity compares to each value in one of the ways listed.
+    Range(Quantity, Vec<(&'static [Ordering], f32)>),
+    Landscape(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct MediaQuery {
     negated: bool,
-    conditions: Vec<Condition>,
+    /// Whether the media type is this one.
+    kind: bool,
+    condition: Option<Condition<Feature>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// An empty list always matches.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaQueryList(Vec<MediaQuery>);
 
 impl MediaQueryList {
-    pub fn parse(cursor: Cursor) -> Self {
-        let mut all = cursor;
-        all.skip_whitespace();
-        if all.is_empty() {
+    pub fn parse(mut cursor: Cursor) -> Self {
+        cursor.trim();
+        if cursor.is_empty() {
             return Self(Vec::new());
         }
-        Self(cursor.split_commas().into_iter().map(parse_query).collect())
+        // An invalid query never matches, but the others still count.
+        let never = MediaQuery { negated: false, kind: false, condition: None };
+        Self(cursor.split_commas().into_iter().map(|c| parse_query(c).unwrap_or(never.clone())).collect())
     }
 
     pub fn matches(&self, viewport: Viewport) -> bool {
@@ -43,74 +50,219 @@ impl MediaQueryList {
 
 impl MediaQuery {
     fn matches(&self, viewport: Viewport) -> bool {
-        if self.conditions.contains(&Condition::Unknown) {
+        let condition = self.condition.as_ref();
+        let Some(condition) = condition.map_or(Some(true), |c| c.evaluate(&|f| f.matches(viewport))) else {
             return false;
-        }
-        let all = self.conditions.iter().all(|c| match *c {
-            Condition::Type { matches } => matches,
-            Condition::MinWidth(w) => viewport.width >= w,
-            Condition::MaxWidth(w) => viewport.width <= w,
-            Condition::MinHeight(h) => viewport.height >= h,
-            Condition::MaxHeight(h) => viewport.height <= h,
-            Condition::Unknown => false,
-        });
-        all != self.negated
-    }
-}
-
-fn parse_query(mut cursor: Cursor) -> MediaQuery {
-    let mut query = MediaQuery { negated: false, conditions: Vec::new() };
-    loop {
-        cursor.skip_whitespace();
-        let condition = match cursor.next() {
-            None => break,
-            Some(Token::Ident(word)) => match word.to_ascii_lowercase().as_str() {
-                "not" => {
-                    query.negated = true;
-                    continue;
-                }
-                "and" | "only" => continue,
-                "all" | "screen" => Condition::Type { matches: true },
-                "or" => Condition::Unknown,
-                _ => Condition::Type { matches: false },
-            },
-            Some(Token::OpenParen) => parse_feature(cursor.block(&Token::CloseParen)),
-            Some(_) => Condition::Unknown,
         };
-        query.conditions.push(condition);
+        (self.kind && condition) != self.negated
     }
-    if query.conditions.is_empty() {
-        query.conditions.push(Condition::Unknown);
-    }
-    query
 }
 
-fn parse_feature(mut cursor: Cursor) -> Condition {
-    cursor.skip_whitespace();
-    let Some(Token::Ident(name)) = cursor.next() else { return Condition::Unknown };
-    cursor.skip_whitespace();
-    if !cursor.eat(&Token::Colon) {
-        return Condition::Unknown;
-    }
-    cursor.skip_whitespace();
-    let length = match cursor.next() {
-        Some(Token::Dimension(value, unit)) => match unit.as_str() {
-            "px" => *value,
-            // Relative units in media queries use the initial font size.
-            "em" | "rem" => *value * 16.0,
-            _ => return Condition::Unknown,
-        },
-        Some(Token::Number(0.0)) => 0.0,
-        Some(Token::Ident(value)) if name.eq_ignore_ascii_case("prefers-color-scheme") => {
-            return Condition::Type { matches: value.eq_ignore_ascii_case("light") };
+impl Feature {
+    fn matches(&self, viewport: Viewport) -> bool {
+        let Viewport { width, height } = viewport;
+        match self {
+            Self::Fixed(value) => *value,
+            Self::Landscape(landscape) => (width > height) == *landscape,
+            Self::Range(quantity, limits) => {
+                let actual = match quantity {
+                    Quantity::Width => width,
+                    Quantity::Height => height,
+                    Quantity::AspectRatio => width / height.max(1.0),
+                };
+                limits
+                    .iter()
+                    .all(|(allowed, limit)| actual.partial_cmp(limit).is_some_and(|o| allowed.contains(&o)))
+            }
         }
-        _ => return Condition::Unknown,
-    };
-    match name.to_ascii_lowercase().as_str() {
-        "min-width" => Condition::MinWidth(length),
-        "max-width" => Condition::MaxWidth(length),
-        "min-height" => Condition::MinHeight(length),
-        "max-height" => Condition::MaxHeight(length),
-        _ => Condition::Unknown,
     }
+}
+
+fn parse_query(mut cursor: Cursor) -> Option<MediaQuery> {
+    cursor.trim();
+    let mut ahead = cursor;
+    let negated = eat_word(&mut ahead, "not");
+    if !negated {
+        eat_word(&mut ahead, "only");
+    }
+    let Some(Token::Ident(kind)) = ahead.next() else {
+        let condition = Condition::parse(cursor, &parse_feature)?;
+        return Some(MediaQuery { negated: false, kind: true, condition: Some(condition) });
+    };
+    let kind = kind.to_ascii_lowercase();
+    if matches!(kind.as_str(), "and" | "or" | "not" | "only" | "layer") {
+        return None;
+    }
+    ahead.skip_whitespace();
+    let condition = if ahead.is_empty() {
+        None
+    } else if eat_word(&mut ahead, "and") {
+        Some(Condition::parse(ahead, &parse_feature)?)
+    } else {
+        return None;
+    };
+    Some(MediaQuery { negated, kind: matches!(kind.as_str(), "all" | "screen"), condition })
+}
+
+const LESS: &[Ordering] = &[Ordering::Less];
+const AT_MOST: &[Ordering] = &[Ordering::Less, Ordering::Equal];
+const EQUAL: &[Ordering] = &[Ordering::Equal];
+const AT_LEAST: &[Ordering] = &[Ordering::Greater, Ordering::Equal];
+const GREATER: &[Ordering] = &[Ordering::Greater];
+
+fn parse_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
+    if function.is_some() {
+        return None;
+    }
+    cursor.trim();
+    let mut ahead = cursor;
+    if let Some(Token::Ident(name)) = ahead.next() {
+        let name = name.to_ascii_lowercase();
+        ahead.skip_whitespace();
+        if ahead.is_empty() {
+            return bare(&name);
+        }
+        if ahead.eat(&Token::Colon) {
+            ahead.skip_whitespace();
+            return plain(&name, ahead);
+        }
+    }
+    range(cursor)
+}
+
+/// `(color)`: whether the feature is anything but zero or `none`.
+fn bare(name: &str) -> Option<Feature> {
+    let present = match name {
+        "width"
+        | "height"
+        | "aspect-ratio"
+        | "color"
+        | "hover"
+        | "any-hover"
+        | "pointer"
+        | "any-pointer"
+        | "orientation"
+        | "resolution"
+        | "update"
+        | "prefers-color-scheme"
+        | "overflow-block"
+        | "overflow-inline"
+        | "scripting" => name != "scripting",
+        "monochrome"
+        | "grid"
+        | "color-index"
+        | "prefers-reduced-motion"
+        | "prefers-contrast"
+        | "forced-colors"
+        | "inverted-colors"
+        | "prefers-reduced-transparency" => false,
+        _ => return None,
+    };
+    Some(Feature::Fixed(present))
+}
+
+fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
+    let (limit, base) = match name {
+        _ if name.starts_with("min-") => (AT_LEAST, &name[4..]),
+        _ if name.starts_with("max-") => (AT_MOST, &name[4..]),
+        _ => (EQUAL, name),
+    };
+    if let Some(quantity) = quantity(base) {
+        let limit = (limit, read_value(quantity, &mut value)?);
+        return value.is_empty().then(|| Feature::Range(quantity, vec![limit]));
+    }
+    let word = match value.next()? {
+        Token::Ident(word) => word.to_ascii_lowercase(),
+        Token::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let word = word.as_str();
+    // Pages are always shown in the light scheme, on a screen, with a mouse.
+    let actual = match name {
+        "orientation" => return Some(Feature::Landscape(word == "landscape")),
+        "prefers-color-scheme" => word == "light",
+        "prefers-reduced-motion" | "prefers-contrast" | "prefers-reduced-transparency" => {
+            word == "no-preference"
+        }
+        "hover" | "any-hover" => word == "hover",
+        "pointer" | "any-pointer" => word == "fine",
+        "forced-colors" | "inverted-colors" | "scripting" => word == "none",
+        "grid" | "monochrome" => word == "0",
+        "color-gamut" => word == "srgb",
+        "update" => word == "fast",
+        "min-color" | "color" => word.parse::<u32>().ok()? <= 8,
+        _ => return None,
+    };
+    Some(Feature::Fixed(actual))
+}
+
+fn quantity(name: &str) -> Option<Quantity> {
+    Some(match name {
+        "width" => Quantity::Width,
+        "height" => Quantity::Height,
+        "aspect-ratio" => Quantity::AspectRatio,
+        _ => return None,
+    })
+}
+
+fn read_value(quantity: Quantity, cursor: &mut Cursor) -> Option<f32> {
+    if quantity == Quantity::AspectRatio {
+        let Token::Number(width) = cursor.next()? else { return None };
+        cursor.skip_whitespace();
+        if !cursor.eat(&Token::Delim('/')) {
+            return Some(*width);
+        }
+        cursor.skip_whitespace();
+        let Token::Number(height) = cursor.next()? else { return None };
+        return Some(width / height);
+    }
+    // Relative units in media queries use the initial font size.
+    crate::values::media_length(cursor)
+}
+
+/// `(width >= 600px)` and `(400px < width <= 700px)`.
+fn range(mut cursor: Cursor) -> Option<Feature> {
+    let name = cursor.tokens().iter().find_map(|token| match token {
+        Token::Ident(name) => quantity(&name.to_ascii_lowercase()),
+        _ => None,
+    })?;
+    let mut limits = Vec::new();
+    let mut ahead = cursor;
+    if !matches!(ahead.next(), Some(Token::Ident(_))) {
+        let value = read_value(name, &mut cursor)?;
+        cursor.skip_whitespace();
+        // The value is on the left, so the comparison reads backwards.
+        limits.push((
+            match comparison(&mut cursor)? {
+                LESS => GREATER,
+                AT_MOST => AT_LEAST,
+                AT_LEAST => AT_MOST,
+                GREATER => LESS,
+                equal => equal,
+            },
+            value,
+        ));
+        cursor.skip_whitespace();
+    }
+    cursor.next();
+    cursor.skip_whitespace();
+    if !cursor.is_empty() {
+        let allowed = comparison(&mut cursor)?;
+        cursor.skip_whitespace();
+        limits.push((allowed, read_value(name, &mut cursor)?));
+    }
+    cursor.skip_whitespace();
+    (cursor.is_empty() && !limits.is_empty()).then_some(Feature::Range(name, limits))
+}
+
+fn comparison(cursor: &mut Cursor) -> Option<&'static [Ordering]> {
+    let Token::Delim(sign) = cursor.next()? else { return None };
+    Some(match (sign, *sign != '=' && cursor.eat(&Token::Delim('='))) {
+        ('<', false) => LESS,
+        ('<', true) => AT_MOST,
+        ('=', _) => EQUAL,
+        ('>', true) => AT_LEAST,
+        ('>', false) => GREATER,
+        _ => return None,
+    })
 }

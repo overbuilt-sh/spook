@@ -1,7 +1,9 @@
 use super::ComputedStyle;
+use super::custom::Substitutions;
+
 use crate::selectors::{Selector, Specificity, matches};
 use crate::syntax::{MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
-use crate::values::Declaration;
+use crate::values::{Declaration, Value};
 use spook_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -20,6 +22,15 @@ pub type StyleMap = HashMap<NodeId, Rc<ComputedStyle>>;
 enum Origin {
     UserAgent,
     Author,
+}
+
+/// What styling any element needs to know.
+struct Context<'a> {
+    document: &'a Document,
+    viewport: Viewport,
+    /// Whether each rule's media queries match.
+    active: Vec<bool>,
+    substitutions: Substitutions,
 }
 
 struct IndexedRule {
@@ -86,6 +97,7 @@ impl StyleEngine {
     pub fn style(&self, document: &Document, viewport: Viewport) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
+        let context = Context { document, viewport, active, substitutions: Substitutions::default() };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
         let mut root_font_size = None;
@@ -95,7 +107,7 @@ impl StyleEngine {
                 continue;
             }
             let parent = document.parent(id).and_then(|p| styles.get(&p)).unwrap_or(&initial);
-            let style = self.style_element(document, id, parent, root_font_size, viewport, &active);
+            let style = self.style_element(&context, id, parent, root_font_size);
             root_font_size.get_or_insert(style.font_size);
             styles.insert(id, Rc::new(style));
         }
@@ -104,13 +116,12 @@ impl StyleEngine {
 
     fn style_element(
         &self,
-        document: &Document,
+        context: &Context,
         id: NodeId,
         parent: &ComputedStyle,
         root_font_size: Option<f32>,
-        viewport: Viewport,
-        active: &[bool],
     ) -> ComputedStyle {
+        let Context { document, viewport, ref active, ref substitutions } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
         let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
         let by_class = element.classes().filter_map(|c| self.by_class.get(c));
@@ -145,7 +156,17 @@ impl StyleEngine {
         );
         // The sort is stable, so declarations keep their order within a rule.
         matched.sort_by_key(|(key, _)| *key);
-        let ordered: Vec<&Declaration> = matched.into_iter().map(|(_, d)| d).collect();
-        ComputedStyle::compute(&ordered, parent, root_font_size, viewport)
+        let ordered = matched.iter().enumerate().map(|(index, ((origin, ..), declaration))| {
+            if declaration.value != Value::Revert || *origin == 0 {
+                return *declaration;
+            }
+            // Go back to what the user agent's style sheet says, if anything.
+            let mut earlier = matched[..index].iter().rev();
+            let reverted =
+                earlier.find(|((origin, ..), d)| *origin == 0 && d.property == declaration.property);
+            reverted.map_or(*declaration, |(_, d)| *d)
+        });
+        let ordered: Vec<&Declaration> = ordered.collect();
+        ComputedStyle::compute(&ordered, parent, root_font_size, viewport, substitutions)
     }
 }

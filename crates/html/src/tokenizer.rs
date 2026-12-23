@@ -32,12 +32,18 @@ pub struct Tokenizer<'a> {
     input: &'a str,
     position: usize,
     content_model: ContentModel,
+    xml: bool,
 }
 
 impl<'a> Tokenizer<'a> {
     /// `input` should already have its newlines normalized to `\n`.
     pub fn new(input: &'a str) -> Self {
-        Self { input, position: 0, content_model: ContentModel::Data }
+        Self { input, position: 0, content_model: ContentModel::Data, xml: false }
+    }
+
+    /// Reads CDATA sections and DTDs too.
+    pub fn xml(input: &'a str) -> Self {
+        Self { xml: true, ..Self::new(input) }
     }
 
     pub fn set_content_model(&mut self, model: ContentModel) {
@@ -217,10 +223,23 @@ impl<'a> Tokenizer<'a> {
             self.position += 2 + end + close;
             return Token::Comment(body[..end].to_owned());
         }
+        if self.xml
+            && let Some(body) = rest.strip_prefix("[CDATA[")
+        {
+            let end = body.find("]]>").unwrap_or(body.len());
+            self.position += (7 + end + 3).min(rest.len());
+            return Token::Text(body[..end].to_owned());
+        }
         if rest.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("doctype")) {
             self.position += 7;
             self.skip_whitespace();
             let name = self.take_until(|b| b.is_ascii_whitespace() || b == b'>').to_ascii_lowercase();
+            if self.xml && self.take_until(|b| matches!(b, b'>' | b'[')).len() < self.rest().len() {
+                // Declarations in the document itself are skipped.
+                if self.peek() == Some(b'[') {
+                    self.take_until(|b| b == b']');
+                }
+            }
             self.take_until(|b| b == b'>');
             self.position = (self.position + 1).min(self.input.len());
             return Token::Doctype(name);

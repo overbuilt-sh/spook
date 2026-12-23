@@ -1,13 +1,18 @@
 //! Specified values and the properties they belong to.
 
+mod calc;
 mod color;
 mod property;
 
 pub use color::Color;
-pub use property::{Declaration, Longhand, Value, parse_property};
+pub use property::{Declaration, Longhand, Unparsed, Value, parse_property, wide_keyword};
+
+use crate::syntax::Cursor;
+use calc::Calc;
+use std::rc::Rc;
 
 /// A length as written, before it is resolved against an element.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
     Em(f32),
@@ -19,39 +24,76 @@ pub enum Length {
     Vmin(f32),
     Vmax(f32),
     Percent(f32),
+    Calc(Rc<Calc>),
+}
+
+/// Reads a length in a media query, where only the initial font size and no
+/// element is known.
+pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
+    let absolute = |length: &Length| match *length {
+        Length::Px(n) => n,
+        Length::Em(n) | Length::Rem(n) => n * 16.0,
+        Length::Ex(n) => n * 8.0,
+        _ => 0.0,
+    };
+    Some(match property::length(cursor)? {
+        Length::Calc(calc) => calc.evaluate(&absolute),
+        Length::Percent(_) => return None,
+        length => absolute(&length),
+    })
 }
 
 /// A computed length, or a percentage of something only layout knows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
+    /// A math function that involves percentages. Other units are gone.
+    Calc(Rc<Calc>),
 }
 
 impl LengthPercentage {
     pub const ZERO: Self = Self::Px(0.0);
 
-    pub fn resolve(self, basis: f32) -> f32 {
+    pub fn resolve(&self, basis: f32) -> f32 {
         match self {
-            Self::Px(px) => px,
+            Self::Px(px) => *px,
             Self::Percent(percent) => basis * percent / 100.0,
+            Self::Calc(calc) => calc.evaluate(&|leaf| match leaf {
+                Length::Px(px) => *px,
+                Length::Percent(percent) => basis * percent / 100.0,
+                _ => 0.0,
+            }),
+        }
+    }
+
+    /// Whether layout has to resolve this.
+    pub fn has_percentage(&self) -> bool {
+        match self {
+            Self::Px(_) => false,
+            Self::Percent(_) => true,
+            Self::Calc(calc) => calc.has_percentage(),
         }
     }
 }
 
 /// A computed size. `Auto` also stands for `none` in `max-*` properties.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Size {
     Auto,
     Fixed(LengthPercentage),
 }
 
 impl Size {
-    pub fn resolve(self, basis: f32) -> Option<f32> {
+    pub fn resolve(&self, basis: f32) -> Option<f32> {
         match self {
             Self::Auto => None,
             Self::Fixed(length) => Some(length.resolve(basis)),
         }
+    }
+
+    pub fn has_percentage(&self) -> bool {
+        matches!(self, Self::Fixed(length) if length.has_percentage())
     }
 }
 
@@ -140,7 +182,7 @@ impl WhiteSpace {
 }
 
 /// Properties of flex containers and their items.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FlexStyle {
     pub column: bool,
     pub reverse: bool,

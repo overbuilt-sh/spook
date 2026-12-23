@@ -25,6 +25,8 @@ pub enum Token {
     OpenCurly,
     CloseCurly,
     Delim(char),
+    /// `<!--` or `-->`, which once hid style sheets from old browsers.
+    HtmlComment,
 }
 
 pub fn tokenize(css: &str) -> Vec<Token> {
@@ -92,6 +94,12 @@ impl Tokenizer {
                 self.position += 1;
             }
             return Some(Token::Whitespace);
+        }
+        for mark in ["<!--", "-->"] {
+            if mark.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c)) {
+                self.position += mark.len();
+                return Some(Token::HtmlComment);
+            }
         }
         if self.starts_number() {
             return Some(self.number());
@@ -265,6 +273,18 @@ pub struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     pub fn new(tokens: &'a [Token]) -> Self {
         Self { tokens }
+    }
+
+    pub fn tokens(&self) -> &'a [Token] {
+        self.tokens
+    }
+
+    /// Drops white space at both ends.
+    pub fn trim(&mut self) {
+        self.skip_whitespace();
+        while let Some((Token::Whitespace, rest)) = self.tokens.split_last() {
+            self.tokens = rest;
+        }
     }
 
     pub fn is_empty(&self) -> bool {

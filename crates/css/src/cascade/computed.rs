@@ -1,4 +1,5 @@
 use super::Viewport;
+use super::custom::{self, CustomProperties, Substitutions};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexStyle, FontFamily, FontStyle, Length, LengthPercentage,
     LineHeight, ListStyle, Longhand, Size, TextAlign, Value, VerticalAlign, WhiteSpace,
@@ -14,13 +15,23 @@ pub struct Edges<T> {
     pub left: T,
 }
 
-impl<T: Copy> Edges<T> {
+impl<T: Clone> Edges<T> {
     pub fn all(value: T) -> Self {
-        Self { top: value, right: value, bottom: value, left: value }
+        Self { top: value.clone(), right: value.clone(), bottom: value.clone(), left: value }
     }
 
-    pub fn map<U>(self, f: impl Fn(T) -> U) -> Edges<U> {
-        Edges { top: f(self.top), right: f(self.right), bottom: f(self.bottom), left: f(self.left) }
+    pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Edges<U> {
+        Edges { top: f(&self.top), right: f(&self.right), bottom: f(&self.bottom), left: f(&self.left) }
+    }
+
+    /// Sides count from the top, clockwise.
+    fn get(&self, side: u8) -> &T {
+        match side {
+            0 => &self.top,
+            1 => &self.right,
+            2 => &self.bottom,
+            _ => &self.left,
+        }
     }
 
     fn side(&mut self, side: u8) -> &mut T {
@@ -49,6 +60,7 @@ pub struct ComputedStyle {
     // descendants, which comes to the same thing for inline content.
     pub underline: bool,
     pub line_through: bool,
+    pub(super) custom: CustomProperties,
     // Not inherited.
     pub display: Display,
     pub vertical_align: VerticalAlign,
@@ -67,7 +79,15 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub border_box: bool,
+    /// `top`, `right`, `bottom` and `left`.
+    pub inset: Edges<Size>,
     pub flex: FlexStyle,
+}
+
+thread_local! {
+    /// Parts of the initial style that would otherwise be allocated for every
+    /// element.
+    static SHARED: (Rc<[FontFamily]>, CustomProperties) = (Rc::new([FontFamily::Serif]), Rc::default());
 }
 
 impl Default for ComputedStyle {
@@ -77,13 +97,14 @@ impl Default for ComputedStyle {
             font_size: 16.0,
             font_weight: 400,
             font_style: FontStyle::Normal,
-            font_family: Rc::new([FontFamily::Serif]),
+            font_family: SHARED.with(|(families, _)| families.clone()),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
             list_style: ListStyle::Disc,
             underline: false,
             line_through: false,
+            custom: SHARED.with(|(_, custom)| custom.clone()),
             display: Display::Inline,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
@@ -100,6 +121,7 @@ impl Default for ComputedStyle {
             max_width: Size::Auto,
             max_height: Size::Auto,
             border_box: false,
+            inset: Edges::all(Size::Auto),
             flex: FlexStyle::default(),
         }
     }
@@ -117,9 +139,9 @@ struct Context<'a> {
 
 impl Context<'_> {
     /// Resolves everything but percentages.
-    fn length(&self, length: Length, font_size: f32) -> LengthPercentage {
+    fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
         let Viewport { width, height } = self.viewport;
-        LengthPercentage::Px(match length {
+        LengthPercentage::Px(match *length {
             Length::Px(n) => n,
             Length::Em(n) => n * font_size,
             Length::Rem(n) => n * self.root_font_size,
@@ -129,6 +151,15 @@ impl Context<'_> {
             Length::Vmin(n) => n * width.min(height) / 100.0,
             Length::Vmax(n) => n * width.max(height) / 100.0,
             Length::Percent(n) => return LengthPercentage::Percent(n),
+            Length::Calc(ref calc) => {
+                let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
+                    LengthPercentage::Px(n) => Length::Px(n),
+                    LengthPercentage::Percent(n) => Length::Percent(n),
+                    LengthPercentage::Calc(calc) => Length::Calc(calc),
+                });
+                let calc = LengthPercentage::Calc(calc.into());
+                return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
+            }
         })
     }
 }
@@ -149,6 +180,7 @@ impl ComputedStyle {
             list_style: parent.list_style,
             underline: parent.underline,
             line_through: parent.line_through,
+            custom: parent.custom.clone(),
             ..Self::default()
         }
     }
@@ -160,8 +192,18 @@ impl ComputedStyle {
         parent: &Self,
         root_font_size: Option<f32>,
         viewport: Viewport,
+        substitutions: &Substitutions,
     ) -> Self {
         let mut style = Self::inheriting(parent);
+        style.custom = custom::compute(declarations, &parent.custom);
+        let resolved: Vec<_>;
+        let substituted: Vec<_>;
+        let mut declarations = declarations;
+        if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
+            resolved = declarations.iter().map(|d| substitutions.resolve(d, &style.custom)).collect();
+            substituted = resolved.iter().map(|d| &**d).collect();
+            declarations = &substituted;
+        }
         let mut context = Context { parent, root_font_size: root_font_size.unwrap_or(16.0), viewport };
         // Font size first, as `em` lengths depend on it, then color for
         // `currentcolor`, then everything else.
@@ -191,6 +233,9 @@ impl ComputedStyle {
 
     fn apply(&mut self, declaration: &Declaration, context: &Context) {
         let property = declaration.property;
+        if property == Longhand::Custom {
+            return;
+        }
         let inherited = matches!(
             property,
             Longhand::Color
@@ -205,8 +250,8 @@ impl ComputedStyle {
         );
         match &declaration.value {
             Value::Inherit => self.copy(property, context.parent),
-            Value::Unset if inherited => self.copy(property, context.parent),
-            Value::Initial | Value::Unset => {
+            Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
+            Value::Initial | Value::Unset | Value::Revert => {
                 let initial = Self {
                     border_color: Edges::all(self.color),
                     border_width: Edges::all(MEDIUM_BORDER),
@@ -221,11 +266,11 @@ impl ComputedStyle {
     fn set(&mut self, property: Longhand, value: &Value, context: &Context) {
         let font_size = self.font_size;
         let size = || match value {
-            Value::Length(length) => Size::Fixed(context.length(*length, font_size)),
+            Value::Length(length) => Size::Fixed(context.length(length, font_size)),
             _ => Size::Auto,
         };
         let length = || match value {
-            Value::Length(length) => context.length(*length, font_size),
+            Value::Length(length) => context.length(length, font_size),
             _ => LengthPercentage::ZERO,
         };
         let color = || match value {
@@ -240,7 +285,7 @@ impl ComputedStyle {
             (Longhand::FontSize, _) => {
                 let parent = context.parent.font_size;
                 self.font_size = match value {
-                    Value::Length(l) => context.length(*l, parent).resolve(parent),
+                    Value::Length(l) => context.length(l, parent).resolve(parent),
                     Value::Smaller => parent / 1.2,
                     Value::Larger => parent * 1.2,
                     _ => parent,
@@ -266,7 +311,9 @@ impl ComputedStyle {
             (Longhand::FontStyle, Value::FontStyle(style)) => self.font_style = *style,
             (Longhand::FontFamily, Value::FontFamily(families)) => self.font_family = families.clone(),
             (Longhand::LineHeight, Value::LineHeight(height)) => self.line_height = *height,
-            (Longhand::LineHeight, _) => self.line_height = LineHeight::Px(length().resolve(font_size)),
+            (Longhand::LineHeight, _) => {
+                self.line_height = LineHeight::Px(length().resolve(font_size).max(0.0))
+            }
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
             (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = *style,
@@ -277,9 +324,10 @@ impl ComputedStyle {
             (Longhand::Display, Value::Display(display)) => self.display = *display,
             (Longhand::VerticalAlign, Value::VerticalAlign(align)) => self.vertical_align = *align,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
+            (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
             (Longhand::BorderWidth(side), _) => {
-                *self.border_width.side(side) = length().resolve(0.0);
+                *self.border_width.side(side) = length().resolve(0.0).max(0.0);
             }
             (Longhand::BorderStyle(side), Value::BorderStyle(style)) => {
                 *self.border_style.side(side) = *style;
@@ -330,37 +378,39 @@ impl ComputedStyle {
             Longhand::VerticalAlign => self.vertical_align = from.vertical_align,
             Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::ListStyle => self.list_style = from.list_style,
-            Longhand::Margin(side) => *self.margin.side(side) = *from.margin.clone().side(side),
-            Longhand::Padding(side) => *self.padding.side(side) = *from.padding.clone().side(side),
+            Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
+            Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
+            Longhand::Custom => {}
+            Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {
-                *self.border_width.side(side) = *from.border_width.clone().side(side);
+                *self.border_width.side(side) = *from.border_width.get(side);
             }
             Longhand::BorderStyle(side) => {
-                *self.border_style.side(side) = *from.border_style.clone().side(side);
+                *self.border_style.side(side) = *from.border_style.get(side);
             }
             Longhand::BorderColor(side) => {
-                *self.border_color.side(side) = *from.border_color.clone().side(side);
+                *self.border_color.side(side) = *from.border_color.get(side);
             }
-            Longhand::BorderRadius => self.border_radius = from.border_radius,
-            Longhand::Width => self.width = from.width,
-            Longhand::Height => self.height = from.height,
-            Longhand::MinWidth => self.min_width = from.min_width,
-            Longhand::MinHeight => self.min_height = from.min_height,
-            Longhand::MaxWidth => self.max_width = from.max_width,
-            Longhand::MaxHeight => self.max_height = from.max_height,
+            Longhand::BorderRadius => self.border_radius = from.border_radius.clone(),
+            Longhand::Width => self.width = from.width.clone(),
+            Longhand::Height => self.height = from.height.clone(),
+            Longhand::MinWidth => self.min_width = from.min_width.clone(),
+            Longhand::MinHeight => self.min_height = from.min_height.clone(),
+            Longhand::MaxWidth => self.max_width = from.max_width.clone(),
+            Longhand::MaxHeight => self.max_height = from.max_height.clone(),
             Longhand::BoxSizing => self.border_box = from.border_box,
             Longhand::FlexDirection => {
                 (self.flex.column, self.flex.reverse) = (from.flex.column, from.flex.reverse);
             }
             Longhand::FlexGrow => self.flex.grow = from.flex.grow,
             Longhand::FlexShrink => self.flex.shrink = from.flex.shrink,
-            Longhand::FlexBasis => self.flex.basis = from.flex.basis,
+            Longhand::FlexBasis => self.flex.basis = from.flex.basis.clone(),
             Longhand::JustifyContent => self.flex.justify_content = from.flex.justify_content,
             Longhand::AlignContent => self.flex.align_content = from.flex.align_content,
             Longhand::AlignItems => self.flex.align_items = from.flex.align_items,
             Longhand::AlignSelf => self.flex.align_self = from.flex.align_self,
-            Longhand::RowGap => self.flex.row_gap = from.flex.row_gap,
-            Longhand::ColumnGap => self.flex.column_gap = from.flex.column_gap,
+            Longhand::RowGap => self.flex.row_gap = from.flex.row_gap.clone(),
+            Longhand::ColumnGap => self.flex.column_gap = from.flex.column_gap.clone(),
             Longhand::Order => self.flex.order = from.flex.order,
             Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
         }

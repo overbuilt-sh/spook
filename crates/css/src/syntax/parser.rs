@@ -1,5 +1,6 @@
 //! <https://drafts.csswg.org/css-syntax/#parsing>
 
+use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
 use crate::selectors::{SelectorList, parse_selectors};
 use crate::values::{Declaration, parse_property};
@@ -39,6 +40,7 @@ fn parse_rules(mut cursor: Cursor, media: &mut Vec<Rc<MediaQueryList>>, sheet: &
         cursor.skip_whitespace();
         match cursor.peek() {
             None => return,
+            Some(Token::HtmlComment) => _ = cursor.next(),
             Some(Token::AtKeyword(name)) => {
                 cursor.next();
                 let prelude = cursor.take_until(|t| matches!(t, Token::Semicolon | Token::OpenCurly));
@@ -46,11 +48,17 @@ fn parse_rules(mut cursor: Cursor, media: &mut Vec<Rc<MediaQueryList>>, sheet: &
                     continue;
                 }
                 let block = cursor.block(&Token::CloseCurly);
-                if name == "media" && media.len() < MAX_RULE_DEPTH {
-                    media.push(Rc::new(MediaQueryList::parse(prelude)));
-                    parse_rules(block, media, sheet);
-                    media.pop();
+                if media.len() >= MAX_RULE_DEPTH {
+                    continue;
                 }
+                match name.as_str() {
+                    "media" => media.push(Rc::new(MediaQueryList::parse(prelude))),
+                    // Holds for every page, but still counts towards the depth.
+                    "supports" if supports(prelude) => media.push(Rc::default()),
+                    _ => continue,
+                }
+                parse_rules(block, media, sheet);
+                media.pop();
             }
             Some(_) => {
                 let prelude = cursor.take_until(|t| *t == Token::OpenCurly);
@@ -72,6 +80,24 @@ fn parse_rules(mut cursor: Cursor, media: &mut Vec<Rc<MediaQueryList>>, sheet: &
     }
 }
 
+/// <https://drafts.csswg.org/css-conditional/#at-supports>
+fn supports(prelude: Cursor) -> bool {
+    let test = |function: Option<&str>, mut body: Cursor| match function {
+        None => {
+            let mut rest = body;
+            rest.take_until(|t| *t == Token::Semicolon);
+            Some(rest.is_empty() && !parse_declaration_block(body).is_empty())
+        }
+        Some("selector") => {
+            body.trim();
+            Some(parse_selectors(body).is_some_and(|list| list.0.len() == 1))
+        }
+        Some("font-tech" | "font-format" | "at-rule") => Some(false),
+        Some(_) => None,
+    };
+    Condition::parse(prelude, &test).and_then(|c| c.evaluate(&|supported| *supported)) == Some(true)
+}
+
 /// Parses the contents of a `style` attribute.
 pub fn parse_declarations(css: &str) -> Vec<Declaration> {
     parse_declaration_block(Cursor::new(&tokenize(css)))
@@ -90,15 +116,15 @@ fn parse_declaration_block(mut cursor: Cursor) -> Vec<Declaration> {
         }
         let value = item.take_until(|t| *t == Token::Delim('!'));
         let important = if item.next().is_some() {
-            item.skip_whitespace();
+            item.trim();
             match item.next() {
-                Some(Token::Ident(word)) if word.eq_ignore_ascii_case("important") => true,
+                Some(Token::Ident(word)) if word.eq_ignore_ascii_case("important") && item.is_empty() => true,
                 _ => continue,
             }
         } else {
             false
         };
-        parse_property(&name.to_ascii_lowercase(), value, important, &mut declarations);
+        parse_property(name, value, important, &mut declarations);
     }
     declarations
 }

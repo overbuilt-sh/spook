@@ -1,5 +1,5 @@
 use spook_dom::{Document, NodeData, NodeId};
-use spook_html::parse;
+use spook_html::{parse, parse_xml};
 
 /// Compact text form of a tree: `div.x(p("hi"))`.
 fn dump(doc: &Document, id: NodeId) -> String {
@@ -24,6 +24,19 @@ fn check(html: &str, expected: &str) {
 #[track_caller]
 fn body(html: &str, expected: &str) {
     check(html, &format!("html(head body({expected}))"));
+}
+
+#[test]
+fn xml_documents() {
+    let xml = |text: &str| {
+        let doc = parse_xml(text);
+        dump(&doc, doc.root())
+    };
+    let page = "<?xml version='1.0'?><!DOCTYPE html [<!ENTITY a '>'>]>\n<html xmlns='x'><style><![CDATA[a>b{}]]></style>\
+                <div/><p>1 &lt; 2<br/></p></html>";
+    assert!(xml(page).ends_with(r#"!html html(style("a>b{}") div p("1 < 2" br))"#), "{}", xml(page));
+    assert_eq!(xml("<a><b><![CDATA[x</a>"), r#"a(b("x</a>"))"#);
+    assert_eq!(xml("<x:a></b><c></a>y"), "a(c)");
 }
 
 #[test]

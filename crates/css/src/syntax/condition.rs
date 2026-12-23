@@ -1,0 +1,102 @@
+//! The boolean grammar that conditional rules share:
+//! <https://drafts.csswg.org/mediaqueries/#typedef-media-condition>
+
+use super::{Cursor, Token};
+
+const MAX_DEPTH: usize = 32;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Condition<T> {
+    Test(T),
+    Not(Box<Condition<T>>),
+    All(Vec<Condition<T>>),
+    Any(Vec<Condition<T>>),
+    /// Something not supported, which is neither true nor false.
+    Unknown,
+}
+
+impl<T> Condition<T> {
+    pub fn evaluate(&self, test: &impl Fn(&T) -> bool) -> Option<bool> {
+        // `decisive` settles the result whatever else is unknown.
+        let combine = |list: &[Self], decisive: bool| {
+            let mut unknown = false;
+            for condition in list {
+                match condition.evaluate(test) {
+                    Some(value) if value == decisive => return Some(decisive),
+                    Some(_) => {}
+                    None => unknown = true,
+                }
+            }
+            (!unknown).then_some(!decisive)
+        };
+        match self {
+            Self::Test(value) => Some(test(value)),
+            Self::Not(inner) => inner.evaluate(test).map(|value| !value),
+            Self::All(list) => combine(list, false),
+            Self::Any(list) => combine(list, true),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Reads `not a`, `a and b` or `a or b`. `test` gets what is in the
+    /// parentheses, or a function with its name. `None` if this is not a
+    /// condition at all.
+    pub fn parse(cursor: Cursor, test: &dyn Fn(Option<&str>, Cursor) -> Option<T>) -> Option<Self> {
+        parse(cursor, test, 0)
+    }
+}
+
+type Test<'a, T> = &'a dyn Fn(Option<&str>, Cursor) -> Option<T>;
+
+fn parse<T>(mut cursor: Cursor, test: Test<T>, depth: usize) -> Option<Condition<T>> {
+    cursor.skip_whitespace();
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    if eat_word(&mut cursor, "not") {
+        let inner = operand(&mut cursor, test, depth)?;
+        return cursor.is_empty().then(|| Condition::Not(Box::new(inner)));
+    }
+    let mut list = vec![operand(&mut cursor, test, depth)?];
+    let any = matches!(cursor.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("or"));
+    while !cursor.is_empty() {
+        if !eat_word(&mut cursor, if any { "or" } else { "and" }) {
+            return None;
+        }
+        list.push(operand(&mut cursor, test, depth)?);
+    }
+    Some(match list.len() {
+        1 => list.pop()?,
+        _ if any => Condition::Any(list),
+        _ => Condition::All(list),
+    })
+}
+
+fn operand<T>(cursor: &mut Cursor, test: Test<T>, depth: usize) -> Option<Condition<T>> {
+    let name = match cursor.next()? {
+        Token::OpenParen => None,
+        Token::Function(name) => Some(name.as_str()),
+        _ => return None,
+    };
+    let body = cursor.block(&Token::CloseParen);
+    cursor.skip_whitespace();
+    if name.is_none() {
+        let mut inner = body;
+        inner.skip_whitespace();
+        let nested = matches!(inner.peek(), Some(Token::OpenParen | Token::Function(_)))
+            || matches!(inner.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("not"));
+        if nested && let Some(condition) = parse(inner, test, depth + 1) {
+            return Some(condition);
+        }
+    }
+    Some(test(name, body).map_or(Condition::Unknown, Condition::Test))
+}
+
+pub fn eat_word(cursor: &mut Cursor, word: &str) -> bool {
+    let found = matches!(cursor.peek(), Some(Token::Ident(w)) if w.eq_ignore_ascii_case(word));
+    if found {
+        cursor.next();
+        cursor.skip_whitespace();
+    }
+    found
+}

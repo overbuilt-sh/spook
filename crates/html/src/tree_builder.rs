@@ -5,7 +5,7 @@ use spook_dom::{Attribute, Document, NodeData, NodeId};
 
 /// Elements nested deeper than this are added as siblings instead. It bounds
 /// recursion in every later stage, whatever the page does.
-const MAX_DEPTH: usize = 512;
+pub const MAX_DEPTH: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InsertionMode {

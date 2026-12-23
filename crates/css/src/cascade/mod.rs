@@ -1,7 +1,9 @@
 //! <https://drafts.csswg.org/css-cascade/>
 
 mod computed;
+mod custom;
 mod engine;
 
 pub use computed::{ComputedStyle, Edges};
+pub use custom::{has_references, is_valid};
 pub use engine::{StyleEngine, StyleMap, Viewport};

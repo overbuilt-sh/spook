@@ -250,7 +250,9 @@ fn contents(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
 
 /// Wraps runs of inline content in anonymous blocks.
 fn wrap_inlines(items: Vec<Item>, parent: &Rc<ComputedStyle>) -> Vec<BoxNode> {
-    let anonymous = Rc::new(ComputedStyle { display: Display::Block, ..ComputedStyle::inheriting(parent) });
+    let mut anonymous = ComputedStyle::inheriting(parent);
+    anonymous.display = Display::Block;
+    let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();
     let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<BoxNode>| {
