@@ -1,4 +1,7 @@
-use super::{AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, SelectorList};
+use super::{
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Selector,
+    SelectorList,
+};
 use crate::syntax::{Cursor, Token, tokenize};
 
 const MAX_NESTING: usize = 8;
@@ -42,8 +45,15 @@ fn parse_selector(mut cursor: Cursor, depth: usize) -> Option<Selector> {
             cursor.next();
             cursor.skip_whitespace();
         }
+        // Nothing is inside of a pseudo-element.
+        if subject.pseudo_element.is_some() {
+            return None;
+        }
         let next = parse_compound(&mut cursor, depth)?;
         ancestry.push((combinator, std::mem::replace(&mut subject, next)));
+    }
+    if depth > 0 && subject.pseudo_element.is_some() {
+        return None;
     }
     ancestry.reverse();
     let specificity = ancestry.iter().fold(subject.specificity(), |sum, (_, c)| sum.plus(c.specificity()));
@@ -78,7 +88,13 @@ fn parse_compound(cursor: &mut Cursor, depth: usize) -> Option<Compound> {
             }
             Some(Token::Colon) => {
                 cursor.next();
-                compound.pseudo_classes.push(parse_pseudo(cursor, depth)?);
+                if let Some(element) = parse_pseudo_element(cursor)? {
+                    if compound.pseudo_element.replace(element).is_some() {
+                        return None;
+                    }
+                } else {
+                    compound.pseudo_classes.push(parse_pseudo(cursor, depth)?);
+                }
             }
             _ => return any.then_some(compound),
         }
@@ -122,14 +138,53 @@ fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
     Some(selector)
 }
 
+/// Reads what follows the first colon if it is a pseudo-element. The outer
+/// `None` means that it is not valid.
+fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
+    let mut ahead = *cursor;
+    let double = ahead.eat(&Token::Colon);
+    let element = match ahead.next()? {
+        Token::Ident(name) => match name.to_ascii_lowercase().as_str() {
+            "before" => PseudoElement::Before,
+            "after" => PseudoElement::After,
+            "first-letter" => PseudoElement::FirstLetter,
+            "first-line" => PseudoElement::Other,
+            "marker" if double => PseudoElement::Marker,
+            "selection"
+            | "placeholder"
+            | "backdrop"
+            | "file-selector-button"
+            | "cue"
+            | "target-text"
+            | "spelling-error"
+            | "grammar-error"
+            | "details-content"
+            | "view-transition"
+                if double =>
+            {
+                PseudoElement::Other
+            }
+            name if double && name.starts_with("-webkit-") => PseudoElement::Other,
+            _ => return if double { None } else { Some(None) },
+        },
+        Token::Function(name) if double => {
+            ahead.block(&Token::CloseParen);
+            match name.to_ascii_lowercase().as_str() {
+                "highlight" | "part" | "slotted" | "cue" => PseudoElement::Other,
+                name if name.starts_with("view-transition") => PseudoElement::Other,
+                _ => return None,
+            }
+        }
+        _ => return Some(None),
+    };
+    *cursor = ahead;
+    Some(Some(element))
+}
+
 fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
-    let element = cursor.eat(&Token::Colon);
     match cursor.next()? {
         Token::Ident(name) => {
             let name = name.to_ascii_lowercase();
-            if element {
-                return Some(PseudoClass::Never);
-            }
             let nth = |a, b, from_end, of_type| PseudoClass::Nth { a, b, from_end, of_type };
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
@@ -141,15 +196,25 @@ fn parse_pseudo(cursor: &mut Cursor, depth: usize) -> Option<PseudoClass> {
                 "last-of-type" => nth(0, 1, true, true),
                 "only-child" => PseudoClass::OnlyChild,
                 "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target"
-                | "checked" | "disabled" | "before" | "after" | "first-line" | "first-letter" => {
-                    PseudoClass::Never
-                }
+                | "checked" | "disabled" => PseudoClass::Never,
                 _ => return None,
             })
         }
         Token::Function(name) => {
             let body = cursor.block(&Token::CloseParen);
             Some(match name.as_str() {
+                "lang" => PseudoClass::Lang(
+                    body.split_commas()
+                        .into_iter()
+                        .map(|mut part| {
+                            part.trim();
+                            let (Token::Ident(range) | Token::String(range)) = part.next()? else {
+                                return None;
+                            };
+                            part.is_empty().then(|| range.to_ascii_lowercase())
+                        })
+                        .collect::<Option<_>>()?,
+                ),
                 "not" => PseudoClass::Not(parse_nested(body, depth + 1)?),
                 "is" => PseudoClass::Is(parse_nested(body, depth + 1)?),
                 "where" => PseudoClass::Where(parse_nested(body, depth + 1)?),

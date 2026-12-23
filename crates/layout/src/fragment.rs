@@ -25,8 +25,12 @@ impl Rect {
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     Box,
-    /// A picture, in an area relative to the border box.
-    Replaced(Rect),
+    /// A picture, in an area relative to the border box. It is the element's
+    /// own if there is no address.
+    Replaced {
+        area: Rect,
+        address: Option<Rc<str>>,
+    },
     Text {
         shaped: Rc<ShapedText>,
         metrics: FontMetrics,
@@ -99,7 +103,7 @@ impl Fragment {
     /// <https://drafts.csswg.org/css-overflow/#overflow-properties>
     pub fn clip(&self) -> Option<Clip> {
         let style = &self.style;
-        let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced(_))
+        let is_box = matches!(self.content, FragmentContent::Box | FragmentContent::Replaced { .. })
             && style.display != Display::Inline;
         if !style.clips_overflow() || !is_box {
             return None;

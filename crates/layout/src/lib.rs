@@ -12,6 +12,7 @@ mod boxes;
 mod flex;
 mod floats;
 mod fragment;
+mod generated;
 mod grid;
 mod inline;
 mod position;
@@ -20,12 +21,21 @@ mod replaced;
 pub use fragment::{Clip, Fragment, FragmentContent, Rect};
 pub use replaced::{Natural, svg_size};
 
-use spook_css::{StyleMap, Viewport};
+use spook_css::{CounterStyles, StyleMap, Viewport};
 use spook_dom::{Document, NodeId};
 use spook_text::TextShaper;
 
-/// The natural size of the picture that an element shows, if it has loaded.
-pub type Pictures<'a> = &'a dyn Fn(NodeId) -> Option<Natural>;
+/// Which picture something shows.
+#[derive(Clone, Copy, Debug)]
+pub enum Picture<'a> {
+    /// The one that an element is there for.
+    Element(NodeId),
+    /// One from a style sheet.
+    Address(&'a str),
+}
+
+/// The natural size of a picture, if it has loaded.
+pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Natural>;
 
 pub struct LayoutTree {
     /// The root element's fragment, or `None` if it generates no box.
@@ -37,11 +47,12 @@ pub struct LayoutTree {
 pub fn layout(
     document: &Document,
     styles: &StyleMap,
+    counter_styles: &CounterStyles,
     viewport: Viewport,
     shaper: &dyn TextShaper,
     pictures: Pictures,
 ) -> LayoutTree {
-    let Some(root) = boxes::build(document, styles, pictures) else {
+    let Some(root) = boxes::build(document, styles, counter_styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
     let layout = block::Layout { shaper, retries: Default::default() };

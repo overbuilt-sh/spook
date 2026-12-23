@@ -1,0 +1,286 @@
+//! Content that style sheets add: counters, quotes and list markers.
+//!
+//! <https://drafts.csswg.org/css-content/>,
+//! <https://drafts.csswg.org/css-lists/#auto-numbering>
+
+use spook_css::content::{CounterReset, GeneratedStyle, Quotes};
+use spook_css::{ComputedStyle, Display, StyleMap};
+use spook_dom::{Document, NodeId};
+use std::collections::HashMap;
+use std::rc::Rc;
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+/// Numbers the items of lists by itself.
+const LIST_ITEM: &str = "list-item";
+
+/// Elements looked at per page to find where reversed counters start.
+const MAX_VISITS: usize = 1_000_000;
+
+struct Counter {
+    /// The depth of the elements that share it.
+    depth: usize,
+    value: i32,
+    reversed: bool,
+}
+
+/// What an element does to counters, in this order.
+#[derive(Default)]
+struct Changes {
+    reset: Vec<CounterReset>,
+    /// Without a number it is one step in the direction of the counter.
+    increment: Vec<(Rc<str>, Option<i32>)>,
+    set: Vec<(Rc<str>, i32)>,
+}
+
+/// The state of all counters at one point in the document.
+pub struct Counters<'a> {
+    document: &'a Document,
+    styles: &'a StyleMap,
+    /// For each name the counters that are nested here.
+    values: HashMap<Rc<str>, Vec<Counter>>,
+    /// The depth and name of each counter, in the order they were made.
+    made: Vec<(usize, Rc<str>)>,
+    depth: usize,
+    /// How many quotes are open.
+    quotes: usize,
+    visits: usize,
+}
+
+/// Works out where a reversed counter starts, so that it ends at its step.
+struct Total<'a> {
+    name: &'a str,
+    sum: i32,
+    /// The last change, unless that was zero.
+    step: i32,
+}
+
+enum Walk {
+    On,
+    /// Another counter takes over for the siblings that follow.
+    Leave,
+    Stop,
+}
+
+impl<'a> Counters<'a> {
+    pub fn new(document: &'a Document, styles: &'a StyleMap) -> Self {
+        let (values, made) = (HashMap::new(), Vec::new());
+        Self { document, styles, values, made, depth: 0, quotes: 0, visits: 0 }
+    }
+
+    /// Goes on to the children of an element.
+    pub fn descend(&mut self) {
+        self.depth += 1;
+    }
+
+    /// Goes back to the parent, whose children's counters end here.
+    pub fn ascend(&mut self) {
+        while let Some((_, name)) = self.made.pop_if(|(depth, _)| *depth >= self.depth) {
+            self.values.get_mut(&name).and_then(Vec::pop);
+        }
+        self.depth -= 1;
+    }
+
+    fn reset(&mut self, name: &Rc<str>, value: i32, reversed: bool) {
+        let counter = Counter { depth: self.depth, value, reversed };
+        let nested = self.values.entry(name.clone()).or_default();
+        match nested.last_mut() {
+            // Takes the place of one made by a sibling.
+            Some(current) if current.depth == self.depth => *current = counter,
+            _ => {
+                nested.push(counter);
+                self.made.push((self.depth, name.clone()));
+            }
+        }
+    }
+
+    /// The innermost counter, which is made if there is none.
+    fn current(&mut self, name: &Rc<str>) -> &mut Counter {
+        if self.values.get(name).is_none_or(Vec::is_empty) {
+            self.made.push((self.depth, name.clone()));
+        }
+        let nested = self.values.entry(name.clone()).or_default();
+        if nested.is_empty() {
+            nested.push(Counter { depth: self.depth, value: 0, reversed: false });
+        }
+        let last = nested.len() - 1;
+        &mut nested[last]
+    }
+
+    /// What an element does to counters, or a pseudo-element if there is no
+    /// `node`. Lists number their items by themselves.
+    fn changes(&self, node: Option<NodeId>, style: &ComputedStyle) -> Changes {
+        let GeneratedStyle { reset, increment, set, .. } = &*style.generated;
+        let element = node.and_then(|node| self.document.element(node));
+        let name = element.map_or("", |element| element.name.as_str());
+        let is_list = matches!(name, "ol" | "ul" | "menu");
+        let is_item = style.display == Display::ListItem;
+        let mut changes = Changes::default();
+        if reset.is_none() && increment.is_none() && set.is_none() && !is_list && !is_item {
+            return changes;
+        }
+        let number = |name: &str| element?.attr(name)?.trim().parse::<i32>().ok();
+        let list_item: Rc<str> = LIST_ITEM.into();
+        changes.reset.extend(reset.iter().flat_map(|list| list.iter()).cloned());
+        let increments = increment.iter().flat_map(|list| list.iter());
+        changes.increment.extend(increments.map(|(name, change)| (name.clone(), Some(*change))));
+        if is_list && !changes.reset.iter().any(|reset| reset.name == list_item) {
+            let reversed = name == "ol" && element.is_some_and(|e| e.attr("reversed").is_some());
+            let start = number("start").filter(|_| name == "ol");
+            let before =
+                |start: i32| if reversed { start.saturating_add(1) } else { start.saturating_sub(1) };
+            changes.reset.push(CounterReset { name: list_item.clone(), value: start.map(before), reversed });
+        }
+        if is_item && !changes.increment.iter().any(|(name, _)| *name == list_item) {
+            changes.increment.push((list_item.clone(), None));
+        }
+        changes.set.extend(number("value").filter(|_| name == "li").map(|value| (list_item, value)));
+        changes.set.extend(set.iter().flat_map(|list| list.iter()).cloned());
+        changes
+    }
+
+    /// Applies what an element or a pseudo-element does to counters.
+    pub fn enter(&mut self, node: Option<NodeId>, style: &ComputedStyle) {
+        let changes = self.changes(node, style);
+        for CounterReset { name, value, reversed } in &changes.reset {
+            let value = value.unwrap_or_else(|| match node {
+                Some(node) if *reversed => self.start(name, node, style),
+                _ => 0,
+            });
+            self.reset(name, value, *reversed);
+        }
+        for (name, change) in &changes.increment {
+            let counter = self.current(name);
+            let step = if counter.reversed { -1 } else { 1 };
+            counter.value = counter.value.saturating_add(change.unwrap_or(step));
+        }
+        for (name, value) in &changes.set {
+            self.current(name).value = *value;
+        }
+    }
+
+    /// The first value of a reversed counter made at `node`:
+    /// <https://drafts.csswg.org/css-lists/#instantiating-counters>
+    fn start(&mut self, name: &str, node: NodeId, style: &ComputedStyle) -> i32 {
+        let mut total = Total { name, sum: 0, step: 0 };
+        let mut walk = self.add(&mut total, Some(node), style);
+        if matches!(walk, Walk::On) {
+            walk = self.add_inside(&mut total, node, style);
+        }
+        let mut next = self.document.next_sibling(node);
+        while let (Walk::On, Some(sibling)) = (&walk, next) {
+            walk = self.add_all(&mut total, sibling);
+            next = self.document.next_sibling(sibling);
+        }
+        total.sum.saturating_add(total.step)
+    }
+
+    fn add(&mut self, total: &mut Total, node: Option<NodeId>, style: &ComputedStyle) -> Walk {
+        self.visits += 1;
+        if self.visits > MAX_VISITS {
+            return Walk::Stop;
+        }
+        let changes = self.changes(node, style);
+        let own = |name: &str| name == total.name;
+        let increments = changes.increment.iter().filter(|(name, _)| own(name));
+        let change = increments.fold(0i32, |sum, (_, change)| sum.saturating_sub(change.unwrap_or(-1)));
+        let set = changes.set.iter().rev().find(|(name, _)| own(name));
+        if change != 0 {
+            total.step = change;
+        }
+        total.sum = total.sum.saturating_add(set.map_or(change, |(_, value)| *value));
+        if set.is_some() { Walk::Stop } else { Walk::On }
+    }
+
+    /// Adds up an element that is not the one with the counter.
+    fn add_all(&mut self, total: &mut Total, node: NodeId) -> Walk {
+        let styles = self.styles;
+        let Some(style) = styles.get(&node).filter(|style| style.display != Display::None) else {
+            return Walk::On;
+        };
+        if self.changes(Some(node), style).reset.iter().any(|reset| *reset.name == *total.name) {
+            return Walk::Leave;
+        }
+        match self.add(total, Some(node), style) {
+            Walk::On => self.add_inside(total, node, style),
+            walk => walk,
+        }
+    }
+
+    fn add_inside(&mut self, total: &mut Total, node: NodeId, style: &ComputedStyle) -> Walk {
+        let shown = |part: &Option<Rc<ComputedStyle>>| {
+            part.clone().filter(|style| style.display != Display::None && style.generated.content.is_some())
+        };
+        let parts = style.parts.as_deref();
+        if let Some(style) = parts.and_then(|parts| shown(&parts.before))
+            && let Walk::Stop = self.add(total, None, &style)
+        {
+            return Walk::Stop;
+        }
+        let mut next = self.document.first_child(node);
+        while let Some(child) = next {
+            match self.add_all(total, child) {
+                Walk::On => next = self.document.next_sibling(child),
+                Walk::Leave => return Walk::On,
+                Walk::Stop => return Walk::Stop,
+            }
+        }
+        match parts.and_then(|parts| shown(&parts.after)) {
+            Some(style) => self.add(total, None, &style),
+            None => Walk::On,
+        }
+    }
+
+    /// The value of the innermost counter of that name.
+    pub fn counter(&mut self, name: &Rc<str>) -> i32 {
+        self.current(name).value
+    }
+
+    /// The values of all counters of that name, the outermost first.
+    pub fn counters(&mut self, name: &Rc<str>) -> Vec<i32> {
+        self.current(name);
+        self.values.get(name).into_iter().flatten().map(|counter| counter.value).collect()
+    }
+
+    /// The number of the current list item.
+    pub fn list_item(&mut self) -> i32 {
+        self.current(&LIST_ITEM.into()).value
+    }
+
+    /// Opens or closes a quote, and returns the mark for it.
+    pub fn quote(&mut self, open: bool, quotes: Option<&Quotes>) -> Rc<str> {
+        let level = if open {
+            self.quotes += 1;
+            self.quotes - 1
+        } else {
+            let Some(level) = self.quotes.checked_sub(1) else { return "".into() };
+            self.quotes = level;
+            level
+        };
+        let side = usize::from(!open);
+        match quotes {
+            Some(quotes) => {
+                let pair = quotes.get(level.min(quotes.len().saturating_sub(1)));
+                pair.map_or_else(|| "".into(), |pair| pair[side].clone())
+            }
+            None if level == 0 => ["“", "”"][side].into(),
+            None => ["‘", "’"][side].into(),
+        }
+    }
+}
+
+/// Where the first letter is, together with the punctuation around it:
+/// <https://drafts.csswg.org/css-pseudo/#first-letter-pattern>
+pub fn first_letter(text: &str) -> Option<(usize, usize)> {
+    let is = |c: char, group| c.general_category_group() == group;
+    let punctuation = |c: &(usize, char)| is(c.1, GeneralCategoryGroup::Punctuation);
+    let start = text.find(|c: char| !c.is_whitespace())?;
+    let mut rest = text[start..].char_indices().peekable();
+    while rest.next_if(punctuation).is_some() {}
+    let (_, letter) = rest.next()?;
+    if letter.is_whitespace() {
+        return None;
+    }
+    while rest.next_if(|(_, c)| is(*c, GeneralCategoryGroup::Mark)).is_some() {}
+    while rest.next_if(punctuation).is_some() {}
+    Some((start, rest.peek().map_or(text.len(), |(at, _)| start + at)))
+}

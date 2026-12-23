@@ -166,7 +166,8 @@ impl Layout<'_> {
             return Vec::new();
         }
         let mut breaks = linebreaks(&text).peekable();
-        let mut chunks = Vec::new();
+        // Words are about this long.
+        let mut chunks = Vec::with_capacity(text.len() / 5 + 1);
         let mut chunk = Chunk::default();
         // A break was reached. It takes effect before the next piece, except
         // that the end of an inline box stays with the text it encloses.
@@ -201,11 +202,16 @@ impl Layout<'_> {
                         let shaped = self.shaper.shape(&request, content);
                         chunk.width += shaped.width;
                         let trimmed = content.trim_end_matches(' ');
-                        chunk.trailing = if trimmed.len() < content.len() {
+                        let hangs = style.white_space.collapses_spaces() || style.white_space.wraps();
+                        chunk.trailing = if hangs && trimmed.len() < content.len() {
                             shaped.width - self.shaper.shape(&request, trimmed).width
                         } else {
                             0.0
                         };
+                        // Nearly all chunks are one word.
+                        if chunk.pieces.is_empty() {
+                            chunk.pieces.reserve_exact(1);
+                        }
                         chunk.pieces.push(Piece::Text {
                             text: content.to_owned(),
                             shaped,
@@ -407,7 +413,7 @@ impl Layout<'_> {
 
     /// Font metrics, and how far a line holding this text extends above and
     /// below the baseline once `line-height` is applied.
-    fn extent(&self, style: &ComputedStyle) -> Extent {
+    pub fn extent(&self, style: &ComputedStyle) -> Extent {
         let metrics = self.shaper.metrics(&style.font());
         let content = metrics.ascent + metrics.descent;
         let height = match style.line_height {
@@ -421,10 +427,10 @@ impl Layout<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct Extent {
+pub struct Extent {
     metrics: FontMetrics,
-    above: f32,
-    below: f32,
+    pub above: f32,
+    pub below: f32,
 }
 
 /// Boxes on a line whose baselines are tied to each other. The first group is
@@ -574,7 +580,8 @@ impl Lines<'_> {
     /// Places a line. `last` lines are not justified.
     fn finish(&mut self, chunks: Vec<Chunk>, last: bool) {
         let solid = chunks.iter().any(|chunk| chunk.solid);
-        let mut pieces: Vec<Piece> = chunks.into_iter().flat_map(|c| c.pieces).collect();
+        let mut pieces = Vec::with_capacity(chunks.iter().map(|chunk| chunk.pieces.len()).sum());
+        pieces.extend(chunks.into_iter().flat_map(|chunk| chunk.pieces));
         self.trim_end(&mut pieces);
         if self.block.ellipsis {
             self.truncate(&mut pieces);
@@ -605,7 +612,7 @@ impl Lines<'_> {
 
         // Everything is placed relative to the block first. Boxes make their
         // children relative to themselves when they close.
-        let mut fragments: Vec<Fragment> = Vec::new();
+        let mut fragments: Vec<Fragment> = Vec::with_capacity(pieces.len());
         let mut open = std::mem::take(&mut self.open);
         for open in &mut open {
             let baseline = levels.next().map_or(0.0, |l| top + groups[l.group].baseline + l.shift);

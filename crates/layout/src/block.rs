@@ -1,7 +1,8 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
-use crate::boxes::{BoxContent, BoxNode, InlineItem, makes_line};
+use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::floats::Flow;
+use crate::inline::Extent;
 use crate::position::{placeholder, relative_offset};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::{Clear, ComputedStyle, Display, Edges, FlexWrap, Float, Size, Viewport};
@@ -234,6 +235,15 @@ impl Layout<'_> {
             contents.height = contents.height.max(flow.end(all).unwrap_or(0.0));
         }
         flow.leave(before);
+        if let Some(marker) = &node.marker
+            && contents.first_baseline.is_none()
+        {
+            // An empty item still has a line for its marker.
+            let Extent { above, below, .. } = self.extent(style);
+            let fragment = self.marker(marker, Some(above));
+            contents.height = contents.height.max(fragment.rect.y + fragment.rect.height).max(above + below);
+            contents.first_baseline = Some(above);
+        }
         let height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
 
         for fragment in &mut contents.fragments {
@@ -241,7 +251,7 @@ impl Layout<'_> {
         }
         let first_baseline = contents.first_baseline.map(|b| b + inset.top);
         if let Some(marker) = &node.marker {
-            contents.fragments.push(self.marker(marker, style, inset.left, first_baseline));
+            contents.fragments.push(self.marker(marker, first_baseline));
         }
         LaidOut {
             fragment: Fragment {
@@ -251,7 +261,10 @@ impl Layout<'_> {
                 border,
                 ends: [true; 2],
                 content: match node.replaced {
-                    Some(_) => FragmentContent::Replaced(Rect { x: inset.left, y: inset.top, width, height }),
+                    Some(_) => FragmentContent::Replaced {
+                        area: Rect { x: inset.left, y: inset.top, width, height },
+                        address: node.picture.clone(),
+                    },
                     None => FragmentContent::Box,
                 },
                 children: contents.fragments,
@@ -315,6 +328,7 @@ impl Layout<'_> {
         let isolated = establishes_context(node);
         let nothing = |size: &Size| content_size(size, height, 0.0, style).is_none_or(|size| size == 0.0);
         let mut through = !isolated
+            && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
             && nothing(&style.height)
             && nothing(&style.min_height);
@@ -515,30 +529,25 @@ impl Layout<'_> {
     }
 
     /// Hangs a list marker to the left of the first line.
-    fn marker(
-        &self,
-        text: &str,
-        style: &std::rc::Rc<ComputedStyle>,
-        inset: f32,
-        baseline: Option<f32>,
-    ) -> Fragment {
-        let request = style.font();
-        let metrics = self.shaper.metrics(&request);
-        let shaped = self.shaper.shape(&request, text);
-        let gap = style.font_size * 0.5;
+    fn marker(&self, marker: &Marker, line: Option<f32>) -> Fragment {
+        let Marker { style, content } = marker;
+        // Wide enough for anything, and still exact.
+        let contents = self.inline(content, 1e6, None, style, &mut Flow::default());
+        let width = contents.fragments.iter().map(|f| f.rect.x + f.rect.width).fold(0.0, f32::max);
+        let baseline = contents.last_baseline.unwrap_or(contents.height);
         Fragment {
             node: None,
             style: style.clone(),
             rect: Rect {
-                x: inset - shaped.width - gap,
-                y: baseline.unwrap_or(metrics.ascent) - metrics.ascent,
-                width: shaped.width,
-                height: metrics.ascent + metrics.descent,
+                x: -width,
+                y: line.map_or(0.0, |line| line - baseline),
+                width,
+                height: contents.height,
             },
             border: Edges::default(),
             ends: [true; 2],
-            content: FragmentContent::Text { shaped, metrics },
-            children: Vec::new(),
+            content: FragmentContent::Box,
+            children: contents.fragments,
         }
     }
 

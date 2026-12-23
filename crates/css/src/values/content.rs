@@ -1,0 +1,216 @@
+//! Generated content: <https://drafts.csswg.org/css-content/> and
+//! <https://drafts.csswg.org/css-lists/#auto-numbering>
+
+use super::ListStyle;
+use super::counter_style::custom_ident;
+use super::property::list_style;
+use crate::syntax::{Cursor, Token};
+use std::rc::Rc;
+
+/// One part of a `content` value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentItem {
+    Text(Rc<str>),
+    Attribute(Rc<str>),
+    Image(Rc<str>),
+    Counter(Rc<str>, ListStyle),
+    /// All counters of that name, with a text in between.
+    Counters(Rc<str>, Rc<str>, ListStyle),
+    /// Whether it opens or closes, and whether it shows.
+    Quote {
+        open: bool,
+        visible: bool,
+    },
+}
+
+/// Counter names and what they are set to or changed by.
+pub type CounterChanges = Rc<[(Rc<str>, i32)]>;
+
+/// Opening and closing marks for each level of quotes.
+pub type Quotes = Rc<[[Rc<str>; 2]]>;
+
+/// Properties of generated content that few elements have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GeneratedStyle {
+    /// `None` is `normal` or `none`.
+    pub content: Option<Rc<[ContentItem]>>,
+    pub reset: Option<CounterResets>,
+    pub increment: Option<CounterChanges>,
+    pub set: Option<CounterChanges>,
+}
+
+fn counter(name: &str, mut body: Cursor) -> Option<ContentItem> {
+    body.skip_whitespace();
+    let counter = custom_ident(&mut body)?;
+    body.skip_whitespace();
+    let mut separator = None;
+    if name == "counters" {
+        if !body.eat(&Token::Comma) {
+            return None;
+        }
+        body.skip_whitespace();
+        let Some(Token::String(text)) = body.next() else { return None };
+        separator = Some(text.as_str().into());
+        body.skip_whitespace();
+    }
+    let mut style = ListStyle::Named("decimal".into());
+    if body.eat(&Token::Comma) {
+        body.skip_whitespace();
+        style = list_style(&mut body)?;
+        body.skip_whitespace();
+    }
+    body.is_empty().then_some(match separator {
+        Some(separator) => ContentItem::Counters(counter, separator, style),
+        None => ContentItem::Counter(counter, style),
+    })
+}
+
+/// The address in `url(a)` or `url("a")`.
+pub fn url(cursor: &mut Cursor) -> Option<Rc<str>> {
+    let mut ahead = *cursor;
+    let address = match ahead.next()? {
+        Token::Url(address) => address.as_str().into(),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            let mut body = ahead.block(&Token::CloseParen);
+            body.skip_whitespace();
+            let Some(Token::String(address)) = body.next() else { return None };
+            address.as_str().into()
+        }
+        _ => return None,
+    };
+    *cursor = ahead;
+    Some(address)
+}
+
+/// A list of parts, or `None` inside for `none` and `normal`.
+pub fn content(mut cursor: Cursor) -> Option<Option<Rc<[ContentItem]>>> {
+    let mut items = Vec::new();
+    while !cursor.is_empty() {
+        if let Some(address) = url(&mut cursor) {
+            items.push(ContentItem::Image(address));
+            cursor.skip_whitespace();
+            continue;
+        }
+        items.push(match cursor.next()? {
+            Token::String(text) => ContentItem::Text(text.as_str().into()),
+            Token::Function(name) => {
+                let name = name.to_ascii_lowercase();
+                let mut body = cursor.block(&Token::CloseParen);
+                match name.as_str() {
+                    "attr" => {
+                        body.skip_whitespace();
+                        let Some(Token::Ident(attribute)) = body.next() else { return None };
+                        ContentItem::Attribute(attribute.as_str().into())
+                    }
+                    "counter" | "counters" => counter(&name, body)?,
+                    _ => return None,
+                }
+            }
+            Token::Ident(word) => {
+                let word = word.to_ascii_lowercase();
+                let quote = |open, visible| ContentItem::Quote { open, visible };
+                match word.as_str() {
+                    "none" | "normal" if items.is_empty() => {
+                        cursor.skip_whitespace();
+                        return cursor.is_empty().then_some(None);
+                    }
+                    "open-quote" => quote(true, true),
+                    "close-quote" => quote(false, true),
+                    "no-open-quote" => quote(true, false),
+                    "no-close-quote" => quote(false, false),
+                    _ => return None,
+                }
+            }
+            // Alternative text for screen readers.
+            Token::Delim('/') if !items.is_empty() => break,
+            _ => return None,
+        });
+        cursor.skip_whitespace();
+    }
+    (!items.is_empty()).then(|| Some(items.into()))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CounterReset {
+    pub name: Rc<str>,
+    /// Without a number, reversed counters start with that of their items.
+    pub value: Option<i32>,
+    pub reversed: bool,
+}
+
+pub type CounterResets = Rc<[CounterReset]>;
+
+/// `none`, or names that each may have a number after them. Those in
+/// `reversed()` count down.
+pub fn counter_resets(mut cursor: Cursor) -> Option<CounterResets> {
+    let mut resets = Vec::new();
+    if matches!(cursor.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("none")) {
+        cursor.next();
+        cursor.skip_whitespace();
+        return cursor.is_empty().then(|| resets.into());
+    }
+    while !cursor.is_empty() {
+        let reversed = matches!(cursor.peek(), Some(Token::Function(name)) if name == "reversed");
+        let name = if reversed {
+            cursor.next();
+            let mut body = cursor.block(&Token::CloseParen);
+            body.trim();
+            custom_ident(&mut body).filter(|_| body.is_empty())?
+        } else {
+            custom_ident(&mut cursor)?
+        };
+        cursor.skip_whitespace();
+        resets.push(CounterReset { name, value: integer(&mut cursor)?, reversed });
+    }
+    (!resets.is_empty()).then(|| resets.into())
+}
+
+/// A whole number, or `None` inside if there is no number.
+fn integer(cursor: &mut Cursor) -> Option<Option<i32>> {
+    let Some(Token::Number(number)) = cursor.peek() else { return Some(None) };
+    if number.fract() != 0.0 {
+        return None;
+    }
+    cursor.next();
+    cursor.skip_whitespace();
+    Some(Some(*number as i32))
+}
+
+/// `none`, or names that each may have a number after them.
+pub fn counter_changes(mut cursor: Cursor, default: i32) -> Option<CounterChanges> {
+    let mut changes = Vec::new();
+    if matches!(cursor.peek(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case("none")) {
+        cursor.next();
+        cursor.skip_whitespace();
+        return cursor.is_empty().then(|| changes.into());
+    }
+    while !cursor.is_empty() {
+        let name = custom_ident(&mut cursor)?;
+        cursor.skip_whitespace();
+        let value = integer(&mut cursor)?.unwrap_or(default);
+        changes.push((name, value));
+    }
+    (!changes.is_empty()).then(|| changes.into())
+}
+
+/// Pairs of strings. `None` inside is `auto`.
+pub fn quotes(mut cursor: Cursor) -> Option<Option<Quotes>> {
+    if let Some(Token::Ident(word)) = cursor.peek() {
+        cursor.next();
+        cursor.skip_whitespace();
+        return match word.to_ascii_lowercase().as_str() {
+            _ if !cursor.is_empty() => None,
+            "auto" => Some(None),
+            "none" => Some(Some(Vec::new().into())),
+            _ => None,
+        };
+    }
+    let mut marks: Vec<Rc<str>> = Vec::new();
+    while !cursor.is_empty() {
+        let Some(Token::String(mark)) = cursor.next() else { return None };
+        marks.push(mark.as_str().into());
+        cursor.skip_whitespace();
+    }
+    let (pairs, rest) = marks.as_chunks::<2>();
+    (!pairs.is_empty() && rest.is_empty()).then(|| Some(pairs.to_vec().into()))
+}

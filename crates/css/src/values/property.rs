@@ -2,6 +2,8 @@
 //! cascade only ever sees longhands.
 
 use super::calc;
+use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
+use super::counter_style;
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::{
     Align, BorderStyle, Clear, Color, Display, Distribute, FlexWrap, Float, FontFamily, FontStyle, Length,
@@ -28,6 +30,14 @@ pub enum Longhand {
     VerticalAlign,
     WhiteSpace,
     ListStyle,
+    /// Whether markers are part of the text.
+    ListInside,
+    ListImage,
+    Content,
+    Quotes,
+    CounterReset,
+    CounterIncrement,
+    CounterSet,
     Margin(u8),
     Padding(u8),
     BorderWidth(u8),
@@ -129,6 +139,14 @@ pub enum Value {
     Raise(Length),
     WhiteSpace(WhiteSpace),
     ListStyle(ListStyle),
+    /// The address of a picture.
+    Url(Option<Rc<str>>),
+    /// `None` for `normal` and `none`.
+    Content(Option<Rc<[ContentItem]>>),
+    /// `None` for `auto`.
+    Quotes(Option<Quotes>),
+    Counters(CounterChanges),
+    CounterResets(CounterResets),
     BorderBox(bool),
     Number(f32),
     FlexDirection {
@@ -329,7 +347,15 @@ fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-decoration" | "text-decoration-line" => vec![Longhand::TextDecoration],
         "vertical-align" => vec![Longhand::VerticalAlign],
         "white-space" => vec![Longhand::WhiteSpace],
-        "list-style" | "list-style-type" => vec![Longhand::ListStyle],
+        "list-style" => vec![Longhand::ListStyle, Longhand::ListInside, Longhand::ListImage],
+        "list-style-type" => vec![Longhand::ListStyle],
+        "list-style-position" => vec![Longhand::ListInside],
+        "list-style-image" => vec![Longhand::ListImage],
+        "content" => vec![Longhand::Content],
+        "quotes" => vec![Longhand::Quotes],
+        "counter-reset" => vec![Longhand::CounterReset],
+        "counter-increment" => vec![Longhand::CounterIncrement],
+        "counter-set" => vec![Longhand::CounterSet],
         "border-radius" => all(Longhand::BorderRadius),
         "border-top-left-radius" => vec![Longhand::BorderRadius(0)],
         "border-top-right-radius" => vec![Longhand::BorderRadius(1)],
@@ -440,6 +466,11 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
         Longhand::TextDecoration => return text_decoration(cursor),
+        Longhand::Content => return content::content(cursor).map(Value::Content),
+        Longhand::Quotes => return content::quotes(cursor).map(Value::Quotes),
+        Longhand::CounterReset => return content::counter_resets(cursor).map(Value::CounterResets),
+        Longhand::CounterSet => return content::counter_changes(cursor, 0).map(Value::Counters),
+        Longhand::CounterIncrement => return content::counter_changes(cursor, 1).map(Value::Counters),
         Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
         Longhand::FontSize => font_size(&mut cursor)?,
         Longhand::FontWeight => font_weight(&mut cursor)?,
@@ -533,7 +564,9 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("pre-line", Value::WhiteSpace(WhiteSpace::PreLine)),
             ],
         )?,
-        Longhand::ListStyle => list_style(&mut cursor)?,
+        Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
+        Longhand::ListInside => list_position(&mut cursor)?,
+        Longhand::ListImage => list_image(&mut cursor)?,
         Longhand::BoxSizing => keyword(
             &mut cursor,
             &[("border-box", Value::BorderBox(true)), ("content-box", Value::BorderBox(false))],
@@ -1281,33 +1314,62 @@ fn text_decoration(mut cursor: Cursor) -> Option<Value> {
     Some(Value::TextDecoration { underline, line_through })
 }
 
-fn list_style(cursor: &mut Cursor) -> Option<Value> {
-    let style = Value::ListStyle;
-    keyword(
-        cursor,
-        &[
-            ("none", style(ListStyle::None)),
-            ("disc", style(ListStyle::Disc)),
-            ("circle", style(ListStyle::Circle)),
-            ("square", style(ListStyle::Square)),
-            ("decimal", style(ListStyle::Decimal)),
-            ("lower-alpha", style(ListStyle::LowerAlpha)),
-            ("lower-latin", style(ListStyle::LowerAlpha)),
-            ("upper-alpha", style(ListStyle::UpperAlpha)),
-            ("upper-latin", style(ListStyle::UpperAlpha)),
-        ],
-    )
+pub(super) fn list_style(cursor: &mut Cursor) -> Option<ListStyle> {
+    if let Some(name) = counter_style::custom_ident(cursor) {
+        return Some(ListStyle::Named(name));
+    }
+    match cursor.next()? {
+        Token::String(text) => Some(ListStyle::Text(text.as_str().into())),
+        Token::Ident(word) if word.eq_ignore_ascii_case("none") => Some(ListStyle::None),
+        Token::Function(name) if name == "symbols" => {
+            let style = counter_style::symbols(cursor.block(&Token::CloseParen))?;
+            Some(ListStyle::Symbols(style.into()))
+        }
+        _ => None,
+    }
+}
+
+fn list_position(cursor: &mut Cursor) -> Option<Value> {
+    keyword(cursor, &[("inside", Value::Flag(true)), ("outside", Value::Flag(false))])
+}
+
+fn list_image(cursor: &mut Cursor) -> Option<Value> {
+    keyword(cursor, &[("none", Value::Url(None))]).or_else(|| Some(Value::Url(Some(content::url(cursor)?))))
 }
 
 fn list_style_shorthand(mut cursor: Cursor) -> Parsed {
-    let mut found = Value::Initial;
+    let (mut style, mut inside, mut image) = (None, None, None);
+    let mut nones = 0;
     while !cursor.is_empty() {
-        match list_style(&mut cursor) {
-            Some(value) => found = value,
-            None => {
-                cursor.next();
-            }
+        if keyword(&mut cursor, &[("none", Value::Auto)]).is_some() {
+            // Either the type or the image, depending on what else is there.
+            nones += 1;
+        } else if inside.is_none()
+            && let Some(value) = list_position(&mut cursor)
+        {
+            inside = Some(value);
+        } else if image.is_none()
+            && let Some(value) = list_image(&mut cursor)
+        {
+            image = Some(value);
+        } else if style.is_none()
+            && let Some(value) = list_style(&mut cursor)
+        {
+            style = Some(value);
+        } else {
+            return None;
         }
+        cursor.skip_whitespace();
     }
-    Some(vec![(Longhand::ListStyle, found)])
+    if nones + u8::from(style.is_some()) + u8::from(image.is_some()) > 2 {
+        return None;
+    }
+    if nones > 0 && style.is_none() {
+        style = Some(ListStyle::None);
+    }
+    Some(vec![
+        (Longhand::ListStyle, style.map_or(Value::Initial, Value::ListStyle)),
+        (Longhand::ListInside, inside.unwrap_or(Value::Initial)),
+        (Longhand::ListImage, image.unwrap_or(Value::Initial)),
+    ])
 }

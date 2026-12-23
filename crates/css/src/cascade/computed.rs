@@ -1,5 +1,6 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
+use crate::values::content::{GeneratedStyle, Quotes};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::{
     BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle, Length,
@@ -59,6 +60,10 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub list_style: ListStyle,
+    pub list_inside: bool,
+    pub list_image: Option<Rc<str>>,
+    /// `None` is `auto`.
+    pub quotes: Option<Quotes>,
     pub visible: bool,
     pub text_indent: LengthPercentage,
     /// Whether the mouse can hit this.
@@ -111,18 +116,44 @@ pub struct ComputedStyle {
     pub flex: FlexStyle,
     /// Shared, as most elements have nothing to do with grids.
     pub grid: Rc<GridStyle>,
+    pub generated: Rc<GeneratedStyle>,
+    /// Styles of the element's pseudo-elements.
+    pub parts: Option<Rc<Parts>>,
+}
+
+/// The styles of pseudo-elements that some rule mentions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parts {
+    pub before: Option<Rc<ComputedStyle>>,
+    pub after: Option<Rc<ComputedStyle>>,
+    pub marker: Option<Rc<ComputedStyle>>,
+    pub first_letter: Option<Rc<ComputedStyle>>,
+}
+
+/// Parts of the initial style that would otherwise be allocated for every
+/// element.
+#[derive(Clone)]
+struct Shared {
+    font_family: Rc<[FontFamily]>,
+    custom: CustomProperties,
+    grid: Rc<GridStyle>,
+    generated: Rc<GeneratedStyle>,
+    disc: Rc<str>,
 }
 
 thread_local! {
-    /// Parts of the initial style that would otherwise be allocated for every
-    /// element.
-    static SHARED: (Rc<[FontFamily]>, CustomProperties, Rc<GridStyle>) =
-        (Rc::new([FontFamily::Serif]), Rc::default(), Rc::default());
+    static SHARED: Shared = Shared {
+        font_family: Rc::new([FontFamily::Serif]),
+        custom: Rc::default(),
+        grid: Rc::default(),
+        generated: Rc::default(),
+        disc: "disc".into(),
+    };
 }
 
 impl Default for ComputedStyle {
     fn default() -> Self {
-        let (font_family, custom, grid) = SHARED.with(Clone::clone);
+        let Shared { font_family, custom, grid, generated, disc } = SHARED.with(Clone::clone);
         Self {
             color: Color::BLACK,
             font_size: 16.0,
@@ -132,7 +163,10 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
-            list_style: ListStyle::Disc,
+            list_style: ListStyle::Named(disc),
+            list_inside: false,
+            list_image: None,
+            quotes: None,
             visible: true,
             text_indent: LengthPercentage::ZERO,
             pointer_events: true,
@@ -170,6 +204,8 @@ impl Default for ComputedStyle {
             inset: Edges::all(Size::Auto),
             flex: FlexStyle::default(),
             grid,
+            generated,
+            parts: None,
         }
     }
 }
@@ -246,7 +282,10 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
-            list_style: parent.list_style,
+            list_style: parent.list_style.clone(),
+            list_inside: parent.list_inside,
+            list_image: parent.list_image.clone(),
+            quotes: parent.quotes.clone(),
             visible: parent.visible,
             text_indent: parent.text_indent.clone(),
             pointer_events: parent.pointer_events,
@@ -402,6 +441,9 @@ impl ComputedStyle {
                 | Longhand::TextAlign
                 | Longhand::WhiteSpace
                 | Longhand::ListStyle
+                | Longhand::ListInside
+                | Longhand::ListImage
+                | Longhand::Quotes
                 | Longhand::Visibility
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
@@ -477,7 +519,18 @@ impl ComputedStyle {
             }
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
             (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
-            (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = *style,
+            (Longhand::ListStyle, Value::ListStyle(style)) => self.list_style = style.clone(),
+            (Longhand::ListInside, Value::Flag(inside)) => self.list_inside = *inside,
+            (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
+            (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
+            (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
+            (Longhand::CounterReset, Value::CounterResets(list)) => {
+                self.generated_mut().reset = Some(list.clone());
+            }
+            (Longhand::CounterIncrement, Value::Counters(list)) => {
+                self.generated_mut().increment = Some(list.clone());
+            }
+            (Longhand::CounterSet, Value::Counters(list)) => self.generated_mut().set = Some(list.clone()),
             (Longhand::TextDecoration, Value::TextDecoration { underline, line_through }) => {
                 self.underline = *underline;
                 self.line_through = *line_through;
@@ -573,6 +626,10 @@ impl ComputedStyle {
         }
     }
 
+    fn generated_mut(&mut self) -> &mut GeneratedStyle {
+        Rc::make_mut(&mut self.generated)
+    }
+
     fn grid_mut(&mut self) -> &mut GridStyle {
         Rc::make_mut(&mut self.grid)
     }
@@ -594,7 +651,14 @@ impl ComputedStyle {
             }
             Longhand::VerticalAlign => self.vertical_align = from.vertical_align.clone(),
             Longhand::WhiteSpace => self.white_space = from.white_space,
-            Longhand::ListStyle => self.list_style = from.list_style,
+            Longhand::ListStyle => self.list_style = from.list_style.clone(),
+            Longhand::ListInside => self.list_inside = from.list_inside,
+            Longhand::ListImage => self.list_image = from.list_image.clone(),
+            Longhand::Quotes => self.quotes = from.quotes.clone(),
+            Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
+            Longhand::CounterReset => self.generated_mut().reset = from.generated.reset.clone(),
+            Longhand::CounterIncrement => self.generated_mut().increment = from.generated.increment.clone(),
+            Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
             Longhand::Inset(side) => *self.inset.side(side) = from.inset.get(side).clone(),
             Longhand::Custom => {}

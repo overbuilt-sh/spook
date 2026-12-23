@@ -1,6 +1,6 @@
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, layout};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, Picture, layout};
 use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
 use std::rc::Rc;
 
@@ -25,8 +25,11 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
     let styles = StyleEngine::new(&sheets).style(&doc, viewport, &|font| FixedFont.units(font));
     // Every image is 40 by 20.
-    let picture = |n| doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0));
-    let tree = layout(&doc, &styles, viewport, &FixedFont, &picture);
+    let picture = |picture: Picture| match picture {
+        Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
+        Picture::Address(_) => Some(Natural::exact(40.0, 20.0)),
+    };
+    let tree = layout(&doc, &styles, &Default::default(), viewport, &FixedFont, &picture);
     (doc, tree)
 }
 
@@ -45,7 +48,7 @@ fn boxes(css: &str, body: &str, id: &str) -> Vec<[f32; 4]> {
     let (doc, tree) = run(css, body);
     let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some(id));
     let mut out = Vec::new();
-    let is_box = |f: &Fragment| matches!(f.content, FragmentContent::Box | FragmentContent::Replaced(_));
+    let is_box = |f: &Fragment| matches!(f.content, FragmentContent::Box | FragmentContent::Replaced { .. });
     let pick = |f: &Fragment| f.node.is_some_and(is) && is_box(f);
     collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut out);
     out
@@ -488,4 +491,47 @@ fn flex_text_and_nesting() {
     // Each level measures its items first, which must not double the work.
     let deep = "<div style='display:flex'><div style='display:flex;flex-direction:column'>".repeat(40);
     assert_eq!(texts("", &format!("{deep}x")).len(), 1);
+}
+
+/// How many characters each piece of text has.
+fn lengths(css: &str, body: &str) -> Vec<usize> {
+    texts(css, body).iter().map(|rect| (rect[2] / 10.0) as usize).collect()
+}
+
+#[test]
+fn generated_content() {
+    assert_eq!(
+        lengths("p::before{content:'abc'} p::after{content:open-quote attr(id)}", "<p id=xy>a"),
+        [3, 1, 1, 2]
+    );
+    let css = "p::before{content:'';display:block;width:30px;height:10px}";
+    assert_eq!(texts(css, "<p>a"), [[0.0, 10.0, 10.0, 20.0]]);
+    assert_eq!(boxes("#t::before{content:url(a)}", "<p id=t>", "t").last().unwrap()[2..], [40.0, 20.0]);
+}
+
+#[test]
+fn counters_nest() {
+    // The inner counter also covers the siblings after its element.
+    let css = "div{counter-reset:c} p{counter-increment:c} p::before{content:counters(c,'.')}";
+    assert_eq!(lengths(css, "<div><p></p><p></p><div><p></p></div><p></p></div>"), [1, 1, 3, 3]);
+    // The last item of a reversed list is 1, so the first one is 10.
+    let items = format!("<ol reversed>{}", "<li>".repeat(10));
+    assert_eq!(lengths("", &items)[..2], [4, 3]);
+}
+
+#[test]
+fn first_letters() {
+    assert_eq!(lengths("p::first-letter{color:red}", "<p> “A” b"), [3, 1, 1]);
+    assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);
+    let css = "p::first-letter{float:left;font-size:40px}";
+    assert_eq!(texts(css, "<p>abc"), [[0.0, 0.0, 20.0, 40.0], [20.0, 0.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn empty_list_items_have_a_line() {
+    assert_eq!(boxes("", "<ul><li id=t>", "t"), [[0.0, 0.0, 200.0, 20.0]]);
+    assert_eq!(
+        texts("ul{list-style:inside}", "<ul><li>a"),
+        [[0.0, 0.0, 20.0, 20.0], [20.0, 0.0, 10.0, 20.0]]
+    );
 }

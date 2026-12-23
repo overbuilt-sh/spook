@@ -1,8 +1,13 @@
 mod condition;
+mod import;
 mod media;
 mod parser;
 mod tokenizer;
 
+pub use import::{Import, imports};
 pub use media::MediaQueryList;
-pub use parser::{Stylesheet, parse_declarations, parse_stylesheet};
+pub(crate) use parser::CounterStyleRule;
+pub use parser::{
+    Stylesheet, parse_counter_styles, parse_declarations, parse_stylesheet, parse_stylesheet_at,
+};
 pub use tokenizer::{Cursor, Token, tokenize};

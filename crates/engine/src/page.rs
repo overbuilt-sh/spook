@@ -1,13 +1,12 @@
-use crate::images::{self, Image, Images};
+use crate::images::{Image, Images, Pictures};
 use crate::loader::{self, Loaded};
 use crate::paint::{self, Painting};
-use spook_css::{Display, StyleEngine, Viewport, parse_stylesheet};
+use spook_css::{StyleEngine, Viewport, parse_stylesheet_at};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Rasterizer;
-use spook_layout::{Fragment, LayoutTree, layout};
+use spook_layout::{Fragment, LayoutTree, Picture, layout};
 use spook_net::Url;
 use spook_text::{Fonts, TextShaper};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -431,20 +430,15 @@ impl Page {
     fn frame(&mut self) -> &Frame {
         let Shown { document, styles, frame, images, url, base, .. } = &mut self.shown;
         frame.get_or_insert_with(|| {
+            let counter_styles = styles.counter_styles(self.viewport);
             let styles = styles.style(document, self.viewport, &|font| self.fonts.units(font));
-            let mut pictures: HashMap<NodeId, Image> = HashMap::new();
-            for (node, style) in &styles {
-                let source = document.element(*node).and_then(images::source);
-                if let Some(source) = source.filter(|_| style.display != Display::None)
-                    && let Some(target) = loader::resolve(base.as_ref(), source)
-                    && let Some(image) = images.get(&target, url.as_ref(), self.waker.as_ref())
-                {
-                    pictures.insert(*node, image);
-                }
-            }
-            let sizes = |node| pictures.get(&node).map(Image::natural_size);
-            let tree = layout(document, &styles, self.viewport, &*self.fonts, &sizes);
-            let painting = paint::paint(document, &tree, &pictures);
+            let pictures = Pictures::new(document, images, |images, address| {
+                let target = loader::resolve(base.as_ref(), address)?;
+                images.get(&target, url.as_ref(), self.waker.as_ref())
+            });
+            let sizes = |picture: Picture| pictures.get(picture).as_ref().map(Image::natural_size);
+            let tree = layout(document, &styles, &counter_styles, self.viewport, &*self.fonts, &sizes);
+            let painting = paint::paint(document, &tree, &|picture| pictures.get(picture));
             Frame { tree, painting }
         })
     }
@@ -453,7 +447,13 @@ impl Page {
 impl Shown {
     fn new(id: u64, loaded: Loaded) -> Self {
         let Loaded { url, document, stylesheets } = loaded;
-        let sheets: Vec<_> = stylesheets.iter().map(|css| parse_stylesheet(css)).collect();
+        let sheets: Vec<_> = stylesheets
+            .iter()
+            .map(|style| {
+                let absolute = |address: &str| Some(style.base.as_ref()?.join(address).ok()?.to_string());
+                parse_stylesheet_at(&style.css, &absolute)
+            })
+            .collect();
         let find = |name: &str| {
             document
                 .descendants(document.root())

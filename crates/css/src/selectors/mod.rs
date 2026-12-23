@@ -61,8 +61,21 @@ pub enum PseudoClass {
     Is(SelectorList),
     /// `:is()` with no specificity.
     Where(SelectorList),
-    /// Valid, but never true yet: `:hover`, `:focus`, `::before` and so on.
+    /// Language ranges, in lower case.
+    Lang(Vec<String>),
+    /// Valid, but never true yet: `:hover`, `:focus` and so on.
     Never,
+}
+
+/// Parts of an element that have a style of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+    Marker,
+    FirstLetter,
+    /// Valid, but not supported yet: `::selection`, `::placeholder` and so on.
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -72,6 +85,8 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attributes: Vec<AttributeSelector>,
     pub pseudo_classes: Vec<PseudoClass>,
+    /// Only in the subject of a selector.
+    pub pseudo_element: Option<PseudoElement>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,7 +111,7 @@ impl Compound {
         let simple = Specificity(
             self.ids.len() as u32,
             (self.classes.len() + self.attributes.len()) as u32,
-            u32::from(self.tag.is_some()),
+            u32::from(self.tag.is_some()) + u32::from(self.pseudo_element.is_some()),
         );
         self.pseudo_classes.iter().fold(simple, |sum, pseudo| {
             sum.plus(match pseudo {

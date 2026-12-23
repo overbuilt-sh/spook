@@ -1,17 +1,28 @@
 //! Loading a document and its style sheets, off the page's thread.
 
+use spook_css::imports;
 use spook_dom::Document;
 use spook_net::{Response, Url, fetch};
+use std::sync::Arc;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 
 /// Style sheets loaded per page. More are ignored.
-const MAX_STYLESHEETS: usize = 64;
+const MAX_STYLESHEETS: isize = 64;
+const MAX_IMPORT_DEPTH: usize = 8;
 
 pub struct Loaded {
     pub url: Option<Url>,
     pub document: Document,
     /// Author style sheets in document order.
-    pub stylesheets: Vec<String>,
+    pub stylesheets: Vec<StyleText>,
+}
+
+pub struct StyleText {
+    pub css: String,
+    /// What addresses in there are relative to.
+    pub base: Option<Url>,
 }
 
 pub fn load(url: &Url, initiator: Option<&Url>) -> Loaded {
@@ -117,29 +128,28 @@ fn gather(document: Document, url: Option<Url>) -> Loaded {
         .or_else(|| url.clone());
 
     enum Sheet {
-        Inline(String),
-        External(Option<thread::JoinHandle<Option<String>>>),
+        Inline(Vec<StyleText>),
+        External(Option<thread::JoinHandle<Vec<StyleText>>>),
     }
+    let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
     let mut sheets = Vec::new();
     for node in document.descendants(document.root()) {
         let Some(element) = document.element(node) else { continue };
-        if sheets.len() == MAX_STYLESHEETS {
-            break;
-        }
         let media = element.attr("media").unwrap_or("").to_owned();
+        let (budget, initiator) = (budget.clone(), url.clone());
         match element.name.as_str() {
-            "style" => sheets.push(Sheet::Inline(with_media(document.text_content(node), &media))),
-            "link" if is_stylesheet(element) => {
+            "style" if is_css(element) => {
+                let style = StyleText { css: document.text_content(node), base: base.clone() };
+                let sheets_inside = with_imports(style, initiator.as_ref(), &budget, &[]);
+                sheets.push(Sheet::Inline(wrap(sheets_inside, &[media_rule(&media)])));
+            }
+            "link" if is_stylesheet(element) && is_css(element) => {
                 let Some(target) = element.attr("href").and_then(|h| resolve(base.as_ref(), h)) else {
                     continue;
                 };
-                let initiator = url.clone();
                 let task = move || {
-                    let response = fetch(&target, initiator.as_ref()).ok()?;
-                    let is_css = matches!(response.mime_type.as_str(), "" | "text/css");
-                    (response.status < 400 && is_css).then(|| {
-                        with_media(spook_html::decode(&response.body, response.charset.as_deref()), &media)
-                    })
+                    let loaded = load_stylesheet(target, initiator.as_ref(), &budget, &[]);
+                    wrap(loaded, &[media_rule(&media)])
                 };
                 sheets.push(Sheet::External(thread::Builder::new().spawn(task).ok()));
             }
@@ -148,12 +158,77 @@ fn gather(document: Document, url: Option<Url>) -> Loaded {
     }
     let stylesheets = sheets
         .into_iter()
-        .filter_map(|sheet| match sheet {
-            Sheet::Inline(css) => Some(css),
-            Sheet::External(task) => task?.join().ok()?,
+        .flat_map(|sheet| match sheet {
+            Sheet::Inline(sheets) => sheets,
+            Sheet::External(task) => task.and_then(|task| task.join().ok()).unwrap_or_default(),
         })
         .collect();
     Loaded { url, document, stylesheets }
+}
+
+/// Loads a style sheet and those it imports. `around` has the addresses of the
+/// ones that led to it.
+fn load_stylesheet(
+    url: Url,
+    initiator: Option<&Url>,
+    budget: &AtomicIsize,
+    around: &[Url],
+) -> Vec<StyleText> {
+    if around.contains(&url) || budget.fetch_sub(1, Relaxed) <= 0 {
+        return Vec::new();
+    }
+    let Ok(response) = fetch(&url, initiator) else { return Vec::new() };
+    let is_css = matches!(response.mime_type.as_str(), "" | "text/css");
+    if response.status >= 400 || !is_css {
+        return Vec::new();
+    }
+    let css = spook_html::decode(&response.body, response.charset.as_deref());
+    let around = [around, &[url]].concat();
+    with_imports(StyleText { css, base: Some(response.url) }, initiator, budget, &around)
+}
+
+/// Puts the style sheets that `style` imports before it.
+fn with_imports(
+    style: StyleText,
+    initiator: Option<&Url>,
+    budget: &AtomicIsize,
+    around: &[Url],
+) -> Vec<StyleText> {
+    let imports = if around.len() < MAX_IMPORT_DEPTH { imports(&style.css) } else { Vec::new() };
+    let mut sheets: Vec<StyleText> = thread::scope(|scope| {
+        let tasks: Vec<_> = imports
+            .iter()
+            .take(budget.load(Relaxed).max(0) as usize)
+            .filter_map(|import| {
+                let target = resolve(style.base.as_ref(), &import.url)?;
+                let task = move || wrap(load_stylesheet(target, initiator, budget, around), &import.wrappers);
+                thread::Builder::new().spawn_scoped(scope, task).ok()
+            })
+            .collect();
+        tasks.into_iter().flat_map(|task| task.join().unwrap_or_default()).collect()
+    });
+    sheets.push(style);
+    sheets
+}
+
+fn media_rule(media: &str) -> String {
+    let unusable = media.trim().is_empty() || media.contains(['{', '}', ';']);
+    if unusable { String::new() } else { format!("media {media}") }
+}
+
+/// Puts style sheets inside of at-rules, the first of which is the innermost.
+fn wrap(mut sheets: Vec<StyleText>, rules: &[String]) -> Vec<StyleText> {
+    for rule in rules.iter().filter(|rule| !rule.is_empty()) {
+        for StyleText { css, .. } in &mut sheets {
+            *css = format!("@{rule} {{\n{css}\n}}");
+        }
+    }
+    sheets
+}
+
+/// Whether an element's type is that of CSS, or not given.
+fn is_css(element: &spook_dom::Element) -> bool {
+    element.attr("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
 }
 
 fn is_stylesheet(element: &spook_dom::Element) -> bool {
@@ -161,13 +236,6 @@ fn is_stylesheet(element: &spook_dom::Element) -> bool {
         element.attr("rel").unwrap_or("").split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word))
     };
     has("stylesheet") && !has("alternate") && element.attr("disabled").is_none()
-}
-
-fn with_media(css: String, media: &str) -> String {
-    if media.trim().is_empty() || media.contains(['{', '}', ';']) {
-        return css;
-    }
-    format!("@media {media} {{\n{css}\n}}")
 }
 
 pub fn resolve(base: Option<&Url>, href: &str) -> Option<Url> {

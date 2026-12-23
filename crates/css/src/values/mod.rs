@@ -2,6 +2,8 @@
 
 mod calc;
 mod color;
+pub mod content;
+pub mod counter_style;
 pub mod grid;
 mod property;
 
@@ -342,13 +344,11 @@ pub enum Distribute {
     SpaceEvenly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `list-style-type`, or how to write a counter.
+#[derive(Clone, Debug, PartialEq)]
 pub enum ListStyle {
     None,
-    Disc,
-    Circle,
-    Square,
-    Decimal,
-    LowerAlpha,
-    UpperAlpha,
+    Named(Rc<str>),
+    Text(Rc<str>),
+    Symbols(Rc<counter_style::CounterStyle>),
 }

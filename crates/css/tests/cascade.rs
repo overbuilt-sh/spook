@@ -291,3 +291,66 @@ fn mutated_css_never_panics() {
         parse_stylesheet(&input.iter().collect::<String>());
     }
 }
+
+#[test]
+fn pseudo_elements_have_their_own_style() {
+    let css = "#t{color:red} #t::before{content:'a' attr(id);color:green} #t:after{color:green} \
+               #t::before b,:not(#t::after){color:green}";
+    let style = style_of(css, "<p id=t>");
+    let parts = style.parts.clone().unwrap();
+    assert_eq!((style.color, parts.before.as_ref().unwrap().color), (RED, GREEN));
+    // Without content there is no box.
+    assert!(parts.after.is_none());
+}
+
+#[test]
+fn layers_come_in_the_order_they_are_named() {
+    let color = |css: &str| style_of(css, "<p id=t>").color;
+    assert_eq!(color("@layer a{#t{color:red}} @layer b{p{color:green}}"), GREEN);
+    assert_eq!(color("@layer b,a; @layer a{p{color:green}} @layer b{#t{color:red}}"), GREEN);
+    assert_eq!(color("p{color:green} @layer{#t{color:red}}"), GREEN);
+    assert_eq!(color("@layer a{p{color:green!important}} @layer b{p{color:red!important}}"), GREEN);
+    assert_eq!(color("@layer a{p{color:green} @layer b{#t{color:red}}}"), GREEN);
+}
+
+#[test]
+fn imports_come_first() {
+    let found =
+        imports("@charset 'a'; @import 'a.css' layer(b) print; @import url(c.css); p{} @import 'd.css';");
+    let urls: Vec<_> = found.iter().map(|import| import.url.as_str()).collect();
+    assert_eq!(urls, ["a.css", "c.css"]);
+    assert_eq!(found[0].wrappers, ["layer b", "media print"]);
+}
+
+#[test]
+fn addresses_are_relative_to_their_style_sheet() {
+    let sheet = parse_stylesheet_at("#t{list-style:url(a.png)}", &|address| Some(format!("x/{address}")));
+    let doc = spook_html::parse("<p id=t>");
+    let styles = StyleEngine::new([&sheet]).style(&doc, VIEWPORT, &|font| [font.size; 2]);
+    assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
+}
+
+#[test]
+fn counter_styles() {
+    let css = "@counter-style dice{system:additive;additive-symbols:6 F,5 E,1 A;suffix:')'}\
+               @counter-style loop{system:extends loop;prefix:'<'}\
+               @counter-style pad{system:numeric;symbols:'0' '1';pad:4 '0';range:0 infinite}\
+               @counter-style stars{system:symbolic;symbols:'*'}";
+    let styles = StyleEngine::new([&parse_stylesheet(css)]).counter_styles(VIEWPORT);
+    let write = |name: &str, value| styles.write(&ListStyle::Named(name.into()), value);
+    assert_eq!([write("dice", 12), write("dice", 7), write("dice", -1)], ["FF", "FA", "-1"]);
+    assert_eq!([write("pad", 5), write("pad", -5), write("stars", 1_000_000)], ["0101", "-5", "1000000"]);
+    assert_eq!([write("lower-roman", 1994), write("Lower-Alpha", 28)], ["mcmxciv", "ab"]);
+    assert_eq!([write("simp-chinese", 1010), write("simp-chinese", 12)], ["一千零一十", "十二"]);
+    assert_eq!([write("ethiopic-numeric", 100), write("nothing", 3)], ["፻", "3"]);
+    assert_eq!(styles.marker(&ListStyle::Named("dice".into()), 1).as_deref(), Some("A)"));
+    assert_eq!(styles.marker(&ListStyle::Named("loop".into()), 1).as_deref(), Some("<1. "));
+}
+
+#[test]
+fn languages() {
+    let color = |css: &str| style_of(css, "<div lang=de-Latn-CH><p id=t>").color;
+    assert_eq!(color(":lang(de){color:red}"), RED);
+    assert_eq!(color("p:lang('*-ch'){color:red}"), RED);
+    assert_eq!(color(":lang(d){color:red}"), Color::BLACK);
+}

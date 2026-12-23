@@ -61,6 +61,21 @@ pub fn hints(element: &Element) -> Vec<Declaration> {
                 value @ ("top" | "middle" | "bottom" | "baseline") => write!(css, "vertical-align:{value};"),
                 _ => Ok(()),
             },
+            "type" if matches!(tag, "ol" | "ul" | "li") => {
+                let style = match value {
+                    _ if tag == "ul" => "",
+                    "1" => "decimal",
+                    "a" => "lower-alpha",
+                    "A" => "upper-alpha",
+                    "i" => "lower-roman",
+                    "I" => "upper-roman",
+                    _ => "",
+                };
+                let mut bullets = ["none", "disc", "circle", "square"].into_iter().filter(|_| tag != "ol");
+                let bullet = bullets.find(|name| name.eq_ignore_ascii_case(value));
+                let style = bullet.unwrap_or(style);
+                write!(css, "list-style-type:{style};")
+            }
             "nowrap" if is_cell => write!(css, "white-space:nowrap;"),
             _ => Ok(()),
         };

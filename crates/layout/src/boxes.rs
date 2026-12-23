@@ -1,10 +1,13 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
-use crate::Pictures;
 use crate::block::Cache;
+use crate::generated::{Counters, first_letter};
 use crate::replaced::{Natural, embedded_size};
+use crate::{Picture, Pictures};
+use spook_css::content::ContentItem;
 use spook_css::{
-    ComputedStyle, Display, Edges, Float, LengthPercentage, ListStyle, Overflow, Position, Size, StyleMap,
+    ComputedStyle, CounterStyles, Display, Edges, Float, LengthPercentage, Overflow, Parts, Position, Size,
+    StyleMap, TextAlign, WhiteSpace,
 };
 use spook_dom::{Document, Element, NodeId};
 use std::rc::Rc;
@@ -15,9 +18,17 @@ pub struct BoxNode {
     pub content: BoxContent,
     /// The natural size of an element drawn as a picture.
     pub replaced: Option<Natural>,
-    /// List item marker text.
-    pub marker: Option<String>,
+    /// The address of that picture, if it is not the element's own.
+    pub picture: Option<Rc<str>>,
+    /// The marker of a list item, if it hangs beside it.
+    pub marker: Option<Marker>,
     pub cache: Cache,
+}
+
+/// What hangs beside a list item.
+pub struct Marker {
+    pub style: Rc<ComputedStyle>,
+    pub content: Vec<InlineItem>,
 }
 
 /// A block container holds either blocks or inline content, never both. A flex or
@@ -65,7 +76,12 @@ enum Item {
     Block(Rc<BoxNode>),
 }
 
-pub fn build(document: &Document, styles: &StyleMap, pictures: Pictures) -> Option<BoxNode> {
+pub fn build(
+    document: &Document,
+    styles: &StyleMap,
+    counter_styles: &CounterStyles,
+    pictures: Pictures,
+) -> Option<BoxNode> {
     let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
@@ -82,13 +98,25 @@ pub fn build(document: &Document, styles: &StyleMap, pictures: Pictures) -> Opti
             propagated = Some((node, Rc::new(style)));
         }
     }
-    let builder = Builder { document, styles, pictures, propagated };
-    (style.display != Display::None).then(|| builder.container(root, style))
+    let mut builder = Builder {
+        document,
+        styles,
+        pictures,
+        propagated,
+        counters: Counters::new(document, styles),
+        counter_styles,
+        letter: None,
+    };
+    if style.display == Display::None {
+        return None;
+    }
+    builder.counters.enter(Some(root), style);
+    Some(builder.container(Source::Element(root), style))
 }
 
 impl BoxNode {
     pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, content: BoxContent) -> Self {
-        Self { node, style, content, replaced: None, marker: None, cache: Cache::default() }
+        Self { node, style, content, replaced: None, picture: None, marker: None, cache: Cache::default() }
     }
 }
 
@@ -98,28 +126,60 @@ struct Builder<'a> {
     pictures: Pictures<'a>,
     /// The element whose overflow applies to the window, and its style without it.
     propagated: Option<(NodeId, Rc<ComputedStyle>)>,
+    counters: Counters<'a>,
+    counter_styles: &'a CounterStyles,
+    /// The style for the first letter of the block around, until it is found.
+    letter: Option<Rc<ComputedStyle>>,
 }
 
+/// Where the content of a box comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    Element(NodeId),
+    /// The `content` property of a pseudo-element of this element.
+    Generated(NodeId),
+}
+
+impl Source {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Element(node) | Self::Generated(node) => node,
+        }
+    }
+}
+
+type OpenBoxes = Vec<(NodeId, Rc<ComputedStyle>)>;
+
 impl Builder<'_> {
-    fn container(&self, id: NodeId, style: &Rc<ComputedStyle>) -> BoxNode {
-        let style = match &self.propagated {
-            Some((node, style)) if *node == id => style,
+    fn container(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
+        let id = source.node();
+        let style = match (&self.propagated, source) {
+            (Some((node, style)), Source::Element(id)) if *node == id => &style.clone(),
             _ => style,
         };
         let mut items = Vec::new();
         let mut flex = holds_items(style.display);
-        let replaced = self.replaced(id);
+        let own_letter = style.parts.as_ref().and_then(|parts| parts.first_letter.clone()).filter(|_| !flex);
+        let has_letter = own_letter.is_some();
+        if flex || has_letter {
+            self.letter = own_letter;
+        }
+        let marker =
+            (style.display == Display::ListItem).then(|| self.marker(id, style, &mut items)).flatten();
+        let (replaced, picture) = self.replaced(source, style).unzip();
         if replaced.is_some() {
             flex = false;
-        } else if let Some(text) = self.document.element(id).and_then(|e| replacement_text(e, true)) {
+        } else if let (Source::Element(_), Some(text)) =
+            (source, self.document.element(id).and_then(|e| replacement_text(e, true)))
+        {
             items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style: style.clone() }));
             flex = false;
-        } else if flex {
-            self.flex_items(id, style, &mut items);
         } else {
-            self.children(id, style, &mut Vec::new(), &mut items);
+            self.inside(source, style, &mut Vec::new(), &mut items);
         }
-        let marker = (style.display == Display::ListItem).then(|| self.marker(id, style)).flatten();
+        if has_letter {
+            self.letter = None;
+        }
         let content = if flex {
             let mut items = wrap_inlines(items, style);
             items.sort_by_key(|item| item.style.flex.order);
@@ -130,159 +190,251 @@ impl Builder<'_> {
         } else {
             contents(items, style)
         };
-        BoxNode { node: Some(id), style: style.clone(), content, replaced, marker, cache: Cache::default() }
-    }
-
-    /// The natural size of an element that shows a picture or the like.
-    fn replaced(&self, id: NodeId) -> Option<Natural> {
-        (self.pictures)(id).or_else(|| embedded_size(self.document.element(id)?))
-    }
-
-    /// Every child element becomes an item, even an inline one, and so does
-    /// every run of text: <https://drafts.csswg.org/css-flexbox/#flex-items>
-    fn flex_items(&self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
-        for child in self.document.children(id) {
-            if let Some(text) = self.document.text(child) {
-                let (text, style) = (text.to_owned(), style.clone());
-                items.push(Item::Inline(InlineItem::Text { text, node: Some(id), style }));
-            } else if let Some(style) = self.styles.get(&child) {
-                match style.display {
-                    Display::None => {}
-                    Display::Contents => self.flex_items(child, style, items),
-                    _ => items.push(Item::Block(self.container(child, style).into())),
-                }
-            }
+        let picture = picture.flatten();
+        BoxNode {
+            node: Some(id),
+            style: style.clone(),
+            content,
+            replaced,
+            picture,
+            marker,
+            cache: Cache::default(),
         }
     }
 
-    /// Adds the boxes of `id`'s children. `open` holds the inline elements
-    /// around them, so that a block inside can split those in two.
-    fn children(
-        &self,
-        id: NodeId,
+    /// The natural size of an element that shows a picture or the like, and
+    /// the picture's address if that is from the style.
+    fn replaced(&self, source: Source, style: &ComputedStyle) -> Option<(Natural, Option<Rc<str>>)> {
+        let Source::Element(id) = source else { return None };
+        if let Some([ContentItem::Image(address)]) = style.generated.content.as_deref()
+            && let Some(natural) = (self.pictures)(Picture::Address(address))
+        {
+            return Some((natural, Some(address.clone())));
+        }
+        let own = || embedded_size(self.document.element(id)?);
+        (self.pictures)(Picture::Element(id)).or_else(own).map(|natural| (natural, None))
+    }
+
+    /// Adds the boxes of an element's children. `open` holds the inline
+    /// elements around them, so that a block inside can split those in two.
+    fn inside(
+        &mut self,
+        source: Source,
         style: &Rc<ComputedStyle>,
-        open: &mut Vec<(NodeId, Rc<ComputedStyle>)>,
+        open: &mut OpenBoxes,
         items: &mut Vec<Item>,
     ) {
-        for child in self.document.children(id) {
-            if let Some(text) = self.document.text(child) {
-                items.push(Item::Inline(InlineItem::Text {
-                    text: text.to_owned(),
-                    node: Some(id),
-                    style: style.clone(),
-                }));
-                continue;
-            }
-            let (Some(element), Some(style)) = (self.document.element(child), self.styles.get(&child)) else {
-                continue;
-            };
-            match style.display {
-                Display::None => {}
-                _ if element.name == "br" => {
-                    items.push(Item::Inline(InlineItem::LineBreak { style: style.clone() }));
+        let document = self.document;
+        self.counters.descend();
+        match source {
+            Source::Element(id) => {
+                let part = |pick: fn(&Parts) -> &Option<Rc<ComputedStyle>>| {
+                    style.parts.as_ref().and_then(|parts| pick(parts).clone())
+                };
+                if let Some(style) = part(|parts| &parts.before) {
+                    self.child(Source::Generated(id), &style, open, items);
                 }
-                Display::Contents => self.children(child, style, open, items),
-                _ if style.position.leaves_flow() => {
-                    items.push(Item::Inline(InlineItem::OutOfFlow(self.container(child, style).into())));
-                }
-                _ if style.float != Float::None => {
-                    items.push(Item::Inline(InlineItem::Float(self.container(child, style).into())));
-                }
-                Display::Inline if self.replaced(child).is_some() => {
-                    // Laid out as a unit, like an inline-block.
-                    let mut style = (**style).clone();
-                    style.display = Display::InlineBlock;
-                    let node = self.container(child, &style.into());
-                    items.push(Item::Inline(InlineItem::Atomic(node.into())));
-                }
-                Display::Inline => {
-                    items.push(Item::Inline(InlineItem::Open {
-                        node: child,
-                        style: style.clone(),
-                        start: true,
-                    }));
-                    open.push((child, style.clone()));
-                    match replacement_text(element, false) {
-                        Some(text) => items.push(Item::Inline(InlineItem::Text {
-                            text,
-                            node: Some(child),
-                            style: style.clone(),
-                        })),
-                        None => self.children(child, style, open, items),
+                for child in document.children(id) {
+                    if let Some(text) = document.text(child) {
+                        self.text(text, id, style, items);
+                    } else if let Some(style) = self.styles.get(&child) {
+                        self.child(Source::Element(child), style, open, items);
                     }
-                    open.pop();
-                    items.push(Item::Inline(InlineItem::Close { end: true }));
                 }
-                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
-                    items.push(Item::Inline(InlineItem::Atomic(self.container(child, style).into())));
+                if let Some(style) = part(|parts| &parts.after) {
+                    self.child(Source::Generated(id), &style, open, items);
                 }
-                Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex | Display::Grid => {
-                    items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-                    let block = self.container(child, style);
-                    items.push(Item::Block(open.iter().rev().fold(block, |b, (_, s)| carry(b, s)).into()));
-                    items.extend(open.iter().map(|(node, style)| {
-                        Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
-                    }));
+            }
+            Source::Generated(id) => self.generated(id, style, items),
+        }
+        self.counters.ascend();
+    }
+
+    fn child(
+        &mut self,
+        source: Source,
+        style: &Rc<ComputedStyle>,
+        open: &mut OpenBoxes,
+        items: &mut Vec<Item>,
+    ) {
+        let id = source.node();
+        let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
+        let generates = element.is_some() || style.generated.content.is_some();
+        if style.display == Display::None || !generates {
+            return;
+        }
+        self.counters.enter(element.map(|_| id), style);
+        match style.display {
+            Display::None => {}
+            Display::Contents => self.inside(source, style, open, items),
+            _ if style.is_item => items.push(Item::Block(self.container(source, style).into())),
+            _ if element.is_some_and(|element| element.name == "br") => {
+                self.letter = None;
+                items.push(Item::Inline(InlineItem::LineBreak { style: style.clone() }));
+            }
+            _ if style.position.leaves_flow() || style.float != Float::None => {
+                let letter = self.letter.take();
+                let node = self.container(source, style).into();
+                self.letter = letter;
+                items.push(Item::Inline(match style.position.leaves_flow() {
+                    true => InlineItem::OutOfFlow(node),
+                    false => InlineItem::Float(node),
+                }));
+            }
+            Display::Inline if self.replaced(source, style).is_some() => {
+                // Laid out as a unit, like an inline-block.
+                self.letter = None;
+                let node = self.container(source, &as_inline_block(style));
+                items.push(Item::Inline(InlineItem::Atomic(node.into())));
+            }
+            Display::Inline => {
+                items.push(Item::Inline(InlineItem::Open { node: id, style: style.clone(), start: true }));
+                open.push((id, style.clone()));
+                match element.and_then(|element| replacement_text(element, false)) {
+                    Some(text) => self.text(&text, id, style, items),
+                    None => self.inside(source, style, open, items),
                 }
+                open.pop();
+                items.push(Item::Inline(InlineItem::Close { end: true }));
+            }
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
+                self.letter = None;
+                items.push(Item::Inline(InlineItem::Atomic(self.container(source, style).into())));
+            }
+            Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex | Display::Grid => {
+                items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
+                let block = self.container(source, style);
+                // What follows is no longer on the first line.
+                self.letter = None;
+                items.push(Item::Block(open.iter().rev().fold(block, |b, (_, s)| carry(b, s)).into()));
+                items.extend(open.iter().map(|(node, style)| {
+                    Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
+                }));
             }
         }
     }
 
-    fn marker(&self, id: NodeId, style: &ComputedStyle) -> Option<String> {
-        let bullet = match style.list_style {
-            ListStyle::None => return None,
-            ListStyle::Disc => "•",
-            ListStyle::Circle => "◦",
-            ListStyle::Square => "▪",
-            _ => "",
+    /// Adds text, with a box for the first letter if that has its own style.
+    fn text(&mut self, text: &str, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let plain = |text: &str| {
+            let (text, style) = (text.to_owned(), style.clone());
+            (!text.is_empty()).then_some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
         };
-        if !bullet.is_empty() {
-            return Some(bullet.to_owned());
+        if self.letter.is_none() || text.bytes().all(|b| b.is_ascii_whitespace()) {
+            return items.extend(plain(text));
         }
-        let number =
-            |id: NodeId, name: &str| self.document.element(id)?.attr(name)?.trim().parse::<i32>().ok();
-        let start = self.document.parent(id).and_then(|p| number(p, "start")).unwrap_or(1);
-        // Count back to the start of the list or the last explicit value.
-        let mut before = 0;
-        let mut current = Some(id);
-        let mut base = start;
-        while let Some(item) = current {
-            if self.document.element(item).is_some_and(|e| e.name == "li") {
-                if let Some(value) = number(item, "value") {
-                    base = value;
-                    break;
-                }
-                before += 1;
-            }
-            current = self.document.previous_element(item);
+        let Some((letter, (start, end))) = self.letter.take().zip(first_letter(text)) else {
+            return items.extend(plain(text));
+        };
+        items.extend(plain(&text[..start]));
+        let content =
+            InlineItem::Text { text: text[start..end].to_owned(), node: Some(id), style: letter.clone() };
+        if letter.float == Float::None {
+            items.push(Item::Inline(InlineItem::Open { node: id, style: letter, start: true }));
+            items.push(Item::Inline(content));
+            items.push(Item::Inline(InlineItem::Close { end: true }));
+        } else {
+            let float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
+            items.push(Item::Inline(InlineItem::Float(float.into())));
         }
-        let explicit = current.is_some();
-        let index = base.saturating_add(before - i32::from(!explicit));
-        Some(match style.list_style {
-            ListStyle::LowerAlpha => format!("{}.", alphabetic(index, b'a')),
-            ListStyle::UpperAlpha => format!("{}.", alphabetic(index, b'A')),
-            _ => format!("{index}."),
-        })
+        items.extend(plain(&text[end..]));
     }
+
+    /// Adds what a `content` property says.
+    fn generated(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let Some(content) = style.generated.content.clone() else { return };
+        for item in content.iter() {
+            let text = match item {
+                ContentItem::Text(text) => text.to_string(),
+                ContentItem::Attribute(name) => {
+                    let element = self.document.element(id);
+                    element.and_then(|e| e.attr(&name.to_ascii_lowercase())).unwrap_or("").to_owned()
+                }
+                ContentItem::Counter(name, style) => {
+                    self.counter_styles.write(style, self.counters.counter(name))
+                }
+                ContentItem::Counters(name, between, style) => {
+                    let values = self.counters.counters(name).into_iter();
+                    let written = values.map(|value| self.counter_styles.write(style, value));
+                    written.collect::<Vec<_>>().join(between)
+                }
+                ContentItem::Quote { open, visible } => {
+                    let mark = self.counters.quote(*open, style.quotes.as_ref());
+                    if *visible { mark.to_string() } else { String::new() }
+                }
+                ContentItem::Image(address) => {
+                    if let Some(node) = self.picture(id, address, style) {
+                        self.letter = None;
+                        items.push(Item::Inline(InlineItem::Atomic(node.into())));
+                    }
+                    continue;
+                }
+            };
+            self.text(&text, id, style, items);
+        }
+    }
+
+    /// A box for a picture that is not an element of its own.
+    fn picture(&self, id: NodeId, address: &Rc<str>, parent: &ComputedStyle) -> Option<BoxNode> {
+        let natural = (self.pictures)(Picture::Address(address))?;
+        let mut style = ComputedStyle::inheriting(parent);
+        style.display = Display::InlineBlock;
+        let mut node = BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new()));
+        node.replaced = Some(natural);
+        node.picture = Some(address.clone());
+        Some(node)
+    }
+
+    /// Makes the marker of a list item, or adds it to the item's content if it
+    /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
+    fn marker(&mut self, id: NodeId, item: &Rc<ComputedStyle>, items: &mut Vec<Item>) -> Option<Marker> {
+        let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
+        let mut style = own.cloned().unwrap_or_else(|| ComputedStyle::inheriting(item));
+        style.display = Display::Inline;
+        style.white_space = WhiteSpace::Pre;
+        style.text_indent = LengthPercentage::ZERO;
+        style.text_align = TextAlign::Start;
+        let style = Rc::new(style);
+        let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
+        let mut content = Vec::new();
+        // Neither kind of marker has the first letter of the item.
+        let letter = self.letter.take();
+        if style.generated.content.is_some() {
+            self.generated(id, &style, &mut content);
+        } else if let Some(node) = picture {
+            content.push(Item::Inline(InlineItem::Atomic(node.into())));
+            let text = " ".to_owned();
+            content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+        } else if let Some(text) = self.counter_styles.marker(&item.list_style, self.counters.list_item()) {
+            content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
+        }
+        self.letter = letter;
+        if content.is_empty() {
+            return None;
+        }
+        if item.list_inside {
+            items.push(Item::Inline(InlineItem::Open { node: id, style, start: true }));
+            items.append(&mut content);
+            items.push(Item::Inline(InlineItem::Close { end: true }));
+            return None;
+        }
+        let content = content.into_iter().filter_map(|item| match item {
+            Item::Inline(item) => Some(item),
+            Item::Block(_) => None,
+        });
+        Some(Marker { style, content: content.collect() })
+    }
+}
+
+fn as_inline_block(style: &ComputedStyle) -> Rc<ComputedStyle> {
+    let mut style = style.clone();
+    style.display = Display::InlineBlock;
+    style.into()
 }
 
 /// Whether all children of a box become items.
 fn holds_items(display: Display) -> bool {
     matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-}
-
-fn alphabetic(index: i32, first: u8) -> String {
-    if index < 1 {
-        return index.to_string();
-    }
-    let mut digits = Vec::new();
-    let mut n = index as u32;
-    while n > 0 {
-        n -= 1;
-        digits.push((first + (n % 26) as u8) as char);
-        n /= 26;
-    }
-    digits.iter().rev().collect()
 }
 
 /// Stand-in text for elements that are not drawn from their children.

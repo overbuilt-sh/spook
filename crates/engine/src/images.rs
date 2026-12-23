@@ -4,9 +4,11 @@
 use crate::page::Waker;
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem};
-use spook_layout::{Natural, svg_size};
+use spook_layout::{Natural, Picture, svg_size};
 use spook_net::{Url, fetch};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -59,8 +61,52 @@ impl Image {
     }
 }
 
+/// Finds the pictures of a page while it is laid out and painted. Only those
+/// that something asks for are loaded.
+pub struct Pictures<'a> {
+    document: &'a Document,
+    images: RefCell<&'a mut Images>,
+    request: Request<'a>,
+    /// Those from style sheets, by the address given there.
+    addresses: RefCell<HashMap<Rc<str>, Option<Image>>>,
+}
+
+/// Looks up an address, and starts to load it if it is new.
+type Request<'a> = Box<dyn Fn(&mut Images, &str) -> Option<Image> + 'a>;
+
+impl<'a> Pictures<'a> {
+    pub fn new(
+        document: &'a Document,
+        images: &'a mut Images,
+        request: impl Fn(&mut Images, &str) -> Option<Image> + 'a,
+    ) -> Self {
+        Self {
+            document,
+            images: RefCell::new(images),
+            request: Box::new(request),
+            addresses: RefCell::default(),
+        }
+    }
+
+    /// The picture, if it has loaded.
+    pub fn get(&self, picture: Picture) -> Option<Image> {
+        let load = |address: &str| (self.request)(&mut self.images.borrow_mut(), address);
+        match picture {
+            Picture::Element(node) => load(source(self.document.element(node)?)?),
+            Picture::Address(address) => {
+                if let Some(image) = self.addresses.borrow().get(address) {
+                    return image.clone();
+                }
+                let image = load(address);
+                self.addresses.borrow_mut().insert(address.into(), image.clone());
+                image
+            }
+        }
+    }
+}
+
 /// The address of the picture an element shows.
-pub fn source(element: &Element) -> Option<&str> {
+fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
         "img" | "embed" => "src",
         "object" => "data",

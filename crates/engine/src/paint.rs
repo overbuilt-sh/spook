@@ -7,10 +7,13 @@
 use crate::hits::{Clip, HitMap, Space};
 use crate::images::Image;
 use spook_css::{Color, Display, Float, Position};
-use spook_dom::{Document, NodeId};
+use spook_dom::Document;
 use spook_graphics::{DisplayItem, DisplayList};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect};
 use std::collections::HashMap;
+
+/// Finds a picture, if it has loaded.
+pub type Pictures<'a> = &'a dyn Fn(Picture) -> Option<Image>;
 
 pub struct Painting {
     /// What shows where nothing is painted.
@@ -19,7 +22,7 @@ pub struct Painting {
     pub hits: HitMap,
 }
 
-pub fn paint(document: &Document, tree: &LayoutTree, pictures: &HashMap<NodeId, Image>) -> Painting {
+pub fn paint(document: &Document, tree: &LayoutTree, pictures: Pictures) -> Painting {
     let list = DisplayList::default();
     let Some(root) = &tree.root else {
         return Painting { background: Color::WHITE, list, hits: HitMap::default() };
@@ -33,7 +36,7 @@ pub fn paint(document: &Document, tree: &LayoutTree, pictures: &HashMap<NodeId, 
     let mut painter = Painter {
         document,
         pictures,
-        canvas: source.and_then(|f| f.node),
+        canvas: source,
         list,
         hits: HitMap::default(),
         clip_of: HashMap::new(),
@@ -94,9 +97,9 @@ fn kind(fragment: &Fragment) -> Kind {
 
 struct Painter<'a> {
     document: &'a Document,
-    pictures: &'a HashMap<NodeId, Image>,
+    pictures: Pictures<'a>,
     /// The element whose background covers the whole canvas instead.
-    canvas: Option<NodeId>,
+    canvas: Option<&'a Fragment>,
     list: DisplayList,
     hits: HitMap,
     /// Clips made so far, by the address of their fragment.
@@ -302,13 +305,13 @@ impl<'a> Painter<'a> {
     }
 
     /// Draws what an element shows in place of its children.
-    fn picture(&mut self, placed: Placed<'a>, content: Rect) {
+    fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node else { return };
         let area = [content.x, content.y, content.width, content.height];
         self.use_clip(around.flow);
         let items = &mut self.list.items;
-        if let Some(image) = self.pictures.get(&node) {
+        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), Picture::Address)) {
             image.draw(area, items);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             let clip =
@@ -333,9 +336,9 @@ impl<'a> Painter<'a> {
             self.hits.add(area, node, around.flow, self.space);
         }
         match &fragment.content {
-            FragmentContent::Box | FragmentContent::Replaced(_) => {
+            FragmentContent::Box | FragmentContent::Replaced { .. } => {
                 let radii = fragment.corner_radii();
-                let shown = self.canvas.is_none() || fragment.node != self.canvas;
+                let shown = self.canvas.is_none_or(|canvas| !std::ptr::eq(canvas, fragment));
                 if style.background_color.a > 0 && shown && rect.width > 0.0 && rect.height > 0.0 {
                     self.use_clip(around.flow);
                     self.list.items.push(DisplayItem::Rect {
@@ -356,8 +359,8 @@ impl<'a> Painter<'a> {
                         styles: [styles.top, styles.right, styles.bottom, styles.left],
                     });
                 }
-                if let FragmentContent::Replaced(content) = &fragment.content {
-                    self.picture(placed, content.translate(rect.x, rect.y));
+                if let FragmentContent::Replaced { area, address } = &fragment.content {
+                    self.picture(placed, area.translate(rect.x, rect.y), address.as_deref());
                 }
             }
             FragmentContent::Text { shaped, metrics } => {

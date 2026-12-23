@@ -2,10 +2,12 @@ use super::custom::Substitutions;
 use super::hints::hints;
 use super::{ComputedStyle, FontUnits};
 
-use crate::selectors::{Selector, Specificity, matches};
-use crate::syntax::{MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
-use crate::values::{Declaration, Value};
-use spook_dom::{Document, NodeId};
+use super::CounterStyles;
+use super::computed::Parts;
+use crate::selectors::{Compound, PseudoElement, Selector, Specificity, matches};
+use crate::syntax::{CounterStyleRule, MediaQueryList, Stylesheet, parse_declarations, parse_stylesheet};
+use crate::values::{Declaration, Longhand, Value};
+use spook_dom::{Document, Element, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -40,6 +42,7 @@ struct IndexedRule {
     declarations: Rc<[Declaration]>,
     media: Vec<Rc<MediaQueryList>>,
     origin: Origin,
+    layer: Option<usize>,
     order: usize,
 }
 
@@ -47,52 +50,143 @@ struct IndexedRule {
 /// part of their subject, so each element only tests rules that could apply.
 pub struct StyleEngine {
     rules: Vec<IndexedRule>,
+    elements: Buckets,
+    /// Rules for pseudo-elements, by the element they are part of.
+    pseudo_elements: Buckets,
+    layers: Vec<LayerName>,
+    counter_styles: Vec<CounterStyleRule>,
+    /// How strong each layer is.
+    ranks: Vec<u32>,
+}
+
+/// A path from the outermost layer. Layers without a name are different in
+/// each style sheet.
+type LayerName = (Vec<String>, usize);
+
+/// Indexes of rules.
+#[derive(Default)]
+struct Buckets {
     by_id: HashMap<String, Vec<usize>>,
     by_class: HashMap<String, Vec<usize>>,
     by_tag: HashMap<String, Vec<usize>>,
     universal: Vec<usize>,
 }
 
+impl Buckets {
+    fn add(&mut self, subject: &Compound, index: usize) {
+        let bucket = if let Some(id) = subject.ids.first() {
+            self.by_id.entry(id.clone()).or_default()
+        } else if let Some(class) = subject.classes.first() {
+            self.by_class.entry(class.clone()).or_default()
+        } else if let Some(tag) = &subject.tag {
+            self.by_tag.entry(tag.clone()).or_default()
+        } else {
+            &mut self.universal
+        };
+        bucket.push(index);
+    }
+
+    /// Rules that could apply to an element.
+    fn candidates<'a>(&'a self, element: &'a Element) -> impl Iterator<Item = usize> + 'a {
+        let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
+        let by_class = element.classes().filter_map(|c| self.by_class.get(c));
+        by_id
+            .into_iter()
+            .chain(by_class)
+            .chain(self.by_tag.get(&element.name))
+            .chain(std::iter::once(&self.universal))
+            .flatten()
+            .copied()
+    }
+}
+
+/// How strong a declaration is: its origin, whether it is from an attribute,
+/// its layer, its selector and its place.
+type Key = (u8, bool, u32, Specificity, usize);
+
+const UNLAYERED: u32 = u32::MAX / 2;
+
+fn key(
+    origin: Origin,
+    important: bool,
+    inline: bool,
+    layer: u32,
+    specificity: Specificity,
+    order: usize,
+) -> Key {
+    // Importance reverses the order of origins and layers.
+    let origin = match (origin, important) {
+        (Origin::UserAgent, false) => 0,
+        (Origin::Author, false) => 1,
+        (Origin::Author, true) => 2,
+        (Origin::UserAgent, true) => 3,
+    };
+    (origin, inline, if important { u32::MAX - layer } else { layer }, specificity, order)
+}
+
 impl StyleEngine {
     pub fn new<'a>(author: impl IntoIterator<Item = &'a Stylesheet>) -> Self {
         let mut engine = Self {
             rules: Vec::new(),
-            by_id: HashMap::new(),
-            by_class: HashMap::new(),
-            by_tag: HashMap::new(),
-            universal: Vec::new(),
+            elements: Buckets::default(),
+            pseudo_elements: Buckets::default(),
+            layers: Vec::new(),
+            counter_styles: Vec::new(),
+            ranks: Vec::new(),
         };
         engine.add(&parse_stylesheet(include_str!("user_agent.css")), Origin::UserAgent);
         for sheet in author {
             engine.add(sheet, Origin::Author);
         }
+        engine.ranks = rank(&engine.layers);
         engine
     }
 
     fn add(&mut self, sheet: &Stylesheet, origin: Origin) {
+        let layers: Vec<usize> = sheet
+            .layers
+            .iter()
+            .map(|path| {
+                let anonymous = path.iter().any(|name| name.starts_with('('));
+                let layer = (path.clone(), if anonymous { self.rules.len() + 1 } else { 0 });
+                self.layers.iter().position(|known| *known == layer).unwrap_or_else(|| {
+                    self.layers.push(layer);
+                    self.layers.len() - 1
+                })
+            })
+            .collect();
+        self.counter_styles.extend(sheet.counter_styles.iter().cloned());
         for rule in &sheet.rules {
             for selector in &rule.selectors.0 {
                 let index = self.rules.len();
                 let subject = &selector.subject;
-                let bucket = if let Some(id) = subject.ids.first() {
-                    self.by_id.entry(id.clone()).or_default()
-                } else if let Some(class) = subject.classes.first() {
-                    self.by_class.entry(class.clone()).or_default()
-                } else if let Some(tag) = &subject.tag {
-                    self.by_tag.entry(tag.clone()).or_default()
-                } else {
-                    &mut self.universal
+                let buckets = match subject.pseudo_element {
+                    Some(PseudoElement::Other) => continue,
+                    Some(_) => &mut self.pseudo_elements,
+                    None => &mut self.elements,
                 };
-                bucket.push(index);
+                buckets.add(subject, index);
                 self.rules.push(IndexedRule {
                     selector: selector.clone(),
                     declarations: rule.declarations.clone(),
                     media: rule.media.clone(),
                     origin,
+                    layer: rule.layer.map(|layer| layers[layer]),
                     order: index,
                 });
             }
         }
+    }
+
+    /// The counter styles that apply in a window of this size.
+    pub fn counter_styles(&self, viewport: Viewport) -> CounterStyles {
+        let mut styles = CounterStyles::default();
+        for rule in &self.counter_styles {
+            if rule.media.iter().all(|media| media.matches(viewport)) {
+                styles.add(rule.name.clone(), rule.style.clone());
+            }
+        }
+        styles
     }
 
     /// Computes the style of every element in `document`.
@@ -125,53 +219,99 @@ impl StyleEngine {
     ) -> ComputedStyle {
         let Context { document, viewport, ref active, ref substitutions, units } = *context;
         let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent) };
-        let by_id = element.attr("id").and_then(|i| self.by_id.get(i));
-        let by_class = element.classes().filter_map(|c| self.by_class.get(c));
-        let candidates = by_id
-            .into_iter()
-            .chain(by_class)
-            .chain(self.by_tag.get(&element.name))
-            .chain(std::iter::once(&self.universal))
-            .flatten();
-
         let hints = hints(element);
         let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
-        // Importance reverses the order of origins.
-        let layer = |origin, important| match (origin, important) {
-            (Origin::UserAgent, false) => 0,
-            (Origin::Author, false) => 1,
-            (Origin::Author, true) => 2,
-            (Origin::UserAgent, true) => 3,
-        };
-        type Key = (u8, bool, Specificity, usize);
         // Attributes give way to any style sheet of the page.
-        let weakest = (layer(Origin::Author, false), false, Specificity::default(), 0);
+        let weakest = key(Origin::Author, false, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
-        for &index in candidates {
-            let rule = &self.rules[index];
-            if active[index] && matches(&rule.selector, document, id) {
-                matched.extend(rule.declarations.iter().map(|d| {
-                    let key = (layer(rule.origin, d.important), false, rule.selector.specificity, rule.order);
-                    (key, d)
-                }));
+        for index in self.elements.candidates(element) {
+            if active[index] && matches(&self.rules[index].selector, document, id) {
+                self.declarations(index, &mut matched);
             }
         }
-        matched.extend(
-            inline.iter().map(|d| ((layer(Origin::Author, d.important), true, Specificity::default(), 0), d)),
-        );
-        // The sort is stable, so declarations keep their order within a rule.
-        matched.sort_by_key(|(key, _)| *key);
-        let ordered = matched.iter().enumerate().map(|(index, ((origin, ..), declaration))| {
-            if declaration.value != Value::Revert || *origin == 0 {
-                return *declaration;
+        let own = |d| key(Origin::Author, d, true, UNLAYERED, Specificity::default(), 0);
+        matched.extend(inline.iter().map(|d| (own(d.important), d)));
+        let compute = |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root| {
+            ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
+        };
+        let mut style = compute(&mut matched, parent, root_font_size);
+
+        let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
+        for index in self.pseudo_elements.candidates(element) {
+            let subject = &self.rules[index].selector.subject;
+            let part = PARTS.iter().position(|part| subject.pseudo_element == Some(*part));
+            if let Some(part) = part
+                && active[index]
+                && matches(&self.rules[index].selector, document, id)
+            {
+                self.declarations(index, &mut parts[part]);
             }
-            // Go back to what the user agent's style sheet says, if anything.
-            let mut earlier = matched[..index].iter().rev();
-            let reverted =
-                earlier.find(|((origin, ..), d)| *origin == 0 && d.property == declaration.property);
-            reverted.map_or(*declaration, |(_, d)| *d)
-        });
-        let ordered: Vec<&Declaration> = ordered.collect();
-        ComputedStyle::compute(&ordered, parent, root_font_size, viewport, substitutions, units)
+        }
+        if parts.iter().any(|part| !part.is_empty()) {
+            let root = Some(root_font_size.unwrap_or(style.font_size));
+            let styles = PARTS.iter().zip(&mut parts).map(|(part, matched)| {
+                // Without content there is no box, whatever else is set.
+                let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)
+                    && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
+                let computed = (!matched.is_empty() && !boxless).then(|| compute(matched, &style, root));
+                computed.map(Rc::new)
+            });
+            let mut styles = styles.collect::<Vec<_>>().into_iter();
+            let mut next = || styles.next().flatten();
+            let parts = Parts { before: next(), after: next(), marker: next(), first_letter: next() };
+            style.parts = (parts != Parts::default()).then(|| parts.into());
+        }
+        style
     }
+
+    fn declarations<'a>(&'a self, index: usize, out: &mut Vec<(Key, &'a Declaration)>) {
+        let rule = &self.rules[index];
+        let layer = rule.layer.map_or(UNLAYERED, |layer| self.ranks[layer]);
+        out.extend(rule.declarations.iter().map(|d| {
+            (key(rule.origin, d.important, false, layer, rule.selector.specificity, rule.order), d)
+        }));
+    }
+}
+
+const PARTS: [PseudoElement; 4] =
+    [PseudoElement::Before, PseudoElement::After, PseudoElement::Marker, PseudoElement::FirstLetter];
+
+/// Puts declarations in order, the strongest last.
+fn cascade<'a>(matched: &mut Vec<(Key, &'a Declaration)>) -> Vec<&'a Declaration> {
+    // The sort is stable, so declarations keep their order within a rule.
+    matched.sort_by_key(|(key, _)| *key);
+    let ordered = matched.iter().enumerate().map(|(index, ((origin, ..), declaration))| {
+        if declaration.value != Value::Revert || *origin == 0 {
+            return *declaration;
+        }
+        // Go back to what the user agent's style sheet says, if anything.
+        let mut earlier = matched[..index].iter().rev();
+        let reverted = earlier.find(|((origin, ..), d)| *origin == 0 && d.property == declaration.property);
+        reverted.map_or(*declaration, |(_, d)| *d)
+    });
+    ordered.collect()
+}
+
+/// Orders layers: by when they were first named, with inner ones before what
+/// is directly in the layer around them.
+fn rank(layers: &[LayerName]) -> Vec<u32> {
+    let place = |path: &[String], sheet: usize| {
+        let mut place: Vec<usize> = (1..=path.len())
+            .map(|end| {
+                let known =
+                    |(other, from): &LayerName| *other == path[..end] && (*from == 0 || *from == sheet);
+                layers.iter().position(known).unwrap_or(0)
+            })
+            .collect();
+        place.push(usize::MAX);
+        place
+    };
+    let places: Vec<Vec<usize>> = layers.iter().map(|(path, sheet)| place(path, *sheet)).collect();
+    let mut order: Vec<usize> = (0..layers.len()).collect();
+    order.sort_by_key(|index| &places[*index]);
+    let mut ranks = vec![0; layers.len()];
+    for (rank, index) in order.into_iter().enumerate() {
+        ranks[index] = rank as u32 + 1;
+    }
+    ranks
 }

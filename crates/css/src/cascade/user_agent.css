@@ -42,6 +42,8 @@ big { font-size: larger }
 sub, sup { font-size: smaller }
 sub { vertical-align: sub }
 sup { vertical-align: super }
+q::before { content: open-quote }
+q::after { content: close-quote }
 mark { background-color: yellow; color: black }
 center, caption, th { text-align: center }
 svg, img, iframe, object, embed, video, canvas { display: inline-block }

@@ -310,3 +310,17 @@ fn explains_pages_that_only_scripts_can_fill() {
     page.wait();
     assert!(explained > 3 * ink(&mut page));
 }
+
+#[test]
+fn style_sheets_import_others() {
+    let url = serve(&[
+        ("/", HTML, "<style>@import 'css/a.css'; @import 'css/a.css' print;</style><p>"),
+        ("/css/a.css", CSS, "@import url(b.css); @import 'a.css'; body{background:#080}"),
+        ("/css/b.css", CSS, "body{background:red;margin:0} p{height:9px;background:blue}"),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    assert_eq!(pixel(&mut page, 5, 90), [0, 136, 0, 255]);
+    assert_eq!(pixel(&mut page, 5, 20), [0, 0, 255, 255]);
+}

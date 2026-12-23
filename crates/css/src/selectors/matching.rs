@@ -80,6 +80,10 @@ fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
 fn matches_pseudo(pseudo: &PseudoClass, document: &Document, id: NodeId, element: &Element) -> bool {
     match pseudo {
         PseudoClass::Never => false,
+        PseudoClass::Lang(ranges) => {
+            let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
+            ranges.iter().any(|range| speaks(&language, range))
+        }
         PseudoClass::Root => document.parent(id) == Some(document.root()),
         PseudoClass::Empty => document
             .children(id)
@@ -102,4 +106,33 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Document, id: NodeId, element
         PseudoClass::Not(list) => !list.0.iter().any(|s| matches(s, document, id)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => list.0.iter().any(|s| matches(s, document, id)),
     }
+}
+
+/// The language of an element's text, which is that of the nearest element
+/// that says so: <https://html.spec.whatwg.org/multipage/dom.html#language>
+pub fn language(document: &Document, id: NodeId) -> Option<&str> {
+    let declared = |id: NodeId| {
+        let element = document.element(id)?;
+        element.attr("xml:lang").or_else(|| element.attr("lang"))
+    };
+    std::iter::once(id).chain(document.ancestors(id)).find_map(declared)
+}
+
+/// Whether a language is in a range:
+/// <https://drafts.csswg.org/selectors/#lang-pseudo>
+fn speaks(language: &str, range: &str) -> bool {
+    if language.is_empty() || range.is_empty() {
+        return language.is_empty() && range.is_empty();
+    }
+    let mut tags = language.split('-');
+    let mut wanted = range.split('-');
+    let (first, tag) = (wanted.next(), tags.next());
+    if first != tag && first != Some("*") {
+        return false;
+    }
+    // Tags in between do not matter, unless they start an extension.
+    wanted.all(|wanted| {
+        wanted == "*"
+            || tags.by_ref().take_while(|tag| *tag == wanted || tag.len() > 1).any(|tag| tag == wanted)
+    })
 }
