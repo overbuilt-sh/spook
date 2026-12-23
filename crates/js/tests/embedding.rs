@@ -1,0 +1,331 @@
+//! What a host can do with a runtime.
+
+mod common;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use common::{new_vm, run_in, text};
+use spook_js::{
+    Error, Hooks, HostClass, JsResult, Limits, ModuleSource, NoHooks, ObjectId, PropertyKey, Value, Vm,
+};
+
+#[test]
+fn native_functions_see_arguments_and_host_state() {
+    let mut vm = new_vm();
+    vm.set_host_data(Box::new(Vec::<String>::new()));
+    let global = vm.global();
+    vm.define_function(global, "log", 1, |vm, call| {
+        let line = vm.to_js_string(call.arg(vm, 0))?.to_string();
+        vm.host_data::<Vec<String>>().expect("set above").push(line);
+        Ok(Value::from(call.len()))
+    });
+    assert_eq!(run_in(&mut vm, "log('a'); log('b', 'c')"), "2");
+    assert_eq!(
+        run_in(&mut vm, "log(Symbol())"),
+        "throws TypeError: Cannot convert a Symbol value to a string"
+    );
+    assert_eq!(vm.host_data::<Vec<String>>().unwrap().join(","), "a,b");
+}
+
+#[test]
+fn calling_back_into_scripts() {
+    let mut vm = new_vm();
+    let function = vm.run_script("(function (a, b) { return this.x + a + b })", "test.js").unwrap();
+    let this = vm.new_object();
+    let key = vm.key("x");
+    vm.set(this, key, Value::Number(1.0)).unwrap();
+    let result = vm.call(function, this.into(), &[Value::Number(2.0), Value::Number(3.0)]).unwrap();
+    assert_eq!(text(&mut vm, result), "6");
+}
+
+#[test]
+fn constructors_and_accessors() {
+    let mut vm = new_vm();
+    let prototype = vm.new_object();
+    let constructor = vm.new_constructor("Event", 1, prototype, move |vm, call| {
+        let object = vm.new_object_with_prototype(Some(prototype));
+        let key = vm.key("type");
+        vm.define_value(object, key, call.arg(vm, 0), spook_js::Flags::ALL);
+        Ok(object.into())
+    });
+    let handles = [vm.persist(prototype.into()), vm.persist(constructor.into())];
+    let get = vm.new_function_from("get upper", 0, |vm, call| {
+        let this = vm.to_object(call.this)?;
+        let key = vm.key("type");
+        let name = vm.get(this, key)?;
+        let name = vm.to_js_string(name)?.to_string().to_uppercase();
+        Ok(vm.new_string(&name))
+    });
+    let key = vm.key("upper");
+    vm.define_accessor(prototype, key, get.into(), Value::Undefined, spook_js::Flags::CONFIGURABLE);
+    let (global, key) = (vm.global(), vm.key("Event"));
+    vm.define_value(global, key, constructor.into(), spook_js::Flags::HIDDEN);
+    let source = "class Click extends Event {}; const e = new Event('click'); [e.upper, e instanceof Event, e.constructor.name]";
+    assert_eq!(run_in(&mut vm, source), "CLICK,true,Event");
+    handles.into_iter().for_each(|handle| vm.release(handle));
+}
+
+/// Like `element.dataset`: every string property lives in the host.
+struct Dataset(RefCell<HashMap<(u64, String), String>>);
+
+impl Dataset {
+    fn name(vm: &Vm, object: ObjectId, key: PropertyKey) -> Option<(u64, String)> {
+        let id = vm.host_id(object.into())?;
+        (!vm.is_symbol(key)).then(|| (id, vm.key_name(key).to_string()))
+    }
+}
+
+impl HostClass for Dataset {
+    fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<Value>> {
+        let Some(name) = Self::name(vm, object, key) else { return Ok(None) };
+        Ok(self.0.borrow().get(&name).map(|text| vm.new_string(text)))
+    }
+
+    fn set(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey, value: Value) -> JsResult<bool> {
+        let Some(name) = Self::name(vm, object, key) else { return Ok(false) };
+        let value = vm.to_js_string(value)?.to_string();
+        self.0.borrow_mut().insert(name, value);
+        Ok(true)
+    }
+
+    fn delete(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<bool>> {
+        let Some(name) = Self::name(vm, object, key) else { return Ok(None) };
+        Ok(self.0.borrow_mut().remove(&name).map(|_| true))
+    }
+
+    fn keys(&self, vm: &mut Vm, object: ObjectId) -> JsResult<Vec<PropertyKey>> {
+        let id = vm.host_id(object.into());
+        let mut names: Vec<_> =
+            self.0.borrow().keys().filter(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).collect();
+        names.sort();
+        Ok(names.iter().map(|name| vm.key(name)).collect())
+    }
+}
+
+#[test]
+fn host_objects_intercept_properties() {
+    let mut vm = new_vm();
+    let class = Rc::new(Dataset(RefCell::default()));
+    let global = vm.global();
+    for (name, id) in [("one", 1), ("two", 2)] {
+        let object = vm.new_host_object(class.clone(), id, None, None);
+        let key = vm.key(name);
+        vm.set(global, key, object.into()).unwrap();
+    }
+    let source = "one.b = 1; one.a = 'x'; one[0] = 'i'; two.a = 'y'; delete one.b;
+        [one.a + two.a, 'b' in one, one.b === undefined, Object.keys(one), JSON.stringify(one), typeof one.toString, { ...two }.a]";
+    assert_eq!(run_in(&mut vm, source), "xy,false,true,0,a,{\"0\":\"i\",\"a\":\"x\"},function,y");
+    assert_eq!(class.0.borrow()[&(1, "a".to_owned())], "x");
+}
+
+#[test]
+fn array_buffers_share_memory_with_the_host() {
+    let mut vm = new_vm();
+    let bytes = Rc::new(RefCell::new(vec![1, 2, 3]));
+    let buffer = vm.new_array_buffer_over(Rc::clone(&bytes));
+    let (global, key) = (vm.global(), vm.key("memory"));
+    vm.set(global, key, buffer.into()).unwrap();
+    assert_eq!(run_in(&mut vm, "const view = new Uint8Array(memory); view[0] = 9; view.join()"), "9,2,3");
+    bytes.borrow_mut()[2] = 7;
+    assert_eq!(run_in(&mut vm, "view.join()"), "9,2,7");
+    assert!(run_in(&mut vm, "memory.transfer()").starts_with("throws TypeError"));
+}
+
+#[test]
+fn errors_nobody_caught_are_reported() {
+    let mut vm = new_vm();
+    let source = "function fail() { throw new TypeError('bad') }\nPromise.reject(new Error('lost')); Promise.reject(1).catch(() => {});\nfail()";
+    let Err(Error::Exception(error)) = vm.run_script(source, "app.js") else { panic!("should throw") };
+    let report = vm.describe_exception(error);
+    assert!(report.starts_with("TypeError: bad\n    at fail (app.js:1:25)\n    at app.js:3:1"), "{report}");
+    vm.run_jobs();
+    let lost: Vec<_> = vm.take_unhandled_rejections().into_iter().map(|e| vm.describe_exception(e)).collect();
+    assert_eq!(lost.len(), 1);
+    assert!(lost[0].starts_with("Error: lost\n    at app.js:2:16"), "{}", lost[0]);
+    let Err(Error::Exception(error)) = vm.run_script("let a = 1;\nlet b = ;", "bad.js") else {
+        panic!("should throw")
+    };
+    let report = vm.describe_exception(error);
+    assert!(report.starts_with("SyntaxError: Unexpected token ';'\n    at bad.js:2:9"), "{report}");
+}
+
+#[test]
+fn host_promises() {
+    let mut vm = new_vm();
+    let promise = vm.new_host_promise();
+    let handle = vm.persist(promise.into());
+    let (global, key) = (vm.global(), vm.key("loaded"));
+    vm.set(global, key, promise.into()).unwrap();
+    run_in(&mut vm, "var seen = 'waiting'; loaded.then(v => seen = v); 0");
+    assert_eq!(run_in(&mut vm, "seen"), "waiting");
+    let value = vm.new_string("done");
+    vm.settle_promise(promise, Ok(value));
+    vm.run_jobs();
+    assert_eq!(run_in(&mut vm, "seen"), "done");
+    vm.release(handle);
+}
+
+// Modules.
+
+struct Modules(HashMap<&'static str, &'static str>);
+
+impl Hooks for Modules {
+    fn resolve_module(&mut self, specifier: &str, _referrer: &str) -> Result<String, String> {
+        Ok(specifier.trim_start_matches("./").to_owned())
+    }
+
+    fn load_module(&mut self, address: &str, _kind: Option<&str>) -> ModuleSource {
+        match self.0.get(address) {
+            Some(&"later") => ModuleSource::Pending,
+            Some(text) => ModuleSource::Ready((*text).to_owned()),
+            None => ModuleSource::Failed(format!("no {address}")),
+        }
+    }
+}
+
+fn import(modules: &[(&'static str, &'static str)]) -> (Vm, String) {
+    let mut vm = Vm::new(Box::new(Modules(modules.iter().copied().collect())), Limits::default());
+    let result = vm.import("./main", "").map(Value::from);
+    vm.run_jobs();
+    let text = match result {
+        Ok(promise) if matches!(vm.promise_result(promise.as_object().unwrap()), Some(Ok(_))) => {
+            run_in(&mut vm, "globalThis.out")
+        }
+        Ok(promise) => text(&mut vm, promise),
+        Err(error) => format!("{error:?}"),
+    };
+    (vm, text)
+}
+
+#[test]
+fn modules_link_and_run() {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (
+            &[
+                (
+                    "main",
+                    "import d, { x as y, inc } from './a'; import * as ns from './a'; inc(); globalThis.out = [d, y, ns.x, Object.keys(ns)]",
+                ),
+                ("a", "export let x = 1; export const inc = () => x++; export default 'd'"),
+            ],
+            "d,2,2,default,inc,x",
+        ),
+        (
+            &[
+                ("main", "import { b } from './b'; export const a = () => 'a'; globalThis.out = b()"),
+                ("b", "import { a } from './main'; export function b() { return a() + 'b' }"),
+            ],
+            "ab",
+        ),
+        (
+            &[
+                ("main", "export * from './a'; const { v } = await import('./a'); globalThis.out = v"),
+                ("a", "export const v = await Promise.resolve(5)"),
+            ],
+            "5",
+        ),
+        (&[("main", "globalThis.out = [import.meta === import.meta, typeof this]")], "true,undefined"),
+        (
+            &[
+                ("main", "import data from './a' with { type: 'json' }; globalThis.out = data.x"),
+                ("a", "{\"x\": 3}"),
+            ],
+            "3",
+        ),
+        (
+            &[("main", "import { nope } from './a'"), ("a", "")],
+            "rejects SyntaxError: The module 'a' does not provide an export named 'nope'",
+        ),
+        (&[("main", "import './missing'")], "rejects TypeError: no missing"),
+        (&[("main", "await import('./a')"), ("a", "throw 1")], "rejects 1"),
+    ];
+    for (modules, expected) in cases {
+        assert_eq!(import(modules).1, *expected, "{}", modules[0].1);
+    }
+}
+
+#[test]
+fn modules_can_arrive_later() {
+    let (mut vm, _) = import(&[("main", "import { x } from './a'; globalThis.out = x"), ("a", "later")]);
+    assert_eq!(run_in(&mut vm, "globalThis.out"), "undefined");
+    vm.provide_module("a", None, ModuleSource::Ready("export const x = 'arrived'".to_owned()));
+    vm.run_jobs();
+    assert_eq!(run_in(&mut vm, "globalThis.out"), "arrived");
+}
+
+// Limits.
+
+struct Deadline(Instant);
+
+impl Hooks for Deadline {
+    fn should_interrupt(&mut self) -> bool {
+        Instant::now() > self.0
+    }
+}
+
+#[test]
+fn long_loops_are_interrupted() {
+    for source in [
+        "for (;;) {}",
+        "try { for (;;) {} } catch {} finally { for (;;) {} }",
+        "/(a+)+$/.test('a'.repeat(40) + 'b')",
+        "Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 1)",
+        "new Array(2 ** 32 - 1).join()",
+        "(function f() { Promise.resolve().then(f) })()",
+        "[...{ [Symbol.iterator]: () => ({ next: () => ({}) }) }]",
+        "9n ** (9n ** 9n)",
+    ] {
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let mut vm =
+            Vm::new(Box::new(Deadline(deadline)), Limits { heap_bytes: 256 << 20, ..Limits::default() });
+        let result = vm.run_script(source, "test.js");
+        vm.run_jobs();
+        assert!(deadline.elapsed() < Duration::from_secs(5), "{source} went on: {result:?}");
+    }
+}
+
+#[test]
+fn deep_recursion_is_a_range_error() {
+    for source in [
+        "(function f() { f() })()",
+        "const o = { get x() { return this.x } }; o.x",
+        "const o = { toString() { return `${this}` } }; String(o)",
+        "let p = {}; for (let i = 0; i < 1e5; i++) p = new Proxy(p, {}); p.x",
+        "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; JSON.stringify(a)",
+        "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; a.flat(Infinity).length; String(a)",
+        "eval('('.repeat(1e5))",
+        "eval('['.repeat(1e5) + ']'.repeat(1e5))",
+        "new RegExp('('.repeat(1e5) + ')'.repeat(1e5))",
+        "JSON.parse('['.repeat(1e5))",
+    ] {
+        let result = common::run(source);
+        assert!(
+            result.starts_with("throws RangeError") || result.starts_with("throws SyntaxError"),
+            "{source}: {result}"
+        );
+    }
+    // Catching it leaves a working runtime.
+    assert_eq!(
+        common::run("(function f() { try { f() } catch { return 1 } })(); [1, 2].map(x => x + 1).join()"),
+        "2,3"
+    );
+}
+
+#[test]
+fn memory_is_limited() {
+    for source in [
+        "let s = 'x'; for (;;) s += s",
+        "const a = []; for (;;) a.push([a])",
+        "const a = []; for (;;) a.push('x'.repeat(1e6) + a.length)",
+        "'x'.repeat(2 ** 30)",
+        "'abc'.padEnd(2 ** 31)",
+        "new Array(2 ** 32 - 1).fill(0)",
+    ] {
+        let mut vm = Vm::new(Box::new(NoHooks), Limits { heap_bytes: 32 << 20, ..Limits::default() });
+        let result = run_in(&mut vm, source);
+        assert!(result == "terminated" || result.starts_with("throws RangeError"), "{source}: {result}");
+    }
+}

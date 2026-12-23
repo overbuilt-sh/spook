@@ -1,0 +1,256 @@
+//! The standard library.
+
+mod common;
+use common::check;
+
+#[test]
+fn objects() {
+    check(&[
+        ("Object.keys({ b: 1, 1: 1, a: 1, 0: 1 })", "0,1,b,a"),
+        ("Object.entries(Object.fromEntries([['a', 1], ['b', 2]]))", "a,1,b,2"),
+        (
+            "'use strict'; Object.freeze([1]).push(2)",
+            "throws TypeError: Cannot add property 1, [object Array] is not extensible",
+        ),
+        ("const o = {}; Object.defineProperty(o, 'x', { get: () => 4 }); [o.x, JSON.stringify(o)]", "4,{}"),
+        ("Object.groupBy([1, 2, 3], x => x % 2 ? 'odd' : 'even').odd", "1,3"),
+        ("Object.is(-0, 0) || Object.is(NaN, NaN)", "true"),
+        ("({ __proto__: { x: 1 } }).x", "1"),
+        ("structuredClone", "throws ReferenceError: structuredClone is not defined"),
+    ]);
+}
+
+#[test]
+fn arrays() {
+    check(&[
+        ("[3, 1, 10, 2].sort()", "1,10,2,3"),
+        ("[3, 1, 10, 2].sort((a, b) => a - b)", "1,2,3,10"),
+        ("const a = [1, 2, 3, 4]; [a.splice(1, 2, 'x'), a]", "2,3,1,x,4"),
+        ("[1, [2, [3, [4]]]].flat(Infinity).length", "4"),
+        ("const a = []; a[5] = 1; [a.length, 3 in a, a.findLastIndex(x => x)]", "6,false,5"),
+        ("const a = [1, 2, 3]; a.length = 1; a", "1"),
+        ("[1, 2, 3].at(-1) + [1, 2, 3].indexOf(4)", "2"),
+        ("[...[1, 2, 3].toReversed(), ...[3, 1].toSorted(), ...[1, 2].with(0, 9)]", "3,2,1,1,3,9,2"),
+        ("Array.from({ length: 3 }, (_, i) => i * i)", "0,1,4"),
+        ("[[1, 2], [3]].reduce((a, b) => a.concat(b))", "1,2,3"),
+        ("Array.fromAsync([1, Promise.resolve(2)])", "1,2"),
+        ("new Array(-1)", "throws RangeError: Invalid array length"),
+        ("const a = [, 1]; [a.map(x => 2).length, 0 in a.map(x => 2)]", "2,false"),
+    ]);
+}
+
+#[test]
+fn strings() {
+    check(&[
+        ("'😀'.length + [...'😀'].length", "3"),
+        ("'abc'.at(-1) + 'abc'.slice(-2, -1) + 'abc'.substring(2, 0)", "cbab"),
+        ("'a-b-c'.replaceAll('-', (m, i) => i) + 'x'.padStart(3, 'ab')", "a1b3cabx"),
+        ("'a1b22'.split(/(\\d+)/)", "a,1,b,22,"),
+        ("'ΑΣ'.toLowerCase() + 'straße'.toUpperCase()", "αςSTRASSE"),
+        ("'\\u1E9B\\u0323'.normalize('NFKC')", "ṩ"),
+        ("['\\ud800'.isWellFormed(), '\\ud800'.toWellFormed() == '\\ufffd']", "false,true"),
+        ("['é', 'z', 'a'].sort((a, b) => a.localeCompare(b))", "a,é,z"),
+        ("' \\u00a0x\\n'.trim().length", "1"),
+        ("String.raw`\\n`.length", "2"),
+        ("let s = ''; for (let i = 0; i < 1e5; i++) s += 'é'; s.length", "100000"),
+    ]);
+}
+
+#[test]
+fn numbers_math_and_bigint() {
+    check(&[
+        (
+            "[1e21, 1e-7, 123456789012345680000, -0, 5e-324, 1.7976931348623157e308].map(String)",
+            "1e+21,1e-7,123456789012345680000,0,5e-324,1.7976931348623157e+308",
+        ),
+        (
+            "[(1.005).toFixed(2), (1e21).toFixed(1), (0.000001234).toExponential(2), (123.456).toPrecision(4)]",
+            "1.00,1e+21,1.23e-6,123.5",
+        ),
+        ("[(255).toString(16), (0.5).toString(2), (-7.25).toString(8)]", "ff,0.1,-7.2"),
+        (
+            "[parseInt('0x1fz'), parseInt('12px'), parseFloat('3.14abc'), Number(''), Number('1_0')]",
+            "31,12,3.14,0,NaN",
+        ),
+        (
+            "[Math.round(-0.5), Math.hypot(3, 4), Math.sign(-3), Math.clz32(1), Math.imul(0xffffffff, 5), Math.trunc(-1.7)]",
+            "0,5,-1,31,-5,-1",
+        ),
+        ("[BigInt.asUintN(8, 257n), BigInt.asIntN(8, 255n), BigInt('0xff')]", "1,-1,255"),
+        ("(2n ** 64n).toString(36)", "3w5e11264sgsg"),
+        (
+            "BigInt(1.5)",
+            "throws RangeError: The number cannot be converted to a BigInt because it is not an integer",
+        ),
+    ]);
+}
+
+#[test]
+fn json() {
+    check(&[
+        (
+            "JSON.stringify({ a: [1, 'x\\n\\ud800', null, undefined, () => 1], b: undefined, c: new Date(0), d: NaN })",
+            r#"{"a":[1,"x\n\ud800",null,null,null],"c":"1970-01-01T00:00:00.000Z","d":null}"#,
+        ),
+        (
+            "JSON.stringify({ a: [1, { b: 2 }], c: {} }, null, 1)",
+            "{\n \"a\": [\n  1,\n  {\n   \"b\": 2\n  }\n ],\n \"c\": {}\n}",
+        ),
+        (
+            "JSON.parse('{\"a\": [1, 2, {\"b\": \"\\\\u0041\"}]}', (k, v) => k === '0' ? v + 1 : v).a[2].b",
+            "A",
+        ),
+        ("const o = JSON.parse('{\"__proto__\": 1}'); Object.keys(o)", "__proto__"),
+        (
+            "const a = []; a.push(a); JSON.stringify(a)",
+            "throws TypeError: Converting circular structure to JSON",
+        ),
+        ("JSON.stringify({ toJSON() { return [this.x] }, x: 1 })", "[1]"),
+    ]);
+    for text in ["{a:1}", "[1,]", "01", "'a'", "\\\"\\n\\\"", "1 2", "", "nul"] {
+        let result = common::run(&format!("JSON.parse(\"{text}\")"));
+        assert!(result.starts_with("throws SyntaxError"), "{text}: {result}");
+    }
+}
+
+#[test]
+fn collections_and_weak_references() {
+    check(&[
+        ("const m = new Map([[NaN, 1], [0, 2]]); [m.get(NaN), m.get(-0), m.size]", "1,2,2"),
+        (
+            "const s = new Set([1, 2, 3]); const r = []; for (const x of s) { r.push(x); if (x < 3) s.delete(x + 1); if (x == 1) s.add(9) } r",
+            "1,3,9",
+        ),
+        (
+            "[...new Set([1, 2, 3]).intersection(new Set([2, 3, 4])), ...new Set([1]).union(new Set([2]))]",
+            "2,3,1,2",
+        ),
+        ("Map.groupBy([1, 2, 3], x => x % 2).get(1)", "1,3"),
+        (
+            "const k = {}; const w = new WeakMap([[k, 1]]); [w.get(k), w.has({}), new WeakRef(k).deref() === k]",
+            "1,false,true",
+        ),
+        ("new WeakSet([1])", "throws TypeError: Invalid value used as weak key: 1"),
+    ]);
+}
+
+#[test]
+fn regular_expressions() {
+    check(&[
+        ("'2024-05-06'.replace(/(?<y>\\d+)-(?<m>\\d+)-(?<d>\\d+)/, '$<d>/$<m>/$1')", "06/05/2024"),
+        ("/(?<=\\$)\\d+(?!\\d|\\.)/.exec('a$42 $7.5')[0]", "42"),
+        ("[...'aBcB'.matchAll(/b/gi)].map(m => m.index)", "1,3"),
+        ("/^.$/u.test('😀') + '|' + /^.$/.test('😀')", "true|false"),
+        ("/\\p{Script=Greek}+/u.exec('abc αβγ')[0]", "αβγ"),
+        ("/[\\p{L}--[a-z]]/v.exec('abÇ')[0]", "Ç"),
+        ("/^\\p{RGI_Emoji}$/v.test('👩‍👩‍👧')", "true"),
+        ("/(a*)*b/.test('aaaaaaaaaaaaaaaaaaaab')", "true"),
+        ("/(?:(a)|b)*/.exec('ab')[1] === undefined", "true"),
+        ("const r = /a/y; [r.test('ba'), r.lastIndex = 1, r.test('ba'), r.lastIndex]", "false,1,true,2"),
+        ("/a(?<n>b)/d.exec('xab').indices.groups.n", "2,3"),
+        ("/(?i:A)b/.test('ab') + '|' + /(?i:A)b/.test('aB')", "true|false"),
+        ("/\\bfoo\\b/.source + /x/gimsuy.flags", "\\bfoo\\bgimsuy"),
+        ("RegExp('[')", "throws SyntaxError: Invalid regular expression: /[/: Unterminated character class"),
+        ("'x'.replace(/x/, '$&$`$\\'$$')", "x$"),
+    ]);
+}
+
+#[test]
+fn dates() {
+    check(&[
+        ("new Date(Date.UTC(2024, 1, 29, 12)).toISOString()", "2024-02-29T12:00:00.000Z"),
+        (
+            "[Date.parse('2024-01-01'), Date.parse('Thu, 01 Jan 1970 00:00:01 GMT'), Date.parse('x')]",
+            "1704067200000,1000,NaN",
+        ),
+        ("const d = new Date(2024, 0, 31); d.setMonth(1); [d.getMonth(), d.getDate()]", "2,2"),
+        ("new Date(NaN).toISOString()", "throws RangeError: Invalid time value"),
+        ("new Date(8.64e15 + 1).getTime()", "NaN"),
+    ]);
+}
+
+#[test]
+fn promises() {
+    check(&[
+        ("Promise.all([1, Promise.resolve(2)])", "1,2"),
+        ("Promise.allSettled([Promise.reject(1), 2]).then(r => r.map(x => x.status))", "rejected,fulfilled"),
+        ("Promise.any([Promise.reject(1)]).catch(e => e.constructor.name + e.errors)", "AggregateError1"),
+        ("Promise.race([new Promise(() => {}), Promise.resolve(3)])", "3"),
+        ("Promise.reject(1).finally(() => 2)", "rejects 1"),
+        (
+            "const { promise, resolve } = Promise.withResolvers(); resolve({ then(f) { f('t') } }); promise",
+            "t",
+        ),
+        (
+            "const p = Promise.resolve().then(() => p); p",
+            "rejects TypeError: Chaining cycle detected for promise #<Promise>",
+        ),
+    ]);
+}
+
+#[test]
+fn proxies_symbols_and_iterators() {
+    check(&[
+        (
+            "const p = new Proxy({}, { get: (t, k) => k, has: () => true, ownKeys: () => ['z'], getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true }) }); [p.foo, 'x' in p, Object.keys(p)]",
+            "foo,true,z",
+        ),
+        (
+            "new Proxy(Object.freeze({ a: 1 }), { get: () => 2 }).a",
+            "throws TypeError: 'get' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        (
+            "const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); proxy.x",
+            "throws TypeError: Cannot perform 'get' on a proxy that has been revoked",
+        ),
+        ("Reflect.construct(function () { this.t = new.target }, [], Array).t === Array", "true"),
+        ("[1, 2, 3, 4].values().filter(x => x % 2).map(x => x * 2).toArray()", "2,6"),
+        (
+            "[Symbol.for('a') === Symbol.for('a'), Symbol('d').description, `${String(Symbol('q'))}`]",
+            "true,d,Symbol(q)",
+        ),
+        ("`${Symbol()}`", "throws TypeError: Cannot convert a Symbol value to a string"),
+        ("({ [Symbol.toPrimitive]: h => h }) + '' + +{ [Symbol.toPrimitive]: h => 4 }", "default4"),
+    ]);
+}
+
+#[test]
+fn typed_arrays_and_buffers() {
+    check(&[
+        (
+            "const b = new ArrayBuffer(8); new DataView(b).setInt16(1, -2); new Uint8Array(b)",
+            "0,255,254,0,0,0,0,0",
+        ),
+        (
+            "[new Uint8Array([-1, 256, 1.9]), new Uint8ClampedArray([-1, 256, 1.5]), new Float32Array([0.1])[0]]",
+            "255,0,1,0,255,2,0.10000000149011612",
+        ),
+        ("const a = new Int32Array([3, 1, 2]); a.sort(); a.subarray(1).fill(9); a", "1,9,9"),
+        (
+            "const b = new ArrayBuffer(4, { maxByteLength: 8 }); const a = new Uint8Array(b); b.resize(6); a.length",
+            "6",
+        ),
+        (
+            "const b = new ArrayBuffer(4); const c = b.transfer(); [b.detached, c.byteLength, new Uint8Array(c).length]",
+            "true,4,4",
+        ),
+        ("new BigInt64Array([2n ** 63n])[0]", "-9223372036854775808"),
+        ("Uint8Array.fromBase64('AQID').toHex()", "010203"),
+        ("new Uint8Array(2 ** 53)", "throws RangeError: Invalid index or length"),
+    ]);
+}
+
+#[test]
+fn errors_and_globals() {
+    check(&[
+        ("new Error('m', { cause: 1 }).cause", "1"),
+        (
+            "function a() { b() } function b() { throw new Error('x') } try { a() } catch (e) { e.stack.split('\\n').length >= 3 && /at b .*test.js:1:\\d+/.test(e.stack) }",
+            "true",
+        ),
+        ("[encodeURIComponent('a b&ü'), decodeURI('%41%2F'), escape('ü')]", "a%20b%26%C3%BC,A%2F,%FC"),
+        ("decodeURIComponent('%')", "throws URIError: URI malformed"),
+        ("[isNaN('x'), isFinite('1'), globalThis === this]", "true,true,true"),
+        ("new Function('a', 'b', 'return a + b')(1, 2)", "3"),
+    ]);
+}
