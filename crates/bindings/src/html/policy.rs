@@ -1,0 +1,382 @@
+//! Holds documents to the policies they come with, and tells them what those
+//! did not allow: <https://w3c.github.io/webappsec-csp/#report-violation>
+
+use super::reporting::{self, Entry};
+use crate::dom::{events, mutation};
+use crate::embedder::{Policies, ReferrerPolicy, Request};
+use crate::webidl::{Cx, world_of};
+use crate::window::Window;
+use crate::world::World;
+use spook_dom::{Document, NodeId};
+use spook_js::{CodeFrom, JsResult, Value, Vm};
+use spook_net::policies::{Cause, Inline, Violation, reported};
+use std::rc::Rc;
+use url::Url;
+
+/// Who is about to do something: an element, or the script that runs.
+pub fn cause(cx: &Cx, node: Option<NodeId>) -> Cause {
+    let element = node.map(NodeId::to_bits);
+    let (file, line, column) = cx.vm.position().unwrap_or_default();
+    Cause { element, file, line, column }
+}
+
+/// Decides whether a script may make code of text:
+/// <https://w3c.github.io/webappsec-csp/#can-compile-strings>
+pub fn guard_code(vm: &mut Vm, arguments: &mut [Value], from: CodeFrom) -> JsResult<()> {
+    let Some(world) = world_of(vm) else { return Ok(()) };
+    let mut cx = Cx::new(vm, &world);
+    if !world.info(cx.window().document.get()).policies().has_csp() {
+        return Ok(());
+    }
+    let text = match from {
+        CodeFrom::Eval => match arguments.first() {
+            Some(text @ Value::String(_)) => cx.text(*text)?,
+            _ => return Ok(()),
+        },
+        CodeFrom::Function(start) => {
+            let mut parts = Vec::new();
+            for argument in arguments.iter_mut() {
+                let text = cx.vm.to_js_string(*argument)?;
+                *argument = cx.vm.new_js_string(text);
+                cx.hold(&[*argument]);
+                parts.push(cx.text(*argument)?);
+            }
+            let body = parts.pop().unwrap_or_default();
+            format!("{start} anonymous({}\n) {{\n{body}\n}}", parts.join(","))
+        }
+    };
+    if allows_eval(&cx, &text) {
+        Ok(())
+    } else {
+        cx.vm.throw_eval("The policy of this page does not allow to make code of text")
+    }
+}
+
+pub fn allows_eval(cx: &Cx, text: &str) -> bool {
+    let policies = cx.world.info(cx.window().document.get()).policies();
+    !policies.has_csp() || policies.allows_eval(text, false, &cause(cx, None))
+}
+
+/// Fills a request with what an element says about it.
+pub fn describe(cx: &Cx, node: NodeId, request: &mut Request) {
+    request.cause = cause(cx, None);
+    let document = cx.world.document.borrow();
+    let Some(element) = document.element(node) else { return };
+    let policy = element.attr("referrerpolicy").and_then(ReferrerPolicy::from_name);
+    request.referrer_policy = policy.unwrap_or_default();
+    if matches!(element.name.as_str(), "script" | "link") {
+        element.nonce().clone_into(&mut request.nonce);
+        element.attr("integrity").unwrap_or("").clone_into(&mut request.integrity);
+    }
+}
+
+/// Takes in the policy that a `<meta>` names, if it does.
+pub fn read_meta(document: &Document, node: NodeId, url: &Url, policies: &Policies) {
+    let Some(element) = document.element(node).filter(|element| element.is_html("meta")) else { return };
+    let Some(content) = element.attr("content") else { return };
+    let is = |name: &str, value: &str| element.attr(name).is_some_and(|v| v.eq_ignore_ascii_case(value));
+    let in_head = document
+        .parent(node)
+        .and_then(|parent| document.element(parent))
+        .is_some_and(|parent| parent.is_html("head"));
+    if is("http-equiv", "content-security-policy") && in_head {
+        policies.add_meta(content, url);
+    }
+    if is("name", "referrer")
+        && let Some(policy) = ReferrerPolicy::from_meta(content)
+    {
+        policies.set_referrer(policy);
+    }
+}
+
+fn meta(cx: &Cx, node: NodeId) {
+    let info = cx.world.info(node);
+    read_meta(&cx.world.document.borrow(), node, &info.client(), &info.policies());
+}
+
+/// Looks at elements that the parser added.
+pub fn find_new(cx: &mut Cx, document: NodeId) {
+    let Some(window) = cx.world.window_for(document) else { return };
+    let policies = cx.world.info(document).policies();
+    let find = |matters: &dyn Fn(&spook_dom::Element) -> bool| -> Vec<NodeId> {
+        let tree = cx.world.document.borrow();
+        let mut examined = window.scripts.examined.borrow_mut();
+        let found = tree.descendants(document).filter(|n| tree.element(*n).is_some_and(matters));
+        found.filter(|n| examined.insert(*n)).collect()
+    };
+    for node in find(&|e| e.is_html("meta") || e.is_html("base")) {
+        if super::html_name(cx, node) == "meta" { meta(cx, node) } else { base_changed(cx, node) }
+    }
+    if !policies.has_csp() {
+        return;
+    }
+    let nodes = find(&|e| {
+        let matters = |name: &str| name.starts_with("on") || matches!(name, "style" | "nonce");
+        e.attributes.iter().any(|a| matters(&a.name))
+    });
+    for node in nodes {
+        let attributes = cx.world.document.borrow().element(node).map(|e| e.attributes.clone());
+        for attribute in attributes.unwrap_or_default() {
+            match attribute.name.as_str() {
+                "style" => check_style(cx, node, &attribute.value),
+                name => {
+                    if name.strip_prefix("on").is_some_and(super::handlers::is_handler) {
+                        policies.allows_inline(
+                            Inline::ScriptAttribute,
+                            "",
+                            &attribute.value,
+                            &cause(cx, Some(node)),
+                        );
+                    }
+                }
+            }
+        }
+        hide_nonce(cx, node);
+    }
+}
+
+/// Whether the text of a handler may run, without telling anyone.
+pub fn allows_handler(cx: &Cx, node: NodeId, text: &str) -> bool {
+    cx.world.info(node).policies().would_allow_inline(Inline::ScriptAttribute, "", text)
+}
+
+/// Asks about something in the document that is about to run or apply.
+pub fn allows_inline(cx: &Cx, node: NodeId, kind: Inline, text: &str) -> bool {
+    let nonce = {
+        let document = cx.world.document.borrow();
+        document.element(node).filter(|e| is_nonceable(e)).map(|e| e.nonce().to_owned())
+    };
+    let policies = cx.world.info(node).policies();
+    !policies.has_csp()
+        || policies.allows_inline(kind, &nonce.unwrap_or_default(), text, &cause(cx, Some(node)))
+}
+
+/// A nonce does not count on elements that look as if somebody put them around
+/// another one's: <https://w3c.github.io/webappsec-csp/#is-element-nonceable>
+fn is_nonceable(element: &spook_dom::Element) -> bool {
+    let is_suspicious = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["<script", "<style", "<link"].iter().any(|start| text.contains(start))
+    };
+    element.name != "script"
+        || !element.extra.as_ref().is_some_and(|extra| extra.had_duplicates)
+            && !element.attributes.iter().any(|a| is_suspicious(&a.name) || is_suspicious(&a.value))
+}
+
+fn check_style(cx: &mut Cx, node: NodeId, text: &str) {
+    let is_blocked = !allows_inline(cx, node, Inline::StyleAttribute, text);
+    let mut document = cx.world.document.borrow_mut();
+    let was_blocked = document
+        .element(node)
+        .and_then(|element| element.extra.as_ref())
+        .is_some_and(|extra| extra.has_blocked_style);
+    if is_blocked != was_blocked
+        && let Some(element) = document.element_mut(node)
+    {
+        element.extra_mut().has_blocked_style = is_blocked;
+    }
+}
+
+/// Keeps the nonce from style sheets and others that can only read attributes:
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#nonce-attributes>
+fn hide_nonce(cx: &mut Cx, node: NodeId) {
+    if !cx.world.info(node).policies().has_header_csp() {
+        return;
+    }
+    let nonce = mutation::attr(cx, node, "nonce").filter(|nonce| !nonce.is_empty());
+    if let Some(nonce) = nonce {
+        mutation::set_attr(cx, node, "nonce", "");
+        if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+            element.extra_mut().nonce = Some(nonce);
+        }
+    }
+}
+
+/// An element was put into a document by a script.
+pub fn connected(cx: &mut Cx, node: NodeId) {
+    match super::html_name(cx, node).as_str() {
+        "meta" => meta(cx, node),
+        "base" => base_changed(cx, node),
+        _ => {}
+    }
+    hide_nonce(cx, node);
+}
+
+fn base_changed(cx: &Cx, node: NodeId) {
+    let info = cx.world.info(node);
+    let base = mutation::attr(cx, node, "href").and_then(|href| info.fallback_base().join(&href).ok());
+    if let Some(base) = base {
+        info.policies().allows_base(&base);
+    }
+}
+
+pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str>) {
+    match name {
+        "content" | "name" | "http-equiv" if super::is_shown(cx, node) => meta(cx, node),
+        "href" if super::html_name(cx, node) == "base" && super::is_shown(cx, node) => base_changed(cx, node),
+        "nonce" => {
+            let mut document = cx.world.document.borrow_mut();
+            if document.element(node).is_some_and(|e| e.extra.as_ref().is_some_and(|x| x.nonce.is_some()))
+                && let Some(element) = document.element_mut(node)
+            {
+                element.extra_mut().nonce = None;
+            }
+        }
+        // Scripts may still change single properties.
+        "style" if !cx.world.is_styling.get() => check_style(cx, node, new.unwrap_or("")),
+        "style" => {
+            if let Some(extra) =
+                cx.world.document.borrow_mut().element_mut(node).and_then(|e| e.extra.as_deref_mut())
+            {
+                extra.has_blocked_style = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Queues what the policies of all windows did not allow since the last time.
+pub fn collect(world: &Rc<World>) {
+    for window in world.open_windows() {
+        for violation in world.info(window.document.get()).policies().violations() {
+            let target = window.clone();
+            world.queue_for(Some(&window), Vec::new(), move |cx, _| tell(cx, &target, &violation));
+        }
+    }
+}
+
+fn tell(cx: &mut Cx, window: &Rc<Window>, violation: &Violation) {
+    let document = window.document.get();
+    let entries = describe_violation(cx, window, violation);
+    let values: Vec<(&'static str, Value)> = {
+        let names = [
+            ("documentURI", "documentURL"),
+            ("referrer", "referrer"),
+            ("blockedURI", "blockedURL"),
+            ("violatedDirective", "effectiveDirective"),
+            ("effectiveDirective", "effectiveDirective"),
+            ("originalPolicy", "originalPolicy"),
+            ("sourceFile", "sourceFile"),
+            ("sample", "sample"),
+            ("disposition", "disposition"),
+            ("statusCode", "statusCode"),
+            ("lineNumber", "lineNumber"),
+            ("columnNumber", "columnNumber"),
+        ];
+        let find = |key: &str| entries.iter().find(|(name, _)| *name == key).map(|(_, entry)| entry);
+        names
+            .iter()
+            .map(|(name, key)| {
+                let value = match find(key) {
+                    Some(Entry::Text(text)) => cx.vm.new_string(text),
+                    Some(Entry::Number(number)) => (*number).into(),
+                    Some(Entry::Nothing) | None if key.ends_with("Number") => 0.0.into(),
+                    Some(Entry::Nothing) | None => cx.vm.new_string(""),
+                };
+                (*name, value)
+            })
+            .collect()
+    };
+    let element = violation.cause.element.map(NodeId::from_bits).filter(|node| {
+        let tree = cx.world.document.borrow();
+        tree.contains(*node) && tree.shadow_including_root(*node) == document
+    });
+    let target =
+        if cx.world.is_worker() { Ok(window.this.into()) } else { cx.wrap(element.unwrap_or(document)) };
+    let event = events::create(
+        cx,
+        "SecurityPolicyViolationEvent",
+        "securitypolicyviolation",
+        [true, false, true],
+        &values,
+    );
+    if let Ok(target) = target {
+        events::dispatch(cx, target, event);
+    }
+    let info = cx.world.info(document);
+    let client = info.client();
+    send(cx, &info.policies(), &client, Some(&client), violation, entries);
+}
+
+type Entries = Vec<(&'static str, Entry)>;
+
+fn describe_violation(cx: &Cx, window: &Window, violation: &Violation) -> Entries {
+    let info = cx.world.info(window.document.get());
+    let referrer = info.referrer.borrow().clone();
+    entries(&info.client(), &referrer, info.policies().status(), violation)
+}
+
+fn entries(url: &Url, referrer: &str, status: u16, violation: &Violation) -> Entries {
+    let text = |text: &str| Entry::Text(text.to_owned());
+    let cause = &violation.cause;
+    let file = Url::parse(&cause.file).ok().map(|file| reported(&file));
+    let number = |number: u32| if file.is_some() { Entry::Number(number.into()) } else { Entry::Nothing };
+    vec![
+        ("documentURL", Entry::Text(reported(url))),
+        ("referrer", Entry::Text(Url::parse(referrer).map(|url| reported(&url)).unwrap_or_default())),
+        ("blockedURL", text(&violation.blocked)),
+        ("effectiveDirective", text(violation.directive)),
+        ("originalPolicy", text(&violation.policy)),
+        ("sourceFile", file.clone().map_or(Entry::Nothing, Entry::Text)),
+        ("sample", text(&violation.sample)),
+        ("disposition", text(if violation.reports_only { "report" } else { "enforce" })),
+        ("statusCode", Entry::Number(status.into())),
+        ("lineNumber", number(cause.line)),
+        ("columnNumber", number(cause.column)),
+    ]
+}
+
+/// Reports for a document that is not shown because of its own policy.
+/// What is around it does not get to know more than that.
+pub fn report_unshown(cx: &mut Cx, policies: &Policies, url: &Url) {
+    for violation in policies.violations() {
+        let entries = entries(url, "", policies.status(), &violation);
+        send(cx, policies, url, None, &violation, entries);
+    }
+}
+
+/// Sends a violation to where its policy says. `client` is the document that
+/// may know of it.
+fn send(
+    cx: &mut Cx,
+    policies: &Policies,
+    url: &Url,
+    client: Option<&Url>,
+    violation: &Violation,
+    entries: Entries,
+) {
+    if violation.report_to.is_none() {
+        let names = [
+            ("document-uri", "documentURL"),
+            ("referrer", "referrer"),
+            ("violated-directive", "effectiveDirective"),
+            ("effective-directive", "effectiveDirective"),
+            ("original-policy", "originalPolicy"),
+            ("disposition", "disposition"),
+            ("blocked-uri", "blockedURL"),
+            ("status-code", "statusCode"),
+            ("script-sample", "sample"),
+            ("source-file", "sourceFile"),
+            ("line-number", "lineNumber"),
+            ("column-number", "columnNumber"),
+        ];
+        let old: Entries = names
+            .iter()
+            .filter_map(|(name, key)| {
+                Some((*name, entries.iter().find(|(known, _)| known == key)?.1.clone()))
+            })
+            .filter(|(_, entry)| *entry != Entry::Nothing)
+            .collect();
+        let body = format!("{{\"csp-report\":{}}}", reporting::to_json(&old));
+        for address in &violation.report_uris {
+            if let Ok(target) = url.join(address) {
+                reporting::post(cx, target, url, client, "application/csp-report", body.clone());
+            }
+        }
+    }
+    let endpoint = violation.report_to.as_deref();
+    reporting::send(cx, policies, url, client, "csp-violation", endpoint, &entries);
+    if client.is_some() {
+        reporting::tell(cx, url, "csp-violation", entries);
+    }
+}

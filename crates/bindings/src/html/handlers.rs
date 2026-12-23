@@ -6,6 +6,7 @@ use crate::webidl::{Cx, Listener, Platform};
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value, Vm};
+use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -131,6 +132,10 @@ pub const WINDOW_HANDLERS: &[Member] = &[
     Handler("onunload"),
 ];
 
+pub fn is_handler(kind: &str) -> bool {
+    is_known(kind, GLOBAL_HANDLERS) || is_known(kind, WINDOW_HANDLERS)
+}
+
 fn is_known(kind: &str, list: &[Member]) -> bool {
     list.iter().any(|member| matches!(member, Handler(name) if name[2..] == *kind))
 }
@@ -221,7 +226,7 @@ pub fn add_from_attributes(world: &Rc<World>, vm: &mut Vm, node: NodeId, object:
     let mut cx = Cx::new(vm, world);
     cx.this = object.into();
     for (kind, source) in found {
-        if is_known(&kind, GLOBAL_HANDLERS) || is_known(&kind, WINDOW_HANDLERS) {
+        if is_handler(&kind) && super::policy::allows_handler(&cx, node, &source) {
             set_source(&cx, &kind, Some(&source));
         }
     }
@@ -251,6 +256,11 @@ pub fn find_body(cx: &mut Cx, document: NodeId) {
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, kind: &str, value: Option<&str>) {
+    if is_handler(kind)
+        && value.is_some_and(|text| !super::policy::allows_inline(cx, node, Inline::ScriptAttribute, text))
+    {
+        return;
+    }
     // The object reads the attributes when it is made.
     let Some(object) = cx.world.wrapper(node) else {
         if matches!(super::html_name(cx, node).as_str(), "body" | "frameset") && goes_to_window(kind) {
@@ -275,7 +285,7 @@ fn callback(cx: &mut Cx, listener: &Listener, element: Value) -> Value {
         None => element.as_object().and_then(|object| cx.world.window_by(cx.vm, object)),
     };
     let window = window.unwrap_or_else(|| cx.window());
-    if !window.scripting {
+    if !window.scripts_run() {
         return Value::Null;
     }
     cx.in_realm(window.realm, |cx| compile(cx, listener, element, node))

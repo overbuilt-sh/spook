@@ -1,8 +1,9 @@
 //! Running the scripts of a document while it is parsed:
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
+use super::policy;
 use crate::dom::{events, mutation};
-use crate::embedder::{Mode, Request, Response};
+use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
@@ -10,6 +11,7 @@ use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
 use spook_js::{ModuleSource, Value};
+use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -54,6 +56,11 @@ struct Script {
     source: RefCell<Source>,
     /// Whether a module is on its way or has run.
     imported: Cell<bool>,
+    /// How many modules had failed to load before.
+    failures: Cell<u32>,
+    /// Whether it, or something it imports, could not be loaded.
+    has_failed: Cell<bool>,
+    options: Options,
     /// Whether this must not replace the document by writing to it.
     is_async: bool,
 }
@@ -81,9 +88,42 @@ pub struct Scripts {
     /// they are on the way.
     preloaded: RefCell<HashMap<String, Option<Result<String, String>>>>,
     failed: RefCell<HashSet<String>>,
+    failures: Cell<u32>,
     import_map: RefCell<ImportMap>,
+    /// How the modules that a script imports are loaded, by its address.
+    options: RefCell<HashMap<String, Options>>,
+    /// The script that first imported a module.
+    importers: RefCell<HashMap<String, String>>,
+    /// Elements that the parser added, whose policies were looked at.
+    pub examined: RefCell<HashSet<NodeId>>,
+    /// Elements that the parser added, whose loads were looked at.
+    watched: RefCell<HashSet<NodeId>>,
     /// Scripts whose `async` attribute was set to false.
     pub in_order: RefCell<HashSet<NodeId>>,
+}
+
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#script-fetch-options>
+#[derive(Clone, Default)]
+pub struct Options {
+    nonce: String,
+    integrity: String,
+    credentials: Option<Credentials>,
+    referrer_policy: ReferrerPolicy,
+    is_from_parser: bool,
+}
+
+impl Options {
+    pub fn of(cx: &Cx, node: NodeId, is_from_parser: bool) -> Self {
+        let mut request = Request::get(cx.world.info(node).client(), None);
+        policy::describe(cx, node, &mut request);
+        Self {
+            nonce: request.nonce,
+            integrity: request.integrity,
+            credentials: mutation::attr(cx, node, "crossorigin").as_deref().map(credentials),
+            referrer_policy: request.referrer_policy,
+            is_from_parser,
+        }
+    }
 }
 
 type Specifiers = Vec<(String, Option<Url>)>;
@@ -106,6 +146,14 @@ impl Scripts {
 
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier>
     pub fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        let address = self.find(specifier, referrer)?;
+        if address != referrer {
+            self.importers.borrow_mut().entry(address.clone()).or_insert_with(|| referrer.to_owned());
+        }
+        Ok(address)
+    }
+
+    fn find(&self, specifier: &str, referrer: &str) -> Result<String, String> {
         let base = Url::parse(referrer).ok();
         let is_relative = ["/", "./", "../"].iter().any(|start| specifier.starts_with(start));
         let url = if is_relative {
@@ -145,6 +193,7 @@ impl Scripts {
             Some(Some(Ok(source))) => ModuleSource::Ready(source),
             Some(Some(Err(error))) => {
                 self.failed.borrow_mut().insert(address.to_owned());
+                self.failures.set(self.failures.get() + 1);
                 ModuleSource::Failed(error)
             }
             Some(None) => {
@@ -159,6 +208,36 @@ impl Scripts {
                 ModuleSource::Pending
             }
         }
+    }
+
+    /// How to load a module, and from where the request comes.
+    fn options_for(&self, address: &str, request: &mut Request) -> Options {
+        let importer = self.importers.borrow().get(address).cloned();
+        let all = self.options.borrow();
+        if let Some(own) = all.get(address) {
+            return own.clone();
+        }
+        let Some(importer) = importer else { return Options::default() };
+        let options = all.get(&importer).cloned().unwrap_or_default();
+        if let Ok(importer) = Url::parse(&importer) {
+            request.referrer = Some(importer);
+        }
+        let options = Options { integrity: String::new(), ..options };
+        drop(all);
+        self.options.borrow_mut().insert(address.to_owned(), options.clone());
+        options
+    }
+
+    /// What a module imports is loaded as its answer and options say.
+    fn answered(&self, address: &str, response: &Response) {
+        let mut all = self.options.borrow_mut();
+        let mut options = all.get(address).cloned().unwrap_or_default();
+        let policy = response.policies().referrer();
+        if policy != ReferrerPolicy::Unset {
+            options.referrer_policy = policy;
+        }
+        options.integrity.clear();
+        all.insert(response.url.to_string(), options);
     }
 
     /// Runs nothing more, as the document is gone.
@@ -229,7 +308,7 @@ pub fn is_javascript(kind: &str) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>
 pub fn prepare(cx: &mut Cx, node: NodeId) {
-    if let Some(window) = cx.world.window_for(node).filter(|w| w.scripting) {
+    if let Some(window) = cx.world.window_for(node).filter(|w| w.scripts_run()) {
         cx.in_realm(window.realm, |cx| prepare_here(cx, node));
     }
 }
@@ -263,7 +342,6 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     let force_async = !parser_inserted && !scripts.in_order.borrow().contains(&node);
     let has_defer = attr("defer").is_some();
     let no_module = attr("nomodule").is_some();
-    let cross_origin = attr("crossorigin");
     let for_other_event = attr("for").zip(attr("event")).is_some_and(|(target, event)| {
         !target.trim().eq_ignore_ascii_case("window")
             || !matches!(event.trim().to_ascii_lowercase().as_str(), "onload" | "onload()")
@@ -273,10 +351,18 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         extra.already_started = true;
         extra.parser_inserted = false;
     }
-    if (no_module || for_other_event) && !is_module && !is_map {
+    if no_module && !is_module && !is_map {
+        return;
+    }
+    let inline = if parser_inserted { Inline::Script } else { Inline::InsertedScript };
+    if source.is_none() && !policy::allows_inline(cx, node, inline, &text) {
+        return;
+    }
+    if for_other_event && !is_module && !is_map {
         return;
     }
     let base = cx.world.base_url(node);
+    let options = Options::of(cx, node, parser_inserted);
     if is_map {
         if source.is_none() {
             add_import_map(cx, &text, &base);
@@ -292,6 +378,9 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
             None => Source::Ready(text, base.to_string()),
         }),
         imported: Cell::new(false),
+        failures: Cell::default(),
+        has_failed: Cell::default(),
+        options: options.clone(),
         is_async: source.is_some() && (is_async || force_async || has_defer),
     });
     if let Some(source) = &source {
@@ -304,9 +393,9 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         };
         if is_module {
             *script.source.borrow_mut() = Source::Ready(String::new(), url.to_string());
-            preload_module(cx, &url);
+            preload_module(cx, &url, options);
         } else {
-            load(cx, script.clone(), url, cross_origin.as_deref());
+            load(cx, script.clone(), url);
         }
     }
     if is_module || source.is_some() {
@@ -327,16 +416,15 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     }
 }
 
-fn load(cx: &Cx, script: Rc<Script>, url: Url, cross_origin: Option<&str>) {
+fn load(cx: &Cx, script: Rc<Script>, url: Url) {
     let client = cx.world.info(script.node).client();
     let mut request = Request::get(url, client);
-    if let Some(cross_origin) = cross_origin {
+    policy::describe(cx, script.node, &mut request);
+    request.destination = Destination::Script;
+    request.is_from_parser = script.options.is_from_parser;
+    if let Some(credentials) = script.options.credentials {
         request.mode = Mode::Cors;
-        request.credentials = if cross_origin.eq_ignore_ascii_case("use-credentials") {
-            crate::embedder::Credentials::Include
-        } else {
-            crate::embedder::Credentials::SameOrigin
-        };
+        request.credentials = credentials;
     }
     let charset = mutation::attr(cx, script.node, "charset").and_then(|label| Encoding::from_label(&label));
     let encoding = charset.unwrap_or_else(|| cx.world.info(script.node).encoding.get());
@@ -373,6 +461,7 @@ fn run(cx: &mut Cx, script: &Script) {
         crate::dom::shadow::host_of(&document, document.root_of(script.node)).is_some()
     };
     let scripts = &window.scripts;
+    scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
     let outer = scripts.current.replace((!in_shadow).then_some(script.node));
     let could_write = scripts.no_writing.replace(script.is_async);
     let result = cx.vm.in_realm(window.realm, |vm| vm.run_script(&text, &address));
@@ -386,7 +475,7 @@ fn run(cx: &mut Cx, script: &Script) {
 }
 
 /// Lets a script get as far as it can. Returns whether it is finished.
-fn advance(cx: &mut Cx, script: &Script) -> bool {
+fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
     if !script.is_module {
         if matches!(*script.source.borrow(), Source::Loading) {
             return false;
@@ -400,11 +489,13 @@ fn advance(cx: &mut Cx, script: &Script) -> bool {
     };
     let Some(window) = cx.world.window_for(script.node) else { return true };
     if !script.imported.replace(true) {
+        script.failures.set(window.scripts.failures.get());
+        window.scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
         let result = cx.vm.in_realm(window.realm, |vm| {
             if script.is_external { vm.import(&address, &address) } else { vm.import_source(&text, &address) }
         });
         match result {
-            Ok(promise) => watch(cx, promise),
+            Ok(promise) => watch(cx, promise, script.clone()),
             Err(error) => _ = cx.check(Err(error)),
         }
         cx.checkpoint_if_done();
@@ -413,19 +504,25 @@ fn advance(cx: &mut Cx, script: &Script) -> bool {
     if cx.window().scripts.modules_loading.get() > 0 {
         return false;
     }
-    if script.is_external {
-        let failed = cx.window().scripts.failed.borrow().contains(&address);
-        events::fire_at(cx, script.node, if failed { "error" } else { "load" }, false, false);
+    let has_failed = script.has_failed.get();
+    if script.is_external || has_failed {
+        events::fire_at(cx, script.node, if has_failed { "error" } else { "load" }, false, false);
     }
     true
 }
 
 /// Reports what a module throws.
-fn watch(cx: &mut Cx, promise: spook_js::ObjectId) {
-    let report = cx.vm.new_function_from("", 1, |vm, call| {
+fn watch(cx: &mut Cx, promise: spook_js::ObjectId, script: Rc<Script>) {
+    let report = cx.vm.new_function_from("", 1, move |vm, call| {
         let error = call.arg(vm, 0);
         if let Some(world) = crate::webidl::world_of(vm) {
-            Cx::new(vm, &world).report(error);
+            let mut cx = Cx::new(vm, &world);
+            // The element tells of what could not be loaded.
+            if cx.window().scripts.failures.get() > script.failures.get() {
+                script.has_failed.set(true);
+            } else {
+                cx.report(error);
+            }
         }
         Ok(Value::Undefined)
     });
@@ -438,7 +535,7 @@ fn watch(cx: &mut Cx, promise: spook_js::ObjectId) {
 }
 
 /// Loads a module that will likely be imported.
-pub fn preload_module(cx: &mut Cx, url: &Url) {
+pub fn preload_module(cx: &mut Cx, url: &Url, options: Options) {
     let address = url.to_string();
     let window = cx.window();
     let scripts = &window.scripts;
@@ -446,6 +543,7 @@ pub fn preload_module(cx: &mut Cx, url: &Url) {
         return;
     }
     scripts.preloaded.borrow_mut().insert(address.clone(), None);
+    scripts.options.borrow_mut().insert(address.clone(), options);
     request_module(cx, address, None, true);
 }
 
@@ -471,21 +569,42 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         }
     };
     let mut request = Request::get(url, client);
+    request.cause = policy::cause(cx, None);
     request.mode = Mode::Cors;
-    request.credentials = crate::embedder::Credentials::SameOrigin;
-    // The script of a worker may not come from anywhere else.
+    request.destination =
+        if kind.as_deref() == Some("json") { Destination::Json } else { Destination::Script };
+    let options = cx.window().scripts.options_for(&address, &mut request);
+    request.credentials = options.credentials.unwrap_or(Credentials::SameOrigin);
+    request.referrer_policy = options.referrer_policy;
+    request.nonce = options.nonce;
+    request.integrity = options.integrity;
+    request.is_from_parser = options.is_from_parser;
+    // The script of a worker may not come from anywhere else, and it is up to
+    // whoever starts it.
     let is_worker = cx.world.inside().is_some_and(|inside| {
         request.credentials = inside.credentials;
-        !inside.has_asked.replace(true)
-    });
-    if is_worker {
+        if inside.is_module && !cx.vm.has_module_run(&inside.address) {
+            request.policies = Some(inside.creator_policies.clone());
+            request.destination = inside.destination();
+        }
+        if inside.has_asked.replace(true) {
+            return false;
+        }
         request.mode = Mode::SameOrigin;
-    }
+        request.referrer = Some(inside.creator.clone());
+        true
+    });
     if !is_preload {
         cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
     }
     cx.request(request, Vec::new(), true, move |cx, _, result| {
         let place = result.as_ref().ok().map(|response| response.url.clone());
+        if let Ok(response) = &result {
+            cx.window().scripts.answered(&address, response);
+            if is_worker && matches!(response.url.scheme(), "http" | "https") {
+                cx.world.info(cx.window().document.get()).policies().replace(&response.policies());
+            }
+        }
         let source = read_module(&address, kind.as_deref(), result);
         let window = cx.window();
         let scripts = &window.scripts;
@@ -512,6 +631,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
             }
             Err(error) => {
                 scripts.failed.borrow_mut().insert(address.clone());
+                scripts.failures.set(scripts.failures.get() + 1);
                 ModuleSource::Failed(error)
             }
         };
@@ -660,6 +780,7 @@ fn parse(cx: &mut Cx) {
         match step(cx) {
             Some(Step::Script(node)) => {
                 let document = cx.world.info_document(node);
+                policy::find_new(cx, document);
                 super::custom_elements::upgrade_all(cx, document);
                 super::navigable::find_containers(cx, document);
                 super::handlers::find_body(cx, document);
@@ -712,6 +833,7 @@ fn finish(cx: &mut Cx) {
         return;
     }
     if info.ready.get() == ReadyState::Loading {
+        policy::find_new(cx, document);
         super::custom_elements::upgrade_all(cx, document);
         super::navigable::find_containers(cx, document);
         super::handlers::find_body(cx, document);
@@ -754,11 +876,14 @@ fn finish(cx: &mut Cx) {
 fn watch_parsed(cx: &mut Cx, document: NodeId) {
     let found: Vec<(NodeId, String)> = {
         let tree = cx.world.document.borrow();
+        let window = cx.window();
+        let mut watched = window.scripts.watched.borrow_mut();
         let html = tree.descendants(document).filter_map(|n| Some((n, tree.element(n)?)));
         html.filter(|(_, e)| {
             e.namespace == Namespace::Html
                 && matches!(e.name.as_str(), "img" | "link" | "style" | "body" | "frameset")
         })
+        .filter(|(n, _)| watched.insert(*n))
         .map(|(n, e)| (n, e.name.clone()))
         .collect()
     };
@@ -791,6 +916,13 @@ pub fn write(cx: &mut Cx, text: &str) -> bool {
     // A script before this one has to run first.
     if can_write && scripts.blocking.borrow().is_none() {
         parse(cx);
+    }
+    if can_write && scripts.opened.get() {
+        // Nothing else says when this is over.
+        let document = window.document.get();
+        policy::find_new(cx, document);
+        super::navigable::find_containers(cx, document);
+        watch_parsed(cx, document);
     }
     can_write
 }

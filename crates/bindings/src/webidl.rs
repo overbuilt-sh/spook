@@ -81,6 +81,8 @@ pub enum Field {
     Long(i32),
     Double(f64),
     Str(&'static str),
+    /// One of these words, the first if none is given.
+    OneOf(&'static [&'static str]),
     Any,
     /// An object, or null.
     Object,

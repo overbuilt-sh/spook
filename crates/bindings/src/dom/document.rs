@@ -104,6 +104,7 @@ pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<Nod
     let info = cx.world.info(document);
     if let Some(from) = from {
         *info.creator.borrow_mut() = Some(cx.world.info(from).client());
+        *info.policies.borrow_mut() = cx.world.info(from).policies();
     }
     content_type.clone_into(&mut info.content_type.borrow_mut());
     info.ready.set(script::ReadyState::Complete);

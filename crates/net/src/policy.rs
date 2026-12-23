@@ -1,0 +1,174 @@
+//! Holds requests and answers to the policies of those who ask:
+//! <https://fetch.spec.whatwg.org/#main-fetch>
+
+use crate::{Error, Mode, Request, Response, ResponseKind};
+use spook_policy::{Destination, Load, ReferrerPolicy, integrity, is_trustworthy};
+use url::Url;
+
+fn load<'a>(request: &'a Request, first_url: &'a Url, was_redirected: bool) -> Load<'a> {
+    Load {
+        url: &request.url,
+        first_url,
+        was_redirected,
+        destination: request.destination,
+        nonce: &request.nonce,
+        integrity: &request.integrity,
+        is_from_parser: request.is_from_parser,
+        cause: Some(&request.cause),
+    }
+}
+
+impl Request {
+    /// Whether the policies would allow this, without telling anyone.
+    pub fn is_allowed(&self) -> bool {
+        self.policies.as_ref().is_none_or(|policies| policies.would_allow_load(&load(self, &self.url, false)))
+    }
+}
+
+/// Decides whether to send a request, which may also have to go to a safer
+/// address. This is asked again after every redirect.
+pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> Result<(), Error> {
+    let is_navigation = request.mode == Mode::Navigate;
+    let destination = request.destination;
+    // Documents inside of others are up to those.
+    let judge = if is_navigation { &request.around } else { &request.policies };
+    if let Some(policies) = judge.clone() {
+        policies.upgrade(&mut request.url, destination, request.mode == Mode::Cors);
+        if !policies.allows_load(&load(request, first_url, was_redirected)) {
+            return Err(Error::Blocked("the page does not allow itself to load this"));
+        }
+        if destination != Destination::Report && policies.is_mixed(&request.url) {
+            return Err(Error::Blocked("an encrypted page may not load this without encryption"));
+        }
+    }
+    let Some(policies) = &request.policies else { return Ok(()) };
+    if is_navigation && policies.upgrades() {
+        let is_own = |client: &Url| client.host() == request.url.host();
+        if request.is_form || request.client.as_ref().is_some_and(is_own) {
+            policies.upgrade(&mut request.url, destination, false);
+        }
+    }
+    if request.is_form && !policies.allows_form(first_url, &request.url, was_redirected) {
+        return Err(Error::Blocked("the page does not allow itself to send forms there"));
+    }
+    Ok(())
+}
+
+/// What a request tells about where it comes from. Later requests of the same
+/// series know no more than that.
+pub fn set_referrer(request: &mut Request) {
+    let own = request.policies.as_ref().map(|policies| policies.referrer()).unwrap_or_default();
+    request.referrer_policy = request.referrer_policy.or(own);
+    request.referrer =
+        request.referrer.take().and_then(|from| request.referrer_policy.referrer(&from, &request.url));
+}
+
+/// Takes over the policy of an answer that leads somewhere else.
+pub fn follow_policy(request: &mut Request, response: &Response) {
+    let headers = response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"));
+    let values: Vec<&str> = headers.map(|(_, value)| value.as_str()).collect();
+    if let Some(policy) = ReferrerPolicy::from_header(&values.join(",")) {
+        request.referrer_policy = policy;
+    }
+}
+
+/// Whether a request that is no CORS one may tell its origin:
+/// <https://fetch.spec.whatwg.org/#append-a-request-origin-header>
+pub fn tells_origin(request: &Request, origin: &str) -> bool {
+    match request.referrer_policy {
+        ReferrerPolicy::NoReferrer => false,
+        ReferrerPolicy::SameOrigin => request.url.origin().ascii_serialization() == origin,
+        ReferrerPolicy::Unset
+        | ReferrerPolicy::NoReferrerWhenDowngrade
+        | ReferrerPolicy::StrictOrigin
+        | ReferrerPolicy::StrictOriginWhenCrossOrigin => {
+            !origin.starts_with("https:") || is_trustworthy(&request.url)
+        }
+        _ => true,
+    }
+}
+
+/// Whether an answer has the content that was asked for.
+pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
+    if integrity::parse(&request.integrity).is_empty() {
+        return Ok(());
+    }
+    // Whether it fits would tell something about what is hidden.
+    if matches!(response.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect) {
+        return Err(Error::Blocked("what another origin does not share cannot be checked"));
+    }
+    if integrity::fits(&request.integrity, &response.body) {
+        Ok(())
+    } else {
+        Err(Error::Blocked("the content is not what the page expects"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cookies, fetch};
+    use spook_policy::Policies;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    /// Answers requests with what they said about where they came from. Those
+    /// for `/to/<host>` lead to that host.
+    fn serve() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let lines: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+                let path = lines[0].split(' ').nth(1).unwrap();
+                let referrer = lines
+                    .iter()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("referer: ").map(str::to_owned));
+                let referrer = referrer.unwrap_or_default();
+                let (status, location) = match path.strip_prefix("/to/") {
+                    Some(host) => ("302 Found", format!("Location: http://{host}:{port}/\r\n")),
+                    None => ("200 OK", String::new()),
+                };
+                let length = referrer.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\n{location}Content-Length: {length}\r\nConnection: close\r\n"
+                );
+                write!(stream, "{head}\r\n{referrer}").unwrap();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn requests_are_held_to_the_policies_of_the_page() {
+        let port = serve();
+        let page = Url::parse(&format!("http://localhost:{port}/page?q#f")).unwrap();
+        let get = |path: &str, headers: &[(&str, &str)], change: fn(&mut Request)| {
+            let headers: Vec<_> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+            let policies = Arc::new(Policies::from_response(&page, 200, &headers));
+            let mut request = Request::get(page.join(path).unwrap(), page.clone());
+            request.policies = Some(policies);
+            change(&mut request);
+            fetch(&request, &Cookies::default()).map(|r| String::from_utf8(r.body).unwrap()).ok()
+        };
+        let own = format!("http://localhost:{port}/page?q");
+        assert_eq!(get("/", &[], |_| {}).as_deref(), Some(own.as_str()));
+        // Another host only learns the origin, also after a redirect.
+        let origin = format!("http://localhost:{port}/");
+        assert_eq!(get("/to/a.localhost", &[], |_| {}).as_deref(), Some(origin.as_str()));
+        assert_eq!(get("/", &[("Referrer-Policy", "no-referrer")], |_| {}).as_deref(), Some(""));
+        let csp = [("Content-Security-Policy", "connect-src 'self'")];
+        assert!(get("/", &csp, |_| {}).is_some());
+        assert!(get("/to/a.localhost", &csp, |_| {}).is_none());
+        let image = |request: &mut Request| request.destination = Destination::Image;
+        assert!(get("/to/a.localhost", &csp, image).is_some());
+        let expects = |request: &mut Request| {
+            request.integrity = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
+        };
+        assert!(get("/", &[("Referrer-Policy", "no-referrer")], expects).is_some());
+        assert!(get("/", &[], expects).is_none());
+    }
+}

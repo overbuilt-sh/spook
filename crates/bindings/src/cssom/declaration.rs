@@ -278,7 +278,10 @@ impl Declaration {
     }
 
     fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
-        let text = self.node(cx).and_then(|node| mutation::attr(cx, node, "style"));
+        let text = self.node(cx).and_then(|node| {
+            let document = cx.world.document.borrow();
+            document.element(node)?.style_attribute().map(str::to_owned)
+        });
         text.map(|text| declaration_texts(&text)).unwrap_or_default()
     }
 
@@ -335,7 +338,9 @@ impl Declaration {
 
     fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
         if let Some(node) = self.node(cx) {
+            let outer = cx.world.is_styling.replace(true);
             mutation::set_attr(cx, node, "style", &serialize(list));
+            cx.world.is_styling.set(outer);
         }
     }
 }

@@ -450,6 +450,11 @@ impl Vm {
 
     // The host's own state.
 
+    /// Has something decide what text may become code.
+    pub fn set_code_guard(&mut self, guard: CodeGuard) {
+        self.code_guard = Some(guard);
+    }
+
     pub fn set_host_data(&mut self, data: Box<dyn Any>) {
         self.host_data = Some(data);
     }

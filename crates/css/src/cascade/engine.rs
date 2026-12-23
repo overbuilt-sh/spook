@@ -470,13 +470,14 @@ impl StyleEngine {
         let source: Source = (Rc::as_ptr(parent), rules, part_rules);
         let (_, rules, part_rules) = &source;
         let hints = hints(document, id, element, container);
-        let inline = element.attr("style").map(parse_declarations).unwrap_or_default();
+        let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
         let is_on_top = document.top_layer().contains(&id);
         // The first element is what others are relative to.
-        let is_shared = hints.is_empty() && element.attr("style").is_none() && root.is_some() && !is_on_top;
+        let is_shared =
+            hints.is_empty() && element.style_attribute().is_none() && root.is_some() && !is_on_top;
         if is_shared && let Some(style) = shared.borrow().get(&source) {
             return style.clone();
         }

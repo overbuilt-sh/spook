@@ -2,14 +2,15 @@
 //! only tells the elements once it is done.
 
 use crate::dom::{events, mutation};
-use crate::embedder::Picture;
+use crate::embedder::{Picture, PictureSource};
 use crate::webidl::Cx;
 use spook_dom::NodeId;
+use spook_net::policies::Inline;
 use std::cell::RefCell;
 use url::Url;
 
 enum What {
-    Picture(Url),
+    Picture(PictureSource),
     Sheet,
     Module(Url),
 }
@@ -35,13 +36,14 @@ impl Loads {
 }
 
 /// The picture that an `<img>` shows.
-pub fn image_url(cx: &Cx, node: NodeId) -> Option<Url> {
+pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
     let source = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty());
     let source = source.or_else(|| {
         let set = mutation::attr(cx, node, "srcset")?;
         set.split_ascii_whitespace().next().map(|s| s.trim_end_matches(',').to_owned())
     })?;
-    cx.world.resolve(node, &source)
+    let url = cx.world.resolve(node, &source)?;
+    Some(PictureSource::of(cx.world.document.borrow().element(node)?, url))
 }
 
 /// The window that waits for what an element loads.
@@ -53,10 +55,10 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     if cx.world.window_for(node).is_none() {
         return;
     }
-    if let Some(url) = image_url(cx, node) {
+    if let Some(source) = image_source(cx, node) {
         // Asking starts to load it.
-        cx.view_of(node).picture(&url);
-        loads_of(cx, node).loads.wait(node, What::Picture(url));
+        cx.view_of(node).picture(&source);
+        loads_of(cx, node).loads.wait(node, What::Picture(source));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if mutation::attr(cx, node, "src").is_some()
         && let Ok(target) = cx.wrap(node)
@@ -84,7 +86,8 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
     if rel.split_ascii_whitespace().any(|word| word == "modulepreload")
         && let Some(url) = mutation::attr(cx, node, "href").and_then(|h| cx.world.resolve(node, &h))
     {
-        super::script::preload_module(cx, &url);
+        let options = super::script::Options::of(cx, node, false);
+        super::script::preload_module(cx, &url, options);
         loads_of(cx, node).loads.wait(node, What::Module(url));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
@@ -92,6 +95,11 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
 
 pub fn style_changed(cx: &mut Cx, node: NodeId) {
     if super::is_shown(cx, node) {
+        let text = cx.world.document.borrow().text_content(node);
+        if !super::policy::allows_inline(cx, node, Inline::Style, &text) {
+            cx.view_of(node).sheets_changed();
+            return;
+        }
         cx.view_of(node).sheets_changed();
         loads_of(cx, node).loads.wait(node, What::Sheet);
     }
@@ -103,7 +111,7 @@ pub fn progress(cx: &mut Cx) {
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
-            What::Picture(url) => match cx.view().picture(url) {
+            What::Picture(source) => match cx.view().picture(source) {
                 Picture::Loading => None,
                 Picture::Failed => Some(false),
                 Picture::Loaded(..) => Some(true),

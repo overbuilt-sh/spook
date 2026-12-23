@@ -306,7 +306,7 @@ fn send(cx: &mut Cx) -> JsResult {
     xhr.sent.set(true);
     let (this, upload) = (cx.this, xhr.upload.get());
     if xhr.waits.get() {
-        let result = cx.world.request_now(request, None);
+        let result = cx.request_now(request, None);
         xhr.sent.set(false);
         xhr.state.set(4);
         let Ok(response) = result else { return cx.throw("NetworkError", "The request failed") };

@@ -69,6 +69,10 @@ impl Vm {
         self.throw(ErrorKind::Range, message)
     }
 
+    pub fn throw_eval<T>(&mut self, message: &str) -> JsResult<T> {
+        self.throw(ErrorKind::Eval, message)
+    }
+
     pub(crate) fn throw_reference<T>(&mut self, message: &str) -> JsResult<T> {
         self.throw(ErrorKind::Reference, message)
     }
@@ -78,6 +82,14 @@ impl Vm {
         let text = self.stack_trace();
         let value = self.heap.new_string(JsString::from(text.as_str()));
         self.heap.put(error, self.names.stack, value.into(), Flags::HIDDEN);
+    }
+
+    /// The file, line and column of the script that runs, if any.
+    pub fn position(&self) -> Option<(String, u32, u32)> {
+        let frame = self.frames.last()?;
+        let source = &frame.code.source;
+        let (line, column) = source.position(frame.code.offset_at(frame.pc.saturating_sub(1)));
+        Some((source.name.to_string(), line, column))
     }
 
     /// The running functions, innermost first, one per line.

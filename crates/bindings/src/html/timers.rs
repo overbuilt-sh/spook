@@ -19,6 +19,10 @@ fn set(cx: &mut Cx, repeat: bool) -> JsResult {
         // Source text to run.
         let text = cx.vm.to_js_string(callback)?;
         callback = cx.vm.new_js_string(text);
+        let text = cx.text(callback)?;
+        if !super::policy::allows_eval(cx, &text) {
+            return Ok(0.0.into());
+        }
     }
     let delay = f64::from(cx.long(1)?);
     let arguments = cx.args().into_iter().skip(2).collect();

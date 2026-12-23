@@ -1,0 +1,74 @@
+//! <https://fetch.spec.whatwg.org/#concept-request-destination>
+
+/// What a response is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Destination {
+    /// Of scripts that fetch, and others without a place of their own.
+    #[default]
+    Empty,
+    Audio,
+    AudioWorklet,
+    Document,
+    Embed,
+    Font,
+    Frame,
+    Iframe,
+    Image,
+    Json,
+    Manifest,
+    Object,
+    Report,
+    Script,
+    ServiceWorker,
+    SharedWorker,
+    Style,
+    Track,
+    Video,
+    Worker,
+}
+
+impl Destination {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "",
+            Self::Audio => "audio",
+            Self::AudioWorklet => "audioworklet",
+            Self::Document => "document",
+            Self::Embed => "embed",
+            Self::Font => "font",
+            Self::Frame => "frame",
+            Self::Iframe => "iframe",
+            Self::Image => "image",
+            Self::Json => "json",
+            Self::Manifest => "manifest",
+            Self::Object => "object",
+            Self::Report => "report",
+            Self::Script => "script",
+            Self::ServiceWorker => "serviceworker",
+            Self::SharedWorker => "sharedworker",
+            Self::Style => "style",
+            Self::Track => "track",
+            Self::Video => "video",
+            Self::Worker => "worker",
+        }
+    }
+
+    /// <https://fetch.spec.whatwg.org/#request-destination-script-like>
+    pub fn is_script(self) -> bool {
+        matches!(self, Self::AudioWorklet | Self::Script) || self.is_worker()
+    }
+
+    pub fn is_worker(self) -> bool {
+        matches!(self, Self::ServiceWorker | Self::SharedWorker | Self::Worker)
+    }
+
+    /// Whether a document is made from the response.
+    pub fn is_navigation(self) -> bool {
+        matches!(self, Self::Document) || self.is_inside()
+    }
+
+    /// Whether that document is inside of another one.
+    pub fn is_inside(self) -> bool {
+        matches!(self, Self::Embed | Self::Frame | Self::Iframe | Self::Object)
+    }
+}

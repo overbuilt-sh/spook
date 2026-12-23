@@ -5,7 +5,8 @@ use crate::network::{Network, Signal};
 use spook_css::{StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet_at};
 use spook_dom::{Document, NodeId};
 use spook_encoding::Encoding;
-use spook_net::{Request, Response, Url};
+use spook_net::policies::{Destination, Inline, ReferrerPolicy};
+use spook_net::{Credentials, Mode, Request, Response, Url};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicIsize;
@@ -29,6 +30,10 @@ struct Source {
     content: Content,
     media: String,
     base: Option<Url>,
+    nonce: String,
+    integrity: String,
+    cors: Option<Credentials>,
+    referrer_policy: ReferrerPolicy,
 }
 
 #[derive(Clone, PartialEq)]
@@ -59,9 +64,25 @@ struct Loading {
 
 impl Source {
     fn load(self, loading: &Loading) -> Option<Vec<StyleText>> {
-        let texts = match self.content {
-            Content::Inline(css) => with_imports(StyleText { css, base: self.base }, loading, &[]),
-            Content::External(url) => load_stylesheet(url, loading, &[])?,
+        let texts = match &self.content {
+            Content::Inline(css) => {
+                // The page itself reports this, and once is enough.
+                if !loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css) {
+                    return None;
+                }
+                with_imports(StyleText { css: css.clone(), base: self.base.clone() }, loading, &[])
+            }
+            Content::External(url) => {
+                let request = Request {
+                    mode: if self.cors.is_some() { Mode::Cors } else { Mode::NoCors },
+                    credentials: self.cors.unwrap_or_default(),
+                    nonce: self.nonce.clone(),
+                    integrity: self.integrity.clone(),
+                    referrer_policy: self.referrer_policy,
+                    ..Request::get(url.clone(), loading.client.clone())
+                };
+                load_stylesheet(request, loading, &[])?
+            }
         };
         Some(wrap(texts, &[media_rule(&self.media)]))
     }
@@ -85,7 +106,17 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
         };
         if let Some(content) = content {
             let media = element.attr("media").unwrap_or("").to_owned();
-            found.push((node, Source { content, media, base: base.cloned() }));
+            let attr = |name: &str| element.attr(name).unwrap_or("").to_owned();
+            let source = Source {
+                content,
+                media,
+                base: base.cloned(),
+                nonce: element.nonce().to_owned(),
+                integrity: attr("integrity"),
+                cors: element.attr("crossorigin").map(spook_bindings::credentials),
+                referrer_policy: ReferrerPolicy::from_name(&attr("referrerpolicy")).unwrap_or_default(),
+            };
+            found.push((node, source));
         }
     }
     found
@@ -130,10 +161,14 @@ pub fn gather(
     })
 }
 
-/// The addresses of external sheets, to load them ahead of time.
-pub fn addresses(document: &Document, base: Option<&Url>) -> impl Iterator<Item = Url> {
-    find(document, document.root(), base).into_iter().filter_map(|(_, source)| match source.content {
-        Content::External(url) => Some(url),
+/// The elements that have external sheets, and the addresses of those, to load
+/// them ahead of time.
+pub fn addresses<'a>(
+    document: &'a Document,
+    base: Option<&Url>,
+) -> impl Iterator<Item = (&'a spook_dom::Element, Url)> {
+    find(document, document.root(), base).into_iter().filter_map(|(node, source)| match source.content {
+        Content::External(url) => Some((document.element(node)?, url)),
         Content::Inline(_) => None,
     })
 }
@@ -333,11 +368,13 @@ fn encoding(response: &Response) -> Option<Encoding> {
 
 /// Loads a style sheet and those it imports. `around` has the addresses of the
 /// ones that led to it.
-fn load_stylesheet(url: Url, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
+fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> Option<Vec<StyleText>> {
+    let url = request.url.clone();
+    request.destination = Destination::Style;
     if around.contains(&url) || loading.budget.fetch_sub(1, Relaxed) <= 0 {
         return None;
     }
-    let response = loading.network.fetch(&Request::get(url.clone(), loading.client.clone())).ok()?;
+    let response = loading.network.fetch(&request).ok()?;
     let is_css = matches!(response.mime_type().as_str(), "" | "text/css");
     if response.status >= 400 || !is_css {
         return None;
@@ -359,8 +396,13 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
             .take(loading.budget.load(Relaxed).max(0) as usize)
             .filter_map(|import| {
                 let target = resolve(style.base.as_ref(), &import.url)?;
+                // Sheets that others import come from those.
+                let request = Request {
+                    referrer: style.base.clone().filter(|_| !around.is_empty()).or(loading.client.clone()),
+                    ..Request::get(target, loading.client.clone())
+                };
                 let task = move || {
-                    wrap(load_stylesheet(target, loading, around).unwrap_or_default(), &import.wrappers)
+                    wrap(load_stylesheet(request, loading, around).unwrap_or_default(), &import.wrappers)
                 };
                 thread::Builder::new().spawn_scoped(scope, task).ok()
             })

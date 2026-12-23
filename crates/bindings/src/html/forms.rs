@@ -4,11 +4,14 @@ use super::{form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation};
-use crate::embedder::{Mode, Request};
+use crate::embedder::{ReferrerPolicy, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
+use crate::window::Window;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
+use spook_net::policies::Sandbox;
+use std::rc::Rc;
 
 // Forms and what belongs to them.
 
@@ -220,6 +223,10 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     if !super::is_shown(cx, form) {
         return;
     }
+    let is_in_sandbox = |window: Rc<Window>| !window.sandbox.allows(Sandbox::FORMS);
+    if cx.world.window_for(form).is_some_and(is_in_sandbox) {
+        return;
+    }
     let Some(entries) = form_data::entry_list(cx, form, submitter) else { return };
     let choose = |own: &str, of_form: &str| {
         let value =
@@ -254,11 +261,18 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         return;
     }
     let client = cx.world.info(form).client();
+    let rel = mutation::attr(cx, form, "rel").unwrap_or_default().to_ascii_lowercase();
+    let referrer_policy = if rel.split_ascii_whitespace().any(|word| word == "noreferrer") {
+        ReferrerPolicy::NoReferrer
+    } else {
+        ReferrerPolicy::Unset
+    };
     let charset = form_data::charset_of(cx, form);
     if method != "post" || url.scheme() == "file" {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
-        request.mode = Mode::Navigate;
+        request.is_form = true;
+        request.referrer_policy = referrer_policy;
         navigable::plan(cx, form, target, move |cx, target| navigable::send(cx, target, request, false));
         return;
     }
@@ -274,7 +288,8 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         }
     };
     let mut request = Request::get(url, client);
-    request.mode = Mode::Navigate;
+    request.is_form = true;
+    request.referrer_policy = referrer_policy;
     request.method = "POST".to_owned();
     request.headers.push(("Content-Type".to_owned(), kind));
     request.body = Some(body);

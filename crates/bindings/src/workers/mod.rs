@@ -10,8 +10,9 @@ pub use scope::{DEDICATED_SCOPE, SHARED_SCOPE, WORKER_LOCATION, WORKER_NAVIGATOR
 pub use scope::{Inside, report_outside};
 
 use crate::dom::events;
-use crate::embedder::{Credentials, Loader, Mode, Request, Response};
+use crate::embedder::{Credentials, Destination, Loader, Mode, Policies, Request, Response};
 use crate::html::messaging::{self, End, Port, pipe};
+use crate::html::policy;
 use crate::html::script::is_javascript;
 use crate::post::{Commons, Post, Rest};
 use crate::region::Region;
@@ -43,6 +44,10 @@ struct Plan {
     origin: url::Origin,
     /// The address that its requests come from, if not its own.
     client: Url,
+    policies: Arc<Policies>,
+    /// Who starts it, and what that allows itself.
+    creator: Url,
+    creator_policies: Arc<Policies>,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
     post: Arc<Post>,
@@ -179,6 +184,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     // What has no address of its own is opaque.
     let origin = if url.scheme() == "data" { url::Origin::new_opaque() } else { window.origin.clone() };
     let own = world.info(window.document.get()).client();
+    let creator_policies = world.info(window.document.get()).policies();
     let client = match url.scheme() {
         "data" => url.clone(),
         "blob" => own.clone(),
@@ -192,6 +198,9 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         name,
         origin,
         client,
+        policies: Arc::new(creator_policies.inherit()),
+        creator: own.clone(),
+        creator_policies,
         end,
         post: post.clone(),
         parent: world.post.clone(),
@@ -209,12 +218,26 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     let mut request = Request::get(url, own);
     request.mode = Mode::SameOrigin;
     request.credentials = kind.credentials;
-    cx.request(request, Vec::new(), false, move |cx, _, result| match read(result, false) {
-        Some((url, source)) if !plan.post.is_stopped() => {
-            launch(cx, Plan { url, source: Some(source), ..plan });
+    request.destination = destination(is_shared);
+    request.cause = policy::cause(cx, None);
+    cx.request(request, Vec::new(), false, move |cx, _, result| {
+        let policies = match &result {
+            Ok(response) if matches!(response.url.scheme(), "http" | "https") => {
+                Arc::new(response.policies())
+            }
+            _ => plan.policies.clone(),
+        };
+        match read(result, false) {
+            Some((url, source)) if !plan.post.is_stopped() => {
+                launch(cx, Plan { url, policies, source: Some(source), ..plan });
+            }
+            _ => fail(cx, &plan.post),
         }
-        _ => fail(cx, &plan.post),
     });
+}
+
+fn destination(is_shared: bool) -> Destination {
+    if is_shared { Destination::SharedWorker } else { Destination::Worker }
 }
 
 /// The final address and text of a classic script for a worker, if it is one.

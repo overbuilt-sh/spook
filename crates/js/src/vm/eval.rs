@@ -3,6 +3,7 @@
 use super::*;
 use crate::compiler::{EvalContext, Source, compile};
 use crate::heap::Atom;
+use crate::host::CodeFrom;
 use crate::string::encode_source;
 use crate::syntax::ast::Ast;
 use crate::syntax::scope::{BindingKind, Scope, ScopeId};
@@ -118,8 +119,19 @@ impl Vm {
         self.throw(ErrorKind::Syntax, &format!("Identifier '{name}' has already been declared"))
     }
 
+    fn guard_eval(&mut self, source: Value) -> JsResult {
+        let Some(guard) = self.code_guard.filter(|_| matches!(source, Value::String(_) | Value::Object(_)))
+        else {
+            return Ok(source);
+        };
+        let mut arguments = vec![source];
+        guard(self, &mut arguments, CodeFrom::Eval)?;
+        Ok(arguments.first().copied().unwrap_or_default())
+    }
+
     /// `eval` called by any other name, or from native code.
     pub(crate) fn indirect_eval(&mut self, source: Value) -> JsResult {
+        let source = self.guard_eval(source)?;
         let Value::String(text) = source else { return Ok(source) };
         let (text, has_surrogates) = encode_source(&self.heap.string(text));
         let source = Rc::new(Source::new("eval", text.as_str(), None).with_surrogates(has_surrogates));
@@ -137,6 +149,7 @@ impl Vm {
 
     /// `eval` called by name, which sees the variables around the call.
     pub(crate) fn direct_eval(&mut self, source: Value, context: &EvalContext) -> JsResult {
+        let source = self.guard_eval(source)?;
         let Value::String(text) = source else { return Ok(source) };
         let (text, has_surrogates) = encode_source(&self.heap.string(text));
         let Some(frame) = self.frames.last() else { return Ok(Value::Undefined) };
@@ -190,21 +203,25 @@ impl Vm {
         arguments: &[Value],
         new_target: Value,
     ) -> JsResult {
-        let mut parts = Vec::new();
-        let mut has_surrogates = false;
-        for argument in arguments {
-            let (text, lone) = encode_source(&self.to_js_string(*argument)?);
-            parts.push(text);
-            has_surrogates |= lone;
-        }
-        let body = parts.pop().unwrap_or_default();
-        let parameters = parts.join(",");
         let prefix = match (kind.is_async, kind.is_generator) {
             (false, false) => "function",
             (true, false) => "async function",
             (false, true) => "function*",
             (true, true) => "async function*",
         };
+        let mut arguments = arguments.to_vec();
+        if let Some(guard) = self.code_guard {
+            guard(self, &mut arguments, CodeFrom::Function(prefix))?;
+        }
+        let mut parts = Vec::new();
+        let mut has_surrogates = false;
+        for argument in &arguments {
+            let (text, lone) = encode_source(&self.to_js_string(*argument)?);
+            parts.push(text);
+            has_surrogates |= lone;
+        }
+        let body = parts.pop().unwrap_or_default();
+        let parameters = parts.join(",");
         let text = format!("{prefix} anonymous({parameters}\n) {{\n{body}\n}}");
         let source = Source::new("anonymous", text.as_str(), None);
         let source = Rc::new(source.with_surrogates(has_surrogates));

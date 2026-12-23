@@ -46,7 +46,7 @@ mod value;
 mod vm;
 
 pub use heap::{Atom, Flags, ObjectId, PropertyKey, SharedBytes};
-pub use host::{Hooks, HostClass, HostData, ModuleSource, NoHooks, Tracer};
+pub use host::{CodeFrom, CodeGuard, Hooks, HostClass, HostData, ModuleSource, NoHooks, Tracer};
 pub use string::{JsString, StringBuilder};
 pub use value::Value;
 pub use vm::{Call, Error, JsResult, Limits, ModuleId, NativeFunction, Persistent, Shape, Vm};

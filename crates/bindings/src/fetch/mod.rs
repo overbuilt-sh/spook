@@ -16,6 +16,7 @@ use request::RequestState;
 use spook_js::{Error, JsResult, Value};
 use std::cell::Cell;
 use std::rc::Rc;
+use url::Url;
 
 pub fn fetch(cx: &mut Cx) -> JsResult {
     let state = request::from_arguments(cx)?;
@@ -79,8 +80,17 @@ fn to_request(cx: &Cx, state: &RequestState) -> Request {
     request.mode = state.mode;
     request.credentials = state.credentials;
     request.redirect = state.redirect;
-    if state.referrer == "no-referrer" {
-        request.referrer = None;
+    request.referrer_policy = state.referrer_policy;
+    request.integrity.clone_from(&state.integrity);
+    match state.referrer.as_str() {
+        "about:client" => {}
+        "no-referrer" => request.referrer = None,
+        // Only what is of the same origin may stand for the page.
+        other => {
+            let own = &cx.window().origin;
+            let other = Url::parse(other).ok().filter(|url| url.origin() == *own);
+            request.referrer = other.or(request.referrer);
+        }
     }
     request
 }

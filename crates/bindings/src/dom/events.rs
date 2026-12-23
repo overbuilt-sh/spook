@@ -217,6 +217,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Long(n) => f64::from(n).into(),
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
+        Field::OneOf(words) => cx.vm.new_string(words[0]),
         Field::Any | Field::Object | Field::Required => Value::Null,
     }
 }
@@ -284,6 +285,12 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             (Some(value), Field::Str(_)) => {
                 let text = cx.vm.to_js_string(value)?;
                 cx.vm.new_js_string(text)
+            }
+            (Some(value), Field::OneOf(words)) => {
+                if !words.contains(&cx.text(value)?.as_str()) {
+                    return cx.type_error(&format!("There is no such {name}"));
+                }
+                value
             }
             (Some(value), Field::Any) => value,
             (Some(value), Field::Object | Field::Required) => match value {

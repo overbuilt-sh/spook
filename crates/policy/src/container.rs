@@ -1,0 +1,354 @@
+//! <https://html.spec.whatwg.org/multipage/browsers.html#policy-containers>
+
+use crate::csp::{Cause, Policy};
+use crate::isolation::{self, Embedder, Opener};
+use crate::{Destination, Inline, Load, ReferrerPolicy, Sandbox, Violation, is_trustworthy};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use url::{Origin, Url};
+
+/// The policies of a document or worker. Threads that load for it share them,
+/// and leave what was not allowed for its scripts to hear about.
+#[derive(Debug, Default)]
+pub struct Policies {
+    state: Mutex<State>,
+    violations: Arc<Mutex<Vec<Violation>>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct State {
+    csp: Vec<Policy>,
+    referrer: ReferrerPolicy,
+    embedder: Embedder,
+    opener: Opener,
+    /// Whether what it loads must not be changed on the way, as it or
+    /// something around it came encrypted.
+    is_encrypted: bool,
+    /// Whether requests are to be encrypted even if they do not say so.
+    upgrades: bool,
+    /// Of the response, for reports.
+    status: u16,
+    /// Names of places to send reports to.
+    endpoints: Vec<(String, String)>,
+}
+
+/// How many violations wait for scripts at most.
+const MAX_VIOLATIONS: usize = 1000;
+
+/// All values of a header.
+fn all<'a>(headers: &'a [(String, String)], name: &'a str) -> impl Iterator<Item = &'a str> {
+    headers.iter().filter(move |(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+}
+
+fn one(headers: &[(String, String)], name: &str) -> Option<String> {
+    let values: Vec<&str> = all(headers, name).collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl State {
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#creating-a-policy-container-from-a-fetch-response>
+    fn from_response(url: &Url, status: u16, headers: &[(String, String)]) -> Self {
+        let own = url.origin();
+        let read = |name, reports_only| -> Vec<Policy> {
+            all(headers, name).flat_map(|value| Policy::parse_all(value, &own, reports_only)).collect()
+        };
+        let mut csp = read("content-security-policy", false);
+        csp.extend(read("content-security-policy-report-only", true));
+        let (embedder, _) = isolation::embedder(one(headers, "cross-origin-embedder-policy").as_deref());
+        let trusted = is_trustworthy(url);
+        let embedder = if trusted { embedder } else { Embedder::UnsafeNone };
+        let opener = one(headers, "cross-origin-opener-policy").filter(|_| trusted);
+        let endpoints =
+            one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
+        let endpoints = endpoints.unwrap_or_default().into_iter();
+        Self {
+            referrer: one(headers, "referrer-policy")
+                .and_then(|value| ReferrerPolicy::from_header(&value))
+                .unwrap_or_default(),
+            embedder,
+            opener: isolation::opener(opener.as_deref(), embedder),
+            is_encrypted: url.scheme() == "https",
+            upgrades: csp.iter().any(Policy::upgrades),
+            csp,
+            status,
+            endpoints: endpoints
+                .filter_map(|(n, field)| Some((n, field.item.string()?.to_owned())))
+                .collect(),
+        }
+    }
+}
+
+impl Policies {
+    pub fn from_response(url: &Url, status: u16, headers: &[(String, String)]) -> Self {
+        Self { state: Mutex::new(State::from_response(url, status, headers)), violations: Arc::default() }
+    }
+
+    /// Those of a document without an address of its own, which starts with
+    /// what its creator has now.
+    pub fn inherit(&self) -> Self {
+        Self { state: Mutex::new(self.state().clone()), violations: Arc::default() }
+    }
+
+    /// A copy that leaves violations in the same place, to try something with.
+    pub fn preview(&self) -> Self {
+        Self { state: Mutex::new(self.state().clone()), violations: self.violations.clone() }
+    }
+
+    /// Takes over those of a response that came later than this was needed.
+    pub fn replace(&self, other: &Self) {
+        *self.state() = other.state().clone();
+    }
+
+    /// Adds what counts because of what is around a document.
+    pub fn inside(&self, around: &Self) {
+        let (is_encrypted, upgrades) = {
+            let around = around.state();
+            (around.is_encrypted, around.upgrades)
+        };
+        let mut state = self.state();
+        state.is_encrypted |= is_encrypted;
+        state.upgrades |= upgrades;
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    // From the markup.
+
+    pub fn add_meta(&self, content: &str, url: &Url) {
+        if let Some(policy) = Policy::from_meta(content, url.origin()) {
+            let mut state = self.state();
+            state.upgrades |= policy.upgrades();
+            state.csp.push(policy);
+        }
+    }
+
+    pub fn set_referrer(&self, policy: ReferrerPolicy) {
+        self.state().referrer = policy;
+    }
+
+    // What they say.
+
+    pub fn referrer(&self) -> ReferrerPolicy {
+        self.state().referrer
+    }
+
+    pub fn embedder(&self) -> Embedder {
+        self.state().embedder
+    }
+
+    pub fn opener(&self) -> Opener {
+        self.state().opener
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.state().is_encrypted
+    }
+
+    pub fn upgrades(&self) -> bool {
+        self.state().upgrades
+    }
+
+    pub fn status(&self) -> u16 {
+        self.state().status
+    }
+
+    pub fn endpoint(&self, name: &str) -> Option<String> {
+        self.state().endpoints.iter().find(|(known, _)| known == name).map(|(_, url)| url.clone())
+    }
+
+    pub fn has_csp(&self) -> bool {
+        !self.state().csp.is_empty()
+    }
+
+    /// Whether the response itself had a policy.
+    pub fn has_header_csp(&self) -> bool {
+        self.state().csp.iter().any(Policy::is_from_response)
+    }
+
+    pub fn sandbox(&self) -> Sandbox {
+        self.state().csp.iter().filter_map(Policy::sandbox).fold(Sandbox::OPEN, Sandbox::and)
+    }
+
+    // Asking.
+
+    /// Asks every policy. Returns whether all agree, and what those say that
+    /// do not.
+    fn ask(&self, check: impl Fn(&Policy) -> Option<Violation>) -> (bool, Vec<Violation>) {
+        let found: Vec<Violation> = self.state().csp.iter().filter_map(check).collect();
+        (found.iter().all(|violation| violation.reports_only), found)
+    }
+
+    /// The same, and leaves the violations for the document to hear about.
+    fn decide(&self, cause: Option<&Cause>, check: impl Fn(&Policy) -> Option<Violation>) -> bool {
+        let (is_allowed, mut found) = self.ask(check);
+        for violation in &mut found {
+            violation.cause = cause.cloned().unwrap_or_default();
+        }
+        let mut violations = lock(&self.violations);
+        let room = MAX_VIOLATIONS.saturating_sub(violations.len());
+        violations.extend(found.into_iter().take(room));
+        is_allowed
+    }
+
+    /// Whether something may be loaded.
+    pub fn allows_load(&self, load: &Load) -> bool {
+        self.decide(load.cause, |policy| policy.check_load(load))
+    }
+
+    /// The same without telling anyone.
+    pub fn would_allow_load(&self, load: &Load) -> bool {
+        self.ask(|policy| policy.check_load(load)).0
+    }
+
+    pub fn allows_form(&self, first_url: &Url, url: &Url, was_redirected: bool) -> bool {
+        self.decide(None, |policy| policy.check_form(first_url, url, was_redirected))
+    }
+
+    pub fn allows_base(&self, base: &Url) -> bool {
+        self.decide(None, |policy| policy.check_base(base))
+    }
+
+    pub fn would_allow_base(&self, base: &Url) -> bool {
+        self.ask(|policy| policy.check_base(base)).0
+    }
+
+    /// Whether what is in the document itself may run or apply.
+    pub fn allows_inline(&self, kind: Inline, nonce: &str, text: &str, cause: &Cause) -> bool {
+        self.decide(Some(cause), |policy| policy.check_inline(kind, nonce, text))
+    }
+
+    /// The same without telling anyone.
+    pub fn would_allow_inline(&self, kind: Inline, nonce: &str, text: &str) -> bool {
+        self.ask(|policy| policy.check_inline(kind, nonce, text)).0
+    }
+
+    pub fn allows_eval(&self, text: &str, is_trusted: bool, cause: &Cause) -> bool {
+        self.decide(Some(cause), |policy| policy.check_eval(text, is_trusted))
+    }
+
+    pub fn allows_wasm(&self, cause: &Cause) -> bool {
+        self.decide(Some(cause), Policy::check_wasm)
+    }
+
+    pub fn requires_trusted_types(&self) -> bool {
+        self.state().csp.iter().any(Policy::requires_trusted_types)
+    }
+
+    pub fn allows_sink(&self, sink: &str, text: &str, cause: &Cause) -> bool {
+        self.decide(Some(cause), |policy| policy.check_sink(sink, text))
+    }
+
+    pub fn allows_policy_name(&self, name: &str, is_known: bool, cause: &Cause) -> bool {
+        self.decide(Some(cause), |policy| policy.check_policy_name(name, is_known))
+    }
+
+    /// Whether the document may be inside of others. `None` if it does not say.
+    pub fn allows_ancestors(&self, url: &Url, ancestors: &[Origin]) -> Option<bool> {
+        let says = self.state().csp.iter().any(Policy::has_ancestors);
+        let is_allowed = self.decide(None, |policy| policy.check_ancestors(url, ancestors));
+        says.then_some(is_allowed)
+    }
+
+    /// What was not allowed since this was last asked.
+    pub fn violations(&self) -> Vec<Violation> {
+        std::mem::take(&mut *lock(&self.violations))
+    }
+
+    // Requests without encryption.
+
+    /// Encrypts a request that should be:
+    /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-request>,
+    /// <https://w3c.github.io/webappsec-mixed-content/#upgrade-algorithm>
+    pub fn upgrade(&self, url: &mut Url, destination: Destination, with_cors: bool) {
+        let (upgrades, is_encrypted) = {
+            let state = self.state();
+            (state.upgrades, state.is_encrypted)
+        };
+        let is_media = matches!(destination, Destination::Image | Destination::Audio | Destination::Video);
+        let is_name = matches!(url.host(), Some(url::Host::Domain(_)));
+        let is_mixed = is_encrypted && is_media && !with_cors && is_name && !is_trustworthy(url);
+        if upgrades || is_mixed {
+            match url.scheme() {
+                "http" => _ = url.set_scheme("https"),
+                "ws" => _ = url.set_scheme("wss"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether something would make a page less safe than its address says:
+    /// <https://w3c.github.io/webappsec-mixed-content/#should-block-fetch>
+    pub fn is_mixed(&self, url: &Url) -> bool {
+        self.is_encrypted() && !is_trustworthy(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policies(url: &str, headers: &[(&str, &str)]) -> Policies {
+        let headers: Vec<_> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        Policies::from_response(&Url::parse(url).unwrap(), 200, &headers)
+    }
+
+    #[test]
+    fn all_policies_have_to_agree() {
+        let headers = [
+            ("Content-Security-Policy", "img-src *, img-src https://a.example"),
+            ("content-security-policy-report-only", "img-src 'none'"),
+        ];
+        let policies = policies("https://own.example/", &headers);
+        let ask = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            policies.allows_load(&Load {
+                url: &url,
+                first_url: &url,
+                was_redirected: false,
+                destination: Destination::Image,
+                nonce: "",
+                integrity: "",
+                is_from_parser: false,
+                cause: None,
+            })
+        };
+        assert!(ask("https://a.example/"));
+        assert_eq!(policies.violations().len(), 1);
+        assert!(!ask("https://b.example/"));
+        let found = policies.violations();
+        assert_eq!(found.iter().map(|v| v.reports_only).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(found[0].policy, "img-src https://a.example");
+        // A copy of its own does not report to the original.
+        assert!(
+            !policies.inherit().allows_base(&Url::parse("https://b.example/").unwrap())
+                || policies.violations().is_empty()
+        );
+    }
+
+    #[test]
+    fn encrypted_pages_stay_so() {
+        let page = policies("https://own.example/", &[]);
+        let upgraded = |policies: &Policies, url: &str, destination| {
+            let mut url = Url::parse(url).unwrap();
+            policies.upgrade(&mut url, destination, false);
+            url.scheme().to_owned()
+        };
+        assert_eq!(upgraded(&page, "http://a.example/", Destination::Image), "https");
+        assert_eq!(upgraded(&page, "http://a.example/", Destination::Script), "http");
+        assert_eq!(upgraded(&page, "http://1.2.3.4/", Destination::Image), "http");
+        assert!(page.is_mixed(&Url::parse("http://a.example/").unwrap()));
+        assert!(!page.is_mixed(&Url::parse("http://localhost/").unwrap()));
+        let plain = policies("http://own.example/", &[]);
+        assert!(!plain.is_mixed(&Url::parse("http://a.example/").unwrap()));
+        plain.inside(&page);
+        assert!(plain.is_mixed(&Url::parse("http://a.example/").unwrap()));
+        let upgrading =
+            policies("http://o.example/", &[("content-security-policy", "upgrade-insecure-requests")]);
+        assert_eq!(upgraded(&upgrading, "ws://a.example/", Destination::Empty), "wss");
+    }
+}

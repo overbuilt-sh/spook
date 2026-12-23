@@ -2,7 +2,7 @@
 
 use super::body::{BODY, Body, from_init};
 use super::headers::{self, Guard, Headers};
-use crate::embedder::{Credentials, Mode, Redirect};
+use crate::embedder::{Credentials, Mode, Redirect, ReferrerPolicy};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
@@ -19,9 +19,9 @@ pub struct RequestState {
     pub redirect: Redirect,
     /// "about:client", "no-referrer" or an address.
     pub referrer: String,
-    referrer_policy: String,
+    pub referrer_policy: ReferrerPolicy,
     cache: String,
-    integrity: String,
+    pub integrity: String,
     keepalive: bool,
     pub signal: Value,
 }
@@ -121,7 +121,14 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
         None => from.as_ref().map_or_else(|| "about:client".to_owned(), |r| r.referrer.clone()),
     };
     let known = from.as_ref();
-    let referrer_policy = text(cx, "referrerPolicy", known.map_or("", |r| &r.referrer_policy))?;
+    let referrer_policy = match cx.member_string(init, "referrerPolicy")?.as_deref() {
+        None => known.map_or(ReferrerPolicy::Unset, |r| r.referrer_policy),
+        Some("") => ReferrerPolicy::Unset,
+        Some(name) => match ReferrerPolicy::from_name(name).filter(|policy| policy.name() == name) {
+            Some(policy) => policy,
+            None => return cx.type_error("There is no such referrer policy"),
+        },
+    };
     let cache = text(cx, "cache", known.map_or("default", |r| &r.cache))?;
     let integrity = text(cx, "integrity", known.map_or("", |r| &r.integrity))?;
     let keepalive = match cx.member(init, "keepalive")? {
@@ -227,7 +234,7 @@ pub const REQUEST: Interface = interface("Request")
         }),
         Get("referrerPolicy", |cx| {
             let state = cx.state::<RequestState>()?;
-            cx.new_string(&state.referrer_policy)
+            cx.new_string(state.referrer_policy.name())
         }),
         Get("mode", |cx| {
             let state = cx.state::<RequestState>()?;
@@ -269,7 +276,6 @@ pub const REQUEST: Interface = interface("Request")
                     headers,
                     body,
                     referrer: state.referrer.clone(),
-                    referrer_policy: state.referrer_policy.clone(),
                     cache: state.cache.clone(),
                     integrity: state.integrity.clone(),
                     ..*state

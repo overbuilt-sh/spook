@@ -96,6 +96,18 @@ pub trait Hooks {
     }
 }
 
+/// Decides whether text may become code, before `eval` or a constructor of
+/// functions reads it. It gets the arguments of those, and may change them or
+/// throw. <https://tc39.es/ecma262/#sec-hostensurecancompilestrings>
+pub type CodeGuard = fn(&mut Vm, &mut [Value], CodeFrom) -> JsResult<()>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeFrom {
+    Eval,
+    /// With what comes before the parameters, such as "async function".
+    Function(&'static str),
+}
+
 /// Hooks with nothing but the defaults.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoHooks;

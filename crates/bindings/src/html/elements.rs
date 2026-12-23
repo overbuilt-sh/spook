@@ -97,7 +97,21 @@ pub fn interface_name(name: &str) -> &'static str {
 /// Members that HTML, SVG and MathML elements have.
 const COMMON: &[Member] = &[
     Get("dataset", super::dataset::dataset),
-    Reflect("nonce", "nonce", Str),
+    Attr(
+        "nonce",
+        |cx| {
+            let node = cx.this_node()?;
+            let nonce = cx.world.document.borrow().element(node).map(|e| e.nonce().to_owned());
+            cx.new_string(&nonce.unwrap_or_default())
+        },
+        |cx| {
+            let (node, nonce) = (cx.this_node()?, cx.string(0)?);
+            if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+                element.extra_mut().nonce = Some(nonce);
+            }
+            Ok(Value::Undefined)
+        },
+    ),
     Reflect("autofocus", "autofocus", Bool),
     Attr("tabIndex", focus::tab_index, |cx| {
         let (node, index) = (cx.this_node()?, cx.long(0)?);
@@ -615,7 +629,7 @@ pub const TRACK: Interface = html(
 
 fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
     let node = cx.this_node()?;
-    Ok(super::loads::image_url(cx, node).map(|url| cx.view().picture(&url)))
+    Ok(super::loads::image_source(cx, node).map(|source| cx.view().picture(&source)))
 }
 
 /// An image's size as shown, as its attributes say, or its own.
@@ -660,8 +674,8 @@ pub const IMAGE: Interface = html(
         Get("complete", |cx| Ok((picture(cx)? != Some(crate::embedder::Picture::Loading)).into())),
         Get("currentSrc", |cx| {
             let node = cx.this_node()?;
-            let url = super::loads::image_url(cx, node);
-            cx.new_string(url.as_ref().map_or("", |url| url.as_str()))
+            let source = super::loads::image_source(cx, node);
+            cx.new_string(source.as_ref().map_or("", |source| source.url.as_str()))
         }),
         REFERRER_POLICY,
         Reflect("decoding", "decoding", Enum(&["sync", "async", "auto"], "auto", "auto")),

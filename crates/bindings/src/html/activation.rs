@@ -4,6 +4,7 @@
 use super::overlays::{command, popover};
 use super::{focus, forms, html_name, navigable};
 use crate::dom::{events, mutation};
+use crate::embedder::ReferrerPolicy;
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
@@ -182,10 +183,12 @@ fn follow(cx: &mut Cx, node: NodeId) {
         let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
         let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
         let is_apart = has("noopener") || has("noreferrer");
+        let policy =
+            if has("noreferrer") { ReferrerPolicy::NoReferrer } else { navigable::referrer_policy(cx, node) };
         let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
         cx.in_realm(realm, |cx| {
             if let Some(navigable) = navigable::choose(cx, &target, has_opener) {
-                navigable::navigate(cx, &navigable, url, false);
+                navigable::navigate_with(cx, &navigable, url, false, policy);
             }
         });
     }

@@ -5,7 +5,9 @@ use crate::sheets::{self, LoadedSheet};
 use spook_bindings::{Markup, escape, read_markup};
 use spook_dom::{Document, Element, NodeId};
 use spook_encoding::Encoding;
-use spook_net::{Mode, Request, Url};
+use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::{Credentials, Mode, Request, Url};
+use std::sync::Arc;
 
 pub struct Loaded {
     pub url: Option<Url>,
@@ -32,8 +34,9 @@ pub fn load(request: &Request, network: Network) -> Loaded {
     match network.fetch(request) {
         Ok(response) => {
             let Markup { text, content_type, encoding } = read_markup(&response);
+            let network = network.with(Arc::new(response.policies()));
             let mut loaded = parse_as(text, Some(response.url.clone()), content_type, encoding, network);
-            loaded.referrer = request.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
+            loaded.referrer = response.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
             loaded
         }
@@ -67,14 +70,26 @@ fn parse_as(
     let document =
         if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
     let base = base(&document, document.root(), url.as_ref());
-    let content = if has_scripts(&document) {
-        start_early(&document, url.as_ref(), base.as_ref(), &network);
+    // Scripts and servers want to hear of what a policy did not allow.
+    let preview = network.policies.preview();
+    read_metas(&document, url.as_ref(), &preview);
+    let content = if has_scripts(&document) || preview.has_csp() {
+        start_early(&document, url.as_ref(), base.as_ref(), preview, &network);
         Content::Scripted(markup)
     } else {
+        network.policies.replace(&preview);
         let sheets = sheets::gather(&document, base.as_ref(), url.as_ref(), encoding, &network);
         Content::Static(document.into(), sheets)
     };
     Loaded { url, content, content_type, encoding, referrer: String::new(), last_modified: None, network }
+}
+
+/// Takes in the policies that the head of a document names.
+fn read_metas(document: &Document, url: Option<&Url>, policies: &Policies) {
+    let blank = || Url::parse("about:blank").expect("this is a valid address");
+    for node in document.descendants(document.root()) {
+        spook_bindings::read_meta(document, node, &url.cloned().unwrap_or_else(blank), policies);
+    }
 }
 
 /// What addresses in a document are relative to.
@@ -101,10 +116,42 @@ fn is_script(element: &Element) -> bool {
 }
 
 /// Asks for scripts and style sheets while the page is still being set up.
-fn start_early(document: &Document, client: Option<&Url>, base: Option<&Url>, network: &Network) {
-    let get = |url: Url| Request::get(url, client.cloned());
+///
+/// The document has the policies in its markup only once that is parsed, but
+/// what they do not allow should not be sent either.
+fn start_early(
+    document: &Document,
+    client: Option<&Url>,
+    base: Option<&Url>,
+    policies: Policies,
+    network: &Network,
+) {
+    let policies = Arc::new(policies);
+    let start = |element: &Element, url: Url, destination, mode, credentials| {
+        let request = Request {
+            mode,
+            credentials,
+            destination,
+            referrer_policy: element
+                .attr("referrerpolicy")
+                .and_then(ReferrerPolicy::from_name)
+                .unwrap_or_default(),
+            nonce: element.attr("nonce").unwrap_or("").to_owned(),
+            integrity: element.attr("integrity").unwrap_or("").to_owned(),
+            is_from_parser: true,
+            policies: Some(policies.clone()),
+            ..Request::get(url, client.cloned())
+        };
+        if request.is_allowed() {
+            network.start_early(request);
+        }
+    };
     let is_web = |url: &Url| matches!(url.scheme(), "http" | "https");
-    sheets::addresses(document, base).filter(is_web).for_each(|url| network.start_early(get(url)));
+    for (element, url) in sheets::addresses(document, base).filter(|(_, url)| is_web(url)) {
+        let cors = element.attr("crossorigin").map(spook_bindings::credentials);
+        let mode = if cors.is_some() { Mode::Cors } else { Mode::NoCors };
+        start(element, url, Destination::Style, mode, cors.unwrap_or_default());
+    }
     for element in document.descendants(document.root()).filter_map(|n| document.element(n)) {
         let is_module = element.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("module"));
         let (address, is_module) = match element.name.as_str() {
@@ -115,13 +162,10 @@ fn start_early(document: &Document, client: Option<&Url>, base: Option<&Url>, ne
             _ => continue,
         };
         let Some(url) = address.and_then(|a| resolve(base, a)).filter(is_web) else { continue };
-        let with_cors = is_module || element.attr("crossorigin").is_some();
-        // Whether to send cookies elsewhere depends on more.
-        if with_cors && client.is_none_or(|client| client.origin() != url.origin()) {
-            continue;
-        }
-        let mode = if with_cors { Mode::Cors } else { Mode::NoCors };
-        network.start_early(Request { mode, ..get(url) });
+        let cors = element.attr("crossorigin").map(spook_bindings::credentials);
+        let cors = cors.or(is_module.then_some(Credentials::SameOrigin));
+        let mode = if cors.is_some() { Mode::Cors } else { Mode::NoCors };
+        start(element, url, Destination::Script, mode, cors.unwrap_or_default());
     }
 }
 

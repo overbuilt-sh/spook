@@ -40,7 +40,7 @@ pub(crate) use realm::{Intrinsics, Lexical, Realm, RealmStatus};
 
 use crate::compiler::Code;
 use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
-use crate::host::Hooks;
+use crate::host::{CodeGuard, Hooks};
 use crate::stack::StackLimit;
 use crate::string::JsString;
 use crate::value::Value;
@@ -132,6 +132,7 @@ pub struct Vm {
     pub(crate) hooks: Box<dyn Hooks>,
     /// Whatever the host wants its native functions to reach.
     pub(crate) host_data: Option<Box<dyn Any>>,
+    pub(crate) code_guard: Option<CodeGuard>,
     pub(crate) limits: Limits,
     pub(crate) native_stack: StackLimit,
     /// Calls from the host that are in progress.
@@ -168,6 +169,7 @@ impl Vm {
             rejections: Vec::new(),
             hooks,
             host_data: None,
+            code_guard: None,
             limits,
             native_stack: StackLimit::new(limits.native_stack_bytes),
             entries: 0,

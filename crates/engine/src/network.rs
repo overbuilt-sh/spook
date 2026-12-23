@@ -3,7 +3,8 @@
 use crate::page::Waker;
 use crate::profile::Profile;
 use spook_bindings::Region;
-use spook_net::{Cookies, Error, Mode, Request, Response, Url, fetch};
+use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::{Cookies, Credentials, Error, Mode, Request, Response, Url, fetch};
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::rc::Rc;
@@ -29,13 +30,15 @@ pub struct Session {
     pub profile: Option<Profile>,
 }
 
-/// An address, and whether it is asked for with CORS.
-type Key = (Url, bool);
+/// Requests that differ in any of these get answers of their own.
+type Key = (Url, Option<Credentials>, Destination, ReferrerPolicy);
 
 /// Loads things for one document, on any thread.
 #[derive(Clone, Default)]
 pub struct Network {
     pub cookies: Arc<Cookies>,
+    /// What the document allows itself, which every request is held to.
+    pub policies: Arc<Policies>,
     accept_language: Arc<str>,
     /// Requests that were sent before anything asked for them.
     early: Arc<Mutex<HashMap<Key, Arc<Early>>>>,
@@ -50,7 +53,13 @@ struct Early {
 impl Network {
     pub fn new(session: &Session) -> Self {
         let accept_language = session.region.borrow().accept_language().into();
-        Self { cookies: session.cookies.clone(), accept_language, early: Arc::default() }
+        let (cookies, policies) = (session.cookies.clone(), Arc::default());
+        Self { cookies, policies, accept_language, early: Arc::default() }
+    }
+
+    /// The same for another document.
+    pub fn with(&self, policies: Arc<Policies>) -> Self {
+        Self { policies, early: Arc::default(), ..self.clone() }
     }
 
     fn send(&self, mut request: Request) -> Result<Response, Error> {
@@ -58,16 +67,22 @@ impl Network {
         if !request.headers.iter().any(is_chosen) {
             request.headers.push(("Accept-Language".to_owned(), self.accept_language.to_string()));
         }
+        if request.policies.is_none() && request.mode != Mode::Navigate {
+            request.policies = Some(self.policies.clone());
+        }
         fetch(&request, &self.cookies)
     }
 
-    fn key(request: &Request) -> Key {
-        (request.url.clone(), request.mode == Mode::Cors)
+    fn key(&self, request: &Request) -> Key {
+        let policies = request.policies.as_ref().unwrap_or(&self.policies);
+        let cors = (request.mode == Mode::Cors).then_some(request.credentials);
+        let referrer_policy = request.referrer_policy.or(policies.referrer());
+        (request.url.clone(), cors, request.destination, referrer_policy)
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
         if request.method == "GET" && request.headers.is_empty() {
-            let early = lock(&self.early).remove(&Self::key(request));
+            let early = lock(&self.early).remove(&self.key(request));
             if let Some(early) = early {
                 let mut result = lock(&early.result);
                 loop {
@@ -84,11 +99,11 @@ impl Network {
     /// Starts to load something that the page will ask for soon.
     pub fn start_early(&self, request: Request) {
         let early = Arc::new(Early::default());
+        let (slot, network, key) = (early.clone(), self.clone(), self.key(&request));
         let mut known = lock(&self.early);
-        if known.contains_key(&Self::key(&request)) {
+        if known.contains_key(&key) {
             return;
         }
-        let (slot, network, key) = (early.clone(), self.clone(), Self::key(&request));
         let task = move || {
             let load = || network.send(request);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));

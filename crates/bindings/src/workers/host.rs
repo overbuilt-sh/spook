@@ -1,6 +1,8 @@
 //! A world without a page around it.
 
-use crate::embedder::{Embedder, Loader, Navigation, Picture, Rect, Request, Response};
+use crate::embedder::{
+    Embedder, Loader, Navigation, Picture, PictureSource, Policies, Rect, Request, Response,
+};
 use crate::post::Post;
 use crate::region::Region;
 use spook_dom::NodeId;
@@ -71,7 +73,14 @@ impl Embedder for Host {
 
     fn navigate(&self, _: Navigation) {}
 
-    fn open_view(self: Rc<Self>, _: NodeId, _: &Url, _: Encoding, _: Option<NodeId>) -> Rc<dyn Embedder> {
+    fn open_view(
+        self: Rc<Self>,
+        _: NodeId,
+        _: &Url,
+        _: Encoding,
+        _: Option<NodeId>,
+        _: Arc<Policies>,
+    ) -> Rc<dyn Embedder> {
         self
     }
 
@@ -138,7 +147,7 @@ impl Embedder for Host {
         false
     }
 
-    fn picture(&self, _: &Url) -> Picture {
+    fn picture(&self, _: &PictureSource) -> Picture {
         Picture::Failed
     }
 

@@ -290,13 +290,12 @@ pub fn source(cx: &mut Cx, value: Value) -> JsResult<Option<Source>> {
             }
         }
         Some((node, name)) if name == "img" => {
-            let Some(url) = super::loads::image_url(cx, node) else { return Ok(None) };
-            if cx.view().picture(&url) == crate::embedder::Picture::Failed {
+            let Some(source) = super::loads::image_source(cx, node) else { return Ok(None) };
+            if cx.view().picture(&source) == crate::embedder::Picture::Failed {
                 return cx.throw("InvalidStateError", "The picture is broken");
             }
-            let own = cx.window().origin.clone();
-            let is_clean = url.scheme() == "data" || url.origin() == own;
-            return Ok(cx.view().pixels(&url).map(|picture| Source { picture, is_clean }));
+            let pixels = cx.view().pixels(&source);
+            return Ok(pixels.map(|(picture, is_clean)| Source { picture, is_clean }));
         }
         // Without support for videos there is never a frame.
         Some((_, name)) if name == "video" => return Ok(None),

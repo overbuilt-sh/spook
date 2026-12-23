@@ -298,7 +298,10 @@ impl Site {
             query.filter(|(name, _)| name == "pipe").map(|(_, pipe)| pipe.into_owned()).collect();
         let name = file.file_name()?.to_string_lossy();
         if name.contains(".sub.") && !pipes.iter().any(|pipe| pipe.starts_with("sub")) {
-            response.body = self.substitute(&response.body, request, true);
+            // Only in markup are values escaped.
+            let is_markup =
+                [".html", ".htm", ".xht", ".xhtml", ".xml", ".svg"].iter().any(|end| name.ends_with(end));
+            response.body = self.substitute(&response.body, request, is_markup);
         }
         for pipe in pipes.iter().flat_map(|pipes| split(pipes, '|')) {
             self.pipe(&pipe, request, &mut response);

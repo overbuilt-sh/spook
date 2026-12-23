@@ -273,7 +273,7 @@ fn host(url: &Url) -> Option<String> {
 }
 
 fn is_secure(url: &Url) -> bool {
-    url.scheme() == "https" || crate::http::is_local(url)
+    url.scheme() == "https" || spook_policy::is_local(url)
 }
 
 fn is_inside(host: &str, domain: &str) -> bool {

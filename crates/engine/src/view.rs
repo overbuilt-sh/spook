@@ -10,7 +10,8 @@ use crate::paint::{self, Painting};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Embedder, Loader, Navigation, Picture as PictureState, Rect, Region, Request, Response, SharedSurface,
+    Embedder, Loader, Navigation, Picture as PictureState, PictureSource, Rect, Region, Request, Response,
+    SharedSurface,
 };
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, StyleMap, Viewport, media_matches,
@@ -20,6 +21,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{LayoutTree, Picture, layout};
 use spook_net::Url;
+use spook_net::policies::Policies;
 use spook_text::{Fonts, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -199,6 +201,10 @@ impl View {
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
         }
+    }
+
+    pub fn policies(&self) -> Arc<Policies> {
+        self.network.policies.clone()
     }
 
     // Documents inside of this one.
@@ -423,9 +429,11 @@ impl View {
         let document = &*self.document.borrow();
         let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();
-        let pictures = Pictures::new(document, &mut images, |images, address| {
-            match images.get(&loader::resolve(base.as_ref(), address)?) {
-                Status::Loaded(image) => Some(image),
+        let pictures = Pictures::new(document, &mut images, |images, address, element| {
+            let url = loader::resolve(base.as_ref(), address)?;
+            let source = element.map_or_else(|| url.clone().into(), |e| PictureSource::of(e, url.clone()));
+            match images.get(&source) {
+                Status::Loaded(image, _) => Some(image),
                 _ => None,
             }
         });
@@ -652,6 +660,7 @@ impl Embedder for View {
         url: &Url,
         encoding: Encoding,
         container: Option<NodeId>,
+        policies: Arc<Policies>,
     ) -> Rc<dyn Embedder> {
         let setup = Setup {
             fonts: self.fonts.clone(),
@@ -662,7 +671,7 @@ impl Embedder for View {
             scale: self.scale.get(),
             encoding,
         };
-        let network = self.network.clone();
+        let network = self.network.with(policies);
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
         view.around = container.map(|node| (Rc::downgrade(&self), node));
@@ -829,11 +838,11 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn picture(&self, url: &Url) -> PictureState {
-        match self.images.borrow_mut().get(url) {
+    fn picture(&self, source: &PictureSource) -> PictureState {
+        match self.images.borrow_mut().get(source) {
             Status::Loading => PictureState::Loading,
             Status::Failed => PictureState::Failed,
-            Status::Loaded(image) => {
+            Status::Loaded(image, _) => {
                 let size = image.natural_size();
                 let whole = |length: Option<f32>| length.unwrap_or(0.0).round() as u32;
                 PictureState::Loaded(whole(size.width), whole(size.height))
@@ -846,9 +855,11 @@ impl Embedder for View {
         self.fonts.clone()
     }
 
-    fn pixels(&self, url: &Url) -> Option<surface::Picture> {
-        match self.images.borrow_mut().get(url) {
-            Status::Loaded(Image::Bitmap(bitmap)) => Some(surface::Picture::of(&bitmap)),
+    fn pixels(&self, source: &PictureSource) -> Option<(surface::Picture, bool)> {
+        match self.images.borrow_mut().get(source) {
+            Status::Loaded(Image::Bitmap(bitmap), is_shared) => {
+                Some((surface::Picture::of(&bitmap), is_shared))
+            }
             _ => None,
         }
     }

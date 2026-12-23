@@ -5,7 +5,7 @@ use crate::cssom::observers::Watchers;
 use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
-use crate::embedder::{Embedder, Response};
+use crate::embedder::{Embedder, Policies, Request, Response};
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
@@ -111,6 +111,8 @@ pub struct World {
     stops: Cell<u32>,
 
     pub observers: Observers,
+    /// Whether a script changes single properties of a `style` attribute.
+    pub is_styling: Cell<bool>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
@@ -233,6 +235,7 @@ impl World {
             patience: Cell::default(),
             stops: Cell::new(0),
             observers: Observers::default(),
+            is_styling: Cell::new(false),
             ranges: RefCell::default(),
             slot_signals: Signals::default(),
             iterators_over: RefCell::default(),
@@ -430,12 +433,17 @@ impl World {
     /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-url>
     pub fn base_url(&self, node: NodeId) -> Url {
         let address = self.info(node).fallback_base();
-        let document = self.document.borrow();
-        let owner = document.owner(node);
-        let base = document
-            .descendants(owner)
-            .find_map(|n| document.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")));
-        base.and_then(|href| address.join(href).ok()).unwrap_or(address)
+        let (owner, base) = {
+            let document = self.document.borrow();
+            let owner = document.owner(node);
+            let base = document
+                .descendants(owner)
+                .find_map(|n| document.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")));
+            (owner, base.map(str::to_owned))
+        };
+        let base = base.and_then(|href| address.join(&href).ok());
+        let is_allowed = |base: &Url| self.info(owner).policies().would_allow_base(base);
+        base.filter(is_allowed).unwrap_or(address)
     }
 
     /// An address as it is meant in the document of a node. Queries are in the
@@ -685,14 +693,19 @@ impl World {
     pub fn request_for(
         &self,
         window: Option<&Rc<Window>>,
-        request: crate::embedder::Request,
+        mut request: Request,
         values: Vec<Value>,
         blocks_load: bool,
         done: impl FnOnce(&mut Cx, &[Value], Result<Response, String>) + 'static,
     ) -> u64 {
         let id = self.next_id();
+        if let Some(window) = window
+            && request.policies.is_none()
+        {
+            request.policies = Some(self.info(window.document.get()).policies());
+        }
         if request.url.scheme() == "blob" {
-            let result = self.commons.blobs.respond(&request);
+            let result = self.open_blob(window.map(|window| &window.origin), request);
             self.queue_for(window, values, move |cx, values| done(cx, values, result));
             return id;
         }
@@ -724,15 +737,28 @@ impl World {
         });
     }
 
+    /// The answer to a request for something that a script made.
+    /// Only its own origin may read it, unless `origin` is nothing, as when a
+    /// document is made of it.
+    fn open_blob(&self, origin: Option<&url::Origin>, mut request: Request) -> Result<Response, String> {
+        let owner = self.commons.blobs.origin(&request.url);
+        if origin.is_some_and(|origin| owner.is_some_and(|owner| owner != *origin)) {
+            return Err("this belongs to another origin".to_owned());
+        }
+        spook_net::prepare(&mut request).map_err(|error| error.to_string())?;
+        self.commons.blobs.respond(&request)
+    }
+
     /// Sends a request and waits for the answer. The time does not count as the
     /// script's own.
-    pub fn request_now(
+    fn request_now(
         &self,
-        request: crate::embedder::Request,
+        origin: &url::Origin,
+        request: Request,
         limit: Option<Duration>,
     ) -> Result<Response, String> {
         if request.url.scheme() == "blob" {
-            return self.commons.blobs.respond(&request);
+            return self.open_blob(Some(origin), request);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
         let result = self.embedder.request_now(request, limit.unwrap_or(patience).min(patience));
@@ -778,6 +804,7 @@ impl World {
                 return None;
             }
             self.scripts_progress(vm);
+            crate::html::policy::collect(self);
             if is_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().keys().next().map(|(due, _)| *due as f64);
                 return next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
@@ -874,12 +901,23 @@ impl Cx<'_> {
     /// Sends a request on behalf of this window.
     pub fn request(
         &self,
-        request: crate::embedder::Request,
+        request: Request,
         values: Vec<Value>,
         blocks_load: bool,
         done: impl FnOnce(&mut Cx, &[Value], Result<Response, String>) + 'static,
     ) -> u64 {
         self.world.request_for(Some(&self.window()), request, values, blocks_load, done)
+    }
+
+    /// The same, but waits for the answer.
+    pub fn request_now(&self, mut request: Request, limit: Option<Duration>) -> Result<Response, String> {
+        request.policies = Some(self.policies());
+        self.world.request_now(&self.window().origin, request, limit)
+    }
+
+    /// What the document of this window allows itself.
+    pub fn policies(&self) -> Arc<Policies> {
+        self.world.info(self.window().document.get()).policies()
     }
 
     /// Keeps values that a task took from its queue.

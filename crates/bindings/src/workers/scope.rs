@@ -3,10 +3,10 @@
 use super::host::Host;
 use super::{Plan, read};
 use crate::dom::events;
-use crate::embedder::{Credentials, Request};
+use crate::embedder::{Credentials, Destination, Policies, Request};
 use crate::html::error::{self, Report};
 use crate::html::messaging::{self, End, Port};
-use crate::html::{navigator, timers};
+use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface, world_of};
@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use url::Url;
 
 /// How long a worker runs before it reads its letters again.
 const TURN: Duration = Duration::from_millis(50);
@@ -30,6 +31,11 @@ pub struct Inside {
     pub is_shared: bool,
     pub is_module: bool,
     pub credentials: Credentials,
+    /// Its address before any redirect.
+    pub address: String,
+    /// Who started it, and what that allows itself.
+    pub creator: Url,
+    pub creator_policies: Arc<Policies>,
     /// The port to who started it, unless it is shared.
     port: Option<Rc<Port>>,
     /// Whether its module was asked for.
@@ -40,6 +46,12 @@ pub struct Inside {
     early: RefCell<Vec<End>>,
     /// Whether it wants to end.
     pub is_closing: Cell<bool>,
+}
+
+impl Inside {
+    pub fn destination(&self) -> Destination {
+        super::destination(self.is_shared)
+    }
 }
 
 /// Tells the parent that a worker is over, however that came.
@@ -101,9 +113,11 @@ pub fn run(mut plan: Plan) {
 
 fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
     let Plan { is_shared, url, name, origin, client, end, parent, credentials, .. } = plan;
+    let address = url.to_string();
+    let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
-        let window = window::open_for_worker(&mut cx, name, url, origin, client);
+        let window = window::open_for_worker(&mut cx, name, url, origin, client, policies);
         let port = end.map(|end| Rc::new(Port::new(world, end)));
         if let Some(port) = &port {
             port.settle(&cx, window.global);
@@ -113,6 +127,9 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             is_shared,
             is_module,
             credentials,
+            address,
+            creator,
+            creator_policies,
             port,
             has_asked: Cell::new(false),
             is_ready: Cell::new(false),
@@ -226,8 +243,10 @@ fn import_scripts(cx: &mut Cx) -> JsResult {
     let client = world.info(document).client();
     for url in addresses {
         let failed = format!("Cannot load the script {url}");
-        let request = Request::get(url, client.clone());
-        let Some((url, source)) = read(world.request_now(request, None), true) else {
+        let mut request = Request::get(url, client.clone());
+        request.destination = Destination::Script;
+        request.cause = policy::cause(cx, None);
+        let Some((url, source)) = read(cx.request_now(request, None), true) else {
             return cx.throw("NetworkError", &failed);
         };
         let is_own = url.scheme() == "data" || url.origin() == cx.window().origin;

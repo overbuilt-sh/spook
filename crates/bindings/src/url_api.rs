@@ -110,15 +110,17 @@ pub const URL: Interface = interface("URL")
             let Some(blob) = cx.state_of::<Blob>(cx.arg(0)) else {
                 return cx.type_error("The argument is not a Blob");
             };
-            let origin = cx.window().origin.clone();
-            match cx.world.commons.blobs.add(&origin, (*blob).clone()) {
+            let window = cx.window();
+            let policies = cx.world.info(window.document.get()).policies().inherit();
+            match cx.world.commons.blobs.add(&window.origin, policies, (*blob).clone()) {
                 Some(address) => cx.new_string(&address),
                 None => cx.throw("OperationError", "The system has no random numbers"),
             }
         }),
         Static("revokeObjectURL", 1, |cx| {
             let address = cx.string(0)?;
-            cx.world.commons.blobs.remove(&address);
+            let origin = cx.window().origin.clone();
+            cx.world.commons.blobs.remove(&address, &origin);
             Ok(Value::Undefined)
         }),
         Attr(

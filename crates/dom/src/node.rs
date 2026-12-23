@@ -135,6 +135,10 @@ pub struct Extra {
     /// once that was changed.
     pub checked: Option<bool>,
     pub indeterminate: bool,
+    /// The value of `nonce`, once it differs from the attribute.
+    pub nonce: Option<String>,
+    /// Whether the policy of the page forbids what is in its `style` attribute.
+    pub has_blocked_style: bool,
     /// Whether this custom element has its class.
     pub defined: bool,
     /// Selected text in a control, in UTF-16 units.
@@ -145,6 +149,8 @@ pub struct Extra {
     pub already_started: bool,
     /// Whether the parser made this `<script>` and so decides when it runs.
     pub parser_inserted: bool,
+    /// Whether its tag had two attributes of the same name.
+    pub had_duplicates: bool,
     /// Whether scripts were told that this `<details>` is open.
     pub told_open: bool,
     /// Whether this shows as a popover.
@@ -160,6 +166,19 @@ impl Element {
 
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attributes.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+    }
+
+    /// What identifies it to the policy of its page. Once that was read from the
+    /// attribute, the attribute may be hidden.
+    pub fn nonce(&self) -> &str {
+        let hidden = self.extra.as_ref().and_then(|extra| extra.nonce.as_deref());
+        hidden.or_else(|| self.attr("nonce")).unwrap_or("")
+    }
+
+    /// The `style` attribute, unless a policy forbids it.
+    pub fn style_attribute(&self) -> Option<&str> {
+        let is_blocked = self.extra.as_ref().is_some_and(|extra| extra.has_blocked_style);
+        self.attr("style").filter(|_| !is_blocked)
     }
 
     pub fn has_class(&self, class: &str) -> bool {

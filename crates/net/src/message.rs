@@ -1,5 +1,7 @@
 //! Requests and responses.
 
+use spook_policy::{Cause, Destination, Policies, ReferrerPolicy};
+use std::sync::Arc;
 use url::Url;
 
 /// <https://fetch.spec.whatwg.org/#concept-request-mode>
@@ -13,7 +15,7 @@ pub enum Mode {
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Credentials {
     Omit,
     SameOrigin,
@@ -42,8 +44,24 @@ pub struct Request {
     pub redirect: Redirect,
     /// The document that asks, or `None` if it is the user.
     pub client: Option<Url>,
-    /// What to send as the referrer, if anything.
+    /// What to send as the referrer, as far as the policy allows.
     pub referrer: Option<Url>,
+    pub referrer_policy: ReferrerPolicy,
+    pub destination: Destination,
+    /// Of the element that asks for this.
+    pub nonce: String,
+    /// Hashes of what the answer has to be.
+    pub integrity: String,
+    /// Whether the markup asks for this, and not a script.
+    pub is_from_parser: bool,
+    /// Who asks, for reports about it.
+    pub cause: Cause,
+    /// Whether this is what a form sends.
+    pub is_form: bool,
+    /// What whoever asks allows itself.
+    pub policies: Option<Arc<Policies>>,
+    /// What the document allows that will show the answer inside.
+    pub around: Option<Arc<Policies>>,
 }
 
 impl Request {
@@ -58,6 +76,15 @@ impl Request {
             credentials: Credentials::Include,
             redirect: Redirect::Follow,
             referrer: client.clone(),
+            referrer_policy: ReferrerPolicy::Unset,
+            destination: Destination::Empty,
+            nonce: String::new(),
+            integrity: String::new(),
+            is_from_parser: false,
+            cause: Cause::default(),
+            is_form: false,
+            policies: None,
+            around: None,
             client,
         }
     }
@@ -83,6 +110,8 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub kind: ResponseKind,
+    /// What the request told about where it came from in the end.
+    pub referrer: Option<Url>,
 }
 
 impl Response {
@@ -98,7 +127,13 @@ impl Response {
             headers,
             body,
             kind: ResponseKind::Basic,
+            referrer: None,
         }
+    }
+
+    /// Those that the document or worker has which is made of this.
+    pub fn policies(&self) -> Policies {
+        Policies::from_response(&self.url, self.status, &self.headers)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {

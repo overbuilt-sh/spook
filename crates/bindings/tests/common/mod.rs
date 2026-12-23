@@ -76,6 +76,7 @@ impl Embedder for Host {
         _: &Url,
         _: spook_encoding::Encoding,
         _: Option<NodeId>,
+        _: Arc<spook_bindings::Policies>,
     ) -> Rc<dyn Embedder> {
         self
     }
@@ -133,7 +134,7 @@ impl Embedder for Host {
     fn matches_media(&self, query: &str) -> bool {
         query == "(min-width: 700px)" && self.width.get() >= 700.0
     }
-    fn picture(&self, _: &Url) -> Picture {
+    fn picture(&self, _: &spook_bindings::PictureSource) -> Picture {
         Picture::Loaded(3, 4)
     }
     fn cookies(&self, _: &Url) -> String {
@@ -169,6 +170,7 @@ impl Resources {
             headers: vec![("Content-Type".to_owned(), kind), ("X-Own".to_owned(), "1".to_owned())],
             body: body.into_bytes(),
             kind: ResponseKind::Basic,
+            referrer: request.referrer.clone(),
         }
     }
 }
@@ -218,6 +220,7 @@ impl Page {
             encoding: spook_encoding::Encoding::Utf8,
             last_modified: None,
             state: None,
+            policies: Arc::default(),
         };
         open(&mut vm, &world, origin, Some(markup));
         Self { vm, world, host }

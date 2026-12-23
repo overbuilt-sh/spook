@@ -3,12 +3,14 @@
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::range;
-use crate::embedder::{Embedder, State};
+use crate::embedder::{Embedder, Policies, State};
 use crate::fetch;
 use crate::html::canvas;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
+use crate::html::policy;
+use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::user_activation::User;
 use crate::html::{
@@ -20,9 +22,11 @@ use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use spook_net::policies::Sandbox;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use url::Url;
 
 /// A realm and the document it shows.
@@ -35,8 +39,8 @@ pub struct Window {
     pub view: Rc<dyn Embedder>,
     /// Only pages of the same origin may look into it.
     pub origin: url::Origin,
-    /// Whether scripts may run in here.
-    pub scripting: bool,
+    /// What it may do.
+    pub sandbox: Sandbox,
     pub is_closed: Cell<bool>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
@@ -48,6 +52,7 @@ pub struct Window {
     pub reporting: Cell<bool>,
     pub scripts: Scripts,
     pub loads: Loads,
+    pub reports: Reports,
     pub close_watchers: Manager,
     pub user: User,
     /// Prototypes of iterators by interface, and others that are made once.
@@ -83,11 +88,17 @@ impl Window {
         self.platform.trace(tracer);
         tracer.object(self.navigable.proxy);
         self.close_watchers.trace(tracer);
+        self.reports.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
         let waiting = [vec![self.document.get()], self.scripts.nodes(), self.loads.nodes()].concat();
         waiting.into_iter().for_each(|node| world.trace_tree(node, tracer));
+    }
+
+    /// Whether scripts may run in here.
+    pub fn scripts_run(&self) -> bool {
+        self.sandbox.allows(Sandbox::SCRIPTS)
     }
 
     fn view_state(&self) -> ViewState {
@@ -123,6 +134,7 @@ pub struct DocumentInfo {
     /// What addresses in it are relative to in that case.
     pub base: RefCell<Option<Url>>,
     pub referrer: RefCell<String>,
+    pub policies: RefCell<Arc<Policies>>,
     pub encoding: Cell<Encoding>,
     pub content_type: RefCell<String>,
     pub last_modified: RefCell<String>,
@@ -139,6 +151,7 @@ impl Default for DocumentInfo {
             creator: RefCell::default(),
             base: RefCell::default(),
             referrer: RefCell::default(),
+            policies: RefCell::default(),
             encoding: Cell::default(),
             content_type: RefCell::new("text/html".to_owned()),
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
@@ -149,6 +162,10 @@ impl Default for DocumentInfo {
 }
 
 impl DocumentInfo {
+    pub fn policies(&self) -> Arc<Policies> {
+        self.policies.borrow().clone()
+    }
+
     /// The address that requests of this document come from.
     pub fn client(&self) -> Url {
         self.creator.borrow().as_ref().unwrap_or(&self.url.borrow()).clone()
@@ -164,6 +181,7 @@ impl DocumentInfo {
         *self.url.borrow_mut() = from.url.borrow().clone();
         *self.creator.borrow_mut() = from.creator.borrow().clone();
         *self.base.borrow_mut() = from.base.borrow().clone();
+        *self.policies.borrow_mut() = from.policies();
         self.encoding.set(from.encoding.get());
         *self.content_type.borrow_mut() = from.content_type.borrow().clone();
         self.ready.set(from.ready.get());
@@ -179,6 +197,7 @@ pub struct Origin {
     pub encoding: Encoding,
     pub last_modified: Option<String>,
     pub state: Option<State>,
+    pub policies: Arc<Policies>,
 }
 
 /// Makes the window for the world's main document. With markup, it is parsed
@@ -190,13 +209,14 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
     vm.task(|vm| {
         let navigable = Navigable::new(vm, None, None, None, String::new());
         world.navigables.borrow_mut().push(navigable.clone());
-        let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, None);
+        let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, Sandbox::OPEN);
         match markup {
             Some(markup) => {
                 let parser = if is_xml {
                     AnyParser::Xml(spook_html::XmlParser::new(markup, document))
                 } else {
-                    let options = spook_html::Options { shadow_roots: true, scripting: true };
+                    let scripting = window.scripts_run();
+                    let options = spook_html::Options { shadow_roots: true, scripting };
                     AnyParser::Html(Box::new(spook_html::Parser::new(markup, document, options)))
                 };
                 script::start(&window, parser);
@@ -208,7 +228,14 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
 
 /// Makes what stands for the window in a worker, with an empty document that
 /// nothing shows.
-pub fn open_for_worker(cx: &mut Cx, name: String, url: Url, origin: url::Origin, client: Url) -> Rc<Window> {
+pub fn open_for_worker(
+    cx: &mut Cx,
+    name: String,
+    url: Url,
+    origin: url::Origin,
+    client: Url,
+    policies: Arc<Policies>,
+) -> Rc<Window> {
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
@@ -216,10 +243,11 @@ pub fn open_for_worker(cx: &mut Cx, name: String, url: Url, origin: url::Origin,
     let info = world.info(document);
     *info.url.borrow_mut() = url;
     *info.creator.borrow_mut() = Some(client);
+    *info.policies.borrow_mut() = policies;
     info.realm.set(Some(cx.vm.current_realm()));
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
-    let parts = Parts { navigable: &navigable, document, view, origin, scripting: true };
+    let parts = Parts { navigable: &navigable, document, view, origin, sandbox: Sandbox::OPEN };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     window
@@ -227,19 +255,19 @@ pub fn open_for_worker(cx: &mut Cx, name: String, url: Url, origin: url::Origin,
 
 /// Makes the window that shows a document. The first one is that of the page.
 /// `creator` is the window that a document without an address of its own
-/// belongs to, and `sandbox` what a container allows its content to do.
+/// belongs to, and `sandbox` what others allow its content to do.
 pub fn create(
     cx: &mut Cx,
     navigable: &Rc<Navigable>,
     document: NodeId,
     origin: Origin,
     creator: Option<&Rc<Window>>,
-    sandbox: Option<&str>,
+    sandbox: Sandbox,
 ) -> Rc<Window> {
     let world = cx.world.clone();
     let info = world.info(document);
-    let allows = |what: &str| sandbox.is_none_or(|flags| flags.split_ascii_whitespace().any(|f| f == what));
-    let is_own = allows("allow-same-origin");
+    let sandbox = sandbox.and(origin.policies.sandbox());
+    let is_own = sandbox.allows(Sandbox::SAME_ORIGIN);
     let who = match creator {
         Some(creator) if is_own => creator.origin.clone(),
         _ if is_own => origin.url.origin(),
@@ -253,13 +281,14 @@ pub fn create(
     if !is_own {
         *info.creator.borrow_mut() = Url::parse("data:,").ok();
     }
+    info.policies.borrow_mut().clone_from(&origin.policies);
     let is_first = world.windows.borrow().is_empty();
     let view = if is_first {
         world.embedder.clone()
     } else {
         let around = navigable.parent.as_ref().and_then(|n| n.window()).map(|w| w.view.clone());
         let around = around.unwrap_or_else(|| world.embedder.clone());
-        around.open_view(document, &info.client(), origin.encoding, navigable.container)
+        around.open_view(document, &info.client(), origin.encoding, navigable.container, origin.policies)
     };
     *info.url.borrow_mut() = origin.url;
     *info.referrer.borrow_mut() = origin.referrer;
@@ -271,7 +300,7 @@ pub fn create(
     *info.state.borrow_mut() = origin.state;
     let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
     info.realm.set(Some(realm));
-    let parts = Parts { navigable, document, view, origin: who, scripting: allows("allow-scripts") };
+    let parts = Parts { navigable, document, view, origin: who, sandbox };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     window
@@ -282,7 +311,7 @@ struct Parts<'a> {
     document: NodeId,
     view: Rc<dyn Embedder>,
     origin: url::Origin,
-    scripting: bool,
+    sandbox: Sandbox,
 }
 
 fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<Window> {
@@ -319,7 +348,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         navigable: parts.navigable.clone(),
         view: parts.view,
         origin: parts.origin,
-        scripting: parts.scripting,
+        sandbox: parts.sandbox,
         is_closed: Cell::new(false),
         close_watchers: Manager::default(),
         user: User::default(),
@@ -331,6 +360,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         reporting: Cell::new(false),
         scripts: Scripts::default(),
         loads: Loads::default(),
+        reports: Reports::default(),
         iterators: RefCell::default(),
         elsewhere: RefCell::default(),
         seen: Cell::new(None),
@@ -342,6 +372,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     windows[realm as usize] = Some(window.clone());
     drop(windows);
     vm.set_realm_data(Rc::new(Kept(window.clone())));
+    vm.set_code_guard(policy::guard_code);
     console::install(vm, world);
     css::install(vm);
     window

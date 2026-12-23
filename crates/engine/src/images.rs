@@ -2,11 +2,11 @@
 //! element.
 
 use crate::network::{Network, Signal, Workers};
-use spook_bindings::SharedSurface;
+use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture, svg_size};
-use spook_net::{Request, Url};
+use spook_net::{Mode, Request, ResponseKind, Url};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,19 +26,28 @@ pub enum Image {
 }
 
 impl Image {
-    fn load(request: &Request, network: &Network) -> Option<Self> {
-        let response = network.fetch(request).ok()?;
+    fn load(source: &PictureSource, client: Option<&Url>, network: &Network) -> Option<(Self, bool)> {
+        let request = Request {
+            mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
+            credentials: source.cors.unwrap_or_default(),
+            referrer_policy: source.referrer_policy,
+            destination: source.destination,
+            ..Request::get(source.url.clone(), client.cloned())
+        };
+        let response = network.fetch(&request).ok()?;
+        let is_shared = response.kind != ResponseKind::Opaque;
         if response.status >= 400 {
             return None;
         }
         if response.mime_type() != "image/svg+xml" && !request.url.path().ends_with(".svg") {
-            return Bitmap::decode(&response.body).map(|bitmap| Self::Bitmap(bitmap.into()));
+            let bitmap = Bitmap::decode(&response.body)?;
+            return Some((Self::Bitmap(bitmap.into()), is_shared));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
         let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.name == "svg");
         let root = document.children(document.root()).find(is_svg)?;
-        Some(Self::Vector(document.into(), root))
+        Some((Self::Vector(document.into(), root), is_shared))
     }
 
     pub fn natural_size(&self) -> Natural {
@@ -84,14 +93,15 @@ pub struct Pictures<'a> {
     addresses: RefCell<HashMap<Rc<str>, Option<Image>>>,
 }
 
-/// Looks up an address, and starts to load it if it is new.
-type Lookup<'a> = Box<dyn Fn(&mut Images, &str) -> Option<Image> + 'a>;
+/// Looks up an address, maybe of an element, and starts to load it if it is
+/// new.
+type Lookup<'a> = Box<dyn Fn(&mut Images, &str, Option<&Element>) -> Option<Image> + 'a>;
 
 impl<'a> Pictures<'a> {
     pub fn new(
         document: &'a Document,
         images: &'a mut Images,
-        request: impl Fn(&mut Images, &str) -> Option<Image> + 'a,
+        request: impl Fn(&mut Images, &str, Option<&Element>) -> Option<Image> + 'a,
     ) -> Self {
         Self {
             document,
@@ -103,14 +113,17 @@ impl<'a> Pictures<'a> {
 
     /// The picture, if it has loaded.
     pub fn get(&self, picture: Picture) -> Option<Image> {
-        let load = |address: &str| (self.request)(&mut self.images.borrow_mut(), address);
+        let load = |address: &str, element| (self.request)(&mut self.images.borrow_mut(), address, element);
         match picture {
-            Picture::Element(node) => load(source(self.document.element(node)?)?),
+            Picture::Element(node) => {
+                let element = self.document.element(node)?;
+                load(source(element)?, Some(element))
+            }
             Picture::Address(address) => {
                 if let Some(image) = self.addresses.borrow().get(address) {
                     return image.clone();
                 }
-                let image = load(address);
+                let image = load(address, None);
                 self.addresses.borrow_mut().insert(address.into(), image.clone());
                 image
             }
@@ -135,19 +148,23 @@ fn source(element: &Element) -> Option<&str> {
 pub enum Status {
     Loading,
     Failed,
-    Loaded(Image),
+    /// With whether scripts may know what it shows.
+    Loaded(Image, bool),
 }
+
+/// What came of a picture, and whether scripts may know it.
+type Answer = (PictureSource, Option<(Image, bool)>);
 
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
-    known: HashMap<Url, Status>,
+    known: HashMap<PictureSource, Status>,
     pending: usize,
     network: Network,
     signal: Arc<Signal>,
     client: Option<Url>,
     workers: Workers,
-    sender: Sender<(Url, Option<Image>)>,
-    finished: Receiver<(Url, Option<Image>)>,
+    sender: Sender<Answer>,
+    finished: Receiver<Answer>,
     /// Counts pictures that can be shown.
     pub generation: u64,
 }
@@ -175,22 +192,22 @@ impl Images {
     }
 
     /// Looks up a picture, and starts loading it if it is new.
-    pub fn get(&mut self, url: &Url) -> Status {
-        if let Some(status) = self.known.get(url) {
+    pub fn get(&mut self, source: &PictureSource) -> Status {
+        if let Some(status) = self.known.get(source) {
             return status.clone();
         }
         if self.known.len() >= MAX_IMAGES {
             return Status::Failed;
         }
-        self.known.insert(url.clone(), Status::Loading);
+        self.known.insert(source.clone(), Status::Loading);
         self.pending += 1;
-        let request = Request::get(url.clone(), self.client.clone());
+        let (source, client) = (source.clone(), self.client.clone());
         let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
         self.workers.run(move || {
             // A broken picture must not take the worker down with it.
-            let load = || Image::load(&request, &network);
+            let load = || Image::load(&source, client.as_ref(), &network);
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
-            if sender.send((request.url, image)).is_ok() {
+            if sender.send((source, image)).is_ok() {
                 signal.wake();
             }
         });
@@ -203,10 +220,11 @@ impl Images {
 
     /// Takes in what has loaded.
     pub fn poll(&mut self) {
-        while let Ok((url, image)) = self.finished.try_recv() {
+        while let Ok((source, image)) = self.finished.try_recv() {
             self.pending -= 1;
             self.generation += u64::from(image.is_some());
-            self.known.insert(url, image.map_or(Status::Failed, Status::Loaded));
+            let status = image.map_or(Status::Failed, |(image, is_shared)| Status::Loaded(image, is_shared));
+            self.known.insert(source, status);
         }
     }
 }

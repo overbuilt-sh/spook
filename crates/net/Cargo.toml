@@ -10,6 +10,7 @@ description = "Resource loading over HTTP, HTTPS and files"
 workspace = true
 
 [dependencies]
+spook-policy.workspace = true
 psl.workspace = true
 ureq.workspace = true
 url.workspace = true

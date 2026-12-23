@@ -1,7 +1,9 @@
 //! What the engine around the document provides.
 
-use spook_dom::NodeId;
+use spook_dom::{Element, NodeId};
+pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -37,6 +39,52 @@ pub enum Navigation {
     },
 }
 
+/// A picture, and how elements want it to be asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PictureSource {
+    pub url: Url,
+    /// Of a request with CORS.
+    pub cors: Option<Credentials>,
+    pub referrer_policy: ReferrerPolicy,
+    /// What it is for, which decides which policy allows it.
+    pub destination: Destination,
+}
+
+impl From<Url> for PictureSource {
+    fn from(url: Url) -> Self {
+        Self { url, cors: None, referrer_policy: ReferrerPolicy::Unset, destination: Destination::Image }
+    }
+}
+
+impl PictureSource {
+    /// What an element at `url` asks for.
+    pub fn of(element: &Element, url: Url) -> Self {
+        Self {
+            url,
+            destination: match element.name.as_str() {
+                "embed" => Destination::Embed,
+                "object" => Destination::Object,
+                _ => Destination::Image,
+            },
+            cors: element.attr("crossorigin").map(credentials),
+            referrer_policy: element
+                .attr("referrerpolicy")
+                .and_then(ReferrerPolicy::from_name)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// What a `crossorigin` attribute says:
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cors-settings-attributes>
+pub fn credentials(cross_origin: &str) -> Credentials {
+    if cross_origin.eq_ignore_ascii_case("use-credentials") {
+        Credentials::Include
+    } else {
+        Credentials::SameOrigin
+    }
+}
+
 /// Pictures belong to the engine; scripts only ask how they are doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -67,7 +115,7 @@ pub trait Embedder {
     /// Loads something while the script waits, for this long at most.
     fn request_now(&self, request: Request, limit: Duration) -> Result<Response, String>;
 
-    fn loader(&self) -> std::sync::Arc<dyn Loader>;
+    fn loader(&self) -> Arc<dyn Loader>;
 
     fn navigate(&self, navigation: Navigation);
 
@@ -79,6 +127,7 @@ pub trait Embedder {
         url: &Url,
         encoding: spook_encoding::Encoding,
         container: Option<NodeId>,
+        policies: Arc<Policies>,
     ) -> std::rc::Rc<dyn Embedder>;
 
     /// Whether scripts and links can open windows. Without, they use the one
@@ -155,14 +204,15 @@ pub trait Embedder {
 
     fn matches_media(&self, query: &str) -> bool;
 
-    fn picture(&self, url: &Url) -> Picture;
+    fn picture(&self, source: &PictureSource) -> Picture;
 
     // Canvases.
 
     fn fonts(&self) -> std::rc::Rc<spook_text::Fonts>;
 
-    /// The pixels of a picture that has loaded.
-    fn pixels(&self, _url: &Url) -> Option<spook_graphics::surface::Picture> {
+    /// The pixels of a picture that has loaded, and whether scripts may know
+    /// them.
+    fn pixels(&self, _source: &PictureSource) -> Option<(spook_graphics::surface::Picture, bool)> {
         None
     }
 

@@ -23,7 +23,7 @@ pub struct User {
 }
 
 impl User {
-    fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.last.get().is_some_and(|last| last.elapsed() < TRANSIENT) && !self.is_used_up.get()
     }
 

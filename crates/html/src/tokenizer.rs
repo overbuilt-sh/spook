@@ -55,6 +55,8 @@ pub struct Tokenizer {
     content_model: ContentModel,
     /// Whether `<![CDATA[` is not a comment, as in SVG.
     pub in_foreign_content: bool,
+    /// Whether the last tag had two attributes of the same name.
+    pub had_duplicates: bool,
     /// Whether the last text added ends in a carriage return, which a newline
     /// may still complete.
     after_return: bool,
@@ -77,6 +79,7 @@ impl Tokenizer {
             input,
             content_model: ContentModel::Data,
             in_foreign_content: false,
+            had_duplicates: false,
             starved: false,
             after_return: false,
         }
@@ -273,6 +276,7 @@ impl Tokenizer {
         let name = self.take_until(|b| is_space(b) || b == b'/' || b == b'>').to_owned();
         let name = lower_name(&name);
         let mut attributes: Vec<Attribute> = Vec::new();
+        self.had_duplicates = false;
         loop {
             self.skip_whitespace();
             match self.peek()? {
@@ -292,6 +296,8 @@ impl Tokenizer {
                     // The first of a set of duplicates wins.
                     if attributes.iter().all(|a| a.name != attribute.name) {
                         attributes.push(attribute);
+                    } else {
+                        self.had_duplicates = true;
                     }
                 }
             }

@@ -12,6 +12,7 @@ use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::Rasterizer;
 use spook_js::{Error, Limits, Vm};
+use spook_net::policies::Policies;
 use spook_net::{Mode, Request, Url};
 use spook_text::Fonts;
 use std::cell::RefCell;
@@ -560,8 +561,15 @@ impl Page {
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
             }
             Content::Scripted(markup) => {
-                let origin =
-                    Origin { referrer, content_type, encoding, last_modified, state, ..origin(url.as_ref()) };
+                let policies = network.policies.clone();
+                let origin = Origin {
+                    referrer,
+                    content_type,
+                    encoding,
+                    last_modified,
+                    state,
+                    ..origin(url.as_ref(), policies)
+                };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
                 view.is_parsing.set(true);
                 view.opens_windows.set(self.opens_windows);
@@ -896,7 +904,7 @@ impl Shown {
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
             let encoding = self.view.encoding;
-            let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref()) };
+            let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
             self.start_scripts(origin, None);
         }
         match &mut self.scripts {
@@ -924,7 +932,7 @@ impl Shown {
     }
 }
 
-fn origin(url: Option<&Url>) -> Origin {
+fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
     let blank = || Url::parse("about:blank").expect("this is a valid address");
     Origin {
         url: url.cloned().unwrap_or_else(blank),
@@ -933,6 +941,7 @@ fn origin(url: Option<&Url>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         state: None,
+        policies,
     }
 }
 

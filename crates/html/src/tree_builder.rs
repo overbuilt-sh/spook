@@ -86,6 +86,7 @@ impl Parser {
     pub fn run(&mut self, document: &mut Document) -> Step {
         while !self.builder.stopped {
             let Some(token) = self.tokenizer.next_token() else { return Step::Starved };
+            self.builder.had_duplicates = self.tokenizer.had_duplicates;
             let is_end = token == Token::Eof;
             self.builder.process(document, token);
             if let Some(model) = self.builder.content_model.take() {
@@ -205,6 +206,8 @@ struct TreeBuilder {
     context: Option<Element>,
     frameset_ok: bool,
     foster_parenting: bool,
+    /// Whether the current tag had two attributes of the same name.
+    had_duplicates: bool,
     pending_table_text: String,
     /// Set after `<pre>` and `<textarea>`, whose first newline is ignored.
     skip_newline: bool,
@@ -233,6 +236,7 @@ impl TreeBuilder {
             context: None,
             frameset_ok: true,
             foster_parenting: false,
+            had_duplicates: false,
             pending_table_text: String::new(),
             skip_newline: false,
             stopped: false,
@@ -367,7 +371,9 @@ impl TreeBuilder {
             element.extra_mut().content = Some(content);
         }
         if element.name == "script" && self.context.is_none() {
-            element.extra_mut().parser_inserted = true;
+            let extra = element.extra_mut();
+            extra.parser_inserted = true;
+            extra.had_duplicates = self.had_duplicates;
         }
         let node = document.create(NodeData::Element(element));
         document.set_owner(node, owner);

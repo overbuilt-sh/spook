@@ -6,8 +6,7 @@
 //!
 //! Reference: <https://fetch.spec.whatwg.org/>
 //!
-//! Not supported yet: caching, streaming, mixed content, referrer policies
-//! other than the default.
+//! Not supported yet: caching, streaming.
 
 mod cookies;
 mod cors;
@@ -15,12 +14,14 @@ mod data;
 mod file;
 mod http;
 mod message;
+mod policy;
 pub mod record;
 
 pub use cookies::Cookies;
 pub use cors::is_simple;
 pub use http::trust_only;
 pub use message::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+pub use spook_policy as policies;
 pub use url::Url;
 
 use std::fmt;
@@ -38,6 +39,8 @@ pub enum Error {
     LocalFileBlocked,
     /// Another origin does not allow a page to see this.
     CrossOrigin(&'static str),
+    /// A policy forbids this.
+    Blocked(&'static str),
     TooLarge,
     File(std::io::Error),
     Network(String),
@@ -48,7 +51,7 @@ impl fmt::Display for Error {
         match self {
             Self::UnsupportedScheme(scheme) => write!(f, "“{scheme}:” addresses are not supported"),
             Self::LocalFileBlocked => f.write_str("a web page may not open local files"),
-            Self::CrossOrigin(reason) => f.write_str(reason),
+            Self::CrossOrigin(reason) | Self::Blocked(reason) => f.write_str(reason),
             Self::TooLarge => f.write_str("the response is too large"),
             Self::File(error) => error.fmt(f),
             Self::Network(message) => f.write_str(message),
@@ -61,6 +64,21 @@ impl std::error::Error for Error {}
 /// Loads something, blocking until it is complete.
 /// <https://fetch.spec.whatwg.org/#main-fetch>
 pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
+    let mut request = request.clone();
+    prepare(&mut request)?;
+    let response = answer(&request, cookies)?;
+    policy::check(&request, &response)?;
+    Ok(response)
+}
+
+/// Holds a request to the policies of who asks, for those that are answered
+/// without the network.
+pub fn prepare(request: &mut Request) -> Result<(), Error> {
+    let first_url = request.url.clone();
+    policy::prepare(request, &first_url, false)
+}
+
+fn answer(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     match request.url.scheme() {
         "http" | "https" => http::fetch(request, cookies),
         "data" => data::fetch(&request.url),

@@ -2,7 +2,7 @@
 
 use crate::cookies::Access;
 use crate::{
-    Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, read_bounded,
+    Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, cors, policy, read_bounded,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -39,24 +39,18 @@ impl Resolver for Names {
     }
 }
 
-/// Whether an address is on this machine.
-pub fn is_local(url: &Url) -> bool {
-    let is_name = |host: &str| host == "localhost" || host.ends_with(".localhost");
-    match url.host() {
-        Some(url::Host::Domain(host)) => is_name(host),
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
-}
-
 pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     let end = Instant::now() + TIMEOUT;
     let mut request = request.clone();
+    let first_url = request.url.clone();
     let mut origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
     // Whether the response comes from another origin than the page.
     let mut is_foreign = false;
     for count in 0.. {
+        if count > 0 {
+            policy::prepare(&mut request, &first_url, true)?;
+        }
+        policy::set_referrer(&mut request);
         let url = &request.url;
         let is_same = request.client.as_ref().is_none_or(|client| client.origin() == url.origin());
         is_foreign |= !is_same;
@@ -86,6 +80,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         let Some(target) = target.filter(|_| request.redirect != Redirect::Manual) else {
             let is_redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
             response.redirected = count > 0;
+            response.referrer.clone_from(&request.referrer);
             response.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
             response.kind = match request.mode {
                 _ if is_redirect && request.redirect == Redirect::Manual => ResponseKind::OpaqueRedirect,
@@ -111,6 +106,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         if target.fragment().is_none() {
             target.set_fragment(request.url.fragment());
         }
+        policy::follow_policy(&mut request, &response);
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
     }
     Err(Error::Network("the address leads in circles".to_owned()))
@@ -147,21 +143,6 @@ fn redirect(
     }
     request.url = target;
     Ok(())
-}
-
-/// <https://w3c.github.io/webappsec-referrer-policy/#strict-origin-when-cross-origin>
-fn referrer(request: &Request) -> Option<String> {
-    let mut from = request.referrer.clone().filter(|url| matches!(url.scheme(), "http" | "https"))?;
-    if from.scheme() == "https" && request.url.scheme() != "https" && !is_local(&request.url) {
-        return None;
-    }
-    if from.origin() != request.url.origin() {
-        return Some(format!("{}/", from.origin().ascii_serialization()));
-    }
-    from.set_fragment(None);
-    let _ = from.set_username("");
-    let _ = from.set_password(None);
-    Some(from.to_string())
 }
 
 static TRUSTED: OnceLock<Vec<Certificate<'static>>> = OnceLock::new();
@@ -221,10 +202,11 @@ fn send(
         builder = builder.header("Accept", accept);
     }
     if !origin.is_empty() && (with_cors || !is_get) {
-        builder = builder.header("Origin", origin);
+        let tells = with_cors || request.mode == Mode::Cors || policy::tells_origin(request, origin);
+        builder = builder.header("Origin", if tells { origin } else { "null" });
     }
-    if let Some(referrer) = referrer(request) {
-        builder = builder.header("Referer", referrer);
+    if let Some(referrer) = &request.referrer {
+        builder = builder.header("Referer", referrer.as_str());
     }
     if with_credentials {
         let cookies = cookies.get(url, access);
@@ -269,6 +251,7 @@ fn send(
         headers,
         body: if is_empty { Vec::new() } else { read_bounded(body.into_reader())? },
         kind: ResponseKind::Basic,
+        referrer: None,
     })
 }
 

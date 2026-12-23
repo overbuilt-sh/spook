@@ -3,6 +3,7 @@
 use crate::network::{Network, Signal, Workers};
 use spook_css::font::{FontPalette, FontSource};
 use spook_css::{StyleEngine, Viewport};
+use spook_net::policies::Destination;
 use spook_net::{Credentials, Mode, Request, Url};
 use spook_text::{FontData, Fonts, WebFace};
 use std::rc::Rc;
@@ -117,6 +118,7 @@ fn load(source: &FontSource, client: Option<&Url>, network: &Network) -> Option<
             let request = Request {
                 mode: Mode::Cors,
                 credentials: Credentials::SameOrigin,
+                destination: Destination::Font,
                 ..Request::get(Url::parse(address).ok()?, client.cloned())
             };
             let response = network.fetch(&request).ok()?;

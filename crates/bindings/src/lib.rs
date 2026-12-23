@@ -19,11 +19,12 @@ mod workers;
 mod world;
 
 pub use embedder::{
-    Credentials, Embedder, Loader, Mode, Navigation, Picture, Rect, Redirect, Request, Response,
-    ResponseKind, State,
+    Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies, Rect, Redirect,
+    Request, Response, ResponseKind, State, credentials,
 };
 pub use html::canvas::SharedSurface;
 pub use html::markup::{Markup, escape, read as read_markup};
+pub use html::policy::read_meta;
 pub use html::script::ReadyState;
 pub use html::storage::StorageArea;
 pub use html::{input, user_activation};
@@ -57,6 +58,11 @@ const INTERFACES: &[&Interface] = &[
     &dom::ui_events::HASH_CHANGE_EVENT,
     &dom::ui_events::POP_STATE_EVENT,
     &dom::ui_events::PAGE_TRANSITION_EVENT,
+    &dom::ui_events::SECURITY_POLICY_VIOLATION_EVENT,
+    &html::reporting::REPORTING_OBSERVER,
+    &html::reporting::REPORT,
+    &html::reporting::REPORT_BODY,
+    &html::reporting::CSP_BODY,
     &dom::ui_events::BEFORE_UNLOAD_EVENT,
     &dom::ui_events::SUBMIT_EVENT,
     &dom::ui_events::FORM_DATA_EVENT,

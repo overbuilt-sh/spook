@@ -1,7 +1,7 @@
 //! <https://w3c.github.io/FileAPI/>
 
 use super::body::{decoded, text_of};
-use crate::embedder::{Request, Response, ResponseKind};
+use crate::embedder::{Policies, Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
 use crate::streams::readable;
@@ -134,18 +134,26 @@ pub const FILE: Interface = interface("File")
 
 /// Blobs that have an address: <https://w3c.github.io/FileAPI/#blob-url-store>
 #[derive(Default)]
-pub struct Blobs(Mutex<HashMap<String, (url::Origin, Blob)>>);
+pub struct Blobs(Mutex<HashMap<String, Entry>>);
+
+struct Entry {
+    origin: url::Origin,
+    /// What a document that is made of it is held to.
+    policies: Arc<Policies>,
+    blob: Blob,
+}
 
 impl Blobs {
-    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, (url::Origin, Blob)>> {
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Frames of other origins share this, so the address must be hard to guess.
-    pub fn add(&self, origin: &url::Origin, blob: Blob) -> Option<String> {
+    pub fn add(&self, origin: &url::Origin, policies: Policies, blob: Blob) -> Option<String> {
         let id = crate::html::navigator::random_uuid()?;
         let address = format!("blob:{}/{id}", origin.ascii_serialization());
-        self.known().insert(address.clone(), (origin.clone(), blob));
+        let entry = Entry { origin: origin.clone(), policies: Arc::new(policies), blob };
+        self.known().insert(address.clone(), entry);
         Some(address)
     }
 
@@ -153,11 +161,21 @@ impl Blobs {
     pub fn origin(&self, address: &url::Url) -> Option<url::Origin> {
         let mut address = address.clone();
         address.set_fragment(None);
-        self.known().get(address.as_str()).map(|(origin, _)| origin.clone())
+        self.known().get(address.as_str()).map(|entry| entry.origin.clone())
     }
 
-    pub fn remove(&self, address: &str) {
-        self.known().remove(address);
+    pub fn policies(&self, address: &url::Url) -> Option<Arc<Policies>> {
+        let mut address = address.clone();
+        address.set_fragment(None);
+        self.known().get(address.as_str()).map(|entry| entry.policies.clone())
+    }
+
+    /// Only those who made an address may take it back.
+    pub fn remove(&self, address: &str, origin: &url::Origin) {
+        let mut known = self.known();
+        if known.get(address).is_some_and(|entry| entry.origin == *origin) {
+            known.remove(address);
+        }
     }
 
     pub fn respond(&self, request: &Request) -> Result<Response, String> {
@@ -165,7 +183,7 @@ impl Blobs {
         address.set_fragment(None);
         let known = self.known();
         let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
-        let (_, blob) = blob.ok_or_else(|| "there is no such blob".to_owned())?;
+        let Entry { blob, .. } = blob.ok_or_else(|| "there is no such blob".to_owned())?;
         let mut headers = vec![("Content-Length".to_owned(), blob.bytes.len().to_string())];
         if !blob.kind.is_empty() {
             headers.push(("Content-Type".to_owned(), blob.kind.clone()));
@@ -178,6 +196,7 @@ impl Blobs {
             headers,
             body: blob.bytes.to_vec(),
             kind: ResponseKind::Basic,
+            referrer: None,
         })
     }
 }

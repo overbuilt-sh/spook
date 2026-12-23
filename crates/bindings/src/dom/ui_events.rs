@@ -3,7 +3,7 @@
 //! and the events of HTML.
 
 use super::events::{Event, event};
-use crate::webidl::Field::{Any, Bool, Double, Long, Object, Required, Str};
+use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
@@ -271,6 +271,26 @@ pub const POP_STATE_EVENT: Interface =
     event("PopStateEvent", &[Field("state", Any), Field("hasUAVisualTransition", Bool)]);
 
 pub const PAGE_TRANSITION_EVENT: Interface = event("PageTransitionEvent", &[Field("persisted", Bool)]);
+
+/// <https://w3c.github.io/webappsec-csp/#violation-events>
+pub const SECURITY_POLICY_VIOLATION_EVENT: Interface = event(
+    "SecurityPolicyViolationEvent",
+    &[
+        Field("documentURI", Str("")),
+        Field("referrer", Str("")),
+        Field("blockedURI", Str("")),
+        Field("violatedDirective", Str("")),
+        Field("effectiveDirective", Str("")),
+        Field("originalPolicy", Str("")),
+        Field("sourceFile", Str("")),
+        Field("sample", Str("")),
+        Field("disposition", OneOf(&["enforce", "report"])),
+        Field("statusCode", Long(0)),
+        Field("lineNumber", Long(0)),
+        Field("columnNumber", Long(0)),
+    ],
+)
+.everywhere();
 
 pub const BEFORE_UNLOAD_EVENT: Interface = Interface {
     constructor: crate::webidl::Constructor::None,

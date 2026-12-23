@@ -25,7 +25,9 @@ pub mod navigable;
 pub mod navigator;
 pub mod overlays;
 pub mod parsing;
+pub mod policy;
 pub mod reflect;
+pub mod reporting;
 pub mod script;
 pub mod storage;
 pub mod structured_clone;
@@ -51,6 +53,7 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
 
 /// A node was inserted into a document.
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    policy::connected(cx, node);
     match html_name(cx, node).as_str() {
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
@@ -98,6 +101,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         handlers::attribute_changed(cx, node, kind, new);
         return;
     }
+    policy::attribute_changed(cx, node, name, new);
     let element = html_name(cx, node);
     match (element.as_str(), name) {
         ("script", "src") => {
@@ -108,7 +112,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         }
         ("link", "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media" | "type") => loads::style_changed(cx, node),
-        ("img", "src" | "srcset") => loads::image_changed(cx, node),
+        ("img", "src" | "srcset" | "crossorigin" | "referrerpolicy") => loads::image_changed(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {
             if let Some(navigable) = cx.world.navigable_in(node) {

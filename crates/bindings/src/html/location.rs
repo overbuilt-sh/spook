@@ -76,6 +76,10 @@ pub const LOCATION: Interface = interface("Location").members(&[
         let window = cx.window();
         if window.navigable.is_top() {
             window.view.navigate(Navigation::Reload);
+        } else if let Some(container) = window.navigable.container
+            && url(cx).as_str() == "about:srcdoc"
+        {
+            navigable::source_changed(cx, container, "srcdoc");
         } else {
             let request = Request::get(url(cx), cx.world.info(window.document.get()).client());
             navigable::send(cx, &window.navigable, Request { mode: Mode::Navigate, ..request }, true);
@@ -92,12 +96,14 @@ pub const LOCATION: Interface = interface("Location").members(&[
     }),
 ]);
 
-/// Goes to an address relative to the window's document.
+/// Goes to an address relative to the document of the script that asks.
 pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResult {
-    let Some(url) = cx.world.resolve(window.document.get(), address) else {
+    let source = cx.world.window_of(cx.vm.caller_realm());
+    let Some(url) = cx.world.resolve(source.document.get(), address) else {
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
-    navigate(cx, url, replace);
+    let navigable = window.navigable.clone();
+    cx.in_realm(source.realm, |cx| navigable::navigate(cx, &navigable, url, replace));
     Ok(Value::Undefined)
 }
 
@@ -119,10 +125,10 @@ pub fn go_to_fragment(cx: &mut Cx, url: Url, replace: bool) {
     moved(cx, url);
 }
 
-/// Goes to an address in the window whose script this is about.
+/// Goes to an address in this window on behalf of the script that asks.
 pub fn navigate(cx: &mut Cx, url: Url, replace: bool) {
-    let navigable = cx.window().navigable.clone();
-    navigable::navigate(cx, &navigable, url, replace);
+    let (navigable, source) = (cx.window().navigable.clone(), cx.vm.caller_realm());
+    cx.in_realm(source, |cx| navigable::navigate(cx, &navigable, url, replace));
 }
 
 /// The document has another address now, which may differ in its fragment.
