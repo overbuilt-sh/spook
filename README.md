@@ -38,10 +38,10 @@ Spook is young and moving fast. It runs real React apps, and it is not ready to 
 
 | Suite | Passing | |
 |---|---|---|
-| [Test262](https://github.com/tc39/test262), for JavaScript | **85.6%** | 46,341 of 54,111 |
+| [Test262](https://github.com/tc39/test262), for JavaScript | **99.9%** | 54,042 of 54,111 |
 | [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **34.2%** | 25,101 of 73,471 |
 
-From our own runners on 23 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
+From our own runners on 23 and 24 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
 [here is why](docs/decisions/0003-conformance.md), and here are the [results by area](tests/wpt/summary.md).
 
 > [!WARNING]
@@ -93,13 +93,13 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Style:** most selectors, `:has()`, nesting, custom properties, math functions, media and feature queries, shadow trees
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, images, SVG shapes, 2D canvas
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
-- **JavaScript:** modules, workers, promises, generators, `Intl` in 531 locales
+- **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage
 - **Browser:** tabs, history, links, and logins that survive a restart
 
 ## Not yet
 
-Scrolling inside boxes, animations and transitions, `Temporal`, WebAssembly, IndexedDB, audio and video,
+Scrolling inside boxes, animations and transitions, WebAssembly, IndexedDB, audio and video,
 extensions, and a process for each site. Much of this is being built right now.
 
 ## Working on Spook
