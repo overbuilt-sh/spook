@@ -845,3 +845,54 @@ fn shadow_trees_show() {
     page.evaluate("root.querySelector('style').textContent = ':host{display:block}'; x.append(x.firstElementChild.cloneNode())").unwrap();
     assert_eq!(colors(&mut page), [blue, blue, white, white]);
 }
+
+#[test]
+fn style_sheets_say_what_asks_for_their_pictures() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (sender, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut line, mut path, mut referrer) = (String::new(), String::new(), String::new());
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if path.is_empty() {
+                    path = line.split(' ').nth(1).unwrap().to_owned();
+                }
+                if line.to_ascii_lowercase().starts_with("referer:") {
+                    let address = Url::parse(line[8..].trim()).unwrap();
+                    referrer = address.path().to_owned();
+                }
+                line.clear();
+            }
+            let (head, body) = match path.as_str() {
+                "/" => (
+                    HTML,
+                    "<link rel=stylesheet href=/css/a.css><script>history.pushState(0, '', '/moved')</script>
+                     <p class=a>a<p style='background: url(/own.png)'>b",
+                ),
+                "/css/a.css" => (CSS, "@import '/b.css'; .a { background: url(a.png) }"),
+                "/b.css" => {
+                    ("200 OK\r\nContent-Type: text/css\r\nReferrer-Policy: origin", "p { mask: url(b.png) }")
+                }
+                _ => ("404 Not Found", ""),
+            };
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sender.send(format!("{path} {referrer}")).unwrap();
+        }
+    });
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    drawn(&mut page, 200, 100);
+    page.wait();
+    let mut asked: Vec<String> = asked.try_iter().collect();
+    asked.sort();
+    let expected =
+        ["/ ", "/b.css /css/a.css", "/b.png /", "/css/a.css /", "/css/a.png /css/a.css", "/own.png /moved"];
+    assert_eq!(asked, expected);
+}

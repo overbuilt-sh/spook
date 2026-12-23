@@ -165,26 +165,22 @@ impl View {
     ) -> Self {
         let Setup { fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
+        network.set_client(url.clone());
         Self {
             document,
             root,
             around: None,
             children: RefCell::default(),
             opens_windows: Cell::new(false),
-            web_fonts: RefCell::new(WebFonts::new(
-                fonts.clone(),
-                url.clone(),
-                network.clone(),
-                signal.clone(),
-            )),
+            web_fonts: RefCell::new(WebFonts::new(fonts.clone(), network.clone(), signal.clone())),
             fonts: fonts.clone(),
             session,
             storage,
-            sheets: RefCell::new(Sheets::new(sheets, url.clone(), encoding, network.clone(), signal.clone())),
+            sheets: RefCell::new(Sheets::new(sheets, encoding, network.clone(), signal.clone())),
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),
-            images: RefCell::new(Images::new(url.clone(), network.clone(), signal.clone(), fonts.clone())),
+            images: RefCell::new(Images::new(network.clone(), signal.clone(), fonts.clone())),
             signal,
             network,
             url: RefCell::new(url),
@@ -205,6 +201,11 @@ impl View {
             wants_frame: Cell::new(false),
             history: Cell::new((1, 0)),
         }
+    }
+
+    pub fn set_url(&self, url: Url) {
+        self.network.set_client(Some(url.clone()));
+        *self.url.borrow_mut() = Some(url);
     }
 
     pub fn policies(&self) -> Arc<Policies> {
@@ -795,7 +796,7 @@ impl Embedder for View {
 
     fn navigate(&self, navigation: Navigation) {
         if let Navigation::SameDocument { url, replace, .. } = &navigation {
-            *self.url.borrow_mut() = Some(url.clone());
+            self.set_url(url.clone());
             if self.around.is_some() {
                 self.show_fragment(url.fragment().unwrap_or(""));
                 return;

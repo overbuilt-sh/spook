@@ -157,3 +157,31 @@ fn scripts_in_svg_run() {
         <svg><script href=a.js></script></svg>";
     assert_eq!(output(markup, &[("a.js", "console.log('a')")]), "true\na");
 }
+
+#[test]
+fn blank_documents_do_not_say_where_they_are() {
+    let page = Page::new(
+        "<iframe id=f></iframe><iframe src=inner.html></iframe><script>
+        console.log(f.contentDocument.referrer);
+        f.contentWindow.eval('fetch(\"/fetched\")')</script>",
+        &[("inner.html", "<script>fetch('/fetched')</script>")],
+    );
+    assert_eq!(page.log(), "https://example.org/dir/page.html");
+    let seen = page.host.seen.borrow();
+    let fetched = seen.iter().filter(|request| request.url.path() == "/fetched");
+    let nameless = fetched.map(|request| request.policies.as_ref().unwrap().is_nameless());
+    assert_eq!(nameless.collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn documents_go_elsewhere_after_a_while() {
+    let refresh = "<meta http-equiv=refresh content='0; url=a.html'>";
+    let page = Page::new(
+        "<iframe src=r.html></iframe><iframe sandbox src=r.html></iframe>",
+        &[("r.html", &format!("{refresh}<meta http-equiv=refresh content='0; b.html'>"))],
+    );
+    let asked: Vec<String> = page.host.seen.borrow().iter().map(|r| r.url.path().to_owned()).collect();
+    assert_eq!(asked, ["/dir/r.html", "/dir/r.html", "/dir/a.html"]);
+    let page = Page::new(refresh, &[]);
+    assert_eq!(page.host.navigations.borrow().len(), 1);
+}

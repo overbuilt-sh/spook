@@ -25,6 +25,9 @@ struct State {
     is_encrypted: bool,
     /// Whether requests are to be encrypted even if they do not say so.
     upgrades: bool,
+    /// Whether its address says nothing about where it comes from, as with
+    /// `about:blank`.
+    is_nameless: bool,
     /// Of the response, for reports.
     status: u16,
     /// Names of places to send reports to.
@@ -71,6 +74,7 @@ impl State {
             embedder,
             opener: isolation::opener(opener.as_deref(), embedder),
             is_encrypted: url.scheme() == "https",
+            is_nameless: false,
             upgrades: csp.iter().any(Policy::upgrades),
             csp,
             status,
@@ -111,6 +115,20 @@ impl Policies {
         let mut state = self.state();
         state.is_encrypted |= is_encrypted;
         state.upgrades |= upgrades;
+    }
+
+    /// Takes note of the address of whoever has these policies. Those with
+    /// `srcdoc` act for what is around them.
+    pub fn set_address(&self, url: &Url) {
+        if url.path() != "srcdoc" || url.scheme() != "about" {
+            self.state().is_nameless = !matches!(url.scheme(), "http" | "https");
+        }
+    }
+
+    /// Whether requests tell nothing about where they come from:
+    /// <https://w3c.github.io/webappsec-referrer-policy/#determine-requests-referrer>
+    pub fn is_nameless(&self) -> bool {
+        self.state().is_nameless
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

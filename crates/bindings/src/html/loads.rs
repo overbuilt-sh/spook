@@ -102,6 +102,7 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
         }
         cx.view_of(node).sheets_changed();
         loads_of(cx, node).loads.wait(node, What::Sheet);
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
 

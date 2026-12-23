@@ -117,14 +117,20 @@ fn meta(cx: &Cx, node: NodeId) {
 pub fn find_new(cx: &mut Cx, document: NodeId) {
     let Some(window) = cx.world.window_for(document) else { return };
     let policies = cx.world.info(document).policies();
+    let world = cx.world.clone();
     let find = |matters: &dyn Fn(&spook_dom::Element) -> bool| -> Vec<NodeId> {
-        let tree = cx.world.document.borrow();
+        let tree = world.document.borrow();
         let mut examined = window.scripts.examined.borrow_mut();
         let found = tree.descendants(document).filter(|n| tree.element(*n).is_some_and(matters));
         found.filter(|n| examined.insert(*n)).collect()
     };
     for node in find(&|e| e.is_html("meta") || e.is_html("base")) {
-        if super::html_name(cx, node) == "meta" { meta(cx, node) } else { base_changed(cx, node) }
+        if super::html_name(cx, node) == "meta" {
+            meta(cx, node);
+            super::refresh::meta(cx, node);
+        } else {
+            base_changed(cx, node);
+        }
     }
     if !policies.has_csp() {
         return;
@@ -223,7 +229,10 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         window.scripts.examined.borrow_mut().insert(node);
     }
     match super::html_name(cx, node).as_str() {
-        "meta" => meta(cx, node),
+        "meta" => {
+            meta(cx, node);
+            super::refresh::meta(cx, node);
+        }
         "base" => base_changed(cx, node),
         _ => {}
     }

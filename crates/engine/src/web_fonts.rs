@@ -21,7 +21,6 @@ pub struct WebFonts {
     current: Vec<Rc<WebFace>>,
     palettes: Vec<Rc<FontPalette>>,
     pending: usize,
-    client: Option<Url>,
     network: Network,
     signal: Arc<Signal>,
     workers: Workers,
@@ -32,7 +31,7 @@ pub struct WebFonts {
 }
 
 impl WebFonts {
-    pub fn new(fonts: Rc<Fonts>, client: Option<Url>, network: Network, signal: Arc<Signal>) -> Self {
+    pub fn new(fonts: Rc<Fonts>, network: Network, signal: Arc<Signal>) -> Self {
         let (sender, finished) = channel();
         Self {
             fonts,
@@ -40,7 +39,6 @@ impl WebFonts {
             current: Vec::new(),
             palettes: Vec::new(),
             pending: 0,
-            client,
             network,
             signal,
             workers: Workers::default(),
@@ -76,10 +74,10 @@ impl WebFonts {
     pub fn start(&mut self) {
         for (index, face) in self.faces.iter().enumerate().filter(|(_, face)| face.start()) {
             self.pending += 1;
-            let (sources, client) = (face.rule.sources.clone(), self.client.clone());
+            let sources = face.rule.sources.clone();
             let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
             self.workers.run(move || {
-                let load = || sources.iter().find_map(|source| load(source, client.as_ref(), &network));
+                let load = || sources.iter().find_map(|source| load(source, &network));
                 // A broken font must not keep the page waiting.
                 let data = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
                 if sender.send((index, data)).is_ok() {
@@ -110,7 +108,7 @@ impl Drop for WebFonts {
     }
 }
 
-fn load(source: &FontSource, client: Option<&Url>, network: &Network) -> Option<FontData> {
+fn load(source: &FontSource, network: &Network) -> Option<FontData> {
     match source {
         FontSource::Local(name) => Fonts::local(name),
         FontSource::Url(address) => {
@@ -119,7 +117,7 @@ fn load(source: &FontSource, client: Option<&Url>, network: &Network) -> Option<
                 mode: Mode::Cors,
                 credentials: Credentials::SameOrigin,
                 destination: Destination::Font,
-                ..Request::get(Url::parse(address).ok()?, client.cloned())
+                ..network.request_of_style(Url::parse(address).ok()?)
             };
             let response = network.fetch(&request).ok()?;
             if response.status >= 400 { None } else { FontData::unpack(response.body) }

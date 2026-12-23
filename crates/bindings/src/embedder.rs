@@ -48,11 +48,19 @@ pub struct PictureSource {
     pub referrer_policy: ReferrerPolicy,
     /// What it is for, which decides which policy allows it.
     pub destination: Destination,
+    /// Whether it is not an element that asks, but its style.
+    pub is_from_style: bool,
 }
 
 impl From<Url> for PictureSource {
     fn from(url: Url) -> Self {
-        Self { url, cors: None, referrer_policy: ReferrerPolicy::Unset, destination: Destination::Image }
+        Self {
+            url,
+            cors: None,
+            referrer_policy: ReferrerPolicy::Unset,
+            destination: Destination::Image,
+            is_from_style: true,
+        }
     }
 }
 
@@ -61,6 +69,7 @@ impl PictureSource {
     pub fn of(element: &Element, url: Url) -> Self {
         Self {
             url,
+            is_from_style: false,
             destination: match element.name.as_str() {
                 "embed" => Destination::Embed,
                 "object" => Destination::Object,

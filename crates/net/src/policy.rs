@@ -59,6 +59,10 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
 pub fn set_referrer(request: &mut Request) {
     let own = request.policies.as_ref().map(|policies| policies.referrer()).unwrap_or_default();
     request.referrer_policy = request.referrer_policy.or(own);
+    let is_nameless = request.policies.as_ref().is_some_and(|policies| policies.is_nameless());
+    if is_nameless && request.referrer == request.client {
+        request.referrer = None;
+    }
     request.referrer =
         request.referrer.take().and_then(|from| request.referrer_policy.referrer(&from, &request.url));
 }

@@ -907,6 +907,7 @@ fn finish(cx: &mut Cx) {
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
     events::dispatch_as(cx, window.this.into(), show, true);
+    super::refresh::start(cx, document);
     super::navigable::loaded(cx, &window.navigable);
 }
 

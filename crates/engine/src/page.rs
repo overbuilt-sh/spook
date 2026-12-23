@@ -301,7 +301,7 @@ impl Page {
             self.previous = None;
         }
         self.update_history();
-        *self.shown.view.url.borrow_mut() = Some(url.clone());
+        self.shown.view.set_url(url.clone());
         self.shown.update();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if kept.is_some() {
@@ -543,7 +543,8 @@ impl Page {
     }
 
     fn show(&mut self, loaded: Loaded, state: Option<State>) {
-        let Loaded { url, content, content_type, encoding, referrer, last_modified, network } = loaded;
+        let Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network } =
+            loaded;
         let setup = Setup {
             fonts: self.fonts.clone(),
             session: self.session.clone(),
@@ -567,6 +568,7 @@ impl Page {
                     content_type,
                     encoding,
                     last_modified,
+                    refresh,
                     state,
                     ..origin(url.as_ref(), policies)
                 };
@@ -940,6 +942,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         content_type: "text/html".to_owned(),
         encoding: Encoding::Utf8,
         last_modified: None,
+        refresh: None,
         state: None,
         policies,
     }

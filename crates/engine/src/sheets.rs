@@ -5,7 +5,7 @@ use crate::network::{Network, Signal};
 use spook_css::{
     StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
 };
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Request, Response, Url};
@@ -24,6 +24,8 @@ pub struct StyleText {
     pub css: String,
     /// What addresses in there are relative to.
     pub base: Option<Url>,
+    /// How it tells where it is, if it is not part of the document.
+    pub referrer_policy: Option<ReferrerPolicy>,
 }
 
 /// What a `<style>` or `<link>` asks for.
@@ -57,7 +59,6 @@ pub struct LoadedSheet {
 #[derive(Clone)]
 struct Loading {
     network: Network,
-    client: Option<Url>,
     /// The document's encoding.
     encoding: Encoding,
     /// How many more may be loaded.
@@ -72,7 +73,8 @@ impl Source {
                 if !loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css) {
                     return None;
                 }
-                with_imports(StyleText { css: css.clone(), base: self.base.clone() }, loading, &[])
+                let style = StyleText { css: css.clone(), base: self.base.clone(), referrer_policy: None };
+                with_imports(style, loading, &[])
             }
             Content::External(url) => {
                 let request = Request {
@@ -81,7 +83,7 @@ impl Source {
                     nonce: self.nonce.clone(),
                     integrity: self.integrity.clone(),
                     referrer_policy: self.referrer_policy,
-                    ..Request::get(url.clone(), loading.client.clone())
+                    ..loading.network.request(url.clone())
                 };
                 load_stylesheet(request, loading, &[])?
             }
@@ -97,6 +99,8 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
         true => document.shadow_including_descendants(root),
         false => document.descendants(root).collect(),
     };
+    let before = document.children(root).filter_map(|node| Some((node, instruction(document, node, base)?)));
+    found.extend(before);
     for node in nodes {
         let Some(element) = document.element(node) else { continue };
         let content = match element.name.as_str() {
@@ -110,9 +114,10 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
             let media = element.attr("media").unwrap_or("").to_owned();
             let attr = |name: &str| element.attr(name).unwrap_or("").to_owned();
             let source = Source {
-                content,
                 media,
-                base: base.cloned(),
+                // Other sheets have an address of their own.
+                base: base.filter(|_| matches!(content, Content::Inline(_))).cloned(),
+                content,
                 nonce: element.nonce().to_owned(),
                 integrity: attr("integrity"),
                 cors: element.attr("crossorigin").map(spook_bindings::credentials),
@@ -124,11 +129,35 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
     found
 }
 
+/// What an `<?xml-stylesheet?>` asks for: <https://www.w3.org/TR/xml-stylesheet/>
+fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<Source> {
+    let Some(NodeData::ProcessingInstruction { target, data }) = document.data(node) else { return None };
+    if target != "xml-stylesheet" {
+        return None;
+    }
+    // It is written like the attributes of an element.
+    let parsed = spook_html::parse_xml(&format!("<a {data}/>"));
+    let element = parsed.children(parsed.root()).find_map(|node| parsed.element(node))?;
+    if !is_css(element) || element.attr("alternate") == Some("yes") {
+        return None;
+    }
+    let href = element.attr("href").filter(|href| !href.starts_with('#'))?;
+    Some(Source {
+        content: Content::External(resolve(base, href)?),
+        media: element.attr("media").unwrap_or("").to_owned(),
+        base: base.cloned(),
+        nonce: String::new(),
+        integrity: String::new(),
+        cors: None,
+        referrer_policy: ReferrerPolicy::Unset,
+    })
+}
+
 /// The style sheets that are part of a document itself.
 pub fn inline(document: &Document) -> Vec<Stylesheet> {
     let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
         let Content::Inline(css) = source.content else { return None };
-        Some(wrap(vec![StyleText { css, base: None }], &[media_rule(&source.media)]))
+        Some(wrap(vec![StyleText { css, base: None, referrer_policy: None }], &[media_rule(&source.media)]))
     });
     texts.flatten().map(|text| parse_stylesheet(&text.css)).collect()
 }
@@ -137,16 +166,11 @@ pub fn inline(document: &Document) -> Vec<Stylesheet> {
 pub fn gather(
     document: &Document,
     base: Option<&Url>,
-    client: Option<&Url>,
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading = Loading {
-        network: network.clone(),
-        client: client.cloned(),
-        encoding,
-        budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
-    };
+    let loading =
+        Loading { network: network.clone(), encoding, budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)) };
     let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
@@ -208,28 +232,16 @@ pub struct Sheets {
 }
 
 impl Sheets {
-    pub fn new(
-        loaded: Vec<LoadedSheet>,
-        client: Option<Url>,
-        encoding: Encoding,
-        network: Network,
-        signal: Arc<Signal>,
-    ) -> Self {
+    pub fn new(loaded: Vec<LoadedSheet>, encoding: Encoding, network: Network, signal: Arc<Signal>) -> Self {
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, shadow, source, texts }| {
-                let state = ready(texts);
+                let state = ready(texts, &network);
                 Sheet { node, shadow, source, state }
             })
             .collect();
         let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
-        Self {
-            sheets,
-            loading: Loading { network, client, encoding, budget },
-            signal,
-            engine: None,
-            generation: 0,
-        }
+        Self { sheets, loading: Loading { network, encoding, budget }, signal, engine: None, generation: 0 }
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
@@ -258,7 +270,7 @@ impl Sheets {
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
             let state = if is_quick {
                 changed = true;
-                ready(source.clone().load(&self.loading))
+                ready(source.clone().load(&self.loading), &self.loading.network)
             } else {
                 let (sender, result) = channel();
                 let (source, loading, signal) = (source.clone(), self.loading.clone(), self.signal.clone());
@@ -290,7 +302,7 @@ impl Sheets {
         for sheet in &mut self.sheets {
             if let State::Loading(result) = &sheet.state {
                 sheet.state = match result.try_recv() {
-                    Ok(texts) => ready(texts),
+                    Ok(texts) => ready(texts, &self.loading.network),
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
@@ -353,10 +365,17 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
     document.host(root).map(|_| root)
 }
 
-fn ready(texts: Option<Vec<StyleText>>) -> State {
+fn ready(texts: Option<Vec<StyleText>>, network: &Network) -> State {
     let Some(texts) = texts else { return State::Failed };
     let parse = |style: &StyleText| {
-        let absolute = |address: &str| Some(style.base.as_ref()?.join(address).ok()?.to_string());
+        let absolute = |address: &str| {
+            let base = style.base.as_ref()?;
+            let address = base.join(address).ok()?.to_string();
+            if let Some(policy) = style.referrer_policy {
+                network.mentioned(&address, base, policy);
+            }
+            Some(address)
+        };
         parse_stylesheet_at(&style.css, &absolute)
     };
     State::Ready(texts.iter().map(parse).collect())
@@ -395,7 +414,10 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     // Sheets that this one imports are like it.
     let loading = &Loading { encoding, ..loading.clone() };
     let around = [around, &[url]].concat();
-    Some(with_imports(StyleText { css, base: Some(response.url) }, loading, &around))
+    // What the document says does not count for these.
+    let policy = response.header("referrer-policy").and_then(ReferrerPolicy::from_header);
+    let referrer_policy = Some(policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin));
+    Some(with_imports(StyleText { css, base: Some(response.url), referrer_policy }, loading, &around))
 }
 
 /// Puts the style sheets that `style` imports before it.
@@ -408,10 +430,10 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
             .filter_map(|import| {
                 let target = resolve(style.base.as_ref(), &import.url)?;
                 // Sheets that others import come from those.
-                let request = Request {
-                    referrer: style.base.clone().filter(|_| !around.is_empty()).or(loading.client.clone()),
-                    ..Request::get(target, loading.client.clone())
-                };
+                let mut request = loading.network.request(target);
+                if let Some(policy) = style.referrer_policy {
+                    (request.referrer, request.referrer_policy) = (style.base.clone(), policy);
+                }
                 let task = move || {
                     wrap(load_stylesheet(request, loading, around).unwrap_or_default(), &import.wrappers)
                 };

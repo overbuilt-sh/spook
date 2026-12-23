@@ -16,6 +16,8 @@ pub struct Loaded {
     pub encoding: Encoding,
     pub referrer: String,
     pub last_modified: Option<String>,
+    /// What a header says about going elsewhere.
+    pub refresh: Option<String>,
     pub network: Network,
 }
 
@@ -35,7 +37,10 @@ pub fn load(request: &Request, network: Network) -> Loaded {
         Ok(response) => {
             let Markup { text, content_type, encoding } = read_markup(&response);
             let network = network.with(Arc::new(response.policies()));
-            let mut loaded = parse_as(text, Some(response.url.clone()), content_type, encoding, network);
+            let mut loaded = {
+                let refresh = response.header("refresh").map(str::to_owned);
+                parse_as(text, Some(response.url.clone()), content_type, encoding, network, refresh)
+            };
             loaded.referrer = response.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
             loaded
@@ -57,7 +62,7 @@ const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh
     color:#333}h1{font-size:22px}.detail{color:#888;font-size:14px}";
 
 pub fn parse(html: String, url: Option<Url>, encoding: Encoding, network: Network) -> Loaded {
-    parse_as(html, url, "text/html".to_owned(), encoding, network)
+    parse_as(html, url, "text/html".to_owned(), encoding, network, None)
 }
 
 fn parse_as(
@@ -66,22 +71,25 @@ fn parse_as(
     content_type: String,
     encoding: Encoding,
     network: Network,
+    refresh: Option<String>,
 ) -> Loaded {
     let document =
         if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
     let base = base(&document, document.root(), url.as_ref());
+    network.set_client(url.clone());
     // Scripts and servers want to hear of what a policy did not allow.
     let preview = network.policies.preview();
     read_metas(&document, url.as_ref(), &preview);
-    let content = if has_scripts(&document) || preview.has_csp() {
-        start_early(&document, url.as_ref(), base.as_ref(), preview, &network);
+    let content = if has_scripts(&document) || refresh.is_some() || preview.has_csp() {
+        start_early(&document, base.as_ref(), preview, &network);
         Content::Scripted(markup)
     } else {
         network.policies.replace(&preview);
-        let sheets = sheets::gather(&document, base.as_ref(), url.as_ref(), encoding, &network);
+        let sheets = sheets::gather(&document, base.as_ref(), encoding, &network);
         Content::Static(document.into(), sheets)
     };
-    Loaded { url, content, content_type, encoding, referrer: String::new(), last_modified: None, network }
+    let (referrer, last_modified) = (String::new(), None);
+    Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network }
 }
 
 /// Takes in the policies that the head of a document names.
@@ -99,12 +107,13 @@ pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url>
     href.and_then(|href| resolve(url, href)).or_else(|| url.cloned())
 }
 
-/// Whether anything in a document could run a script without the user, or shows
-/// other documents, which may.
+/// Whether anything in a document could run a script without the user, goes
+/// elsewhere after a while, or shows other documents, which may.
 fn has_scripts(document: &Document) -> bool {
     document.descendants(document.root()).filter_map(|n| document.element(n)).any(|element| {
         (element.name == "script" && is_script(element))
             || matches!(element.name.as_str(), "iframe" | "frame")
+            || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
             || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
     })
 }
@@ -119,13 +128,7 @@ fn is_script(element: &Element) -> bool {
 ///
 /// The document has the policies in its markup only once that is parsed, but
 /// what they do not allow should not be sent either.
-fn start_early(
-    document: &Document,
-    client: Option<&Url>,
-    base: Option<&Url>,
-    policies: Policies,
-    network: &Network,
-) {
+fn start_early(document: &Document, base: Option<&Url>, policies: Policies, network: &Network) {
     let policies = Arc::new(policies);
     let start = |element: &Element, url: Url, destination, mode, credentials| {
         let request = Request {
@@ -140,7 +143,7 @@ fn start_early(
             integrity: element.attr("integrity").unwrap_or("").to_owned(),
             is_from_parser: true,
             policies: Some(policies.clone()),
-            ..Request::get(url, client.cloned())
+            ..network.request(url)
         };
         if request.is_allowed() {
             network.start_early(request);

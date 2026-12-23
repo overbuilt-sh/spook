@@ -40,8 +40,13 @@ impl ReferrerPolicy {
         NAMES.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, policy)| *policy)
     }
 
-    /// The last one of a header that is known.
+    /// The last one of a header that is known. One part that could not be a
+    /// name spoils all of it.
     pub fn from_header(value: &str) -> Option<Self> {
+        let is_name = |name: &str| name.trim().chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+        if !value.split(',').all(is_name) {
+            return None;
+        }
         value.split(',').rev().find_map(Self::from_name)
     }
 

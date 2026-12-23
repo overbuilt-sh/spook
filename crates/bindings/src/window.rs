@@ -10,6 +10,7 @@ use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::policy;
+use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::trusted_types::{self, Types};
@@ -142,6 +143,7 @@ pub struct DocumentInfo {
     pub content_type: RefCell<String>,
     pub last_modified: RefCell<String>,
     pub ready: Cell<ReadyState>,
+    pub refresh: RefCell<Refresh>,
     /// What a script stored with the current history entry.
     pub state: RefCell<Option<State>>,
 }
@@ -159,6 +161,7 @@ impl Default for DocumentInfo {
             content_type: RefCell::new("text/html".to_owned()),
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
             ready: Cell::default(),
+            refresh: RefCell::default(),
             state: RefCell::default(),
         }
     }
@@ -199,6 +202,8 @@ pub struct Origin {
     pub content_type: String,
     pub encoding: Encoding,
     pub last_modified: Option<String>,
+    /// What a header says about going elsewhere.
+    pub refresh: Option<String>,
     pub state: Option<State>,
     pub policies: Arc<Policies>,
 }
@@ -285,6 +290,7 @@ pub fn create(
         *info.creator.borrow_mut() = Url::parse("data:,").ok();
     }
     info.policies.borrow_mut().clone_from(&origin.policies);
+    info.policies().set_address(&origin.url);
     *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();
     let view = if is_first {
@@ -306,6 +312,9 @@ pub fn create(
     let parts = Parts { navigable, document, view, origin: who, sandbox };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
+    if let Some(refresh) = origin.refresh {
+        refresh::plan(cx, document, &refresh);
+    }
     window
 }
 

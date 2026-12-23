@@ -202,7 +202,11 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         name,
         origin,
         client,
-        policies: Arc::new(creator_policies.inherit()),
+        policies: {
+            let policies = creator_policies.inherit();
+            policies.set_address(&url);
+            Arc::new(policies)
+        },
         creator: own.clone(),
         creator_policies,
         end,

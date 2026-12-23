@@ -294,7 +294,10 @@ fn send(cx: &mut Cx) -> JsResult {
             let serializer = cx.vm.construct_object(markup, &[])?;
             let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
             let text = cx.vm.call(method, serializer, &[data])?;
-            (cx.text(text)?.into_bytes(), Some("application/xml;charset=UTF-8".to_owned()))
+            let node = cx.node(0)?;
+            let is_html = *cx.world.info(node).content_type.borrow() == "text/html";
+            let kind = if is_html { "text/html" } else { "application/xml" };
+            (cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8")))
         } else {
             extract(cx, data)?
         };

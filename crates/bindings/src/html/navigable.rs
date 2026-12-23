@@ -282,7 +282,8 @@ pub fn plan(
 ) {
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
-    cx.world.queue_for(Some(&source.clone()), Vec::new(), move |cx, _| {
+    // The document with the form may be gone until then.
+    cx.world.queue_for(navigable.clone().window().as_ref(), Vec::new(), move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
@@ -335,6 +336,7 @@ impl Source {
             content_type: markup.content_type.clone(),
             encoding: markup.encoding,
             last_modified: None,
+            refresh: None,
             state: None,
             policies: Arc::new(policies),
         };
@@ -347,6 +349,7 @@ impl Source {
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
     let Source { mut origin, markup } = source;
     let is_xml = origin.content_type != "text/html";
+    let is_first = navigable.window().is_none();
     if let Some(old) = navigable.window() {
         leave(cx, &old);
         if navigable.is_closed.get() {
@@ -373,7 +376,11 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     if let Some(creator) = creator {
         let info = cx.world.info(creator.document.get());
         let (from, policy) = (info.client(), info.policies().referrer());
-        origin.referrer = policy.referrer(&from, &from).map(String::from).unwrap_or_default();
+        // What a window shows before anything else tells all.
+        origin.referrer = match is_first {
+            true => info.url.borrow().to_string(),
+            false => policy.referrer(&from, &from).map(String::from).unwrap_or_default(),
+        };
     }
     if is_blank {
         fill_blank(&mut cx.world.document.borrow_mut(), document);
@@ -545,6 +552,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         let mut new = Source::from(response.url.clone(), markup::read(&response), policies);
         new.origin.referrer = referrer;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
+        new.origin.refresh = response.header("refresh").map(str::to_owned);
         show(cx, &navigable, new, None);
     });
     navigable.navigation.set(Some(id));

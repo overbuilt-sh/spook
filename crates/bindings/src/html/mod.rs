@@ -27,6 +27,7 @@ pub mod overlays;
 pub mod parsing;
 pub mod policy;
 pub mod reflect;
+pub mod refresh;
 pub mod reporting;
 pub mod script;
 pub mod storage;
@@ -37,7 +38,7 @@ pub mod user_activation;
 
 use crate::dom::shadow;
 use crate::webidl::Cx;
-use spook_dom::NodeId;
+use spook_dom::{NodeData, NodeId};
 
 /// The name of an HTML element, or an empty string for other nodes.
 pub fn html_name(cx: &Cx, node: NodeId) -> String {
@@ -60,6 +61,7 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
 /// A node was inserted into a document.
 pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
+    sheet_instruction(cx, node);
     match name_with_scripts(cx, node).as_str() {
         "script" => script::prepare(cx, node),
         "link" => loads::link_changed(cx, node),
@@ -77,7 +79,17 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
     focus::removing(cx, node);
 }
 
+/// An `<?xml-stylesheet?>` came or went.
+fn sheet_instruction(cx: &Cx, node: NodeId) {
+    let is_sheet = matches!(cx.world.document.borrow().data(node),
+        Some(NodeData::ProcessingInstruction { target, .. }) if target == "xml-stylesheet");
+    if is_sheet {
+        cx.view_of(node).sheets_changed();
+    }
+}
+
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    sheet_instruction(cx, node);
     match html_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
         "iframe" | "frame" => navigable::disconnected(cx, node),

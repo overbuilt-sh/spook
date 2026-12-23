@@ -7,7 +7,7 @@ use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
-use spook_net::{Mode, Request, ResponseKind, Url};
+use spook_net::{Mode, Request, ResponseKind};
 use spook_text::Fonts;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,13 +34,12 @@ enum Loaded {
 }
 
 impl Loaded {
-    fn load(source: &PictureSource, client: Option<&Url>, network: &Network) -> Option<(Self, bool)> {
+    fn load(source: &PictureSource, request: Request, network: &Network) -> Option<(Self, bool)> {
         let request = Request {
             mode: if source.cors.is_some() { Mode::Cors } else { Mode::NoCors },
             credentials: source.cors.unwrap_or_default(),
-            referrer_policy: source.referrer_policy,
             destination: source.destination,
-            ..Request::get(source.url.clone(), client.cloned())
+            ..request
         };
         let response = network.fetch(&request).ok()?;
         let is_shared = response.kind != ResponseKind::Opaque;
@@ -171,7 +170,6 @@ pub struct Images {
     pending: usize,
     network: Network,
     signal: Arc<Signal>,
-    client: Option<Url>,
     fonts: Rc<Fonts>,
     workers: Workers,
     sender: Sender<Answer>,
@@ -187,14 +185,13 @@ impl Drop for Images {
 }
 
 impl Images {
-    pub fn new(client: Option<Url>, network: Network, signal: Arc<Signal>, fonts: Rc<Fonts>) -> Self {
+    pub fn new(network: Network, signal: Arc<Signal>, fonts: Rc<Fonts>) -> Self {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
             pending: 0,
             network,
             signal,
-            client,
             fonts,
             workers: Workers::default(),
             sender,
@@ -213,11 +210,17 @@ impl Images {
         }
         self.known.insert(source.clone(), Status::Loading);
         self.pending += 1;
-        let (source, client) = (source.clone(), self.client.clone());
+        let url = source.url.clone();
+        let request = if source.is_from_style {
+            self.network.request_of_style(url)
+        } else {
+            Request { referrer_policy: source.referrer_policy, ..self.network.request(url) }
+        };
+        let source = source.clone();
         let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
         self.workers.run(move || {
             // A broken picture must not take the worker down with it.
-            let load = || Loaded::load(&source, client.as_ref(), &network);
+            let load = || Loaded::load(&source, request.clone(), &network);
             let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(None);
             if sender.send((source, image)).is_ok() {
                 signal.wake();

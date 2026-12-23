@@ -40,6 +40,11 @@ pub struct Network {
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
     accept_language: Arc<str>,
+    /// The address of the document, which scripts may change.
+    client: Arc<Mutex<Option<Url>>>,
+    /// Which external style sheet gave an address, and what it says about
+    /// referrers.
+    sheets: Arc<Mutex<HashMap<String, (Url, ReferrerPolicy)>>>,
     /// Requests that were sent before anything asked for them.
     early: Arc<Mutex<HashMap<Key, Arc<Early>>>>,
 }
@@ -54,12 +59,39 @@ impl Network {
     pub fn new(session: &Session) -> Self {
         let accept_language = session.region.borrow().accept_language().into();
         let (cookies, policies) = (session.cookies.clone(), Arc::default());
-        Self { cookies, policies, accept_language, early: Arc::default() }
+        Self { cookies, policies, accept_language, ..Self::default() }
     }
 
     /// The same for another document.
     pub fn with(&self, policies: Arc<Policies>) -> Self {
-        Self { policies, early: Arc::default(), ..self.clone() }
+        let (cookies, accept_language) = (self.cookies.clone(), self.accept_language.clone());
+        Self { cookies, policies, accept_language, ..Self::default() }
+    }
+
+    pub fn set_client(&self, client: Option<Url>) {
+        *lock(&self.client) = client;
+    }
+
+    /// Remembers that an external style sheet mentions `address`.
+    pub fn mentioned(&self, address: &str, sheet: &Url, policy: ReferrerPolicy) {
+        lock(&self.sheets).entry(address.to_owned()).or_insert_with(|| (sheet.clone(), policy));
+    }
+
+    /// A request of the document.
+    pub fn request(&self, url: Url) -> Request {
+        Request::get(url, lock(&self.client).clone())
+    }
+
+    /// A request for something that the style of the document mentions. It
+    /// comes from the style sheet, if that is not part of the document:
+    /// <https://drafts.csswg.org/css-values/#fetch-a-style-resource>
+    pub fn request_of_style(&self, url: Url) -> Request {
+        let sheet = lock(&self.sheets).get(url.as_str()).cloned();
+        let mut request = self.request(url);
+        if let Some((sheet, policy)) = sheet {
+            (request.referrer, request.referrer_policy) = (Some(sheet), policy);
+        }
+        request
     }
 
     fn send(&self, mut request: Request) -> Result<Response, Error> {
