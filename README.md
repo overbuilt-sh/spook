@@ -19,7 +19,7 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 | Crate | Job | Uses |
 |---|---|---|
 | `dom` | Document tree with generational node handles | |
-| `html` | Decoding, tokenizing, tree building | `dom` |
+| `html` | Decoding, tokenizing and tree building, for HTML and XML | `dom` |
 | `css` | Syntax, selectors, cascade, computed values | `dom` |
 | `text` | Font matching, shaping, glyph outlines | `css` |
 | `layout` | Box generation; block, inline and flex layout | `dom`, `css`, `text` |
@@ -32,7 +32,8 @@ In the browser, use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `
 
 ## Works today
 
-HTML parsing with error recovery, most selectors, media queries, block and inline layout, inline-blocks,
+HTML parsing with error recovery, XHTML, most selectors, media and feature queries, custom properties, math
+functions, block and inline layout, inline-blocks,
 flexbox, SVG shapes, lists, borders and rounded corners, system fonts with fallback, links, history and tabs.
 
 ## Not yet
