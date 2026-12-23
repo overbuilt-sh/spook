@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let url = parse_address(address).ok_or("that is not an address or a file")?;
 
     let mut page = Page::new(width, height);
+    page.set_scale(scale);
     let start = Instant::now();
     page.navigate(url);
     page.wait();

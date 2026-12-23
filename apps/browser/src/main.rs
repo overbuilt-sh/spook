@@ -1,11 +1,12 @@
 //! `spook-browser [address or file]`
 
 mod browser;
+mod keys;
 mod title_bar;
 mod toolbar;
 
 use browser::{Browser, Command, Edit};
-use spook_engine::parse_address;
+use spook_engine::{Modifiers, MouseCursor, parse_address};
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
@@ -87,6 +88,7 @@ impl App {
     fn resize(&mut self) {
         if let Some(view) = &self.view {
             let size = view.window.inner_size().to_logical::<f32>(view.window.scale_factor());
+            self.browser.set_scale(view.window.scale_factor() as f32);
             self.browser.resize(size.width, size.height, title_bar::measure(&view.window));
         }
         self.redraw();
@@ -140,13 +142,44 @@ impl App {
         self.redraw();
     }
 
+    fn modifiers(&self) -> Modifiers {
+        Modifiers {
+            shift: self.modifiers.shift_key(),
+            control: self.modifiers.control_key(),
+            alt: self.modifiers.alt_key(),
+            meta: self.modifiers.super_key(),
+        }
+    }
+
+    /// Copies, cuts or pastes in the page. Returns whether the key was for that.
+    fn edit_page(&mut self, key: &str) -> bool {
+        let clipboard = arboard::Clipboard::new();
+        let page = self.browser.page();
+        let result = match (key, page.selected_text()) {
+            ("c" | "x", None) => return true,
+            ("c" | "x", Some(text)) => clipboard.and_then(|mut c| c.set_text(text)).map(|()| {
+                if key == "x" {
+                    page.insert_text("");
+                }
+            }),
+            ("v", _) => clipboard.and_then(|mut c| c.get_text()).map(|text| page.insert_text(&text)),
+            _ => return false,
+        };
+        if let Err(error) = result {
+            eprintln!("could not use the clipboard: {error}");
+        }
+        self.redraw();
+        true
+    }
+
     fn scroll(&mut self, delta: f32) {
         if self.browser.page().scroll_by(delta) {
             self.redraw();
         }
     }
 
-    fn key(&mut self, key: &Key, text: Option<&str>, event_loop: &ActiveEventLoop) {
+    fn key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        let (key, text) = (&event.logical_key, event.text.as_deref());
         let shortcut =
             if cfg!(target_os = "macos") { self.modifiers.super_key() } else { self.modifiers.control_key() };
         if shortcut {
@@ -169,6 +202,7 @@ impl App {
                 }
                 self.redraw();
             }
+            let is_editing = self.browser.editing.is_some();
             let command = match key.as_str() {
                 "t" => Command::NewTab,
                 "w" => Command::CloseTab(self.browser.active),
@@ -178,6 +212,7 @@ impl App {
                 "]" => Command::Forward,
                 digit => match digit.parse::<usize>() {
                     Ok(number @ 1..=9) => Command::SelectTab(number - 1),
+                    _ if !is_editing => return self.page_key(event),
                     _ => return,
                 },
             };
@@ -199,6 +234,10 @@ impl App {
             }
             return self.redraw();
         }
+        let pressed = keys::pressed(event, self.modifiers());
+        if pressed.is_some_and(|key| !self.browser.page().key_pressed(&key)) {
+            return self.redraw();
+        }
         let page = self.browser.page().viewport_height() * 0.9;
         match key {
             Key::Named(NamedKey::ArrowDown) => self.scroll(LINE),
@@ -211,6 +250,17 @@ impl App {
             Key::Named(NamedKey::End) => self.scroll(f32::MAX),
             _ => {}
         }
+    }
+}
+
+impl App {
+    /// A shortcut that is not one of the browser's.
+    fn page_key(&mut self, event: &KeyEvent) {
+        let Some(key) = keys::pressed(event, self.modifiers()) else { return };
+        if self.browser.page().key_pressed(&key) {
+            self.edit_page(&key.key);
+        }
+        self.redraw();
     }
 }
 
@@ -264,14 +314,16 @@ impl ApplicationHandler for App {
                 let Some(view) = &self.view else { return };
                 let position = position.to_logical::<f32>(view.window.scale_factor());
                 self.cursor = (position.x, position.y);
-                let (changed, clickable) = self.browser.hover(position.x, position.y);
-                view.window.set_cursor(if clickable { CursorIcon::Pointer } else { CursorIcon::Default });
+                let modifiers = self.modifiers();
+                let (changed, cursor) = self.browser.hover(position.x, position.y, modifiers);
+                view.window.set_cursor_visible(cursor != MouseCursor::None);
+                view.window.set_cursor(icon(cursor));
                 if changed {
                     self.redraw();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                if self.browser.hovered.take().is_some() {
+                if self.browser.mouse_left() {
                     self.redraw();
                 }
             }
@@ -285,17 +337,75 @@ impl ApplicationHandler for App {
                     None => self.redraw(),
                 }
             }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    _ => return,
+                };
+                let ((x, y), modifiers) = (self.cursor, self.modifiers());
+                match state {
+                    ElementState::Pressed => self.browser.press(x, y, button, modifiers),
+                    ElementState::Released => self.browser.release(x, y, button, modifiers),
+                }
+                self.redraw();
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let scale = self.view.as_ref().map_or(1.0, |v| v.window.scale_factor());
-                self.scroll(match delta {
-                    MouseScrollDelta::LineDelta(_, lines) => -lines * LINE,
-                    MouseScrollDelta::PixelDelta(position) => -position.to_logical::<f32>(scale).y,
-                });
+                let by = match delta {
+                    MouseScrollDelta::LineDelta(columns, lines) => [-columns * LINE, -lines * LINE],
+                    MouseScrollDelta::PixelDelta(position) => {
+                        let position = position.to_logical::<f32>(scale);
+                        [-position.x, -position.y]
+                    }
+                };
+                let ((x, y), modifiers) = (self.cursor, self.modifiers());
+                self.browser.wheel(x, y, by, modifiers);
+                if self.browser.page().needs_drawing() {
+                    self.redraw();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(&event.logical_key, event.text.as_deref(), event_loop);
+                self.key(&event, event_loop);
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.browser.editing.is_none() => {
+                if let Some(key) = keys::pressed(&event, self.modifiers()) {
+                    self.browser.page().key_released(&key);
+                    if self.browser.page().needs_drawing() {
+                        self.redraw();
+                    }
+                }
             }
             _ => {}
         }
+    }
+}
+
+fn icon(cursor: MouseCursor) -> CursorIcon {
+    match cursor {
+        MouseCursor::Auto | MouseCursor::Default | MouseCursor::None => CursorIcon::Default,
+        MouseCursor::ContextMenu => CursorIcon::ContextMenu,
+        MouseCursor::Help => CursorIcon::Help,
+        MouseCursor::Pointer => CursorIcon::Pointer,
+        MouseCursor::Progress => CursorIcon::Progress,
+        MouseCursor::Wait => CursorIcon::Wait,
+        MouseCursor::Cell => CursorIcon::Cell,
+        MouseCursor::Crosshair => CursorIcon::Crosshair,
+        MouseCursor::Text => CursorIcon::Text,
+        MouseCursor::VerticalText => CursorIcon::VerticalText,
+        MouseCursor::Alias => CursorIcon::Alias,
+        MouseCursor::Copy => CursorIcon::Copy,
+        MouseCursor::Move => CursorIcon::Move,
+        MouseCursor::NoDrop => CursorIcon::NoDrop,
+        MouseCursor::NotAllowed => CursorIcon::NotAllowed,
+        MouseCursor::Grab => CursorIcon::Grab,
+        MouseCursor::Grabbing => CursorIcon::Grabbing,
+        MouseCursor::ColumnResize => CursorIcon::ColResize,
+        MouseCursor::RowResize => CursorIcon::RowResize,
+        MouseCursor::EastWestResize => CursorIcon::EwResize,
+        MouseCursor::NorthSouthResize => CursorIcon::NsResize,
+        MouseCursor::ZoomIn => CursorIcon::ZoomIn,
+        MouseCursor::ZoomOut => CursorIcon::ZoomOut,
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::title_bar::TitleBar;
 use crate::toolbar;
-use spook_engine::{Page, Waker, parse_address};
+use spook_engine::{Modifiers, MouseCursor, Page, Waker, parse_address};
 use std::time::Duration;
 
 /// Space around the pane that holds the page, and the radius of its corners.
@@ -27,6 +27,10 @@ pub struct Browser {
     title_bar: TitleBar,
     size: (f32, f32),
     page_pixels: Vec<u8>,
+    /// Whether the mouse is over the page, and how many of its buttons were
+    /// pressed there and not let go.
+    is_over_page: bool,
+    held: u8,
 }
 
 /// Text being edited, with the caret always at the end.
@@ -92,6 +96,8 @@ impl Browser {
             title_bar: TitleBar::default(),
             size: (800.0, 600.0),
             page_pixels: Vec::new(),
+            is_over_page: false,
+            held: 0,
         }
     }
 
@@ -118,6 +124,11 @@ impl Browser {
         }
     }
 
+    /// Sets the number of device pixels per logical one.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.tabs.iter_mut().for_each(|tab| tab.set_scale(scale));
+    }
+
     fn pane(&self) -> [f32; 4] {
         let top = self.title_bar.height;
         [MARGIN, top, (self.size.0 - 2.0 * MARGIN).max(1.0), (self.size.1 - top - MARGIN).max(1.0)]
@@ -136,13 +147,23 @@ impl Browser {
         (x >= 0.0 && y >= 0.0 && x < width && y < height).then_some((x, y))
     }
 
+    /// Lets all pages go on. Returns whether the window should be drawn again.
     pub fn poll(&mut self) -> bool {
-        self.tabs.iter_mut().fold(false, |changed, tab| tab.poll() | changed)
+        let look = |tab: &Page| (tab.title().to_owned(), tab.url().cloned(), tab.is_loading());
+        let mut changed = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let before = look(tab);
+            // What happens in the others only shows in the title bar.
+            changed |= tab.poll() && index == self.active;
+            changed |= look(tab) != before;
+        }
+        changed
     }
 
     /// Returns true if that closed the last tab.
     pub fn run(&mut self, command: Command) -> bool {
         self.editing = None;
+        self.held = 0;
         match command {
             Command::NewTab => {
                 let mut page = self.page().sibling();
@@ -184,10 +205,47 @@ impl Browser {
 
     /// Handles a click, returning a command if it was on a control.
     pub fn click(&mut self, x: f32, y: f32) -> Option<Command> {
-        let Some((x, y)) = self.to_page(x, y) else { return self.control_at(x, y) };
+        if self.to_page(x, y).is_none() {
+            return self.control_at(x, y);
+        }
         self.editing = None;
-        self.page().click(x, y);
+        self.press(x, y, 0, Modifiers::default());
         None
+    }
+
+    fn page_corner(&self) -> [f32; 2] {
+        let [left, top, ..] = self.page_area();
+        [left, top]
+    }
+
+    /// Presses a button of the mouse over the page.
+    pub fn press(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        if let Some((x, y)) = self.to_page(x, y) {
+            self.held |= 1 << button;
+            self.page().mouse_pressed(x, y, button, modifiers);
+        }
+    }
+
+    pub fn release(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
+        if self.held & (1 << button) != 0 {
+            self.held &= !(1 << button);
+            let [left, top] = self.page_corner();
+            self.page().mouse_released(x - left, y - top, button, modifiers);
+        }
+    }
+
+    /// Turns the mouse wheel over the page.
+    pub fn wheel(&mut self, x: f32, y: f32, by: [f32; 2], modifiers: Modifiers) {
+        if let Some((x, y)) = self.to_page(x, y) {
+            self.page().wheel_turned(x, y, by, modifiers);
+        }
+    }
+
+    pub fn mouse_left(&mut self) -> bool {
+        if std::mem::take(&mut self.is_over_page) {
+            self.page().mouse_left();
+        }
+        self.hovered.take().is_some() | self.page().needs_drawing()
     }
 
     pub fn control_at(&mut self, x: f32, y: f32) -> Option<Command> {
@@ -199,15 +257,26 @@ impl Browser {
         y < self.title_bar.height && self.control_at(x, y).is_none()
     }
 
-    /// Notes where the cursor is. Returns whether that changes how the window
-    /// looks, and whether there is something to click.
-    pub fn hover(&mut self, x: f32, y: f32) -> (bool, bool) {
-        let (hovered, link) = match self.to_page(x, y) {
-            Some((x, y)) => (None, self.page().link_at(x, y).is_some()),
-            None => (self.control_at(x, y), false),
+    /// Notes where the mouse is. Returns whether that changes how the window
+    /// looks, and what the mouse pointer should be.
+    pub fn hover(&mut self, x: f32, y: f32, modifiers: Modifiers) -> (bool, MouseCursor) {
+        let [left, top] = self.page_corner();
+        let is_over_page = self.to_page(x, y).is_some();
+        let hovered = if is_over_page { None } else { self.control_at(x, y) };
+        // A page keeps the mouse for as long as a button is held.
+        if is_over_page || self.held != 0 {
+            self.page().mouse_moved(x - left, y - top, modifiers);
+        } else if self.is_over_page {
+            self.page().mouse_left();
+        }
+        self.is_over_page = is_over_page;
+        let cursor = match hovered {
+            Some(_) => MouseCursor::Pointer,
+            None if is_over_page => self.page().cursor_at(x - left, y - top),
+            None => MouseCursor::Default,
         };
         let changed = std::mem::replace(&mut self.hovered, hovered) != hovered;
-        (changed, link || hovered.is_some())
+        (changed || self.page().needs_drawing(), cursor)
     }
 
     /// Draws the window as tightly packed RGBA.
