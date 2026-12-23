@@ -4,7 +4,7 @@
 use super::exception::tag_object;
 use super::instance::{import_object, instantiate_later};
 use super::module::{ModuleState, Options, compile, options, source};
-use super::{function, state_of};
+use super::{esm, function, state_of};
 use crate::fetch::body::settle;
 use crate::fetch::headers;
 use crate::fetch::response::ResponseState;
@@ -38,6 +38,7 @@ const OPERATIONS: &[(&str, bool, Op)] = &[
         compile_later(cx, bytes, options, promise.into(), Some(object));
         Ok(promise.into())
     }),
+    ("namespaceInstance", false, esm::namespace_instance),
     ("compileStreaming", true, |cx| {
         let options = options(cx, 1)?;
         compile_response(cx, options, None)
@@ -117,7 +118,7 @@ fn check_response(cx: &mut Cx, response: Value) -> JsResult<std::rc::Rc<Response
 }
 
 /// Makes `WebAssembly` in the current realm, with the interfaces that belong there.
-pub fn install(vm: &mut Vm, world: &World, constructors: &[Value]) {
+pub fn install(vm: &mut Vm, world: &World, (prototypes, constructors): &(Vec<ObjectId>, Vec<Value>)) {
     let namespace = vm.new_object();
     let put = |vm: &mut Vm, name: &str, value: Value| {
         let key = vm.key(name);
@@ -126,6 +127,13 @@ pub fn install(vm: &mut Vm, world: &World, constructors: &[Value]) {
     for (id, constructor) in constructors.iter().enumerate() {
         let interface = world.interface(id as u16);
         if interface.exposed == Exposed::Namespace("WebAssembly") {
+            if interface.name == "Module"
+                && let Value::Object(constructor) = *constructor
+            {
+                let [class, class_prototype] = vm.abstract_module_source();
+                vm.set_prototype(constructor, Some(class));
+                vm.set_prototype(prototypes[id], Some(class_prototype));
+            }
             put(vm, interface.name, *constructor);
         }
     }

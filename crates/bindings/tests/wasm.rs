@@ -3,11 +3,14 @@
 mod common;
 use common::{Page, STRESS};
 
+fn encode(source: &str) -> Vec<u8> {
+    let buffer = wast::parser::ParseBuffer::new(source).unwrap();
+    wast::parser::parse::<wast::Wat>(&buffer).unwrap().encode().unwrap()
+}
+
 /// An expression for the bytes of a module.
 fn bytes(source: &str) -> String {
-    let buffer = wast::parser::ParseBuffer::new(source).unwrap();
-    let bytes = wast::parser::parse::<wast::Wat>(&buffer).unwrap().encode().unwrap();
-    format!("new Uint8Array({bytes:?})")
+    format!("new Uint8Array({:?})", encode(source))
 }
 
 fn page() -> Page {
@@ -277,4 +280,72 @@ fn a_closed_page_leaves_nothing() {
     let world = std::rc::Rc::downgrade(&page.world);
     drop(page);
     assert_eq!(world.strong_count(), 0);
+}
+
+/// Counts with a global of its own, and with one of a script.
+const COUNTER: &str = r#"(module
+    (import "./main.js" "note" (func $note (param i32)))
+    (import "./main.js" "start" (global $start i32))
+    (import "./main.js" "nothing" (global $nothing externref))
+    (global $count (export "count") (mut i32) (i32.const 5))
+    (global $all (export "all") (mut externref) (global.get $nothing))
+    (memory (export "memory") 1)
+    (func (export "add") (param i32 externref)
+        (global.set $count (i32.add (global.get $count) (local.get 0)))
+        (global.set $all (local.get 1))
+        (call $note (global.get $start))))"#;
+
+const MAIN: &str = "
+    import { count, all, add, memory } from './counter.wasm';
+    import source counter from './counter.wasm';
+    export function note(value) { seen.push(value, count) }
+    globalThis.seen = [];
+    globalThis.run = async () => {
+        for (let i = 0; i < 3; i++) add(2, { i });
+        seen.push(all.i, memory instanceof WebAssembly.Memory);
+        const again = await import.source('./counter.wasm');
+        seen.push(again === counter, counter instanceof WebAssembly.Module);
+        seen.push(await import.source('./start.js').catch(e => e.name));
+        console.log(seen.join());
+    };";
+
+#[test]
+fn modules_import_each_other() {
+    let text = |source| String::from_utf8(encode(source)).unwrap();
+    // The script comes last in this circle, so what it exports is not there yet.
+    let early = text(r#"(module (import "./late.js" "value" (global i32)))"#);
+    let counter = text(COUNTER);
+    let resources = [
+        ("counter.wasm", counter.as_str()),
+        ("early.wasm", &early),
+        ("late.js", "import './early.wasm'; export const value = 1;"),
+        ("start.js", "export const start = 7; import './main.js';"),
+        ("main.js", MAIN),
+    ];
+    for stress in [0, 1, 7] {
+        STRESS.set(stress);
+        let mut page = Page::new("<!doctype html>", &resources);
+        let error = page.run("import('https://example.org/dir/late.js').catch(e => console.log(e.name))");
+        assert_eq!(error, "LinkError");
+        // `start` is missing from the script.
+        assert_eq!(
+            page.run("import('https://example.org/dir/counter.wasm').catch(e => console.log(e.name))"),
+            "SyntaxError"
+        );
+    }
+    let main = format!("export {{ start, nothing }} from './start.js'; {MAIN}");
+    let resources = [
+        ("counter.wasm", counter.as_str()),
+        ("start.js", "export const start = 7, nothing = null;"),
+        ("main.js", main.as_str()),
+    ];
+    for stress in [0, 1, 7] {
+        STRESS.set(stress);
+        let mut page = Page::new("<!doctype html>", &resources);
+        assert_eq!(
+            page.run("import('https://example.org/dir/main.js').then(() => run())"),
+            "7,7,7,9,7,11,2,true,true,true,SyntaxError"
+        );
+    }
+    STRESS.set(0);
 }

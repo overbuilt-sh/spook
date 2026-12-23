@@ -29,8 +29,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use spook_js::{
-    Call, Error, Hooks, HostClass, JsResult, Limits, ModuleSource, ObjectId, Persistent, SharedMemory, Value,
-    Vm,
+    Call, Error, Hooks, HostClass, HostData, HostImport, HostModule, JsResult, Limits, ModuleId,
+    ModuleSource, ObjectId, Persistent, SharedMemory, Tracer, Value, Vm,
 };
 
 /// Features that are not implemented, with the reason.
@@ -442,8 +442,6 @@ struct TestHooks {
     deadline: Instant,
     /// Set when the test is over, for its agents.
     is_over: Arc<AtomicBool>,
-    /// What `<module source>` stands for.
-    module_source: Rc<Cell<Option<ObjectId>>>,
 }
 
 impl Hooks for TestHooks {
@@ -460,10 +458,8 @@ impl Hooks for TestHooks {
     }
 
     fn load_module(&mut self, _: u32, address: &str, kind: Option<&str>) -> ModuleSource {
-        if address == MODULE_SOURCE
-            && let Some(object) = self.module_source.get()
-        {
-            return ModuleSource::Object(object);
+        if address == MODULE_SOURCE {
+            return ModuleSource::Host(Rc::new(OtherModule::default()), address.to_owned());
         }
         if kind == Some("bytes") {
             return match std::fs::read(address) {
@@ -517,15 +513,10 @@ fn run_mode(
     metadata: &Metadata,
     strict: bool,
 ) -> Result<(), (Status, String)> {
-    let module_source = Rc::new(Cell::new(None));
     let deadline = Instant::now() + options.timeout;
     let agents = Agents { timeout: options.timeout, ..Agents::default() };
     let _stop = StopAgents(Arc::clone(&agents.is_over));
-    let hooks = TestHooks {
-        deadline,
-        is_over: Arc::clone(&agents.is_over),
-        module_source: Rc::clone(&module_source),
-    };
+    let hooks = TestHooks { deadline, is_over: Arc::clone(&agents.is_over) };
     let mut vm = Vm::new(
         Box::new(hooks),
         Limits {
@@ -539,11 +530,6 @@ fn run_mode(
     if metadata.includes.iter().any(|name| name == "atomicsHelper.js") {
         add_set_timeout(&mut vm);
     }
-    let _kept = metadata.features.iter().any(|f| f == "source-phase-imports-module-source").then(|| {
-        let object = new_module_source(&mut vm);
-        module_source.set(Some(object));
-        vm.persist(object.into())
-    });
 
     let is_async = metadata.has_flag("async");
     let mut includes = Vec::new();
@@ -661,13 +647,42 @@ impl HostClass for All {
     }
 }
 
-/// An object like that for the source of a WebAssembly module.
-fn new_module_source(vm: &mut Vm) -> ObjectId {
-    let (constructor, key) = (vm.abstract_module_source(), vm.key("prototype"));
-    let parent = vm.get(constructor, key).ok().and_then(Value::as_object);
-    let prototype = vm.new_object();
-    vm.set_prototype(prototype, parent);
-    vm.new_module_source("Module", prototype)
+/// A module that is not made of JavaScript.
+#[derive(Debug, Default)]
+struct OtherModule(Cell<Value>);
+
+impl HostData for OtherModule {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.0.get());
+    }
+
+    fn module_source_name(&self) -> Option<&'static str> {
+        Some("Other")
+    }
+}
+
+impl HostModule for OtherModule {
+    fn imports(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn exports(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn source(&self, vm: &mut Vm) -> JsResult {
+        if self.0.get().is_undefined() {
+            let [_, parent] = vm.abstract_module_source();
+            let object = vm.new_host_object(None, 0, Some(Rc::new(Self::default())), None);
+            vm.set_prototype(object, Some(parent));
+            self.0.set(object.into());
+        }
+        Ok(self.0.get())
+    }
+
+    fn evaluate(self: Rc<Self>, _: &mut Vm, _: ModuleId, _: Vec<HostImport>) -> JsResult<()> {
+        Ok(())
+    }
 }
 
 fn add_set_timeout(vm: &mut Vm) {
@@ -737,11 +752,7 @@ fn add_agents(vm: &mut Vm, object: ObjectId) {
 }
 
 fn run_agent(source: &str, agents: Agents) {
-    let hooks = TestHooks {
-        deadline: Instant::now() + agents.timeout,
-        is_over: Arc::clone(&agents.is_over),
-        module_source: Rc::default(),
-    };
+    let hooks = TestHooks { deadline: Instant::now() + agents.timeout, is_over: Arc::clone(&agents.is_over) };
     let mut vm = Vm::new(Box::new(hooks), Limits { can_block: true, ..Limits::default() });
     let reports = Arc::clone(&agents.reports);
     vm.set_host_data(Box::new(TestData { agents, ..TestData::default() }));
@@ -809,7 +820,7 @@ fn add_test_object(vm: &mut Vm) -> ObjectId {
     let (name, all) = (vm.key("IsHTMLDDA"), vm.new_host_object(Some(Rc::new(All)), 0, None, None));
     vm.make_undetectable(all);
     vm.define_value(object, name, all.into(), spook_js::Flags::ALL);
-    let (name, source) = (vm.key("AbstractModuleSource"), vm.abstract_module_source());
+    let (name, [source, _]) = (vm.key("AbstractModuleSource"), vm.abstract_module_source());
     vm.define_value(object, name, source.into(), spook_js::Flags::ALL);
     let name = vm.key("global");
     vm.define_value(object, name, global.into(), spook_js::Flags::ALL);

@@ -1,10 +1,11 @@
 //! What the host provides to a runtime.
 
 use std::any::Any;
+use std::rc::Rc;
 
 use crate::heap::{Flags, Marker, ObjectId, PropertyKey};
 use crate::value::Value;
-use crate::vm::{Call, JsResult, Vm};
+use crate::vm::{Call, JsResult, ModuleId, Vm};
 
 /// What the host has for a module that is about to be loaded.
 #[derive(Clone, Debug)]
@@ -15,9 +16,10 @@ pub enum ModuleSource {
     Moved(String, String),
     /// What an import with the type "bytes" gets.
     Bytes(Vec<u8>),
-    /// A module that is not made of text. The object, made with
-    /// `Vm::new_module_source`, is what `import source` gives.
-    Object(ObjectId),
+    /// It arrived but is wrong: the name of an error and its message.
+    Invalid(&'static str, String),
+    /// A module in another language, and the address it came from.
+    Host(Rc<dyn HostModule>, String),
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,
@@ -48,6 +50,37 @@ pub trait HostData: Any {
     /// Marks every value this holds. Called once per collection if a script or
     /// the host can still reach the object.
     fn trace(&self, _tracer: &mut Tracer) {}
+
+    /// Set if the object is the source of a module: what kind of source.
+    /// <https://tc39.es/proposal-source-phase-imports/#sec-hostgetmodulesourcename>
+    fn module_source_name(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// What a module of the host's gets for one of its imports.
+#[derive(Clone, Debug)]
+pub enum HostImport {
+    Value(Value),
+    /// The variable has no value yet, as modules import each other.
+    Uninitialized,
+    /// The export with this number of another module of the host's.
+    Module(Rc<dyn HostModule>, usize),
+}
+
+/// A module that is not made of JavaScript.
+pub trait HostModule: HostData + std::fmt::Debug {
+    /// Specifiers and names of what it imports.
+    fn imports(&self) -> Vec<(String, String)>;
+
+    fn exports(&self) -> Vec<String>;
+
+    /// The object that `import source` gets.
+    fn source(&self, vm: &mut Vm) -> JsResult;
+
+    /// Runs the module, which gives its exports their values with
+    /// `Vm::set_module_export`.
+    fn evaluate(self: Rc<Self>, vm: &mut Vm, id: ModuleId, imports: Vec<HostImport>) -> JsResult<()>;
 }
 
 /// Services a runtime needs from outside. Every method has a usable default.

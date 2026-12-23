@@ -2,6 +2,7 @@
 
 use super::strings::Builtin;
 use super::{argument, count, throw};
+use crate::html::policy;
 use crate::html::structured_clone::new_buffer;
 use crate::webidl::Member::Static;
 use crate::webidl::{Cx, Interface, State, interface};
@@ -28,6 +29,10 @@ pub struct ModuleState {
 impl State for ModuleState {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.add_bytes(self.module.size());
+    }
+
+    fn module_source_name(&self) -> Option<&'static str> {
+        Some("WebAssembly.Module")
     }
 }
 
@@ -68,6 +73,12 @@ impl ModuleState {
         Builtin::find(&self.options.builtins, module, name)
     }
 
+    /// The module and name of what scripts have to provide.
+    pub fn external_imports(&self) -> impl Iterator<Item = (&str, &str)> {
+        let names = self.module.imports().iter().map(|import| (&*import.module, &*import.name));
+        names.filter(|(module, name)| !self.is_string(module) && self.builtin(module, name).is_none())
+    }
+
     fn is_string(&self, module: &str) -> bool {
         self.options.strings.as_deref() == Some(module)
     }
@@ -104,6 +115,9 @@ impl ModuleState {
 
 /// Compiles, or throws a `CompileError`.
 pub fn compile(cx: &mut Cx, bytes: &[u8], options: Options) -> JsResult<ModuleState> {
+    if !policy::allows_wasm(cx) {
+        return throw(cx.vm, "CompileError", "The policy of this page does not allow WebAssembly");
+    }
     match ModuleState::new(bytes, options) {
         Ok(state) => {
             count(cx.vm, state.module.size());

@@ -216,8 +216,6 @@ pub enum Kind {
         slot: u32,
     },
     Namespace(Box<Namespace>),
-    /// The source of a module that is not text, with the name of its class.
-    ModuleSource(&'static str),
     ArrayIterator(Box<ArrayIterator>),
     StringIterator {
         string: StringId,

@@ -1,7 +1,7 @@
 //! <https://webassembly.github.io/spec/js-api/#globals>
 
 use super::value::{default_value, is_hidden, parse_type, to_script, to_wasm};
-use super::{Machine, address, count};
+use super::{Machine, address, count, esm};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
@@ -94,6 +94,7 @@ pub const GLOBAL: Interface =
             machine.scope(|| {
                 let bits = to_wasm(cx.vm, machine, cx.arg(0), ty.value)?;
                 machine.store.borrow_mut().global_set(state.global, [bits, 0]);
+                esm::refresh_exports(cx.vm, machine);
                 Ok(Value::Undefined)
             })
         }),

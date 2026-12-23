@@ -8,6 +8,7 @@ mod embed;
 mod error;
 mod eval;
 mod function;
+mod host_module;
 mod interpreter;
 mod iterator;
 mod jobs;

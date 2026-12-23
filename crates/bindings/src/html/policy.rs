@@ -70,6 +70,12 @@ pub fn allows_eval(cx: &Cx, text: &str) -> bool {
     !policies.has_csp() || policies.allows_eval(text, &cause(cx, None))
 }
 
+/// <https://webassembly.github.io/spec/web-api/#integration-with-content-security-policy>
+pub fn allows_wasm(cx: &Cx) -> bool {
+    let policies = cx.world.info(cx.window().document.get()).policies();
+    !policies.has_csp() || policies.allows_wasm(&cause(cx, None))
+}
+
 /// Fills a request with what an element says about it.
 pub fn describe(cx: &Cx, node: NodeId, request: &mut Request) {
     request.cause = cause(cx, None);

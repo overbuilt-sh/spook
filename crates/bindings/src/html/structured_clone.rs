@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/structured-data.html>
 
 use super::canvas::{self, pixels};
+use super::policy;
 use crate::cssom::geometry;
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
@@ -302,7 +303,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,
             Object::Module(module, home) => {
-                if *home != cluster(cx) {
+                if *home != cluster(cx) || !policy::allows_wasm(cx) {
                     return cx.throw("DataCloneError", "WebAssembly modules cannot go this far");
                 }
                 cx.create("Module", module.clone())?

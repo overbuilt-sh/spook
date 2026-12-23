@@ -298,7 +298,6 @@ impl Trace for Kind {
             | Kind::WeakSet(_)
             | Kind::WeakRef(_)
             | Kind::RawJson
-            | Kind::ModuleSource(_)
             | Kind::Temporal(_) => {}
             Kind::Host(host) => {
                 if let Some(data) = &host.data {

@@ -12,7 +12,7 @@ use crate::fetch::body::settle;
 use crate::webidl::Member::Get;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{Error, Flags, JsResult, ObjectId, Tracer, Value};
-use spook_wasm::{Extern, ExternType, GlobalType, InstanceId, LinkError, PAGE, Reached, ValType};
+use spook_wasm::{Extern, ExternType, GlobalType, Import, InstanceId, LinkError, PAGE, Reached, ValType};
 use std::rc::Rc;
 
 pub struct InstanceState {
@@ -45,7 +45,6 @@ pub fn read_imports(cx: &mut Cx, state: &ModuleState, object: Option<ObjectId>) 
     let machine = cx.world.wasm.clone();
     let types = machine.store.borrow_mut().import_types(&state.module);
     let mut found = Vec::with_capacity(imports.len());
-    let mut functions = 0;
     for (import, ty) in imports.iter().zip(types) {
         let external = if let Some(external) = own_import(cx, state, &import.module, &import.name) {
             external
@@ -56,19 +55,31 @@ pub fn read_imports(cx: &mut Cx, state: &ModuleState, object: Option<ObjectId>) 
             };
             let key = cx.vm.key(&import.name);
             let value = cx.vm.get(module, key)?;
-            to_extern(cx, value, ty, functions).map_err(|error| match error {
-                Failure::Kind(message) => {
-                    let text = format!("The import {:?} {:?} {message}", import.module, import.name);
-                    super::error(cx.vm, "LinkError", &text)
-                }
-                Failure::Error(error) => error,
-            })?
+            read_import(cx, import, value, ty, &found)?
         };
-        functions += u32::from(matches!(external, Extern::Func(_)));
         machine.hold(external.into());
         found.push(external);
     }
     Ok(found)
+}
+
+/// A value as what a module wants to import, after the imports before it.
+/// <https://webassembly.github.io/esm-integration/js-api/#read-an-import-value>
+pub fn read_import(
+    cx: &mut Cx,
+    import: &Import,
+    value: Value,
+    ty: ExternType,
+    before: &[Extern],
+) -> JsResult<Extern> {
+    let index = before.iter().filter(|external| matches!(external, Extern::Func(_))).count();
+    to_extern(cx, value, ty, index as u32).map_err(|error| match error {
+        Failure::Kind(message) => {
+            let text = format!("The import {:?} {:?} {message}", import.module, import.name);
+            super::error(cx.vm, "LinkError", &text)
+        }
+        Failure::Error(error) => error,
+    })
 }
 
 /// An import that comes from the engine itself because of the options.
@@ -89,7 +100,7 @@ pub fn own_import(cx: &mut Cx, state: &ModuleState, module: &str, name: &str) ->
 }
 
 /// Why a value cannot be imported.
-pub enum Failure {
+enum Failure {
     /// It is not of the right kind, for these words after its name.
     Kind(&'static str),
     Error(Error),
@@ -97,7 +108,7 @@ pub enum Failure {
 
 /// A value of a script as something a module can import. Whether its type
 /// matches is found out later. `index` is how many functions came before.
-pub fn to_extern(cx: &mut Cx, value: Value, ty: ExternType, index: u32) -> Result<Extern, Failure> {
+fn to_extern(cx: &mut Cx, value: Value, ty: ExternType, index: u32) -> Result<Extern, Failure> {
     let machine = cx.world.wasm.clone();
     Ok(match ty {
         ExternType::Func(ty) => {
@@ -210,7 +221,7 @@ pub fn export(cx: &mut Cx, external: Extern) -> JsResult {
 }
 
 /// <https://webassembly.github.io/spec/js-api/#create-an-exports-object>
-fn instance_state(cx: &mut Cx, state: &ModuleState, instance: InstanceId) -> JsResult<InstanceState> {
+pub fn instance_state(cx: &mut Cx, state: &ModuleState, instance: InstanceId) -> JsResult<InstanceState> {
     let machine = cx.world.wasm.clone();
     let exports = cx.vm.new_object_with_prototype(None);
     let externals = machine.store.borrow().exports(instance);

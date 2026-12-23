@@ -205,6 +205,7 @@ impl Page {
                 Some("js") => "text/javascript",
                 Some("json") => "application/json",
                 Some("html") => "text/html",
+                Some("wasm") => "application/wasm",
                 _ => "text/plain",
             };
             let address = format!("https://example.org/dir/{name}");

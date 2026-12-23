@@ -3,11 +3,12 @@
 use super::*;
 
 impl Vm {
-    /// `%AbstractModuleSource%`, which scripts only find through the classes that inherit from it.
-    pub fn abstract_module_source(&mut self) -> ObjectId {
+    /// `%AbstractModuleSource%` and its prototype, which scripts only find
+    /// through the classes that inherit from them.
+    pub fn abstract_module_source(&mut self) -> [ObjectId; 2] {
         let known = self.intrinsics().abstract_module_source;
         if known != ObjectId::DANGLING {
-            return known;
+            return [known, self.intrinsics().abstract_module_source_prototype];
         }
         let prototype = self.new_prototype();
         let constructor = self.hidden_constructor(
@@ -18,20 +19,15 @@ impl Vm {
         );
         let tag = self.names.sym_to_string_tag;
         self.getter(prototype, tag, |vm, call| {
-            if let Value::Object(object) = call.this
-                && let Kind::ModuleSource(name) = vm.heap[object].kind
-            {
-                return Ok(vm.new_string(name));
-            }
-            Ok(Value::Undefined)
+            let name = call.this.as_object().and_then(|object| match &vm.heap[object].kind {
+                Kind::Host(host) => host.data.as_ref()?.module_source_name(),
+                _ => None,
+            });
+            Ok(name.map_or(Value::Undefined, |name| vm.new_string(name)))
         });
-        self.intrinsics_mut().abstract_module_source = constructor;
-        constructor
-    }
-
-    /// An object for the source of a module. The prototype has to inherit from
-    /// that of `abstract_module_source`.
-    pub fn new_module_source(&mut self, class: &'static str, prototype: ObjectId) -> ObjectId {
-        self.heap.new_object(Some(prototype), Kind::ModuleSource(class))
+        let intrinsics = self.intrinsics_mut();
+        intrinsics.abstract_module_source = constructor;
+        intrinsics.abstract_module_source_prototype = prototype;
+        [constructor, prototype]
     }
 }

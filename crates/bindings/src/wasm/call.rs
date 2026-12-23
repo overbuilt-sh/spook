@@ -2,7 +2,7 @@
 //! <https://webassembly.github.io/spec/js-api/#exported-functions>
 
 use super::value::{any_bits, check_visible, to_script, to_wasm};
-use super::{Exported, HostKind, Machine, error, exception, memory, strings, throw};
+use super::{Exported, HostKind, Machine, error, esm, exception, memory, strings, throw};
 use spook_js::{Call, Error, JsResult, ObjectId, Value, Vm};
 use spook_wasm::{AtomicKind, AtomicWait, Func, FuncType, Outcome, Reached, Trap};
 use std::rc::Rc;
@@ -80,6 +80,9 @@ pub fn run(vm: &mut Vm, machine: &Rc<Machine>, func: Func, arguments: &[u64]) ->
     loop {
         if machine.store.borrow().has_grown() {
             memory::refresh_grown(vm, machine);
+        }
+        if !machine.live.borrow().is_empty() {
+            esm::refresh_exports(vm, machine);
         }
         let result = match outcome {
             Outcome::Done => return Ok(()),

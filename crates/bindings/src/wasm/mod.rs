@@ -7,6 +7,7 @@
 
 mod address;
 mod call;
+pub mod esm;
 mod exception;
 mod function;
 mod global;
@@ -63,6 +64,8 @@ pub struct Machine {
     held: RefCell<Vec<Reached>>,
     /// The prototype of functions, by realm.
     prototypes: RefCell<HashMap<u32, ObjectId>>,
+    /// Globals that variables of modules follow.
+    live: RefCell<Vec<esm::LiveExport>>,
     /// The tag of exceptions that scripts throw.
     script_tag: Cell<Option<Tag>>,
 }
@@ -77,8 +80,15 @@ impl Default for Machine {
             objects: RefCell::default(),
             held: RefCell::default(),
             prototypes: RefCell::default(),
+            live: RefCell::default(),
             script_tag: Cell::new(None),
         }
+    }
+}
+
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machine").finish_non_exhaustive()
     }
 }
 

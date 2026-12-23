@@ -309,7 +309,7 @@ impl World {
     pub fn install(&self, vm: &mut Vm) -> (Vec<ObjectId>, Vec<Value>) {
         prepare(vm);
         let installed = install(vm, self.interfaces, self.scope);
-        wasm::install(vm, self, &installed.1);
+        wasm::install(vm, self, &installed);
         installed
     }
 

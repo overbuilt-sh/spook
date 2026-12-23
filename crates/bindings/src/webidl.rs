@@ -193,6 +193,11 @@ impl Interface {
 /// What an object holds besides its properties.
 pub trait State: Any {
     fn trace(&self, _tracer: &mut Tracer) {}
+
+    /// Set for sources of modules; see `HostData`.
+    fn module_source_name(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 impl State for () {}
@@ -235,6 +240,10 @@ impl HostData for Platform {
         if let Some(node) = self.node {
             self.world.trace_tree(node, tracer);
         }
+    }
+
+    fn module_source_name(&self) -> Option<&'static str> {
+        self.state.module_source_name()
     }
 }
 

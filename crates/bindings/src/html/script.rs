@@ -4,6 +4,7 @@
 use super::{policy, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
+use crate::wasm;
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
@@ -86,7 +87,7 @@ pub struct Scripts {
     modules_loading: Cell<u32>,
     /// Modules that were loaded before anything imported them. `None` while
     /// they are on the way.
-    preloaded: RefCell<HashMap<String, Option<Result<String, String>>>>,
+    preloaded: RefCell<HashMap<String, Option<Result<Fetched, String>>>>,
     failed: RefCell<HashSet<String>>,
     failures: Cell<u32>,
     import_map: RefCell<ImportMap>,
@@ -190,7 +191,7 @@ impl Scripts {
     pub fn load(&self, address: &str, kind: Option<&str>) -> ModuleSource {
         let known = if kind.is_none() { self.preloaded.borrow_mut().remove(address) } else { None };
         match known {
-            Some(Some(Ok(source))) => ModuleSource::Ready(source),
+            Some(Some(Ok(source))) => source.for_runtime(address.to_owned()),
             Some(Some(Err(error))) => {
                 self.failed.borrow_mut().insert(address.to_owned());
                 self.failures.set(self.failures.get() + 1);
@@ -640,13 +641,13 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         }
         scripts.modules_loading.set(scripts.modules_loading.get().saturating_sub(1));
         let source = match source {
-            Ok(text) => {
+            Ok(fetched) => {
                 if let Some(url) = &place
                     && is_worker
                 {
                     *cx.world.info(window.document.get()).url.borrow_mut() = url.clone();
                 }
-                place.map_or(ModuleSource::Ready(text.clone()), |url| ModuleSource::Moved(text, url.into()))
+                fetched.for_runtime(place.map_or(address.clone(), String::from))
             }
             Err(error) => {
                 scripts.failed.borrow_mut().insert(address.clone());
@@ -660,11 +661,26 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     });
 }
 
+/// A module as the network had it.
+enum Fetched {
+    Text(String),
+    Wasm(Vec<u8>),
+}
+
+impl Fetched {
+    fn for_runtime(self, address: String) -> ModuleSource {
+        match self {
+            Self::Text(text) => ModuleSource::Moved(text, address),
+            Self::Wasm(bytes) => wasm::esm::parse(&bytes, address),
+        }
+    }
+}
+
 fn read_module(
     address: &str,
     kind: Option<&str>,
     result: Result<Response, String>,
-) -> Result<String, String> {
+) -> Result<Fetched, String> {
     let response = result.map_err(|error| format!("Cannot load the module {address}: {error}"))?;
     if !response.is_ok() {
         return Err(format!("Cannot load the module {address}: status {}", response.status));
@@ -677,8 +693,10 @@ fn read_module(
         Some(kind) => return Err(format!("Modules cannot have the type '{kind}'")),
         None => is_javascript(&found),
     };
-    if fits {
-        Ok(spook_encoding::decode(&response.body, Encoding::Utf8))
+    if kind.is_none() && found.eq_ignore_ascii_case("application/wasm") {
+        Ok(Fetched::Wasm(response.body))
+    } else if fits {
+        Ok(Fetched::Text(spook_encoding::decode(&response.body, Encoding::Utf8)))
     } else {
         Err(format!("The module {address} has the wrong type '{found}'"))
     }
