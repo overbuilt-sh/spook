@@ -1,350 +1,350 @@
-| Area | Passing | pass | fail | blank | script | crash | timeout | error |
+| Area | Passing | pass | fail | blank | crash | timeout | error | subtests |
 |---|---|---|---|---|---|---|---|---|
-| **All** | 22.8% | 15035 | 9217 | 227 | 41441 | 0 | 0 | 0 |
-| FileAPI | 0.0% | 0 | 0 | 0 | 78 | 0 | 0 | 0 |
-| IndexedDB | 0.0% | 0 | 0 | 0 | 233 | 0 | 0 | 0 |
-| WebCryptoAPI | 0.0% | 0 | 0 | 0 | 138 | 0 | 0 | 0 |
-| accelerometer | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| accessibility | 25.0% | 15 | 0 | 0 | 45 | 0 | 0 | 0 |
-| accname | 0.0% | 0 | 0 | 0 | 22 | 0 | 0 | 0 |
-| acid | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| ai | 0.0% | 0 | 0 | 0 | 200 | 0 | 0 | 0 |
-| ambient-light | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| animation-worklet | 0.0% | 0 | 0 | 0 | 38 | 0 | 0 | 0 |
-| apng | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| audio-output | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| audio-session | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| autoplay-policy-detection | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| avif | 0.0% | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
-| background-fetch | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
-| background-sync | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| badging | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| battery-status | 0.0% | 0 | 0 | 0 | 17 | 0 | 0 | 0 |
-| beacon | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| bluetooth | 0.0% | 0 | 0 | 0 | 158 | 0 | 0 | 0 |
-| captured-mouse-events | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| clear-site-data | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| client-hints | 0.0% | 0 | 0 | 0 | 132 | 0 | 0 | 0 |
-| clipboard-apis | 0.0% | 0 | 0 | 0 | 59 | 0 | 0 | 0 |
-| close-watcher | 0.0% | 0 | 0 | 0 | 53 | 0 | 0 | 0 |
-| compat | 12.5% | 6 | 23 | 0 | 19 | 0 | 0 | 0 |
-| compression | 0.0% | 0 | 0 | 0 | 20 | 0 | 0 | 0 |
-| compute-pressure | 0.0% | 0 | 0 | 0 | 25 | 0 | 0 | 0 |
-| connection-allowlist | 0.0% | 0 | 0 | 0 | 94 | 0 | 0 | 0 |
-| console | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| contacts | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| container-timing | 0.0% | 0 | 0 | 0 | 55 | 0 | 0 | 0 |
-| content-dpr | 0.0% | 0 | 4 | 0 | 2 | 0 | 0 | 0 |
-| content-index | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| content-security-policy | 0.2% | 2 | 0 | 0 | 947 | 0 | 0 | 0 |
-| contenteditable | 0.0% | 0 | 1 | 0 | 5 | 0 | 0 | 0 |
-| cookies | 0.0% | 0 | 0 | 0 | 89 | 0 | 0 | 0 |
-| cookiestore | 0.0% | 0 | 0 | 0 | 56 | 0 | 0 | 0 |
-| core-aam | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| cors | 0.0% | 0 | 0 | 0 | 26 | 0 | 0 | 0 |
-| cpu-performance | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| credential-management | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| css/CSS2 | 86.4% | 5548 | 455 | 1 | 419 | 0 | 0 | 0 |
-| css/WOFF2 | 98.3% | 293 | 5 | 0 | 0 | 0 | 0 | 0 |
-| css/compositing | 54.8% | 46 | 9 | 0 | 29 | 0 | 0 | 0 |
-| css/css-align | 8.8% | 32 | 54 | 0 | 277 | 0 | 0 | 0 |
-| css/css-anchor-position | 5.1% | 29 | 115 | 0 | 424 | 0 | 0 | 0 |
-| css/css-animations | 7.6% | 17 | 13 | 0 | 194 | 0 | 0 | 0 |
-| css/css-backgrounds | 64.1% | 423 | 69 | 6 | 162 | 0 | 0 | 0 |
-| css/css-borders | 18.0% | 82 | 176 | 0 | 198 | 0 | 0 | 0 |
-| css/css-box | 3.1% | 3 | 37 | 0 | 56 | 0 | 0 | 0 |
-| css/css-break | 17.0% | 240 | 1059 | 4 | 110 | 0 | 0 | 0 |
-| css/css-cascade | 14.4% | 23 | 21 | 1 | 115 | 0 | 0 | 0 |
-| css/css-color | 69.1% | 275 | 36 | 0 | 87 | 0 | 0 | 0 |
-| css/css-color-adjust | 9.5% | 4 | 14 | 0 | 24 | 0 | 0 | 0 |
-| css/css-color-hdr | 0.0% | 0 | 18 | 0 | 7 | 0 | 0 | 0 |
-| css/css-conditional | 27.0% | 131 | 35 | 0 | 320 | 0 | 0 | 0 |
-| css/css-contain | 46.8% | 299 | 25 | 3 | 312 | 0 | 0 | 0 |
-| css/css-content | 24.4% | 22 | 36 | 2 | 30 | 0 | 0 | 0 |
-| css/css-counter-styles | 82.4% | 365 | 25 | 11 | 42 | 0 | 0 | 0 |
-| css/css-device-adapt | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| css/css-display | 25.5% | 71 | 51 | 3 | 153 | 0 | 0 | 0 |
-| css/css-easing | 6.7% | 1 | 0 | 0 | 14 | 0 | 0 | 0 |
-| css/css-env | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
-| css/css-exclusions | 0.0% | 0 | 4 | 0 | 8 | 0 | 0 | 0 |
-| css/css-flexbox | 48.8% | 710 | 254 | 15 | 475 | 0 | 0 | 0 |
-| css/css-font-loading | 0.0% | 0 | 0 | 0 | 40 | 0 | 0 | 0 |
-| css/css-fonts | 42.9% | 249 | 110 | 1 | 221 | 0 | 0 | 0 |
-| css/css-forced-color-adjust | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| css/css-forms | 11.1% | 3 | 10 | 0 | 14 | 0 | 0 | 0 |
-| css/css-gaps | 5.0% | 34 | 535 | 5 | 108 | 0 | 0 | 0 |
-| css/css-grid | 24.8% | 675 | 1085 | 15 | 951 | 0 | 0 | 0 |
-| css/css-highlight-api | 0.7% | 1 | 0 | 0 | 146 | 0 | 0 | 0 |
-| css/css-image-animation | 0.0% | 0 | 1 | 0 | 22 | 0 | 0 | 0 |
-| css/css-images | 64.4% | 363 | 74 | 9 | 118 | 0 | 0 | 0 |
-| css/css-inline | 11.1% | 32 | 160 | 0 | 95 | 0 | 0 | 0 |
-| css/css-layout-api | 6.5% | 10 | 1 | 0 | 143 | 0 | 0 | 0 |
-| css/css-link-params | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| css/css-lists | 51.5% | 134 | 34 | 0 | 92 | 0 | 0 | 0 |
-| css/css-logical | 1.1% | 1 | 4 | 0 | 87 | 0 | 0 | 0 |
-| css/css-masking | 40.4% | 204 | 107 | 6 | 188 | 0 | 0 | 0 |
-| css/css-mixins | 0.0% | 0 | 0 | 0 | 68 | 0 | 0 | 0 |
-| css/css-motion-path | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| css/css-multicol | 23.2% | 171 | 332 | 1 | 234 | 0 | 0 | 0 |
-| css/css-navigation | 7.4% | 2 | 2 | 0 | 23 | 0 | 0 | 0 |
-| css/css-nesting | 16.3% | 8 | 8 | 0 | 33 | 0 | 0 | 0 |
-| css/css-overflow | 37.1% | 406 | 213 | 11 | 463 | 0 | 0 | 0 |
-| css/css-overscroll-behavior | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| css/css-page | 40.8% | 108 | 117 | 3 | 37 | 0 | 0 | 0 |
-| css/css-paint-api | 0.0% | 0 | 0 | 0 | 120 | 0 | 0 | 0 |
-| css/css-painting | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| css/css-parser-api | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| css/css-position | 14.6% | 62 | 77 | 1 | 285 | 0 | 0 | 0 |
-| css/css-properties-values-api | 1.6% | 2 | 5 | 1 | 119 | 0 | 0 | 0 |
-| css/css-pseudo | 17.9% | 67 | 58 | 0 | 250 | 0 | 0 | 0 |
-| css/css-rhythm | 8.6% | 3 | 15 | 0 | 17 | 0 | 0 | 0 |
-| css/css-ruby | 22.5% | 42 | 82 | 7 | 56 | 0 | 0 | 0 |
-| css/css-scroll-anchoring | 0.0% | 0 | 0 | 0 | 86 | 0 | 0 | 0 |
-| css/css-scroll-snap | 1.8% | 4 | 11 | 0 | 213 | 0 | 0 | 0 |
-| css/css-scrollbars | 6.9% | 4 | 5 | 3 | 46 | 0 | 0 | 0 |
-| css/css-shadow | 0.9% | 2 | 36 | 0 | 183 | 0 | 0 | 0 |
-| css/css-shapes | 4.2% | 17 | 223 | 0 | 160 | 0 | 0 | 0 |
-| css/css-size-adjust | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| css/css-sizing | 47.8% | 408 | 173 | 1 | 272 | 0 | 0 | 0 |
-| css/css-style-attr | 100.0% | 16 | 0 | 0 | 0 | 0 | 0 | 0 |
-| css/css-syntax | 4.0% | 2 | 0 | 0 | 48 | 0 | 0 | 0 |
-| css/css-tables | 38.8% | 151 | 28 | 0 | 210 | 0 | 0 | 0 |
-| css/css-text | 52.5% | 1054 | 439 | 7 | 508 | 0 | 0 | 0 |
-| css/css-text-decor | 33.6% | 133 | 176 | 8 | 79 | 0 | 0 | 0 |
-| css/css-transforms | 40.5% | 381 | 352 | 3 | 204 | 0 | 0 | 0 |
-| css/css-transitions | 1.9% | 3 | 0 | 0 | 153 | 0 | 0 | 0 |
-| css/css-typed-om | 0.0% | 0 | 0 | 0 | 382 | 0 | 0 | 0 |
-| css/css-ui | 7.1% | 78 | 41 | 1 | 973 | 0 | 0 | 0 |
-| css/css-values | 20.7% | 115 | 77 | 0 | 364 | 0 | 0 | 0 |
-| css/css-variables | 71.8% | 181 | 2 | 0 | 69 | 0 | 0 | 0 |
-| css/css-view-transitions | 0.2% | 1 | 2 | 0 | 560 | 0 | 0 | 0 |
-| css/css-viewport | 10.2% | 16 | 91 | 5 | 45 | 0 | 0 | 0 |
-| css/css-will-change | 60.4% | 32 | 11 | 0 | 10 | 0 | 0 | 0 |
-| css/css-writing-modes | 17.4% | 223 | 914 | 1 | 143 | 0 | 0 | 0 |
-| css/css-zoom | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| css/cssom | 0.0% | 0 | 0 | 0 | 310 | 0 | 0 | 0 |
-| css/cssom-view | 0.0% | 0 | 1 | 0 | 258 | 0 | 0 | 0 |
-| css/fetching | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| css/fill-stroke | 0.0% | 0 | 1 | 0 | 10 | 0 | 0 | 0 |
-| css/filter-effects | 39.7% | 191 | 160 | 9 | 121 | 0 | 0 | 0 |
-| css/geometry | 0.0% | 0 | 0 | 0 | 31 | 0 | 0 | 0 |
-| css/mediaqueries | 33.0% | 32 | 17 | 0 | 48 | 0 | 0 | 0 |
-| css/motion | 1.9% | 3 | 93 | 0 | 62 | 0 | 0 | 0 |
-| css/printing | 69.0% | 29 | 4 | 1 | 8 | 0 | 0 | 0 |
-| css/selectors | 9.7% | 56 | 72 | 5 | 444 | 0 | 0 | 0 |
-| cssom | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| custom-elements | 0.0% | 0 | 0 | 0 | 241 | 0 | 0 | 0 |
-| delegated-ink | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| density-size-correction | 13.6% | 3 | 13 | 4 | 2 | 0 | 0 | 0 |
-| deprecation-reporting | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| device-bound-session-credentials | 0.0% | 0 | 0 | 0 | 34 | 0 | 0 | 0 |
-| device-memory | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| device-posture | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| digital-credentials | 0.0% | 0 | 0 | 0 | 34 | 0 | 0 | 0 |
-| direct-sockets | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| document-picture-in-picture | 0.0% | 0 | 0 | 0 | 22 | 0 | 0 | 0 |
-| document-policy | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| dom | 0.0% | 0 | 0 | 0 | 834 | 0 | 0 | 0 |
-| domparsing | 0.0% | 0 | 0 | 0 | 104 | 0 | 0 | 0 |
-| domxpath | 0.0% | 0 | 0 | 0 | 37 | 0 | 0 | 0 |
-| dpub-aam | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| ecmascript | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| editing | 1.4% | 5 | 0 | 0 | 355 | 0 | 0 | 0 |
-| element-timing | 0.0% | 0 | 0 | 0 | 53 | 0 | 0 | 0 |
-| encoding | 1.9% | 3 | 1 | 0 | 157 | 0 | 0 | 0 |
-| encoding-detection | 0.0% | 0 | 0 | 0 | 75 | 0 | 0 | 0 |
-| encrypted-media | 0.0% | 0 | 0 | 0 | 100 | 0 | 0 | 0 |
-| entries-api | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| event-timing | 0.0% | 0 | 0 | 0 | 74 | 0 | 0 | 0 |
-| eventsource | 0.0% | 0 | 0 | 0 | 68 | 0 | 0 | 0 |
-| eyedropper | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| fedcm | 0.0% | 0 | 0 | 0 | 82 | 0 | 0 | 0 |
-| fenced-frame | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| fetch | 0.0% | 0 | 6 | 4 | 497 | 0 | 0 | 0 |
-| file-system-access | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| focus | 0.0% | 0 | 0 | 0 | 43 | 0 | 0 | 0 |
-| font-access | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| forced-colors-mode | 19.1% | 13 | 20 | 0 | 35 | 0 | 0 | 0 |
-| fs | 0.0% | 0 | 0 | 0 | 45 | 0 | 0 | 0 |
-| fullscreen | 0.0% | 0 | 0 | 0 | 105 | 0 | 0 | 0 |
-| gamepad | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| generic-sensor | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| geolocation | 0.0% | 0 | 0 | 0 | 24 | 0 | 0 | 0 |
-| geolocation-sensor | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| gif | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| gpc | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| graphics-aria | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| gyroscope | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| hr-time | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
-| hsts | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| html | 3.2% | 339 | 268 | 43 | 9784 | 0 | 0 | 0 |
-| html-aam | 0.0% | 0 | 0 | 0 | 37 | 0 | 0 | 0 |
-| html-media-capture | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| html-ruby-extensions | 54.8% | 46 | 38 | 0 | 0 | 0 | 0 | 0 |
-| https-upgrades | 0.0% | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
-| idle-detection | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| imagebitmap-renderingcontext | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| import-maps | 0.0% | 0 | 0 | 0 | 49 | 0 | 0 | 0 |
-| inert | 0.0% | 0 | 0 | 0 | 30 | 0 | 0 | 0 |
-| input-device-capabilities | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| input-events | 0.0% | 0 | 0 | 0 | 28 | 0 | 0 | 0 |
-| installedapp | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| intersection-observer | 0.0% | 0 | 0 | 0 | 171 | 0 | 0 | 0 |
-| intervention-reporting | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| is-input-pending | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| jpegxl | 0.0% | 0 | 42 | 1 | 22 | 0 | 0 | 0 |
-| js | 0.0% | 0 | 0 | 0 | 26 | 0 | 0 | 0 |
-| js-self-profiling | 0.0% | 0 | 0 | 0 | 28 | 0 | 0 | 0 |
-| keyboard-lock | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| keyboard-map | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
-| largest-contentful-paint | 0.0% | 0 | 0 | 0 | 76 | 0 | 0 | 0 |
-| layout-instability | 0.0% | 0 | 0 | 0 | 83 | 0 | 0 | 0 |
-| loading | 0.0% | 0 | 0 | 0 | 53 | 0 | 0 | 0 |
-| long-animation-frame | 0.0% | 0 | 0 | 0 | 58 | 0 | 0 | 0 |
-| longtask-timing | 0.0% | 0 | 0 | 0 | 22 | 0 | 0 | 0 |
-| magnetometer | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| managed | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| mathml | 23.4% | 144 | 75 | 1 | 396 | 0 | 0 | 0 |
-| measure-memory | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| media-capabilities | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| media-playback-quality | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| media-source | 0.0% | 0 | 0 | 0 | 98 | 0 | 0 | 0 |
-| mediacapture-extensions | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
-| mediacapture-fromelement | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| mediacapture-handle | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| mediacapture-image | 0.0% | 0 | 0 | 0 | 24 | 0 | 0 | 0 |
-| mediacapture-insertable-streams | 0.0% | 0 | 0 | 0 | 20 | 0 | 0 | 0 |
-| mediacapture-record | 0.0% | 0 | 0 | 0 | 21 | 0 | 0 | 0 |
-| mediacapture-region | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| mediacapture-streams | 0.0% | 0 | 0 | 0 | 62 | 0 | 0 | 0 |
-| mediasession | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| merchant-validation | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| mimesniff | 0.0% | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
-| mixed-content | 0.0% | 0 | 0 | 0 | 389 | 0 | 0 | 0 |
-| mst-content-hint | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| nav-tracking-mitigations | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| navigation-api | 0.0% | 0 | 0 | 0 | 500 | 0 | 0 | 0 |
-| navigation-timing | 0.0% | 0 | 0 | 0 | 62 | 0 | 0 | 0 |
-| netinfo | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| network-error-logging | 0.0% | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
-| notifications | 0.0% | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
-| old-tests | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| orientation-event | 0.0% | 0 | 0 | 0 | 29 | 0 | 0 | 0 |
-| orientation-sensor | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| page-lifecycle | 0.0% | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
-| page-visibility | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| paint-timing | 0.0% | 0 | 0 | 0 | 61 | 0 | 0 | 0 |
-| payment-method-basic-card | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| payment-method-id | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| payment-method-manifest | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| payment-request | 0.0% | 0 | 0 | 0 | 33 | 0 | 0 | 0 |
-| performance-timeline | 0.0% | 0 | 0 | 0 | 53 | 0 | 0 | 0 |
-| periodic-background-sync | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| permissions | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| permissions-policy | 0.8% | 1 | 0 | 0 | 119 | 0 | 0 | 0 |
-| permissions-request | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| permissions-revoke | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| picture-in-picture | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
-| png | 3.1% | 2 | 30 | 0 | 33 | 0 | 0 | 0 |
-| pointerevents | 0.0% | 0 | 0 | 0 | 190 | 0 | 0 | 0 |
-| pointerlock | 0.0% | 0 | 0 | 0 | 19 | 0 | 0 | 0 |
-| preload | 2.6% | 2 | 0 | 0 | 75 | 0 | 0 | 0 |
-| presentation-api | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
-| print | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| private-click-measurement | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| proximity | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| push-api | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| quirks | 21.1% | 12 | 18 | 0 | 27 | 0 | 0 | 0 |
-| referrer-policy | 0.0% | 0 | 1 | 0 | 1482 | 0 | 0 | 0 |
-| remote-playback | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| reporting | 0.0% | 0 | 0 | 0 | 30 | 0 | 0 | 0 |
-| requestidlecallback | 0.0% | 0 | 0 | 0 | 21 | 0 | 0 | 0 |
-| resize-observer | 0.0% | 0 | 0 | 0 | 41 | 0 | 0 | 0 |
-| resource-timing | 0.0% | 0 | 0 | 0 | 159 | 0 | 0 | 0 |
-| sanitizer-api | 0.0% | 0 | 0 | 0 | 51 | 0 | 0 | 0 |
-| savedata | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| scheduler | 0.0% | 0 | 0 | 0 | 39 | 0 | 0 | 0 |
-| screen-capture | 0.0% | 0 | 0 | 0 | 16 | 0 | 0 | 0 |
-| screen-details | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| screen-orientation | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| screen-wake-lock | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
-| scroll-animations | 1.3% | 4 | 3 | 0 | 303 | 0 | 0 | 0 |
-| scroll-performance-timing | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| scroll-to-text-fragment | 0.0% | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
-| secure-contexts | 0.0% | 0 | 0 | 0 | 13 | 0 | 0 | 0 |
-| secure-payment-confirmation | 0.0% | 0 | 0 | 0 | 20 | 0 | 0 | 0 |
-| selection | 0.0% | 0 | 0 | 0 | 197 | 0 | 0 | 0 |
-| serial | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
-| server-timing | 0.0% | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| service-workers | 0.0% | 0 | 0 | 0 | 305 | 0 | 0 | 0 |
-| shadow-dom | 0.9% | 4 | 0 | 0 | 447 | 0 | 0 | 0 |
-| shape-detection | 0.0% | 0 | 0 | 0 | 25 | 0 | 0 | 0 |
-| signed-exchange | 0.0% | 0 | 0 | 0 | 60 | 0 | 0 | 0 |
-| soft-navigation-heuristics | 0.0% | 0 | 0 | 0 | 97 | 0 | 0 | 0 |
-| speculation-rules | 0.0% | 0 | 0 | 0 | 217 | 0 | 0 | 0 |
-| speech-api | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
-| storage | 0.0% | 0 | 0 | 0 | 28 | 0 | 0 | 0 |
-| storage-access-api | 0.0% | 0 | 0 | 0 | 42 | 0 | 0 | 0 |
-| streams | 0.0% | 0 | 0 | 0 | 104 | 0 | 0 | 0 |
-| subapps | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
-| subresource-integrity | 0.0% | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
-| svg | 7.6% | 102 | 201 | 23 | 1016 | 0 | 0 | 0 |
-| svg-aam | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| timing-entrytypes-registry | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| touch-events | 0.0% | 0 | 0 | 0 | 18 | 0 | 0 | 0 |
-| trust-tokens | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| trusted-types | 0.0% | 0 | 0 | 0 | 240 | 0 | 0 | 0 |
-| ua-client-hints | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| uievents | 0.0% | 0 | 0 | 0 | 72 | 0 | 0 | 0 |
-| upgrade-insecure-requests | 0.0% | 0 | 0 | 0 | 196 | 0 | 0 | 0 |
-| url | 0.0% | 0 | 0 | 0 | 35 | 0 | 0 | 0 |
-| urlpattern | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| user-timing | 0.0% | 0 | 0 | 0 | 38 | 0 | 0 | 0 |
-| vibration | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| video-rvfc | 0.0% | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
-| viewport | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| viewport-segments | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| virtual-keyboard | 0.0% | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| visual-viewport | 0.0% | 0 | 0 | 0 | 21 | 0 | 0 | 0 |
-| wai-aria | 0.0% | 0 | 0 | 0 | 38 | 0 | 0 | 0 |
-| wasm | 0.0% | 0 | 0 | 0 | 431 | 0 | 0 | 0 |
-| web-animations | 0.0% | 0 | 2 | 0 | 212 | 0 | 0 | 0 |
-| web-based-payment-handler | 0.0% | 0 | 0 | 0 | 10 | 0 | 0 | 0 |
-| web-bundle | 0.0% | 0 | 0 | 0 | 29 | 0 | 0 | 0 |
-| web-install | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| web-locks | 0.0% | 0 | 0 | 0 | 35 | 0 | 0 | 0 |
-| web-monetization | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| web-nfc | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| web-otp | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| web-share | 0.0% | 0 | 0 | 0 | 15 | 0 | 0 | 0 |
-| webaudio | 0.0% | 0 | 0 | 0 | 319 | 0 | 0 | 0 |
-| webauthn | 0.0% | 0 | 0 | 0 | 57 | 0 | 0 | 0 |
-| webcodecs | 0.0% | 0 | 0 | 0 | 100 | 0 | 0 | 0 |
-| webdriver | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| webgl | 0.0% | 0 | 0 | 0 | 30 | 0 | 0 | 0 |
-| webhid | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| webidl | 0.0% | 0 | 0 | 0 | 46 | 0 | 0 | 0 |
-| webmcp | 0.0% | 0 | 0 | 0 | 123 | 0 | 0 | 0 |
-| webmessaging | 0.0% | 0 | 0 | 0 | 142 | 0 | 0 | 0 |
-| webmidi | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| webnn | 0.0% | 0 | 0 | 0 | 197 | 0 | 0 | 0 |
-| webrtc | 0.0% | 0 | 0 | 0 | 238 | 0 | 0 | 0 |
-| webrtc-encoded-transform | 0.0% | 0 | 0 | 0 | 42 | 0 | 0 | 0 |
-| webrtc-extensions | 0.0% | 0 | 0 | 0 | 14 | 0 | 0 | 0 |
-| webrtc-ice | 0.0% | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| webrtc-identity | 0.0% | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| webrtc-priority | 0.0% | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| webrtc-stats | 0.0% | 0 | 0 | 0 | 11 | 0 | 0 | 0 |
-| webrtc-svc | 0.0% | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
-| websockets | 0.0% | 0 | 0 | 0 | 216 | 0 | 0 | 0 |
-| webstorage | 0.0% | 0 | 0 | 0 | 55 | 0 | 0 | 0 |
-| webtransport | 0.0% | 0 | 0 | 0 | 47 | 0 | 0 | 0 |
-| webusb | 0.0% | 0 | 0 | 0 | 32 | 0 | 0 | 0 |
-| webvtt | 0.0% | 0 | 0 | 0 | 330 | 0 | 0 | 0 |
-| webxr | 0.0% | 0 | 0 | 0 | 184 | 0 | 0 | 0 |
-| window-management | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| workers | 0.0% | 0 | 0 | 0 | 309 | 0 | 0 | 0 |
-| worklets | 0.0% | 0 | 0 | 0 | 21 | 0 | 0 | 0 |
-| x-frame-options | 0.0% | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| xhr | 0.0% | 0 | 0 | 0 | 335 | 0 | 0 | 0 |
-| xml | 17.6% | 6 | 0 | 1 | 27 | 0 | 0 | 0 |
+| **All** | 31.9% | 23425 | 30603 | 404 | 4 | 8431 | 10604 | 244976 of 828712 |
+| FileAPI | 9.3% | 11 | 52 | 0 | 0 | 9 | 46 | 363 of 704 |
+| IndexedDB | 0.1% | 1 | 197 | 0 | 0 | 8 | 625 | 5 of 1102 |
+| WebCryptoAPI | 0.6% | 2 | 95 | 0 | 0 | 2 | 241 | 90 of 10378 |
+| accelerometer | 8.3% | 1 | 7 | 0 | 0 | 4 | 0 | 3 of 116 |
+| accessibility | 95.0% | 57 | 0 | 0 | 0 | 3 | 0 | 0 of 1 |
+| accname | 0.0% | 0 | 21 | 0 | 0 | 0 | 1 | 0 of 512 |
+| acid | 0.0% | 0 | 0 | 0 | 0 | 3 | 0 | 0 of 0 |
+| ai | 0.5% | 1 | 136 | 0 | 0 | 61 | 2 | 1 of 553 |
+| ambient-light | 10.0% | 1 | 7 | 0 | 0 | 2 | 0 | 1 of 39 |
+| animation-worklet | 0.0% | 0 | 15 | 0 | 0 | 16 | 8 | 0 of 32 |
+| apng | 0.0% | 0 | 2 | 0 | 0 | 0 | 0 | 0 of 1 |
+| audio-output | 0.0% | 0 | 2 | 0 | 0 | 6 | 2 | 0 of 21 |
+| audio-session | 0.0% | 0 | 3 | 0 | 0 | 0 | 0 | 0 of 11 |
+| autoplay-policy-detection | 0.0% | 0 | 2 | 0 | 0 | 1 | 0 | 0 of 6 |
+| avif | 0.0% | 0 | 1 | 0 | 0 | 1 | 0 | 0 of 0 |
+| background-fetch | 0.0% | 0 | 13 | 0 | 0 | 0 | 3 | 0 of 63 |
+| background-sync | 0.0% | 0 | 1 | 0 | 0 | 1 | 1 | 0 of 1 |
+| badging | 0.0% | 0 | 3 | 0 | 0 | 2 | 3 | 0 of 16 |
+| battery-status | 0.0% | 0 | 9 | 0 | 0 | 6 | 2 | 0 of 24 |
+| beacon | 0.0% | 0 | 6 | 0 | 0 | 1 | 10 | 0 of 73 |
+| bluetooth | 0.6% | 1 | 6 | 0 | 0 | 0 | 151 | 2 of 21 |
+| captured-mouse-events | 0.0% | 0 | 4 | 0 | 0 | 0 | 0 | 0 of 9 |
+| clear-site-data | 0.0% | 0 | 1 | 0 | 0 | 5 | 9 | 1 of 17 |
+| client-hints | 0.8% | 1 | 34 | 0 | 0 | 34 | 63 | 1 of 116 |
+| clipboard-apis | 1.6% | 1 | 26 | 0 | 0 | 33 | 2 | 9 of 195 |
+| close-watcher | 0.0% | 0 | 36 | 0 | 0 | 34 | 0 | 0 of 100 |
+| compat | 22.9% | 11 | 35 | 0 | 0 | 2 | 0 | 27 of 115 |
+| compression | 0.0% | 0 | 20 | 0 | 0 | 0 | 58 | 0 of 320 |
+| compute-pressure | 0.0% | 0 | 6 | 0 | 0 | 18 | 21 | 0 of 56 |
+| connection-allowlist | 1.0% | 1 | 61 | 0 | 0 | 15 | 20 | 28 of 349 |
+| console | 26.3% | 5 | 7 | 0 | 0 | 0 | 7 | 22 of 29 |
+| contacts | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 9 |
+| container-timing | 0.0% | 0 | 55 | 0 | 0 | 0 | 0 | 0 of 58 |
+| content-dpr | 0.0% | 0 | 6 | 0 | 0 | 0 | 0 | 0 of 1 |
+| content-index | 0.0% | 0 | 2 | 0 | 0 | 0 | 3 | 0 of 7 |
+| content-security-policy | 7.4% | 74 | 206 | 0 | 0 | 486 | 228 | 230 of 4281 |
+| contenteditable | 33.3% | 2 | 2 | 0 | 0 | 2 | 0 | 5 of 8 |
+| cookies | 2.2% | 2 | 18 | 0 | 3 | 34 | 32 | 8 of 1092 |
+| cookiestore | 0.0% | 0 | 33 | 0 | 0 | 6 | 37 | 6 of 237 |
+| core-aam | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 8 |
+| cors | 0.0% | 0 | 21 | 0 | 0 | 3 | 3 | 88 of 368 |
+| cpu-performance | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| credential-management | 0.0% | 0 | 10 | 0 | 0 | 4 | 2 | 0 of 54 |
+| css/CSS2 | 89.2% | 5727 | 640 | 1 | 0 | 47 | 8 | 1346 of 2486 |
+| css/WOFF2 | 98.3% | 293 | 5 | 0 | 0 | 0 | 0 | 0 of 0 |
+| css/compositing | 75.0% | 63 | 18 | 0 | 0 | 0 | 3 | 72 of 167 |
+| css/css-align | 15.2% | 55 | 204 | 0 | 0 | 99 | 5 | 1142 of 3893 |
+| css/css-anchor-position | 12.5% | 71 | 418 | 0 | 0 | 68 | 11 | 1813 of 13252 |
+| css/css-animations | 25.8% | 58 | 128 | 0 | 0 | 37 | 2 | 161 of 1362 |
+| css/css-backgrounds | 69.8% | 461 | 145 | 14 | 0 | 40 | 0 | 353 of 3434 |
+| css/css-borders | 31.6% | 144 | 307 | 2 | 0 | 3 | 0 | 507 of 5012 |
+| css/css-box | 25.0% | 24 | 64 | 0 | 0 | 8 | 0 | 233 of 959 |
+| css/css-break | 20.0% | 282 | 1124 | 4 | 0 | 0 | 3 | 82 of 776 |
+| css/css-cascade | 33.3% | 58 | 111 | 1 | 0 | 3 | 1 | 406 of 884 |
+| css/css-color | 74.6% | 297 | 98 | 0 | 0 | 3 | 0 | 1061 of 12808 |
+| css/css-color-adjust | 23.8% | 10 | 24 | 0 | 0 | 8 | 0 | 19 of 173 |
+| css/css-color-hdr | 4.0% | 1 | 24 | 0 | 0 | 0 | 0 | 61 of 406 |
+| css/css-conditional | 37.7% | 183 | 100 | 0 | 0 | 10 | 193 | 156 of 1841 |
+| css/css-contain | 75.0% | 479 | 122 | 11 | 0 | 27 | 0 | 87 of 432 |
+| css/css-content | 41.1% | 37 | 51 | 2 | 0 | 0 | 0 | 89 of 276 |
+| css/css-counter-styles | 84.9% | 376 | 54 | 11 | 0 | 1 | 1 | 111 of 381 |
+| css/css-device-adapt | 28.6% | 2 | 5 | 0 | 0 | 0 | 0 | 2 of 7 |
+| css/css-display | 52.9% | 147 | 120 | 3 | 0 | 5 | 3 | 140 of 711 |
+| css/css-easing | 13.3% | 2 | 12 | 0 | 0 | 1 | 0 | 35 of 167 |
+| css/css-env | 38.5% | 5 | 8 | 0 | 0 | 0 | 0 | 46 of 81 |
+| css/css-exclusions | 0.0% | 0 | 5 | 0 | 0 | 0 | 7 | 0 of 4 |
+| css/css-flexbox | 63.3% | 920 | 360 | 15 | 0 | 156 | 3 | 913 of 2788 |
+| css/css-font-loading | 7.5% | 3 | 30 | 0 | 0 | 5 | 2 | 0 of 101 |
+| css/css-fonts | 52.2% | 303 | 225 | 1 | 0 | 36 | 16 | 1616 of 8114 |
+| css/css-forced-color-adjust | 25.0% | 1 | 3 | 0 | 0 | 0 | 0 | 6 of 14 |
+| css/css-forms | 11.1% | 3 | 24 | 0 | 0 | 0 | 0 | 0 of 112 |
+| css/css-gaps | 8.8% | 60 | 616 | 5 | 0 | 1 | 0 | 319 of 4157 |
+| css/css-grid | 30.2% | 823 | 1309 | 16 | 0 | 482 | 96 | 871 of 6622 |
+| css/css-highlight-api | 10.9% | 16 | 102 | 0 | 0 | 25 | 4 | 11 of 139 |
+| css/css-image-animation | 52.2% | 12 | 9 | 0 | 0 | 2 | 0 | 0 of 5 |
+| css/css-images | 67.2% | 379 | 146 | 9 | 0 | 29 | 1 | 1113 of 3628 |
+| css/css-inline | 24.0% | 69 | 201 | 0 | 0 | 12 | 5 | 128 of 652 |
+| css/css-layout-api | 7.1% | 11 | 9 | 0 | 0 | 134 | 0 | 4 of 14 |
+| css/css-link-params | 11.1% | 1 | 7 | 0 | 0 | 0 | 1 | 19 of 196 |
+| css/css-lists | 76.5% | 199 | 59 | 0 | 0 | 2 | 0 | 151 of 974 |
+| css/css-logical | 27.2% | 25 | 54 | 0 | 0 | 2 | 11 | 294 of 918 |
+| css/css-masking | 46.7% | 236 | 183 | 6 | 0 | 78 | 2 | 310 of 6567 |
+| css/css-mixins | 4.4% | 3 | 58 | 0 | 0 | 4 | 3 | 84 of 738 |
+| css/css-motion-path | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| css/css-multicol | 36.7% | 271 | 430 | 1 | 0 | 32 | 4 | 63 of 1590 |
+| css/css-navigation | 11.1% | 3 | 24 | 0 | 0 | 0 | 0 | 26 of 83 |
+| css/css-nesting | 22.4% | 11 | 36 | 0 | 0 | 1 | 1 | 3 of 102 |
+| css/css-overflow | 49.2% | 538 | 456 | 12 | 0 | 58 | 29 | 252 of 1140 |
+| css/css-overscroll-behavior | 8.3% | 1 | 9 | 0 | 0 | 2 | 0 | 15 of 109 |
+| css/css-page | 44.2% | 117 | 132 | 3 | 0 | 5 | 8 | 14 of 88 |
+| css/css-paint-api | 0.0% | 0 | 32 | 0 | 0 | 87 | 1 | 0 of 2 |
+| css/css-painting | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| css/css-parser-api | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| css/css-position | 47.8% | 203 | 204 | 4 | 1 | 11 | 2 | 348 of 1597 |
+| css/css-properties-values-api | 6.3% | 8 | 74 | 1 | 0 | 2 | 42 | 14 of 870 |
+| css/css-pseudo | 42.9% | 161 | 192 | 5 | 0 | 9 | 8 | 111 of 737 |
+| css/css-rhythm | 25.7% | 9 | 26 | 0 | 0 | 0 | 0 | 69 of 183 |
+| css/css-ruby | 38.0% | 71 | 100 | 7 | 0 | 5 | 4 | 44 of 80 |
+| css/css-scroll-anchoring | 16.3% | 14 | 58 | 0 | 0 | 13 | 1 | 12 of 97 |
+| css/css-scroll-snap | 7.3% | 17 | 172 | 0 | 0 | 45 | 0 | 144 of 869 |
+| css/css-scrollbars | 29.3% | 17 | 25 | 7 | 0 | 9 | 0 | 24 of 46 |
+| css/css-shadow | 8.6% | 19 | 196 | 0 | 0 | 3 | 3 | 48 of 402 |
+| css/css-shapes | 11.2% | 45 | 338 | 0 | 0 | 8 | 9 | 595 of 6168 |
+| css/css-size-adjust | 20.0% | 1 | 4 | 0 | 0 | 0 | 0 | 4 of 215 |
+| css/css-sizing | 53.8% | 480 | 314 | 1 | 0 | 86 | 12 | 1020 of 5491 |
+| css/css-style-attr | 100.0% | 16 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| css/css-syntax | 30.0% | 15 | 34 | 0 | 0 | 0 | 1 | 138 of 527 |
+| css/css-tables | 77.1% | 300 | 80 | 1 | 0 | 2 | 6 | 664 of 951 |
+| css/css-text | 63.9% | 1289 | 583 | 7 | 0 | 22 | 116 | 991 of 3419 |
+| css/css-text-decor | 43.9% | 174 | 212 | 8 | 0 | 1 | 1 | 180 of 1360 |
+| css/css-transforms | 46.6% | 438 | 469 | 5 | 0 | 27 | 1 | 231 of 5535 |
+| css/css-transitions | 17.3% | 27 | 93 | 0 | 0 | 24 | 12 | 190 of 1370 |
+| css/css-typed-om | 2.7% | 11 | 93 | 0 | 0 | 2 | 309 | 8 of 521 |
+| css/css-ui | 75.8% | 829 | 150 | 93 | 0 | 20 | 2 | 229 of 1954 |
+| css/css-values | 32.1% | 179 | 349 | 0 | 0 | 11 | 19 | 2400 of 10354 |
+| css/css-variables | 81.7% | 206 | 31 | 0 | 0 | 15 | 0 | 333 of 569 |
+| css/css-view-transitions | 4.1% | 23 | 403 | 0 | 0 | 120 | 18 | 29 of 1385 |
+| css/css-viewport | 16.6% | 26 | 113 | 5 | 0 | 10 | 3 | 167 of 552 |
+| css/css-will-change | 64.2% | 34 | 19 | 0 | 0 | 0 | 0 | 75 of 173 |
+| css/css-writing-modes | 19.9% | 255 | 968 | 1 | 0 | 21 | 36 | 47 of 323 |
+| css/css-zoom | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| css/cssom | 28.4% | 88 | 177 | 0 | 0 | 11 | 34 | 2108 of 3615 |
+| css/cssom-view | 29.3% | 76 | 137 | 0 | 0 | 33 | 13 | 724 of 1587 |
+| css/fetching | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 4 |
+| css/fill-stroke | 18.2% | 2 | 9 | 0 | 0 | 0 | 0 | 10 of 409 |
+| css/filter-effects | 50.0% | 241 | 220 | 9 | 0 | 11 | 1 | 405 of 2866 |
+| css/geometry | 9.4% | 3 | 26 | 0 | 0 | 0 | 3 | 128 of 833 |
+| css/mediaqueries | 41.2% | 40 | 45 | 0 | 0 | 5 | 7 | 99 of 458 |
+| css/motion | 10.8% | 17 | 139 | 0 | 0 | 2 | 0 | 64 of 4974 |
+| css/printing | 81.0% | 34 | 7 | 1 | 0 | 0 | 0 | 0 of 0 |
+| css/selectors | 33.4% | 193 | 307 | 7 | 0 | 61 | 9 | 2058 of 5197 |
+| cssom | 100.0% | 2 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| custom-elements | 28.6% | 69 | 104 | 0 | 0 | 47 | 21 | 3463 of 4666 |
+| delegated-ink | 0.0% | 0 | 4 | 0 | 0 | 0 | 1 | 0 of 13 |
+| density-size-correction | 22.7% | 5 | 13 | 4 | 0 | 0 | 0 | 0 of 6 |
+| deprecation-reporting | 0.0% | 0 | 1 | 0 | 0 | 0 | 1 | 0 of 1 |
+| device-bound-session-credentials | 0.0% | 0 | 28 | 0 | 0 | 1 | 5 | 0 of 74 |
+| device-memory | 0.0% | 0 | 2 | 0 | 0 | 0 | 2 | 0 of 2 |
+| device-posture | 0.0% | 0 | 1 | 0 | 0 | 0 | 4 | 0 of 5 |
+| digital-credentials | 2.9% | 1 | 17 | 0 | 0 | 16 | 1 | 1 of 202 |
+| direct-sockets | 0.0% | 0 | 4 | 0 | 0 | 0 | 1 | 0 of 6 |
+| document-picture-in-picture | 4.5% | 1 | 2 | 0 | 0 | 17 | 2 | 1 of 34 |
+| document-policy | 0.0% | 0 | 2 | 0 | 0 | 5 | 3 | 0 of 19 |
+| dom | 48.7% | 437 | 258 | 0 | 0 | 148 | 55 | 51248 of 58891 |
+| domparsing | 33.7% | 35 | 35 | 0 | 0 | 17 | 17 | 532 of 2800 |
+| domxpath | 5.4% | 2 | 31 | 0 | 0 | 2 | 2 | 2 of 1167 |
+| dpub-aam | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 39 |
+| ecmascript | 50.0% | 1 | 1 | 0 | 0 | 0 | 0 | 18 of 21 |
+| editing | 21.4% | 192 | 367 | 1 | 0 | 332 | 7 | 9264 of 113935 |
+| element-timing | 0.0% | 0 | 53 | 0 | 0 | 0 | 0 | 0 of 53 |
+| encoding | 1.6% | 21 | 267 | 0 | 0 | 399 | 664 | 4125 of 229417 |
+| encoding-detection | 0.0% | 0 | 44 | 0 | 0 | 0 | 31 | 0 of 44 |
+| encrypted-media | 0.0% | 0 | 71 | 0 | 0 | 2 | 27 | 0 of 172 |
+| entries-api | 0.0% | 0 | 6 | 0 | 0 | 1 | 0 | 0 of 35 |
+| event-timing | 0.0% | 0 | 74 | 0 | 0 | 0 | 3 | 0 of 78 |
+| eventsource | 0.0% | 0 | 65 | 0 | 0 | 2 | 44 | 0 of 108 |
+| eyedropper | 0.0% | 0 | 2 | 0 | 0 | 0 | 0 | 0 of 3 |
+| fedcm | 1.2% | 1 | 78 | 0 | 0 | 2 | 1 | 1 of 178 |
+| fenced-frame | 0.0% | 0 | 8 | 0 | 0 | 1 | 0 | 0 of 19 |
+| fetch | 7.0% | 68 | 290 | 1 | 0 | 108 | 505 | 1431 of 5821 |
+| file-system-access | 0.0% | 0 | 6 | 0 | 0 | 2 | 6 | 0 of 139 |
+| focus | 20.9% | 9 | 2 | 0 | 0 | 2 | 30 | 5 of 14 |
+| font-access | 0.0% | 0 | 6 | 0 | 0 | 6 | 0 | 0 of 38 |
+| forced-colors-mode | 23.5% | 16 | 41 | 0 | 0 | 10 | 1 | 5 of 47 |
+| fs | 0.0% | 0 | 29 | 0 | 0 | 1 | 73 | 0 of 220 |
+| fullscreen | 1.9% | 2 | 15 | 0 | 0 | 85 | 3 | 85 of 210 |
+| gamepad | 0.0% | 0 | 2 | 0 | 0 | 3 | 0 | 0 of 7 |
+| generic-sensor | 0.0% | 0 | 3 | 0 | 0 | 0 | 0 | 0 of 11 |
+| geolocation | 8.3% | 2 | 4 | 0 | 0 | 1 | 17 | 14 of 67 |
+| geolocation-sensor | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 1 of 1 |
+| gif | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 0 |
+| gpc | 0.0% | 0 | 2 | 0 | 0 | 0 | 5 | 0 of 2 |
+| graphics-aria | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 3 |
+| gyroscope | 10.0% | 1 | 7 | 0 | 0 | 2 | 0 | 1 of 40 |
+| hr-time | 13.0% | 3 | 11 | 0 | 0 | 3 | 6 | 10 of 32 |
+| hsts | 0.0% | 0 | 0 | 0 | 0 | 0 | 1 | 0 of 1 |
+| html | 25.2% | 2796 | 4379 | 75 | 0 | 1766 | 2083 | 87131 of 116602 |
+| html-aam | 0.0% | 0 | 37 | 0 | 0 | 0 | 0 | 0 of 896 |
+| html-media-capture | 0.0% | 0 | 2 | 0 | 0 | 0 | 0 | 0 of 7 |
+| html-ruby-extensions | 54.8% | 46 | 38 | 0 | 0 | 0 | 0 | 0 of 0 |
+| https-upgrades | 0.0% | 0 | 0 | 0 | 0 | 0 | 6 | 0 of 0 |
+| idle-detection | 0.0% | 0 | 4 | 0 | 0 | 0 | 8 | 0 of 50 |
+| imagebitmap-renderingcontext | 0.0% | 0 | 15 | 0 | 0 | 0 | 0 | 0 of 52 |
+| import-maps | 40.7% | 24 | 15 | 0 | 0 | 13 | 7 | 54 of 102 |
+| inert | 6.7% | 2 | 19 | 0 | 0 | 8 | 1 | 37 of 113 |
+| input-device-capabilities | 0.0% | 0 | 1 | 0 | 0 | 2 | 0 | 0 of 7 |
+| input-events | 2.9% | 1 | 25 | 0 | 0 | 8 | 1 | 121 of 1756 |
+| installedapp | 0.0% | 0 | 1 | 0 | 0 | 1 | 0 | 0 of 3 |
+| intersection-observer | 8.8% | 15 | 33 | 0 | 0 | 119 | 4 | 33 of 222 |
+| intervention-reporting | 0.0% | 0 | 1 | 0 | 0 | 0 | 1 | 0 of 1 |
+| is-input-pending | 0.0% | 0 | 12 | 0 | 0 | 0 | 0 | 0 of 17 |
+| jpegxl | 4.6% | 3 | 51 | 1 | 0 | 10 | 0 | 0 of 17 |
+| js | 42.9% | 15 | 10 | 0 | 0 | 1 | 9 | 112 of 143 |
+| js-self-profiling | 0.0% | 0 | 28 | 0 | 0 | 0 | 0 | 1 of 49 |
+| keyboard-lock | 0.0% | 0 | 5 | 0 | 0 | 2 | 0 | 1 of 11 |
+| keyboard-map | 0.0% | 0 | 4 | 0 | 0 | 4 | 0 | 1 of 11 |
+| largest-contentful-paint | 0.0% | 0 | 65 | 0 | 0 | 2 | 9 | 0 of 70 |
+| layout-instability | 0.0% | 0 | 81 | 0 | 0 | 1 | 1 | 0 of 83 |
+| loading | 1.9% | 1 | 9 | 0 | 0 | 2 | 41 | 1 of 13 |
+| long-animation-frame | 0.0% | 0 | 4 | 0 | 0 | 0 | 54 | 0 of 8 |
+| longtask-timing | 0.0% | 0 | 20 | 0 | 0 | 0 | 2 | 0 of 29 |
+| magnetometer | 10.0% | 1 | 7 | 0 | 0 | 2 | 0 | 2 of 78 |
+| managed | 0.0% | 0 | 2 | 0 | 0 | 0 | 0 | 0 of 9 |
+| mathml | 36.5% | 227 | 253 | 2 | 0 | 46 | 94 | 506 of 3256 |
+| measure-memory | 0.0% | 0 | 14 | 0 | 0 | 0 | 2 | 0 of 14 |
+| media-capabilities | 0.0% | 0 | 5 | 0 | 0 | 0 | 7 | 1 of 122 |
+| media-playback-quality | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| media-source | 1.0% | 1 | 85 | 0 | 0 | 1 | 12 | 1 of 391 |
+| mediacapture-extensions | 0.0% | 0 | 5 | 0 | 0 | 1 | 7 | 0 of 118 |
+| mediacapture-fromelement | 0.0% | 0 | 7 | 0 | 0 | 0 | 5 | 9 of 33 |
+| mediacapture-handle | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 5 |
+| mediacapture-image | 4.2% | 1 | 14 | 0 | 0 | 1 | 8 | 44 of 136 |
+| mediacapture-insertable-streams | 0.0% | 0 | 12 | 0 | 0 | 1 | 7 | 0 of 42 |
+| mediacapture-record | 0.0% | 0 | 95 | 0 | 0 | 1 | 24 | 0 of 369 |
+| mediacapture-region | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 6 |
+| mediacapture-streams | 3.2% | 2 | 50 | 0 | 0 | 9 | 1 | 6 of 235 |
+| mediasession | 0.0% | 0 | 8 | 0 | 0 | 1 | 0 | 6 of 61 |
+| merchant-validation | 25.0% | 1 | 3 | 0 | 0 | 0 | 0 | 1 of 17 |
+| mimesniff | 0.0% | 0 | 2 | 0 | 0 | 2 | 3 | 716 of 1988 |
+| mixed-content | 0.0% | 0 | 382 | 0 | 0 | 5 | 2 | 0 of 2279 |
+| mst-content-hint | 0.0% | 0 | 4 | 0 | 0 | 0 | 0 | 0 of 15 |
+| nav-tracking-mitigations | 0.0% | 0 | 0 | 0 | 0 | 2 | 0 | 0 of 2 |
+| navigation-api | 0.6% | 3 | 450 | 0 | 0 | 26 | 62 | 1 of 578 |
+| navigation-timing | 3.2% | 2 | 19 | 0 | 0 | 34 | 7 | 47 of 142 |
+| netinfo | 0.0% | 0 | 2 | 0 | 0 | 0 | 1 | 0 of 7 |
+| network-error-logging | 0.0% | 0 | 12 | 0 | 0 | 0 | 0 | 0 of 12 |
+| notifications | 0.0% | 0 | 8 | 0 | 0 | 2 | 21 | 0 of 78 |
+| old-tests | 0.0% | 0 | 0 | 0 | 0 | 14 | 1 | 0 of 0 |
+| orientation-event | 6.9% | 2 | 7 | 0 | 0 | 1 | 19 | 13 of 68 |
+| orientation-sensor | 6.2% | 1 | 11 | 0 | 0 | 4 | 0 | 2 of 81 |
+| page-lifecycle | 16.7% | 1 | 2 | 0 | 0 | 2 | 1 | 0 of 4 |
+| page-visibility | 9.1% | 1 | 0 | 0 | 0 | 6 | 4 | 4 of 10 |
+| paint-timing | 3.3% | 2 | 53 | 0 | 0 | 6 | 0 | 2 of 62 |
+| payment-method-basic-card | 0.0% | 0 | 2 | 0 | 0 | 2 | 0 | 0 of 4 |
+| payment-method-id | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 4 |
+| payment-method-manifest | 0.0% | 0 | 11 | 0 | 0 | 0 | 0 | 0 of 50 |
+| payment-request | 3.0% | 1 | 28 | 0 | 0 | 3 | 1 | 2 of 150 |
+| performance-timeline | 2.6% | 2 | 29 | 0 | 0 | 3 | 42 | 3 of 59 |
+| periodic-background-sync | 0.0% | 0 | 2 | 0 | 0 | 0 | 1 | 0 of 3 |
+| permissions | 5.3% | 1 | 10 | 0 | 0 | 3 | 5 | 18 of 63 |
+| permissions-policy | 0.8% | 1 | 40 | 0 | 0 | 38 | 47 | 2 of 568 |
+| permissions-request | 0.0% | 0 | 1 | 0 | 0 | 0 | 1 | 0 of 1 |
+| permissions-revoke | 0.0% | 0 | 1 | 0 | 0 | 0 | 1 | 0 of 1 |
+| picture-in-picture | 0.0% | 0 | 3 | 0 | 0 | 15 | 0 | 0 of 43 |
+| png | 4.6% | 3 | 59 | 0 | 0 | 0 | 3 | 0 of 4 |
+| pointerevents | 2.7% | 7 | 105 | 0 | 0 | 122 | 30 | 321 of 722 |
+| pointerlock | 5.0% | 1 | 8 | 0 | 0 | 6 | 5 | 2 of 23 |
+| preload | 13.0% | 12 | 41 | 0 | 0 | 33 | 6 | 43 of 947 |
+| presentation-api | 0.0% | 0 | 9 | 0 | 0 | 4 | 0 | 0 of 13 |
+| print | 100.0% | 1 | 0 | 0 | 0 | 0 | 0 | 0 of 0 |
+| private-click-measurement | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| proximity | 25.0% | 1 | 1 | 0 | 0 | 0 | 2 | 1 of 2 |
+| push-api | 0.0% | 0 | 3 | 0 | 0 | 0 | 15 | 1 of 20 |
+| quirks | 29.8% | 17 | 29 | 0 | 0 | 0 | 11 | 71 of 90 |
+| referrer-policy | 0.1% | 1 | 559 | 0 | 0 | 762 | 161 | 3 of 8386 |
+| remote-playback | 0.0% | 0 | 9 | 0 | 0 | 0 | 0 | 0 of 10 |
+| reporting | 2.9% | 1 | 16 | 0 | 0 | 6 | 11 | 11 of 59 |
+| requestidlecallback | 47.6% | 10 | 5 | 0 | 0 | 4 | 2 | 20 of 30 |
+| resize-observer | 41.5% | 17 | 13 | 0 | 0 | 9 | 2 | 33 of 59 |
+| resource-timing | 2.2% | 4 | 65 | 0 | 0 | 24 | 85 | 17 of 931 |
+| sanitizer-api | 3.8% | 2 | 31 | 0 | 0 | 0 | 20 | 147 of 1042 |
+| savedata | 0.0% | 0 | 1 | 0 | 0 | 0 | 1 | 0 of 1 |
+| scheduler | 0.8% | 1 | 29 | 0 | 0 | 4 | 84 | 2 of 79 |
+| screen-capture | 6.2% | 1 | 1 | 0 | 0 | 13 | 1 | 1 of 169 |
+| screen-details | 0.0% | 0 | 3 | 0 | 0 | 0 | 0 | 0 of 9 |
+| screen-orientation | 0.0% | 0 | 2 | 0 | 0 | 12 | 1 | 1 of 40 |
+| screen-wake-lock | 5.3% | 1 | 9 | 0 | 0 | 7 | 2 | 1 of 31 |
+| scroll-animations | 6.5% | 20 | 213 | 2 | 0 | 42 | 33 | 278 of 2110 |
+| scroll-performance-timing | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 2 |
+| scroll-to-text-fragment | 2.6% | 1 | 24 | 0 | 0 | 13 | 1 | 0 of 155 |
+| secure-contexts | 0.0% | 0 | 1 | 0 | 0 | 9 | 3 | 2 of 44 |
+| secure-payment-confirmation | 0.0% | 0 | 18 | 0 | 0 | 0 | 2 | 3 of 62 |
+| selection | 39.6% | 95 | 120 | 0 | 0 | 21 | 4 | 33612 of 34399 |
+| serial | 0.0% | 0 | 1 | 0 | 0 | 4 | 4 | 0 of 24 |
+| server-timing | 0.0% | 0 | 4 | 0 | 0 | 1 | 5 | 0 of 4 |
+| service-workers | 0.3% | 1 | 235 | 0 | 0 | 40 | 66 | 2 of 1730 |
+| shadow-dom | 30.6% | 138 | 157 | 2 | 0 | 149 | 5 | 9204 of 9916 |
+| shape-detection | 0.0% | 0 | 8 | 0 | 0 | 2 | 18 | 0 of 73 |
+| signed-exchange | 5.0% | 3 | 30 | 0 | 0 | 27 | 0 | 3 of 94 |
+| soft-navigation-heuristics | 0.0% | 0 | 62 | 0 | 0 | 1 | 34 | 0 of 114 |
+| speculation-rules | 0.2% | 1 | 4 | 0 | 0 | 4 | 545 | 18 of 53 |
+| speech-api | 0.0% | 0 | 16 | 0 | 0 | 2 | 0 | 13 of 66 |
+| storage | 0.0% | 0 | 20 | 0 | 0 | 4 | 35 | 0 of 75 |
+| storage-access-api | 0.0% | 0 | 10 | 0 | 0 | 20 | 12 | 0 of 57 |
+| streams | 1.9% | 6 | 82 | 0 | 0 | 8 | 226 | 22 of 1225 |
+| subapps | 0.0% | 0 | 3 | 0 | 0 | 2 | 3 | 0 of 23 |
+| subresource-integrity | 2.4% | 1 | 23 | 0 | 0 | 10 | 7 | 136 of 429 |
+| svg | 16.5% | 222 | 943 | 35 | 0 | 80 | 62 | 744 of 4890 |
+| svg-aam | 0.0% | 0 | 7 | 0 | 0 | 0 | 0 | 0 of 54 |
+| timing-entrytypes-registry | 0.0% | 0 | 2 | 0 | 0 | 0 | 1 | 0 of 2 |
+| touch-events | 11.1% | 2 | 11 | 0 | 0 | 4 | 1 | 19 of 58 |
+| trust-tokens | 0.0% | 0 | 2 | 0 | 0 | 0 | 1 | 6 of 14 |
+| trusted-types | 3.5% | 9 | 55 | 0 | 0 | 12 | 178 | 71 of 580 |
+| ua-client-hints | 0.0% | 0 | 2 | 0 | 0 | 0 | 2 | 0 of 9 |
+| uievents | 14.3% | 11 | 22 | 0 | 0 | 19 | 25 | 109 of 303 |
+| upgrade-insecure-requests | 0.0% | 0 | 193 | 0 | 0 | 1 | 2 | 0 of 982 |
+| url | 38.0% | 30 | 18 | 0 | 0 | 2 | 29 | 9386 of 10717 |
+| urlpattern | 0.0% | 0 | 9 | 0 | 0 | 2 | 21 | 5 of 824 |
+| user-timing | 3.3% | 2 | 25 | 0 | 0 | 7 | 27 | 36 of 175 |
+| vibration | 0.0% | 0 | 3 | 0 | 0 | 1 | 0 | 0 of 10 |
+| video-rvfc | 0.0% | 0 | 7 | 0 | 0 | 0 | 1 | 0 of 16 |
+| viewport | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| viewport-segments | 0.0% | 0 | 0 | 0 | 0 | 0 | 3 | 0 of 3 |
+| virtual-keyboard | 0.0% | 0 | 3 | 0 | 0 | 0 | 0 | 2 of 11 |
+| visual-viewport | 0.0% | 0 | 7 | 0 | 0 | 1 | 13 | 0 of 24 |
+| wai-aria | 0.0% | 0 | 38 | 0 | 0 | 0 | 0 | 11 of 513 |
+| wasm | 0.0% | 0 | 115 | 0 | 0 | 9 | 443 | 2 of 977 |
+| web-animations | 14.0% | 30 | 137 | 0 | 0 | 44 | 3 | 68 of 1534 |
+| web-based-payment-handler | 15.4% | 2 | 6 | 0 | 0 | 0 | 5 | 2 of 14 |
+| web-bundle | 0.0% | 0 | 1 | 0 | 0 | 3 | 25 | 1 of 8 |
+| web-install | 0.0% | 0 | 3 | 0 | 0 | 2 | 0 | 0 of 19 |
+| web-locks | 1.1% | 1 | 22 | 0 | 0 | 5 | 63 | 0 of 99 |
+| web-monetization | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 3 of 5 |
+| web-nfc | 0.0% | 0 | 8 | 0 | 0 | 0 | 3 | 0 of 108 |
+| web-otp | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| web-share | 13.3% | 2 | 7 | 0 | 0 | 6 | 0 | 3 of 50 |
+| webaudio | 1.6% | 6 | 270 | 0 | 0 | 57 | 38 | 671 of 1724 |
+| webauthn | 1.8% | 1 | 26 | 0 | 0 | 0 | 30 | 1 of 88 |
+| webcodecs | 1.1% | 4 | 138 | 0 | 0 | 8 | 227 | 4 of 1885 |
+| webdriver | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| webgl | 6.5% | 2 | 28 | 0 | 0 | 0 | 1 | 1 of 93 |
+| webhid | 16.7% | 1 | 1 | 0 | 0 | 1 | 3 | 2 of 16 |
+| webidl | 23.8% | 15 | 23 | 0 | 0 | 5 | 20 | 211 of 308 |
+| webmcp | 2.4% | 3 | 58 | 0 | 0 | 52 | 10 | 3 of 389 |
+| webmessaging | 34.5% | 60 | 37 | 0 | 0 | 35 | 42 | 110 of 227 |
+| webmidi | 0.0% | 0 | 1 | 0 | 0 | 0 | 0 | 0 of 1 |
+| webnn | 0.2% | 1 | 584 | 0 | 0 | 6 | 34 | 28 of 4708 |
+| webrtc | 0.4% | 1 | 258 | 0 | 0 | 7 | 6 | 8 of 1831 |
+| webrtc-encoded-transform | 0.0% | 0 | 41 | 0 | 0 | 0 | 2 | 0 of 155 |
+| webrtc-extensions | 0.0% | 0 | 14 | 0 | 0 | 0 | 0 | 0 of 113 |
+| webrtc-ice | 0.0% | 0 | 0 | 0 | 0 | 0 | 1 | 0 of 20 |
+| webrtc-identity | 0.0% | 0 | 4 | 0 | 0 | 0 | 0 | 0 of 20 |
+| webrtc-priority | 0.0% | 0 | 2 | 0 | 0 | 0 | 0 | 0 of 9 |
+| webrtc-stats | 0.0% | 0 | 11 | 0 | 0 | 0 | 0 | 0 of 55 |
+| webrtc-svc | 0.0% | 0 | 1 | 0 | 0 | 0 | 4 | 0 of 67 |
+| websockets | 0.2% | 2 | 432 | 0 | 0 | 18 | 584 | 3 of 1577 |
+| webstorage | 35.1% | 20 | 10 | 0 | 0 | 21 | 6 | 1237 of 1297 |
+| webtransport | 0.0% | 0 | 40 | 0 | 0 | 2 | 113 | 0 of 257 |
+| webusb | 0.0% | 0 | 25 | 0 | 0 | 4 | 20 | 0 of 173 |
+| webvtt | 0.0% | 0 | 23 | 1 | 0 | 303 | 3 | 1 of 190 |
+| webxr | 0.5% | 1 | 172 | 0 | 0 | 2 | 9 | 19 of 586 |
+| window-management | 0.0% | 0 | 7 | 0 | 0 | 0 | 0 | 0 of 23 |
+| workers | 1.1% | 4 | 201 | 0 | 0 | 21 | 127 | 24 of 559 |
+| worklets | 0.0% | 0 | 5 | 0 | 0 | 0 | 17 | 0 of 33 |
+| x-frame-options | 0.0% | 0 | 0 | 0 | 0 | 7 | 0 | 0 of 164 |
+| xhr | 20.4% | 91 | 206 | 0 | 0 | 28 | 122 | 371 of 1332 |
+| xml | 52.9% | 18 | 9 | 1 | 0 | 2 | 4 | 26 of 258 |

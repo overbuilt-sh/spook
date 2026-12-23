@@ -137,7 +137,8 @@ impl Worker {
             .args(["--worker", origin.as_str()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // Shows why a worker crashed.
+            .stderr(Stdio::inherit())
             .spawn()
             .ok()?;
         let input = process.stdin.take()?;
