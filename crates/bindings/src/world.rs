@@ -10,8 +10,8 @@ use crate::fetch::blob::Blobs;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
 use crate::html::input::Input;
-use crate::html::loads::Loads;
-use crate::html::script::{ReadyState, Scripts};
+use crate::html::navigable::Navigable;
+use crate::html::script::ReadyState;
 use crate::webidl::{Cx, Interface, Listener, Platform, State, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use spook_dom::{Document, NodeData, NodeId};
@@ -42,6 +42,8 @@ type Done = dyn FnOnce(&mut Cx, &[Value], Result<Response, String>);
 pub struct Task {
     pub run: Action,
     pub values: Vec<Value>,
+    /// The window it is for. It does not run once that is gone.
+    pub window: Option<Weak<Window>>,
 }
 
 pub struct Timer {
@@ -58,6 +60,7 @@ pub struct Pending {
     pub values: Vec<Value>,
     /// Whether the load event of the document waits for this.
     pub blocks_load: bool,
+    pub window: Option<Weak<Window>>,
 }
 
 pub struct World {
@@ -66,10 +69,12 @@ pub struct World {
     interfaces: &'static [&'static Interface],
     ids: HashMap<&'static str, u16>,
     parents: Vec<Option<u16>>,
-    pub windows: RefCell<Vec<Rc<Window>>>,
+    /// By their realms.
+    pub windows: RefCell<Vec<Option<Rc<Window>>>>,
+    /// The first is the page's own.
+    pub navigables: RefCell<Vec<Rc<Navigable>>>,
     pub documents: RefCell<HashMap<NodeId, Rc<DocumentInfo>>>,
     wrappers: RefCell<HashMap<NodeId, ObjectId>>,
-    pub iterators: RefCell<HashMap<(u32, u16), ObjectId>>,
 
     // The event loop.
     pub tasks: RefCell<VecDeque<Task>>,
@@ -98,8 +103,6 @@ pub struct World {
     pub manual_slots: RefCell<Vec<(NodeId, Vec<NodeId>)>>,
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
-    pub scripts: Scripts,
-    pub loads: Loads,
     pub surfaces: Surfaces,
     pub input: Input,
     pub watchers: Watchers,
@@ -124,12 +127,12 @@ impl spook_js::Hooks for Hooks {
         self.0.deadline.get().is_some_and(|deadline| Instant::now() > deadline)
     }
 
-    fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
-        self.0.scripts.resolve(specifier, referrer)
+    fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
+        self.0.window_of(realm).scripts.resolve(specifier, referrer)
     }
 
-    fn load_module(&mut self, _: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
-        self.0.scripts.load(address, kind)
+    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
+        self.0.window_of(realm).scripts.load(address, kind)
     }
 
     fn trace_roots(&self, tracer: &mut Tracer) {
@@ -159,7 +162,7 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             wrappers: RefCell::default(),
-            iterators: RefCell::default(),
+            navigables: RefCell::default(),
             tasks: RefCell::default(),
             timers: RefCell::default(),
             next_timer: Cell::new(1),
@@ -179,8 +182,6 @@ impl World {
             manual_slots: RefCell::default(),
             slot_signals: Signals::default(),
             iterators_over: RefCell::default(),
-            scripts: Scripts::default(),
-            loads: Loads::default(),
             surfaces: Surfaces::default(),
             input: Input::default(),
             watchers: Watchers::default(),
@@ -200,6 +201,7 @@ impl World {
     /// script can run after this.
     pub fn close(&self) {
         self.windows.take();
+        self.navigables.take();
         self.tasks.take();
         self.timers.take();
         self.pending.take();
@@ -239,8 +241,7 @@ impl World {
         if let Some(platform) = vm.host_object_data::<Platform>(value) {
             return Some(platform);
         }
-        let object = value.as_object()?;
-        self.windows.borrow().iter().find(|w| w.global == object).map(|w| w.platform.clone())
+        Some(self.window_by(vm, value.as_object()?)?.platform.clone())
     }
 
     pub fn is_a(&self, vm: &Vm, value: Value, interface: u16) -> bool {
@@ -251,7 +252,55 @@ impl World {
 
     pub fn window_of(&self, realm: u32) -> Rc<Window> {
         let windows = self.windows.borrow();
-        windows.get(realm as usize).unwrap_or(&windows[0]).clone()
+        let window = windows.get(realm as usize).and_then(Option::as_ref);
+        window.or(windows[0].as_ref()).expect("the page's own window is always there").clone()
+    }
+
+    /// The window that an object is, or stands for.
+    pub fn window_by(&self, vm: &Vm, object: ObjectId) -> Option<Rc<Window>> {
+        if let Some(navigable) = crate::html::cross_origin::proxied(vm, object) {
+            return navigable.window();
+        }
+        let windows = self.windows.borrow();
+        windows.iter().flatten().find(|w| w.global == object).cloned()
+    }
+
+    /// Where the page itself is shown.
+    pub fn main(&self) -> Rc<Navigable> {
+        self.window_of(0).navigable.clone()
+    }
+
+    /// The windows that are open, the page's own first.
+    pub fn open_windows(&self) -> Vec<Rc<Window>> {
+        self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()).cloned().collect()
+    }
+
+    /// Whether the running script may use an object: windows of other origins
+    /// only answer through their proxies.
+    pub fn may_use(&self, vm: &Vm, value: Value) -> bool {
+        let window = value.as_object().and_then(|object| self.window_by(vm, object));
+        window.is_none_or(|window| window.origin == self.window(vm).origin)
+    }
+
+    /// Lets go of a window. Functions of its scripts still work if anyone has them.
+    pub fn close_window(&self, vm: &mut Vm, window: &Rc<Window>) {
+        window.is_closed.set(true);
+        window.scripts.stop();
+        self.info(window.document.get()).realm.set(None);
+        let is_own = |of: &Option<Weak<Window>>| {
+            of.as_ref().is_some_and(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)))
+        };
+        self.timers.borrow_mut().retain(|_, timer| timer.realm != window.realm);
+        self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
+        self.tasks.borrow_mut().retain(|task| !is_own(&task.window));
+        self.pending.borrow_mut().retain(|id, pending| {
+            let is_gone = is_own(&pending.window);
+            if is_gone {
+                self.embedder.cancel(*id);
+            }
+            !is_gone
+        });
+        vm.release_realm(window.realm);
     }
 
     pub fn window(&self, vm: &Vm) -> Rc<Window> {
@@ -282,7 +331,7 @@ impl World {
 
     /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-url>
     pub fn base_url(&self, node: NodeId) -> Url {
-        let address = self.info(node).url.borrow().clone();
+        let address = self.info(node).fallback_base();
         let document = self.document.borrow();
         let owner = document.owner(node);
         let base = document
@@ -383,15 +432,15 @@ impl World {
 
     fn trace_roots(&self, tracer: &mut Tracer) {
         self.visited.borrow_mut().clear();
-        for window in self.windows.borrow().iter() {
+        for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
+        self.navigables.borrow().iter().for_each(|n| tracer.object(n.proxy));
         // Documents stay as long as a window shows them.
         let shown = self.documents.borrow();
         for (node, _) in shown.iter().filter(|(_, info)| info.realm.get().is_some()) {
             self.trace_tree(*node, tracer);
         }
-        self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.tasks.borrow().iter().flat_map(|t| &t.values).for_each(|v| tracer.value(*v));
         for timer in self.timers.borrow().values() {
             tracer.value(timer.callback);
@@ -404,8 +453,7 @@ impl World {
         self.observers.trace(self, tracer);
         self.reactions.trace(tracer);
         self.watchers.trace(self, tracer);
-        let waiting = [self.scripts.nodes(), self.loads.nodes()].concat();
-        for node in self.held.borrow().iter().chain(&waiting) {
+        for node in self.held.borrow().iter() {
             self.trace_tree(*node, tracer);
         }
     }
@@ -438,6 +486,11 @@ impl World {
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.wrappers.borrow_mut().retain(|_, object| is_live(*object));
+        for window in self.windows.borrow_mut().iter_mut() {
+            if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
+                *window = None;
+            }
+        }
         self.watchers.collected(is_live);
         self.ranges.borrow_mut().retain(|range| range.strong_count() > 0);
         self.iterators_over.borrow_mut().retain(|iterator| iterator.strong_count() > 0);
@@ -495,29 +548,71 @@ impl World {
         result
     }
 
-    pub fn queue(&self, values: Vec<Value>, run: impl FnOnce(&mut Cx, &[Value]) + 'static) {
-        self.tasks.borrow_mut().push_back(Task { run: Box::new(run), values });
+    /// Queues a task that runs in a window's realm, if it is still open then,
+    /// or in that of the page.
+    pub fn queue_for(
+        &self,
+        window: Option<&Rc<Window>>,
+        values: Vec<Value>,
+        run: impl FnOnce(&mut Cx, &[Value]) + 'static,
+    ) {
+        let task = Task { run: Box::new(run), values, window: window.map(Rc::downgrade) };
+        self.tasks.borrow_mut().push_back(task);
         self.embedder.wake_after(Duration::ZERO);
     }
 
+    /// Whether a window's load event waits for a request.
+    pub fn blocks_load(&self, window: &Rc<Window>) -> bool {
+        let pending = self.pending.borrow();
+        let is_own = |of: &Weak<Window>| std::ptr::eq(of.as_ptr(), Rc::as_ptr(window));
+        pending.values().any(|p| p.blocks_load && p.window.as_ref().is_some_and(is_own))
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.next_request.replace(self.next_request.get() + 1)
+    }
+
     /// Sends a request. `done` runs in a task of its own.
-    pub fn request(
+    pub fn request_for(
         &self,
+        window: Option<&Rc<Window>>,
         request: crate::embedder::Request,
         values: Vec<Value>,
         blocks_load: bool,
         done: impl FnOnce(&mut Cx, &[Value], Result<Response, String>) + 'static,
     ) -> u64 {
-        let id = self.next_request.get();
-        self.next_request.set(id + 1);
+        let id = self.next_id();
         if request.url.scheme() == "blob" {
             let result = self.blobs.respond(&request);
-            self.queue(values, move |cx, values| done(cx, values, result));
+            self.queue_for(window, values, move |cx, values| done(cx, values, result));
             return id;
         }
-        self.pending.borrow_mut().insert(id, Pending { done: Box::new(done), values, blocks_load });
+        let window = window.map(Rc::downgrade);
+        let pending = Pending { done: Box::new(done), values, blocks_load, window };
+        self.pending.borrow_mut().insert(id, pending);
         self.embedder.request(id, request);
         id
+    }
+
+    /// Runs something for a window, unless that is gone.
+    fn run_for(
+        self: &Rc<Self>,
+        vm: &mut Vm,
+        window: Option<&Weak<Window>>,
+        values: &[Value],
+        run: impl FnOnce(&mut Cx),
+    ) {
+        let window = match window.map(Weak::upgrade) {
+            None => self.window_of(0),
+            Some(Some(window)) if !window.is_closed.get() => window,
+            Some(_) => return,
+        };
+        vm.in_realm(window.realm, |vm| {
+            self.task(vm, |cx| {
+                cx.hold(values);
+                run(cx);
+            });
+        });
     }
 
     /// Sends a request and waits for the answer. The time does not count as the
@@ -547,10 +642,8 @@ impl World {
     /// Hands over the answer to a request.
     pub fn respond(self: &Rc<Self>, vm: &mut Vm, id: u64, result: Result<Response, String>) {
         let Some(pending) = self.pending.borrow_mut().remove(&id) else { return };
-        self.task(vm, |cx| {
-            cx.hold(&pending.values);
-            (pending.done)(cx, &pending.values, result);
-        });
+        let Pending { done, values, window, .. } = pending;
+        self.run_for(vm, window.as_ref(), &values, |cx| done(cx, &values, result));
     }
 
     /// Runs what is due: tasks, and timers whose time has come. Returns when
@@ -563,11 +656,8 @@ impl World {
             }
             let task = self.tasks.borrow_mut().pop_front();
             let is_idle = task.is_none();
-            if let Some(Task { run, values }) = task {
-                self.task(vm, |cx| {
-                    cx.hold(&values);
-                    run(cx, &values);
-                });
+            if let Some(Task { run, values, window }) = task {
+                self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }
             let ran_timer = crate::html::timers::run_due(self, vm);
             self.scripts_progress(vm);
@@ -587,8 +677,10 @@ impl World {
 
     /// Lets the parser and waiting scripts go on.
     pub fn scripts_progress(self: &Rc<Self>, vm: &mut Vm) {
-        if self.scripts.has_work(self) {
-            self.task(vm, crate::html::script::progress);
+        for window in self.open_windows() {
+            if window.scripts.has_work(self, &window) {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::script::progress);
+            }
         }
     }
 
@@ -598,8 +690,10 @@ impl World {
         if self.is_stopped() {
             return;
         }
-        if self.watchers.has_view_changed(self) {
-            self.task(vm, crate::cssom::media::view_changed);
+        for window in self.open_windows() {
+            if window.has_view_changed() {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
+            }
         }
         if !self.frames.borrow().is_empty() {
             self.task(vm, crate::html::timers::run_frames);
@@ -615,7 +709,7 @@ impl World {
     }
 
     pub fn is_parsing(&self) -> bool {
-        self.scripts.is_parsing()
+        self.window_of(0).scripts.is_parsing()
     }
 
     /// Whether the page had its `load` event, or never gets it.
@@ -625,11 +719,44 @@ impl World {
 
     /// Whether anything is going on that may change the page by itself.
     pub fn is_busy(&self) -> bool {
-        !self.tasks.borrow().is_empty() || !self.pending.borrow().is_empty() || !self.scripts.is_done(self)
+        !self.tasks.borrow().is_empty()
+            || !self.pending.borrow().is_empty()
+            || self.open_windows().iter().any(|w| !w.scripts.is_done(self, w))
     }
 }
 
 impl Cx<'_> {
+    /// The window whose script runs.
+    pub fn window(&self) -> Rc<Window> {
+        self.world.window(self.vm)
+    }
+
+    /// How that window's document is shown.
+    pub fn view(&self) -> Rc<dyn Embedder> {
+        self.window().view.clone()
+    }
+
+    /// How the document of a node is shown.
+    pub fn view_of(&self, node: NodeId) -> Rc<dyn Embedder> {
+        self.world.window_for(node).unwrap_or_else(|| self.window()).view.clone()
+    }
+
+    /// Queues a task for this window.
+    pub fn queue(&self, values: Vec<Value>, run: impl FnOnce(&mut Cx, &[Value]) + 'static) {
+        self.world.queue_for(Some(&self.window()), values, run);
+    }
+
+    /// Sends a request on behalf of this window.
+    pub fn request(
+        &self,
+        request: crate::embedder::Request,
+        values: Vec<Value>,
+        blocks_load: bool,
+        done: impl FnOnce(&mut Cx, &[Value], Result<Response, String>) + 'static,
+    ) -> u64 {
+        self.world.request_for(Some(&self.window()), request, values, blocks_load, done)
+    }
+
     /// Keeps values that a task took from its queue.
     pub fn hold(&mut self, values: &[Value]) {
         values.iter().for_each(|value| _ = self.vm.keep(*value));
@@ -638,11 +765,11 @@ impl Cx<'_> {
     /// Calls a function on behalf of the browser: errors are reported, not
     /// passed on. <https://webidl.spec.whatwg.org/#invoke-a-callback-function>
     pub fn call_back(&mut self, callback: Value, this: Value, arguments: &[Value]) -> Option<Value> {
-        let result = match self.vm.realm_of(callback) {
-            Some(realm) => self.vm.in_realm(realm, |vm| vm.call(callback, this, arguments)),
-            None => self.vm.call(callback, this, arguments),
-        };
-        let result = self.check(result);
+        let realm = self.vm.realm_of(callback).unwrap_or(self.vm.current_realm());
+        let result = self.in_realm(realm, |cx| {
+            let result = cx.vm.call(callback, this, arguments);
+            cx.check(result)
+        });
         self.checkpoint_if_done();
         result
     }

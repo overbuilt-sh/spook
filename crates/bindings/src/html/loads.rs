@@ -44,19 +44,24 @@ pub fn image_url(cx: &Cx, node: NodeId) -> Option<Url> {
     cx.world.resolve(node, &source)
 }
 
+/// The window that waits for what an element loads.
+fn loads_of(cx: &Cx, node: NodeId) -> std::rc::Rc<crate::window::Window> {
+    cx.world.window_for(node).unwrap_or_else(|| cx.window())
+}
+
 pub fn image_changed(cx: &mut Cx, node: NodeId) {
     if cx.world.window_for(node).is_none() {
         return;
     }
     if let Some(url) = image_url(cx, node) {
         // Asking starts to load it.
-        cx.world.embedder.picture(&url);
-        cx.world.loads.wait(node, What::Picture(url));
+        cx.view_of(node).picture(&url);
+        loads_of(cx, node).loads.wait(node, What::Picture(url));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if mutation::attr(cx, node, "src").is_some()
         && let Ok(target) = cx.wrap(node)
     {
-        cx.world.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+        cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
     }
 }
 
@@ -69,9 +74,9 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
     if !super::is_shown(cx, node) {
         return;
     }
-    cx.world.embedder.sheets_changed();
+    cx.view_of(node).sheets_changed();
     if is_stylesheet(cx, node) && mutation::attr(cx, node, "href").is_some_and(|h| !h.is_empty()) {
-        cx.world.loads.wait(node, What::Sheet);
+        loads_of(cx, node).loads.wait(node, What::Sheet);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
         return;
     }
@@ -80,35 +85,35 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
         && let Some(url) = mutation::attr(cx, node, "href").and_then(|h| cx.world.resolve(node, &h))
     {
         super::script::preload_module(cx, &url);
-        cx.world.loads.wait(node, What::Module(url));
+        loads_of(cx, node).loads.wait(node, What::Module(url));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
 
 pub fn style_changed(cx: &mut Cx, node: NodeId) {
     if super::is_shown(cx, node) {
-        cx.world.embedder.sheets_changed();
-        cx.world.loads.wait(node, What::Sheet);
+        cx.view_of(node).sheets_changed();
+        loads_of(cx, node).loads.wait(node, What::Sheet);
     }
 }
 
 /// Sends the events of what finished loading.
 pub fn progress(cx: &mut Cx) {
-    let waiting = cx.world.loads.0.take();
+    let waiting = cx.window().loads.0.take();
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
-            What::Picture(url) => match cx.world.embedder.picture(url) {
+            What::Picture(url) => match cx.view().picture(url) {
                 Picture::Loading => None,
                 Picture::Failed => Some(false),
                 Picture::Loaded(..) => Some(true),
             },
             What::Module(url) => super::script::module_state(cx, url),
-            What::Sheet => cx.world.embedder.sheet_state(node),
+            What::Sheet => cx.view_of(node).sheet_state(node),
         };
         match result {
             Some(ok) => done.push((node, ok)),
-            None => cx.world.loads.0.borrow_mut().push((node, what)),
+            None => cx.window().loads.0.borrow_mut().push((node, what)),
         }
     }
     for (node, ok) in done {

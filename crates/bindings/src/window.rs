@@ -3,11 +3,13 @@
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::range;
-use crate::embedder::State;
+use crate::embedder::{Embedder, State};
 use crate::fetch;
-use crate::html::script::{self, AnyParser, ReadyState};
+use crate::html::loads::Loads;
+use crate::html::navigable::{self, Navigable};
+use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::{
-    console, custom_elements, encoding, handlers, history, location, messaging, storage, timers,
+    console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, timers,
 };
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
@@ -16,6 +18,7 @@ use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use url::Url;
 
@@ -23,6 +26,15 @@ use url::Url;
 pub struct Window {
     pub realm: u32,
     pub global: ObjectId,
+    /// What scripts get for it: itself, or a proxy that outlives it.
+    pub this: ObjectId,
+    pub navigable: Rc<Navigable>,
+    pub view: Rc<dyn Embedder>,
+    /// Only pages of the same origin may look into it.
+    pub origin: url::Origin,
+    /// Whether scripts may run in here.
+    pub scripting: bool,
+    pub is_closed: Cell<bool>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
     pub platform: Rc<Platform>,
@@ -31,6 +43,26 @@ pub struct Window {
     pub event: Cell<Value>,
     /// Whether an error is being reported at the moment.
     pub reporting: Cell<bool>,
+    pub scripts: Scripts,
+    pub loads: Loads,
+    /// Prototypes of iterators by interface, and others that are made once.
+    pub iterators: RefCell<HashMap<u16, ObjectId>>,
+    /// What it got for windows of other origins: whose, its name and value.
+    pub elsewhere: RefCell<Vec<(ObjectId, &'static str, Value)>>,
+    /// The view as scripts were last told.
+    seen: Cell<Option<ViewState>>,
+}
+
+/// The size of the viewport, how far it is scrolled, and its pixel ratio.
+type ViewState = ([f64; 2], [f64; 2], f64);
+
+/// Keeps a window that is closed for as long as its functions are used.
+struct Kept(Rc<Window>);
+
+impl HostData for Kept {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.0.trace(tracer);
+    }
 }
 
 impl Window {
@@ -44,6 +76,34 @@ impl Window {
         self.constructors.iter().for_each(|v| tracer.value(*v));
         tracer.value(self.event.get());
         self.platform.trace(tracer);
+        tracer.object(self.navigable.proxy);
+        self.iterators.borrow().values().for_each(|o| tracer.object(*o));
+        self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
+        let world = &self.platform.world;
+        let waiting = [vec![self.document.get()], self.scripts.nodes(), self.loads.nodes()].concat();
+        waiting.into_iter().for_each(|node| world.trace_tree(node, tracer));
+    }
+
+    fn view_state(&self) -> ViewState {
+        (self.view.viewport(), self.view.scroll(), self.view.device_pixel_ratio())
+    }
+
+    pub fn has_view_changed(&self) -> bool {
+        let now = self.view_state();
+        match self.seen.get() {
+            Some(known) => known != now,
+            None => {
+                self.seen.set(Some(now));
+                false
+            }
+        }
+    }
+
+    /// Whether the view was resized and scrolled since this was last asked.
+    pub fn take_view_change(&self) -> (bool, bool) {
+        let now = self.view_state();
+        let before = self.seen.replace(Some(now)).unwrap_or(now);
+        (before.0 != now.0, before.1 != now.1)
     }
 }
 
@@ -52,6 +112,10 @@ pub struct DocumentInfo {
     /// The realm of the window that shows it.
     pub realm: Cell<Option<u32>>,
     pub url: RefCell<Url>,
+    /// Who it acts for when it has no address of its own.
+    pub creator: RefCell<Option<Url>>,
+    /// What addresses in it are relative to in that case.
+    pub base: RefCell<Option<Url>>,
     pub referrer: RefCell<String>,
     pub encoding: Cell<Encoding>,
     pub content_type: RefCell<String>,
@@ -66,6 +130,8 @@ impl Default for DocumentInfo {
         Self {
             realm: Cell::new(None),
             url: RefCell::new(Url::parse("about:blank").expect("this is a valid address")),
+            creator: RefCell::default(),
+            base: RefCell::default(),
             referrer: RefCell::default(),
             encoding: Cell::default(),
             content_type: RefCell::new("text/html".to_owned()),
@@ -77,9 +143,21 @@ impl Default for DocumentInfo {
 }
 
 impl DocumentInfo {
+    /// The address that requests of this document come from.
+    pub fn client(&self) -> Url {
+        self.creator.borrow().as_ref().unwrap_or(&self.url.borrow()).clone()
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fallback-base-url>
+    pub fn fallback_base(&self) -> Url {
+        self.base.borrow().as_ref().unwrap_or(&self.url.borrow()).clone()
+    }
+
     /// Takes over what a copy or a new document gets from another one.
     pub fn copy(&self, from: &Self) {
         *self.url.borrow_mut() = from.url.borrow().clone();
+        *self.creator.borrow_mut() = from.creator.borrow().clone();
+        *self.base.borrow_mut() = from.base.borrow().clone();
         self.encoding.set(from.encoding.get());
         *self.content_type.borrow_mut() = from.content_type.borrow().clone();
         self.ready.set(from.ready.get());
@@ -102,34 +180,92 @@ pub struct Origin {
 /// complete already.
 pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>) {
     let document = world.document.borrow().root();
+    let is_xml = origin.content_type != "text/html";
+    vm.task(|vm| {
+        let navigable = Navigable::new(vm, None, None, None, String::new());
+        world.navigables.borrow_mut().push(navigable.clone());
+        let window = create(&mut Cx::new(vm, world), &navigable, document, origin, None, None);
+        match markup {
+            Some(markup) => {
+                let parser = if is_xml {
+                    AnyParser::Xml(spook_html::XmlParser::new(markup, document))
+                } else {
+                    let options = spook_html::Options { shadow_roots: true, scripting: true };
+                    AnyParser::Html(Box::new(spook_html::Parser::new(markup, document, options)))
+                };
+                script::start(&window, parser);
+            }
+            None => world.info(document).ready.set(ReadyState::Complete),
+        }
+    });
+}
+
+/// Makes the window that shows a document. The first one is that of the page.
+/// `creator` is the window that a document without an address of its own
+/// belongs to, and `sandbox` what a container allows its content to do.
+pub fn create(
+    cx: &mut Cx,
+    navigable: &Rc<Navigable>,
+    document: NodeId,
+    origin: Origin,
+    creator: Option<&Rc<Window>>,
+    sandbox: Option<&str>,
+) -> Rc<Window> {
+    let world = cx.world.clone();
     let info = world.info(document);
-    info.realm.set(Some(0));
+    let allows = |what: &str| sandbox.is_none_or(|flags| flags.split_ascii_whitespace().any(|f| f == what));
+    let is_own = allows("allow-same-origin");
+    let who = match creator {
+        Some(creator) if is_own => creator.origin.clone(),
+        _ if is_own => origin.url.origin(),
+        _ => url::Origin::new_opaque(),
+    };
+    if let Some(creator) = creator {
+        let from = world.info(creator.document.get());
+        *info.creator.borrow_mut() = Some(from.client());
+        *info.base.borrow_mut() = Some(world.base_url(creator.document.get()));
+    }
+    if !is_own {
+        *info.creator.borrow_mut() = Url::parse("data:,").ok();
+    }
+    let is_first = world.windows.borrow().is_empty();
+    let view = if is_first {
+        world.embedder.clone()
+    } else {
+        let around = navigable.parent.as_ref().and_then(|n| n.window()).map(|w| w.view.clone());
+        let around = around.unwrap_or_else(|| world.embedder.clone());
+        around.open_view(document, &info.client(), origin.encoding, navigable.container)
+    };
     *info.url.borrow_mut() = origin.url;
     *info.referrer.borrow_mut() = origin.referrer;
     info.encoding.set(origin.encoding);
-    let is_xml = origin.content_type != "text/html";
     *info.content_type.borrow_mut() = origin.content_type;
     if let Some(time) = origin.last_modified {
         *info.last_modified.borrow_mut() = time;
     }
     *info.state.borrow_mut() = origin.state;
-    vm.task(|vm| install(vm, world, document));
-    match markup {
-        Some(markup) => {
-            let parser = if is_xml {
-                AnyParser::Xml(spook_html::XmlParser::new(markup, document))
-            } else {
-                let options = spook_html::Options { shadow_roots: true, scripting: true };
-                AnyParser::Html(Box::new(spook_html::Parser::new(markup, document, options)))
-            };
-            script::start(&Cx::new(vm, world), parser);
-        }
-        None => info.ready.set(ReadyState::Complete),
-    }
+    let realm = if is_first { cx.vm.current_realm() } else { cx.vm.create_realm() };
+    info.realm.set(Some(realm));
+    let parts = Parts { navigable, document, view, origin: who, scripting: allows("allow-scripts") };
+    let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
+    *navigable.window.borrow_mut() = Rc::downgrade(&window);
+    window
 }
 
-fn install(vm: &mut Vm, world: &Rc<World>, document: NodeId) {
+struct Parts<'a> {
+    navigable: &'a Rc<Navigable>,
+    document: NodeId,
+    view: Rc<dyn Embedder>,
+    origin: url::Origin,
+    scripting: bool,
+}
+
+fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<Window> {
     let global = vm.global();
+    let this = if is_first { global } else { parts.navigable.proxy };
+    if !is_first {
+        vm.set_global_this(this);
+    }
     let (prototypes, constructors) = world.install(vm);
     let id = world.interface_id("Window");
     let prototype = prototypes[id as usize];
@@ -148,18 +284,38 @@ fn install(vm: &mut Vm, world: &Rc<World>, document: NodeId) {
         cache: RefCell::default(),
         state: Rc::new(()),
     };
-    world.windows.borrow_mut().push(Rc::new(Window {
-        realm: vm.current_realm(),
+    let realm = vm.current_realm();
+    let window = Rc::new(Window {
+        realm,
         global,
+        this,
+        navigable: parts.navigable.clone(),
+        view: parts.view,
+        origin: parts.origin,
+        scripting: parts.scripting,
+        is_closed: Cell::new(false),
         prototypes,
         constructors,
         platform: Rc::new(platform),
-        document: Cell::new(document),
+        document: Cell::new(parts.document),
         event: Cell::new(Value::Undefined),
         reporting: Cell::new(false),
-    }));
+        scripts: Scripts::default(),
+        loads: Loads::default(),
+        iterators: RefCell::default(),
+        elsewhere: RefCell::default(),
+        seen: Cell::new(None),
+    });
+    let mut windows = world.windows.borrow_mut();
+    if windows.len() <= realm as usize {
+        windows.resize(realm as usize + 1, None);
+    }
+    windows[realm as usize] = Some(window.clone());
+    drop(windows);
+    vm.set_realm_data(Rc::new(Kept(window.clone())));
     console::install(vm, world);
     css::install(vm);
+    window
 }
 
 /// The user went back or forward to another entry of the same document.
@@ -170,11 +326,11 @@ pub fn traversed(vm: &mut Vm, world: &Rc<World>, url: Url, state: Option<State>)
 /// The document is left, or comes back as it was.
 pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
     world.task(vm, |cx| {
-        let window = cx.world.window(cx.vm);
+        let window = cx.window();
         let kind = if is_shown { "pageshow" } else { "pagehide" };
         let values = [("persisted", Value::TRUE)];
         let event = crate::dom::events::create(cx, "PageTransitionEvent", kind, [false; 3], &values);
-        crate::dom::events::dispatch_as(cx, window.global.into(), event, true);
+        crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
     });
 }
 
@@ -184,12 +340,18 @@ struct Named;
 
 impl HostClass for Named {
     fn get(&self, vm: &mut Vm, object: ObjectId, key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
-        if vm.is_symbol(key) || matches!(key, PropertyKey::Index(_)) {
-            return Ok(None);
+        let Some(world) = world_of(vm).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
+        let window = world.window(vm);
+        if let PropertyKey::Index(index) = key {
+            let child = world.children(&window.navigable).get(index as usize).cloned();
+            let value = child.map(|child| child.value(&Cx::new(vm, &world)));
+            return Ok(value.map(|value| (value, Flags::HIDDEN)));
         }
-        let Some(world) = world_of(vm) else { return Ok(None) };
         let name = vm.key_name(key).to_string();
-        let root = world.window(vm).document.get();
+        if let Some(child) = navigable::child(&Cx::new(vm, &world), &window.navigable, &name) {
+            return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
+        }
+        let root = window.document.get();
         let found: Vec<NodeId> = {
             let Ok(document) = world.document.try_borrow() else { return Ok(None) };
             let is_named = |n: &NodeId| {
@@ -238,15 +400,15 @@ fn this_window(cx: &mut Cx) -> JsResult {
 }
 
 fn document(cx: &Cx) -> NodeId {
-    cx.world.window(cx.vm).document.get()
+    cx.window().document.get()
 }
 
 fn page_offset(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(cx.world.embedder.scroll()[axis].into())
+    Ok(cx.view().scroll()[axis].into())
 }
 
 fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(cx.world.embedder.viewport()[axis].into())
+    Ok(cx.view().viewport()[axis].into())
 }
 
 pub const WINDOW: Interface = interface("Window")
@@ -255,30 +417,44 @@ pub const WINDOW: Interface = interface("Window")
         Get("window", this_window),
         replaceable!("self", this_window),
         replaceable!("frames", this_window),
-        replaceable!("parent", this_window),
-        Get("top", this_window),
+        replaceable!("parent", |cx| Ok(cross_origin::parent(cx, &cx.window().navigable.clone()))),
+        Get("top", |cx| Ok(cx.window().navigable.top().value(cx))),
         Attr(
             "opener",
-            |_| Ok(Value::Null),
+            |cx| {
+                let opener = cx.window().navigable.opener.borrow().clone();
+                Ok(opener.filter(|o| !o.is_closed.get()).map_or(Value::Null, |opener| opener.value(cx)))
+            },
             |cx| {
                 let (global, value) = (cx.vm.global(), cx.arg(0));
-                cx.put(global, "opener", value);
+                if value == Value::Null {
+                    cx.window().navigable.opener.take();
+                } else {
+                    cx.put(global, "opener", value);
+                }
                 Ok(Value::Undefined)
             },
         ),
-        Get("frameElement", |_| Ok(Value::Null)),
-        replaceable!("length", |_| Ok(0.0.into())),
+        Get("frameElement", |cx| {
+            let window = cx.window();
+            let container = window.navigable.container.filter(|_| !window.navigable.is_closed.get());
+            let around = container.and_then(|node| cx.world.window_for(node));
+            cx.wrap_opt(container.filter(|_| around.is_some_and(|a| a.origin == window.origin)))
+        }),
+        replaceable!("length", |cx| Ok((cx.world.children(&cx.window().navigable).len() as f64).into())),
         Get("document", |cx| {
             let document = document(cx);
             cx.wrap(document)
         }),
         Attr(
             "name",
-            |cx| cx.cached("name", |cx| cx.new_string("")),
+            |cx| {
+                let name = cx.window().navigable.name.borrow().clone();
+                cx.new_string(&name)
+            },
             |cx| {
                 let name = cx.string(0)?;
-                let name = cx.vm.new_string(&name);
-                cx.set_cached("name", name);
+                *cx.window().navigable.name.borrow_mut() = name;
                 Ok(Value::Undefined)
             },
         ),
@@ -295,12 +471,12 @@ pub const WINDOW: Interface = interface("Window")
         Attr(
             "location",
             |cx| {
-                let window = cx.world.window(cx.vm);
+                let window = cx.window();
                 location::object(cx, &window)
             },
             |cx| {
                 let address = cx.string(0)?;
-                let window = cx.world.window(cx.vm);
+                let window = cx.window();
                 location::go(cx, &window, &address, false)
             },
         ),
@@ -313,20 +489,20 @@ pub const WINDOW: Interface = interface("Window")
         Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
-        Get("closed", |_| Ok(Value::FALSE)),
+        Get("closed", |cx| Ok(cx.window().navigable.is_closed.get().into())),
         replaceable!("origin", |cx| {
-            let url = cx.world.info(document(cx)).url.borrow().clone();
-            cx.new_string(&url.origin().ascii_serialization())
+            let origin = cx.window().origin.ascii_serialization();
+            cx.new_string(&origin)
         }),
         Get("isSecureContext", |cx| {
-            let url = cx.world.info(document(cx)).url.borrow().clone();
+            let url = cx.world.info(document(cx)).client();
             let is_local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
                 || url.host_str().is_some_and(|h| h.ends_with(".localhost"));
             Ok((matches!(url.scheme(), "https" | "file") || is_local).into())
         }),
         Get("crossOriginIsolated", |_| Ok(Value::FALSE)),
         Get("originAgentCluster", |_| Ok(Value::FALSE)),
-        replaceable!("event", |cx| Ok(cx.world.window(cx.vm).event.get())),
+        replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
         replaceable!("innerWidth", |cx| view_size(cx, 0)),
         replaceable!("innerHeight", |cx| view_size(cx, 1)),
@@ -340,7 +516,7 @@ pub const WINDOW: Interface = interface("Window")
         replaceable!("screenY", |_| Ok(0.0.into())),
         replaceable!("screenLeft", |_| Ok(0.0.into())),
         replaceable!("screenTop", |_| Ok(0.0.into())),
-        replaceable!("devicePixelRatio", |cx| Ok(cx.world.embedder.device_pixel_ratio().into())),
+        replaceable!("devicePixelRatio", |cx| Ok(cx.view().device_pixel_ratio().into())),
         Method("scroll", 0, |cx| view::scroll_page(cx, false)),
         Method("scrollTo", 0, |cx| view::scroll_page(cx, false)),
         Method("scrollBy", 0, |cx| view::scroll_page(cx, true)),
@@ -399,15 +575,8 @@ pub const WINDOW: Interface = interface("Window")
         }),
         Method("prompt", 0, |_| Ok(Value::Null)),
         Method("print", 0, |_| Ok(Value::Undefined)),
-        Method("open", 0, |cx| {
-            let address = cx.string_or(0, "")?;
-            if !address.is_empty() {
-                let window = cx.world.window(cx.vm);
-                location::go(cx, &window, &address, false)?;
-            }
-            Ok(Value::Null)
-        }),
-        Method("close", 0, |_| Ok(Value::Undefined)),
+        Method("open", 0, navigable::open),
+        Method("close", 0, cross_origin::close),
         Method("stop", 0, |_| Ok(Value::Undefined)),
         Method("focus", 0, |_| Ok(Value::Undefined)),
         Method("blur", 0, |_| Ok(Value::Undefined)),

@@ -9,12 +9,10 @@ use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 type Known = RefCell<Vec<(ObjectId, Weak<Platform>)>>;
-/// The size of the viewport, how far it is scrolled, and its pixel ratio.
-type View = ([f64; 2], [f64; 2], f64);
 
 /// Objects that hear of changes to layout. They stay for as long as they have
 /// something to tell someone, even if no script holds them.
@@ -22,16 +20,11 @@ type View = ([f64; 2], [f64; 2], f64);
 pub struct Watchers {
     queries: Known,
     observers: Known,
-    view: Cell<Option<View>>,
 }
 
 fn state<T: State>(platform: &Platform) -> Option<Rc<T>> {
     let state: Rc<dyn Any> = platform.state.clone();
     state.downcast().ok()
-}
-
-fn view_of(world: &World) -> View {
-    (world.embedder.viewport(), world.embedder.scroll(), world.embedder.device_pixel_ratio())
 }
 
 impl Watchers {
@@ -76,24 +69,6 @@ impl Watchers {
         self.observers.borrow().iter().any(|(_, p)| p.upgrade().is_some_and(|p| !targets(&p).is_empty()))
     }
 
-    pub fn has_view_changed(&self, world: &World) -> bool {
-        let now = view_of(world);
-        match self.view.get() {
-            Some(known) => known != now,
-            None => {
-                self.view.set(Some(now));
-                false
-            }
-        }
-    }
-
-    /// Whether the view was resized and scrolled since this was last asked.
-    pub fn take_view_change(&self, world: &World) -> (bool, bool) {
-        let now = view_of(world);
-        let before = self.view.replace(Some(now)).unwrap_or(now);
-        (before.0 != now.0, before.1 != now.1)
-    }
-
     fn all(&self) -> Vec<Value> {
         self.observers.borrow().iter().map(|(id, _)| (*id).into()).collect()
     }
@@ -111,8 +86,9 @@ fn targets(platform: &Platform) -> Vec<NodeId> {
 pub fn run(cx: &mut Cx) {
     resize(cx);
     for observer in cx.world.watchers.all() {
-        if cx.state_of::<Intersection>(observer).is_some() {
-            intersect(cx, observer);
+        if let Some(state) = cx.state_of::<Intersection>(observer) {
+            let realm = cx.vm.realm_of(state.callback).unwrap_or(0);
+            cx.in_realm(realm, |cx| intersect(cx, observer));
         }
     }
 }
@@ -218,7 +194,7 @@ fn element_argument(cx: &mut Cx) -> JsResult<NodeId> {
 
 /// The border box's size, and the content box from the padding edge.
 fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
-    let boxes = if crate::html::is_shown(cx, node) { cx.world.embedder.boxes(node) } else { Vec::new() };
+    let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
     if boxes.is_empty() {
         return Default::default();
     }
@@ -236,7 +212,7 @@ fn measure(cx: &Cx, node: NodeId) -> ([f64; 2], Rect) {
     if style(cx, node, "display") == "inline" && crate::html::html_name(cx, node) != "img" {
         return Default::default();
     }
-    let [top, right, bottom, left] = cx.world.embedder.borders(node);
+    let [top, right, bottom, left] = cx.view_of(node).borders(node);
     let padding = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
         .map(|name| style(cx, node, name).trim_end_matches("px").parse::<f64>().unwrap_or(0.0));
     let content = Rect {
@@ -258,7 +234,7 @@ fn size_for(cx: &Cx, node: NodeId, part: Part) -> [f64; 2] {
 }
 
 fn in_pixels(cx: &Cx, content: Rect) -> [f64; 2] {
-    let ratio = cx.world.embedder.device_pixel_ratio();
+    let ratio = cx.view().device_pixel_ratio();
     [(content.width * ratio).round(), (content.height * ratio).round()]
 }
 
@@ -482,8 +458,8 @@ fn shared(a: Rect, b: Rect) -> Option<Rect> {
 }
 
 fn padding_box(cx: &Cx, node: NodeId) -> Rect {
-    let outer = union(&cx.world.embedder.boxes(node));
-    let [top, right, bottom, left] = cx.world.embedder.borders(node);
+    let outer = union(&cx.view_of(node).boxes(node));
+    let [top, right, bottom, left] = cx.view_of(node).borders(node);
     Rect {
         x: outer.x + left,
         y: outer.y + top,
@@ -499,7 +475,7 @@ fn intersect(cx: &mut Cx, observer: Value) {
     let mut bounds = match root {
         Some(root) => padding_box(cx, root),
         None => {
-            let [width, height] = cx.world.embedder.viewport();
+            let [width, height] = cx.view().viewport();
             Rect { x: 0.0, y: 0.0, width, height }
         }
     };
@@ -516,7 +492,7 @@ fn intersect(cx: &mut Cx, observer: Value) {
     state.targets.borrow_mut().retain(|t| cx.world.document.borrow().contains(t.node));
     let nodes: Vec<NodeId> = state.targets.borrow().iter().map(|t| t.node).collect();
     for node in nodes {
-        let boxes = if crate::html::is_shown(cx, node) { cx.world.embedder.boxes(node) } else { Vec::new() };
+        let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
         let target = union(&boxes);
         let ancestors: Vec<NodeId> = {
             let document = cx.world.document.borrow();
@@ -568,7 +544,7 @@ fn intersect(cx: &mut Cx, observer: Value) {
         })();
         if let Ok(entry) = made {
             if state.entries.borrow().is_empty() {
-                cx.world.queue(vec![observer], notify);
+                cx.queue(vec![observer], notify);
             }
             state.entries.borrow_mut().push(entry);
         }

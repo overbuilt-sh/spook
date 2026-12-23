@@ -36,6 +36,7 @@ fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
     let is_long = elements(document, "meta")
         .any(|meta| meta.attr("name") == Some("timeout") && meta.attr("content") == Some("long"));
     let mut page = first.private_sibling();
+    page.set_opens_windows(true);
     page.navigate(url);
     let end = Instant::now() + if is_long { LONG } else { NORMAL };
     let mut report = String::new();

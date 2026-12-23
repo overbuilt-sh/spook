@@ -51,13 +51,14 @@ pub struct LayoutTree {
 
 pub fn layout(
     document: &Document,
+    root: NodeId,
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     viewport: Viewport,
     shaper: &dyn TextShaper,
     pictures: Pictures,
 ) -> LayoutTree {
-    let Some(root) = boxes::build(document, styles, counter_styles, pictures) else {
+    let Some(root) = boxes::build(document, root, styles, counter_styles, pictures) else {
         return LayoutTree { root: None, height: viewport.height };
     };
     let layout = block::Layout { shaper, retries: Default::default() };

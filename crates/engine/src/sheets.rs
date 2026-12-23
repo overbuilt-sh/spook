@@ -66,9 +66,9 @@ impl Source {
 }
 
 /// The style sheets a document asks for, in order.
-fn find(document: &Document, base: Option<&Url>) -> Vec<(NodeId, Source)> {
+fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, Source)> {
     let mut found = Vec::new();
-    for node in document.descendants(document.root()) {
+    for node in document.descendants(root) {
         let Some(element) = document.element(node) else { continue };
         let content = match element.name.as_str() {
             "style" if is_css(element) => Some(Content::Inline(document.text_content(node))),
@@ -99,7 +99,7 @@ pub fn gather(
         encoding,
         budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
     };
-    let sources = find(document, base);
+    let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
@@ -125,7 +125,7 @@ pub fn gather(
 
 /// The addresses of external sheets, to load them ahead of time.
 pub fn addresses(document: &Document, base: Option<&Url>) -> impl Iterator<Item = Url> {
-    find(document, base).into_iter().filter_map(|(_, source)| match source.content {
+    find(document, document.root(), base).into_iter().filter_map(|(_, source)| match source.content {
         Content::External(url) => Some(url),
         Content::Inline(_) => None,
     })
@@ -176,10 +176,10 @@ impl Sheets {
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
-    pub fn update(&mut self, document: &Document, base: Option<&Url>) {
+    pub fn update(&mut self, document: &Document, root: NodeId, base: Option<&Url>) {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
-        for (node, source) in find(document, base) {
+        for (node, source) in find(document, root, base) {
             if let Some(known) = old.iter().position(|sheet| sheet.node == node && sheet.source == source) {
                 changed |= known != 0;
                 self.sheets.push(old.remove(known));
@@ -233,10 +233,13 @@ impl Sheets {
     }
 
     /// Whether any sheet that applies is on its way.
-    pub fn is_pending(&self, viewport: Viewport) -> bool {
-        self.sheets.iter().any(|sheet| {
-            matches!(sheet.state, State::Loading(_)) && media_matches(&sheet.source.media, viewport)
-        })
+    pub fn is_pending(&self, viewport: impl FnOnce() -> Viewport) -> bool {
+        let mut loading = self.sheets.iter().filter(|s| matches!(s.state, State::Loading(_))).peekable();
+        if loading.peek().is_none() {
+            return false;
+        }
+        let viewport = viewport();
+        loading.any(|sheet| media_matches(&sheet.source.media, viewport))
     }
 
     pub fn state(&self, node: NodeId) -> Option<bool> {

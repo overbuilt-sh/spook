@@ -144,7 +144,7 @@ fn define(cx: &mut Cx) -> JsResult {
     reactions.is_defining.set(false);
     let definition = Rc::new(result?);
     reactions.definitions.borrow_mut().push(definition.clone());
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     upgrade_all(cx, document);
     let waiting = reactions.waiting.borrow_mut().remove(&name);
     if let Some(promise) = waiting {
@@ -463,7 +463,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
         }
         Some(None) => cx.type_error("The element was constructed already"),
         None => {
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             let data = spook_dom::Element::new(definition.local.as_str(), Vec::new());
             let node = mutation::create_in(cx, document, spook_dom::NodeData::Element(data));
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());

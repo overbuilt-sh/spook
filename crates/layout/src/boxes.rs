@@ -89,11 +89,12 @@ pub enum Item {
 
 pub fn build(
     document: &Document,
+    root: NodeId,
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     pictures: Pictures,
 ) -> Option<BoxNode> {
-    let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
+    let root = document.children(root).find(|n| document.element(*n).is_some())?;
     let style = styles.get(&root)?;
     let body = document
         .children(root)

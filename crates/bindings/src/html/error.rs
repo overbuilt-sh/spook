@@ -22,7 +22,7 @@ pub fn report(cx: &mut Cx, error: Value) {
     cx.hold(&[error]);
     let description = cx.vm.describe_exception(error);
     let message = format!("Uncaught {}", description.lines().next().unwrap_or(""));
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     // An error while reporting one goes only to the console.
     let handled = !window.reporting.replace(true) && {
         let (file, line, column) = place(&description);
@@ -34,7 +34,7 @@ pub fn report(cx: &mut Cx, error: Value) {
             ("error", error),
         ];
         let event = events::create(cx, "ErrorEvent", "error", [false, true, false], &values);
-        let handled = !events::dispatch(cx, window.global.into(), event);
+        let handled = !events::dispatch(cx, window.this.into(), event);
         window.reporting.set(false);
         handled
     };
@@ -45,10 +45,10 @@ pub fn report(cx: &mut Cx, error: Value) {
 
 /// Tells the window about something wrong that is not an exception.
 pub fn report_text(cx: &mut Cx, message: &str) {
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     let text = cx.vm.new_string(message);
     let event = events::create(cx, "ErrorEvent", "error", [false, true, false], &[("message", text)]);
-    if events::dispatch(cx, window.global.into(), event) {
+    if events::dispatch(cx, window.this.into(), event) {
         cx.world.embedder.console("error", message);
     }
 }
@@ -56,9 +56,9 @@ pub fn report_text(cx: &mut Cx, message: &str) {
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#notify-about-rejected-promises>
 pub fn report_rejections(cx: &mut Cx) {
     for (promise, reason) in cx.vm.take_unhandled_rejections() {
-        cx.world.queue(vec![promise.into(), reason], |cx, values| {
+        cx.queue(vec![promise.into(), reason], |cx, values| {
             let fields = [("promise", values[0]), ("reason", values[1])];
-            let window = cx.world.window(cx.vm);
+            let window = cx.window();
             let event = events::create(
                 cx,
                 "PromiseRejectionEvent",
@@ -66,7 +66,7 @@ pub fn report_rejections(cx: &mut Cx) {
                 [false, true, false],
                 &fields,
             );
-            if events::dispatch(cx, window.global.into(), event) {
+            if events::dispatch(cx, window.this.into(), event) {
                 let description = cx.vm.describe_exception(values[1]);
                 cx.world.embedder.console("error", &format!("Uncaught (in promise) {description}"));
             }

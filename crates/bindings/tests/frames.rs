@@ -1,0 +1,157 @@
+//! Windows inside of windows.
+
+mod common;
+
+use common::{Page, output};
+
+const LOG: &str = "<script>var log = [];
+    const frame = (attributes, then) => { const f = document.createElement('iframe');
+        Object.assign(f, attributes); f.onload = () => then?.(f); document.body?.append(f); return f };</script><body>";
+
+#[test]
+fn frames_have_windows_of_their_own() {
+    let mut page = Page::new(
+        &format!("{LOG}<iframe id=a name=one src=child.html></iframe><script>
+            console.log(frames.length, a.contentWindow !== window, a.contentWindow === frames[0]);
+            onload = () => console.log('loaded', a.contentDocument.title);</script>"),
+        &[(
+            "child.html",
+            "<title>Child</title><script>var x = 1; parent.console.log('child', this === window, name,
+             parent === top, frameElement.id, document.URL, document.referrer, Array !== parent.Array)</script>",
+        )],
+    );
+    assert_eq!(
+        page.log(),
+        "1 true true\nchild true one true a https://example.org/dir/child.html \
+         https://example.org/dir/page.html true\nloaded Child"
+    );
+    assert_eq!(
+        page.eval("one.x + ' ' + (one.document.defaultView === one) + (a.contentWindow == one.self)"),
+        "1 truetrue"
+    );
+    assert_eq!(
+        page.eval("[1].concat(one.eval('[2, 3]')).length + '' + (one.eval('[]') instanceof Array)"),
+        "3false"
+    );
+    assert_eq!(
+        page.run(
+            "w = one; e = a; f = w.eval('() => ++x'); a.remove();
+        console.log(w.closed, frames.length, e.contentWindow, f(), w.x, w.parent)"
+        ),
+        "true 0 null 2 2 null"
+    );
+}
+
+#[test]
+fn blank_frames_are_there_at_once() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "const f = frame({}, () => log.push('load'));
+        log.push(f.contentDocument.body.localName, f.contentDocument.URL, f.contentWindow.origin);
+        f.contentDocument.body.innerHTML = '<p>text'; f.contentDocument.open();
+        f.contentDocument.write('<p>one<script>parent.log.push(document.baseURI)</' + 'script>');
+        f.contentDocument.close();
+        setTimeout(() => console.log(log.join(' '), f.contentDocument.body.textContent.slice(0, 3)), 30)";
+    assert_eq!(
+        page.run(source),
+        "load body about:blank https://example.org https://example.org/dir/page.html load one"
+    );
+}
+
+#[test]
+fn frames_go_to_other_documents() {
+    let resources = [("b.html", "<body onload='parent.log.push(location.hash)'><p id=x>")];
+    let mut page = Page::new(LOG, &resources);
+    let source = "let step = 0; const f = frame({ srcdoc: '<p>doc' }, () => {
+            const now = f.contentWindow;
+            log.push(now.location.pathname, now.document.body.textContent, now === w);
+            if (++step == 1) now.location = 'b.html#x';
+            else if (step == 2) {
+                now.onhashchange = e => { log.push(e.newURL.slice(-2)); now.location = 'javascript:\"text\"' };
+                now.location.hash = 'y';
+            } else console.log(log.join('|'));
+        }); const w = f.contentWindow";
+    assert_eq!(page.run(source), "srcdoc|doc|true|#x|/dir/b.html||true|#y|/dir/b.html|text|true");
+}
+
+#[test]
+fn other_origins_are_closed_to_each_other() {
+    let child = "<script>const tries = [() => parent.document, () => parent.x, () => parent.location.href,
+            () => Object.getOwnPropertyDescriptor(parent, 'document'), () => { parent.x = 1 },
+            () => { top.log }, () => delete parent.x, () => parent.frames[7],
+            () => Reflect.apply(EventTarget.prototype.addEventListener, parent, ['x', null])];
+        const names = tries.map(f => { try { f(); return 'open' } catch (e) { return e.name + (e instanceof DOMException) } });
+        parent.postMessage([names.join(), typeof parent.postMessage, parent.length, parent.closed, frameElement,
+            origin, parent.then, parent.postMessage.constructor === Function, String(Object.getPrototypeOf(parent))].join(' '), '*');
+        parent.postMessage('hidden', 'https://elsewhere.example');</script>";
+    let mut page = Page::new(LOG, &[("child.html", child)]);
+    let source =
+        "addEventListener('message', e => console.log(e.data, e.origin, e.source === f.contentWindow));
+        const f = frame({ sandbox: 'allow-scripts', src: 'child.html' }, () => {
+            try { f.contentWindow.document } catch (e) { console.log(e.name, f.contentDocument) } })";
+    let denied = ["SecurityErrortrue"; 9].join(",");
+    assert_eq!(
+        page.run(source),
+        format!("SecurityError null\n{denied} function 1 false  null  true null null true")
+    );
+}
+
+#[test]
+fn handlers_of_the_body_need_no_script() {
+    assert_eq!(output("<body onload='console.log(event.type)'><p>text", &[]), "load");
+}
+
+#[test]
+fn sandboxes_and_headers_are_respected() {
+    let mut page =
+        Page::new(LOG, &[("child.html", "<body onclick='top.log.push(2)'><script>top.log.push(1)</script>")]);
+    let source = "frame({ sandbox: 'allow-same-origin', src: 'child.html' }, f => {
+        f.contentDocument.body.click(); console.log(log.length) })";
+    assert_eq!(page.run(source), "0");
+}
+
+#[test]
+fn links_and_forms_find_their_window() {
+    let markup = format!(
+        "{LOG}<iframe name=one></iframe><a href=b.html target=one>a</a>
+        <form target=one action=c.html><input name=q value=1></form>"
+    );
+    let resources = [
+        ("b.html", "<script>parent.console.log('b')</script>"),
+        ("c.html?q=1", "<script>parent.console.log('c', location.search)</script>"),
+    ];
+    let mut page = Page::new(&markup, &resources);
+    assert_eq!(page.run("document.links[0].click()"), "b");
+    page.host.resources.borrow_mut().insert(
+        "https://example.org/dir/c.html?q=1".to_owned(),
+        ("text/html".to_owned(), "<script>parent.console.log('c', location.search)</script>".to_owned()),
+    );
+    assert_eq!(page.run("document.forms[0].submit()"), "c ?q=1");
+    assert!(page.host.navigations.borrow().is_empty());
+}
+
+#[test]
+fn frames_do_not_nest_for_ever() {
+    let markup = "<iframe src=child.html></iframe>";
+    let child = "<script>parent.console.log(1)</script><iframe src=child.html></iframe><iframe src=other.html></iframe>";
+    assert_eq!(
+        output(markup, &[("child.html", child), ("other.html", "<iframe src=child.html></iframe>")]),
+        "1"
+    );
+}
+
+#[test]
+fn frames_go_away_with_all_they_have() {
+    common::STRESS.set(200);
+    let mut page = Page::new(
+        LOG,
+        &[("child.html", "<p>text<script>setInterval(() => top.log.push(1), 5); x = [1, 2]</script>")],
+    );
+    let source = "let n = 0; const next = f => { n += f.contentWindow.x.length; f.remove();
+            if (n < 60) frame({ src: 'child.html' }, next); else { log.length = 0; setTimeout(() => console.log(n, log.length), 30) } };
+        frame({ src: 'child.html' }, next)";
+    assert_eq!(page.run(source), "60 0");
+    page.vm.collect_garbage();
+    page.vm.collect_garbage();
+    let left = page.world.windows.borrow().iter().flatten().count();
+    assert!(left <= 2, "{left} windows are left");
+}

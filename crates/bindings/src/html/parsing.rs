@@ -4,27 +4,31 @@
 use super::script::{self, AnyParser};
 use crate::dom::{document::new_document, mutation};
 use crate::webidl::Member::{self, Attr, Method, Static};
-use crate::webidl::{Cx, Interface, interface};
+use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Element, NodeData, NodeId};
 use spook_html::Options;
 use spook_js::{JsResult, Value};
 
-pub const DOM_PARSER: Interface =
-    interface("DOMParser").constructor(0, |cx| cx.construct(())).members(&[Method(
-        "parseFromString",
-        2,
-        |cx| {
-            let (text, kind) = (cx.string(0)?, cx.string(1)?);
-            let is_html = match kind.as_str() {
-                "text/html" => true,
-                "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => false,
-                _ => return cx.type_error("There is no parser for this type"),
-            };
-            let from = cx.world.window(cx.vm).document.get();
-            let document = parse_document(cx, &text, &kind, is_html, false, from);
-            cx.wrap(document)
-        },
-    )]);
+/// The document of the window that made a parser.
+struct MadeBy(NodeId);
+
+impl State for MadeBy {}
+
+pub const DOM_PARSER: Interface = interface("DOMParser")
+    .constructor(0, |cx| cx.construct(MadeBy(cx.window().document.get())))
+    .members(&[Method("parseFromString", 2, |cx| {
+        let (text, kind) = (cx.string(0)?, cx.string(1)?);
+        let is_html = match kind.as_str() {
+            "text/html" => true,
+            "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => false,
+            _ => return cx.type_error("There is no parser for this type"),
+        };
+        let from = cx.state::<MadeBy>()?.0;
+        let document = parse_document(cx, &text, &kind, is_html, false, from);
+        let url = cx.world.info(from).url.borrow().clone();
+        *cx.world.info(document).url.borrow_mut() = url;
+        cx.wrap(document)
+    })]);
 
 fn parse_document(
     cx: &mut Cx,
@@ -305,7 +309,7 @@ pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
 /// `Document.parseHTMLUnsafe(markup)`
 pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
     let text = cx.string(0)?;
-    let from = cx.world.window(cx.vm).document.get();
+    let from = cx.window().document.get();
     let document = parse_document(cx, &text, "text/html", true, true, from);
     cx.wrap(document)
 });
@@ -319,7 +323,7 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
     if cx.world.document.borrow().kind(node).xml {
         return cx.throw("InvalidStateError", "XML documents cannot be written to");
     }
-    if cx.world.window_for(node).is_some() && !cx.world.scripts.is_parsing() {
+    if cx.world.window_for(node).is_some_and(|w| !w.scripts.is_parsing()) {
         open(cx, node);
     }
     Ok(cx.this)
@@ -328,8 +332,10 @@ pub fn document_open(cx: &mut Cx) -> JsResult {
 fn open(cx: &mut Cx, node: NodeId) {
     mutation::replace_all(cx, node, None);
     let parser = spook_html::Parser::open(node, Options { shadow_roots: true, scripting: true });
-    script::start(cx, AnyParser::Html(Box::new(parser)));
-    cx.world.scripts.opened.set(true);
+    if let Some(window) = cx.world.window_for(node) {
+        script::start(&window, AnyParser::Html(Box::new(parser)));
+        window.scripts.opened.set(true);
+    }
     cx.world.info(node).ready.set(script::ReadyState::Loading);
 }
 
@@ -338,7 +344,9 @@ pub fn document_close(cx: &mut Cx) -> JsResult {
     if cx.world.document.borrow().kind(node).xml {
         return cx.throw("InvalidStateError", "XML documents cannot be written to");
     }
-    script::close(cx);
+    if let Some(window) = cx.world.window_for(node) {
+        cx.in_realm(window.realm, script::close);
+    }
     Ok(Value::Undefined)
 }
 
@@ -351,12 +359,12 @@ pub fn document_write(cx: &mut Cx, line: bool) -> JsResult {
     if cx.world.document.borrow().kind(node).xml {
         return cx.throw("InvalidStateError", "XML documents cannot be written to");
     }
-    if cx.world.window_for(node).is_none() || script::write(cx, &text) {
-        return Ok(Value::Undefined);
-    }
-    if !cx.world.scripts.is_parsing() && script::may_write(cx) {
-        open(cx, node);
-        script::write(cx, &text);
-    }
+    let Some(window) = cx.world.window_for(node) else { return Ok(Value::Undefined) };
+    cx.in_realm(window.realm, |cx| {
+        if !script::write(cx, &text) && !window.scripts.is_parsing() && script::may_write(cx) {
+            open(cx, node);
+            script::write(cx, &text);
+        }
+    });
     Ok(Value::Undefined)
 }

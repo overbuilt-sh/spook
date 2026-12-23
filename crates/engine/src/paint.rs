@@ -595,6 +595,11 @@ impl<'a> Painter<'a> {
             }
             image.draw(sides(object), items);
             items.extend((!inside).then_some(DisplayItem::Pop));
+        } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
+            let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
+                .radii(BoxArea::Content);
+            let clip = DisplayItem::PushClip { rect: area, radii };
+            items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             let clip =
                 fragment.clip().map(|_| DisplayItem::PushClip { rect: area, radii: Default::default() });

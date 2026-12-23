@@ -133,7 +133,7 @@ pub const RESPONSE: Interface = interface("Response")
         Static("redirect", 1, |cx| {
             let address = cx.string(0)?;
             let status = if cx.has(1) { cx.ulong(1)? as u16 } else { 302 };
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             let Some(url) = cx.world.resolve_utf8(document, &address) else {
                 return cx.type_error("The address is not valid");
             };

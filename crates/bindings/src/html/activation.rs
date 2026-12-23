@@ -1,7 +1,7 @@
 //! What a click on an element does:
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
-use super::{focus, forms, html_name, location};
+use super::{focus, forms, html_name, navigable};
 use crate::dom::{events, mutation};
 use crate::webidl::Cx;
 use spook_dom::NodeId;
@@ -29,7 +29,7 @@ pub fn click(cx: &mut Cx, node: NodeId) {
     cx.world.input.clicking.borrow_mut().push(node);
     if let Ok(target) = cx.wrap(node) {
         let kind = cx.vm.new_string("");
-        let view = cx.world.window(cx.vm).global.into();
+        let view = cx.window().this.into();
         let fields = [("pointerId", (-1.0).into()), ("pointerType", kind), ("view", view)];
         let event = events::create(cx, "PointerEvent", "click", [true; 3], &fields);
         if let Some(event) = cx.state_of::<events::Event>(event) {
@@ -162,8 +162,30 @@ fn follow(cx: &mut Cx, node: NodeId) {
     if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
         && super::is_shown(cx, node)
     {
-        location::navigate(cx, url, false);
+        let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
+        let target = target_of(cx, node, None);
+        let rel = mutation::attr(cx, node, "rel").unwrap_or_default().to_ascii_lowercase();
+        let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
+        let is_apart = has("noopener") || has("noreferrer");
+        let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
+        cx.in_realm(realm, |cx| {
+            if let Some(navigable) = navigable::choose(cx, &target, has_opener) {
+                navigable::navigate(cx, &navigable, url, false);
+            }
+        });
     }
+}
+
+/// The name of the window that a link or form is for:
+/// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
+pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
+    let target = own.or_else(|| mutation::attr(cx, node, "target")).or_else(|| {
+        let document = cx.world.document.borrow();
+        let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));
+        all.find(|e| e.is_html("base") && e.attr("target").is_some())
+            .and_then(|e| e.attr("target").map(str::to_owned))
+    });
+    target.unwrap_or_default()
 }
 
 fn submit(cx: &mut Cx, button: NodeId) {

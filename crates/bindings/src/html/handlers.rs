@@ -236,10 +236,24 @@ fn set_source(cx: &Cx, kind: &str, source: Option<&str>) {
     }
 }
 
+/// Handlers in the markup of the body are those of the window, so they count
+/// even if no script ever asks for the body.
+pub fn find_body(cx: &mut Cx, document: NodeId) {
+    let body = {
+        let tree = cx.world.document.borrow();
+        crate::dom::document::body(&tree, document).filter(|body| {
+            tree.element(*body).is_some_and(|e| e.attributes.iter().any(|a| a.name.starts_with("on")))
+        })
+    };
+    if let Some(body) = body {
+        _ = cx.wrap(body);
+    }
+}
+
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, kind: &str, value: Option<&str>) {
     // The object reads the attributes when it is made.
     let Some(object) = cx.world.wrapper(node) else {
-        if super::html_name(cx, node) == "body" && goes_to_window(kind) {
+        if matches!(super::html_name(cx, node).as_str(), "body" | "frameset") && goes_to_window(kind) {
             _ = cx.wrap(node);
         }
         return;
@@ -252,8 +266,23 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, kind: &str, value: Option<&s
 /// The function of a handler, compiled now if it is only text yet:
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#getting-the-current-value-of-the-event-handler>
 fn callback(cx: &mut Cx, listener: &Listener, element: Value) -> Value {
-    let Some(source) = listener.source.take() else { return listener.current.get() };
+    if listener.source.borrow().is_none() {
+        return listener.current.get();
+    }
     let node = cx.node_of(element);
+    let window = match node {
+        Some(node) => cx.world.window_for(node),
+        None => element.as_object().and_then(|object| cx.world.window_by(cx.vm, object)),
+    };
+    let window = window.unwrap_or_else(|| cx.window());
+    if !window.scripting {
+        return Value::Null;
+    }
+    cx.in_realm(window.realm, |cx| compile(cx, listener, element, node))
+}
+
+fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId>) -> Value {
+    let Some(source) = listener.source.take() else { return listener.current.get() };
     let mut parameters = "event";
     let mut around = Vec::new();
     if let Some(node) = node {
@@ -265,9 +294,7 @@ fn callback(cx: &mut Cx, listener: &Listener, element: Value) -> Value {
         around.extend(form.and_then(|form| cx.wrap(form).ok()));
         around.push(element);
     }
-    let root = cx.world.document.borrow().root();
-    let is_window =
-        node.is_none() || matches!(super::html_name(cx, node.unwrap_or(root)).as_str(), "body" | "frameset");
+    let is_window = node.is_none_or(|n| matches!(super::html_name(cx, n).as_str(), "body" | "frameset"));
     if is_window && *listener.kind == *"error" {
         parameters = "event, source, lineno, colno, error";
     }

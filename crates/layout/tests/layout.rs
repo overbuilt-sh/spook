@@ -33,13 +33,14 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let doc = spook_html::parse(body);
     let viewport = Viewport { width: 200.0, height: 100.0 };
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
-    let styles = StyleEngine::new(&sheets).style(&doc, viewport, &|font, unit| FixedFont.unit(font, unit));
+    let styles =
+        StyleEngine::new(&sheets).style(&doc, doc.root(), viewport, &|font, unit| FixedFont.unit(font, unit));
     // Every image is 40 by 20.
     let picture = |picture: Picture| match picture {
         Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
         Picture::Address(_) => Some(Natural::exact(40.0, 20.0)),
     };
-    let tree = layout(&doc, &styles, &Default::default(), viewport, &FixedFont, &picture);
+    let tree = layout(&doc, doc.root(), &styles, &Default::default(), viewport, &FixedFont, &picture);
     (doc, tree)
 }
 

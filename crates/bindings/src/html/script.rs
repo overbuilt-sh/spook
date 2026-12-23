@@ -4,6 +4,7 @@
 use crate::dom::{events, mutation};
 use crate::embedder::{Mode, Request, Response};
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -160,23 +161,34 @@ impl Scripts {
         }
     }
 
-    pub fn has_work(&self, world: &World) -> bool {
+    /// Runs nothing more, as the document is gone.
+    pub fn stop(&self) {
+        // The parser may be what runs at the moment.
+        if let Ok(mut parser) = self.parser.try_borrow_mut() {
+            *parser = None;
+        }
+        self.parsing.set(false);
+        self.opened.set(false);
+        self.blocking.take();
+        self.deferred.take();
+        self.ordered.take();
+        self.unordered.take();
+        self.wanted.take();
+    }
+
+    pub fn has_work(&self, world: &World, window: &Window) -> bool {
         if self.is_progressing.get() {
             return false;
         }
         !self.wanted.borrow().is_empty()
             || !self.ordered.borrow().is_empty()
             || !self.unordered.borrow().is_empty()
-            || !world.loads.is_empty()
-            || !self.is_done(world)
+            || !window.loads.is_empty()
+            || !self.is_done(world, window)
     }
 
-    pub fn is_done(&self, world: &World) -> bool {
-        world
-            .windows
-            .borrow()
-            .first()
-            .is_none_or(|window| world.info(window.document.get()).ready.get() == ReadyState::Complete)
+    pub fn is_done(&self, world: &World, window: &Window) -> bool {
+        world.info(window.document.get()).ready.get() == ReadyState::Complete
     }
 
     pub fn is_parsing(&self) -> bool {
@@ -187,8 +199,8 @@ impl Scripts {
 /// Marks a wanted module that a preload will bring.
 const PRELOADING: &str = "\0preloading";
 
-pub fn start(cx: &Cx, parser: AnyParser) {
-    let scripts = &cx.world.scripts;
+pub fn start(window: &Window, parser: AnyParser) {
+    let scripts = &window.scripts;
     *scripts.parser.borrow_mut() = Some(parser);
     scripts.parsing.set(true);
 }
@@ -217,7 +229,14 @@ pub fn is_javascript(kind: &str) -> bool {
 
 /// <https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>
 pub fn prepare(cx: &mut Cx, node: NodeId) {
-    let scripts = &cx.world.scripts;
+    if let Some(window) = cx.world.window_for(node).filter(|w| w.scripting) {
+        cx.in_realm(window.realm, |cx| prepare_here(cx, node));
+    }
+}
+
+fn prepare_here(cx: &mut Cx, node: NodeId) {
+    let window = cx.window();
+    let scripts = &window.scripts;
     let attr = |name: &str| mutation::attr(cx, node, name);
     let (text, parser_inserted, started) = {
         let document = cx.world.document.borrow();
@@ -279,8 +298,7 @@ pub fn prepare(cx: &mut Cx, node: NodeId) {
         let url = Some(source).filter(|s| !s.trim().is_empty()).and_then(|s| cx.world.resolve(node, s));
         let Some(url) = url else {
             if let Ok(target) = cx.wrap(node) {
-                cx.world
-                    .queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+                cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
             }
             return;
         };
@@ -291,7 +309,6 @@ pub fn prepare(cx: &mut Cx, node: NodeId) {
             load(cx, script.clone(), url, cross_origin.as_deref());
         }
     }
-    let scripts = &cx.world.scripts;
     if is_module || source.is_some() {
         if is_async || force_async {
             scripts.unordered.borrow_mut().push(script);
@@ -303,7 +320,7 @@ pub fn prepare(cx: &mut Cx, node: NodeId) {
             *scripts.blocking.borrow_mut() = Some(script);
         }
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
-    } else if parser_inserted && cx.world.embedder.has_pending_sheets() {
+    } else if parser_inserted && cx.view().has_pending_sheets() {
         *scripts.blocking.borrow_mut() = Some(script);
     } else {
         run(cx, &script);
@@ -311,7 +328,7 @@ pub fn prepare(cx: &mut Cx, node: NodeId) {
 }
 
 fn load(cx: &Cx, script: Rc<Script>, url: Url, cross_origin: Option<&str>) {
-    let client = cx.world.info(script.node).url.borrow().clone();
+    let client = cx.world.info(script.node).client();
     let mut request = Request::get(url, client);
     if let Some(cross_origin) = cross_origin {
         request.mode = Mode::Cors;
@@ -324,7 +341,7 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url, cross_origin: Option<&str>) {
     let charset = mutation::attr(cx, script.node, "charset").and_then(|label| Encoding::from_label(&label));
     let encoding = charset.unwrap_or_else(|| cx.world.info(script.node).encoding.get());
     let blocks = true;
-    cx.world.request(request, Vec::new(), blocks, move |_, _, result| {
+    cx.request(request, Vec::new(), blocks, move |_, _, result| {
         *script.source.borrow_mut() = match result {
             Ok(response) if response.is_ok() => {
                 Source::Ready(decode(&response, encoding), response.url.to_string())
@@ -355,12 +372,12 @@ fn run(cx: &mut Cx, script: &Script) {
         let document = cx.world.document.borrow();
         crate::dom::shadow::host_of(&document, document.root_of(script.node)).is_some()
     };
-    let scripts = &cx.world.scripts;
+    let scripts = &window.scripts;
     let outer = scripts.current.replace((!in_shadow).then_some(script.node));
     let could_write = scripts.no_writing.replace(script.is_async);
     let result = cx.vm.in_realm(window.realm, |vm| vm.run_script(&text, &address));
-    cx.world.scripts.current.set(outer);
-    cx.world.scripts.no_writing.set(could_write);
+    scripts.current.set(outer);
+    scripts.no_writing.set(could_write);
     cx.check(result);
     cx.checkpoint_if_done();
     if script.is_external {
@@ -393,11 +410,11 @@ fn advance(cx: &mut Cx, script: &Script) -> bool {
         cx.checkpoint_if_done();
     }
     fetch_modules(cx);
-    if cx.world.scripts.modules_loading.get() > 0 {
+    if cx.window().scripts.modules_loading.get() > 0 {
         return false;
     }
     if script.is_external {
-        let failed = cx.world.scripts.failed.borrow().contains(&address);
+        let failed = cx.window().scripts.failed.borrow().contains(&address);
         events::fire_at(cx, script.node, if failed { "error" } else { "load" }, false, false);
     }
     true
@@ -423,7 +440,8 @@ fn watch(cx: &mut Cx, promise: spook_js::ObjectId) {
 /// Loads a module that will likely be imported.
 pub fn preload_module(cx: &mut Cx, url: &Url) {
     let address = url.to_string();
-    let scripts = &cx.world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     if scripts.preloaded.borrow().contains_key(&address) || cx.vm.has_module(&address) {
         return;
     }
@@ -433,7 +451,8 @@ pub fn preload_module(cx: &mut Cx, url: &Url) {
 
 /// Whether a module that was preloaded arrived, or `None` if it is on its way.
 pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
-    let scripts = &cx.world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     match scripts.preloaded.borrow().get(url.as_str()) {
         Some(source) => source.as_ref().map(Result::is_ok),
         // Something imported it since.
@@ -442,8 +461,8 @@ pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
 }
 
 fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload: bool) {
-    let document = cx.world.window(cx.vm).document.get();
-    let client = cx.world.info(document).url.borrow().clone();
+    let document = cx.window().document.get();
+    let client = cx.world.info(document).client();
     let url = match Url::parse(&address) {
         Ok(url) => url,
         Err(error) => {
@@ -455,11 +474,12 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.mode = Mode::Cors;
     request.credentials = crate::embedder::Credentials::SameOrigin;
     if !is_preload {
-        cx.world.scripts.modules_loading.set(cx.world.scripts.modules_loading.get() + 1);
+        cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
     }
-    cx.world.request(request, Vec::new(), true, move |cx, _, result| {
+    cx.request(request, Vec::new(), true, move |cx, _, result| {
         let source = read_module(&address, kind.as_deref(), result);
-        let scripts = &cx.world.scripts;
+        let window = cx.window();
+        let scripts = &window.scripts;
         if is_preload {
             // Someone may be waiting already.
             let mut wanted = scripts.wanted.borrow_mut();
@@ -509,9 +529,9 @@ fn read_module(
 
 /// Sends the requests for modules that the runtime asked for.
 fn fetch_modules(cx: &mut Cx) {
-    let mut wanted = cx.world.scripts.wanted.take();
+    let mut wanted = cx.window().scripts.wanted.take();
     let is_preloading = |(_, kind): &(String, Option<String>)| kind.as_deref() == Some(PRELOADING);
-    cx.world.scripts.wanted.borrow_mut().extend(wanted.iter().filter(|w| is_preloading(w)).cloned());
+    cx.window().scripts.wanted.borrow_mut().extend(wanted.iter().filter(|w| is_preloading(w)).cloned());
     wanted.retain(|w| !is_preloading(w));
     for (address, kind) in wanted {
         request_module(cx, address, kind, false);
@@ -561,7 +581,8 @@ fn read_import_map(cx: &mut Cx, map: spook_js::ObjectId, base: &Url) -> spook_js
             }
         }
     }
-    let mut known = cx.world.scripts.import_map.borrow_mut();
+    let window = cx.window();
+    let mut known = window.scripts.import_map.borrow_mut();
     known.imports.extend(imports);
     known.scopes.extend(scopes);
     known.scopes.sort_by(|(a, _), (b, _)| b.cmp(a));
@@ -570,8 +591,8 @@ fn read_import_map(cx: &mut Cx, map: spook_js::ObjectId, base: &Url) -> spook_js
 
 /// Goes on with parsing, and runs the scripts that are ready.
 pub fn progress(cx: &mut Cx) {
-    let world = cx.world.clone();
-    let scripts = &world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     if scripts.is_progressing.replace(true) {
         return;
     }
@@ -581,7 +602,7 @@ pub fn progress(cx: &mut Cx) {
     if scripts.parsing.get() {
         parse(cx);
     }
-    if !scripts.parsing.get() && !scripts.opened.get() {
+    if !scripts.parsing.get() && !scripts.opened.get() && !window.is_closed.get() {
         finish(cx);
     }
     scripts.is_progressing.set(false);
@@ -589,8 +610,8 @@ pub fn progress(cx: &mut Cx) {
 
 /// Runs scripts that do not wait for the parser.
 fn run_ready(cx: &mut Cx) {
-    let world = cx.world.clone();
-    let scripts = &world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     let waiting = scripts.unordered.take();
     let mut left: Vec<_> = waiting.into_iter().filter(|script| !advance(cx, script)).collect();
     left.append(&mut scripts.unordered.borrow_mut());
@@ -606,13 +627,13 @@ fn run_ready(cx: &mut Cx) {
 
 /// Runs the parser until it has to wait for something.
 fn parse(cx: &mut Cx) {
-    let world = cx.world.clone();
-    let scripts = &world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     loop {
         let blocking = scripts.blocking.borrow().clone();
         if let Some(script) = blocking {
             let is_loading = matches!(*script.source.borrow(), Source::Loading);
-            if is_loading || world.embedder.has_pending_sheets() {
+            if is_loading || window.view.has_pending_sheets() {
                 return;
             }
             *scripts.blocking.borrow_mut() = None;
@@ -622,7 +643,10 @@ fn parse(cx: &mut Cx) {
         }
         match step(cx) {
             Some(Step::Script(node)) => {
-                super::custom_elements::upgrade_all(cx, world.info_document(node));
+                let document = cx.world.info_document(node);
+                super::custom_elements::upgrade_all(cx, document);
+                super::navigable::find_containers(cx, document);
+                super::handlers::find_body(cx, document);
                 super::custom_elements::run_reactions(cx);
                 cx.checkpoint_if_done();
                 enter(cx, true);
@@ -641,34 +665,40 @@ fn parse(cx: &mut Cx) {
 
 /// Tells the parser that a script starts or ends.
 fn enter(cx: &Cx, starts: bool) {
-    if let Some(AnyParser::Html(parser)) = &mut *cx.world.scripts.parser.borrow_mut() {
+    if let Some(AnyParser::Html(parser)) = &mut *cx.window().scripts.parser.borrow_mut() {
         if starts { parser.enter_script() } else { parser.leave_script() }
     }
 }
 
 fn step(cx: &mut Cx) -> Option<Step> {
-    let scripts = &cx.world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     let mut parser = scripts.parser.borrow_mut();
+    let parser = parser.as_mut()?;
     let mut document = cx.world.document.borrow_mut();
-    let step = match parser.as_mut()? {
+    let outer = document.set_current(window.document.get());
+    let step = match parser {
         AnyParser::Html(parser) => parser.run(&mut document),
         AnyParser::Xml(parser) => parser.run(&mut document),
     };
+    document.set_current(outer);
     Some(step)
 }
 
 /// <https://html.spec.whatwg.org/multipage/parsing.html#the-end>
 fn finish(cx: &mut Cx) {
-    let world = cx.world.clone();
-    let scripts = &world.scripts;
-    let window = world.window_of(0);
+    let window = cx.window();
+    let scripts = &window.scripts;
     let document = window.document.get();
+    let world = cx.world.clone();
     let info = world.info(document);
     if info.ready.get() == ReadyState::Complete {
         return;
     }
     if info.ready.get() == ReadyState::Loading {
         super::custom_elements::upgrade_all(cx, document);
+        super::navigable::find_containers(cx, document);
+        super::handlers::find_body(cx, document);
         super::custom_elements::run_reactions(cx);
         watch_parsed(cx, document);
         set_ready(cx, document, ReadyState::Interactive);
@@ -677,7 +707,7 @@ fn finish(cx: &mut Cx) {
         loop {
             let next = scripts.deferred.borrow().front().cloned();
             let Some(script) = next else { break };
-            if world.embedder.has_pending_sheets() || !advance(cx, &script) {
+            if window.view.has_pending_sheets() || !advance(cx, &script) {
                 return;
             }
             scripts.deferred.borrow_mut().pop_front();
@@ -685,20 +715,22 @@ fn finish(cx: &mut Cx) {
         scripts.content_loaded.set(true);
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
     }
-    let blocked = world.pending.borrow().values().any(|p| p.blocks_load)
+    let blocked = world.blocks_load(&window)
         || !scripts.ordered.borrow().is_empty()
         || !scripts.unordered.borrow().is_empty()
-        || !world.loads.is_empty()
+        || !window.loads.is_empty()
+        || world.has_loading_children(&window.navigable)
         || scripts.modules_loading.get() > 0;
-    if blocked {
+    if blocked || window.is_closed.get() {
         return;
     }
     set_ready(cx, document, ReadyState::Complete);
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
-    events::dispatch_as(cx, window.global.into(), load, true);
+    events::dispatch_as(cx, window.this.into(), load, true);
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
-    events::dispatch_as(cx, window.global.into(), show, true);
+    events::dispatch_as(cx, window.this.into(), show, true);
+    super::navigable::loaded(cx, &window.navigable);
 }
 
 /// Pictures and style sheets from the markup send events too.
@@ -728,8 +760,8 @@ fn set_ready(cx: &mut Cx, document: NodeId, state: ReadyState) {
 
 /// `document.write`, once the caller checked that it may.
 pub fn write(cx: &mut Cx, text: &str) -> bool {
-    let world = cx.world.clone();
-    let scripts = &world.scripts;
+    let window = cx.window();
+    let scripts = &window.scripts;
     let can_write = match &mut *scripts.parser.borrow_mut() {
         Some(AnyParser::Html(parser)) if parser.has_insertion_point() || scripts.opened.get() => {
             parser.write(text);
@@ -745,19 +777,20 @@ pub fn write(cx: &mut Cx, text: &str) -> bool {
 }
 
 pub fn may_write(cx: &Cx) -> bool {
-    !cx.world.scripts.no_writing.get()
+    !cx.window().scripts.no_writing.get()
 }
 
 /// Ends the input of a parser that `document.open()` made.
 pub fn close(cx: &mut Cx) {
-    let world = cx.world.clone();
-    if !world.scripts.opened.replace(false) {
+    let window = cx.window();
+    let scripts = &window.scripts;
+    if !scripts.opened.replace(false) {
         return;
     }
-    if let Some(AnyParser::Html(parser)) = &mut *world.scripts.parser.borrow_mut() {
+    if let Some(AnyParser::Html(parser)) = &mut *scripts.parser.borrow_mut() {
         parser.close();
     }
     parse(cx);
-    world.scripts.content_loaded.set(false);
-    world.embedder.wake_after(std::time::Duration::ZERO);
+    scripts.content_loaded.set(false);
+    cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }

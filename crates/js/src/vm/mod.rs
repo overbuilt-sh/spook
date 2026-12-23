@@ -118,6 +118,8 @@ pub struct Vm {
     pub(crate) realms: Vec<Realm>,
     /// The realm of the running function.
     pub(crate) realm: u32,
+    /// The realm that called the native function that is running.
+    pub(crate) caller: u32,
     /// Realms that the host comes back to.
     pub(crate) outer_realms: Vec<u32>,
     pub(crate) jobs: VecDeque<Job>,
@@ -157,6 +159,7 @@ impl Vm {
             frames: Vec::with_capacity(64),
             realms: Vec::new(),
             realm: 0,
+            caller: 0,
             outer_realms: Vec::new(),
             jobs: VecDeque::new(),
             modules: module::Modules::default(),

@@ -149,6 +149,7 @@ impl Rasterizer {
                 }
                 DisplayItem::PushTransform(transform) => canvas.push_transform(*transform),
                 DisplayItem::PushFixed => canvas.push_fixed(),
+                DisplayItem::Embedded(..) => {}
                 DisplayItem::Pop => canvas.pop(),
                 DisplayItem::Text { shaped, origin, size, color, blur } => {
                     self.text(canvas, fonts, shaped, *origin, *size, *color, *blur);

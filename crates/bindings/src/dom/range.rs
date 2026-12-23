@@ -89,7 +89,7 @@ pub const STATIC_RANGE: Interface = interface("StaticRange").extends("AbstractRa
 pub const RANGE: Interface = interface("Range")
     .extends("AbstractRange")
     .constructor(0, |cx| {
-        let document = cx.world.window(cx.vm).document.get();
+        let document = cx.window().document.get();
         let state = new_state(cx, (document, 0), (document, 0));
         cx.construct(state)
     })
@@ -649,7 +649,7 @@ fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
         nodes.dedup();
         nodes
     };
-    Ok(nodes.into_iter().flat_map(|n| cx.world.embedder.boxes(n)).collect())
+    Ok(nodes.into_iter().flat_map(|n| cx.view_of(n).boxes(n)).collect())
 }
 
 // Ranges follow changes of the tree.
@@ -780,7 +780,7 @@ fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
 
 fn changed(cx: &mut Cx, document: NodeId) {
     if let Ok(target) = cx.wrap(document) {
-        cx.world.queue(vec![target], |cx, values| {
+        cx.queue(vec![target], |cx, values| {
             super::events::fire(cx, values[0], "selectionchange", false, false);
         });
     }

@@ -19,6 +19,7 @@ pub use embedder::{
 };
 pub use html::canvas::SharedSurface;
 pub use html::input;
+pub use html::markup::{Markup, escape, read as read_markup};
 pub use html::script::ReadyState;
 pub use html::storage::StorageArea;
 pub use webidl::Cx;

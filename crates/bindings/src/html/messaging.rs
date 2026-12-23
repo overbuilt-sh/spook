@@ -99,7 +99,7 @@ fn start(cx: &mut Cx, port: Value) {
 fn deliver(cx: &mut Cx, target: Value, stored: Stored, ports: Vec<Value>) {
     let mut values = vec![target];
     values.extend(ports);
-    cx.world.queue(values, move |cx, values| {
+    cx.queue(values, move |cx, values| {
         let is_closed = cx.state_of::<Port>(values[0]).is_some_and(|p| p.closed.get());
         if !is_closed {
             receive(cx, values[0], &stored, &values[1..], "", Value::Null);
@@ -161,22 +161,23 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
             moved = transfer_list(cx, 2)?;
         }
     }
-    let window = cx.world.window(cx.vm);
-    let own = cx.world.info(window.document.get()).url.borrow().origin();
+    let source = cx.world.window_of(cx.vm.caller_realm());
+    let window = super::cross_origin::navigable_of(cx, cx.this).and_then(|n| n.window());
+    let Some(window) = window else { return cx.type_error("Illegal invocation") };
     let fits = match target.as_str() {
-        "*" | "/" => true,
+        "*" => true,
+        "/" => window.origin == source.origin,
         other => match url::Url::parse(other) {
-            Ok(url) => url.origin() == own,
+            Ok(url) => url.origin() == window.origin,
             Err(_) => return cx.throw("SyntaxError", "The target origin is not an address"),
         },
     };
     let (stored, ports) = send(cx, cx.arg(0), &moved)?;
     if fits {
-        let mut values: Vec<Value> = vec![window.global.into()];
-        values.extend(ports);
-        let origin = own.ascii_serialization();
-        cx.world.queue(values, move |cx, values| {
-            receive(cx, values[0], &stored, &values[1..], &origin, values[0]);
+        let origin = source.origin.ascii_serialization();
+        cx.world.queue_for(Some(&window.clone()), ports, move |cx, ports| {
+            let source = source.navigable.value(cx);
+            receive(cx, window.this.into(), &stored, ports, &origin, source);
         });
     }
     Ok(Value::Undefined)

@@ -37,8 +37,7 @@ impl State for Area {}
 pub fn area(cx: &mut Cx, session: bool) -> JsResult {
     let name = if session { "sessionStorage" } else { "localStorage" };
     cx.cached(name, |cx| {
-        let document = cx.world.window(cx.vm).document.get();
-        let origin = cx.world.info(document).url.borrow().origin();
+        let origin = cx.window().origin.clone();
         if !origin.is_tuple() {
             return cx.throw("SecurityError", "This document has no origin to store anything for");
         }

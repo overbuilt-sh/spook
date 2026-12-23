@@ -66,8 +66,8 @@ pub const MOUSE_EVENT: Interface = event(
         Field("relatedTarget", Object),
         Get("x", |cx| Ok(field_number(cx, "clientX")?.into())),
         Get("y", |cx| Ok(field_number(cx, "clientY")?.into())),
-        Get("pageX", |cx| Ok((field_number(cx, "clientX")? + cx.world.embedder.scroll()[0]).into())),
-        Get("pageY", |cx| Ok((field_number(cx, "clientY")? + cx.world.embedder.scroll()[1]).into())),
+        Get("pageX", |cx| Ok((field_number(cx, "clientX")? + cx.view().scroll()[0]).into())),
+        Get("pageY", |cx| Ok((field_number(cx, "clientY")? + cx.view().scroll()[1]).into())),
         Get("offsetX", |cx| offset(cx, 0)),
         Get("offsetY", |cx| offset(cx, 1)),
         Method("getModifierState", 1, modifier_state),
@@ -100,8 +100,8 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
     let client = field_number(cx, ["clientX", "clientY"][axis])?;
     let target = cx.state::<Event>()?.target.get();
     let Some(node) = cx.node_of(target) else { return Ok(client.into()) };
-    let Some(rect) = cx.world.embedder.boxes(node).first().copied() else { return Ok(client.into()) };
-    let borders = cx.world.embedder.borders(node);
+    let Some(rect) = cx.view_of(node).boxes(node).first().copied() else { return Ok(client.into()) };
+    let borders = cx.view_of(node).borders(node);
     Ok((client - if axis == 0 { rect.x + borders[3] } else { rect.y + borders[0] }).into())
 }
 

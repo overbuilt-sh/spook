@@ -211,6 +211,9 @@ fn invoke(vm: &mut Vm, call: &Call, interface: u16, length: u32, op: Op) -> JsRe
     if !world.is_a(vm, this, interface) {
         return vm.throw_type("Illegal invocation");
     }
+    if !world.may_use(vm, this) {
+        return Cx::new(vm, &world).throw("SecurityError", "The window has another origin");
+    }
     enter(vm, world, call, this, interface, length, op)
 }
 
@@ -434,6 +437,9 @@ fn method_context<'a>(vm: &'a mut Vm, call: &Call, interface: u16) -> JsResult<C
     if !world.is_a(vm, this, interface) {
         return vm.throw_type("Illegal invocation");
     }
+    if !world.may_use(vm, this) {
+        return Cx::new(vm, &world).throw("SecurityError", "The window has another origin");
+    }
     Ok(Cx { vm, world, this, call: Some(*call), interface })
 }
 
@@ -500,8 +506,8 @@ impl HostData for PairIterator {
 
 fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part: Part) -> JsResult {
     let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
-    let key = (vm.current_realm(), interface);
-    let known = world.iterators.borrow().get(&key).copied();
+    let window = world.window(vm);
+    let known = window.iterators.borrow().get(&interface).copied();
     let prototype = match known {
         Some(prototype) => prototype,
         None => {
@@ -534,7 +540,7 @@ fn pair_iterator(vm: &mut Vm, object: Value, interface: u16, pairs: Pairs, part:
             let tag = vm.new_string(&format!("{} Iterator", world.interface(interface).name));
             let tag_key = vm.symbol_to_string_tag();
             vm.define_value(prototype, tag_key, tag, Flags::CONFIGURABLE);
-            world.iterators.borrow_mut().insert(key, prototype);
+            window.iterators.borrow_mut().insert(interface, prototype);
             prototype
         }
     };

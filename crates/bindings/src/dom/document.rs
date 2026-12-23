@@ -92,7 +92,8 @@ pub const DOM_IMPLEMENTATION: Interface = interface("DOMImplementation").members
     Method("hasFeature", 0, |_| Ok(Value::TRUE)),
 ]);
 
-/// A document that no window shows. It has the address of the one it came from.
+/// A document that no window shows. It acts for the one it came from, but has
+/// no address.
 pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<NodeId>) -> NodeId {
     let document = {
         let mut tree = cx.world.document.borrow_mut();
@@ -102,7 +103,7 @@ pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<Nod
     };
     let info = cx.world.info(document);
     if let Some(from) = from {
-        info.copy(&cx.world.info(from));
+        *info.creator.borrow_mut() = Some(cx.world.info(from).client());
     }
     content_type.clone_into(&mut info.content_type.borrow_mut());
     info.ready.set(script::ReadyState::Complete);
@@ -110,6 +111,23 @@ pub fn new_document(cx: &mut Cx, xml: bool, content_type: &str, from: Option<Nod
 }
 
 pub const XML_DOCUMENT: Interface = interface("XMLDocument").extends("Document");
+
+/// Windows of one site stay apart unless they are of one origin, so this only
+/// checks what it is given:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain>
+fn set_domain(cx: &mut Cx) -> JsResult {
+    let (node, domain) = (cx.this_node()?, cx.string(0)?);
+    let window = cx.world.window_for(node);
+    let host = window.filter(|w| w.origin.is_tuple()).and_then(|_| {
+        let url = cx.world.info(node).client();
+        url.host_str().map(str::to_owned)
+    });
+    let is_part = host.is_some_and(|host| {
+        let is_name = host.parse::<std::net::Ipv4Addr>().is_err() && domain.contains('.');
+        host == domain || (is_name && host.strip_suffix(&domain).is_some_and(|rest| rest.ends_with('.')))
+    });
+    if is_part { Ok(Value::Undefined) } else { cx.throw("SecurityError", "This is not a domain of the page") }
+}
 
 /// The root element, if it is an `<html>`.
 fn html_element(document: &Document, node: NodeId) -> Option<NodeId> {
@@ -148,7 +166,7 @@ fn elements(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> Js
 pub const DOCUMENT: Interface = interface("Document")
     .extends("Node")
     .constructor(0, |cx| {
-        let from = cx.world.window(cx.vm).document.get();
+        let from = cx.window().document.get();
         let document = new_document(cx, true, "application/xml", Some(from));
         let id = cx.constructed_interface();
         let (prototype, world) = (cx.new_prototype(id)?, cx.world.clone());
@@ -341,7 +359,7 @@ pub const DOCUMENT: Interface = interface("Document")
                 let url = cx.world.info(node).url.borrow().clone();
                 cx.new_string(url.host_str().unwrap_or(""))
             },
-            |cx| cx.throw("SecurityError", "The domain cannot be changed"),
+            set_domain,
         ),
         Get("referrer", |cx| {
             let node = cx.this_node()?;
@@ -436,12 +454,12 @@ pub const DOCUMENT: Interface = interface("Document")
         Get("anchors", |cx| elements(cx, "anchors", |e| e.is_html("a") && e.attr("name").is_some())),
         Get("applets", |cx| elements(cx, "applets", |_| false)),
         Get("currentScript", |cx| {
-            let script = cx.world.scripts.current.get();
+            let script = cx.window().scripts.current.get();
             cx.wrap_opt(script)
         }),
         Get("defaultView", |cx| {
             let node = cx.this_node()?;
-            Ok(cx.world.window_for(node).map_or(Value::Null, |w| w.global.into()))
+            Ok(cx.world.window_for(node).map_or(Value::Null, |w| w.this.into()))
         }),
         Attr("designMode", |cx| cx.new_string("off"), |_| Ok(Value::Undefined)),
         Get("hidden", |_| Ok(Value::FALSE)),

@@ -60,6 +60,22 @@ pub trait Embedder {
 
     fn navigate(&self, navigation: Navigation);
 
+    /// The view of a document inside of this one, whose size is that of the
+    /// element that shows it, or of one in a window of its own.
+    fn open_view(
+        self: std::rc::Rc<Self>,
+        document: NodeId,
+        url: &Url,
+        encoding: spook_encoding::Encoding,
+        container: Option<NodeId>,
+    ) -> std::rc::Rc<dyn Embedder>;
+
+    /// Whether scripts and links can open windows. Without, they use the one
+    /// that is there.
+    fn opens_windows(&self) -> bool {
+        false
+    }
+
     /// Shows a message, and returns once the user dismissed it.
     fn alert(&self, _message: &str) {}
 
@@ -114,6 +130,11 @@ pub trait Embedder {
 
     /// The topmost element at a point of the viewport.
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId>;
+
+    /// The same, but looks into the documents inside too.
+    fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.element_at(x, y)
+    }
 
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;

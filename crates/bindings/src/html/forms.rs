@@ -1,10 +1,10 @@
 //! <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html>
 
-use super::{form_data, reflect};
+use super::{form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation};
-use crate::embedder::{Mode, Navigation, Request};
+use crate::embedder::{Mode, Request};
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_dom::{Document, Element, Namespace, NodeId};
@@ -179,7 +179,7 @@ pub fn try_submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let mut goes_on = wrong.is_empty();
     if let Some(first) = wrong.first() {
         super::focus::set(cx, Some(*first), true);
-        cx.world.embedder.reveal(*first);
+        cx.view_of(*first).reveal(*first);
     } else if let Ok(target) = cx.wrap(form) {
         let button = submitter.and_then(|n| cx.wrap(n).ok()).unwrap_or(Value::Null);
         let event =
@@ -225,16 +225,21 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         cx.world.resolve(form, &action)
     };
     let Some(mut url) = url else { return };
+    let own = submitter.and_then(|n| mutation::attr(cx, n, "formtarget"));
+    let target = super::activation::target_of(cx, form, own);
+    let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
+    let Some(target) = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true)) else { return };
     if !matches!(url.scheme(), "http" | "https" | "file") {
-        return super::location::navigate(cx, url, false);
+        cx.in_realm(window.realm, |cx| navigable::navigate(cx, &target, url, false));
+        return;
     }
-    let client = cx.world.info(form).url.borrow().clone();
+    let client = cx.world.info(form).client();
     let charset = form_data::charset_of(cx, form);
     if method != "post" || url.scheme() == "file" {
         url.set_query(Some(&form_data::to_query(cx, &entries, charset)));
         let mut request = Request::get(url, client);
         request.mode = Mode::Navigate;
-        cx.world.embedder.navigate(Navigation::To { request, replace: false });
+        cx.in_realm(window.realm, |cx| navigable::send(cx, &target, request, false));
         return;
     }
     let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
@@ -253,7 +258,7 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     request.method = "POST".to_owned();
     request.headers.push(("Content-Type".to_owned(), kind));
     request.body = Some(body);
-    cx.world.embedder.navigate(Navigation::To { request, replace: false });
+    cx.in_realm(window.realm, |cx| navigable::send(cx, &target, request, false));
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>
@@ -673,9 +678,9 @@ pub fn select(cx: &mut Cx, node: NodeId, start: u32, end: u32) {
     if old != new
         && let Ok(target) = cx.wrap(node)
     {
-        cx.world.queue(vec![target], |cx, values| {
+        cx.queue(vec![target], |cx, values| {
             events::fire(cx, values[0], "select", true, false);
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             events::fire_at(cx, document, "selectionchange", false, false);
         });
     }

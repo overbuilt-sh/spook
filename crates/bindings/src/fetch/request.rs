@@ -77,7 +77,7 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
         Some(request) => request.url.clone(),
         None => {
             let address = cx.string(0)?;
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             let url = cx.world.resolve_utf8(document, &address);
             match url.filter(|u| u.username().is_empty() && u.password().is_none()) {
                 Some(url) => url,
@@ -111,7 +111,7 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
     let referrer = match cx.member_string(init, "referrer")? {
         Some(referrer) if referrer.is_empty() => "no-referrer".to_owned(),
         Some(referrer) => {
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             match cx.world.resolve_utf8(document, &referrer) {
                 Some(url) => url.to_string(),
                 None => return cx.type_error("The referrer is not valid"),

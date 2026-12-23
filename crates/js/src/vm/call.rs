@@ -131,6 +131,7 @@ impl Vm {
                     let call =
                         Call { this: self.stack[first - 1], new_target, callee: function, first, count };
                     let outer = std::mem::replace(&mut self.realm, *realm);
+                    let outer_caller = std::mem::replace(&mut self.caller, outer);
                     let result = match native_function {
                         NativeFunction::Pointer(f) => f(self, &call),
                         NativeFunction::Shared(f) => {
@@ -139,6 +140,7 @@ impl Vm {
                         }
                     };
                     self.realm = outer;
+                    self.caller = outer_caller;
                     let result = result?;
                     self.stack.truncate(first - 2);
                     return Ok(Some(result));

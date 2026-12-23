@@ -74,7 +74,7 @@ pub fn get_context(cx: &mut Cx) -> JsResult {
         let surface = blank(cx, size(cx, node));
         let surface = Arc::new(Mutex::new(surface));
         cx.world.surfaces.borrow_mut().push(Arc::downgrade(&surface));
-        cx.world.embedder.show_surface(node, &surface);
+        cx.view_of(node).show_surface(node, &surface);
         let context = Context::new(cx.this, surface);
         cx.create("CanvasRenderingContext2D", context)
     })
@@ -119,7 +119,7 @@ pub fn to_blob(cx: &mut Cx) -> JsResult {
         }
         None => Value::Null,
     };
-    cx.world.clone().queue(vec![callback, blob], |cx, values| {
+    cx.queue(vec![callback, blob], |cx, values| {
         cx.call_back(values[0], Value::Undefined, &values[1..]);
     });
     Ok(Value::Undefined)

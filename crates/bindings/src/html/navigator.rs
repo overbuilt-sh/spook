@@ -40,7 +40,7 @@ pub const NAVIGATOR: Interface = interface("Navigator").members(&[
 ]);
 
 fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(cx.world.embedder.viewport()[axis].into())
+    Ok(cx.view().viewport()[axis].into())
 }
 
 pub const SCREEN: Interface = interface("Screen").members(&[

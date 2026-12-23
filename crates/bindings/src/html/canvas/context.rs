@@ -203,7 +203,7 @@ fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Color> {
         return Color::from_css(text);
     }
     let node = cx.node_of(context.canvas)?;
-    let color = cx.world.embedder.computed_value(node, None, "color");
+    let color = cx.view_of(node).computed_value(node, None, "color");
     Some(color.and_then(|color| Color::from_css(&color)).unwrap_or(Color::BLACK))
 }
 
@@ -342,7 +342,7 @@ fn text_outline(cx: &mut Cx) -> JsResult<Option<Outline>> {
     if at.iter().chain(&limit).any(|n| !n.is_finite()) || limit.is_some_and(|limit| limit <= 0.0) {
         return Ok(None);
     }
-    let (context, fonts) = (cx.state::<Context>()?, cx.world.embedder.fonts());
+    let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
     let settings = context.settings.borrow();
     let font = settings.font.font();
     let (shaped, metrics) = (fonts.shape(&font, &text), fonts.metrics(&font));
@@ -376,7 +376,7 @@ impl State for Metrics {}
 
 fn measure_text(cx: &mut Cx) -> JsResult {
     let text = prepare(&cx.string(0)?);
-    let (context, fonts) = (cx.state::<Context>()?, cx.world.embedder.fonts());
+    let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
     let settings = context.settings.borrow().clone();
     let font = settings.font.font();
     let (shaped, metrics) = (fonts.shape(&font, &text), fonts.metrics(&font));
@@ -451,12 +451,12 @@ pub fn source(cx: &mut Cx, index: usize) -> JsResult<Option<Source>> {
         }
         "img" => {
             let Some(url) = loads::image_url(cx, node) else { return Ok(None) };
-            if cx.world.embedder.picture(&url) == crate::embedder::Picture::Failed {
+            if cx.view().picture(&url) == crate::embedder::Picture::Failed {
                 return cx.throw("InvalidStateError", "The picture is broken");
             }
-            let own = cx.world.base_url(cx.world.document.borrow().root());
-            let is_clean = url.scheme() == "data" || url.origin() == own.origin();
-            Ok(cx.world.embedder.pixels(&url).map(|picture| Source { picture, is_clean }))
+            let own = cx.window().origin.clone();
+            let is_clean = url.scheme() == "data" || url.origin() == own;
+            Ok(cx.view().pixels(&url).map(|picture| Source { picture, is_clean }))
         }
         _ => cx.type_error("The argument is not a picture"),
     }
@@ -780,7 +780,7 @@ const MEMBERS: &[Member] = &[
             cx.new_string(&font_text(&font))
         },
         |cx| {
-            let (text, fonts) = (cx.string(0)?, cx.world.embedder.fonts());
+            let (text, fonts) = (cx.string(0)?, cx.view().fonts());
             let font = font_style(&text, &|font, unit| fonts.unit(font, unit));
             settings(cx, |s| {
                 if let Some(font) = font {

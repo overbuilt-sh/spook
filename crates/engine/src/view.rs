@@ -15,13 +15,14 @@ use spook_css::{
 };
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
-use spook_graphics::{Surface, surface};
+use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{LayoutTree, Picture, layout};
 use spook_net::Url;
 use spook_text::{Fonts, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::{self, Rc};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -38,12 +39,19 @@ pub struct Message {
 }
 
 /// Identifies what there is to see.
-pub type Stamp = (u64, u64, [u64; 2], u64, Interaction, Viewport, f32);
+pub type Stamp = (u64, u64, [u64; 2], u64, Interaction, Viewport, f32, u64);
 
 type Answer = (u64, Result<Response, String>);
 
 pub struct View {
     pub document: Rc<RefCell<Document>>,
+    /// The document node, as others share the tree.
+    root: NodeId,
+    /// The view around this one, and the element there that shows it.
+    around: Option<(rc::Weak<View>, NodeId)>,
+    children: RefCell<Vec<(Option<NodeId>, rc::Weak<View>)>>,
+    /// Whether scripts may open windows, which nobody sees.
+    pub opens_windows: Cell<bool>,
     fonts: Rc<Fonts>,
     session: Rc<Session>,
     /// `sessionStorage` by origin.
@@ -135,10 +143,26 @@ impl View {
         url: Option<Url>,
         network: Network,
     ) -> Self {
+        let root = document.root();
+        Self::of(setup, Rc::new(RefCell::new(document)), root, sheets, url, network)
+    }
+
+    fn of(
+        setup: Setup,
+        document: Rc<RefCell<Document>>,
+        root: NodeId,
+        sheets: Vec<LoadedSheet>,
+        url: Option<Url>,
+        network: Network,
+    ) -> Self {
         let Setup { fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
         Self {
-            document: Rc::new(RefCell::new(document)),
+            document,
+            root,
+            around: None,
+            children: RefCell::default(),
+            opens_windows: Cell::new(false),
             web_fonts: RefCell::new(WebFonts::new(
                 fonts.clone(),
                 url.clone(),
@@ -175,8 +199,89 @@ impl View {
         }
     }
 
+    // Documents inside of this one.
+
+    fn children(&self) -> Vec<Rc<Self>> {
+        self.children.borrow().iter().filter_map(|(_, view)| view.upgrade()).collect()
+    }
+
+    fn child(&self, container: NodeId) -> Option<Rc<Self>> {
+        self.children.borrow().iter().find(|(node, _)| *node == Some(container))?.1.upgrade()
+    }
+
+    /// The size of the window, or of the box that shows this.
+    pub fn current_viewport(&self) -> Viewport {
+        let Some((around, container)) = &self.around else { return self.viewport.get() };
+        let area = around.upgrade().and_then(|around| around.content_area(*container));
+        let [_, _, width, height] = area.unwrap_or_default();
+        Viewport { width, height }
+    }
+
+    /// The content box of an element, relative to the viewport.
+    fn content_area(&self, node: NodeId) -> Option<[f32; 4]> {
+        let frame = self.frame();
+        let place = *frame.places().get(&node)?.first()?;
+        let style = frame.styled.styles.get(&node)?;
+        let padding = &style.padding;
+        let resolve = |length: &LengthPercentage| length.resolve(place.around);
+        let [left, top] =
+            [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
+        let [right, bottom] =
+            [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
+        let scroll = if place.is_fixed { 0.0 } else { self.scroll.get() };
+        let size = [place.size[0] - left - right, place.size[1] - top - bottom].map(|length| length.max(0.0));
+        Some([place.rect.x as f32 + left, place.rect.y as f32 + top - scroll, size[0], size[1]])
+    }
+
+    /// The innermost document at a point of the viewport, and where the point
+    /// is in there.
+    pub fn view_at(self: &Rc<Self>, x: f32, y: f32) -> (Rc<Self>, f32, f32) {
+        let (mut view, mut x, mut y) = (self.clone(), x, y);
+        loop {
+            let hit = view.hit(x, y);
+            let inside = hit.and_then(|node| Some((view.child(node)?, view.content_area(node)?)));
+            match inside {
+                Some((child, [left, top, width, height]))
+                    if x >= left && y >= top && x < left + width && y < top + height =>
+                {
+                    (view, x, y) = (child, x - left, y - top);
+                }
+                _ => return (view, x, y),
+            }
+        }
+    }
+
+    /// Whether anything of another document is drawn in this one.
+    pub fn has_embedded(&self) -> bool {
+        !self.children.borrow().is_empty()
+    }
+
+    /// Everything to draw, with the documents inside in their places.
+    pub fn drawing(&self) -> DisplayList {
+        let frame = self.frame();
+        let mut items = Vec::new();
+        for item in &frame.painting.list.items {
+            let &DisplayItem::Embedded(node, [x, y, width, height]) = item else {
+                items.push(item.clone());
+                continue;
+            };
+            let Some(child) = self.child(NodeId::from_bits(node)) else { continue };
+            let (list, scroll) = (child.drawing(), child.scroll.get());
+            let color = child.frame().painting.background;
+            items.push(DisplayItem::Rect { rect: [x, y, width, height], radii: Default::default(), color });
+            items.push(DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, x, y - scroll]));
+            items.extend(list.items.into_iter().map(|item| match item {
+                // Only the page itself has a window that it could be fixed to.
+                DisplayItem::PushFixed => DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, 0.0, scroll]),
+                item => item,
+            }));
+            items.push(DisplayItem::Pop);
+        }
+        DisplayList { items }
+    }
+
     pub fn base(&self) -> Option<Url> {
-        loader::base(&self.document.borrow(), self.url.borrow().as_ref())
+        loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref())
     }
 
     // Work in the background.
@@ -186,6 +291,8 @@ impl View {
         self.images.borrow_mut().poll();
         self.web_fonts.borrow_mut().poll();
         self.sheets.borrow_mut().poll();
+        self.children.borrow_mut().retain(|(_, view)| view.strong_count() > 0);
+        self.children().iter().for_each(|child| child.receive());
     }
 
     /// The next answer to a request of a script.
@@ -202,7 +309,10 @@ impl View {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.images.borrow().is_pending() || self.web_fonts.borrow().is_pending() || self.has_pending_sheets()
+        self.images.borrow().is_pending()
+            || self.web_fonts.borrow().is_pending()
+            || self.has_pending_sheets()
+            || self.children().iter().any(|child| child.is_loading())
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -230,8 +340,8 @@ impl View {
         let is_new = self.is_parsing.get() && self.sheets_seen.get() != document.version();
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
-            let base = loader::base(&document, self.url.borrow().as_ref());
-            self.sheets.borrow_mut().update(&document, base.as_ref());
+            let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+            self.sheets.borrow_mut().update(&document, self.root, base.as_ref());
         }
     }
 
@@ -240,15 +350,22 @@ impl View {
         let document = self.document.borrow();
         let (sheets, images) = (self.sheets.borrow().generation, self.images.borrow().generation);
         let loaded = [images, self.web_fonts.borrow().generation];
-        let (viewport, scroll) = (self.viewport.get(), self.scroll.get());
-        (document.version(), sheets, loaded, self.drawings.get(), document.interaction(), viewport, scroll)
+        let (viewport, scroll) = (self.current_viewport(), self.scroll.get());
+        let mut inside = DefaultHasher::new();
+        for child in self.children() {
+            let (_, sheets, loaded, drawings, .., scroll, inner) = child.stamp();
+            (sheets, loaded, drawings, scroll.to_bits(), inner).hash(&mut inside);
+        }
+        let drawings = self.drawings.get();
+        let interaction = document.interaction();
+        (document.version(), sheets, loaded, drawings, interaction, viewport, scroll, inside.finish())
     }
 
     fn styled(&self) -> Rc<Styled> {
         self.update_sheets();
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
-        let viewport = self.viewport.get();
+        let viewport = self.current_viewport();
         let mut web_fonts = self.web_fonts.borrow_mut();
         let fonts = web_fonts.generation;
         let basis = Basis { document: document.version(), sheets: sheets.generation, fonts, viewport };
@@ -262,7 +379,7 @@ impl View {
         }
         let engine = sheets.engine();
         web_fonts.select(&engine, viewport);
-        let styles = engine.style(&document, viewport, &|font, unit| self.fonts.unit(font, unit));
+        let styles = engine.style(&document, self.root, viewport, &|font, unit| self.fonts.unit(font, unit));
         web_fonts.start();
         if let Some(old) = old
             && old.styles == styles
@@ -288,7 +405,7 @@ impl View {
             return frame.clone();
         }
         let document = &*self.document.borrow();
-        let base = loader::base(document, self.url.borrow().as_ref());
+        let base = loader::base(document, self.root, self.url.borrow().as_ref());
         let mut images = self.images.borrow_mut();
         let pictures = Pictures::new(document, &mut images, |images, address| {
             match images.get(&loader::resolve(base.as_ref(), address)?) {
@@ -304,10 +421,18 @@ impl View {
             picture => pictures.get(picture),
         };
         let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
-        let viewport = self.viewport.get();
+        let viewport = self.current_viewport();
         let mut web_fonts = self.web_fonts.borrow_mut();
         web_fonts.activate();
-        let tree = layout(document, &styled.styles, &styled.counter_styles, viewport, &*self.fonts, &sizes);
+        let tree = layout(
+            document,
+            self.root,
+            &styled.styles,
+            &styled.counter_styles,
+            viewport,
+            &*self.fonts,
+            &sizes,
+        );
         let painting = paint::paint(document, &tree, viewport, &find, &self.fonts);
         web_fonts.start();
         let places = OnceCell::new();
@@ -354,7 +479,7 @@ impl View {
     }
 
     pub fn set_scroll(&self, position: f32) -> bool {
-        let limit = (self.frame().tree.height - self.viewport.get().height).max(0.0);
+        let limit = (self.frame().tree.height - self.current_viewport().height).max(0.0);
         let position = position.clamp(0.0, limit);
         self.scroll.replace(position) != position
     }
@@ -363,7 +488,7 @@ impl View {
     pub fn show_fragment(&self, name: &str) -> bool {
         let find = |name: &str| {
             let document = self.document.borrow();
-            document.descendants(document.root()).find(|n| {
+            document.descendants(self.root).find(|n| {
                 document.element(*n).is_some_and(|e| {
                     e.attr("id") == Some(name) || (e.name == "a" && e.attr("name") == Some(name))
                 })
@@ -477,9 +602,45 @@ impl Embedder for View {
     /// The answer is ignored when it comes.
     fn cancel(&self, _: u64) {}
 
+    fn open_view(
+        self: Rc<Self>,
+        document: NodeId,
+        url: &Url,
+        encoding: Encoding,
+        container: Option<NodeId>,
+    ) -> Rc<dyn Embedder> {
+        let setup = Setup {
+            fonts: self.fonts.clone(),
+            session: self.session.clone(),
+            storage: self.storage.clone(),
+            signal: self.signal.clone(),
+            viewport: self.viewport.get(),
+            scale: self.scale.get(),
+            encoding,
+        };
+        let network = self.network.clone();
+        let mut view =
+            Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
+        view.around = container.map(|node| (Rc::downgrade(&self), node));
+        view.is_parsing.set(true);
+        let view = Rc::new(view);
+        let mut children = self.children.borrow_mut();
+        children.retain(|(node, view)| view.strong_count() > 0 && (node.is_none() || *node != container));
+        children.push((container, Rc::downgrade(&view)));
+        view
+    }
+
+    fn opens_windows(&self) -> bool {
+        self.opens_windows.get()
+    }
+
     fn navigate(&self, navigation: Navigation) {
         if let Navigation::SameDocument { url, replace, .. } = &navigation {
             *self.url.borrow_mut() = Some(url.clone());
+            if self.around.is_some() {
+                self.show_fragment(url.fragment().unwrap_or(""));
+                return;
+            }
             if !replace {
                 let (_, index) = self.history.get();
                 self.history.set((index + 2, index + 1));
@@ -495,7 +656,7 @@ impl Embedder for View {
 
     fn reveal(&self, node: NodeId) {
         let Some(rect) = self.boxes(node).first().copied() else { return };
-        let height = f64::from(self.viewport.get().height);
+        let height = f64::from(self.current_viewport().height);
         if rect.y < 0.0 {
             self.scroll_by(rect.y as f32);
         } else if rect.y + rect.height > height {
@@ -522,7 +683,7 @@ impl Embedder for View {
 
     fn has_pending_sheets(&self) -> bool {
         self.update_sheets();
-        self.sheets.borrow().is_pending(self.viewport.get())
+        self.sheets.borrow().is_pending(|| self.current_viewport())
     }
 
     fn sheet_state(&self, node: NodeId) -> Option<bool> {
@@ -531,7 +692,7 @@ impl Embedder for View {
     }
 
     fn viewport(&self) -> [f64; 2] {
-        let Viewport { width, height } = self.viewport.get();
+        let Viewport { width, height } = self.current_viewport();
         [width.into(), height.into()]
     }
 
@@ -564,7 +725,7 @@ impl Embedder for View {
     }
 
     fn page_size(&self) -> [f64; 2] {
-        [self.viewport.get().width.into(), self.frame().tree.height.into()]
+        [self.current_viewport().width.into(), self.frame().tree.height.into()]
     }
 
     fn scroll(&self) -> [f64; 2] {
@@ -582,8 +743,15 @@ impl Embedder for View {
         }
         self.hit(x as f32, y as f32).or_else(|| {
             let document = self.document.borrow();
-            document.children(document.root()).find(|n| document.element(*n).is_some())
+            document.children(self.root).find(|n| document.element(*n).is_some())
         })
+    }
+
+    fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
+        let inside = self.element_at(x, y)?;
+        let Some(child) = self.child(inside) else { return Some(inside) };
+        let Some([left, top, ..]) = self.content_area(inside) else { return Some(inside) };
+        child.target_at(x - f64::from(left), y - f64::from(top)).or(Some(inside))
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
@@ -609,7 +777,7 @@ impl Embedder for View {
     }
 
     fn matches_media(&self, query: &str) -> bool {
-        media_matches(query, self.viewport.get())
+        media_matches(query, self.current_viewport())
     }
 
     fn picture(&self, url: &Url) -> PictureState {

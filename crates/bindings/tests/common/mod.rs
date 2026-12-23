@@ -54,6 +54,15 @@ impl Embedder for Host {
     fn navigate(&self, navigation: Navigation) {
         self.navigations.borrow_mut().push(navigation);
     }
+    fn open_view(
+        self: Rc<Self>,
+        _: NodeId,
+        _: &Url,
+        _: spook_encoding::Encoding,
+        _: Option<NodeId>,
+    ) -> Rc<dyn Embedder> {
+        self
+    }
     fn wake_after(&self, _: Duration) {}
     fn wake_for_frame(&self) {}
     fn fonts(&self) -> Rc<spook_text::Fonts> {
@@ -127,7 +136,9 @@ impl Embedder for Host {
 
 impl Host {
     fn answer(&self, request: &Request) -> Response {
-        let known = self.resources.borrow().get(request.url.as_str()).cloned();
+        let mut address = request.url.clone();
+        address.set_fragment(None);
+        let known = self.resources.borrow().get(address.as_str()).cloned();
         let status = if known.is_some() { 200 } else { 404 };
         let (kind, body) = known.unwrap_or_default();
         Response {
@@ -171,6 +182,7 @@ impl Page {
             let kind = match name.rsplit('.').next() {
                 Some("js") => "text/javascript",
                 Some("json") => "application/json",
+                Some("html") => "text/html",
                 _ => "text/plain",
             };
             let address = format!("https://example.org/dir/{name}");

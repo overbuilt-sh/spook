@@ -1,0 +1,67 @@
+//! The text of a document that a server sent:
+//! <https://html.spec.whatwg.org/multipage/document-lifecycle.html#loading-a-document>
+
+use crate::embedder::Response;
+use spook_encoding::Encoding;
+
+/// The source of a document.
+#[derive(Clone, Debug)]
+pub struct Markup {
+    pub text: String,
+    pub content_type: String,
+    pub encoding: Encoding,
+}
+
+impl Default for Markup {
+    fn default() -> Self {
+        Self { text: String::new(), content_type: "text/html".to_owned(), encoding: Encoding::Utf8 }
+    }
+}
+
+/// Whether documents of a type are XML.
+fn is_xml(mime_type: &str) -> bool {
+    matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
+}
+
+/// The document that a response is shown as.
+pub fn read(response: &Response) -> Markup {
+    let kind = response.mime_type();
+    if is_xml(&kind) {
+        let (text, encoding) = spook_html::decode_xml(&response.body, response.charset().as_deref());
+        return Markup { text, content_type: kind, encoding };
+    }
+    let encoding = encoding_of(response);
+    let text = spook_encoding::decode(&response.body, encoding);
+    let text = match kind.as_str() {
+        "" | "text/html" => text,
+        kind if kind.starts_with("text/") || is_shown_as_text(kind) => {
+            format!("<pre>\n{}</pre>", escape(&text))
+        }
+        kind => format!("<p>Spook can’t show this kind of file yet ({}).", escape(kind)),
+    };
+    Markup { text, encoding, ..Markup::default() }
+}
+
+fn is_shown_as_text(kind: &str) -> bool {
+    kind == "application/json" || kind.ends_with("+json") || super::script::is_javascript(kind)
+}
+
+fn encoding_of(response: &Response) -> Encoding {
+    let declared = response.charset();
+    let found = if matches!(response.mime_type().as_str(), "" | "text/html") {
+        spook_html::encoding(&response.body, declared.as_deref())
+    } else {
+        declared.as_deref().and_then(Encoding::from_label)
+    };
+    // The web relies on pages that forgot to say so not being UTF-8. Nobody
+    // can say so for files.
+    let is_utf8 = || {
+        let is_new = response.url.scheme() == "file" || response.mime_type() == "application/json";
+        is_new && std::str::from_utf8(&response.body).is_ok()
+    };
+    found.unwrap_or_else(|| if is_utf8() { Encoding::Utf8 } else { Encoding::WINDOWS_1252 })
+}
+
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}

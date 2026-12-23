@@ -8,6 +8,7 @@ use super::{activation, focus, forms};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Element, Interaction, NodeId};
 use spook_js::{Value, Vm};
@@ -77,13 +78,33 @@ fn modifier_fields(modifiers: Modifiers) -> [(&'static str, Value); 4] {
 
 /// Sends a mouse or pointer event to a node. Returns whether nothing canceled it.
 fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+    let Some(window) = cx.world.window_for(target) else { return true };
+    let [x, y] = place_of(cx, &window);
+    let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
+    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, extra))
+}
+
+/// Where a window is in that of the page.
+fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
+    let (mut place, mut next) = ([0.0; 2], window.navigable.container);
+    while let Some(node) = next {
+        let view = cx.view_of(node);
+        let corner = view.boxes(node).first().copied().unwrap_or_default();
+        let [top, _, _, left] = view.borders(node);
+        place = [place[0] + corner.x + left, place[1] + corner.y + top];
+        next = cx.world.window_for(node).and_then(|w| w.navigable.container);
+    }
+    place
+}
+
+fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
     let Ok(object) = cx.wrap(target) else { return true };
     let moved = cx.world.input.pointer.get().unwrap_or((mouse.x, mouse.y));
     let is_move = kind.ends_with("move");
     let mut fields: Vec<(&'static str, Value)> = vec![
-        ("view", cx.world.window(cx.vm).global.into()),
+        ("view", cx.window().this.into()),
         ("clientX", mouse.x.into()),
         ("clientY", mouse.y.into()),
         ("screenX", mouse.x.into()),
@@ -156,7 +177,7 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
 
 pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
     world.task(vm, |cx| {
-        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         hover(cx, mouse, target);
         if let Some(target) = target
             && cx.world.input.pointer.get() != Some((mouse.x, mouse.y))
@@ -184,7 +205,7 @@ fn button_bit(button: u8) -> u16 {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
-        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         hover(cx, mouse, target);
         input.pointer.set(Some((mouse.x, mouse.y)));
         input.buttons.set(input.buttons.get() | button_bit(mouse.button));
@@ -267,7 +288,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
-        let target = cx.world.embedder.element_at(mouse.x, mouse.y);
+        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into())];
         if let Some(target) = target {
@@ -310,7 +331,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
 /// Returns whether the page may be scrolled.
 pub fn wheel_turned(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, x: f64, y: f64) -> bool {
     world.task(vm, |cx| {
-        let Some(target) = cx.world.embedder.element_at(mouse.x, mouse.y) else { return true };
+        let Some(target) = cx.world.embedder.target_at(mouse.x, mouse.y) else { return true };
         send(cx, target, "wheel", mouse, &[("deltaX", x.into()), ("deltaY", y.into())])
     })
 }
@@ -364,8 +385,13 @@ fn key_code(key: &Key) -> u32 {
 
 fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
     let focused = cx.world.document.borrow().interaction().focused;
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     let target = focused.or_else(|| focus::active_in(cx, document)).unwrap_or(document);
+    let realm = cx.world.window_for(target).unwrap_or_else(|| cx.window()).realm;
+    cx.in_realm(realm, |cx| send_key_to(cx, target, kind, key))
+}
+
+fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
     let Ok(target) = cx.wrap(target) else { return true };
     let code = if kind == "keypress" {
         if key.key == "Enter" { 13 } else { key.key.chars().next().map_or(0, u32::from) }
@@ -373,7 +399,7 @@ fn send_key(cx: &mut Cx, kind: &str, key: &Key) -> bool {
         key_code(key)
     };
     let mut fields = vec![
-        ("view", cx.world.window(cx.vm).global.into()),
+        ("view", cx.window().this.into()),
         ("key", cx.vm.new_string(&key.key)),
         ("code", cx.vm.new_string(&key.code)),
         ("repeat", key.repeat.into()),
@@ -434,7 +460,7 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             if is_text(cx, next) {
                 forms::select(cx, next, 0, u32::MAX);
             }
-            cx.world.embedder.reveal(next);
+            cx.view_of(next).reveal(next);
         }
         return true;
     }
@@ -696,7 +722,7 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
     let Ok(target) = cx.wrap(node) else { return };
     let send = |cx: &mut Cx, name: &str, cancelable: bool| {
         let data = if new.is_empty() || new == "\n" { Value::Null } else { cx.vm.new_string(new) };
-        let view = cx.world.window(cx.vm).global.into();
+        let view = cx.window().this.into();
         let fields = [("data", data), ("inputType", cx.vm.new_string(kind)), ("view", view)];
         let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
         events::dispatch(cx, target, event)

@@ -2,9 +2,10 @@
 
 use crate::network::Network;
 use crate::sheets::{self, LoadedSheet};
-use spook_dom::{Document, Element};
+use spook_bindings::{Markup, escape, read_markup};
+use spook_dom::{Document, Element, NodeId};
 use spook_encoding::Encoding;
-use spook_net::{Mode, Request, Response, Url};
+use spook_net::{Mode, Request, Url};
 
 pub struct Loaded {
     pub url: Option<Url>,
@@ -30,14 +31,8 @@ pub fn load(request: &Request, network: Network) -> Loaded {
     }
     match network.fetch(request) {
         Ok(response) => {
-            let is_xml = is_xml(&response.mime_type());
-            let mut loaded = if is_xml {
-                let (text, encoding) = spook_html::decode_xml(&response.body, response.charset().as_deref());
-                parse_as(text, Some(response.url.clone()), response.mime_type(), encoding, network)
-            } else {
-                let encoding = encoding_of(&response);
-                parse(to_html(&response, encoding), Some(response.url.clone()), encoding, network)
-            };
+            let Markup { text, content_type, encoding } = read_markup(&response);
+            let mut loaded = parse_as(text, Some(response.url.clone()), content_type, encoding, network);
             loaded.referrer = request.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
             loaded
@@ -58,41 +53,6 @@ pub fn load(request: &Request, network: Network) -> Loaded {
 const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 24px;\
     color:#333}h1{font-size:22px}.detail{color:#888;font-size:14px}";
 
-fn is_xml(mime_type: &str) -> bool {
-    matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
-}
-
-fn encoding_of(response: &Response) -> Encoding {
-    let declared = response.charset();
-    let found = if matches!(response.mime_type().as_str(), "" | "text/html") {
-        spook_html::encoding(&response.body, declared.as_deref())
-    } else {
-        declared.as_deref().and_then(Encoding::from_label)
-    };
-    // The web relies on pages that forgot to say so not being UTF-8. Nobody
-    // can say so for files.
-    let is_utf8 = || {
-        let is_new = response.url.scheme() == "file" || response.mime_type() == "application/json";
-        is_new && std::str::from_utf8(&response.body).is_ok()
-    };
-    found.unwrap_or_else(|| if is_utf8() { Encoding::Utf8 } else { Encoding::WINDOWS_1252 })
-}
-
-fn to_html(response: &Response, encoding: Encoding) -> String {
-    let text = spook_encoding::decode(&response.body, encoding);
-    match response.mime_type().as_str() {
-        "" | "text/html" => text,
-        kind if kind.starts_with("text/") || kind == "application/json" => {
-            format!("<pre>\n{}</pre>", escape(&text))
-        }
-        kind => format!("<p>Spook can’t show this kind of file yet ({}).", escape(kind)),
-    }
-}
-
-pub fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
-}
-
 pub fn parse(html: String, url: Option<Url>, encoding: Encoding, network: Network) -> Loaded {
     parse_as(html, url, "text/html".to_owned(), encoding, network)
 }
@@ -106,7 +66,7 @@ fn parse_as(
 ) -> Loaded {
     let document =
         if content_type == "text/html" { spook_html::parse(&markup) } else { spook_html::parse_xml(&markup) };
-    let base = base(&document, url.as_ref());
+    let base = base(&document, document.root(), url.as_ref());
     let content = if has_scripts(&document) {
         start_early(&document, url.as_ref(), base.as_ref(), &network);
         Content::Scripted(markup)
@@ -118,16 +78,18 @@ fn parse_as(
 }
 
 /// What addresses in a document are relative to.
-pub fn base(document: &Document, url: Option<&Url>) -> Option<Url> {
-    let mut elements = document.descendants(document.root()).filter_map(|n| document.element(n));
+pub fn base(document: &Document, root: NodeId, url: Option<&Url>) -> Option<Url> {
+    let mut elements = document.descendants(root).filter_map(|n| document.element(n));
     let href = elements.find_map(|e| e.attr("href").filter(|_| e.name == "base"));
     href.and_then(|href| resolve(url, href)).or_else(|| url.cloned())
 }
 
-/// Whether anything in a document could run a script without the user.
+/// Whether anything in a document could run a script without the user, or shows
+/// other documents, which may.
 fn has_scripts(document: &Document) -> bool {
     document.descendants(document.root()).filter_map(|n| document.element(n)).any(|element| {
         (element.name == "script" && is_script(element))
+            || matches!(element.name.as_str(), "iframe" | "frame")
             || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
     })
 }

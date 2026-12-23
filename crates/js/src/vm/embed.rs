@@ -121,6 +121,11 @@ impl Vm {
         self.realm
     }
 
+    /// The realm of whoever called the native function that is running.
+    pub fn caller_realm(&self) -> u32 {
+        self.caller
+    }
+
     /// The running functions, innermost first, one per line.
     pub fn trace_stack(&self) -> String {
         self.stack_trace()
@@ -179,6 +184,14 @@ impl Vm {
 
     pub fn symbol_to_string_tag(&self) -> PropertyKey {
         self.names.sym_to_string_tag.into()
+    }
+
+    pub fn symbol_has_instance(&self) -> PropertyKey {
+        self.names.sym_has_instance.into()
+    }
+
+    pub fn symbol_is_concat_spreadable(&self) -> PropertyKey {
+        self.names.sym_is_concat_spreadable.into()
     }
 
     pub fn symbol_unscopables(&self) -> PropertyKey {

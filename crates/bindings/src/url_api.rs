@@ -109,8 +109,7 @@ pub const URL: Interface = interface("URL")
             let Some(blob) = cx.state_of::<Blob>(cx.arg(0)) else {
                 return cx.type_error("The argument is not a Blob");
             };
-            let document = cx.world.window(cx.vm).document.get();
-            let origin = cx.world.info(document).url.borrow().origin().ascii_serialization();
+            let origin = cx.window().origin.ascii_serialization();
             let address = cx.world.blobs.add(&origin, (*blob).clone());
             cx.new_string(&address)
         }),

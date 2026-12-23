@@ -1,0 +1,581 @@
+//! Windows inside of windows, and those that scripts open:
+//! <https://html.spec.whatwg.org/multipage/document-sequences.html#navigables>
+
+use super::cross_origin::new_proxy;
+use super::markup::{self, Markup};
+use super::script::{AnyParser, ReadyState};
+use super::{location, script};
+use crate::dom::{events, mutation};
+use crate::embedder::{Navigation, Request, Response};
+use crate::webidl::Cx;
+use crate::window::{self, Origin, Window};
+use crate::world::World;
+use spook_dom::{Document, DocumentKind, NodeData, NodeId};
+use spook_encoding::Encoding;
+use spook_js::{JsResult, ObjectId, Value, Vm};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use url::Url;
+
+/// How many windows a page may have at once.
+const MAX_WINDOWS: usize = 256;
+/// How deep they may be inside of each other.
+const MAX_DEPTH: usize = 16;
+
+/// Where one document after the other is shown.
+pub struct Navigable {
+    /// The element that shows it.
+    pub container: Option<NodeId>,
+    pub parent: Option<Rc<Navigable>>,
+    pub opener: RefCell<Option<Rc<Navigable>>>,
+    pub name: RefCell<String>,
+    /// What scripts have instead of the window itself, which changes.
+    pub proxy: ObjectId,
+    pub window: RefCell<Weak<Window>>,
+    /// The request for the next document.
+    navigation: Cell<Option<u64>>,
+    pub is_closed: Cell<bool>,
+}
+
+impl Navigable {
+    pub fn new(
+        vm: &mut Vm,
+        container: Option<NodeId>,
+        parent: Option<Rc<Self>>,
+        opener: Option<Rc<Self>>,
+        name: String,
+    ) -> Rc<Self> {
+        let (proxy, place) = new_proxy(vm);
+        let navigable = Rc::new(Self {
+            container,
+            parent,
+            opener: RefCell::new(opener),
+            name: RefCell::new(name),
+            proxy,
+            window: RefCell::default(),
+            navigation: Cell::new(None),
+            is_closed: Cell::new(false),
+        });
+        _ = place.set(navigable.clone());
+        navigable
+    }
+
+    /// The window that is shown, or was last.
+    pub fn window(&self) -> Option<Rc<Window>> {
+        self.window.borrow().upgrade()
+    }
+
+    pub fn is_top(&self) -> bool {
+        self.parent.is_none()
+    }
+
+    pub fn top(self: &Rc<Self>) -> Rc<Self> {
+        let mut top = self;
+        while let Some(parent) = &top.parent {
+            top = parent;
+        }
+        top.clone()
+    }
+
+    fn depth(&self) -> usize {
+        std::iter::successors(self.parent.as_ref(), |n| n.parent.as_ref()).count()
+    }
+
+    /// Whether the load event of what is around it has to wait.
+    fn is_loading(&self, world: &World) -> bool {
+        self.navigation.get().is_some()
+            || self.window().is_some_and(|w| world.info(w.document.get()).ready.get() != ReadyState::Complete)
+    }
+
+    /// What the running script gets for this window.
+    pub fn value(&self, cx: &Cx) -> Value {
+        match self.window() {
+            Some(window) if window.origin == cx.window().origin => window.this.into(),
+            _ => self.proxy.into(),
+        }
+    }
+}
+
+impl World {
+    /// The windows inside of another one, in tree order.
+    pub fn children(&self, parent: &Rc<Navigable>) -> Vec<Rc<Navigable>> {
+        let all = self.navigables.borrow();
+        let is_child = |n: &&Rc<Navigable>| n.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, parent));
+        let mut children: Vec<_> = all.iter().filter(is_child).cloned().collect();
+        if children.len() > 1
+            && let Ok(document) = self.document.try_borrow()
+        {
+            children.sort_by(|a, b| match (a.container, b.container) {
+                (Some(a), Some(b)) => document.compare(a, b),
+                _ => std::cmp::Ordering::Equal,
+            });
+        }
+        children
+    }
+
+    pub fn navigable_in(&self, container: NodeId) -> Option<Rc<Navigable>> {
+        self.navigables.borrow().iter().find(|n| n.container == Some(container)).cloned()
+    }
+
+    /// Whether anything inside of a window still loads.
+    pub fn has_loading_children(&self, navigable: &Rc<Navigable>) -> bool {
+        self.children(navigable).iter().any(|child| child.is_loading(self))
+    }
+}
+
+pub fn is_container(name: &str) -> bool {
+    matches!(name, "iframe" | "frame")
+}
+
+/// Finds elements that the parser added, which have no windows yet.
+pub fn find_containers(cx: &mut Cx, document: NodeId) {
+    let found: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_new = |n: &NodeId| {
+            tree.element(*n)
+                .is_some_and(|e| is_container(&e.name) && e.namespace == spook_dom::Namespace::Html)
+                && cx.world.navigable_in(*n).is_none()
+        };
+        tree.descendants(document).filter(is_new).collect()
+    };
+    for node in found {
+        connected(cx, node);
+    }
+}
+
+/// A container is in a document now:
+/// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element>
+pub fn connected(cx: &mut Cx, node: NodeId) {
+    let Some(parent) = cx.world.window_for(node).filter(|_| super::is_shown(cx, node)) else { return };
+    let is_full = cx.world.navigables.borrow().len() >= MAX_WINDOWS;
+    if is_full || parent.navigable.depth() >= MAX_DEPTH || cx.world.navigable_in(node).is_some() {
+        return;
+    }
+    let name = mutation::attr(cx, node, "name").unwrap_or_default();
+    let navigable = Navigable::new(cx.vm, Some(node), Some(parent.navigable.clone()), None, name);
+    cx.world.navigables.borrow_mut().push(navigable.clone());
+    show_blank(cx, &navigable, &parent);
+    load_attributes(cx, &navigable, node, true);
+}
+
+/// Shows an empty document that belongs to whoever asked for it.
+fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
+    let blank = Url::parse("about:blank").expect("this is a valid address");
+    let source = Source::from(blank, Markup::default());
+    show(cx, navigable, source, Some(creator));
+}
+
+/// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#process-the-iframe-attributes>
+fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new: bool) {
+    let Some(parent) = cx.world.window_for(node) else { return };
+    if let Some(text) = mutation::attr(cx, node, "srcdoc").filter(|_| super::html_name(cx, node) == "iframe")
+    {
+        let address = Url::parse("about:srcdoc").expect("this is a valid address");
+        let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
+        cancel(cx, navigable);
+        let navigable = navigable.clone();
+        let id = cx.world.next_id();
+        navigable.navigation.set(Some(id));
+        cx.queue(Vec::new(), move |cx, _| {
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                navigable.navigation.set(None);
+                show(cx, &navigable, Source::from(address, markup), Some(&parent));
+            }
+        });
+        return;
+    }
+    let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
+    let url = source.and_then(|src| cx.world.resolve(node, &src));
+    let url = url.filter(|url| !is_inside_itself(cx, navigable, url));
+    let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
+    match url {
+        Some(url) if !(is_new && is_blank(&url)) => {
+            cx.in_realm(parent.realm, |cx| navigate(cx, navigable, url, true));
+        }
+        _ if is_new => loaded(cx, navigable),
+        _ => {
+            let blank = Url::parse("about:blank").expect("this is a valid address");
+            cx.in_realm(parent.realm, |cx| navigate(cx, navigable, blank, true));
+        }
+    }
+}
+
+/// Whether a window would show what is around it.
+fn is_inside_itself(cx: &Cx, navigable: &Navigable, url: &Url) -> bool {
+    let mut url = url.clone();
+    url.set_fragment(None);
+    std::iter::successors(navigable.parent.as_ref(), |n| n.parent.as_ref()).any(|around| {
+        around.window().is_some_and(|window| {
+            let mut own = cx.world.info(window.document.get()).url.borrow().clone();
+            own.set_fragment(None);
+            own == url && url.scheme() != "about"
+        })
+    })
+}
+
+/// The `src` or `srcdoc` of a container changed.
+pub fn source_changed(cx: &mut Cx, node: NodeId, attribute: &str) {
+    let Some(navigable) = cx.world.navigable_in(node) else { return };
+    if attribute == "srcdoc" || mutation::attr(cx, node, "srcdoc").is_none() {
+        load_attributes(cx, &navigable, node, false);
+    }
+}
+
+/// A container is no longer in a document:
+/// <https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-child-navigable>
+pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    if let Some(navigable) = cx.world.navigable_in(node) {
+        close(cx, &navigable);
+    }
+}
+
+pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    if navigable.is_closed.replace(true) {
+        return;
+    }
+    cancel(cx, navigable);
+    cx.world.navigables.borrow_mut().retain(|n| !Rc::ptr_eq(n, navigable));
+    if let Some(window) = navigable.window() {
+        leave(cx, &window);
+    }
+    cx.world.embedder.wake_after(std::time::Duration::ZERO);
+}
+
+fn cancel(cx: &mut Cx, navigable: &Navigable) {
+    if let Some(id) = navigable.navigation.take() {
+        cx.world.cancel(id);
+    }
+}
+
+/// The document of a window goes away:
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document>
+fn leave(cx: &mut Cx, window: &Rc<Window>) {
+    cx.in_realm(window.realm, |cx| {
+        let fields = [("persisted", Value::FALSE)];
+        let hide = events::create(cx, "PageTransitionEvent", "pagehide", [false; 3], &fields);
+        events::dispatch_as(cx, window.this.into(), hide, true);
+        let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
+        events::dispatch_as(cx, window.this.into(), unload, true);
+    });
+    let children: Vec<_> = {
+        let tree = cx.world.document.borrow();
+        let is_inside =
+            |n: &&Rc<Navigable>| n.container.is_some_and(|c| tree.owner(c) == window.document.get());
+        cx.world.navigables.borrow().iter().filter(is_inside).cloned().collect()
+    };
+    for child in children {
+        close(cx, &child);
+    }
+    cx.world.close_window(cx.vm, window);
+}
+
+/// Where a new document comes from.
+struct Source {
+    origin: Origin,
+    markup: Markup,
+}
+
+impl Source {
+    fn from(url: Url, markup: Markup) -> Self {
+        let origin = Origin {
+            url,
+            referrer: String::new(),
+            content_type: markup.content_type.clone(),
+            encoding: markup.encoding,
+            last_modified: None,
+            state: None,
+        };
+        Self { origin, markup }
+    }
+}
+
+/// Puts a new document into a window, in place of the one that is there.
+/// `creator` gives its origin to those that have none of their own.
+fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
+    let Source { mut origin, markup } = source;
+    let is_xml = origin.content_type != "text/html";
+    if let Some(old) = navigable.window() {
+        leave(cx, &old);
+        if navigable.is_closed.get() {
+            return;
+        }
+    }
+    let document = {
+        let mut tree = cx.world.document.borrow_mut();
+        let document =
+            tree.create(NodeData::Document(DocumentKind { xml: is_xml, ..DocumentKind::default() }));
+        tree.set_owner(document, document);
+        document
+    };
+    let is_blank = markup.text.is_empty() && origin.url.as_str().starts_with("about:");
+    let sandbox = navigable
+        .container
+        .and_then(|node| mutation::attr(cx, node, "sandbox"))
+        .map(|flags| flags.to_ascii_lowercase());
+    if let Some(creator) = creator {
+        origin.referrer = cx.world.info(creator.document.get()).client().to_string();
+    }
+    if is_blank {
+        fill_blank(&mut cx.world.document.borrow_mut(), document);
+    }
+    let window = window::create(cx, navigable, document, origin, creator, sandbox.as_deref());
+    let options = spook_html::Options { shadow_roots: true, scripting: window.scripting };
+    let parser = if is_blank {
+        None
+    } else if is_xml {
+        Some(AnyParser::Xml(spook_html::XmlParser::new(&markup.text, document)))
+    } else {
+        Some(AnyParser::Html(Box::new(spook_html::Parser::new(&markup.text, document, options))))
+    };
+    match parser {
+        Some(parser) => {
+            script::start(&window, parser);
+            cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        }
+        None => cx.world.info(document).ready.set(ReadyState::Complete),
+    }
+}
+
+/// The elements that even an empty document has.
+fn fill_blank(tree: &mut Document, document: NodeId) {
+    let mut parser = spook_html::Parser::new("", document, spook_html::Options::default());
+    let outer = tree.set_current(document);
+    while parser.run(tree) != spook_html::Step::Done {}
+    tree.set_current(outer);
+}
+
+/// Tells the container that its document is loaded:
+/// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-event-steps>
+pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    let Some(container) = navigable.container else { return };
+    if let Some(window) = navigable.window() {
+        let url = cx.world.info(window.document.get()).url.borrow().clone();
+        if url.fragment().is_some() {
+            window.view.navigate(Navigation::SameDocument { url, replace: true, state: None });
+        }
+    }
+    if let Some(around) = cx.world.window_for(container)
+        && !navigable.is_closed.get()
+        && navigable.navigation.get().is_none()
+    {
+        cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+    }
+}
+
+/// Goes to an address on behalf of the running script:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate>
+pub fn navigate(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, replace: bool) {
+    let source = cx.window();
+    let Some(target) = navigable.window() else { return };
+    let info = cx.world.info(target.document.get());
+    if url.scheme() == "javascript" {
+        if source.origin == target.origin && target.scripting {
+            run_address(cx, navigable, &url);
+        }
+        return;
+    }
+    let current = info.url.borrow().clone();
+    if url.fragment().is_some() && location::is_same_document(&url, &current) {
+        cx.in_realm(target.realm, |cx| location::go_to_fragment(cx, url, replace));
+        return;
+    }
+    let mut request = Request::get(url, cx.world.info(source.document.get()).client());
+    request.mode = crate::embedder::Mode::Navigate;
+    send(cx, navigable, request, replace);
+}
+
+/// Loads the document that answers a request.
+pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, replace: bool) {
+    let source = cx.window();
+    let Some(target) = navigable.window() else { return };
+    if navigable.is_closed.get() {
+        return;
+    }
+    if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
+        // A page that goes elsewhere before it is loaded does not get an entry.
+        let is_loading = cx.world.info(target.document.get()).ready.get() != ReadyState::Complete;
+        target.view.navigate(Navigation::To { request, replace: replace || is_loading });
+        return;
+    }
+    cancel(cx, navigable);
+    if request.url.scheme() == "about" {
+        let id = cx.world.next_id();
+        navigable.navigation.set(Some(id));
+        let navigable = navigable.clone();
+        let url = request.url;
+        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                navigable.navigation.set(None);
+                show(cx, &navigable, Source::from(url, Markup::default()), Some(&source));
+                loaded(cx, &navigable);
+            }
+        });
+        return;
+    }
+    let referrer = request.referrer.as_ref().map(Url::to_string).unwrap_or_default();
+    let fragment = request.url.fragment().map(str::to_owned);
+    let answered = navigable.clone();
+    let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
+        let navigable = answered;
+        navigable.navigation.set(None);
+        if navigable.is_closed.get() {
+            return;
+        }
+        let mut response = match result {
+            // Nothing to show, so what is there stays.
+            Ok(response) if matches!(response.status, 204 | 205) => return,
+            Ok(response) => response,
+            Err(_) => return fail(cx, &navigable),
+        };
+        if !may_be_inside(&navigable, &response) {
+            return fail(cx, &navigable);
+        }
+        if response.url.fragment().is_none() {
+            response.url.set_fragment(fragment.as_deref());
+        }
+        let mut new = Source::from(response.url.clone(), markup::read(&response));
+        new.origin.referrer = referrer;
+        new.origin.last_modified = response.header("last-modified").map(str::to_owned);
+        show(cx, &navigable, new, None);
+    });
+    navigable.navigation.set(Some(id));
+}
+
+/// Shows that something could not be loaded, without telling what.
+fn fail(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    let address = Url::parse("data:,").expect("this is a valid address");
+    let markup = Markup { text: "<!DOCTYPE html><p>This cannot be shown.".to_owned(), ..Markup::default() };
+    show(cx, navigable, Source::from(address, markup), None);
+}
+
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#the-x-frame-options-header>
+fn may_be_inside(navigable: &Navigable, response: &Response) -> bool {
+    let around: Vec<_> = std::iter::successors(navigable.parent.as_ref(), |n| n.parent.as_ref()).collect();
+    let options = response.header("x-frame-options").unwrap_or("").to_ascii_lowercase();
+    let origin = response.url.origin();
+    around.is_empty()
+        || options.split(',').all(|option| match option.trim() {
+            "deny" => false,
+            "sameorigin" => around.iter().all(|n| n.window().is_some_and(|w| w.origin == origin)),
+            _ => true,
+        })
+}
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-javascript:-url-special-case>
+fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: &Url) {
+    let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
+    let Some(target) = navigable.window() else { return };
+    let navigable = navigable.clone();
+    cx.world.clone().queue_for(Some(&target.clone()), Vec::new(), move |cx, _| {
+        let result = cx.vm.run_script(&source, "javascript:");
+        // Text replaces the document.
+        let Some(value @ Value::String(_)) = cx.check(result) else { return };
+        let Ok(text) = cx.text(value) else { return };
+        if navigable.is_top() || navigable.window().is_none_or(|now| !Rc::ptr_eq(&now, &target)) {
+            return;
+        }
+        let address = cx.world.info(target.document.get()).url.borrow().clone();
+        let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
+        show(cx, &navigable, Source::from(address, markup), Some(&target));
+    });
+}
+
+/// The window that a link, form or script means by a name:
+/// <https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable>
+pub fn choose(cx: &mut Cx, name: &str, has_opener: bool) -> Option<Rc<Navigable>> {
+    let own = cx.window().navigable.clone();
+    match name.to_ascii_lowercase().as_str() {
+        "" | "_self" => return Some(own),
+        "_parent" => return Some(own.parent.clone().unwrap_or(own)),
+        "_top" => return Some(own.top()),
+        "_blank" => {}
+        _ => {
+            if let Some(known) = find_named(cx, &own, name) {
+                return Some(known);
+            }
+        }
+    }
+    if !cx.world.embedder.opens_windows() {
+        return Some(own.top());
+    }
+    if cx.world.navigables.borrow().len() >= MAX_WINDOWS {
+        return None;
+    }
+    let name = if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
+    let navigable = Navigable::new(cx.vm, None, None, has_opener.then_some(own), name);
+    cx.world.navigables.borrow_mut().push(navigable.clone());
+    let creator = cx.window();
+    show_blank(cx, &navigable, &creator);
+    Some(navigable)
+}
+
+/// The nearest window with a name: inside, then around, then any other.
+fn find_named(cx: &Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
+    let has_name = |n: &Rc<Navigable>| *n.name.borrow() == name;
+    let mut around = Some(own.clone());
+    while let Some(next) = around {
+        let mut inside = vec![next.clone()];
+        while let Some(one) = inside.pop() {
+            if has_name(&one) {
+                return Some(one);
+            }
+            inside.extend(cx.world.children(&one).into_iter().rev());
+        }
+        around = next.parent.clone();
+    }
+    cx.world.navigables.borrow().iter().find(|n| has_name(n)).cloned()
+}
+
+/// `window.open(url, target, features)`:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-open-steps>
+pub fn open(cx: &mut Cx) -> JsResult {
+    let (address, name) = (cx.string_or(0, "")?, cx.string_or(1, "_blank")?);
+    let features = cx.string_not_null(2)?.to_ascii_lowercase();
+    let url = if address.is_empty() {
+        None
+    } else {
+        match cx.world.resolve(cx.window().document.get(), &address) {
+            Some(url) => Some(url),
+            None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),
+        }
+    };
+    let has = |feature: &str| {
+        let mut all = features.split([',', ' ']).filter_map(|part| part.split('=').next().zip(Some(part)));
+        all.any(|(name, part)| name.trim() == feature && !part.ends_with("=0") && !part.ends_with("=no"))
+    };
+    let has_opener = !(has("noopener") || has("noreferrer"));
+    let known = cx.world.navigables.borrow().len();
+    let Some(target) = choose(cx, &name, has_opener) else { return Ok(Value::Null) };
+    let is_new = cx.world.navigables.borrow().len() > known;
+    match url {
+        Some(url) if !(is_new && url.as_str() == "about:blank") => navigate(cx, &target, url, is_new),
+        _ => {}
+    }
+    let is_own = !is_new && !cx.world.embedder.opens_windows() && target.is_top();
+    Ok(if has_opener && !is_own { target.value(cx) } else { Value::Null })
+}
+
+// What scripts see.
+
+/// `iframe.contentWindow`
+pub fn content_window(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    Ok(cx.world.navigable_in(node).map_or(Value::Null, |n| n.value(cx)))
+}
+
+/// `iframe.contentDocument`
+pub fn content_document(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let window = cx.world.navigable_in(node).and_then(|n| n.window());
+    match window.filter(|w| w.origin == cx.window().origin) {
+        Some(window) => cx.wrap(window.document.get()),
+        None => Ok(Value::Null),
+    }
+}
+
+/// A window inside of this one by its place or name.
+pub fn child(cx: &Cx, parent: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
+    let children = cx.world.children(parent);
+    children.into_iter().find(|n| !name.is_empty() && *n.name.borrow() == name)
+}

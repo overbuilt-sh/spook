@@ -271,10 +271,10 @@ impl Declaration {
             return self.list(cx).into_iter().map(|d| d.name).collect();
         }
         let Some(node) = self.node(cx) else { return Vec::new() };
-        if cx.world.embedder.computed_value(node, None, "display").is_none() {
+        if cx.view_of(node).computed_value(node, None, "display").is_none() {
             return Vec::new();
         }
-        let custom = cx.world.embedder.custom_properties(node);
+        let custom = cx.view_of(node).custom_properties(node);
         COMPUTED.iter().map(|name| (*name).to_owned()).chain(custom).collect()
     }
 
@@ -283,7 +283,7 @@ impl Declaration {
             None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
             Some(pseudo) => {
                 let node = self.node(cx);
-                let value = node.and_then(|n| cx.world.embedder.computed_value(n, pseudo.as_deref(), name));
+                let value = node.and_then(|n| cx.view_of(n).computed_value(n, pseudo.as_deref(), name));
                 value.unwrap_or_default()
             }
         }

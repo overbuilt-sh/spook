@@ -41,6 +41,8 @@ pub struct Document {
     slots: Vec<Slot>,
     free: Vec<u32>,
     root: NodeId,
+    /// The document that new nodes belong to.
+    current: NodeId,
     version: u64,
     interaction: Interaction,
 }
@@ -57,6 +59,7 @@ impl Document {
             slots: Vec::new(),
             free: Vec::new(),
             root: NodeId { index: 0, generation: 0 },
+            current: NodeId { index: 0, generation: 0 },
             version: 0,
             interaction: Interaction::default(),
         };
@@ -81,6 +84,11 @@ impl Document {
         self.root
     }
 
+    /// Says which document new nodes belong to. Returns which one it was.
+    pub fn set_current(&mut self, document: NodeId) -> NodeId {
+        std::mem::replace(&mut self.current, document)
+    }
+
     /// Number of live nodes, including the document node.
     pub fn len(&self) -> usize {
         self.slots.len() - self.free.len()
@@ -99,7 +107,7 @@ impl Document {
             last_child: None,
             previous: None,
             next: None,
-            owner: self.root,
+            owner: self.current,
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];

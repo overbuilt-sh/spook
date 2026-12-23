@@ -22,7 +22,7 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
         return Ok(promise.into());
     }
     let request = to_request(cx, &state);
-    let id = cx.world.request(request, vec![promise.into()], false, |cx, values, result| {
+    let id = cx.request(request, vec![promise.into()], false, |cx, values, result| {
         let Some(promise) = values[0].as_object() else { return };
         let made = match result {
             Ok(response) => response::object(cx, response),
@@ -45,8 +45,8 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
 }
 
 fn to_request(cx: &Cx, state: &RequestState) -> Request {
-    let document = cx.world.window(cx.vm).document.get();
-    let client = cx.world.info(document).url.borrow().clone();
+    let document = cx.window().document.get();
+    let client = cx.world.info(document).client();
     let mut request = Request::get(state.url.clone(), client);
     request.method.clone_from(&state.method);
     request.headers = headers::list(cx, state.headers);
@@ -63,12 +63,12 @@ fn to_request(cx: &Cx, state: &RequestState) -> Request {
 /// `navigator.sendBeacon(url, data)`
 pub fn send_beacon(cx: &mut Cx) -> JsResult {
     let address = cx.string(0)?;
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     let url = cx.world.resolve(document, &address);
     let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) else {
         return cx.type_error("The address is not valid");
     };
-    let client = cx.world.info(document).url.borrow().clone();
+    let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
     request.method = "POST".to_owned();
     request.credentials = Credentials::Include;
@@ -86,6 +86,6 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
         }
         request.body = Some(bytes);
     }
-    cx.world.request(request, Vec::new(), false, |_, _, _| {});
+    cx.request(request, Vec::new(), false, |_, _, _| {});
     Ok(Value::TRUE)
 }

@@ -237,8 +237,8 @@ pub fn create(
 /// `isTrusted` is an accessor of each event itself, which scripts cannot replace.
 fn add_is_trusted(cx: &mut Cx, object: Value) {
     let Value::Object(object) = object else { return };
-    let realm = cx.vm.current_realm();
-    let known = cx.world.iterators.borrow().get(&(realm, u16::MAX)).copied();
+    let window = cx.window();
+    let known = window.iterators.borrow().get(&u16::MAX).copied();
     let getter = match known {
         Some(getter) => getter,
         None => {
@@ -247,7 +247,7 @@ fn add_is_trusted(cx: &mut Cx, object: Value) {
                 let trusted = world.and_then(|world| Cx::new(vm, &world).state_of::<Event>(call.this));
                 Ok(trusted.is_some_and(|event| event.trusted.get()).into())
             });
-            cx.world.iterators.borrow_mut().insert((realm, u16::MAX), getter);
+            window.iterators.borrow_mut().insert(u16::MAX, getter);
             getter
         }
     };
@@ -418,7 +418,7 @@ fn event_parent(cx: &mut Cx, node: NodeId, event: &Event, target_root: NodeId) -
         }
         NodeData::Document(_) => {
             let is_load = *event.kind.borrow() == "load";
-            cx.world.window_for(node).filter(|_| !is_load).map(|w| w.global.into())
+            cx.world.window_for(node).filter(|_| !is_load).map(|w| w.this.into())
         }
         _ => cx.wrap(slot.or(parent)?).ok(),
     }
@@ -437,7 +437,7 @@ pub fn dispatch_as(cx: &mut Cx, target: Value, object: Value, target_is_document
     let target_node = cx.node_of(target);
     let shown_target = match target_node {
         _ if target_is_document => {
-            let window = cx.world.window(cx.vm);
+            let window = cx.window();
             cx.wrap(window.document.get()).unwrap_or(target)
         }
         _ => target,
@@ -739,10 +739,11 @@ pub fn fire(cx: &mut Cx, target: Value, kind: &str, bubbles: bool, cancelable: b
 }
 
 pub fn fire_at(cx: &mut Cx, node: NodeId, kind: &str, bubbles: bool, cancelable: bool) -> bool {
-    match cx.wrap(node) {
+    let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
+    cx.in_realm(realm, |cx| match cx.wrap(node) {
         Ok(target) => fire(cx, target, kind, bubbles, cancelable),
         Err(_) => true,
-    }
+    })
 }
 
 pub const CUSTOM_EVENT: Interface = event(

@@ -166,11 +166,11 @@ impl HostClass for Indexed {
 // Elements.
 
 fn boxes(cx: &Cx, node: NodeId) -> Vec<Rect> {
-    if crate::html::is_shown(cx, node) { cx.world.embedder.boxes(node) } else { Vec::new() }
+    if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() }
 }
 
 pub fn style(cx: &Cx, node: NodeId, property: &str) -> String {
-    cx.world.embedder.computed_value(node, None, property).unwrap_or_default()
+    cx.view_of(node).computed_value(node, None, property).unwrap_or_default()
 }
 
 /// The part inside of an element's borders, without the viewport's meaning
@@ -180,7 +180,7 @@ fn client_rect(cx: &Cx, node: NodeId) -> Rect {
     if style(cx, node, "display") == "inline" && !is_replaced(cx, node) {
         return Rect::default();
     }
-    let [top, right, bottom, left] = cx.world.embedder.borders(node);
+    let [top, right, bottom, left] = cx.view_of(node).borders(node);
     Rect {
         x: left,
         y: top,
@@ -208,7 +208,7 @@ fn is_replaced(cx: &Cx, node: NodeId) -> bool {
 fn client(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
     let node = cx.this_node()?;
     if scrolls_page(cx, node) {
-        let [width, height] = cx.world.embedder.viewport();
+        let [width, height] = cx.view().viewport();
         return Ok(read(Rect { width, height, ..Rect::default() }).round().into());
     }
     Ok(read(client_rect(cx, node)).round().into())
@@ -217,37 +217,37 @@ fn client(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
 fn scroll_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
     if scrolls_page(cx, node) {
-        let (page, view) = (cx.world.embedder.page_size(), cx.world.embedder.viewport());
+        let (page, view) = (cx.view().page_size(), cx.view().viewport());
         return Ok(page[axis].max(view[axis]).round().into());
     }
     if boxes(cx, node).is_empty() {
         return Ok(0.0.into());
     }
     let client = client_rect(cx, node);
-    let size = cx.world.embedder.scroll_size(node)[axis].max([client.width, client.height][axis]);
+    let size = cx.view_of(node).scroll_size(node)[axis].max([client.width, client.height][axis]);
     Ok(size.round().into())
 }
 
 /// Only the page scrolls so far, so other elements are always at the start.
 fn scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    Ok(if scrolls_page(cx, node) { cx.world.embedder.scroll()[axis] } else { 0.0 }.into())
+    Ok(if scrolls_page(cx, node) { cx.view().scroll()[axis] } else { 0.0 }.into())
 }
 
 fn set_scroll_position(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
     let value = cx.vm.to_number(cx.arg(0))?;
     if scrolls_page(cx, node) {
-        let mut to = cx.world.embedder.scroll();
+        let mut to = cx.view().scroll();
         to[axis] = if value.is_finite() { value } else { 0.0 };
-        cx.world.embedder.scroll_to(to[0], to[1]);
+        cx.view().scroll_to(to[0], to[1]);
     }
     Ok(Value::Undefined)
 }
 
 /// `scrollTo(x, y)` or `scrollTo({ left, top })`, or by that much.
 pub fn scroll_page(cx: &mut Cx, relative: bool) -> JsResult {
-    let now = cx.world.embedder.scroll();
+    let now = cx.view().scroll();
     let mut given = [None, None];
     if cx.arg_count() < 2 {
         let options = cx.dict(0)?;
@@ -264,7 +264,7 @@ pub fn scroll_page(cx: &mut Cx, relative: bool) -> JsResult {
             *to = if relative { now + number } else { number };
         }
     }
-    cx.world.embedder.scroll_to(to[0], to[1]);
+    cx.view().scroll_to(to[0], to[1]);
     Ok(Value::Undefined)
 }
 
@@ -316,17 +316,17 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
         let Some(rect) = Some(boxes(cx, node)).filter(|b| !b.is_empty()).map(|b| union(&b)) else {
             return Ok(Value::Undefined);
         };
-        let ([x, y], [_, height]) = (cx.world.embedder.scroll(), cx.world.embedder.viewport());
+        let ([x, y], [_, height]) = (cx.view().scroll(), cx.view().viewport());
         let top = match block.as_str() {
             "center" => rect.y + (rect.height - height) / 2.0,
             "end" => rect.y + rect.height - height,
             "nearest" => {
-                cx.world.embedder.reveal(node);
+                cx.view_of(node).reveal(node);
                 return Ok(Value::Undefined);
             }
             _ => rect.y,
         };
-        cx.world.embedder.scroll_to(x, y + top);
+        cx.view().scroll_to(x, y + top);
         Ok(Value::Undefined)
     }),
     Method("scroll", 0, |cx| scroll_element(cx, false)),
@@ -372,10 +372,10 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
     let origin = match parent {
         Some(parent) => {
             let rect = boxes(cx, parent).first().copied().unwrap_or_default();
-            let [top, _, _, left] = cx.world.embedder.borders(parent);
+            let [top, _, _, left] = cx.view_of(parent).borders(parent);
             corner(rect) + [left, top][axis]
         }
-        None => -cx.world.embedder.scroll()[axis],
+        None => -cx.view().scroll()[axis],
     };
     Ok((corner(own) - origin).round().into())
 }
@@ -401,7 +401,7 @@ pub const HTML_GEOMETRY: &[Member] = &[
 
 fn at_point(cx: &mut Cx) -> JsResult<Option<NodeId>> {
     let (root, x, y) = (cx.this_node()?, cx.double(0)?, cx.double(1)?);
-    let [width, height] = cx.world.embedder.viewport();
+    let [width, height] = cx.view().viewport();
     if cx.world.window_for(root).is_none() || x < 0.0 || y < 0.0 || x > width || y > height {
         return Ok(None);
     }

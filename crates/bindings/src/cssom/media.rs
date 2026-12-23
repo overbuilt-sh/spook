@@ -11,14 +11,15 @@ pub struct Query {
     media: String,
     /// Whether it matched when the page was last told.
     matched: Cell<bool>,
+    realm: u32,
 }
 
 impl State for Query {}
 
 pub fn match_media(cx: &mut Cx) -> JsResult {
     let media = spook_css::media_text(&cx.string(0)?);
-    let matched = Cell::new(cx.world.embedder.matches_media(&media));
-    let list = cx.create("MediaQueryList", Query { media, matched })?;
+    let matched = Cell::new(cx.view().matches_media(&media));
+    let list = cx.create("MediaQueryList", Query { media, matched, realm: cx.vm.current_realm() })?;
     cx.world.watchers.add_query(cx.vm, list);
     Ok(list)
 }
@@ -41,7 +42,7 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
     }),
     Get("matches", |cx| {
         let state = cx.state::<Query>()?;
-        Ok(cx.world.embedder.matches_media(&state.media).into())
+        Ok(cx.view().matches_media(&state.media).into())
     }),
     Method("addListener", 1, |cx| listen(cx, "addEventListener")),
     Method("removeListener", 1, |cx| listen(cx, "removeEventListener")),
@@ -51,10 +52,10 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
 /// Tells the page that its view has another size, was scrolled, or that
 /// media queries have other answers.
 pub fn view_changed(cx: &mut Cx) {
-    let window = cx.world.window(cx.vm);
-    let (resized, scrolled) = cx.world.watchers.take_view_change(&cx.world);
+    let window = cx.window();
+    let (resized, scrolled) = window.take_view_change();
     if resized {
-        events::fire(cx, window.global.into(), "resize", false, false);
+        events::fire(cx, window.this.into(), "resize", false, false);
     }
     if scrolled {
         events::fire_at(cx, window.document.get(), "scroll", true, false);
@@ -62,8 +63,9 @@ pub fn view_changed(cx: &mut Cx) {
     }
     for list in cx.world.watchers.queries() {
         cx.hold(&[list]);
-        let Some(state) = cx.state_of::<Query>(list) else { continue };
-        let matches = cx.world.embedder.matches_media(&state.media);
+        let state = cx.state_of::<Query>(list).filter(|state| state.realm == window.realm);
+        let Some(state) = state else { continue };
+        let matches = cx.view().matches_media(&state.media);
         if state.matched.replace(matches) != matches {
             let media = cx.vm.new_string(&state.media);
             let fields = [("media", media), ("matches", matches.into())];

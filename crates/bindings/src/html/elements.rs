@@ -1,7 +1,7 @@
 //! The interfaces of elements:
 //! <https://html.spec.whatwg.org/multipage/dom.html#elements-in-the-dom>
 
-use super::{activation, custom_elements, focus, forms, handlers};
+use super::{activation, custom_elements, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, view};
 use crate::dom::{collection, element, events, mutation, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
@@ -284,7 +284,7 @@ fn lines(cx: &mut Cx, like: NodeId, text: &str) -> NodeId {
 /// <https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute>
 fn inner_text(cx: &mut Cx) -> JsResult {
     let root = cx.this_node()?;
-    let style = |cx: &Cx, node, property: &str| cx.world.embedder.computed_value(node, None, property);
+    let style = |cx: &Cx, node, property: &str| cx.view_of(node).computed_value(node, None, property);
     if !super::is_shown(cx, root) || style(cx, root, "display").as_deref().is_none_or(|d| d == "none") {
         let text = cx.world.document.borrow().text_content(root);
         return cx.new_string(&text);
@@ -612,13 +612,13 @@ pub const TRACK: Interface = html(
 
 fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
     let node = cx.this_node()?;
-    Ok(super::loads::image_url(cx, node).map(|url| cx.world.embedder.picture(&url)))
+    Ok(super::loads::image_url(cx, node).map(|url| cx.view().picture(&url)))
 }
 
 /// An image's size as shown, as its attributes say, or its own.
 fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    if let Some(rect) = cx.world.embedder.boxes(node).first() {
+    if let Some(rect) = cx.view_of(node).boxes(node).first() {
         return Ok([rect.width, rect.height][axis].round().into());
     }
     let set =
@@ -740,8 +740,9 @@ pub const IFRAME: Interface = html(
         Reflect("height", "height", Str),
         REFERRER_POLICY,
         Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
-        Get("contentDocument", |_| Ok(Value::Null)),
-        Get("contentWindow", |_| Ok(Value::Null)),
+        Get("contentDocument", navigable::content_document),
+        Method("getSVGDocument", 0, navigable::content_document),
+        Get("contentWindow", navigable::content_window),
         Reflect("align", "align", Str),
         Reflect("scrolling", "scrolling", Str),
         Reflect("frameBorder", "frameborder", Str),
@@ -760,8 +761,8 @@ pub const FRAME: Interface = html(
         Reflect("frameBorder", "frameborder", Str),
         Reflect("longDesc", "longdesc", Url),
         Reflect("noResize", "noresize", Bool),
-        Get("contentDocument", |_| Ok(Value::Null)),
-        Get("contentWindow", |_| Ok(Value::Null)),
+        Get("contentDocument", navigable::content_document),
+        Get("contentWindow", navigable::content_window),
         Reflect("marginHeight", "marginheight", Str),
         Reflect("marginWidth", "marginwidth", Str),
     ],
@@ -981,7 +982,7 @@ pub fn details_toggled(cx: &mut Cx, node: NodeId, was: bool, is: bool) {
         return;
     }
     let Ok(target) = cx.wrap(node) else { return };
-    cx.world.queue(vec![target], move |cx, values| {
+    cx.queue(vec![target], move |cx, values| {
         let state = |cx: &mut Cx, open| cx.vm.new_string(if open { "open" } else { "closed" });
         let fields = [("oldState", state(cx, was)), ("newState", state(cx, is))];
         let event = events::create(cx, "ToggleEvent", "toggle", [false; 3], &fields);
@@ -1043,7 +1044,7 @@ fn close_dialog(cx: &mut Cx) -> JsResult {
         cx.set_cached("returnValue", value);
     }
     let target = cx.this;
-    cx.world.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "close", false, false));
+    cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "close", false, false));
     Ok(Value::Undefined)
 }
 
@@ -1069,11 +1070,11 @@ pub const SCRIPT: Interface = html(
                         e.extra.as_ref().is_some_and(|e| e.parser_inserted || e.already_started),
                     )
                 })?;
-                Ok((set || !(parsed || cx.world.scripts.in_order.borrow().contains(&node))).into())
+                Ok((set || !(parsed || cx.window().scripts.in_order.borrow().contains(&node))).into())
             },
             |cx| {
                 let node = cx.this_node()?;
-                cx.world.scripts.in_order.borrow_mut().insert(node);
+                cx.window().scripts.in_order.borrow_mut().insert(node);
                 super::reflect::set(cx, "async", Bool)
             },
         ),
@@ -1861,7 +1862,7 @@ pub const SVG_ELEMENT: Interface = interface("SVGElement")
 pub const SVG_GRAPHICS: Interface =
     interface("SVGGraphicsElement").extends("SVGElement").members(&[Method("getBBox", 0, |cx| {
         let node = cx.this_node()?;
-        let rect = view::union(&cx.world.embedder.boxes(node));
+        let rect = view::union(&cx.view_of(node).boxes(node));
         view::new_rect(cx, rect)
     })]);
 

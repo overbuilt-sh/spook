@@ -1,7 +1,8 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-location-interface>
 
+use super::navigable;
 use crate::dom::events;
-use crate::embedder::{Navigation, Request};
+use crate::embedder::{Mode, Navigation, Request};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
@@ -9,14 +10,14 @@ use spook_js::{JsResult, Value};
 use url::Url;
 
 pub fn object(cx: &mut Cx, window: &Window) -> JsResult {
-    let outer = std::mem::replace(&mut cx.this, window.global.into());
+    let outer = std::mem::replace(&mut cx.this, window.this.into());
     let location = cx.cached("location", |cx| cx.create("Location", ()));
     cx.this = outer;
     location
 }
 
 fn url(cx: &Cx) -> Url {
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     cx.world.info(document).url.borrow().clone()
 }
 
@@ -48,7 +49,7 @@ pub const LOCATION: Interface = interface("Location").members(&[
         |cx| part(cx, "href"),
         |cx| {
             let address = cx.string(0)?;
-            let window = cx.world.window(cx.vm);
+            let window = cx.window();
             go(cx, &window, &address, false)
         },
     ),
@@ -63,19 +64,32 @@ pub const LOCATION: Interface = interface("Location").members(&[
     part!("hash"),
     Method("assign", 1, |cx| {
         let address = cx.string(0)?;
-        let window = cx.world.window(cx.vm);
+        let window = cx.window();
         go(cx, &window, &address, false)
     }),
     Method("replace", 1, |cx| {
         let address = cx.string(0)?;
-        let window = cx.world.window(cx.vm);
+        let window = cx.window();
         go(cx, &window, &address, true)
     }),
     Method("reload", 0, |cx| {
-        cx.world.embedder.navigate(Navigation::Reload);
+        let window = cx.window();
+        if window.navigable.is_top() {
+            window.view.navigate(Navigation::Reload);
+        } else {
+            let request = Request::get(url(cx), cx.world.info(window.document.get()).client());
+            navigable::send(cx, &window.navigable, Request { mode: Mode::Navigate, ..request }, true);
+        }
         Ok(Value::Undefined)
     }),
-    crate::webidl::Member::Get("ancestorOrigins", |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+    crate::webidl::Member::Get("ancestorOrigins", |cx| {
+        let window = cx.window();
+        let around = std::iter::successors(window.navigable.parent.clone(), |n| n.parent.clone());
+        let origins: Vec<String> =
+            around.filter_map(|n| Some(n.window()?.origin.ascii_serialization())).collect();
+        let origins = origins.iter().map(|origin| cx.vm.new_string(origin)).collect();
+        Ok(cx.vm.new_array(origins).into())
+    }),
 ]);
 
 /// Goes to an address relative to the window's document.
@@ -87,61 +101,50 @@ pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResul
     Ok(Value::Undefined)
 }
 
-/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate>
+/// Whether two addresses only differ in their fragments.
+pub fn is_same_document(a: &Url, b: &Url) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.set_fragment(None);
+    b.set_fragment(None);
+    a == b
+}
+
+/// Goes to another part of this window's document:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid>
+pub fn go_to_fragment(cx: &mut Cx, url: Url, replace: bool) {
+    // Loading what is shown already gets no entry of its own.
+    let replace = replace || url == self::url(cx);
+    *cx.world.info(cx.window().document.get()).state.borrow_mut() = None;
+    cx.view().navigate(Navigation::SameDocument { url: url.clone(), replace, state: None });
+    moved(cx, url);
+}
+
+/// Goes to an address in the window whose script this is about.
 pub fn navigate(cx: &mut Cx, url: Url, replace: bool) {
-    if url.scheme() == "javascript" {
-        let source = url.as_str().strip_prefix("javascript:").unwrap_or("");
-        let source = percent_decode(source);
-        cx.world.queue(Vec::new(), move |cx, _| {
-            let result = cx.vm.run_script(&source, "javascript:");
-            cx.check(result);
-        });
-        return;
-    }
-    let current = self::url(cx);
-    let without_fragment = |url: &Url| {
-        let mut url = url.clone();
-        url.set_fragment(None);
-        url
-    };
-    if url.fragment().is_some() && without_fragment(&url) == without_fragment(&current) {
-        // Loading what is shown already gets no entry of its own.
-        let replace = replace || url == current;
-        *cx.world.info(cx.world.window(cx.vm).document.get()).state.borrow_mut() = None;
-        cx.world.embedder.navigate(Navigation::SameDocument { url: url.clone(), replace, state: None });
-        moved(cx, url);
-        return;
-    }
-    let mut request = Request::get(url, current);
-    request.mode = crate::embedder::Mode::Navigate;
-    // A page that goes elsewhere before it is loaded does not get an entry.
-    let is_loading = {
-        let document = cx.world.window(cx.vm).document.get();
-        cx.world.info(document).ready.get() != super::script::ReadyState::Complete
-    };
-    cx.world.embedder.navigate(Navigation::To { request, replace: replace || is_loading });
+    let navigable = cx.window().navigable.clone();
+    navigable::navigate(cx, &navigable, url, replace);
 }
 
 /// The document has another address now, which may differ in its fragment.
 pub fn moved(cx: &mut Cx, url: Url) {
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     let document = window.document.get();
     let old = cx.world.info(document).url.replace(url.clone());
     set_target(cx, &url);
     if old.fragment() != url.fragment() {
-        cx.world.queue(Vec::new(), move |cx, _| {
+        cx.queue(Vec::new(), move |cx, _| {
             let fields =
                 [("oldURL", cx.vm.new_string(old.as_str())), ("newURL", cx.vm.new_string(url.as_str()))];
             let event = events::create(cx, "HashChangeEvent", "hashchange", [false; 3], &fields);
-            let window = cx.world.window(cx.vm);
-            events::dispatch(cx, window.global.into(), event);
+            let window = cx.window();
+            events::dispatch(cx, window.this.into(), event);
         });
     }
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>
 fn set_target(cx: &Cx, url: &Url) {
-    let root = cx.world.window(cx.vm).document.get();
+    let root = cx.window().document.get();
     let mut document = cx.world.document.borrow_mut();
     let target = url.fragment().filter(|f| !f.is_empty()).and_then(|fragment| {
         document

@@ -426,6 +426,7 @@ impl<'a> Canvas<'a> {
                     add(*rect, 1.0);
                     count += 1;
                 }
+                DisplayItem::Embedded(..) => {}
                 DisplayItem::Pop => {
                     transforms.pop();
                     if transforms.is_empty() {

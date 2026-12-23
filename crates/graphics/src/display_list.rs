@@ -168,6 +168,9 @@ pub enum DisplayItem {
         filters: Rc<[Filter<f32>]>,
         own: usize,
     },
+    /// The place of another document, by a number and its rectangle. Nothing is
+    /// drawn unless that is put here.
+    Embedded(u64, [f32; 4]),
     /// Applies a transform to the coordinates that follow.
     PushTransform([f32; 6]),
     /// Stops scrolling what follows with the page.

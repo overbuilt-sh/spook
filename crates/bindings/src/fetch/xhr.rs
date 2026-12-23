@@ -227,7 +227,7 @@ fn open(cx: &mut Cx) -> JsResult {
     if headers::is_forbidden_method(&method) {
         return cx.throw("SecurityError", "The method is not allowed");
     }
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     let Some(mut url) = cx.world.resolve(document, &address) else {
         return cx.throw("SyntaxError", "The address is not valid");
     };
@@ -275,8 +275,8 @@ fn send(cx: &mut Cx) -> JsResult {
     let xhr = cx.state::<Xhr>()?;
     let url = xhr.url.borrow().clone();
     let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get()) else { return wrong_state(cx) };
-    let document = cx.world.window(cx.vm).document.get();
-    let client = cx.world.info(document).url.borrow().clone();
+    let document = cx.window().document.get();
+    let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
     request.method.clone_from(&xhr.method.borrow());
     request.headers.clone_from(&xhr.headers.borrow());
@@ -324,7 +324,7 @@ fn send(cx: &mut Cx) -> JsResult {
     if xhr.state.get() != 1 || !xhr.sent.get() {
         return Ok(Value::Undefined);
     }
-    let id = cx.world.request(request, vec![this], false, move |cx, values, result| {
+    let id = cx.request(request, vec![this], false, move |cx, values, result| {
         let Some(xhr) = cx.state_of::<Xhr>(values[0]) else { return };
         if !xhr.sent.get() || xhr.request.take().is_none() {
             return;

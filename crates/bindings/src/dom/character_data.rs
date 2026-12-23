@@ -61,7 +61,7 @@ fn replace(cx: &mut Cx, node: NodeId, offset: u32, count: u32, data: &str) -> Js
 
 /// The document that nodes made by constructors belong to.
 fn construct(cx: &mut Cx, data: NodeData) -> JsResult {
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     let node = mutation::create_in(cx, document, data);
     let prototype = cx.new_prototype(cx.constructed_interface())?;
     let (world, id) = (cx.world.clone(), cx.constructed_interface());

@@ -3,6 +3,7 @@
 pub mod activation;
 pub mod canvas;
 pub mod console;
+pub mod cross_origin;
 pub mod custom_elements;
 pub mod dataset;
 pub mod elements;
@@ -16,7 +17,9 @@ pub mod history;
 pub mod input;
 pub mod loads;
 pub mod location;
+pub mod markup;
 pub mod messaging;
+pub mod navigable;
 pub mod navigator;
 pub mod parsing;
 pub mod reflect;
@@ -49,6 +52,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_changed(cx, node),
+        "iframe" | "frame" => navigable::connected(cx, node),
         _ => {}
     }
 }
@@ -59,8 +63,10 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
-    if matches!(html_name(cx, node).as_str(), "link" | "style") {
-        cx.world.embedder.sheets_changed();
+    match html_name(cx, node).as_str() {
+        "link" | "style" => cx.view_of(node).sheets_changed(),
+        "iframe" | "frame" => navigable::disconnected(cx, node),
+        _ => {}
     }
 }
 
@@ -95,6 +101,12 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         ("link", "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media" | "type") => loads::style_changed(cx, node),
         ("img", "src" | "srcset") => loads::image_changed(cx, node),
+        ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
+        ("iframe" | "frame", "name") => {
+            if let Some(navigable) = cx.world.navigable_in(node) {
+                new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());
+            }
+        }
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         _ => {}

@@ -23,6 +23,19 @@ the same, with everything a script put on it. So:
 We decided against reference counts between the two sides, as they cannot free cycles, and against keeping nodes in
 the JavaScript heap, as pages without scripts should not need a runtime.
 
+## Windows inside of windows
+
+All windows of a page share one runtime, one `World` and one arena, as scripts of the same origin use each other's
+objects freely. Each window has its own realm, document, parser, tasks and requests, and the engine has a view for it.
+
+- **A `Navigable` is the place, a `Window` what is shown there.** The place stays when it goes to another document. The
+  old window closes: its tasks and requests are dropped, and the rest lives as long as a script can reach it.
+- **Another origin only gets a proxy.** The few members that the specification allows are in `html/cross_origin.rs`;
+  everything else throws there. No function may hand out a window's real object without asking for the origin, which
+  is what `Navigable::value` does.
+- **No separate processes.** Pages of other origins are kept apart by these checks and by safe Rust, not by the
+  system. That is weaker than what big browsers do, and may change.
+
 ## Interfaces are tables
 
 Every interface is a constant table of its members, written like the specification's IDL. One installer makes the

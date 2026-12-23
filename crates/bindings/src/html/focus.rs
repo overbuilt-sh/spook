@@ -13,6 +13,14 @@ pub fn active_in(cx: &Cx, document: NodeId) -> Option<NodeId> {
         return Some(events::retarget(cx, node, Some(document)));
     }
     cx.world.window_for(document)?;
+    // The element that shows the document with the focus.
+    let mut inside = cx.world.document.borrow().interaction().focused;
+    while let Some(node) = inside {
+        inside = cx.world.window_for(node).and_then(|w| w.navigable.container);
+        if let Some(container) = inside.filter(|n| cx.world.document.borrow().owner(*n) == document) {
+            return Some(container);
+        }
+    }
     let tree = cx.world.document.borrow();
     crate::dom::document::body(&tree, document)
         .or_else(|| crate::dom::document::root_element(&tree, document))
@@ -71,9 +79,9 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
     };
     super::is_shown(cx, node)
         && around.iter().all(|n| {
-            cx.world.embedder.computed_value(*n, None, "display").is_some_and(|display| display != "none")
+            cx.view_of(*n).computed_value(*n, None, "display").is_some_and(|display| display != "none")
         })
-        && cx.world.embedder.computed_value(node, None, "visibility").is_some_and(|v| v == "visible")
+        && cx.view_of(node).computed_value(node, None, "visibility").is_some_and(|v| v == "visible")
 }
 
 /// The element that gets the focus if this one is asked to: itself, or one in
@@ -99,7 +107,7 @@ pub fn focus(cx: &mut Cx) -> JsResult {
         let visible = is_text || was_visible.focused.is_none() || was_visible.focus_visible;
         set(cx, Some(node), visible);
         if !stays {
-            cx.world.embedder.reveal(node);
+            cx.view_of(node).reveal(node);
         }
     }
     Ok(Value::Undefined)
@@ -129,7 +137,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
     let send = |cx: &mut Cx, target: Option<Value>, related: Option<Value>, kinds: [(&str, bool); 2]| {
         let Some(target) = target else { return };
         for (kind, bubbles) in kinds {
-            let view = cx.world.window(cx.vm).global.into();
+            let view = cx.window().this.into();
             let fields = [("relatedTarget", related.unwrap_or(Value::Null)), ("view", view)];
             let event = events::create(cx, "FocusEvent", kind, [bubbles, false, true], &fields);
             events::dispatch(cx, target, event);
@@ -169,7 +177,7 @@ pub fn removing(cx: &mut Cx, node: NodeId) {
 /// The element that the tab key goes to:
 /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation>
 pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     let mut stops: Vec<(i32, NodeId)> = {
         let document = cx.world.document.borrow();
         let all = document.shadow_including_descendants(window.document.get());

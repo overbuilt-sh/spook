@@ -39,6 +39,7 @@ pub struct Page {
     rasterizer: Rasterizer,
     viewport: Viewport,
     scale: f32,
+    opens_windows: bool,
 
     shown: Shown,
     /// What to draw until the new document has something to show.
@@ -167,6 +168,7 @@ impl Page {
             rasterizer: Rasterizer::default(),
             viewport,
             scale: 1.0,
+            opens_windows: false,
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,
@@ -196,6 +198,13 @@ impl Page {
         page.set_scale(self.scale);
         page.signal.set_host(self.signal.host());
         page
+    }
+
+    /// Lets scripts open windows. Nobody sees them, so this is for hosts that
+    /// have no screen; elsewhere the page itself goes to what it would open.
+    pub fn set_opens_windows(&mut self, opens_windows: bool) {
+        self.opens_windows = opens_windows;
+        self.shown.view.opens_windows.set(opens_windows);
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -543,6 +552,7 @@ impl Page {
                     Origin { referrer, content_type, encoding, last_modified, state, ..origin(url.as_ref()) };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
                 view.is_parsing.set(true);
+                view.opens_windows.set(self.opens_windows);
                 let mut shown = Shown::new(id, view, goal);
                 shown.start_scripts(origin, Some(&markup));
                 // It is blank at first.
@@ -664,27 +674,28 @@ impl Page {
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
         let href = self.around(x, y, |e| e.attr("href").filter(|_| e.name == "a").map(str::to_owned))?;
-        loader::resolve(self.shown.view.base().as_ref(), &href)
+        loader::resolve(self.shown.view.view_at(x, y).0.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.
     fn around<T>(&self, x: f32, y: f32, find: impl Fn(&spook_dom::Element) -> Option<T>) -> Option<T> {
-        let hit = self.shown.view.hit(x, y)?;
+        let (view, x, y) = self.shown.view.view_at(x, y);
+        let hit = view.hit(x, y)?;
         let document = self.shown.view.document.borrow();
         std::iter::once(hit).chain(document.ancestors(hit)).find_map(|n| find(document.element(n)?))
     }
 
     pub fn cursor_at(&self, x: f32, y: f32) -> MouseCursor {
-        self.shown.view.cursor(x, y)
+        let (view, x, y) = self.shown.view.view_at(x, y);
+        view.cursor(x, y)
     }
 
     /// The text control at a point, and where in its text that is.
     fn text_at(&self, x: f32, y: f32) -> Option<u32> {
-        let document = self.shown.view.document.borrow();
-        let node = self.shown.view.hit(x, y)?;
-        document.element(node).filter(|element| element.is_text_control())?;
-        drop(document);
-        self.shown.view.text_offset(node, x, y)
+        let (view, x, y) = self.shown.view.view_at(x, y);
+        let node = view.hit(x, y)?;
+        view.document.borrow().element(node).filter(|element| element.is_text_control())?;
+        view.text_offset(node, x, y)
     }
 
     /// Presses and releases the mouse, and follows the link at a point, if
@@ -755,6 +766,12 @@ impl Page {
                 return false;
             }
         }
+        // What is inside goes first, until it is at its end.
+        let (inside, ..) = self.shown.view.view_at(x, y);
+        if !Rc::ptr_eq(&inside, &self.shown.view) && inside.scroll_by(by[1]) {
+            self.signal.wake();
+            return true;
+        }
         self.scroll_by(by[1])
     }
 
@@ -813,7 +830,9 @@ impl Page {
         };
         let painting = &frame.painting;
         let offset = [0.0, scroll];
-        let (list, background) = (&painting.list, painting.background);
+        let whole =
+            (self.previous.is_none() && self.shown.view.has_embedded()).then(|| self.shown.view.drawing());
+        let (list, background) = (whole.as_ref().unwrap_or(&painting.list), painting.background);
         self.rasterizer.draw(list, &self.fonts, background, pixels, width, height, scale, offset)
     }
 }

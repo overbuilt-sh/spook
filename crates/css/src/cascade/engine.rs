@@ -212,7 +212,7 @@ impl StyleEngine {
     }
 
     /// Computes the style of every element in `document`.
-    pub fn style(&self, document: &Document, viewport: Viewport, units: FontUnits) -> StyleMap {
+    pub fn style(&self, document: &Document, root: NodeId, viewport: Viewport, units: FontUnits) -> StyleMap {
         let active: Vec<bool> =
             self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect();
         let context = Context {
@@ -224,15 +224,15 @@ impl StyleEngine {
         };
         let mut styles = StyleMap::new();
         let initial = Rc::new(ComputedStyle::default());
-        let mut root: Option<Rc<ComputedStyle>> = None;
+        let mut top: Option<Rc<ComputedStyle>> = None;
         // Tree order guarantees that a parent is styled before its children.
-        for id in document.descendants(document.root()) {
+        for id in document.descendants(root) {
             if document.element(id).is_none() {
                 continue;
             }
             let parent = document.parent(id).and_then(|p| styles.get(&p)).unwrap_or(&initial);
-            let style = Rc::new(self.style_element(&context, id, parent, root.as_deref()));
-            root.get_or_insert_with(|| style.clone());
+            let style = Rc::new(self.style_element(&context, id, parent, top.as_deref()));
+            top.get_or_insert_with(|| style.clone());
             styles.insert(id, style);
         }
         styles

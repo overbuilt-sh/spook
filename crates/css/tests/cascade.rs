@@ -13,7 +13,7 @@ fn find(doc: &Document, id: &str) -> NodeId {
 /// Styles `html` with `css` and returns the style of `#t`.
 fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
-    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, VIEWPORT, &|font, _| font.size / 2.0)
+    StyleEngine::new([&parse_stylesheet(css)]).style(&doc, doc.root(), VIEWPORT, &|font, _| font.size / 2.0)
         [&find(&doc, "t")]
         .clone()
 }
@@ -335,7 +335,7 @@ fn imports_come_first() {
 fn addresses_are_relative_to_their_style_sheet() {
     let sheet = parse_stylesheet_at("#t{list-style:url(a.png)}", &|address| Some(format!("x/{address}")));
     let doc = spook_html::parse("<p id=t>");
-    let styles = StyleEngine::new([&sheet]).style(&doc, VIEWPORT, &|font, _| font.size);
+    let styles = StyleEngine::new([&sheet]).style(&doc, doc.root(), VIEWPORT, &|font, _| font.size);
     assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
 }
 

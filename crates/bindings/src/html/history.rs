@@ -9,7 +9,7 @@ use spook_js::{JsResult, Value};
 use url::Url;
 
 pub const HISTORY: Interface = interface("History").members(&[
-    Get("length", |cx| Ok(cx.world.embedder.history_length().into())),
+    Get("length", |cx| Ok(cx.view().history_length().into())),
     Attr(
         "scrollRestoration",
         |cx| cx.cached("scrollRestoration", |cx| cx.new_string("auto")),
@@ -25,22 +25,22 @@ pub const HISTORY: Interface = interface("History").members(&[
     // The same object until the entry changes.
     Get("state", |cx| {
         cx.cached("state", |cx| {
-            let document = cx.world.window(cx.vm).document.get();
+            let document = cx.window().document.get();
             let state = cx.world.info(document).state.borrow().clone();
             state.map_or(Ok(Value::Null), |state| structured_clone::load(cx, &state))
         })
     }),
     Method("go", 0, |cx| {
         let delta = cx.long(0)?;
-        cx.world.embedder.navigate(if delta == 0 { Navigation::Reload } else { Navigation::Traverse(delta) });
+        cx.view().navigate(if delta == 0 { Navigation::Reload } else { Navigation::Traverse(delta) });
         Ok(Value::Undefined)
     }),
     Method("back", 0, |cx| {
-        cx.world.embedder.navigate(Navigation::Traverse(-1));
+        cx.view().navigate(Navigation::Traverse(-1));
         Ok(Value::Undefined)
     }),
     Method("forward", 0, |cx| {
-        cx.world.embedder.navigate(Navigation::Traverse(1));
+        cx.view().navigate(Navigation::Traverse(1));
         Ok(Value::Undefined)
     }),
     Method("pushState", 2, |cx| change(cx, false)),
@@ -50,7 +50,7 @@ pub const HISTORY: Interface = interface("History").members(&[
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
 fn change(cx: &mut Cx, replace: bool) -> JsResult {
     let state = structured_clone::store(cx, cx.arg(0), &[])?;
-    let document = cx.world.window(cx.vm).document.get();
+    let document = cx.window().document.get();
     let current = cx.world.info(document).url.borrow().clone();
     let mut url = current.clone();
     if let Some(address) = cx.nullable_string(2)?
@@ -66,7 +66,7 @@ fn change(cx: &mut Cx, replace: bool) -> JsResult {
     *cx.world.info(document).state.borrow_mut() = Some(state.clone());
     *cx.world.info(document).url.borrow_mut() = url.clone();
     forget_state(cx);
-    cx.world.embedder.navigate(Navigation::SameDocument { url, replace, state: Some(state) });
+    cx.view().navigate(Navigation::SameDocument { url, replace, state: Some(state) });
     Ok(Value::Undefined)
 }
 
@@ -83,7 +83,7 @@ fn can_become(from: &Url, to: &Url) -> bool {
 }
 
 fn forget_state(cx: &mut Cx) {
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     let cache = window.platform.cache.borrow();
     let history = cache.iter().find(|(name, _)| *name == "history").map(|(_, v)| *v);
     if let Some(platform) = history.and_then(|history| cx.world.platform(cx.vm, history)) {
@@ -93,18 +93,18 @@ fn forget_state(cx: &mut Cx) {
 
 /// The current entry changed to another one of the same document.
 pub fn traversed(cx: &mut Cx, url: Url, state: Option<State>) {
-    let window = cx.world.window(cx.vm);
+    let window = cx.window();
     let document = window.document.get();
     *cx.world.info(document).state.borrow_mut() = state.clone();
     forget_state(cx);
     // Handlers of `popstate` already see the new address.
     location::moved(cx, url);
-    let outer = std::mem::replace(&mut cx.this, window.global.into());
+    let outer = std::mem::replace(&mut cx.this, window.this.into());
     let history = cx.cached("history", |cx| cx.create("History", ())).unwrap_or_default();
     cx.this = history;
     let key = cx.vm.key("state");
     let value = cx.vm.get_value(history, key).unwrap_or(Value::Null);
     cx.this = outer;
     let event = events::create(cx, "PopStateEvent", "popstate", [false; 3], &[("state", value)]);
-    events::dispatch(cx, window.global.into(), event);
+    events::dispatch(cx, window.this.into(), event);
 }
