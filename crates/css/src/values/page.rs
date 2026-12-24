@@ -224,6 +224,23 @@ impl MarginBox {
         ("left-top", Self::LeftTop),
     ];
 
+    /// <https://drafts.csswg.org/css-page-3/#margin-text-alignment>
+    pub fn usual_alignment(self) -> &'static str {
+        match self {
+            Self::TopLeftCorner | Self::BottomLeftCorner | Self::TopRight | Self::BottomRight => {
+                "text-align: right; vertical-align: middle"
+            }
+            Self::TopRightCorner | Self::BottomRightCorner | Self::TopLeft | Self::BottomLeft => {
+                "text-align: left; vertical-align: middle"
+            }
+            Self::TopCenter | Self::BottomCenter | Self::LeftMiddle | Self::RightMiddle => {
+                "text-align: center; vertical-align: middle"
+            }
+            Self::LeftTop | Self::RightTop => "text-align: center; vertical-align: top",
+            Self::LeftBottom | Self::RightBottom => "text-align: center; vertical-align: bottom",
+        }
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.iter().find(|(other, _)| name.eq_ignore_ascii_case(other)).map(|(_, found)| *found)
     }

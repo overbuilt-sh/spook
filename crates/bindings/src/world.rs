@@ -707,6 +707,7 @@ impl World {
             for id in std::iter::once(root).chain(document.descendants(root)) {
                 if let Some(object) = wrappers.get(&id) {
                     tracer.object(*object);
+                    self.reactions.trace_node(id, tracer);
                 }
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
@@ -793,12 +794,16 @@ impl World {
             result
         });
         if outermost {
+            let ran_out = vm.take_ran_out();
+            let place = vm.take_stopped_at().filter(|place| !place.is_empty());
+            let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+            let tell =
+                |why| self.embedder.console("error", &format!("A script was stopped because {why}{place}"));
             if self.is_late() {
                 self.stops.set(self.stops.get() + 1);
-                let place = vm.take_stopped_at().filter(|place| !place.is_empty());
-                let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
-                self.embedder
-                    .console("error", &format!("A script was stopped because it took too long{place}"));
+                tell("it took too long");
+            } else if ran_out {
+                tell("the page uses too much memory");
             }
             self.deadline.set(None);
         }
@@ -968,10 +973,10 @@ impl World {
         self.run_for(vm, window.as_ref(), &values, |cx| done(cx, &values, result));
     }
 
-    /// Runs what is due: tasks, and timers whose time has come. Returns when
-    /// to come back, if anything is left.
-    pub fn run(self: &Rc<Self>, vm: &mut Vm, budget: Duration) -> Option<Duration> {
-        let end = Instant::now() + budget;
+    /// Runs what is due: tasks, and timers whose time has come. Asks after each
+    /// whether that is enough for now. Returns when to come back, if anything is
+    /// left.
+    pub fn run(self: &Rc<Self>, vm: &mut Vm, is_enough: impl Fn() -> bool) -> Option<Duration> {
         loop {
             for letter in self.post.take() {
                 letter(self, vm);
@@ -1006,9 +1011,20 @@ impl World {
                 let idle = self.idle.next(self).map(|wait| Duration::from_secs_f64(wait / 1000.0));
                 return timer.into_iter().chain(timeout).chain(idle).min();
             }
-            if Instant::now() > end {
+            if is_enough() {
                 return Some(Duration::ZERO);
             }
+        }
+    }
+
+    /// Tells documents that somebody can see them now, or nobody anymore:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#page-visibility>
+    pub fn visibility_changed(&self) {
+        for window in self.open_windows() {
+            let document = window.document.get();
+            self.queue_for(Some(&window), Vec::new(), move |cx, _| {
+                crate::dom::events::fire_at(cx, document, "visibilitychange", true, false);
+            });
         }
     }
 

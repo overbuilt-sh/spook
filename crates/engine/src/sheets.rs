@@ -6,7 +6,7 @@ use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
 use spook_css::font::FontFace;
 use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
-use spook_dom::{Document, NodeData, NodeId};
+use spook_dom::{Document, Namespace, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Request, Response, ResponseKind, Url};
@@ -146,8 +146,9 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
     found.extend(before);
     for node in nodes {
         let Some(element) = document.element(node) else { continue };
+        let is_style = matches!(element.namespace, Namespace::Html | Namespace::Svg) && is_css(element);
         let content = match element.name.as_str() {
-            "style" if is_css(element) => Some(Content::Inline(document.text_content(node))),
+            "style" if is_style => Some(Content::Inline(document.text_content(node))),
             "link" if is_external(element) => {
                 element.attr("href").and_then(|href| resolve(base, href)).map(Content::External)
             }

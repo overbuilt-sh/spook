@@ -137,10 +137,10 @@ pub struct Heap {
     atom_table: FastMap<JsString, Atom>,
     /// `Symbol.for` symbols.
     pub registry: FastMap<JsString, Atom>,
-    /// Shapes without properties, by prototype and whether they are for exotic
-    /// objects. Those never share shapes with others, so what is remembered
-    /// about a shape never applies to them.
-    root_shapes: FastMap<(Option<ObjectId>, bool), ShapeId>,
+    /// Shapes without properties, by prototype and rules. Objects with other
+    /// rules never share shapes, so what is remembered about a shape never
+    /// applies to the wrong ones.
+    root_shapes: FastMap<(Option<ObjectId>, Rules), ShapeId>,
     /// Some of these again, without an exotic one, where a new object finds them faster.
     recent_roots: [Option<(ObjectId, ShapeId)>; 16],
     /// Shapes that new functions start with, by what properties they have.
@@ -403,12 +403,12 @@ impl Heap {
 
     // Objects.
 
-    pub fn root_shape(&mut self, prototype: Option<ObjectId>, exotic: bool) -> ShapeId {
-        if let Some(shape) = self.root_shapes.get(&(prototype, exotic)) {
+    pub fn root_shape(&mut self, prototype: Option<ObjectId>, rules: Rules) -> ShapeId {
+        if let Some(shape) = self.root_shapes.get(&(prototype, rules)) {
             return *shape;
         }
         let shape = self.shapes.insert(Shape::new(prototype));
-        self.root_shapes.insert((prototype, exotic), shape);
+        self.root_shapes.insert((prototype, rules), shape);
         if let Some(id) = prototype {
             self.objects[id].is_prototype = true;
         }
@@ -421,20 +421,20 @@ impl Heap {
 
     /// Creates an object with room for its properties.
     pub fn new_object_with(&mut self, prototype: Option<ObjectId>, kind: Kind, slots: Slots) -> ObjectId {
-        let is_exotic = kind.is_exotic();
+        let rules = kind.rules();
         let shape = match prototype {
-            Some(prototype) if !is_exotic => {
+            Some(prototype) if rules == Rules::Usual => {
                 let place = prototype.index() % self.recent_roots.len();
                 match self.recent_roots[place] {
                     Some((known, shape)) if known == prototype => shape,
                     _ => {
-                        let shape = self.root_shape(Some(prototype), false);
+                        let shape = self.root_shape(Some(prototype), rules);
                         self.recent_roots[place] = Some((prototype, shape));
                         shape
                     }
                 }
             }
-            _ => self.root_shape(prototype, is_exotic),
+            _ => self.root_shape(prototype, rules),
         };
         self.insert_object(shape, kind, |object| object.slots = slots)
     }
@@ -524,7 +524,7 @@ impl Heap {
             self.objects[prototype].is_prototype = true;
         }
         let shape = if self.shapes[old].entries.is_empty() {
-            self.root_shape(prototype, self.objects[id].is_exotic())
+            self.root_shape(prototype, self.objects[id].kind.rules())
         } else {
             let shape = self.own_shape(id);
             self.shapes[shape].prototype = prototype;

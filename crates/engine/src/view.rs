@@ -723,15 +723,19 @@ impl View {
 
     /// Identifies what there is to see. A frame only changes along with it.
     pub fn stamp(&self) -> Stamp {
+        self.stamp_at(self.current_viewport())
+    }
+
+    fn stamp_at(&self, viewport: Viewport) -> Stamp {
         let document = self.document.borrow();
         let (sheets, images) = (self.sheets.borrow().generation, self.images.borrow().generation);
         let images = images + self.images.borrow().moves;
         let loaded = [images, self.web_fonts.borrow().generation];
-        let viewport = self.current_viewport();
         let mut inside = DefaultHasher::new();
         self.selection().hash(&mut inside);
         for child in self.children() {
-            let (_, sheets, loaded, drawings, .., inner) = child.stamp();
+            // Its size follows from this document, and only a layout knows it.
+            let (_, sheets, loaded, drawings, .., inner) = child.stamp_at(viewport);
             (sheets, loaded, drawings, inner).hash(&mut inside);
         }
         let drawings = [self.drawings.get() + self.motion.version(), self.scrolls.get()];
@@ -1043,6 +1047,21 @@ impl View {
         *self.frame.borrow_mut() = aside.frame;
         aside.laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         *self.laid.borrow_mut() = Some(aside.laid);
+    }
+
+    /// Forgets the boxes of this and of all documents inside, and how to draw
+    /// them. Whoever asks for some of that gets it made from nothing.
+    pub fn drop_boxes(&self) {
+        self.frame.take();
+        self.drawing.take();
+        if self.laid.take().is_some() {
+            self.boxes.take();
+            self.instances.clear();
+            let is_used = self.flow_pictures.take().is_used;
+            self.flow_pictures.borrow_mut().is_used = is_used;
+            self.pending.replace(Pending { all: true, moves: true, ..Pending::default() });
+        }
+        self.children().iter().for_each(|child| child.drop_boxes());
     }
 
     /// The boxes and how to draw them.
@@ -3051,6 +3070,7 @@ impl Embedder for View {
 mod tests {
     use crate::Page;
     use std::cell::Cell;
+    use std::sync::Arc;
 
     thread_local! {
         /// How often a document was asked for its viewport.
@@ -3086,6 +3106,43 @@ mod tests {
         // Those that ask can prepare the page for paper.
         let listen = "matchMedia('print').onchange = e => heard.push(e.matches, high())";
         assert_eq!(laid_for_print(listen).1, "20 true,70");
+    }
+
+    #[test]
+    fn dropped_boxes_come_back() {
+        let html =
+            "<style>p{height:20px} #s{height:50px;overflow:auto}</style><p>a<div id=s><p>b<p>c<p>d</div>
+            <iframe srcdoc='<p>inside'></iframe><div style='height:3000px'></div>
+            <script>const s = document.querySelector('#s');
+            const state = () => [s.scrollTop, scrollY, s.offsetTop].join()</script>";
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(html, None);
+        page.wait();
+        page.evaluate("s.scrollTop = 30; scrollTo(0, 100)").unwrap();
+        page.wait();
+        let draw = |page: &mut Page| {
+            let mut pixels = vec![0; 800 * 600 * 4];
+            assert!(page.render(&mut pixels, 800, 600, 1.0));
+            pixels
+        };
+        let (seen, state) = (draw(&mut page), page.evaluate("state()").unwrap());
+        assert!(state.starts_with("30,100,"), "{state}");
+        let list = Arc::downgrade(&page.scene(1.0).list);
+        page.drop_boxes();
+        assert!(list.upgrade().is_none(), "somebody still has the drawing");
+        // Nobody needs them while nothing happens.
+        let before = LAID.get();
+        page.poll();
+        page.drop_boxes();
+        assert_eq!(LAID.get(), before);
+        assert!(page.needs_drawing());
+        assert_eq!(page.evaluate("state()").unwrap(), state);
+        assert!(draw(&mut page) == seen);
+        // What changes in the meantime is there too.
+        page.drop_boxes();
+        page.evaluate("document.querySelector('p').style.height = '40px'").unwrap();
+        page.drop_boxes();
+        assert_ne!(page.evaluate("state()").unwrap(), state);
     }
 
     /// How often that is to draw this many frames in each other, and to draw

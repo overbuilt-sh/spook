@@ -2175,6 +2175,8 @@ fn picture_spaces() {
     go(&mut browser, welcome, "Hello from Spook");
     new_space(&mut browser, "Studio and the like");
     browser.switch_to(FIRST + 1);
+    // The mouse is somewhere over the page.
+    browser.mouse_moved(230.0, 300.0, Modifiers::default());
     save(&mut browser, "space-closed");
     let (x, y) = find(&mut browser, "spaces");
     browser.mouse_moved(x + 8.0, y + 8.0, Modifiers::default());

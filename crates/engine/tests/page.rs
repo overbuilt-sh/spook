@@ -1850,6 +1850,33 @@ fn pages_are_printed() {
     assert_eq!(page.evaluate("sizes + ' ' + innerWidth").unwrap(), "0 200");
 }
 
+#[test]
+fn margins_of_printed_pages_have_boxes() {
+    let html = "<style>@page{size:200px 100px;margin:20px;
+            @top-left{content:'';background:red;width:10px;height:10px}
+            @bottom-center{content:counter(page) '/' counter(pages);background:lime}
+            @left-middle{content:'';background:blue;margin-right:-10px;z-index:-1}
+            @right-middle{content:'';background:blue;margin-left:-10px}
+            @top-right{background:red}}
+        body{margin:0} p{margin:0;height:60px;background:yellow}</style><p></p><p></p>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    let mut rasterizer = page.rasterizer();
+    let sheets = page.print([200.0, 100.0]);
+    assert_eq!(sheets.len(), 2);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    let scene = spook_engine::Scene::new(sheets[1].list.clone(), spook_css::Color::WHITE, [0.0; 2]);
+    assert!(rasterizer.draw(&scene, &mut pixels, 200, 100, 1.0));
+    let at = |x: usize, y: usize| [0, 1, 2].map(|part| pixels[(y * 200 + x) * 4 + part]);
+    // Centered in the height of the margin, at the start of the side.
+    assert_eq!((at(25, 10), at(35, 10), at(25, 2)), ([255, 0, 0], [255; 3], [255; 3]));
+    assert_eq!((at(30, 90), at(170, 10)), ([0, 255, 0], [255; 3]));
+    // One is behind the content of the page, and the other above.
+    assert_eq!((at(10, 50), at(25, 50)), ([0, 0, 255], [255, 255, 0]));
+    assert_eq!((at(190, 50), at(175, 50)), ([0, 0, 255], [0, 0, 255]));
+}
+
 /// The page stays usable while a picture loads that only shows on paper.
 #[test]
 fn printing_does_not_keep_the_page_waiting() {

@@ -62,7 +62,7 @@ pub mod websocket_stream;
 use crate::dom::shadow;
 use crate::embedder::{ReferrerPolicy, credentials};
 use crate::webidl::Cx;
-use spook_dom::{Namespace, NodeData, NodeId};
+use spook_dom::{Element, Namespace, NodeData, NodeId};
 
 /// The name of an HTML element, or an empty string for other nodes.
 pub fn html_name(cx: &Cx, node: NodeId) -> String {
@@ -71,9 +71,15 @@ pub fn html_name(cx: &Cx, node: NodeId) -> String {
     element.map(|e| e.name.clone()).unwrap_or_default()
 }
 
-/// The same, but SVG has scripts too.
-fn name_with_scripts(cx: &Cx, node: NodeId) -> String {
-    if script::is_svg(cx, node) { "script".to_owned() } else { html_name(cx, node) }
+/// The same, but SVG has scripts and style sheets too.
+fn shared_name(cx: &Cx, node: NodeId) -> String {
+    let document = cx.world.document.borrow();
+    let is_shared = |element: &&Element| match element.namespace {
+        Namespace::Html => true,
+        Namespace::Svg => matches!(element.name.as_str(), "script" | "style"),
+        _ => false,
+    };
+    document.element(node).filter(is_shared).map(|element| element.name.clone()).unwrap_or_default()
 }
 
 fn is_image(cx: &Cx, node: NodeId) -> bool {
@@ -95,7 +101,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
     autofocus::connected(cx, node);
-    match name_with_scripts(cx, node).as_str() {
+    match shared_name(cx, node).as_str() {
         "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
             loads::image_changed(cx, node)
@@ -132,7 +138,7 @@ fn sheet_instruction(cx: &Cx, node: NodeId) {
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
-    match html_name(cx, node).as_str() {
+    match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
         "iframe" | "frame" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
@@ -144,7 +150,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
 
 /// The children of a node changed, or the text of one.
 pub fn children_changed(cx: &mut Cx, node: NodeId) {
-    match name_with_scripts(cx, node).as_str() {
+    match shared_name(cx, node).as_str() {
         "script" => {
             let is_parsing = {
                 let mut document = cx.world.document.borrow_mut();
@@ -172,7 +178,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         return;
     }
     policy::attribute_changed(cx, node, name, new);
-    let element = name_with_scripts(cx, node);
+    let element = shared_name(cx, node);
     match (element.as_str(), name) {
         ("script", "src" | "href") => {
             let connected = cx.world.document.borrow().is_connected(node);

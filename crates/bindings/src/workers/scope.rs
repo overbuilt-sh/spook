@@ -78,6 +78,12 @@ impl Drop for Ending {
 }
 
 /// The thread of a worker.
+/// Whether this much time has passed since now.
+fn limit(time: Duration) -> impl Fn() -> bool {
+    let start = Instant::now();
+    move || start.elapsed() > time
+}
+
 pub fn run(mut plan: Plan) {
     let (post, parent) = (plan.post.clone(), plan.parent.clone());
     let _ending = Ending { post: post.clone(), parent: parent.clone(), commons: plan.commons.clone() };
@@ -108,7 +114,7 @@ pub fn run(mut plan: Plan) {
         if is_service && left.is_none() {
             break;
         }
-        let mut next = world.run(&mut vm, TURN);
+        let mut next = world.run(&mut vm, limit(TURN));
         if world.is_closing() {
             break;
         }

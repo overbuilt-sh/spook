@@ -278,3 +278,55 @@ fn commands_change_the_look() {
         "<b><i>one</i></b> twotrue"
     );
 }
+
+/// Presses and drags over placeholders of several words. The caret has to be
+/// where the text that is still empty begins.
+#[test]
+fn placeholders_are_no_text_for_the_mouse() {
+    let mut page = Page::new(400.0, 300.0);
+    let types = ["text", "password", "email", "url", "tel", "search", "number"];
+    let mut fields: Vec<String> = types.iter().map(|kind| format!("<input type={kind}")).collect();
+    fields.push("<textarea".to_owned());
+    let styles = [
+        ("", 10),
+        ("text-align:center", 200),
+        ("text-align:right", 389),
+        ("text-align:end", 389),
+        ("direction:rtl", 389),
+        ("direction:rtl;text-align:center", 200),
+        ("direction:rtl;text-align:left", 10),
+        ("direction:rtl;text-align:end", 10),
+    ];
+    for (field, (style, left)) in fields.iter().flat_map(|field| styles.map(|style| (field, style))) {
+        let html = format!(
+            "<!doctype html><style>*{{margin:0;border:0;outline:0;box-sizing:border-box}}\
+             input,textarea{{display:block;width:400px;height:60px;padding:0 10px;\
+             font:20px/30px monospace}}</style>{field} id=i style='{style}' placeholder='Your new password' autofocus>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let case = format!("{field} {style}");
+        drawn(&mut page);
+        assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} by itself");
+        run(&mut page, "i.blur(); i.focus()");
+        assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} by script");
+        for x in [15.0, 200.0, 385.0] {
+            run(&mut page, "document.activeElement.blur()");
+            page.click(x, 25.0);
+            assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case} at {x}");
+        }
+        page.mouse_pressed(30.0, 25.0, 0, Modifiers::default());
+        page.mouse_moved(350.0, 25.0, Modifiers::default());
+        assert_eq!(page.selected_text(), None, "{case}");
+        page.mouse_released(350.0, 25.0, 0, Modifiers::default());
+        // Also twice and three times in a row.
+        for _ in 0..3 {
+            page.click(200.0, 25.0);
+            assert_eq!(page.selected_text(), None, "{case}");
+        }
+        assert_eq!(caret(&page).map(|(x, _)| x), Some(left), "{case}");
+        assert_eq!(run(&mut page, "i.value + getSelection()"), "", "{case}");
+        write(&mut page, "a");
+        assert_eq!(run(&mut page, "i.value"), if field.contains("number") { "" } else { "a" }, "{case}");
+    }
+}

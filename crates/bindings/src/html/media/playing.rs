@@ -1049,6 +1049,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             }
             if !media.is_paused.replace(true) {
                 media.with(Player::pause);
+                hear_it(cx, media);
                 fire(cx, media, "pause");
                 reject_plays(cx, media, "AbortError", "It ended");
             }

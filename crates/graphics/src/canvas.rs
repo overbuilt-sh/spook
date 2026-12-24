@@ -383,6 +383,14 @@ impl<'a> Canvas<'a> {
         Some((copy, [left, top]))
     }
 
+    /// The whole pixels that items draw on, wherever the clips and edges of this
+    /// canvas are, unless nothing of that shows.
+    pub fn extent(&self, items: &[DisplayItem]) -> Option<Bounds> {
+        let [left, top, right, bottom] = self.group(items).0;
+        let bounds = [left.floor(), top.floor(), right.ceil(), bottom.ceil()];
+        (self.shows(bounds) && bounds.iter().all(|at| at.abs() < 1e6)).then_some(bounds)
+    }
+
     /// Where a group draws, with room around it, as far as that can show from
     /// `reach` pixels away.
     pub fn group_region(&self, items: &[DisplayItem], reach: f32) -> Option<Bounds> {

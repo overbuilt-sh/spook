@@ -19,16 +19,18 @@ HELIUM_PREFERENCES = {
 
 def prepare(name: str, profile: pathlib.Path):
     """Writes settings that have no flag to a new profile."""
-    if name == "helium":
+    if name.startswith("helium"):
         (profile / "Default").mkdir(parents=True)
         (profile / "Default/Preferences").write_text(json.dumps(HELIUM_PREFERENCES))
 
 
 def command(name: str, profile: pathlib.Path, authority: pathlib.Path, url: str) -> tuple[list[str], dict]:
     """The command and environment for a browser with a profile of its own."""
-    if name == "helium":
+    if name.startswith("helium"):
         return [
             HELIUM,
+            # What an interpreter alone can do.
+            *(["--js-flags=--no-opt --no-maglev --no-sparkplug"] if name == "helium-interpreter" else []),
             f"--user-data-dir={profile}",
             "--no-first-run",
             "--no-default-browser-check",

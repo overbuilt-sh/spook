@@ -1302,3 +1302,29 @@ fn pages_know_when_they_were_first_seen() {
     assert_eq!(then("document.querySelector('p').style.opacity = .5"), "first-paint,first-contentful-paint");
     assert_eq!(then("document.body.append('more')"), "first-paint,first-contentful-paint");
 }
+
+#[test]
+fn hidden_pages_know_and_have_no_frames() {
+    let mut page = Page::new(100.0, 100.0);
+    let html = "<!doctype html><p>text<script>var seen = [], frames = 0;
+        document.onvisibilitychange = () => seen.push(document.visibilityState, document.hidden);
+        </script>";
+    page.load_html(html, None);
+    page.wait();
+    let until = |page: &mut Page, what: &str| {
+        let start = std::time::Instant::now();
+        while page.evaluate(what).unwrap() != "true" {
+            assert!(start.elapsed().as_secs() < 20, "never {what}");
+            page.poll();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    page.set_hidden(true);
+    until(&mut page, "seen.join() == 'hidden,true'");
+    page.evaluate("later = false; requestAnimationFrame(() => frames++); setTimeout(() => later = true, 60)")
+        .unwrap();
+    until(&mut page, "later");
+    assert_eq!(page.evaluate("frames").unwrap(), "0");
+    page.set_hidden(false);
+    until(&mut page, "frames == 1 && seen.join() == 'hidden,true,visible,false'");
+}

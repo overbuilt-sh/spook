@@ -148,7 +148,7 @@ fn brush(brush: &Brush, hasher: &mut DefaultHasher) {
 }
 
 /// For what one thing is made of. Nothing in there is compared again.
-fn within(items: &[DisplayItem], hasher: &mut DefaultHasher) {
+pub fn within(items: &[DisplayItem], hasher: &mut DefaultHasher) {
     hasher.write_usize(items.len());
     for item in items {
         look(item, hasher);

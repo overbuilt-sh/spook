@@ -73,6 +73,9 @@ def ask(path: str):
 class Browser:
     """A running browser with a profile of its own."""
 
+    # Where only our server is.
+    network = ["ip", "netns", "exec", "bench"]
+
     def __init__(self, name: str, work: pathlib.Path, screen: Screen, sizes: dict):
         self.screen, self.work = screen, work
         self.user = pwd.getpwnam(os.environ.get("SUDO_USER", "user"))
@@ -91,11 +94,11 @@ class Browser:
         join = lambda: (GROUP / "cgroup.procs").write_text(str(os.getpid()))
         self.log = open(work / "browser.log", "wb")
         self.process = subprocess.Popen(
-            ["ip", "netns", "exec", "bench", "setpriv", f"--reuid={self.user.pw_uid}",
+            [*self.network, "setpriv", f"--reuid={self.user.pw_uid}",
              f"--regid={self.user.pw_gid}", "--init-groups", *command],
             env=environment, cwd=self.home, preexec_fn=join, stdout=self.log, stderr=self.log,
         )
-        self.peak = 0
+        self.peak = self.memory = 0
         self.watcher = threading.Thread(target=self.watch, daemon=True)
         self.watcher.start()
         end = time.time() + 30
@@ -129,7 +132,8 @@ class Browser:
                 stat = dict(line.split() for line in (GROUP / "memory.stat").read_text().splitlines())
             except OSError:
                 return
-            self.peak = max(self.peak, int(stat["anon"]) + int(stat["shmem"]))
+            self.memory = int(stat["anon"]) + int(stat["shmem"])
+            self.peak = max(self.peak, self.memory)
             time.sleep(0.05)
 
     def processor(self) -> float:

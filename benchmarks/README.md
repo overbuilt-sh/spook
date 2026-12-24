@@ -25,6 +25,24 @@ sh benchmarks/run.sh --browsers spook,spook@/home/user/before/target/release/spo
 Both need `--features spook-browser/replay`. Recordings stay in `~/bench/pages` on that machine, and results are added to
 `~/bench/results.jsonl`: remove that file to start over.
 
+## Speedometer
+
+`speedometer.py` runs [Speedometer 3.1](https://github.com/WebKit/Speedometer/tree/release/3.1) from a copy on the same
+machine, which is not part of this repository. After `run.sh` has prepared the machine:
+
+```sh
+git clone --depth 1 -b release/3.1 https://github.com/WebKit/Speedometer ~/speed/s
+export DISPLAY=:77 FRAMEBUFFER=/dev/shm/bench-screen/Xvfb_screen0 SPOOK=$PWD/target/release/spook-browser
+sudo -E python3 benchmarks/speedometer.py check --source ~/speed/s --work ~/bench --out ~/speed/check
+sudo -E python3 benchmarks/speedometer.py run --source ~/speed/s --work ~/bench --out ~/speed/run --runs 5
+python3 benchmarks/speedometer.py report --out ~/speed/run
+```
+
+`check` runs each suite by itself and counts what the page contains after each step, in `steps.jsonl`, with pictures:
+compare those with Helium first, as **a suite that does not do its work must not count**. `run` does not touch the
+benchmark while it runs, and `WATCHED=1` tells about errors in the pages of the suites. `--suites`, `--iterations` and
+`--browsers` make it shorter; `helium-interpreter` is Helium without machine code.
+
 ## How it works
 
 - `replay/` is a server that answers for every host, with a certificate authority that only the browsers on that machine

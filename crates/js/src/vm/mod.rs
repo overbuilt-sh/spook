@@ -22,6 +22,7 @@ mod property;
 mod rare;
 mod realm;
 mod scope;
+mod sites;
 
 use frames::Frames;
 use std::any::Any;
@@ -43,6 +44,7 @@ pub(crate) use operator::{power, wrap_bigint};
 pub use property::{Property, Slot};
 pub(crate) use realm::{Intrinsics, Lexical, Realm, RealmStatus};
 
+use self::sites::SharedSites;
 use crate::compiler::Code;
 use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
 use crate::host::{CodeGuard, Hooks};
@@ -187,10 +189,15 @@ pub struct Vm {
     terminated: bool,
     /// What ran when that happened.
     stopped_at: Option<String>,
+    /// Whether that was because of memory, for whoever asks.
+    ran_out: bool,
     pub(crate) waiters: Vec<AsyncWaiter>,
     pub(crate) waker: Option<crate::heap::Waker>,
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
+    /// Where properties were read, and where they were written.
+    loads: SharedSites,
+    stores: SharedSites,
     pub(crate) intl: crate::intl::Defaults,
     /// Resizes buffers over memory of the host's.
     pub(crate) resizer: Option<Resizer>,
@@ -229,9 +236,12 @@ impl Vm {
             stress: 0,
             terminated: false,
             stopped_at: None,
+            ran_out: false,
             waiters: Vec::new(),
             waker: None,
             joining: Vec::new(),
+            loads: SharedSites::new(),
+            stores: SharedSites::new(),
             intl: crate::intl::Defaults::default(),
             resizer: None,
         };
@@ -308,9 +318,11 @@ impl Vm {
     #[cold]
     pub(crate) fn check_interrupt(&mut self) -> JsResult<()> {
         self.ticks = TICKS;
+        if self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2) {
+            self.run_out();
+        }
         let was_terminated = self.terminated;
-        self.terminated |= self.hooks.should_interrupt()
-            || self.heap.live + self.heap.allocated > self.limits.heap_bytes.saturating_mul(2);
+        self.terminated |= self.hooks.should_interrupt();
         if self.terminated {
             if !was_terminated {
                 self.stopped_at = Some(self.stack_trace());
@@ -330,6 +342,20 @@ impl Vm {
     /// Whether the running script takes too long.
     pub fn should_stop(&mut self) -> bool {
         self.hooks.should_interrupt()
+    }
+
+    fn run_out(&mut self) {
+        if !self.terminated {
+            self.stopped_at = Some(self.stack_trace());
+        }
+        self.terminated = true;
+        self.ran_out = true;
+    }
+
+    /// Whether a script was stopped since this was last asked because it had
+    /// no memory left. Scripts cannot catch that, so the host has to tell.
+    pub fn take_ran_out(&mut self) -> bool {
+        std::mem::take(&mut self.ran_out)
     }
 
     /// Makes the running script stop as soon as possible.
@@ -357,9 +383,8 @@ impl Vm {
         }
         self.collect();
         if self.heap.live > self.limits.heap_bytes {
-            self.terminated = true;
-            self.ticks = 1;
-            return Err(Error::Terminated);
+            self.run_out();
+            return Err(self.terminate());
         }
         Ok(())
     }
@@ -426,6 +451,8 @@ impl Vm {
         }
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
+        self.loads.clear();
+        self.stores.clear();
         self.collect_at = MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {
             self.jobs.push_back(Job::Finalize(registry));
