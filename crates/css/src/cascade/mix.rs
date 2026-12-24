@@ -1,0 +1,633 @@
+//! What is between the styles of two moments:
+//! <https://drafts.csswg.org/css-values/#combining-values>
+
+use super::computed::{ComputedStyle, grid_edge};
+use crate::values::background::{BackgroundStyle, LayerPart};
+use crate::values::columns::ColumnStyle;
+use crate::values::contain::ContentVisibility;
+use crate::values::decoration::Thickness;
+use crate::values::font::{self, Setting};
+use crate::values::grid::{Breadth, Section, Template, Track};
+use crate::values::inline::Shift;
+use crate::values::mix::{How, positive};
+use crate::values::scroll::ScrollPart;
+use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
+use crate::values::text::TabSize;
+use crate::values::transform::{self, TransformStyle};
+use crate::values::{AspectRatio, Display, LengthPercentage, LineHeight, Longhand, Size};
+use std::rc::Rc;
+
+/// What came of mixing a property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mixed {
+    /// Both values are the same.
+    Same,
+    Smooth,
+    /// There is nothing between the two, so it is one of them.
+    Discrete,
+}
+
+/// Mixes one value, unless that would be for nothing.
+fn put<T: Clone + PartialEq>(
+    slot: &mut T,
+    a: &T,
+    b: &T,
+    how: How,
+    mix: impl FnOnce(&T, &T) -> Option<T>,
+) -> Mixed {
+    if a == b && matches!(how, How::Between(_)) {
+        slot.clone_from(a);
+        return Mixed::Same;
+    }
+    match mix(a, b) {
+        Some(value) => {
+            *slot = value;
+            Mixed::Smooth
+        }
+        None => {
+            slot.clone_from(how.either(a, b));
+            Mixed::Discrete
+        }
+    }
+}
+
+/// Mixes values that have to be there on both sides, or on none.
+fn both<T>(a: Option<T>, b: Option<T>, mix: impl FnOnce(T, T) -> T) -> Option<Option<T>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Some(mix(a, b))),
+        (None, None) => Some(None),
+        _ => None,
+    }
+}
+
+fn whole(how: How, a: u32, b: u32, least: f32) -> u32 {
+    how.number(a as f32, b as f32).round().max(least) as u32
+}
+
+const MIDDLE: [LengthPercentage; 2] = [const { LengthPercentage::Percent(50.0) }; 2];
+
+impl Longhand {
+    /// Whether animations leave this alone.
+    pub fn is_fixed(self) -> bool {
+        matches!(
+            self,
+            Self::Motion(_)
+                | Self::Direction
+                | Self::WritingMode
+                | Self::TextOrientation
+                | Self::TextCombine
+                | Self::UnicodeBidi
+                | Self::Contain
+                | Self::WillChange
+                | Self::Custom
+        )
+    }
+}
+
+impl ComputedStyle {
+    /// Whether two styles have the same value for a property.
+    pub fn agrees(&self, other: &Self, property: Longhand) -> bool {
+        let mut copy = self.clone();
+        copy.copy(property, other);
+        copy == *self
+    }
+
+    /// Sets a property to what is between two styles, or to what they come to
+    /// together.
+    pub fn mix(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
+        use Longhand as L;
+        let number = |a: &f32, b: &f32| Some(how.number(*a, *b));
+        let at_least_0 = |a: &f32, b: &f32| Some(how.number(*a, *b).max(0.0));
+        let length = |a: &LengthPercentage, b: &LengthPercentage| Some(how.length(a, b));
+        let size = |a: &Size, b: &Size| how.size(a, b);
+        let extent = |a: &Size, b: &Size| {
+            Some(match how.size(a, b)? {
+                Size::Fixed(length) => Size::Fixed(positive(length)),
+                other => other,
+            })
+        };
+        let color = |a: &_, b: &_| Some(how.color(*a, *b));
+        match property {
+            L::Color => put(&mut self.color, &a.color, &b.color, how, color),
+            L::BackgroundColor => {
+                put(&mut self.background_color, &a.background_color, &b.background_color, how, color)
+            }
+            L::BorderColor(side) => put(
+                self.border_color.side(side),
+                a.border_color.get(side),
+                b.border_color.get(side),
+                how,
+                color,
+            ),
+            L::Opacity => put(&mut self.opacity, &a.opacity, &b.opacity, how, |a, b| {
+                Some(how.number(*a, *b).clamp(0.0, 1.0))
+            }),
+            L::Width => put(&mut self.width, &a.width, &b.width, how, extent),
+            L::Height => put(&mut self.height, &a.height, &b.height, how, extent),
+            L::MinWidth => put(&mut self.min_width, &a.min_width, &b.min_width, how, extent),
+            L::MinHeight => put(&mut self.min_height, &a.min_height, &b.min_height, how, extent),
+            L::MaxWidth => put(&mut self.max_width, &a.max_width, &b.max_width, how, extent),
+            L::MaxHeight => put(&mut self.max_height, &a.max_height, &b.max_height, how, extent),
+            L::FlexBasis => put(&mut self.flex.basis, &a.flex.basis, &b.flex.basis, how, extent),
+            L::Margin(side) => put(self.margin.side(side), a.margin.get(side), b.margin.get(side), how, size),
+            L::Inset(side) => put(self.inset.side(side), a.inset.get(side), b.inset.get(side), how, size),
+            L::Padding(side) => {
+                put(self.padding.side(side), a.padding.get(side), b.padding.get(side), how, |a, b| {
+                    Some(positive(how.length(a, b)))
+                })
+            }
+            L::BorderWidth(side) => put(
+                self.border_width.side(side),
+                a.border_width.get(side),
+                b.border_width.get(side),
+                how,
+                at_least_0,
+            ),
+            L::BorderRadius(corner) => {
+                let at = usize::from(corner);
+                put(&mut self.border_radius[at], &a.border_radius[at], &b.border_radius[at], how, |a, b| {
+                    Some(how.lengths(a, b).map(positive))
+                })
+            }
+            L::Transform | L::Translate | L::Rotate | L::Scale | L::TransformOrigin => {
+                self.mix_transform(property, a, b, how)
+            }
+            L::Filter => put(&mut self.filters, &a.filters, &b.filters, how, |a, b| {
+                let mixed = how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]))?;
+                Some((!mixed.is_empty()).then(|| mixed.into()))
+            }),
+            L::BackdropFilter => {
+                put(&mut self.backdrop_filters, &a.backdrop_filters, &b.backdrop_filters, how, |a, b| {
+                    let mixed = how.filters(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]))?;
+                    Some((!mixed.is_empty()).then(|| mixed.into()))
+                })
+            }
+            L::BoxShadow | L::TextShadow => {
+                let list = |style: &Self| match property {
+                    L::BoxShadow => style.shadows.clone(),
+                    _ => style.text_shadows.clone(),
+                };
+                let colors = [a.color, b.color];
+                let slot = if property == L::BoxShadow { &mut self.shadows } else { &mut self.text_shadows };
+                put(slot, &list(a), &list(b), how, |a, b| {
+                    let mixed =
+                        how.shadows(a.as_deref().unwrap_or(&[]), b.as_deref().unwrap_or(&[]), colors)?;
+                    Some((!mixed.is_empty()).then(|| mixed.into()))
+                })
+            }
+            L::Visibility => {
+                let state = |style: &Self| (style.visible, style.table.collapsed);
+                let mut slot = state(self);
+                let mixed = put(&mut slot, &state(a), &state(b), how, |a, b| match how {
+                    // Anything that is on its way can be seen.
+                    How::Between(at) if a.0 || b.0 => Some(match at {
+                        at if at <= 0.0 => *a,
+                        at if at >= 1.0 => *b,
+                        _ => (true, false),
+                    }),
+                    How::Between(_) => None,
+                    _ => Some(*b),
+                });
+                (self.visible, self.table.collapsed) = slot;
+                mixed
+            }
+            L::FontSize => {
+                let mixed = put(&mut self.font_size, &a.font_size, &b.font_size, how, at_least_0);
+                self.keyword_size = a.keyword_size && b.keyword_size;
+                mixed
+            }
+            L::FontWeight => put(&mut self.font_weight, &a.font_weight, &b.font_weight, how, |a, b| {
+                Some(how.number(f32::from(*a), f32::from(*b)).round().clamp(1.0, 1000.0) as u16)
+            }),
+            L::FontStretch => put(&mut self.font_stretch, &a.font_stretch, &b.font_stretch, how, |a, b| {
+                Some(how.number(f32::from(*a), f32::from(*b)).round().max(0.0) as u16)
+            }),
+            L::LineHeight => put(&mut self.line_height, &a.line_height, &b.line_height, how, |a, b| {
+                Some(match (a, b) {
+                    (LineHeight::Px(a), LineHeight::Px(b)) => LineHeight::Px(how.number(*a, *b).max(0.0)),
+                    (LineHeight::Number(a), LineHeight::Number(b)) => {
+                        LineHeight::Number(how.number(*a, *b).max(0.0))
+                    }
+                    _ => return None,
+                })
+            }),
+            L::LetterSpacing => put(
+                &mut self.text.letter_spacing,
+                &a.text.letter_spacing,
+                &b.text.letter_spacing,
+                how,
+                length,
+            ),
+            L::WordSpacing => {
+                put(&mut self.text.word_spacing, &a.text.word_spacing, &b.text.word_spacing, how, length)
+            }
+            L::TextIndent => put(&mut self.text_indent, &a.text_indent, &b.text_indent, how, length),
+            L::TabSize => put(&mut self.text.tab_size, &a.text.tab_size, &b.text.tab_size, how, |a, b| {
+                Some(match (a, b) {
+                    (TabSize::Px(a), TabSize::Px(b)) => TabSize::Px(how.number(*a, *b).max(0.0)),
+                    (TabSize::Spaces(a), TabSize::Spaces(b)) => TabSize::Spaces(how.number(*a, *b).max(0.0)),
+                    _ => return None,
+                })
+            }),
+            L::BorderSpacing => {
+                put(&mut self.table.spacing, &a.table.spacing, &b.table.spacing, how, |a, b| {
+                    Some(how.pair(*a, *b).map(|n| n.max(0.0)))
+                })
+            }
+            L::UnderlineOffset => put(
+                &mut self.text.underline_offset,
+                &a.text.underline_offset,
+                &b.text.underline_offset,
+                how,
+                |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
+            ),
+            L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::BaselineShift => put(
+                &mut self.vertical_align.shift,
+                &a.vertical_align.shift,
+                &b.vertical_align.shift,
+                how,
+                |a, b| match (a, b) {
+                    (Shift::By(a), Shift::By(b)) => Some(Shift::By(how.length(a, b))),
+                    _ => None,
+                },
+            ),
+            L::ZIndex => put(&mut self.z_index, &a.z_index, &b.z_index, how, |a, b| {
+                both(*a, *b, |a, b| how.number(a as f32, b as f32).round() as i32)
+            }),
+            L::Order => put(&mut self.flex.order, &a.flex.order, &b.flex.order, how, |a, b| {
+                Some(how.number(*a as f32, *b as f32).round() as i32)
+            }),
+            L::FlexGrow => put(&mut self.flex.grow, &a.flex.grow, &b.flex.grow, how, at_least_0),
+            L::FlexShrink => put(&mut self.flex.shrink, &a.flex.shrink, &b.flex.shrink, how, at_least_0),
+            L::RowGap | L::ColumnGap => {
+                let at = usize::from(property == L::ColumnGap);
+                let gap = |style: &Self| {
+                    let gap = if at == 0 { &style.flex.row_gap } else { &style.flex.column_gap };
+                    (!style.flex.normal_gap[at]).then(|| gap.clone())
+                };
+                let mut slot = None;
+                let mixed = put(&mut slot, &gap(a), &gap(b), how, |a, b| {
+                    Some(Some(positive(how.length(a.as_ref()?, b.as_ref()?))))
+                });
+                self.flex.normal_gap[at] = slot.is_none();
+                let gap = if at == 0 { &mut self.flex.row_gap } else { &mut self.flex.column_gap };
+                *gap = slot.unwrap_or(LengthPercentage::ZERO);
+                mixed
+            }
+            L::AspectRatio => put(&mut self.aspect_ratio, &a.aspect_ratio, &b.aspect_ratio, how, |a, b| {
+                let (Some(first), Some(second)) = (a.ratio, b.ratio) else { return None };
+                let ratio = how.number(first.ln(), second.ln()).exp();
+                (a.auto == b.auto && ratio.is_finite() && ratio > 0.0)
+                    .then_some(AspectRatio { auto: a.auto, ratio: Some(ratio) })
+            }),
+            L::Clip => put(&mut self.clip, &a.clip, &b.clip, how, |a, b| {
+                let (a, b) = (a.as_ref()?, b.as_ref()?);
+                let mut edges = [None; 4];
+                for (at, edge) in edges.iter_mut().enumerate() {
+                    *edge = both(a[at], b[at], |a, b| how.number(a, b))?;
+                }
+                Some(Some(edges.into()))
+            }),
+            L::ClipPath => put(&mut self.clip_path, &a.clip_path, &b.clip_path, how, |a, b| {
+                Some(Some(how.clip_path(a.as_ref()?, b.as_ref()?)?.into()))
+            }),
+            L::ShapeOutside | L::ShapeMargin | L::ShapeImageThreshold => self.mix_shape(property, a, b, how),
+            L::ObjectPosition => {
+                put(&mut self.object_position, &a.object_position, &b.object_position, how, |a, b| {
+                    let middle = MIDDLE;
+                    let (a, b) = (a.as_deref().unwrap_or(&middle), b.as_deref().unwrap_or(&middle));
+                    Some(Some(how.lengths(a, b).into()))
+                })
+            }
+            L::Background(part @ (LayerPart::X | LayerPart::Y | LayerPart::Size)) => {
+                mix_layers(Rc::make_mut(&mut self.background), &a.background, &b.background, part, how)
+            }
+            L::Mask(part @ (LayerPart::X | LayerPart::Y | LayerPart::Size)) => {
+                if a.mask.is_none() && b.mask.is_none() {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let none = Rc::new(BackgroundStyle::mask());
+                let [a, b] = [a, b].map(|style| style.mask.as_ref().unwrap_or(&none));
+                mix_layers(self.mask_mut(), a, b, part, how)
+            }
+            L::ColumnCount | L::ColumnWidth | L::ColumnHeight | L::ColumnRuleWidth | L::ColumnRuleColor => {
+                if a.columns.is_none() && b.columns.is_none() && a.color == b.color {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let currents = [a.color, b.color];
+                mix_columns(self.columns_mut(), [&a.columns(), &b.columns()], currents, property, how)
+            }
+            L::OutlineWidth | L::OutlineOffset | L::OutlineColor => {
+                if a.outline.is_none() && b.outline.is_none() && a.color == b.color {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let currents = [a.color, b.color];
+                let (a, b, own) = (a.outline(), b.outline(), self.outline_mut());
+                match property {
+                    L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, at_least_0),
+                    L::OutlineOffset => put(&mut own.offset, &a.offset, &b.offset, how, number),
+                    _ => {
+                        let mixed = [a.color.unwrap_or(currents[0]), b.color.unwrap_or(currents[1])];
+                        let mut slot = mixed[0];
+                        let result = put(&mut slot, &mixed[0], &mixed[1], how, color);
+                        own.color = if result == Mixed::Same { a.color } else { Some(slot) };
+                        result
+                    }
+                }
+            }
+            L::Orphans => {
+                put(&mut self.together.orphans, &a.together.orphans, &b.together.orphans, how, |a, b| {
+                    Some(whole(how, *a, *b, 1.0))
+                })
+            }
+            L::Widows => {
+                put(&mut self.together.widows, &a.together.widows, &b.together.widows, how, |a, b| {
+                    Some(whole(how, *a, *b, 1.0))
+                })
+            }
+            L::ContainIntrinsicWidth | L::ContainIntrinsicHeight => {
+                let at = usize::from(property == L::ContainIntrinsicHeight);
+                let sizes = [a, b].map(|style| &style.contain_intrinsic[at]);
+                put(&mut self.contain_intrinsic[at], sizes[0], sizes[1], how, |a, b| {
+                    both(*a, *b, |a, b| how.number(a, b).max(0.0))
+                })
+            }
+            L::GridTemplateColumns => {
+                if Rc::ptr_eq(&a.grid, &b.grid) {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                put(&mut self.grid_mut().columns, &a.grid.columns, &b.grid.columns, how, |a, b| {
+                    tracks(a, b, how)
+                })
+            }
+            L::GridTemplateRows => {
+                if Rc::ptr_eq(&a.grid, &b.grid) {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                put(&mut self.grid_mut().rows, &a.grid.rows, &b.grid.rows, how, |a, b| tracks(a, b, how))
+            }
+            L::GridLine(edge) => {
+                if Rc::ptr_eq(&a.grid, &b.grid) {
+                    self.copy(property, a);
+                    return Mixed::Same;
+                }
+                let [a, b] = [a, b].map(|style| grid_edge(&mut (*style.grid).clone(), edge).clone());
+                put(grid_edge(self.grid_mut(), edge), &a, &b, how, |_, _| None)
+            }
+            L::FontVariations => self.mix_variations(a, b, how),
+            L::Svg(property) => self.mix_svg(property, a, b, how),
+            L::Scroll(ScrollPart::BarColor) => {
+                put(&mut self.scrollbar_color, &a.scrollbar_color, &b.scrollbar_color, how, |a, b| {
+                    let (a, b) = (a.as_ref()?, b.as_ref()?);
+                    Some(Some([how.color(a[0], b[0]), how.color(a[1], b[1])].into()))
+                })
+            }
+            L::Scroll(ScrollPart::Margin(side)) if !Rc::ptr_eq(&a.scroll, &b.scroll) => {
+                let own = Rc::make_mut(&mut self.scroll).margin.side(side);
+                put(own, a.scroll.margin.get(side), b.scroll.margin.get(side), how, length)
+            }
+            L::Scroll(ScrollPart::Padding(side)) if !Rc::ptr_eq(&a.scroll, &b.scroll) => {
+                let own = Rc::make_mut(&mut self.scroll).padding.side(side);
+                put(own, a.scroll.padding.get(side), b.scroll.padding.get(side), how, |a, b| {
+                    Some(Some(positive(how.length(a.as_ref()?, b.as_ref()?))))
+                })
+            }
+            L::Display | L::ContentVisibility => {
+                let is_none = |style: &Self| match property {
+                    L::Display => style.display == Display::None,
+                    _ => style.content_visibility == ContentVisibility::Hidden,
+                };
+                // What appears or disappears is there all the way.
+                let from = match how {
+                    How::Between(at) if is_none(a) != is_none(b) && at > 0.0 && at < 1.0 => is_none(b),
+                    How::Between(at) => at < 0.5,
+                    _ => false,
+                };
+                let is_same = a.agrees(b, property);
+                self.copy(property, if from { a } else { b });
+                if is_same { Mixed::Same } else { Mixed::Discrete }
+            }
+            _ => {
+                self.copy(property, how.either(a, b));
+                Mixed::Discrete
+            }
+        }
+    }
+
+    fn mix_transform(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
+        if a.transform.is_none() && b.transform.is_none() {
+            self.copy(property, a);
+            return Mixed::Same;
+        }
+        let none = Rc::new(TransformStyle::default());
+        let [a, b] = [a, b].map(|style| style.transform.as_ref().unwrap_or(&none));
+        let own = self.transform_mut();
+        let single = |a: &Option<_>, b: &Option<_>| transform::mix_single(a.as_ref(), b.as_ref(), how);
+        match property {
+            Longhand::Transform => {
+                put(&mut own.list, &a.list, &b.list, how, |a, b| transform::mix(a, b, how))
+            }
+            Longhand::Translate => put(&mut own.translate, &a.translate, &b.translate, how, single),
+            Longhand::Rotate => put(&mut own.rotate, &a.rotate, &b.rotate, how, single),
+            Longhand::Scale => put(&mut own.scale, &a.scale, &b.scale, how, single),
+            _ => put(&mut own.origin, &a.origin, &b.origin, how, |a, b| {
+                let [x, y] = MIDDLE;
+                let middle = [x, y, LengthPercentage::ZERO];
+                Some(Some(how.lengths(a.as_ref().unwrap_or(&middle), b.as_ref().unwrap_or(&middle))))
+            }),
+        }
+    }
+
+    fn mix_decoration(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
+        if a.decoration.is_none() && b.decoration.is_none() && a.color == b.color {
+            self.copy(property, a);
+            return Mixed::Same;
+        }
+        let [first, second] = [a, b].map(|style| style.decoration.as_deref().cloned().unwrap_or_default());
+        let own = self.decoration_mut();
+        if property == Longhand::DecorationThickness {
+            return put(&mut own.thickness, &first.thickness, &second.thickness, how, |a, b| match (a, b) {
+                (Thickness::Length(a), Thickness::Length(b)) => Some(Thickness::Length(how.length(a, b))),
+                _ => None,
+            });
+        }
+        let colors = [first.color.unwrap_or(a.color), second.color.unwrap_or(b.color)];
+        if colors[0] == colors[1] && matches!(how, How::Between(_)) {
+            own.color = first.color;
+            return Mixed::Same;
+        }
+        own.color = Some(how.color(colors[0], colors[1]));
+        Mixed::Smooth
+    }
+
+    fn mix_shape(&mut self, property: Longhand, a: &Self, b: &Self, how: How) -> Mixed {
+        if a.shape.is_none() && b.shape.is_none() {
+            self.copy(property, a);
+            return Mixed::Same;
+        }
+        let [a, b] = [a, b].map(|style| style.shape.as_deref().cloned().unwrap_or_default());
+        let own = self.shape_mut();
+        match property {
+            Longhand::ShapeMargin => {
+                put(&mut own.margin, &a.margin, &b.margin, how, |a, b| Some(positive(how.length(a, b))))
+            }
+            Longhand::ShapeImageThreshold => {
+                put(&mut own.threshold, &a.threshold, &b.threshold, how, |a, b| {
+                    Some(how.number(*a, *b).clamp(0.0, 1.0))
+                })
+            }
+            _ => {
+                let mut slot = (None, None);
+                let mixed = put(&mut slot, &(a.shape, a.picture), &(b.shape, b.picture), how, |a, b| {
+                    Some((Some(how.clip_path(a.0.as_ref()?, b.0.as_ref()?)?), None))
+                });
+                (own.shape, own.picture) = slot;
+                mixed
+            }
+        }
+    }
+
+    fn mix_variations(&mut self, a: &Self, b: &Self, how: How) -> Mixed {
+        let axes = |style: &Self| {
+            style.font_options.as_ref().map(|options| options.variations.clone()).unwrap_or_default()
+        };
+        let mut slot = Vec::new();
+        let mixed = put(&mut slot, &axes(a), &axes(b), how, |a, b| {
+            let one = |((axis, a), (other, b)): (&Setting<u32>, &Setting<u32>)| {
+                let sum = how.number(f32::from_bits(*a), f32::from_bits(*b));
+                (axis == other).then_some((*axis, sum.to_bits()))
+            };
+            (!a.is_empty() && a.len() == b.len()).then(|| a.iter().zip(b).map(one).collect())?
+        });
+        font::change(&mut self.font_options, |own| own.variations = slot);
+        mixed
+    }
+
+    fn mix_svg(&mut self, property: SvgProperty, a: &Self, b: &Self, how: How) -> Mixed {
+        let (first, second) = (a.svg.get(property), b.svg.get(property));
+        if first.is_none() && second.is_none() {
+            self.svg.set(property, None);
+            return Mixed::Same;
+        }
+        let known = |value: Option<&SvgValue<_>>| value.cloned().or_else(|| property.initial_value());
+        let (Some(first), Some(second)) = (known(first), known(second)) else {
+            self.svg.set(property, how.either(a, b).svg.get(property).cloned());
+            return Mixed::Discrete;
+        };
+        let mut slot = first.clone();
+        let mixed = put(&mut slot, &first, &second, how, |first, second| {
+            Some(match (first, second) {
+                (SvgValue::Number(a), SvgValue::Number(b)) => {
+                    let sum = how.number(*a, *b).max(0.0);
+                    SvgValue::Number(if property.is_share() { sum.min(1.0) } else { sum })
+                }
+                (SvgValue::Length(a), SvgValue::Length(b)) => {
+                    let sum = how.length(a, b);
+                    SvgValue::Length(if property.can_be_negative() { sum } else { positive(sum) })
+                }
+                (SvgValue::Lengths(a), SvgValue::Lengths(b)) if matches!(how, How::Between(_)) => {
+                    let mixed = how.repeated(a, b, |a, b| Some(positive(how.length(a, b))))?;
+                    SvgValue::Lengths(mixed.into())
+                }
+                (SvgValue::Color(first), SvgValue::Color(second)) => SvgValue::Color(SvgColor::Color(
+                    how.color(first.resolve(a.color)?, second.resolve(b.color)?),
+                )),
+                (SvgValue::Path { even_odd, data }, SvgValue::Path { even_odd: other, data: others })
+                    if even_odd == other =>
+                {
+                    SvgValue::Path { even_odd: *even_odd, data: how.path(data, others)? }
+                }
+                _ => return None,
+            })
+        });
+        self.svg.set(property, Some(slot));
+        mixed
+    }
+}
+
+fn mix_layers(
+    own: &mut BackgroundStyle,
+    a: &Rc<BackgroundStyle>,
+    b: &Rc<BackgroundStyle>,
+    part: LayerPart,
+    how: How,
+) -> Mixed {
+    if Rc::ptr_eq(a, b) && matches!(how, How::Between(_)) {
+        own.copy(part, a);
+        return Mixed::Same;
+    }
+    let offsets = |a: &Vec<_>, b: &Vec<_>| how.repeated(a, b, |a, b| Some(how.length(a, b)));
+    match part {
+        LayerPart::X => put(&mut own.x, &a.x, &b.x, how, offsets),
+        LayerPart::Y => put(&mut own.y, &a.y, &b.y, how, offsets),
+        _ => put(&mut own.sizes, &a.sizes, &b.sizes, how, |a, b| {
+            how.repeated(a, b, |a, b| how.background_size(a, b))
+        }),
+    }
+}
+
+fn mix_columns(
+    own: &mut ColumnStyle,
+    [a, b]: [&ColumnStyle; 2],
+    currents: [crate::Color; 2],
+    property: Longhand,
+    how: How,
+) -> Mixed {
+    let extent = |a: &Option<f32>, b: &Option<f32>| Some(Some(how.number((*a)?, (*b)?).max(0.0)));
+    match property {
+        Longhand::ColumnCount => {
+            put(&mut own.count, &a.count, &b.count, how, |a, b| Some(Some(whole(how, (*a)?, (*b)?, 1.0))))
+        }
+        Longhand::ColumnWidth => put(&mut own.width, &a.width, &b.width, how, extent),
+        Longhand::ColumnHeight => put(&mut own.height, &a.height, &b.height, how, extent),
+        Longhand::ColumnRuleWidth => put(&mut own.rule.width, &a.rule.width, &b.rule.width, how, |a, b| {
+            Some(how.number(*a, *b).max(0.0))
+        }),
+        _ => {
+            let colors = [a.rule.color.unwrap_or(currents[0]), b.rule.color.unwrap_or(currents[1])];
+            if colors[0] == colors[1] && matches!(how, How::Between(_)) {
+                own.rule.color = a.rule.color;
+                return Mixed::Same;
+            }
+            own.rule.color = Some(how.color(colors[0], colors[1]));
+            Mixed::Smooth
+        }
+    }
+}
+
+/// <https://drafts.csswg.org/css-grid-2/#track-sizing>, "Animation type"
+fn tracks(
+    a: &Template<LengthPercentage>,
+    b: &Template<LengthPercentage>,
+    how: How,
+) -> Option<Template<LengthPercentage>> {
+    let (first, second) = (&a.before.tracks, &b.before.tracks);
+    let is_plain = |template: &Template<_>| template.repeated.is_none() && template.after.tracks.is_empty();
+    if !is_plain(a) || !is_plain(b) || first.len() != second.len() || first.is_empty() || how == How::Add {
+        return None;
+    }
+    let breadth = |a: &Breadth<LengthPercentage>, b: &Breadth<_>| {
+        Some(match (a, b) {
+            (Breadth::Fixed(a), Breadth::Fixed(b)) => Breadth::Fixed(positive(how.length(a, b))),
+            (Breadth::Fraction(a), Breadth::Fraction(b)) => Breadth::Fraction(how.number(*a, *b).max(0.0)),
+            (a, b) => how.either(a, b).clone(),
+        })
+    };
+    let track = |(a, b): (&Track<_>, &Track<_>)| {
+        let limit = match (&a.limit, &b.limit) {
+            (Some(a), Some(b)) => Some(positive(how.length(a, b))),
+            (None, None) => None,
+            _ => return Some(how.either(a, b).clone()),
+        };
+        Some(Track { min: breadth(&a.min, &b.min)?, max: breadth(&a.max, &b.max)?, limit })
+    };
+    let tracks: Option<Vec<_>> = first.iter().zip(second).map(track).collect();
+    let names = how.either(&a.before.names, &b.before.names).clone();
+    Some(Template { before: Section { tracks: tracks?, names }, ..a.clone() })
+}

@@ -1,9 +1,14 @@
 //! Transforms: <https://drafts.csswg.org/css-transforms/>
 //!
-//! Known gaps: `perspective()` and elements that share a 3D space. Transforms
-//! into depth are looked at from straight ahead.
+//! Known gap: elements that share a 3D space. What is turned into depth is
+//! looked at from straight ahead.
+
+mod decomposed;
+
+pub use decomposed::is_flat;
 
 use super::image::{angle, fraction, position};
+use super::mix::How;
 use super::property::{keyword, length, number};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
@@ -18,16 +23,198 @@ const IDENTITY: Matrix =
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transform<L> {
     Translate([L; 3]),
+    Scale([f32; 3]),
+    /// Around an axis, by an angle in radians.
+    Rotate([f32; 3], f32),
+    /// The angles that vertical and horizontal lines are tilted by.
+    Skew([f32; 2]),
+    /// How far away the viewer is, if at all.
+    Perspective(Option<L>),
     Matrix(Box<Matrix>),
+    /// Two lists that only become something in between as matrices, for which
+    /// the size of the box has to be known.
+    Mixed(Box<Mixed<L>>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mixed<L> {
+    from: Vec<Transform<L>>,
+    to: Vec<Transform<L>>,
+    how: How,
 }
 
 impl<L> Transform<L> {
     pub fn map<M>(&self, length: &impl Fn(&L) -> M) -> Transform<M> {
         match self {
             Self::Translate(by) => Transform::Translate(by.each_ref().map(length)),
+            Self::Scale(by) => Transform::Scale(*by),
+            Self::Rotate(axis, angle) => Transform::Rotate(*axis, *angle),
+            Self::Skew(angles) => Transform::Skew(*angles),
+            Self::Perspective(distance) => Transform::Perspective(distance.as_ref().map(length)),
             Self::Matrix(matrix) => Transform::Matrix(matrix.clone()),
+            Self::Mixed(mixed) => {
+                let all = |list: &[Self]| list.iter().map(|one| one.map(length)).collect();
+                Transform::Mixed(Box::new(Mixed {
+                    from: all(&mixed.from),
+                    to: all(&mixed.to),
+                    how: mixed.how,
+                }))
+            }
         }
     }
+}
+
+const Z: [f32; 3] = [0.0, 0.0, 1.0];
+
+impl Transform<LengthPercentage> {
+    fn matrix(&self, [width, height]: [f32; 2]) -> Matrix {
+        match self {
+            Self::Translate([x, y, z]) => translation([x.resolve(width), y.resolve(height), z.resolve(0.0)]),
+            Self::Scale(by) => scaling(*by),
+            Self::Rotate(axis, angle) => rotation(*axis, *angle),
+            Self::Skew([x, y]) => skewing(*x, *y),
+            Self::Perspective(distance) => {
+                let mut matrix = IDENTITY;
+                if let Some(distance) = distance {
+                    matrix[2][3] = -1.0 / distance.resolve(0.0).max(1.0);
+                }
+                matrix
+            }
+            Self::Matrix(matrix) => **matrix,
+            Self::Mixed(mixed) => {
+                let [from, to] = [&mixed.from, &mixed.to].map(|list| product(list, [width, height]));
+                decomposed::mix(&from, &to, mixed.how)
+            }
+        }
+    }
+
+    /// Whether the size of the box makes a difference.
+    fn has_percentage(&self) -> bool {
+        match self {
+            Self::Translate(by) => by.iter().any(LengthPercentage::has_percentage),
+            Self::Mixed(mixed) => mixed.from.iter().chain(&mixed.to).any(Self::has_percentage),
+            _ => false,
+        }
+    }
+
+    /// How many mixed ones are inside of each other.
+    fn depth(&self) -> usize {
+        match self {
+            Self::Mixed(mixed) => 1 + mixed.from.iter().chain(&mixed.to).map(Self::depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// One of the same kind that does nothing.
+    fn nothing(&self) -> Self {
+        match self {
+            Self::Translate(_) => Self::Translate([const { LengthPercentage::ZERO }; 3]),
+            Self::Scale(_) => Self::Scale([1.0; 3]),
+            Self::Rotate(axis, _) => Self::Rotate(*axis, 0.0),
+            Self::Skew(_) => Self::Skew([0.0; 2]),
+            Self::Perspective(_) => Self::Perspective(None),
+            Self::Matrix(_) | Self::Mixed(_) => Self::Matrix(IDENTITY.into()),
+        }
+    }
+
+    /// `None` if the two are not of the same kind.
+    fn mix(&self, other: &Self, how: How) -> Option<Self> {
+        Some(match (self, other) {
+            (Self::Translate(a), Self::Translate(b)) => Self::Translate(how.lengths(a, b)),
+            (Self::Scale(a), Self::Scale(b)) => {
+                Self::Scale(std::array::from_fn(|at| how.numbers(a[at], b[at], 1.0)))
+            }
+            (Self::Rotate(axis, a), Self::Rotate(other, b)) => {
+                let axis = if *a == 0.0 {
+                    other
+                } else if *b == 0.0 || is_same_way(*axis, *other) {
+                    axis
+                } else {
+                    let (axis, angle) = decomposed::turn_around([(*axis, *a), (*other, *b)], how);
+                    return Some(Self::Rotate(axis, angle));
+                };
+                Self::Rotate(*axis, how.number(*a, *b))
+            }
+            (Self::Skew(a), Self::Skew(b)) => Self::Skew(how.pair(*a, *b)),
+            (Self::Perspective(a), Self::Perspective(b)) => {
+                let near = |distance: &Option<LengthPercentage>| {
+                    distance.as_ref().map_or(0.0, |distance| 1.0 / distance.resolve(0.0).max(1.0))
+                };
+                let near = how.number(near(a), near(b));
+                Self::Perspective((near > 0.0).then(|| LengthPercentage::Px(1.0 / near)))
+            }
+            (Self::Matrix(a), Self::Matrix(b)) => {
+                if !(decomposed::can_mix(a) && decomposed::can_mix(b)) {
+                    return None;
+                }
+                Self::Matrix(decomposed::mix(a, b, how).into())
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn is_same_way(a: [f32; 3], b: [f32; 3]) -> bool {
+    let length = |[x, y, z]: [f32; 3]| (x * x + y * y + z * z).sqrt();
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    dot >= length(a) * length(b) * 0.999_999
+}
+
+fn product(list: &[Transform<LengthPercentage>], size: [f32; 2]) -> Matrix {
+    list.iter().fold(IDENTITY, |all, one| multiply(&all, &one.matrix(size)))
+}
+
+/// Mixes lists of transforms: <https://drafts.csswg.org/css-transforms/#interpolation-of-transforms>
+pub fn mix(
+    a: &[Transform<LengthPercentage>],
+    b: &[Transform<LengthPercentage>],
+    how: How,
+) -> Option<Vec<Transform<LengthPercentage>>> {
+    // Those that keep being interrupted must not grow forever.
+    const DEEPEST: usize = 8;
+    match how {
+        How::Add => return Some(a.iter().chain(b).cloned().collect()),
+        How::Between(0.0) => return Some(a.to_vec()),
+        How::Between(1.0) => return Some(b.to_vec()),
+        _ => {}
+    }
+    let mut mixed = Vec::new();
+    for at in 0..a.len().max(b.len()) {
+        let nothing = a.get(at).or(b.get(at))?.nothing();
+        if let Some(one) = a.get(at).unwrap_or(&nothing).mix(b.get(at).unwrap_or(&nothing), how) {
+            mixed.push(one);
+            continue;
+        }
+        let rest = |list: &[Transform<LengthPercentage>]| list.get(at..).unwrap_or_default().to_vec();
+        let rest = Transform::Mixed(Box::new(Mixed { from: rest(a), to: rest(b), how }));
+        if rest.depth() > DEEPEST {
+            return None;
+        }
+        if rest.has_percentage() {
+            mixed.push(rest);
+        } else {
+            let ends = [&a[at.min(a.len())..], &b[at.min(b.len())..]].map(|list| product(list, [0.0; 2]));
+            if !ends.iter().all(decomposed::can_mix) {
+                return None;
+            }
+            mixed.push(Transform::Matrix(rest.matrix([0.0; 2]).into()));
+        }
+        break;
+    }
+    Some(mixed)
+}
+
+/// Mixes `translate`, `rotate` or `scale`.
+pub fn mix_single(
+    a: Option<&Transform<LengthPercentage>>,
+    b: Option<&Transform<LengthPercentage>>,
+    how: How,
+) -> Option<Option<Transform<LengthPercentage>>> {
+    let Some(any) = a.or(b) else { return Some(None) };
+    let nothing = any.nothing();
+    // There is just one of these, so adding is the same either way.
+    let how = if how == How::Add { How::Accumulate } else { how };
+    a.unwrap_or(&nothing).mix(b.unwrap_or(&nothing), how).map(Some)
 }
 
 /// Everything that transforms an element.
@@ -68,11 +255,9 @@ fn translation([x, y, z]: [f32; 3]) -> Matrix {
 impl TransformStyle {
     /// Makes something this many times as wide, from its left or right side.
     pub fn squeezed(by: f32, from_right: bool) -> Self {
-        let mut matrix = IDENTITY;
-        matrix[0][0] = by;
         let side = LengthPercentage::Percent(if from_right { 100.0 } else { 0.0 });
         let origin = Some([side, LengthPercentage::ZERO, LengthPercentage::ZERO]);
-        Self { scale: Some(Transform::Matrix(matrix.into())), origin, ..Self::default() }
+        Self { scale: Some(Transform::Scale([by, 1.0, 1.0])), origin, ..Self::default() }
     }
 
     pub fn is_none(&self) -> bool {
@@ -93,6 +278,11 @@ impl TransformStyle {
         self.around([-area[0], -area[1]], area)
     }
 
+    /// What the list comes to in a box of this size, for scripts.
+    pub fn list_matrix(&self, size: [f32; 2]) -> Matrix {
+        product(&self.list, size)
+    }
+
     /// `usual` is the origin if none is set, from the corner of the area.
     fn around(&self, usual: [f32; 2], [x, y, width, height]: [f32; 4]) -> [f32; 6] {
         let vector =
@@ -103,10 +293,7 @@ impl TransformStyle {
         let mut matrix = translation(origin);
         let single = [&self.translate, &self.rotate, &self.scale];
         for transform in single.into_iter().flatten().chain(&self.list) {
-            matrix = match transform {
-                Transform::Translate(by) => multiply(&matrix, &translation(vector(by))),
-                Transform::Matrix(inner) => multiply(&matrix, inner),
-            };
+            matrix = multiply(&matrix, &transform.matrix([width, height]));
         }
         let m = multiply(&matrix, &translation(origin.map(|n| -n)));
         let turned = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0.0 && m[2][2] < 0.0;
@@ -204,7 +391,7 @@ fn function(name: &str, body: Cursor) -> Option<Transform<Length>> {
         }
         "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => {
             let factors = all(&parts, fraction)?;
-            scaling(match (name, factors.as_slice()) {
+            return Some(Transform::Scale(match (name, factors.as_slice()) {
                 ("scale", [both]) => [*both, *both, 1.0],
                 ("scale", [x, y]) => [*x, *y, 1.0],
                 ("scalex", [x]) => [*x, 1.0, 1.0],
@@ -212,28 +399,31 @@ fn function(name: &str, body: Cursor) -> Option<Transform<Length>> {
                 ("scalez", [z]) => [1.0, 1.0, *z],
                 ("scale3d", [x, y, z]) => [*x, *y, *z],
                 _ => return None,
-            })
+            }));
         }
         "rotate3d" => {
             let axis = <[f32; 3]>::try_from(all(parts.get(..3)?, number)?).ok()?;
-            rotation(axis, *all(parts.get(3..).filter(|_| count == 4)?, angle)?.first()?)
+            let angle = *all(parts.get(3..).filter(|_| count == 4)?, angle)?.first()?;
+            return Some(Transform::Rotate(axis, angle));
         }
-        "perspective" => keyword(&mut parts[0], &[("none", ())])
-            .is_some_and(|()| count == 1)
-            .then_some(IDENTITY)
-            .or_else(|| all(&parts, length).filter(|l| l.len() == 1).map(|_| IDENTITY))?,
+        "perspective" => {
+            if count == 1 && keyword(&mut parts[0], &[("none", ())]).is_some() {
+                return parts[0].is_empty().then_some(Transform::Perspective(None));
+            }
+            let [distance] = <[Length; 1]>::try_from(all(&parts, length)?).ok()?;
+            return is_length(&distance).then_some(Transform::Perspective(Some(distance)));
+        }
         _ => {
             let angles = all(&parts, angle)?;
-            match (name, angles.as_slice()) {
-                ("rotate" | "rotatez", [angle]) => rotation([0.0, 0.0, 1.0], *angle),
-                ("rotatex", [angle]) => rotation([1.0, 0.0, 0.0], *angle),
-                ("rotatey", [angle]) => rotation([0.0, 1.0, 0.0], *angle),
-                ("skewx", [x]) => skewing(*x, 0.0),
-                ("skewy", [y]) => skewing(0.0, *y),
-                ("skew", [x]) => skewing(*x, 0.0),
-                ("skew", [x, y]) => skewing(*x, *y),
+            return Some(match (name, angles.as_slice()) {
+                ("rotate" | "rotatez", [angle]) => Transform::Rotate(Z, *angle),
+                ("rotatex", [angle]) => Transform::Rotate([1.0, 0.0, 0.0], *angle),
+                ("rotatey", [angle]) => Transform::Rotate([0.0, 1.0, 0.0], *angle),
+                ("skewx" | "skew", [x]) => Transform::Skew([*x, 0.0]),
+                ("skewy", [y]) => Transform::Skew([0.0, *y]),
+                ("skew", [x, y]) => Transform::Skew([*x, *y]),
                 _ => return None,
-            }
+            });
         }
     };
     Some(Transform::Matrix(matrix.into()))
@@ -276,7 +466,7 @@ pub fn scale(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
         [x, y, z] => [*x, *y, *z],
         _ => return None,
     };
-    Some(Some(Transform::Matrix(scaling(factors).into())))
+    Some(Some(Transform::Scale(factors)))
 }
 
 /// `rotate`, likewise: an angle, and an axis before or after it.
@@ -305,7 +495,7 @@ pub fn rotate(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
         }
         cursor.skip_whitespace();
     }
-    Some(Some(Transform::Matrix(rotation(axis.unwrap_or([0.0, 0.0, 1.0]), turn?).into())))
+    Some(Some(Transform::Rotate(axis.unwrap_or(Z), turn?)))
 }
 
 pub fn origin(mut cursor: Cursor) -> Option<[Length; 3]> {

@@ -4,10 +4,12 @@
 mod filters;
 mod gradients;
 mod layers;
+mod motion;
 mod parts;
 mod rules;
 mod shapes;
 mod sums;
+mod transforms;
 
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
@@ -19,7 +21,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
-use crate::values::decoration::LineStyle;
+use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
@@ -115,7 +117,7 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
-    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units))
+    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
 }
 
 fn checked(name: &str, mut value: Cursor) -> Option<String> {
@@ -148,9 +150,10 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     // Names that authors make up keep their capitals.
-    let has_names =
-        ["font", "content", "counter", "grid", "list-style"].iter().any(|part| name.contains(part))
-            || name == "page";
+    let has_names = ["font", "content", "counter", "grid", "list-style", "animation", "transition"]
+        .iter()
+        .any(|part| name.contains(part))
+        || name == "page";
     let lower = |token: &Token| match token {
         Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
         other => other.clone(),
@@ -198,6 +201,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             }
         }
         _ => {}
+    }
+    if own.starts_with("animation") || own.starts_with("transition") {
+        return Some(motion::specified(own, text, &declarations));
     }
     let text = layers::longhand(name, &text).unwrap_or(text);
     match declarations.iter().map(|declaration| &declaration.value).collect::<Vec<_>>()[..] {
@@ -668,6 +674,11 @@ impl ComputedStyle {
                     None => layers::computed_mask(style),
                 };
             }
+            _ if let own = name.trim_start_matches("-webkit-")
+                && (own.starts_with("animation") || own.starts_with("transition")) =>
+            {
+                return motion::computed(&self.motion.as_deref().cloned().unwrap_or_default(), own);
+            }
             "object-fit" => word(match self.object_fit {
                 ObjectFit::Fill => "fill",
                 ObjectFit::Contain => "contain",
@@ -943,17 +954,41 @@ impl ComputedStyle {
             "font-variant-position" => self.features_text(FeatureGroup::Position),
             "transform" => match &self.transform {
                 Some(transform) if !transform.list.is_empty() => {
-                    let only = crate::values::transform::TransformStyle {
-                        translate: None,
-                        rotate: None,
-                        scale: None,
-                        origin: Some([const { LengthPercentage::ZERO }; 3]),
-                        ..(**transform).clone()
-                    };
-                    format!("matrix({})", only.matrix(0.0, 0.0).map(number).join(", "))
+                    transforms::matrix(&transform.list_matrix([0.0; 2]))
                 }
                 _ => word("none"),
             },
+            "translate" | "rotate" | "scale" => {
+                let single = self.transform.as_ref().and_then(|transform| match name {
+                    "translate" => transform.translate.as_ref(),
+                    "rotate" => transform.rotate.as_ref(),
+                    _ => transform.scale.as_ref(),
+                });
+                single.map_or_else(|| word("none"), transforms::single)
+            }
+            "backface-visibility" => {
+                on(self.transform.as_ref().is_none_or(|transform| transform.backface), "visible", "hidden")
+            }
+            "text-underline-offset" => text.underline_offset.as_ref().map_or_else(|| word("auto"), length),
+            "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
+                Some(Thickness::Length(thickness)) => length(thickness),
+                Some(Thickness::FromFont) => word("from-font"),
+                _ => word("auto"),
+            },
+            "font-variation-settings" => {
+                let axes = self.font_options.as_ref().map(|options| options.variations.as_slice());
+                match axes.unwrap_or_default() {
+                    [] => word("normal"),
+                    axes => list(axes, |(axis, value)| {
+                        let axis = String::from_utf8_lossy(axis);
+                        format!("{} {}", quoted(&axis), number(f32::from_bits(*value)))
+                    }),
+                }
+            }
+            "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
+                size.map_or_else(|| word("none"), px)
+            }
             "isolation" => on(self.isolated, "isolate", "auto"),
             "flex-direction" => word(match (flex.column, flex.reverse) {
                 (false, false) => "row",
@@ -1061,21 +1096,8 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "animation-name"
-                | "perspective"
-                | "resize"
-                | "translate"
-                | "rotate"
-                | "scale"
-                | "contain"
-                | "grid-template-areas"
-                | "float-reference" => "none",
-                "transition-property" => "all",
-                "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
-                "transition-timing-function" | "animation-timing-function" => "ease",
-                "animation-iteration-count" => "1",
-                "animation-direction" | "mix-blend-mode" => "normal",
-                "animation-play-state" => "running",
+                "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
+                "mix-blend-mode" => "normal",
                 "user-select" | "will-change" | "scroll-behavior" | "touch-action" | "caret-color"
                 | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
                 "content" => "normal",

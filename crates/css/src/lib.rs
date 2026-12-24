@@ -14,8 +14,9 @@ mod syntax;
 mod values;
 
 pub use cascade::{
-    Changes, ComputedStyle, CounterStyles, Edges, FontRequest, FontUnits, Outline, Owned, PageStyle, Parts,
-    StyleEngine, StyleInput, StyleMap, Styles, TableStyle, Viewport,
+    Changes, ComputedStyle, CounterStyles, Edges, Effect, Effects, FontRequest, FontUnits, Keyframe, Mixed,
+    Moving, Outline, Owned, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
+    Viewport,
 };
 pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, declaration_texts, find_sided,
@@ -23,14 +24,15 @@ pub use cssom::{
     media_text, page_selector_text, part_names, remove_declaration, rule_text, rule_texts, scope_text,
     selector_text, side_names, value_text, write_declarations, write_rule,
 };
-pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
+pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };
 pub use values::{
-    Align, AspectRatio, BorderStyle, Clear, Color, Display, Distribute, FlexStyle, FlexWrap, Float,
-    FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace, WritingMode,
-    align, background, clamp, color_space, columns, content, decoration, filter, font, grid, image, inline,
-    math, page, path, scheme, scroll, shape, svg, text, transform, writing,
+    Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
+    Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
+    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, VerticalAlign, WhiteSpace,
+    WritingMode, align, background, clamp, color_space, columns, content, decoration, easing, filter, font,
+    grid, image, inline, longhands, math, motion, names, page, path, scheme, scroll, shape, svg, text,
+    transform, writing,
 };

@@ -17,6 +17,7 @@ use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::math::{self, MathDepth};
+use super::motion::{self, MotionPart, MotionValues};
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
@@ -42,6 +43,7 @@ pub enum Longhand {
     Background(LayerPart),
     /// Masks have the same layers as backgrounds.
     Mask(LayerPart),
+    Motion(MotionPart),
     ObjectFit,
     ObjectPosition,
     FontSize,
@@ -302,6 +304,7 @@ pub enum Value {
     },
     GridLine(GridLine),
     Layers(Rc<LayerValues>),
+    Motion(Rc<MotionValues>),
     Shadows(Rc<[ShadowValue]>),
     Transforms(Rc<[Transform<Length>]>),
     /// A transform that has a property of its own, or `none`.
@@ -458,7 +461,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
     let name = &*physical(&name.to_ascii_lowercase()).into_owned();
     let is_old = name == "-webkit-mask-composite";
-    let name = name.strip_prefix("-webkit-").filter(|name| name.starts_with("mask")).unwrap_or(name);
+    let is_same = |name: &&str| ["mask", "animation", "transition"].iter().any(|own| name.starts_with(own));
+    let name = name.strip_prefix("-webkit-").filter(is_same).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
         if is_valid(cursor.tokens(), 0) {
@@ -531,6 +535,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
             background::old_composite(cursor).map(|value| vec![(targets[0], value)])
         }
         "mask" => background::mask(cursor),
+        "animation" => motion::animation(cursor),
+        "transition" => motion::transition(cursor),
         "outline" | "column-rule" => border(cursor, &targets),
         "columns" | "-webkit-columns" => {
             columns::columns(cursor).map(|values| targets.into_iter().zip(values).collect())
@@ -891,6 +897,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "contain-intrinsic-width" | "contain-intrinsic-inline-size" => vec![Longhand::ContainIntrinsicWidth],
         "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
         "will-change" => vec![Longhand::WillChange],
+        "animation" => MotionPart::ANIMATION.map(Longhand::Motion).to_vec(),
+        "transition" => MotionPart::TRANSITION.map(Longhand::Motion).to_vec(),
+        _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
         "color-scheme" => vec![Longhand::ColorScheme],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
@@ -976,6 +985,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
         Longhand::Background(part) => return background::longhand(cursor, part, false),
         Longhand::Mask(part) => return background::longhand(cursor, part, true),
+        Longhand::Motion(part) => return motion::longhand(cursor, part),
         Longhand::ObjectFit => {
             let fit = Value::ObjectFit;
             keyword(

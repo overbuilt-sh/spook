@@ -32,6 +32,23 @@ pub enum Filter<L> {
     Reference(Arc<str>),
 }
 
+impl<L> Filter<L> {
+    /// One that changes colors.
+    pub fn color(name: &'static str, amount: f32) -> Self {
+        if name == "hue-rotate" {
+            return Self::Color(hue_rotation(amount.to_radians()), Effect { name, amount });
+        }
+        let is_limited = !matches!(name, "brightness" | "contrast" | "saturate");
+        let amount = if is_limited { amount.clamp(0.0, 1.0) } else { amount.max(0.0) };
+        Self::Color(color_matrix(name, amount).unwrap_or_else(|| linear(1.0, 0.0)), Effect { name, amount })
+    }
+
+    /// The amount with which one that changes colors does nothing.
+    pub fn neutral(name: &str) -> f32 {
+        if matches!(name, "brightness" | "contrast" | "opacity" | "saturate") { 1.0 } else { 0.0 }
+    }
+}
+
 impl Filter<Length> {
     pub fn map(&self, current: Color, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
         match self {

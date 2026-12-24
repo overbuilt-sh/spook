@@ -53,8 +53,15 @@ impl StyleEngine {
         let substitutions = Substitutions::default();
         let compute = |declarations: Vec<Declaration>, parent: &ComputedStyle| {
             let declarations: Vec<&Declaration> = declarations.iter().collect();
-            let style =
-                ComputedStyle::compute(&declarations, parent, Some(root), viewport, &substitutions, units);
+            let style = ComputedStyle::compute(
+                &declarations,
+                parent,
+                Some(root),
+                viewport,
+                &substitutions,
+                units,
+                None,
+            );
             Rc::new(style)
         };
         let style = compute(sorted(lists.collect()), root);

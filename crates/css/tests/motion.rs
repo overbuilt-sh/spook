@@ -1,0 +1,274 @@
+//! Animated values, and the properties that say how they change.
+
+use spook_css::easing::Easing;
+use spook_css::motion::Composite;
+use spook_css::{
+    Changes, Effect, Effects, PseudoElement, StyleEngine, StyleInput, Styles, Viewport, longhands,
+    parse_stylesheet, value_text,
+};
+use spook_dom::{Attribute, Document, NodeId};
+use std::rc::Rc;
+
+const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
+
+struct Page {
+    document: Document,
+    engine: Rc<StyleEngine>,
+    styles: Styles,
+}
+
+impl Page {
+    fn new(css: &str, html: &str) -> Self {
+        let engine = Rc::new(StyleEngine::new([&parse_stylesheet(css)]));
+        let mut page = Self { document: spook_html::parse(html), engine, styles: Styles::default() };
+        page.update();
+        page
+    }
+
+    fn update(&mut self) -> Changes {
+        let input = StyleInput {
+            engine: &self.engine,
+            document: &self.document,
+            root: self.document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        let changes = self.styles.update(&input);
+        self.styles.check(&input).unwrap();
+        changes
+    }
+
+    fn node(&self, name: &str) -> NodeId {
+        let mut all = self.document.descendants(self.document.root());
+        all.find(|id| self.document.element(*id).is_some_and(|element| element.name == name)).unwrap()
+    }
+
+    /// The effect of `@keyframes a`.
+    fn effect(&self, node: NodeId, at: f64) -> Effect {
+        Effect::Keyframes {
+            frames: self.engine.keyframes(&self.document, node, "a", VIEWPORT).unwrap(),
+            easing: Easing::Linear,
+            composite: Composite::Replace,
+            at,
+            iterations: 0,
+            is_before: false,
+        }
+    }
+
+    fn animate(&mut self, name: &str, at: f64) {
+        let node = self.node(name);
+        let own = vec![self.effect(node, at)];
+        self.styles.set_effects(node, Effects { own, parts: Vec::new() });
+        self.update();
+    }
+
+    fn text(&self, name: &str, property: &str) -> String {
+        self.styles.map().get(&self.node(name)).unwrap().value_text(property).unwrap()
+    }
+}
+
+/// The value of a property of a `<p>` at some point between two others.
+#[track_caller]
+fn between(property: &str, from: &str, to: &str, at: f64, expected: &str) {
+    let css = format!(
+        "p {{ font-size: 10px }} @keyframes a {{ from {{ {property}: {from} }} to {{ {property}: {to} }} }}"
+    );
+    let mut page = Page::new(&css, "<p>");
+    page.animate("p", at);
+    assert_eq!(page.text("p", property), expected, "{property} from {from} to {to} at {at}");
+}
+
+#[test]
+fn values_have_others_between_them() {
+    between("opacity", "0", "1", 0.25, "0.25");
+    between("opacity", "0", "1", 1.5, "1");
+    between("width", "10px", "20px", 0.5, "15px");
+    between("width", "2em", "50%", 0.5, "calc(25% + 10px)");
+    between("width", "10px", "20px", -2.0, "0px");
+    between("width", "auto", "20px", 0.6, "20px");
+    between("margin-left", "10px", "20px", -2.0, "-10px");
+    between("color", "rgb(0, 0, 0)", "rgb(100, 200, 50)", 0.5, "rgb(50, 100, 25)");
+    between("background-color", "transparent", "rgb(255, 0, 0)", 0.5, "rgba(255, 0, 0, 0.5)");
+    between("border-top-left-radius", "0", "10px 20px", 0.5, "5px 10px");
+    between("box-shadow", "none", "rgb(0, 0, 0) 10px 20px 0 0", 0.5, "rgba(0, 0, 0, 0.5) 5px 10px 0px 0px");
+    between("filter", "none", "blur(10px)", 0.5, "blur(5px)");
+    between("filter", "brightness(0)", "none", 0.5, "brightness(0.5)");
+    between("visibility", "hidden", "visible", 0.1, "visible");
+    between("visibility", "hidden", "visible", 0.0, "hidden");
+    between("display", "none", "block", 0.1, "block");
+    between("z-index", "1", "10", 0.5, "6");
+    between("line-height", "1", "3", 0.5, "20px");
+    between("clip-path", "inset(0)", "inset(10px)", 0.5, "inset(5px)");
+    between("clip-path", "circle(10%)", "circle(30%)", 0.5, "circle(20%)");
+    between("background-position-x", "0px, 10px", "10px", 0.5, "5px, 10px");
+    between("grid-template-columns", "1fr 10px", "2fr 20px", 0.5, "1.5fr 15px");
+    between("stroke-width", "1px", "3px", 0.5, "2px");
+    between("stroke-dashoffset", "100", "0", 0.25, "75px");
+    between("fill", "rgb(0, 0, 0)", "rgb(200, 0, 0)", 0.5, "rgb(100, 0, 0)");
+    between("text-align", "left", "right", 0.4, "left");
+    between("text-align", "left", "right", 0.5, "right");
+    between("font-weight", "400", "700", 0.5, "550");
+}
+
+#[test]
+fn transforms_have_others_between_them() {
+    between("transform", "none", "translateX(10px)", 0.5, "matrix(1, 0, 0, 1, 5, 0)");
+    between(
+        "transform",
+        "translateX(10px)",
+        "translate(20px, 30px) scale(3)",
+        0.5,
+        "matrix(2, 0, 0, 2, 15, 15)",
+    );
+    between("transform", "rotate(0)", "rotate(360deg)", 0.25, "matrix(0, 1, -1, 0, 0, 0)");
+    between("transform", "rotate(0)", "rotate(360deg)", 0.5, "matrix(-1, 0, 0, -1, 0, 0)");
+    // Matrices take the short way, and stretch apart from that.
+    between("transform", "scale(1)", "matrix(0, 2, -2, 0, 10, 0)", 1.0, "matrix(0, 2, -2, 0, 10, 0)");
+    between(
+        "transform",
+        "matrix(1, 0, 0, 1, 0, 0)",
+        "matrix(0, 3, -3, 0, 10, 0)",
+        0.5,
+        "matrix(1.414214, 1.414214, -1.414214, 1.414214, 5, 0)",
+    );
+    between("transform", "scale(1)", "scale(0)", 0.5, "matrix(0.5, 0, 0, 0.5, 0, 0)");
+    between(
+        "transform",
+        "matrix(1, 0, 0, 1, 0, 0)",
+        "matrix(0, 0, 0, 0, 0, 0)",
+        0.4,
+        "matrix(1, 0, 0, 1, 0, 0)",
+    );
+    let deep = "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 10, 1)";
+    between(
+        "transform",
+        "matrix(1, 0, 0, 1, 0, 0)",
+        "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,20,1)",
+        0.5,
+        deep,
+    );
+    between("rotate", "none", "90deg", 0.5, "45deg");
+    between("rotate", "x 0deg", "y 90deg", 0.5, "y 45deg");
+    between("scale", "1", "3 5", 0.5, "2 3");
+    between("translate", "10px", "20px 10px", 0.5, "15px 5px");
+}
+
+#[test]
+fn keyframes_go_into_the_cascade() {
+    let css = "p { color: rgb(10, 0, 0); width: 40px; height: 1px !important; font-size: 10px; --a: 1px }
+        @keyframes a {
+            to { width: 80px; height: 100px; font-size: 20px; left: var(--b); --a: 3px !important }
+            50% { width: 0; animation-timing-function: steps(1); margin-inline-start: 2em; }
+            from { --b: 5px }
+        }
+        p { padding-left: 1em; top: var(--b); }";
+    let mut page = Page::new(css, "<p><b>text</b></p><i></i>");
+    page.animate("p", 0.25);
+    // What is missing at the ends is what is there anyway.
+    assert_eq!(page.text("p", "width"), "20px");
+    assert_eq!(page.text("p", "height"), "1px");
+    assert_eq!(page.text("p", "font-size"), "12.5px");
+    assert_eq!(page.text("p", "padding-left"), "12.5px");
+    assert_eq!(page.text("p", "margin-left"), "10px");
+    assert_eq!(page.text("p", "top"), "5px");
+    assert_eq!(page.text("p", "--a"), "1px");
+    assert_eq!(page.text("b", "font-size"), "12.5px");
+    page.animate("p", 0.75);
+    assert_eq!(page.text("p", "width"), "0px");
+    let node = page.node("p");
+    assert_eq!(page.styles.map().base(&node).unwrap().value_text("width").unwrap(), "40px");
+    page.styles.set_effects(node, Effects::default());
+    let changes = page.update();
+    assert_eq!(page.text("p", "width"), "40px");
+    // Only what is animated and what inherits from it is worked out again.
+    assert_eq!(changes.styles.len(), 2);
+}
+
+#[test]
+fn effects_can_be_added_up() {
+    let css = "p { width: 100px; transform: translateX(10px) }
+        @keyframes a { from { width: 10px; transform: scale(2) } to { width: 30px; transform: scale(4) } }";
+    let mut page = Page::new(css, "<p>");
+    let node = page.node("p");
+    let mut effect = page.effect(node, 0.5);
+    if let Effect::Keyframes { composite, iterations, .. } = &mut effect {
+        (*composite, *iterations) = (Composite::Add, 2);
+    }
+    page.styles.set_effects(node, Effects { own: vec![effect.clone()], parts: Vec::new() });
+    page.update();
+    assert_eq!(page.text("p", "width"), "180px");
+    assert_eq!(page.text("p", "transform"), "matrix(9, 0, 0, 9, 10, 0)");
+}
+
+#[test]
+fn transitions_are_stronger_than_important_declarations() {
+    let mut page = Page::new("p { opacity: 1 !important } p::before { content: 'a'; left: 10px }", "<p>");
+    let node = page.node("p");
+    let style = page.styles.map().get(&node).unwrap().clone();
+    let mut from = (*style).clone();
+    from.opacity = 0.0;
+    let [opacity] = longhands("opacity").unwrap()[..] else { panic!() };
+    let own = vec![Effect::Transition { property: opacity, from: from.into(), to: style, at: 0.25 }];
+    page.styles.set_effects(node, Effects { own, parts: Vec::new() });
+    page.update();
+    assert_eq!(page.text("p", "opacity"), "0.25");
+    let style = page.styles.map().get(&node).unwrap().clone();
+    let before = style.parts.as_ref().unwrap().get(PseudoElement::Before).unwrap().clone();
+    let [left] = longhands("left").unwrap()[..] else { panic!() };
+    let effect = Effect::Transition { property: left, from: Rc::default(), to: before, at: 1.0 };
+    let parts = vec![(PseudoElement::Before, vec![effect])];
+    page.styles.set_effects(node, Effects { own: Vec::new(), parts });
+    page.update();
+    assert_eq!(page.text("p", "opacity"), "1");
+}
+
+#[test]
+fn only_elements_that_move_are_reported() {
+    let css = ".a { opacity: 0 } p { transition: opacity 1s } i { opacity: 0.5 }";
+    let mut page = Page::new(css, "<p></p><i></i>");
+    let node = page.node("p");
+    for name in ["p", "i"] {
+        let node = page.node(name);
+        page.document.element_mut(node).unwrap().attributes.push(Attribute::new("class", "a"));
+    }
+    let changes = page.update();
+    let [moving] = &changes.moving[..] else { panic!("{:?}", changes.moving) };
+    assert_eq!(moving.node, node);
+    assert_eq!((moving.before.as_ref().unwrap().opacity, moving.after.opacity), (1.0, 0.0));
+}
+
+#[test]
+fn motion_is_written_out() {
+    let is =
+        |name: &str, from: &str, to: &str| assert_eq!(value_text(name, from).as_deref(), Some(to), "{from}");
+    is("animation", "1s", "1s");
+    is("animation", "none", "none");
+    is(
+        "animation",
+        "anim paused both reverse 4 1s -3s cubic-bezier(0, -2, 1, 3)",
+        "1s cubic-bezier(0, -2, 1, 3) -3s 4 reverse both paused anim",
+    );
+    is("animation", "a, 2s infinite b", "a, 2s infinite b");
+    is("transition", "1s -3s, cubic-bezier(0, -2, 1, 3) top", "1s -3s, top cubic-bezier(0, -2, 1, 3)");
+    is("transition", "opacity 0s 1s", "opacity 0s 1s");
+    is("transition", "all 1s", "1s");
+    is("transition", "none", "none");
+    is("transition-property", "ALL, INVALID, --Own", "all, INVALID, --Own");
+    is("transition-duration", "500ms", "500ms");
+    is("animation-timing-function", "steps(2, end), ease-in", "steps(2), ease-in");
+    for (name, value) in [
+        ("animation", "1s 2s 3s"),
+        ("transition", "none, top"),
+        ("transition-duration", "-1s"),
+        ("animation-name", "initial, a"),
+    ] {
+        assert_eq!(value_text(name, value), None);
+    }
+    let page = Page::new("p { transition: top 500ms; animation: 1s a } i { transition: inherit }", "<p><i>");
+    assert_eq!(page.text("p", "transition-duration"), "0.5s");
+    assert_eq!(page.text("i", "transition"), "top 0.5s");
+    assert_eq!(page.text("p", "animation"), "1s a");
+    assert_eq!(page.text("i", "animation"), "none");
+}

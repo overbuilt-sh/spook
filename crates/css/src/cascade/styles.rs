@@ -2,7 +2,8 @@
 //! depend on it are worked out again.
 
 use super::custom::Substitutions;
-use super::engine::{Context, Matches, Shared};
+use super::effects::Effects;
+use super::engine::{Context, Matches, PARTS, Shared};
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Feature;
@@ -26,6 +27,8 @@ pub struct StyleMap {
 struct Entry {
     node: NodeId,
     style: Rc<ComputedStyle>,
+    /// What it would be without effects, if there are any.
+    base: Option<Rc<ComputedStyle>>,
     matches: Rc<Matches>,
 }
 
@@ -37,6 +40,11 @@ impl StyleMap {
 
     pub fn get(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
         self.entry(*id).map(|entry| &entry.style)
+    }
+
+    /// The style without what animations and transitions do.
+    pub fn base(&self, id: &NodeId) -> Option<&Rc<ComputedStyle>> {
+        self.entry(*id).map(|entry| entry.base.as_ref().unwrap_or(&entry.style))
     }
 
     fn entry(&self, id: NodeId) -> Option<&Entry> {
@@ -86,11 +94,21 @@ pub struct Changes {
     pub all: bool,
     /// Elements with another style, and what it was.
     pub styles: Vec<(NodeId, Option<Rc<ComputedStyle>>)>,
+    /// Elements that may start or end animations or transitions.
+    pub moving: Vec<Moving>,
     /// Nodes with other text in them, without something that showed, or in
     /// another place.
     pub children: Vec<NodeId>,
     /// Elements that may show something else because of an attribute or state.
     pub elements: Vec<NodeId>,
+}
+
+/// An element whose style is another one, apart from effects.
+#[derive(Debug)]
+pub struct Moving {
+    pub node: NodeId,
+    pub before: Option<Rc<ComputedStyle>>,
+    pub after: Rc<ComputedStyle>,
 }
 
 /// Whether an element only matters to the picture that it is in.
@@ -109,6 +127,13 @@ impl ComputedStyle {
     /// Unlike `==`, this is never false for styles that are the same.
     pub fn is_equal(&self, other: &Self) -> bool {
         self == other || format!("{self:?}") == format!("{other:?}")
+    }
+
+    /// Whether it or a pseudo-element has animations or transitions.
+    fn moves(&self) -> bool {
+        let parts = self.parts.as_deref();
+        let mut parts = PARTS.iter().filter_map(|part| parts?.get(*part));
+        self.motion.is_some() || parts.any(|part| part.motion.is_some())
     }
 
     /// Whether content of the element shows its attributes.
@@ -234,6 +259,9 @@ pub struct Styles {
     /// The outermost element.
     top: Option<NodeId>,
     queue: Queue,
+    effects: FastMap<NodeId, Effects>,
+    /// Elements with other effects than their styles have.
+    affected: Vec<NodeId>,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -308,6 +336,7 @@ impl Styles {
     pub fn check(&self, input: &StyleInput) -> Result<(), String> {
         let StyleInput { document, root, .. } = *input;
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
+        fresh.effects.clone_from(&self.effects);
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
         fresh.learn(input.engine, document, root);
@@ -382,6 +411,7 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
+            effects: &self.effects,
             instead: None,
         };
         let top = self.top.and_then(|top| self.map.get(&top));
@@ -390,9 +420,9 @@ impl Styles {
             let (Some(element), Some(facts)) = (document.element(id), self.facts_of(id)) else { continue };
             let known = self.map.entry(id).map(|entry| entry.matches.clone());
             let matches = known.unwrap_or_else(|| engine.find(&context, id, element, facts).into());
-            let style = engine.compute(&context, id, &matches, &parent, top.map(|top| &**top));
+            let (style, base) = engine.compute(&context, id, &matches, &parent, top.map(|top| &**top));
             open.extend(document.flat_children(id).map(|child| (child, style.clone())));
-            styles.insert(Entry { node: id, style, matches });
+            styles.insert(Entry { node: id, style, base, matches });
         }
         styles
     }
@@ -426,10 +456,33 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
+            effects: &self.effects,
             instead: Some(&instead),
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
-        Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)))
+        Some(engine.compute(&context, node, &entry.matches, parent, top.map(|top| &**top)).0)
+    }
+
+    /// Sets what animates an element. The next update takes that in.
+    pub fn set_effects(&mut self, node: NodeId, effects: Effects) {
+        let is_same = match self.effects.get(&node) {
+            Some(known) => *known == effects,
+            None => effects.is_empty(),
+        };
+        if is_same {
+            return;
+        }
+        if effects.is_empty() {
+            self.effects.remove(&node);
+        } else {
+            self.effects.insert(node, effects);
+        }
+        self.affected.push(node);
+    }
+
+    /// Whether effects wait for an update.
+    pub fn is_affected(&self) -> bool {
+        !self.affected.is_empty()
     }
 
     // What is known about elements.
@@ -497,6 +550,7 @@ impl Styles {
         }
         self.marks.clear(id);
         self.map.remove(id);
+        self.effects.remove(&id);
     }
 
     /// Lets go of what is no longer in the document. Returns the names there.
@@ -1047,6 +1101,9 @@ impl Styles {
             self.ask(document, root, id, Task::Rules);
             self.ask_inside(document, root, id, &Keys::ALL);
         }
+        for id in std::mem::take(&mut self.affected) {
+            self.ask(document, root, id, Task::Style);
+        }
         self.fire(engine, document, root, events.features, events.places);
         self.restyle(input, &mut StyleMap::default(), result);
     }
@@ -1186,6 +1243,7 @@ impl Styles {
             substitutions: &self.substitutions,
             units,
             shared: &self.shared,
+            effects: &self.effects,
             instead: None,
         };
         let initial = Rc::new(ComputedStyle::default());
@@ -1221,13 +1279,23 @@ impl Styles {
                         }
                     }
                 };
-                let mut style = engine.compute(&context, id, &matches, parent, top.as_deref());
-                let before = before.map(|before| before.style);
+                let (mut style, base) = engine.compute(&context, id, &matches, parent, top.as_deref());
+                let before =
+                    before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));
+                let after = base.as_ref().unwrap_or(&style);
+                let old = before.as_ref().map(|(base, _)| base);
+                if (after.moves() || old.is_some_and(|old| old.moves()))
+                    && (is_new || old.is_none_or(|old| *old != *after))
+                {
+                    let (before, after) = (old.cloned(), after.clone());
+                    result.moving.push(Moving { node: id, before, after });
+                }
+                let before = before.map(|(_, style)| style);
                 let is_same = before.as_ref().is_some_and(|before| *before == style);
                 if let Some(before) = before.as_ref().filter(|_| is_same) {
                     style = before.clone();
                 }
-                self.map.insert(Entry { node: id, style: style.clone(), matches });
+                self.map.insert(Entry { node: id, style: style.clone(), base, matches });
                 if is_same && !is_new {
                     continue;
                 }

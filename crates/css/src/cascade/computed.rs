@@ -1,5 +1,6 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
+use super::effects::Overlay;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -14,6 +15,7 @@ use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::inline::Shift;
 use crate::values::math::{self, MathStyle};
+use crate::values::motion::MotionStyle;
 use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
@@ -171,6 +173,8 @@ pub struct ComputedStyle {
     /// far away it stays.
     pub shape: Option<Rc<FlowShape>>,
     pub mask: Option<Rc<BackgroundStyle>>,
+    /// Its animations and transitions, if it says anything about them.
+    pub motion: Option<Rc<MotionStyle>>,
     pub(crate) decoration: Option<Rc<TextDecoration>>,
     pub filters: Option<Arc<[Filter<f32>]>>,
     /// The same for what is behind the box.
@@ -186,7 +190,7 @@ pub struct ComputedStyle {
     legacy_box: bool,
     vertical_box: bool,
     contain: Containment,
-    content_visibility: ContentVisibility,
+    pub(super) content_visibility: ContentVisibility,
     /// The width and height of the content if it does not count.
     pub contain_intrinsic: [Option<f32>; 2],
     pub will_change: WillChange,
@@ -373,6 +377,7 @@ impl Default for ComputedStyle {
             clip_path: None,
             shape: None,
             mask: None,
+            motion: None,
             clamp: None,
             columns: None,
             breaks: Breaks::default(),
@@ -600,10 +605,14 @@ impl ComputedStyle {
         viewport: Viewport,
         substitutions: &Substitutions,
         units: FontUnits,
+        overlay: Option<&Overlay>,
     ) -> Self {
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
+        if let Some(overlay) = overlay {
+            overlay.set_custom(&mut style);
+        }
         // Colors depend on this.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
             match &substitutions.resolve(winner, &style.custom, false).value {
@@ -687,6 +696,13 @@ impl ComputedStyle {
                 context.root_font_size = style.font_size;
             }
         }
+        let is_early = |p: Longhand| matches!(p, Longhand::FontSize | Longhand::Color) || is_font(p);
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, is_early);
+            if root.is_none() {
+                context.root_font_size = style.font_size;
+            }
+        }
         context.font = style.font();
         // The unit `lh` is that of the parent in `line-height` itself.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::LineHeight) {
@@ -695,6 +711,9 @@ impl ComputedStyle {
                 other => other,
             };
             style.apply(winner, &context);
+        }
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, |property| property == Longhand::LineHeight);
         }
         context.line_height = style.line_height;
         // Border colors follow `color` until something sets them.
@@ -706,6 +725,9 @@ impl ComputedStyle {
             if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
             }
+        }
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, |property| !is_early(property) && property != Longhand::LineHeight);
         }
         for side in 0..4 {
             if matches!(style.border_style.get(side), BorderStyle::None | BorderStyle::Hidden) {
@@ -844,11 +866,11 @@ impl ComputedStyle {
         self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
     }
 
-    fn shape_mut(&mut self) -> &mut FlowShape {
+    pub(super) fn shape_mut(&mut self) -> &mut FlowShape {
         Rc::make_mut(self.shape.get_or_insert_default())
     }
 
-    fn outline(&self) -> Outline {
+    pub(super) fn outline(&self) -> Outline {
         self.outline.as_deref().copied().unwrap_or_default()
     }
 
@@ -1268,6 +1290,9 @@ impl ComputedStyle {
                 let color = self.color;
                 self.mask_mut().set(part, values, color, &|l| context.length(l, font_size));
             }
+            (Longhand::Motion(part), Value::Motion(values)) => {
+                Rc::make_mut(self.motion.get_or_insert_default()).set(part, values);
+            }
             (Longhand::BoxShadow | Longhand::TextShadow, Value::Shadows(list)) => {
                 let shadow = |shadow: &ShadowValue| {
                     let [x, y, blur, spread] =
@@ -1466,11 +1491,11 @@ impl ComputedStyle {
         }
     }
 
-    fn mask_mut(&mut self) -> &mut BackgroundStyle {
+    pub(super) fn mask_mut(&mut self) -> &mut BackgroundStyle {
         Rc::make_mut(self.mask.get_or_insert_with(|| BackgroundStyle::mask().into()))
     }
 
-    fn decoration_mut(&mut self) -> &mut TextDecoration {
+    pub(super) fn decoration_mut(&mut self) -> &mut TextDecoration {
         Rc::make_mut(self.decoration.get_or_insert_default())
     }
 
@@ -1518,7 +1543,7 @@ impl ComputedStyle {
         }
     }
 
-    fn columns_mut(&mut self) -> &mut ColumnStyle {
+    pub(super) fn columns_mut(&mut self) -> &mut ColumnStyle {
         Rc::make_mut(self.columns.get_or_insert_default())
     }
 
@@ -1526,11 +1551,11 @@ impl ComputedStyle {
         self.columns.as_deref().cloned().unwrap_or_default()
     }
 
-    fn outline_mut(&mut self) -> &mut Outline {
+    pub(super) fn outline_mut(&mut self) -> &mut Outline {
         Rc::make_mut(self.outline.get_or_insert_default())
     }
 
-    fn transform_mut(&mut self) -> &mut TransformStyle {
+    pub(super) fn transform_mut(&mut self) -> &mut TransformStyle {
         Rc::make_mut(self.transform.get_or_insert_default())
     }
 
@@ -1538,11 +1563,12 @@ impl ComputedStyle {
         Rc::make_mut(&mut self.generated)
     }
 
-    fn grid_mut(&mut self) -> &mut GridStyle {
+    pub(super) fn grid_mut(&mut self) -> &mut GridStyle {
         Rc::make_mut(&mut self.grid)
     }
 
-    fn copy(&mut self, property: Longhand, from: &Self) {
+    /// Takes the value of a property from another style.
+    pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
             Longhand::Display => (self.display, self.legacy_box) = (from.display, from.legacy_box),
             Longhand::Filter => self.filters = from.filters.clone(),
@@ -1679,6 +1705,13 @@ impl ComputedStyle {
                 None if self.mask.is_some() => self.mask_mut().copy(part, &BackgroundStyle::mask()),
                 None => {}
             },
+            Longhand::Motion(part) => {
+                let values = from
+                    .motion
+                    .as_deref()
+                    .map_or_else(|| MotionStyle::default().get(part), |own| own.get(part));
+                Rc::make_mut(self.motion.get_or_insert_default()).set(part, &values);
+            }
             Longhand::ObjectFit => self.object_fit = from.object_fit,
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),
@@ -1804,7 +1837,7 @@ fn mixed(tokens: &[Token], current: Color) -> Color {
 }
 
 /// Edges count as in [`Longhand::GridLine`].
-fn grid_edge(grid: &mut GridStyle, edge: u8) -> &mut GridLine {
+pub(super) fn grid_edge(grid: &mut GridStyle, edge: u8) -> &mut GridLine {
     let lines = if edge < 2 { &mut grid.row } else { &mut grid.column };
     &mut lines[usize::from(edge % 2)]
 }

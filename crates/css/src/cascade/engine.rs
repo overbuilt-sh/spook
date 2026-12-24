@@ -4,6 +4,7 @@ use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
+use super::effects::{Effect, Effects, Keyframe, Overlay};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
@@ -13,7 +14,7 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, FontPaletteRule, MediaQueryList, PageRule, Stylesheet,
+    CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList, PageRule, Stylesheet,
     parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
@@ -52,6 +53,7 @@ pub(super) struct Context<'a> {
     pub substitutions: &'a Substitutions,
     pub units: FontUnits<'a>,
     pub shared: &'a Shared,
+    pub effects: &'a FastMap<NodeId, Effects>,
     /// What counts instead of what animates an element.
     pub instead: Option<&'a [Declaration]>,
 }
@@ -144,6 +146,8 @@ pub struct StyleEngine {
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
     pub(super) pages: Vec<PageRule>,
+    /// With the shadow root whose style sheet has them, if any.
+    keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
 }
 
 /// The rules of the style sheets of one tree. They are bucketed by the most
@@ -278,6 +282,7 @@ impl StyleEngine {
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
             pages: Vec::new(),
+            keyframes: Vec::new(),
         };
         thread_local! {
             static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
@@ -293,10 +298,13 @@ impl StyleEngine {
             engine.font_faces.extend(sheet.font_faces.iter().cloned());
             engine.font_palettes.extend(sheet.font_palettes.iter().cloned());
             engine.pages.extend(sheet.pages.iter().cloned());
+            engine.keyframes.extend(sheet.keyframes.iter().map(|rule| (None, rule.clone())));
         }
         engine.page = engine.scope(author, Origin::Author);
         let mut known: HashMap<Vec<(*const Stylesheet, Option<NodeId>)>, usize> = HashMap::new();
         for (root, sheets) in shadows {
+            let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
+            engine.keyframes.extend(keyframes.map(|rule| (Some(root), rule.clone())));
             let key = sheets.iter().map(|sheet| (std::ptr::from_ref(sheet.0), owner(sheet))).collect();
             let index = *known.entry(key).or_insert_with(|| {
                 let scope = engine.scope(sheets, Origin::Author);
@@ -393,6 +401,37 @@ impl StyleEngine {
             }
         }
         styles
+    }
+
+    /// The keyframes of an animation that an element names: those of its own
+    /// shadow tree, of the tree that it is in, or of one further out.
+    pub fn keyframes(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: &str,
+        viewport: Viewport,
+    ) -> Option<Rc<[Keyframe]>> {
+        let find = |tree: Option<NodeId>| {
+            let mut rules = self.keyframes.iter().rev();
+            let applies = |rule: &KeyframesRule| rule.media.iter().all(|media| media.matches(viewport));
+            let found = rules.find(|(root, rule)| *root == tree && *rule.name == *name && applies(rule));
+            found.map(|(_, rule)| rule.frames.clone())
+        };
+        if self.keyframes.is_empty() {
+            return None;
+        }
+        let own = document.shadow_root(node).and_then(|root| find(Some(root)));
+        own.or_else(|| {
+            let mut root = document.root_of(node);
+            loop {
+                let host = document.host(root);
+                if let Some(found) = find(host.map(|_| root)) {
+                    return Some(found);
+                }
+                root = document.root_of(host?);
+            }
+        })
     }
 
     /// The web fonts for a window of this size, in the order of their rules.
@@ -566,7 +605,8 @@ impl StyleEngine {
         Some(Looks { scope, host: document.host(root), depth: depth(document, root) })
     }
 
-    /// The style of an element that these rules match.
+    /// The style of an element that these rules match, and what it would be
+    /// without effects if there are any.
     pub(super) fn compute(
         &self,
         context: &Context,
@@ -574,9 +614,11 @@ impl StyleEngine {
         matches: &Rc<Matches>,
         parent: &Rc<ComputedStyle>,
         root: Option<&ComputedStyle>,
-    ) -> Rc<ComputedStyle> {
+    ) -> (Rc<ComputedStyle>, Option<Rc<ComputedStyle>>) {
         let Context { document, viewport, substitutions, units, shared, container, .. } = *context;
-        let Some(element) = document.element(id) else { return ComputedStyle::inheriting(parent).into() };
+        let Some(element) = document.element(id) else {
+            return (ComputedStyle::inheriting(parent).into(), None);
+        };
         let hints = hints(document, id, element, container);
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
@@ -588,14 +630,17 @@ impl StyleEngine {
             None if element.extra.is_some() => super::presentation::animated(element),
             None => Vec::new(),
         };
+        let effects =
+            context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
         let is_shared = animated.is_empty()
+            && effects.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
             && root.is_some()
             && !is_on_top;
         let source = (Rc::as_ptr(parent), matches.clone());
         if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
-            return style.clone();
+            return (style.clone(), None);
         }
         let inline = element.style_attribute().map(parse_declarations).unwrap_or_default();
         matches.own.iter().for_each(|rule| self.declarations(*rule, &mut matched));
@@ -605,14 +650,31 @@ impl StyleEngine {
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
         matched.extend(animated.iter().map(|d| (last, d)));
-        let compute =
-            |matched: &mut Vec<(Key, &Declaration)>, parent: &ComputedStyle, root: Option<&ComputedStyle>| {
-                ComputedStyle::compute(&cascade(matched), parent, root, viewport, substitutions, units)
+        let compute = |matched: &mut Vec<(Key, &Declaration)>,
+                       parent: &ComputedStyle,
+                       root: Option<&ComputedStyle>,
+                       effects: &[Effect]| {
+            let declarations = cascade(matched);
+            let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
+                ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
             };
-        let mut style = compute(&mut matched, parent, root);
-        super::mathml::settle(&mut style, element);
-        if is_on_top {
-            style.lift();
+            let base = style(&declarations, None);
+            if effects.is_empty() {
+                return (base, None);
+            }
+            let overlay = Overlay::new(effects, &base, &declarations, &|more| {
+                let all: Vec<&Declaration> = declarations.iter().copied().chain(more).collect();
+                style(&all, None)
+            });
+            (style(&declarations, Some(&overlay)), Some(base))
+        };
+        let own_effects = effects.map_or(&[][..], |effects| &effects.own);
+        let (mut style, mut base) = compute(&mut matched, parent, root, own_effects);
+        for style in std::iter::once(&mut style).chain(&mut base) {
+            super::mathml::settle(style, element);
+            if is_on_top {
+                style.lift();
+            }
         }
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
@@ -624,34 +686,37 @@ impl StyleEngine {
         }
         if parts.iter().any(|part| !part.is_empty()) {
             let root = Some(root.unwrap_or(&style));
-            let styles = PARTS.iter().zip(&mut parts).map(|(part, matched)| {
+            let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
+            let styles = PARTS.iter().zip(&mut parts).zip(&mut bases).map(|((part, matched), base)| {
                 // Without content there is no box, whatever else is set.
                 let boxless = matches!(part, PseudoElement::Before | PseudoElement::After)
                     && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
-                let mut computed = (!matched.is_empty() && !boxless).then(|| compute(matched, &style, root));
-                if let (PseudoElement::Backdrop, Some(style)) = (part, &mut computed) {
-                    style.lift();
-                    style.is_backdrop = true;
+                if matched.is_empty() || boxless {
+                    return None;
                 }
-                computed.map(Rc::new)
+                let effects = effects.map_or(&[][..], |effects| effects.of(*part));
+                let (mut computed, mut own) = compute(matched, &style, root, effects);
+                for style in std::iter::once(&mut computed).chain(&mut own) {
+                    if *part == PseudoElement::Backdrop {
+                        style.lift();
+                        style.is_backdrop = true;
+                    }
+                }
+                let computed = Rc::new(computed);
+                *base = Some(own.map_or_else(|| computed.clone(), Rc::new));
+                Some(computed)
             });
-            let mut styles = styles.collect::<Vec<_>>().into_iter();
-            let mut next = || styles.next().flatten();
-            let parts = Parts {
-                before: next(),
-                after: next(),
-                marker: next(),
-                first_letter: next(),
-                placeholder: next(),
-                backdrop: next(),
-            };
-            style.parts = (parts != Parts::default()).then(|| parts.into());
+            let styles: Vec<_> = styles.collect();
+            if effects.is_some() {
+                base.get_or_insert_with(|| style.clone()).parts = Parts::of(bases);
+            }
+            style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
         let style = Rc::new(style);
         if is_shared {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
-        style
+        (style, base.map(Rc::new))
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {
@@ -682,7 +747,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-const PARTS: [PseudoElement; 6] = [
+pub(super) const PARTS: [PseudoElement; 6] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -690,6 +755,28 @@ const PARTS: [PseudoElement; 6] = [
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
 ];
+
+impl Parts {
+    /// In the order of [`PARTS`].
+    fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
+        let [before, after, marker, first_letter, placeholder, backdrop] = styles;
+        let parts = Self { before, after, marker, first_letter, placeholder, backdrop };
+        (parts != Self::default()).then(|| parts.into())
+    }
+
+    /// The style of a pseudo-element that has one of its own.
+    pub fn get(&self, part: PseudoElement) -> Option<&Rc<ComputedStyle>> {
+        match part {
+            PseudoElement::Before => self.before.as_ref(),
+            PseudoElement::After => self.after.as_ref(),
+            PseudoElement::Marker => self.marker.as_ref(),
+            PseudoElement::FirstLetter => self.first_letter.as_ref(),
+            PseudoElement::Placeholder => self.placeholder.as_ref(),
+            PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::Other => None,
+        }
+    }
+}
 
 /// Puts declarations in order, the strongest last.
 fn cascade<'a>(matched: &mut Vec<(Key, &'a Declaration)>) -> Vec<&'a Declaration> {

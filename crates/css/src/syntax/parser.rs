@@ -2,6 +2,7 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
+use crate::cascade::Keyframe;
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, supports_selector,
@@ -9,8 +10,9 @@ use crate::selectors::{
 };
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontPalette};
+use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
-use crate::values::{Declaration, parse_property};
+use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -39,6 +41,15 @@ pub struct Stylesheet {
     pub(crate) font_faces: Vec<FontFaceRule>,
     pub(crate) font_palettes: Vec<FontPaletteRule>,
     pub(crate) pages: Vec<PageRule>,
+    pub(crate) keyframes: Vec<KeyframesRule>,
+}
+
+/// <https://drafts.csswg.org/css-animations/#keyframes>
+#[derive(Clone, Debug)]
+pub(crate) struct KeyframesRule {
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub name: Rc<str>,
+    pub frames: Rc<[Keyframe]>,
 }
 
 #[derive(Clone, Debug)]
@@ -242,7 +253,23 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 let mut inner = Surroundings { depth: around.depth + 1, ..around.clone() };
                 let is_nested = around.parent.is_some();
                 match name.as_str() {
-                    "counter-style" | "font-palette-values" | "font-face" | "page" if is_nested => continue,
+                    "counter-style"
+                    | "font-palette-values"
+                    | "font-face"
+                    | "page"
+                    | "keyframes"
+                    | "-webkit-keyframes"
+                        if is_nested =>
+                    {
+                        continue;
+                    }
+                    "keyframes" | "-webkit-keyframes" => {
+                        if let Some(name) = keyframes_name(prelude) {
+                            let (media, frames) = (inner.media, keyframes(block).into());
+                            sheet.keyframes.push(KeyframesRule { media, name, frames });
+                        }
+                        continue;
+                    }
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
                     "supports" if is_supported(prelude) => {}
                     "scope" => {
@@ -364,6 +391,74 @@ fn page_declarations(mut cursor: Cursor) -> PageDeclarations {
         }
     }
     page
+}
+
+fn keyframes_name(mut prelude: Cursor) -> Option<Rc<str>> {
+    prelude.trim();
+    match prelude.tokens() {
+        [Token::String(name)] => Some(name.as_str().into()),
+        [Token::Ident(name)] => {
+            let is_reserved = ["none", "default"].iter().any(|word| name.eq_ignore_ascii_case(word));
+            (!is_reserved && wide_keyword(prelude).is_none()).then(|| name.as_str().into())
+        }
+        _ => None,
+    }
+}
+
+/// The places in the selector of a keyframe, from 0 to 1.
+pub fn keyframe_offsets(selector: Cursor) -> Option<Vec<f64>> {
+    let one = |mut part: Cursor| {
+        part.trim();
+        match part.tokens() {
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("from") => Some(0.0),
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("to") => Some(1.0),
+            [Token::Percentage(n)] if (0.0..=100.0).contains(n) => Some(f64::from(*n) / 100.0),
+            _ => None,
+        }
+    };
+    selector.split_commas().into_iter().map(one).collect()
+}
+
+/// The keyframes in a block, in order.
+fn keyframes(mut cursor: Cursor) -> Vec<Keyframe> {
+    let mut frames: Vec<Keyframe> = Vec::new();
+    while !cursor.is_empty() {
+        let selector = cursor.take_until(|t| *t == Token::OpenCurly);
+        if cursor.next().is_none() {
+            break;
+        }
+        let block = cursor.block(&Token::CloseCurly);
+        let Some(offsets) = keyframe_offsets(selector) else { continue };
+        let mut declarations = parse_declaration_block(block);
+        // These are about the keyframe itself.
+        let (mut easing, mut composite) = (None, None);
+        declarations.retain(|declaration| match (&declaration.value, declaration.property) {
+            _ if declaration.important => false,
+            (Value::Motion(values), Longhand::Motion(part)) => {
+                match (&**values, part) {
+                    (MotionValues::Easings(all), MotionPart::Easing) => easing = all.first().cloned(),
+                    (MotionValues::Composites(all), _) => composite = all.first().copied(),
+                    _ => {}
+                }
+                false
+            }
+            (_, Longhand::Motion(_)) => false,
+            _ => true,
+        });
+        for offset in offsets {
+            let known = frames
+                .iter_mut()
+                .find(|frame| (frame.offset, &frame.easing, frame.composite) == (offset, &easing, composite));
+            if let Some(known) = known {
+                known.declarations = known.declarations.iter().chain(&declarations).cloned().collect();
+                continue;
+            }
+            let (easing, declarations) = (easing.clone(), declarations.as_slice().into());
+            frames.push(Keyframe { offset, easing, composite, declarations });
+        }
+    }
+    frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    frames
 }
 
 /// Reads `(.start) to (.end)`, which may each be missing.

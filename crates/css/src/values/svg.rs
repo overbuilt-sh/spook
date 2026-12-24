@@ -6,7 +6,7 @@
 
 use super::property::{Value, color, keyword, length, non_negative_length, number};
 use super::{Color, Length, LengthPercentage, calc, path};
-use crate::syntax::{Cursor, Token};
+use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,6 +206,25 @@ impl SvgProperty {
     /// What it is at first, as text.
     fn initial(self) -> &'static str {
         PROPERTIES[self as usize].3
+    }
+
+    /// The same as a value.
+    pub(crate) fn initial_value(self) -> Option<SvgValue<LengthPercentage>> {
+        let tokens = tokenize(self.initial());
+        let length = |length: &Length| match length {
+            Length::Px(px) => LengthPercentage::Px(*px),
+            _ => LengthPercentage::ZERO,
+        };
+        value(Cursor::new(&tokens), self).map(|value| value.compute(self, |_| Color::BLACK, length))
+    }
+
+    /// Whether this is a number from 0 to 1.
+    pub(crate) fn is_share(self) -> bool {
+        matches!(self.grammar(), Grammar::Opacity)
+    }
+
+    pub(crate) fn can_be_negative(self) -> bool {
+        matches!(self.grammar(), Grammar::Length { negative: true, .. })
     }
 
     pub fn is_inherited(self) -> bool {
@@ -416,7 +435,7 @@ impl SvgValue<Length> {
             SvgColor::Mixed(tokens) => SvgColor::Derived(mixed(tokens)),
             other => other.clone(),
         };
-        let can_be_negative = matches!(property.grammar(), Grammar::Length { negative: true, .. });
+        let can_be_negative = property.can_be_negative();
         let length = |written: &Length| match length(written) {
             LengthPercentage::Px(n) if n < 0.0 && !can_be_negative => LengthPercentage::ZERO,
             length => length,
