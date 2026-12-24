@@ -34,6 +34,13 @@ ROOT = HERE.parent.parent
 WORK = Path(os.environ.get("WPT_WORK", Path.home() / "wpt-work"))
 # As many tests as fit on a command line.
 AT_ONCE = 500
+# How many built runners stay, of 50 MB each.
+KEPT = 30
+# Takes a third of the time to build, for tests that take hardly longer.
+QUICK = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_RELEASE_LTO": "off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"}
+# A folder that several machines share, so that each runner is built once. They
+# must have the same system, compiler and $WPT_WORK, which is compiled in.
+SHARED = os.environ.get("WPT_RUNNERS")
 
 
 def say(text):
@@ -58,30 +65,78 @@ def turn(lock):
     time.sleep(2)
 
 
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def keep_newest(folder):
+    old = sorted((file for file in folder.iterdir() if not file.suffix), key=lambda file: file.stat().st_mtime)
+    for file in old[:-KEPT]:
+        file.unlink(missing_ok=True)
+        file.with_suffix(".sha256").unlink(missing_ok=True)
+
+
+def fetch(binary):
+    """Gets a runner that another machine built, if it is whole."""
+    shared = Path(SHARED, binary.name) if SHARED else None
+    if shared is None or not shared.exists() or not shared.with_suffix(".sha256").exists():
+        return False
+    new = binary.with_suffix(".new")
+    shutil.copy(shared, new)
+    if digest(new) != shared.with_suffix(".sha256").read_text().strip():
+        return False
+    new.rename(binary)
+    return True
+
+
+def share(binary):
+    if SHARED:
+        shared = Path(SHARED, binary.name)
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(binary, shared.with_suffix(".new"))
+        shared.with_suffix(".new").rename(shared)
+        shared.with_suffix(".sha256").write_text(digest(binary) + "\n")
+        keep_newest(shared.parent)
+
+
 class Runner:
     def __init__(self, lock):
         self.lock = lock
         self.source = WORK / "source"
+        # What different compilers built is not compared with each other.
+        version = subprocess.run(["rustc", "--version"], check=True, capture_output=True, text=True).stdout.split()[1]
+        self.runners = WORK / "runners" / version
 
     def build(self, commit):
         """The runner as it was at a commit, or None if that does not build."""
-        binary = WORK / "runners" / commit
+        binary = self.runners / commit
         if binary.exists():
             return binary
         binary.parent.mkdir(parents=True, exist_ok=True)
+        if fetch(binary):
+            return binary
         if not self.source.exists():
             subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", ROOT, self.source], check=True)
-        subprocess.run(["git", "-C", self.source, "checkout", "-q", "-f", commit], check=True)
-        say(f"building {commit[:8]}")
         command = "cargo build --release --locked -q -p spook-engine --example wpt".split()
         with turn(self.lock):
-            environment = {**os.environ, "CARGO_INCREMENTAL": "0"}
+            self.check_out(commit)
+            say(f"building {commit[:8]}")
+            environment = {**os.environ, **QUICK}
             environment["CARGO_TARGET_DIR"] = str(self.source / "target")
-            if subprocess.run(command, cwd=self.source, env=environment, stdout=sys.stderr).returncode:
-                say(f"{commit[:8]} does not build")
+            with open(WORK / "build.txt", "w") as log:
+                failed = subprocess.run(command, cwd=self.source, env=environment, stdout=log, stderr=log).returncode
+            if failed:
+                say(f"{commit[:8]} does not build: see {WORK}/build.txt")
                 return None
-        shutil.copy(self.source / "target/release/examples/wpt", binary)
+            # Renamed, so that a copy that was cut off is never taken for a runner.
+            shutil.copy(self.source / "target/release/examples/wpt", binary.with_suffix(".new"))
+            binary.with_suffix(".new").rename(binary)
+        keep_newest(binary.parent)
+        share(binary)
         return binary
+
+    def check_out(self, commit):
+        subprocess.run(["git", "-C", self.source, "checkout", "-q", "-f", commit], check=True)
 
     def run(self, commit, name, arguments):
         """The directory with the results of a run, which may be an earlier one."""
@@ -93,6 +148,8 @@ class Runner:
             return None
         output.mkdir(parents=True, exist_ok=True)
         with turn(self.lock), open(output / "log.txt", "w") as log:
+            # The runner starts the server for handlers from there.
+            self.check_out(commit)
             say(f"{commit[:8]}: {name}")
             command = [binary, WORK / "wpt", output, *arguments]
             if subprocess.run(command, stdout=log, stderr=log).returncode:
@@ -171,6 +228,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--parts", type=int, default=24)
     parser.add_argument("--builds", type=int, default=12)
+    parser.add_argument("--commit", default="HEAD", help="what to test instead of what is checked out")
     parser.add_argument("--lock")
     parser.add_argument("--save", action="store_true")
     options = parser.parse_args()
@@ -178,10 +236,10 @@ def main():
     started = time.monotonic()
     subprocess.run(["sh", "-eu", "-c", ". tests/wpt/prepare.sh"], cwd=ROOT, check=True)
     runner = Runner(options.lock)
-    head = git("rev-parse", "HEAD")
+    head = git("rev-parse", options.commit + "^{commit}")
     # The commit of the saved results, or the one that saved them.
     known = HERE / "commit"
-    base = known.read_text().strip() if known.exists() else git("log", "-1", "--format=%H", "--", HERE / "passing.txt")
+    base = known.read_text().strip() if known.exists() else git("log", "-1", "--format=%H", head, "--", HERE / "passing.txt")
     commits = [base, *git("rev-list", "--first-parent", "--reverse", f"{base}..{head}").split()]
 
     parts = []
