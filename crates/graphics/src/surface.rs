@@ -1,10 +1,13 @@
 //! A picture that is drawn on step by step, as by a `<canvas>`.
 
+use crate::effects::Effects;
+use crate::filter::{self, Edge};
 use crate::rasterizer::path;
 use crate::shadow::blurred;
 use crate::trim::{stroked, trimmed};
 use crate::{LineCap, LineJoin};
 use spook_css::Color;
+use spook_css::filter::Filter;
 use spook_text::OutlineCommand;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -74,6 +77,14 @@ pub struct Shadow {
     pub blur: f32,
 }
 
+/// What happens to something before it is put on a surface.
+#[derive(Clone)]
+pub enum Filtering {
+    Functions(Arc<[Filter<f32>]>),
+    /// An SVG filter. Known gap: pictures in it are empty.
+    Effects(Arc<Effects>),
+}
+
 /// Where drawing has an effect.
 #[derive(Clone)]
 pub struct Clip(Arc<Mask>);
@@ -140,6 +151,8 @@ pub struct Pen<'a> {
     pub clip: Option<&'a Clip>,
     /// Whether pictures are smooth when they are drawn larger.
     pub smooth: bool,
+    /// These change what is drawn, one after the other, before it gets a shadow.
+    pub filters: &'a [Filtering],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,6 +358,10 @@ impl Surface {
 
     /// Fills a path that is given in pixels.
     pub fn fill(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
+        if !pen.filters.is_empty() {
+            self.fill_filtered(path, even_odd, pen);
+            return self.settle();
+        }
         let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
         if let Some(shadow) = pen.shadow.filter(|shadow| shadow.color.a > 0) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
@@ -375,6 +392,90 @@ impl Surface {
         if pen.blend != Blend::OVER {
             self.settle();
         }
+    }
+
+    /// The same through a layer of its own:
+    /// <https://html.spec.whatwg.org/multipage/canvas.html#drawing-model>
+    fn fill_filtered(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
+        let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
+        let shadow = pen.shadow.filter(|shadow| shadow.color.a > 0);
+        let deviation = shadow.map_or(0.0, |shadow| (shadow.blur / 2.0).min(MAX_DEVIATION));
+        // What can be seen, if only by its shadow.
+        let mut seen = [0.0, 0.0, pixels.width() as f32, pixels.height() as f32];
+        if let Some(Shadow { offset: [x, y], .. }) = shadow {
+            let far = 3.0 * deviation + 1.0;
+            let [left, top, right, bottom] = seen;
+            seen = [
+                left.min(left - x - far),
+                top.min(top - y - far),
+                right.max(right - x + far),
+                bottom.max(bottom - y + far),
+            ];
+        }
+        let reach = pen.filters.iter().map(|filtering| match filtering {
+            Filtering::Functions(filters) => filter::reach(filters, 1.0),
+            Filtering::Effects(effects) => effects.reach().unwrap_or(0.0),
+        });
+        let reach = reach.sum::<f32>() + 1.0;
+        let wider =
+            |[left, top, right, bottom]: [f32; 4]| [left - reach, top - reach, right + reach, bottom + reach];
+        let [mut left, mut top, mut right, mut bottom] = wider(seen);
+        // SVG filters can also show something where there was nothing.
+        let is_whole = pen.blend.is_global()
+            || pen.filters.iter().any(|filtering| matches!(filtering, Filtering::Effects(_)));
+        if !is_whole {
+            let bounds = path.bounds();
+            let own = wider([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]);
+            (left, top) = (left.max(own[0]), top.max(own[1]));
+            (right, bottom) = (right.min(own[2]), bottom.min(own[3]));
+        }
+        let (left, top) = (left.floor(), top.floor());
+        let [width, height] = [right.ceil() - left, bottom.ceil() - top];
+        if !(width > 0.0 && height > 0.0 && width * height <= MAX_PIXELS as f32) {
+            return;
+        }
+        let mut layer = Self::new(width as u32, height as u32);
+        if let Some(path) = path.clone().transform(Transform::from_translate(-left, -top)) {
+            let [a, b, c, d, e, f] = pen.transform;
+            let transform = [a, b, c, d, e - left, f - top];
+            let plain = Pen {
+                transform,
+                alpha: 1.0,
+                blend: Blend::OVER,
+                shadow: None,
+                clip: None,
+                filters: &[],
+                ..*pen
+            };
+            layer.fill(&path, even_odd, &plain);
+        }
+        let Some(mut picture) = layer.pixels.map(Arc::unwrap_or_clone) else { return };
+        let place = Transform::from_translate(-left, -top);
+        for filtering in pen.filters {
+            picture = match filtering {
+                Filtering::Functions(filters) => {
+                    filter::apply(picture, filters, Transform::identity(), Edge::Nothing)
+                }
+                Filtering::Effects(effects) => {
+                    let (width, height) = (picture.width(), picture.height());
+                    match effects.apply(&picture, place, |_| None).or_else(|| Pixmap::new(width, height)) {
+                        Some(picture) => picture,
+                        None => return,
+                    }
+                }
+            };
+        }
+        let clip = pen.clip.map(|clip| &*clip.0);
+        let paint =
+            PixmapPaint { blend_mode: pen.blend.0, opacity: pen.alpha, quality: FilterQuality::Nearest };
+        let mut put = |picture: &Pixmap, x: f32, y: f32| {
+            pixels.draw_pixmap(x as i32, y as i32, picture.as_ref(), &paint, Transform::identity(), clip);
+        };
+        if let Some(Shadow { color, offset: [x, y], .. }) = shadow {
+            let below = filter::shade(&picture, deviation, color, Edge::Nothing);
+            put(&below, left + x.round(), top + y.round());
+        }
+        put(&picture, left, top);
     }
 
     /// Draws a part of a picture into a rectangle. The pen's ink does not
@@ -569,7 +670,26 @@ mod tests {
             shadow: None,
             clip: None,
             smooth: true,
+            filters: &[],
         }
+    }
+
+    #[test]
+    fn filters_change_shapes_before_their_shadow() {
+        let mut surface = Surface::new(40, 20);
+        let offset = Filter::Shadow { offset: [10.0, 0.0], deviation: 0.0, color: Some(RED) };
+        let filters = [Filtering::Functions([offset].into())];
+        let green = Color { g: 255, r: 0, ..RED };
+        let shadow = Shadow { color: green, offset: [20.0, 0.0], blur: 0.0 };
+        let ink = Ink::Color(Color::BLACK);
+        // It starts outside, from where its shadows reach the surface.
+        let path = square(0.0, 10.0).transform(Transform::from_translate(-10.0, 0.0)).unwrap();
+        let pen = Pen { filters: &filters, shadow: Some(shadow), alpha: 0.5, ..pen(&ink) };
+        surface.fill(&path, false, &pen);
+        assert_eq!(surface.read(5, 5, 1, 1), [255, 0, 0, 128]);
+        assert_eq!(surface.read(15, 5, 1, 1), [0, 255, 0, 128]);
+        assert_eq!(surface.read(25, 5, 1, 1), [0, 255, 0, 128]);
+        assert_eq!(surface.read(35, 5, 1, 1), [0; 4]);
     }
 
     #[test]

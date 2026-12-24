@@ -24,6 +24,7 @@ use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize}
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
 use crate::values::decoration::{LineStyle, Thickness};
+use crate::values::filter::Filter;
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
@@ -39,6 +40,7 @@ use crate::values::{
     parse_property, placed,
 };
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// Whether a media query is true. An empty one is.
 pub fn media_matches(query: &str, viewport: Viewport) -> bool {
@@ -140,6 +142,25 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
     Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
+}
+
+/// The filters that a value asks for next to text of this style, or `None` if it
+/// is not valid: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-filter>
+pub fn filter_list(text: &str, font: &ComputedStyle, units: FontUnits) -> Option<Arc<[Filter<f32>]>> {
+    let is_keyword = ["inherit", "initial", "unset", "revert", "revert-layer"]
+        .iter()
+        .any(|keyword| text.trim().eq_ignore_ascii_case(keyword));
+    if is_keyword || crate::cascade::has_references(&tokenize(text)) {
+        return None;
+    }
+    let declarations = declarations_for("filter", text);
+    if declarations.is_empty() {
+        return None;
+    }
+    let all: Vec<_> = declarations.iter().collect();
+    let (viewport, none) = (Viewport::screen(0.0, 0.0), Substitutions::default());
+    let style = ComputedStyle::compute(&all, font, Some(font), viewport, &none, units, None);
+    Some(style.filters.clone().unwrap_or_default())
 }
 
 /// What declarations make of an element that is nowhere.

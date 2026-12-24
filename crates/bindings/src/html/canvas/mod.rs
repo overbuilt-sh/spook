@@ -1,7 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html>
 //!
-//! Known gaps: anything but the 2D and bitmap contexts, filters and color
-//! spaces.
+//! Known gaps: anything but the 2D and bitmap contexts, and color spaces.
 
 mod bitmap;
 mod context;

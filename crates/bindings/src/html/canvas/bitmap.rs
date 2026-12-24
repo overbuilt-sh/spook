@@ -145,6 +145,7 @@ impl Plan {
             shadow: None,
             clip: None,
             smooth: self.is_smooth && to != from,
+            filters: &[],
         };
         let whole = |size: [u32; 2]| [0.0, 0.0, size[0] as f32, size[1] as f32];
         out.draw(&picture, whole(from), whole(to), &pen);

@@ -6,19 +6,35 @@ use super::{Backing, Source, pixels, source_at};
 use crate::cssom::geometry;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_css::{Color, ComputedStyle, FontStyle, font_style};
-use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Shadow};
+use spook_css::filter::{Filter, colored};
+use spook_css::{Color, ComputedStyle, FontStyle, filter_list, font_style};
+use spook_graphics::surface::{self, Blend, Clip, Filtering, Ink, Line, Path, Pen, Shadow};
 use spook_graphics::{LineCap, LineJoin, Surface};
 use spook_js::{JsResult, Tracer, Value};
 use spook_text::{OutlineCommand, TextShaper};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 /// States that `save()` keeps. More are not kept.
 const MAX_SAVED: usize = 4096;
 /// Lengths in a dash pattern.
 const MAX_DASHES: usize = 1024;
+
+/// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-filter>
+struct CanvasFilter {
+    /// As it was written.
+    text: String,
+    list: Arc<[Filter<f32>]>,
+    known: RefCell<Option<Known>>,
+}
+
+/// What SVG filters are, in a version of the document and for a size.
+struct Known {
+    version: u64,
+    size: [u32; 2],
+    filters: Rc<[Filtering]>,
+}
 
 /// What `save()` keeps and `restore()` brings back.
 #[derive(Clone)]
@@ -37,6 +53,7 @@ pub struct Settings {
     direction: &'static str,
     smooth: bool,
     quality: &'static str,
+    filter: Option<Rc<CanvasFilter>>,
 }
 
 impl Default for Settings {
@@ -64,6 +81,7 @@ impl Default for Settings {
             direction: "inherit",
             smooth: true,
             quality: "low",
+            filter: None,
         }
     }
 }
@@ -148,9 +166,37 @@ impl Context {
         if !style.is_clean() {
             self.backing.set_clean(false);
         }
-        let ink = style.ink();
-        self.surface().fill(path, even_odd, &self.settings.borrow().pen(&ink));
+        let (ink, filters) = (style.ink(), self.filters(cx));
+        self.surface().fill(path, even_odd, &self.settings.borrow().pen(&ink, &filters));
         self.backing.changed(cx);
+    }
+
+    /// What happens to everything that is drawn now.
+    fn filters(&self, cx: &Cx) -> Rc<[Filtering]> {
+        let Some(filter) = self.settings.borrow().filter.clone() else { return Rc::default() };
+        let mut list = filter.list.clone();
+        if list.iter().any(|filter| matches!(filter, Filter::Shadow { color: None, .. })) {
+            list = colored(&list, parse_color(cx, self, "currentcolor").unwrap_or(Color::BLACK));
+        }
+        if !list.iter().any(|filter| matches!(filter, Filter::Reference(_))) {
+            return [Filtering::Functions(list)].into();
+        }
+        let Some(node) = cx.node_of(self.canvas) else { return Rc::default() };
+        let version = cx.world.document.borrow().version();
+        let size = {
+            let surface = self.surface();
+            [surface.width(), surface.height()]
+        };
+        if let Some(known) = &*filter.known.borrow()
+            && (known.version, known.size) == (version, size)
+        {
+            return known.filters.clone();
+        }
+        // One that is missing turns off all of them, but may still load.
+        let Some(filters) = cx.view_of(node).canvas_filters(node, &list, size) else { return Rc::default() };
+        let filters: Rc<[Filtering]> = filters.into();
+        filter.known.replace(Some(Known { version, size, filters: filters.clone() }));
+        filters
     }
 
     fn fill(&self, cx: &Cx, outline: &Outline, even_odd: bool) {
@@ -169,7 +215,7 @@ impl Context {
 }
 
 impl Settings {
-    fn pen<'a>(&'a self, ink: &'a Ink) -> Pen<'a> {
+    fn pen<'a>(&'a self, ink: &'a Ink, filters: &'a [Filtering]) -> Pen<'a> {
         Pen {
             ink,
             transform: self.transform.map(|n| n as f32),
@@ -178,6 +224,7 @@ impl Settings {
             shadow: Some(self.shadow),
             clip: self.clip.as_ref(),
             smooth: self.smooth,
+            filters,
         }
     }
 
@@ -518,7 +565,8 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     let [across, down] = [0, 1].map(|axis| f64::from(pixels[axis]) / size[axis]);
     let from = [from[0] * across, from[1] * down, from[2] * across, from[3] * down];
     let [from, to] = [from, to].map(|rect| rect.map(|n| n as f32));
-    context.surface().draw(&picture, from, to, &context.settings.borrow().pen(&ink));
+    let filters = context.filters(cx);
+    context.surface().draw(&picture, from, to, &context.settings.borrow().pen(&ink, &filters));
     context.backing.changed(cx);
     Ok(Value::Undefined)
 }
@@ -802,6 +850,24 @@ const MEMBERS: &[Member] = &[
         let dash = setting(cx, |s| s.line.dash.clone())?;
         Ok(cx.vm.new_array(dash.into_iter().map(|n| f64::from(n).into()).collect()).into())
     }),
+    Attr(
+        "filter",
+        |cx| {
+            let filter = setting(cx, |s| s.filter.clone())?;
+            cx.new_string(filter.as_ref().map_or("none", |filter| &filter.text))
+        },
+        |cx| {
+            let (text, fonts) = (cx.string(0)?, cx.view().fonts());
+            let font = setting(cx, |s| s.font.clone())?;
+            let list = filter_list(&text, &font, &|font, unit| fonts.unit(font, unit));
+            settings(cx, |s| {
+                if let Some(list) = list {
+                    let filter = CanvasFilter { text, list, known: RefCell::default() };
+                    s.filter = (!filter.list.is_empty()).then(|| filter.into());
+                }
+            })
+        },
+    ),
     // Text.
     Attr(
         "font",

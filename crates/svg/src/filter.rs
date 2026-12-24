@@ -3,7 +3,7 @@
 //! Known gaps: filters in other documents, those behind elements
 //! (`backdrop-filter`), and `kernelUnitLength`.
 
-use crate::matrix::{invert, translation};
+use crate::matrix::{IDENTITY, invert, translation};
 use crate::measure::{Area, union};
 use crate::paint::Painter;
 use crate::scene::{Scene, View, by_box, diagonal, fit, href, of_box, zoomed_at};
@@ -15,6 +15,7 @@ use spook_graphics::DisplayItem;
 use spook_graphics::effects::{
     Convolution, Edges, Effect, Effects, Input, Light, Operator, Step, Surface, Transfer, Turbulence,
 };
+use spook_graphics::surface::Filtering;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -47,6 +48,25 @@ pub fn push_filters(
     let pushed = painter.filters(from, filters, color, Some(own), view).unwrap_or(0);
     out.append(&mut painter.out);
     pushed
+}
+
+/// The same for something in `area` of a canvas, whose units are its pixels. The
+/// filters come in the order in which they apply. `None` if one is missing.
+pub fn canvas_filters(
+    scene: &Scene,
+    canvas: NodeId,
+    filters: &Arc<[Filter<f32>]>,
+    area: Area,
+) -> Option<Vec<Filtering>> {
+    let view = View { matrix: IDENTITY, viewport: [area[2], area[3]], styles: scene.styles };
+    let mut painter = Painter::new(scene);
+    painter.filters(canvas, filters, Color::BLACK, Some(area), view)?;
+    let groups = painter.out.into_iter().rev().filter_map(|item| match item {
+        DisplayItem::PushEffects(effects) => Some(Filtering::Effects(effects)),
+        DisplayItem::PushFilters(filters) => Some(Filtering::Functions(filters)),
+        _ => None,
+    });
+    Some(groups.collect())
 }
 
 impl Painter<'_, '_> {

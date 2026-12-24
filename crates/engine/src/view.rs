@@ -40,6 +40,7 @@ use spook_bindings::{
     Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
     TellPermit, TextPlace, TextStep, TextUnit,
 };
+use spook_css::filter::Filter;
 use spook_css::font::FontFace;
 use spook_css::link;
 use spook_css::scroll::Overscroll;
@@ -50,6 +51,7 @@ use spook_css::{
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
+use spook_graphics::surface::Filtering;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
 use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
@@ -2723,6 +2725,19 @@ impl Embedder for View {
 
     fn svg_matrix(&self, node: NodeId, to_page: bool) -> [f64; 6] {
         self.svg_matrix_of(node, to_page).map(f64::from)
+    }
+
+    fn canvas_filters(
+        &self,
+        canvas: NodeId,
+        filters: &Arc<[Filter<f32>]>,
+        [width, height]: [u32; 2],
+    ) -> Option<Vec<Filtering>> {
+        self.update_styles();
+        let area = [0.0, 0.0, width as f32, height as f32];
+        self.with_styles(&self.document.borrow(), None, |scene, _| {
+            spook_svg::canvas_filters(scene, canvas, filters, area)
+        })
     }
 
     fn svg_outline(&self, node: NodeId) -> Vec<OutlineCommand> {

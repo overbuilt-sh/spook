@@ -627,3 +627,48 @@ fn style_sheets_in_svg_say_that_they_loaded() {
     page.wait();
     assert_eq!(page.evaluate("document.title").as_deref(), Ok("loaded"));
 }
+
+#[test]
+fn canvases_have_filters() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<svg width=0 height=0>
+            <filter id=blue x=0 y=0 width='50%' height='100%' filterUnits=userSpaceOnUse>
+                <feFlood id=flood flood-color=blue /></filter></svg>
+        <canvas id=c width=40 height=20 style='color: rgb(0, 0, 255)'></canvas><script>
+        const context = c.getContext('2d');
+        const results = [];
+        const check = (name, filter, x, wanted) => {
+            context.clearRect(0, 0, 40, 20);
+            context.filter = 'none';
+            context.filter = filter;
+            context.fillStyle = 'rgb(255, 0, 0)';
+            context.fillRect(0, 0, 10, 20);
+            const found = [...context.getImageData(x, 10, 1, 1).data].join();
+            if (found !== wanted) results.push(`${name}: ${found}`);
+        };
+        check('function', 'invert(1)', 5, '0,255,255,255');
+        check('current color', 'drop-shadow(20px 0)', 25, '0,0,255,255');
+        check('lengths of the font', 'drop-shadow(2em 0 lime)', 25, '0,255,0,255');
+        check('element', 'url(#blue)', 15, '0,0,255,255');
+        check('out of its region', 'url(#blue)', 25, '0,0,0,0');
+        flood.setAttribute('flood-color', 'lime');
+        check('changed element', 'url(#blue)', 15, '0,255,0,255');
+        check('both', 'url(#blue) invert(1)', 15, '255,0,255,255');
+        check('missing element', 'url(#none) invert(1)', 5, '255,0,0,255');
+        check('open to the end', 'invert(', 5, '0,255,255,255');
+        check('wrong', 'blur(-1px)', 5, '255,0,0,255');
+        context.filter = 'invert( 1)';
+        context.save();
+        context.filter = 'initial';
+        if (context.filter !== 'invert( 1)') results.push('initial');
+        context.filter = 'none';
+        context.restore();
+        if (context.filter !== 'invert( 1)') results.push('restored');
+        context.reset();
+        if (context.filter !== 'none') results.push('reset');
+        document.title = results.join('; ') || 'fine';
+    </script>";
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.evaluate("document.title").as_deref(), Ok("fine"));
+}

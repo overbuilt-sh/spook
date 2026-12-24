@@ -22,7 +22,7 @@ pub mod smil;
 mod text;
 
 pub use clip::{Clip, clip_element, mask_element, shape_outline};
-pub use filter::push_filters;
+pub use filter::{canvas_filters, push_filters};
 pub use fragment::Fragment;
 pub use hits::hit;
 pub use matrix::{IDENTITY, Matrix, invert, multiply, place};

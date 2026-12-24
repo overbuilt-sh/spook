@@ -76,13 +76,19 @@ fn convert(pixel: PremultipliedColorU8, matrix: &ColorMatrix) -> PremultipliedCo
     ColorU8::from_rgba(r, g, b, a).premultiply()
 }
 
-fn shadow(picture: &mut Pixmap, [x, y]: [f32; 2], deviation: f32, color: Color, edge: Edge) {
+/// The shadow of a picture, where it is.
+pub fn shade(picture: &Pixmap, deviation: f32, color: Color, edge: Edge) -> Pixmap {
     let mut below = picture.clone();
     let alpha = |cover: u8| (u16::from(cover) * u16::from(color.a) + 127) / 255;
     for pixel in below.pixels_mut() {
         *pixel = ColorU8::from_rgba(color.r, color.g, color.b, alpha(pixel.alpha()) as u8).premultiply();
     }
     blur(&mut below, deviation, edge);
+    below
+}
+
+fn shadow(picture: &mut Pixmap, [x, y]: [f32; 2], deviation: f32, color: Color, edge: Edge) {
+    let below = shade(picture, deviation, color, edge);
     let Some(mut out) = Pixmap::new(picture.width(), picture.height()) else { return };
     let mut place = |picture: &Pixmap, x: f32, y: f32| {
         out.draw_pixmap(
