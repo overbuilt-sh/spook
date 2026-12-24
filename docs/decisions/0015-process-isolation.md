@@ -1,4 +1,4 @@
-# 14. A process for each site
+# 15. A process for each site
 
 All pages run in one process today, and the pages of one tab with everything in them, whatever their origin, share one
 JavaScript runtime. What keeps them apart are checks in our own code and safe Rust. This says how each site gets a
