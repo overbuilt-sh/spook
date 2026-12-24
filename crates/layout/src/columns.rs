@@ -298,6 +298,23 @@ impl Layout<'_> {
             }
             _ => Contents::default(),
         };
+        self.arrange(style, columns, (width, height), limit, strip, &mut flow, was_cutting)
+    }
+
+    /// Cuts what is laid out into columns. This is on its own so that boxes in
+    /// boxes need less of the stack.
+    #[inline(never)]
+    #[expect(clippy::too_many_arguments, reason = "this is the end of the function above")]
+    fn arrange(
+        &self,
+        style: &Rc<ComputedStyle>,
+        columns: Columns,
+        (width, height): (f32, Option<f32>),
+        limit: f32,
+        strip: Contents,
+        flow: &mut Flow,
+        was_cutting: bool,
+    ) -> Contents {
         let mut contents = Contents {
             first_baseline: strip.first_baseline,
             last_baseline: strip.last_baseline,
