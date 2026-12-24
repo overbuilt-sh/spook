@@ -103,7 +103,7 @@ pub fn url(cursor: &mut Cursor) -> Option<Rc<str>> {
             if body.is_empty() {
                 address.as_str().into()
             } else {
-                link::parameters(&mut body.clone())?;
+                link::of_url(body)?;
                 format!("{address}{}{}", link::OF_URL, write_tokens(body.tokens())).into()
             }
         }
