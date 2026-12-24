@@ -1,18 +1,28 @@
 //! Draws the parts of form controls that no style sheet describes.
 
 use spook_bindings::gauges::{self, HANDLE, Level, Meter};
+use spook_css::svg::SvgProperty;
 use spook_css::{BorderStyle, Color, ComputedStyle};
+use spook_dom::forms::Sign;
 use spook_dom::moments::ICON;
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
-use spook_layout::{Fragment, Rect, control_text};
+use spook_layout::{Fragment, Rect, control_text, end_sign};
 use spook_text::OutlineCommand;
 
-const ACCENT: Color = Color::rgb(0, 117, 255);
 const GRAY: Color = Color::rgb(142, 142, 147);
 const GOOD: Color = Color::rgb(16, 124, 16);
 const FAIR: Color = Color::rgb(255, 185, 0);
 const BAD: Color = Color::rgb(216, 59, 1);
+
+/// The color for what is chosen, and one that can be seen on it.
+fn accent(style: &ComputedStyle) -> [Color; 2] {
+    let color = style.svg.color(SvgProperty::AccentColor, style.color);
+    // Others cannot be seen on something light.
+    let light = [(color.r, 0.2126), (color.g, 0.7152), (color.b, 0.0722)]
+        .map(|(part, share)| (f32::from(part) / 255.0).powf(2.2) * share);
+    [color, if light.iter().sum::<f32>() > 0.4 { Color::BLACK } else { Color::WHITE }]
+}
 
 /// What a bar runs in, below the part that is full.
 fn groove(style: &ComputedStyle) -> Color {
@@ -32,7 +42,7 @@ fn part(style: &ComputedStyle, rect: Rect, [from, to]: [f32; 2]) -> [f32; 4] {
 
 /// A bar that is full between two shares of its length.
 fn bar(style: &ComputedStyle, rect: Rect, full: [f32; 2], color: Color, items: &mut Vec<DisplayItem>) {
-    let is_plain = style.appearance && !style.is_decorated;
+    let is_plain = style.appearance.is_native() && !style.is_decorated;
     // It is as thin as others draw it, unless the page asks for its own look.
     let thick = if style.writing.is_vertical() { rect.width } else { rect.height };
     let inset = if is_plain { (thick - 8.0 * style.scale).max(0.0) / 2.0 } else { 0.0 };
@@ -60,7 +70,7 @@ fn progress(
 ) {
     // Something is going on, but nobody knows how far it is.
     let full = value.map_or([0.35, 0.65], |value| [0.0, (value / max) as f32]);
-    bar(style, rect, full, ACCENT, items);
+    bar(style, rect, full, accent(style)[0], items);
 }
 
 fn slider(
@@ -85,9 +95,9 @@ fn slider(
         }
     };
     let is_disabled = document.is_disabled(node);
-    let color = if is_disabled { GRAY } else { ACCENT };
+    let color = if is_disabled { GRAY } else { accent(style)[0] };
     // Pages that draw their own bar still need something to take hold of.
-    if style.appearance {
+    if style.appearance.is_native() {
         let wide = 4.0 * style.scale;
         let radii = [[wide / 2.0; 2]; 4];
         let across = (thick - wide) / 2.0;
@@ -171,6 +181,50 @@ fn picker_icon(is_clock: bool, fragment: &Fragment, rect: Rect, items: &mut Vec<
     });
 }
 
+/// What is at the end of a text control: arrows that count, or a cross that
+/// empties it.
+fn end(sign: Sign, fragment: &Fragment, rect: Rect, items: &mut Vec<DisplayItem>) {
+    use OutlineCommand::{Line, Move};
+    let style = &*fragment.style;
+    let [left, top, width, height] = fragment.content_area();
+    let scale = style.scale;
+    // It is at the very end of its room.
+    let side = 14.0 * scale;
+    let x = rect.x + if style.rtl { left } else { left + width - side };
+    let y = rect.y + top + (height - side) / 2.0;
+    let mut color = style.color;
+    let path = match sign {
+        Sign::Arrows => {
+            color.a = (f32::from(color.a) * 0.6) as u8;
+            vec![
+                Move([4.0, 5.0]),
+                Line([7.0, 2.0]),
+                Line([10.0, 5.0]),
+                Move([4.0, 9.0]),
+                Line([7.0, 12.0]),
+                Line([10.0, 9.0]),
+            ]
+        }
+        Sign::Clear => {
+            items.push(DisplayItem::Rect {
+                rect: [x, y, side, side],
+                radii: [[side / 2.0; 2]; 4],
+                color: GRAY,
+            });
+            color = Color::WHITE;
+            vec![Move([4.6, 4.6]), Line([9.4, 9.4]), Move([9.4, 4.6]), Line([4.6, 9.4])]
+        }
+    };
+    let shape = StrokeShape { cap: LineCap::Round, join: LineJoin::Round, ..StrokeShape::plain(1.4) };
+    items.push(DisplayItem::Path {
+        path: path.into(),
+        transform: [scale, 0.0, 0.0, scale, x, y],
+        fill: None,
+        even_odd: false,
+        stroke: Some(Stroke { brush: color.into(), shape }),
+    });
+}
+
 /// Draws a control, whose border box is at `rect`.
 pub fn draw(
     document: &Document,
@@ -205,8 +259,11 @@ pub fn draw(
     if element.is_dated() {
         return picker_icon(kind == "time", fragment, rect, items);
     }
+    if let Some(sign) = end_sign(document, node, style) {
+        return end(sign, fragment, rect, items);
+    }
     // The rest looks like the page wants it to.
-    if !style.appearance {
+    if !style.appearance.is_native() {
         return;
     }
     let area = [rect.x, rect.y, rect.width, rect.height];
@@ -246,7 +303,8 @@ pub fn draw(
     }
     let is_on = element.is_checked();
     let is_mixed = kind == "checkbox" && element.extra.as_ref().is_some_and(|extra| extra.indeterminate);
-    let mut color = if is_on || is_mixed { ACCENT } else { GRAY };
+    let [accent, on_it] = accent(style);
+    let mut color = if is_on || is_mixed { accent } else { GRAY };
     if document.is_disabled(node) {
         color.a = 100;
     }
@@ -267,9 +325,9 @@ pub fn draw(
     }
     let place = [side / 13.0, 0.0, 0.0, side / 13.0, rect.x, rect.y];
     if is_mixed {
-        items.push(line([[3.5, 6.5], [6.5, 6.5], [9.5, 6.5]], Color::WHITE, 2.0, place));
+        items.push(line([[3.5, 6.5], [6.5, 6.5], [9.5, 6.5]], on_it, 2.0, place));
     } else if is_filled {
-        items.push(line([[3.0, 6.8], [5.5, 9.2], [10.0, 4.0]], Color::WHITE, 2.0, place));
+        items.push(line([[3.0, 6.8], [5.5, 9.2], [10.0, 4.0]], on_it, 2.0, place));
     } else if is_on {
         let inset = side * 0.23;
         let dot = [rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset];

@@ -52,6 +52,7 @@ pub mod refresh;
 pub mod reporting;
 pub mod scheduler;
 pub mod script;
+pub mod signs;
 pub mod speculation;
 pub mod storage;
 pub mod storage_access;
