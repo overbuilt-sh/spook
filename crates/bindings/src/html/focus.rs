@@ -32,6 +32,14 @@ pub fn active_in(cx: &Cx, document: NodeId) -> Option<NodeId> {
         .or_else(|| crate::dom::document::root_element(&tree, document))
 }
 
+/// Whether an element can have the focus, as long as it shows and is not
+/// disabled.
+pub fn takes_focus(document: &Document, node: NodeId) -> bool {
+    let is_field = || document.element(node).is_some() && document.is_editing_host(node);
+    (is_control(document, node) || index_of(document, node).is_some() || is_field())
+        && !is_never_drawn(document, node)
+}
+
 /// Whether an element can have the focus without a `tabindex`.
 fn is_control(document: &Document, node: NodeId) -> bool {
     let Some(element) = document.element(node) else { return false };

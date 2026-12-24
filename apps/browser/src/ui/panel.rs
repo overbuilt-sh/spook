@@ -1,8 +1,11 @@
 //! A part of the interface, with the pixels it was last drawn to.
 
 use super::Html;
+use crate::accessible::SurfaceId;
 use crate::commands::Command;
 use crate::draw::{Canvas, Corners};
+use crate::pages::next_id;
+use spook_engine::accessibility::{Id, Steady, Update};
 use spook_engine::{Modifiers, Page};
 
 pub struct Panel {
@@ -16,6 +19,12 @@ pub struct Panel {
     is_stale: bool,
     mouse: Option<(f32, f32)>,
     actions: Vec<Command>,
+    /// What screen readers know it as, what they know of it, and which element
+    /// has the focus for them.
+    pub surface: SurfaceId,
+    steady: Steady,
+    focus: Option<String>,
+    is_read: bool,
 }
 
 impl Panel {
@@ -30,6 +39,10 @@ impl Panel {
             is_stale: true,
             mouse: None,
             actions: Vec::new(),
+            surface: next_id(),
+            steady: Steady::default(),
+            focus: None,
+            is_read: false,
         }
     }
 
@@ -41,6 +54,7 @@ impl Panel {
             (self.size, self.scale, self.is_stale) = (size, scale, true);
             self.page.set_scale(scale);
             self.page.resize(width.max(1.0), height.max(1.0));
+            self.is_read = false;
         }
         self.rect = [x, y, width, height];
         if html != self.html {
@@ -48,7 +62,7 @@ impl Panel {
             self.page.load_html(&html, None);
             self.html = html;
             self.page.scroll_to(scroll);
-            self.is_stale = true;
+            (self.is_stale, self.is_read) = (true, false);
             // The new document does not know yet what the mouse is over.
             if let Some((x, y)) = self.mouse {
                 self.page.mouse_moved(x, y, Modifiers::default());
@@ -122,10 +136,37 @@ impl Panel {
         let height = self.rect[3];
         let scroll = self.page.scroll();
         self.page.scroll_to(scroll.min(from - SPACE).max(to + SPACE - height).max(0.0));
+        self.is_read = false;
     }
 
     pub fn scroll_by(&mut self, delta: f32) {
         self.page.scroll_by(delta);
+        self.is_read = false;
+    }
+
+    pub fn has(&mut self, id: &str) -> bool {
+        self.page.element_rect(id).is_some()
+    }
+
+    /// Says what changed for screen readers since the last time, if anything
+    /// did. `focus` is the element that has the focus.
+    pub fn read(&mut self, focus: Option<&str>) -> Option<Update> {
+        if self.is_read && self.focus.as_deref() == focus {
+            return None;
+        }
+        (self.is_read, self.focus) = (true, focus.map(str::to_owned));
+        Some(self.page.read_steady(&mut self.steady, focus))
+    }
+
+    /// Has the next time say everything.
+    pub fn forget_read(&mut self) {
+        (self.is_read, self.steady) = (false, Steady::default());
+    }
+
+    /// The middle of something that [`Self::read`] told about, in the window.
+    pub fn center_of(&self, id: Id) -> Option<(f32, f32)> {
+        let [x, y, width, height] = self.steady.tree().get(id)?.area?;
+        Some((self.rect[0] + x + width / 2.0, self.rect[1] + y + height / 2.0))
     }
 
     /// Draws what changed, and puts it in the window.

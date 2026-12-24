@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
 pub mod activation;
+pub mod assist;
 pub mod autofocus;
 pub mod broadcast;
 pub mod canvas;

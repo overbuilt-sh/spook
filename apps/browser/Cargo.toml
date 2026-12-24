@@ -29,6 +29,11 @@ winit.workspace = true
 [dev-dependencies]
 png.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-core = "0.3"
+serde.workspace = true
+zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 objc2 = "0.6"

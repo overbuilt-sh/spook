@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod asking;
+mod assisted;
 mod choices;
 mod finding;
 mod library;

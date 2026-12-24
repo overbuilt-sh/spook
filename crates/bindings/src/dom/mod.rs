@@ -1,6 +1,7 @@
 //! <https://dom.spec.whatwg.org/>
 
 pub mod abort;
+pub mod aria;
 pub mod attr;
 pub mod character_data;
 pub mod collection;

@@ -1,5 +1,6 @@
 //! The event loop, and the system's windows.
 
+use crate::accessible::{self, Ask, Link, SurfaceId, Tell};
 use crate::browser::{Browser, Effect, Exit, Shared};
 use crate::commands::Command;
 use crate::downloads::Status;
@@ -50,6 +51,8 @@ pub enum Wake {
     Chosen(Purpose, PathBuf),
     /// The same for a page, which gets what is in them.
     Files(TabId, Result<Vec<ChosenFile>, String>),
+    /// A screen reader wants something.
+    Ask(Ask),
 }
 
 /// What a file is for.
@@ -81,6 +84,9 @@ pub struct App {
     save_at: Option<Instant>,
     /// The windows as they were when the last one closed.
     last: Option<Vec<SavedWindow>>,
+    /// The way to screen readers, and whether there are any.
+    link: Link,
+    is_heard: bool,
     pub error: Option<Box<dyn Error>>,
 }
 
@@ -99,6 +105,8 @@ struct Window {
     is_focused: bool,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
+    /// What screen readers know of it.
+    told: Option<accessible::Window>,
 }
 
 impl App {
@@ -111,6 +119,9 @@ impl App {
         waiting: Vec<String>,
     ) -> Result<Self, Box<dyn Error>> {
         let saved_settings = shared.settings.borrow().to_text();
+        let asks = proxy.clone();
+        // This only fails once the event loop is gone.
+        let link = Link::new(move |ask| _ = asks.send_event(Wake::Ask(ask)));
         Ok(Self {
             context: softbuffer::Context::new(display)?,
             proxy,
@@ -127,6 +138,8 @@ impl App {
             history_saved: Instant::now(),
             save_at: None,
             last: None,
+            link,
+            is_heard: false,
             error: None,
         })
     }
@@ -195,6 +208,7 @@ impl App {
             place: Place::default(),
             is_focused: true,
             gives_up: false,
+            told: None,
         };
         window.resize();
         self.windows.iter_mut().for_each(|window| window.is_focused = false);
@@ -446,6 +460,10 @@ impl App {
         }
         let mut window = self.windows.remove(index);
         window.browser.notices().for_each(|(tab, id)| platform::close_notice(tab, id));
+        if let Some(told) = window.told.take() {
+            self.link.tell(Tell::WindowClosed(told.id));
+            self.close_surfaces(&told, None);
+        }
         window.browser.close();
         if self.windows.iter().all(|window| !window.browser.is_private) {
             self.shared.forget_private();
@@ -455,6 +473,58 @@ impl App {
         } else {
             self.save_at.get_or_insert_with(Instant::now);
         }
+    }
+
+    // Screen readers.
+
+    fn asked(&mut self, ask: Ask, event_loop: &ActiveEventLoop) {
+        match ask {
+            Ask::Listen(is_heard) => {
+                self.is_heard = is_heard;
+                self.shared.pages.send(Order::Listen(is_heard));
+                for window in &mut self.windows {
+                    window.told = None;
+                    window.browser.forget_accessible();
+                    window.browser.go_on();
+                }
+            }
+            Ask::Do(surface, id, act) => {
+                let is_there = |window: &mut Window| window.browser.assist(surface, id, &act);
+                if let Some(index) = self.windows.iter_mut().position(is_there) {
+                    self.act(index, event_loop);
+                }
+            }
+        }
+    }
+
+    /// Tells screen readers what changed about a window.
+    fn tell_readers(&mut self, index: usize) {
+        let window = &mut self.windows[index];
+        let (mut now, updates) = window.browser.accessible();
+        let scale = window.window.scale_factor();
+        let corner = window.window.inner_position().ok().map(|at| at.to_logical::<f32>(scale));
+        now.corner = corner.map_or([0.0; 2], |at| [at.x, at.y]);
+        now.title.clone_from(&window.title);
+        now.has_focus = window.is_focused;
+        for (surface, update) in updates {
+            self.link.tell(Tell::Updates(surface, vec![update]));
+        }
+        if window.told.as_ref() != Some(&now) {
+            let told = window.told.replace(now.clone());
+            self.link.tell(Tell::Window(now.clone()));
+            if let Some(told) = told {
+                self.close_surfaces(&told, Some(&now));
+            }
+        }
+    }
+
+    /// Lets go of what a window does not show any more.
+    fn close_surfaces(&self, before: &accessible::Window, now: Option<&accessible::Window>) {
+        let is_shown = |surface: SurfaceId| {
+            now.is_some_and(|now| now.surfaces.iter().any(|place| place.surface == surface))
+        };
+        let gone = before.surfaces.iter().map(|place| place.surface).filter(|surface| !is_shown(*surface));
+        gone.for_each(|surface| self.link.tell(Tell::SurfaceClosed(surface)));
     }
 
     // Saving.
@@ -505,6 +575,10 @@ impl App {
     fn take_news(&mut self) {
         self.take_downloads();
         while let Some(news) = self.shared.next_news() {
+            if let News::Accessible(tab, updates) = news {
+                self.link.tell(Tell::Updates(tab, updates));
+                continue;
+            }
             let mut news = Some(news);
             for window in &mut self.windows {
                 news = news.and_then(|news| window.browser.receive(news));
@@ -674,6 +748,7 @@ impl ApplicationHandler<Wake> for App {
                     self.windows[front].browser.say(error);
                 }
             }
+            Wake::Ask(ask) => self.asked(ask, event_loop),
             Wake::Request(Request::Noticed(tab, id, what)) => {
                 let is_there = |window: &mut Window| window.browser.noticed(tab, id, what);
                 let Some(index) = self.windows.iter_mut().position(is_there) else { return };
@@ -734,6 +809,9 @@ impl ApplicationHandler<Wake> for App {
             for index in (0..self.windows.len()).rev() {
                 self.act(index, event_loop);
             }
+        }
+        if self.is_heard {
+            (0..self.windows.len()).for_each(|index| self.tell_readers(index));
         }
         // Not when the time was waited for, as there can always be something else.
         if self.save_at.is_some_and(|time| time <= Instant::now()) {

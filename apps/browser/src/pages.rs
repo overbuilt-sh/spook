@@ -5,11 +5,14 @@
 //! gets [`News`]. All pages are on one thread, as they share fonts, cookies and
 //! stored data.
 
+use crate::accessible::Act;
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use crate::platform;
 use crate::powers::{Power, Reply, Said};
 use crate::printing::{self, Purpose};
+use spook_engine::Assist;
+use spook_engine::accessibility::{Id, Update};
 use spook_engine::media::Mixer;
 use spook_engine::{
     ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
@@ -50,6 +53,10 @@ const LOOK: Duration = Duration::from_millis(100);
 const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
+/// How long screen readers wait at least before they hear of the next change,
+/// and how much longer than finding out about it takes.
+const READING_PAUSE: Duration = Duration::from_millis(60);
+const READING_SHARE: u32 = 8;
 
 /// Something that the wheel did, or fingers on a trackpad.
 #[derive(Clone, Copy)]
@@ -96,6 +103,10 @@ pub enum Order {
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     LessMotion(bool),
+    /// Whether something wants to hear [`News::Accessible`].
+    Listen(bool),
+    /// Does something for the user with an element.
+    Assist(TabId, Id, Act),
     Moved(PaneId, f32, f32, Modifiers),
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
@@ -160,6 +171,7 @@ impl Order {
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
                 | Self::LessMotion(_)
+                | Self::Listen(_)
                 | Self::Moved(..)
                 | Self::Left(_)
                 | Self::Released(..)
@@ -255,6 +267,9 @@ pub enum News {
     SiteData(PaneId, Vec<SiteData>),
     /// Whether the page wants to keep its tab open.
     Objects(TabId, bool),
+    /// What screen readers have to know about a page that is shown, or what
+    /// changed about it.
+    Accessible(TabId, Vec<Update>),
 }
 
 pub struct Frame {
@@ -365,6 +380,7 @@ impl Pages {
                 has_news: false,
                 zooms: Default::default(),
                 said: Rc::default(),
+                is_heard: false,
             };
             host.run(&inbox);
         };
@@ -462,6 +478,8 @@ struct Host {
     zooms: [BTreeMap<String, f32>; 2],
     /// What the user said that sites may do, in usual tabs and in private ones.
     said: Rc<RefCell<[Said; 2]>>,
+    /// Whether a screen reader wants to know what is in pages.
+    is_heard: bool,
 }
 
 struct Tab {
@@ -482,6 +500,11 @@ struct Tab {
     has_printed: bool,
     /// What a search in it has found.
     finding: Option<Finding>,
+    /// Whether screen readers do not know yet what changed, and when they can
+    /// hear of it. Also what had the focus when they last did.
+    is_news: bool,
+    hears: Option<Instant>,
+    heard_focus: Option<Vec<Option<Id>>>,
 }
 
 struct Pane {
@@ -523,6 +546,9 @@ impl Tab {
             files: 0,
             has_printed: false,
             finding: None,
+            is_news: true,
+            hears: None,
+            heard_focus: None,
         }
     }
 }
@@ -576,6 +602,7 @@ impl Host {
             // The state tells which page the rest is about.
             let later = self.open_tabs();
             self.tell();
+            self.tell_readers();
             later.into_iter().for_each(|news| self.send(news));
             self.draw();
             if std::mem::take(&mut self.has_news) {
@@ -646,6 +673,8 @@ impl Host {
             }
             Order::Show(pane, tab) => {
                 self.leave(pane);
+                let last = self.panes.get(&pane).and_then(|pane| pane.tab);
+                last.into_iter().chain(tab).for_each(|tab| self.unhear(tab));
                 let pane = self.panes.entry(pane).or_default();
                 (pane.tab, pane.is_stale, pane.cursor) = (tab, true, None);
                 self.fit(tab);
@@ -693,6 +722,24 @@ impl Host {
                 for tab in tabs {
                     self.with(tab, |tab| tab.page.set_less_motion(less));
                 }
+            }
+            Order::Listen(is_heard) => {
+                self.is_heard = is_heard;
+                let known: Vec<TabId> = self.tabs.keys().copied().collect();
+                known.into_iter().for_each(|tab| self.unhear(tab));
+            }
+            Order::Assist(tab, id, act) => {
+                self.with(tab, |tab| {
+                    let act = match act {
+                        Act::Press => Assist::Press,
+                        Act::Focus => Assist::Focus,
+                        Act::Write(text) => Assist::Write(text),
+                        Act::SetValue(value) => Assist::SetValue(value),
+                        Act::Reveal => return tab.page.reveal_accessible(id),
+                    };
+                    (tab.files, tab.has_printed) = (0, false);
+                    tab.page.assist(id, &act);
+                });
             }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -1079,7 +1126,10 @@ impl Host {
     /// When the next page wants to go on, or to be drawn.
     fn next_turn(&self) -> Option<Instant> {
         let turns = self.tabs.values().filter(|tab| tab.is_waiting).map(|tab| tab.turn + PAUSE);
-        turns.chain(self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten()).min()
+        let hears =
+            self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
+        let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).min()
     }
 
     fn give_turns(&mut self) {
@@ -1100,12 +1150,52 @@ impl Host {
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for id in touched {
             let state = self.with(id, |tab| {
-                tab.is_touched = false;
+                (tab.is_touched, tab.is_news) = (false, true);
                 state(&mut tab.page, tab.followed, tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
                 self.send(News::State(id, state.into()));
+            }
+        }
+    }
+
+    /// Has screen readers hear everything about a page the next time.
+    fn unhear(&mut self, tab: TabId) {
+        if let Some(tab) = self.tabs.get_mut(&tab) {
+            (tab.is_news, tab.hears, tab.heard_focus) = (true, None, None);
+            tab.page.forget_accessible();
+        }
+    }
+
+    /// Tells screen readers what changed about pages that show. Those that
+    /// always change only do so now and then.
+    fn tell_readers(&mut self) {
+        if !self.is_heard {
+            return;
+        }
+        let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        for id in shown {
+            let start = Instant::now();
+            let Some(tab) = self.tabs.get_mut(&id).filter(|tab| tab.is_news) else { continue };
+            // It is asked again once that is over.
+            if tab.hears.is_some_and(|due| due > start) {
+                continue;
+            }
+            let updates = self.with(id, |tab| {
+                let updates = tab.page.read_accessible();
+                let focus = Some(focus_of(&updates));
+                let has_moved = tab.heard_focus != focus;
+                tab.heard_focus = focus;
+                let is_same = |update: &Update| update.nodes.is_empty() && update.gone.is_empty();
+                (has_moved || !updates.iter().all(is_same)).then_some(updates)
+            });
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                (tab.is_touched, tab.is_news) = (false, false);
+                tab.hears = Some(Instant::now() + READING_PAUSE.max(start.elapsed() * READING_SHARE));
+            }
+            if let Some(Some(updates)) = updates {
+                self.send(News::Accessible(id, updates));
             }
         }
     }
@@ -1159,6 +1249,11 @@ impl Host {
             }
         }
     }
+}
+
+/// What has the focus in each document of a page.
+fn focus_of(updates: &[Update]) -> Vec<Option<Id>> {
+    updates.iter().map(|update| update.focus).collect()
 }
 
 /// What a page needs to reach the rest of the browser.

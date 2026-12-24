@@ -27,7 +27,7 @@ impl Typed {
         if self.before.is_empty() && self.selected.is_empty() && self.after.is_empty() {
             let _ = write!(
                 html,
-                "<div class=text><div class='line hint' style='left:3px'>{hint}</div>\
+                "<div class=text><div class='line hint' aria-hidden=true style='left:3px'>{hint}</div>\
                  <div class=caret style='left:0'></div></div>"
             );
             return;
@@ -108,13 +108,16 @@ impl Html {
         let focused = if typed.is_some() { " focused" } else { "" };
         let _ = write!(
             self.text,
-            "<div class='input{focused}' id={} role=textbox aria-label='{hint}'>",
+            "<div class='input{focused}' id={} role=textbox tabindex=0 aria-readonly=false aria-label='{hint}'>",
             field.id()
         );
         match typed {
             Some((_, typed)) => typed.write(&mut self.text, hint),
             None if value.is_empty() => {
-                let _ = write!(self.text, "<div class=text><div class='line hint'>{hint}</div></div>");
+                let _ = write!(
+                    self.text,
+                    "<div class=text><div class='line hint' aria-hidden=true>{hint}</div></div>"
+                );
             }
             None => {
                 let value = escape(value);

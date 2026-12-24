@@ -209,7 +209,7 @@ fn refuse_placeholder(cx: &mut Cx) -> JsResult<()> {
     }
 }
 
-pub fn set_side(cx: &mut Cx, name: &str) -> JsResult {
+pub fn set_side(cx: &mut Cx, name: &'static str) -> JsResult {
     refuse_placeholder(cx)?;
     let default = if name == "width" { 300 } else { 150 };
     crate::html::reflect::set(cx, name, crate::webidl::Reflect::ULong(default))

@@ -1,0 +1,23 @@
+# 19. Accessibility
+
+Screen readers, voice control and tests get to know pages, and the browser's own interface, as a tree of roles, names,
+states and values.
+
+- `crates/accessibility` makes that tree from a document and its styles, by HTML-AAM, SVG-AAM, ARIA and accname. What
+  only the engine knows, such as places and what takes the focus, it asks through the `Host` trait.
+- Nothing is made until something asks. After that, each `Update` only has the nodes that are different, and updates
+  are plain messages, so that they can come from another process (see [0015](0015-process-isolation.md)). A page that
+  always changes tells about it now and then, in a small share of its time.
+- Each document has a tree of its own. The node of a frame names the document in it.
+- The interface is made of documents too, which are written anew whenever something changes. `Steady` gives their
+  nodes the same ids each time.
+- In the browser, `accessible/scene.rs` joins windows, interface and pages, and says what happened as events that every
+  system has in some form. The connection to a system is behind `Link`, and all it can do is an `Act`.
+- On Linux that is AT-SPI over D-Bus (`accessible/atspi/`), in one thread that answers messages as they come. Text is
+  not an object there: what is around it has it, with U+FFFC where other objects are. The connection is only there
+  while the desktop says that something listens.
+- Pages are not told that a screen reader is used, and cannot tell its clicks from those of a keyboard.
+- Tests read the computed role and name from this same tree's rules.
+
+Known gaps: macOS is not connected yet, updates still look at the whole document to find what is different, and lines,
+the caret and selections are not passed on.

@@ -10,6 +10,7 @@ description = "The public embedding API: pages, navigation and rendering"
 workspace = true
 
 [dependencies]
+spook-accessibility.workspace = true
 spook-animation.workspace = true
 spook-bindings.workspace = true
 spook-css.workspace = true

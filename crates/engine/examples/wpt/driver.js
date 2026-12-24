@@ -195,6 +195,9 @@
     delete_all_cookies: () => helper ? ask("delete_all_cookies") : shared.add(() => ["deleteCookies", 0]),
   };
 
+  /** What a screen reader hears of an element. */
+  const about = (element, kind) => shared.add(() => (shared.element = element, [kind, 0]));
+
   const wait = time => new Promise(resolve => setTimeout(resolve, time));
 
   const { bidi } = window.test_driver_internal;
@@ -239,6 +242,18 @@
       }
       for (const character of held) await shared.add(() => pressKey("keyUp", character));
     },
+
+    async get_computed_role(element) {
+      return (await about(element, "role"))?.role ?? "";
+    },
+
+    async get_computed_label(element) {
+      return (await about(element, "role"))?.label ?? "";
+    },
+
+    get_accessibility_properties_for_element: element => about(element, "accessible"),
+
+    get_accessibility_properties_for_accessibility_node: id => shared.add(() => ["accessible", 0, id]),
 
     set_test_context: use,
     ...EVERYWHERE,
