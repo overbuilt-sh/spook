@@ -4,11 +4,12 @@
 use super::strategy::{Queue, Strategy, chunk_size};
 use super::writer::{self, Writer};
 use super::{
-    callback, data, invoke, new_promise, object_argument, range_error, react, reject, rejected_type, resolve,
-    resolved, transform,
+    callback, data, invoke, new_promise, object_argument, promise_of, range_error, react, reject,
+    rejected_type, resolve, resolved, transform,
 };
 use crate::dom::abort;
 use crate::files::Writing;
+use crate::html::websocket_stream;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{Error, JsResult, Tracer, Value};
@@ -101,6 +102,8 @@ pub enum Sink {
     Script { object: Value, write: Value, close: Value, abort: Value },
     /// The readable side of a `TransformStream`.
     Transform(Value),
+    /// A `WebSocketStream`.
+    Socket(Value),
     /// A file of the site.
     File(Rc<Writing>),
 }
@@ -112,7 +115,7 @@ impl Sink {
             Self::Script { object, write, close, abort } => {
                 [object, write, close, abort].into_iter().for_each(|v| tracer.value(*v));
             }
-            Self::Transform(stream) => tracer.value(*stream),
+            Self::Transform(value) | Self::Socket(value) => tracer.value(*value),
         }
     }
 
@@ -122,6 +125,10 @@ impl Sink {
             Self::Script { object, write, .. } => invoke(cx, *write, *object, &[chunk, controller]),
             Self::Transform(stream) => transform::write(cx, *stream, chunk),
             Self::File(file) => file.write(cx, chunk),
+            Self::Socket(socket) => {
+                let result = websocket_stream::write(cx, *socket, chunk);
+                promise_of(cx, result)
+            }
         }
     }
 
@@ -131,6 +138,7 @@ impl Sink {
             Self::Script { object, close, .. } => invoke(cx, *close, *object, &[]),
             Self::Transform(stream) => transform::close(cx, *stream),
             Self::File(file) => file.close(cx),
+            Self::Socket(socket) => websocket_stream::finish(cx, *socket),
         }
     }
 
@@ -140,6 +148,7 @@ impl Sink {
             Self::Script { object, abort, .. } => invoke(cx, *abort, *object, &[reason]),
             Self::Transform(stream) => transform::abort(cx, *stream, reason),
             Self::File(file) => file.abort(cx),
+            Self::Socket(socket) => websocket_stream::abandon(cx, *socket, reason),
         }
     }
 }

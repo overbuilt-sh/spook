@@ -106,6 +106,10 @@ fn reason_argument(cx: &mut Cx) -> Value {
     if cx.has(0) { cx.arg(0) } else { cx.new_exception("AbortError", "The operation was aborted") }
 }
 
+pub fn is_signal(cx: &Cx, value: Value) -> bool {
+    cx.state_of::<Signal>(value).is_some()
+}
+
 pub fn is_aborted(cx: &Cx, signal: Value) -> bool {
     reason(cx, signal).is_some()
 }

@@ -3148,6 +3148,8 @@ name = "spook-engine"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "hyper",
+ "hyper-util",
  "png",
  "rcgen",
  "rustls",
@@ -3166,6 +3168,8 @@ dependencies = [
  "spook-storage",
  "spook-svg",
  "spook-text",
+ "tokio",
+ "tokio-rustls",
  "unicode-segmentation",
 ]
 

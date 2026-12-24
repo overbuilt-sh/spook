@@ -28,7 +28,11 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util.workspace = true
 png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 socket2.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true

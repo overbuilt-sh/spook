@@ -27,9 +27,15 @@ pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
 }
 
 fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
-    let is_secure =
-        [".https.", ".h2.", ".serviceworker", "wpt_flags=https"].iter().any(|part| path.contains(part));
-    let url = if is_secure { &origin.https } else { &origin.http }.join(path).ok()?;
+    let has = |parts: &[&str]| parts.iter().any(|part| path.contains(part));
+    let origin = if has(&[".h2.", "wpt_flags=h2"]) {
+        &origin.http2
+    } else if has(&[".https.", ".serviceworker", "wpt_flags=https"]) {
+        &origin.https
+    } else {
+        &origin.http
+    };
+    let url = origin.join(path).ok()?;
     let source = fetch(&url)?;
     let document = spook_html::parse(&source);
     if source.contains("testharness.js") {

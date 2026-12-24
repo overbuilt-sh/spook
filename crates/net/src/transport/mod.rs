@@ -19,10 +19,11 @@ use crate::Error;
 use body::Once;
 use hyper::body::Bytes;
 use hyper::header::{
-    ALT_SVC, CONTENT_LENGTH, HOST, HeaderMap, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    ALT_SVC, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
     TRANSFER_ENCODING,
 };
 use hyper::{Method, StatusCode, Uri, Version};
+use hyper_util::rt::TokioIo;
 use pool::{Arriving, Connection, Pool};
 use spook_policy::Space;
 use std::sync::{Arc, OnceLock};
@@ -86,6 +87,17 @@ impl Transport {
         });
     }
 
+    /// Fails unless a server is in this part of the network.
+    pub async fn expect(&self, url: &Url, group: &Group, reach: Space, space: Space) -> Result<(), Error> {
+        let mut key = Key::new(url, group.clone())?;
+        self.pool.names.locate(&mut key, reach).await?;
+        if key.space == space {
+            Ok(())
+        } else {
+            Err(Error::Network("the server is in another part of the network".into()))
+        }
+    }
+
     /// Opens a connection for something else than requests.
     pub async fn dial(&self, url: &Url, group: Group, reach: Space) -> Result<Wire, Error> {
         let mut key = Key::new(url, group)?;
@@ -93,6 +105,50 @@ impl Transport {
         let addresses = self.pool.names.find(&key).await?;
         let encryption = self.pool.encryption(&key.group).simple;
         Ok(connect::dial(&self.pool.names, &key, &addresses, encryption).await?.0)
+    }
+
+    /// Opens a stream for a WebSocket within a connection that is there already, if
+    /// the server can do that: <https://www.rfc-editor.org/rfc/rfc8441>. Returns the
+    /// status and headers of the answer with it.
+    pub async fn tunnel(
+        &self,
+        url: &Url,
+        group: &Group,
+        reach: Space,
+        headers: &[(&str, &str)],
+    ) -> Result<Option<(u16, Vec<(String, String)>, Wire)>, Error> {
+        let mut key = Key::new(url, group.clone())?;
+        self.pool.names.locate(&mut key, reach).await?;
+        let Some(mut sender) = self.pool.tunnels(&key) else { return Ok(None) };
+        let mut message = Message {
+            method: Method::CONNECT,
+            url: url.clone(),
+            headers: HeaderMap::new(),
+            body: None,
+            urgency: 3,
+        };
+        for (name, value) in headers {
+            let name = HeaderName::try_from(*name).map_err(network)?;
+            message.headers.append(name, HeaderValue::try_from(*value).map_err(network)?);
+        }
+        let mut request = message.build(true)?;
+        request.extensions_mut().insert(hyper::ext::Protocol::from_static("websocket"));
+        let answer = match sender.try_send_request(request).await {
+            Ok(answer) => answer,
+            Err(mut failure) => {
+                let was_not_sent = failure.take_message().is_some();
+                // It was about to close, so another one will do.
+                return if was_not_sent { Ok(None) } else { Err(network(failure.into_error())) };
+            }
+        };
+        let status = answer.status().as_u16();
+        let text = |value: &HeaderValue| String::from_utf8_lossy(value.as_bytes()).trim().to_owned();
+        let headers = answer.headers().iter().map(|(name, value)| (name.to_string(), text(value))).collect();
+        if !answer.status().is_success() {
+            return Err(Error::Network(format!("the server answered with status {status}")));
+        }
+        let stream = hyper::upgrade::on(answer).await.map_err(network)?;
+        Ok(Some((status, headers, Wire::Within(Box::new(TokioIo::new(stream))))))
     }
 
     /// Finds out where a server is that a request will likely need.

@@ -25,6 +25,14 @@ pub fn accept(key: &str) -> String {
     base64::encode(&Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
 }
 
+/// What every request has, whatever it goes over.
+pub const COMMON: [(&str, &str); 4] = [
+    ("Pragma", "no-cache"),
+    ("Cache-Control", "no-cache"),
+    ("Sec-WebSocket-Version", "13"),
+    ("Sec-WebSocket-Extensions", "permessage-deflate"),
+];
+
 /// What to send. `url` is one for HTTP.
 pub fn request(url: &Url, headers: &[(&str, &str)]) -> Vec<u8> {
     let mut out = format!("GET {}", url.path());
@@ -35,15 +43,7 @@ pub fn request(url: &Url, headers: &[(&str, &str)]) -> Vec<u8> {
     if let Some(port) = url.port() {
         out.push_str(&format!(":{port}"));
     }
-    let common = [
-        ("Connection", "Upgrade"),
-        ("Pragma", "no-cache"),
-        ("Cache-Control", "no-cache"),
-        ("Upgrade", "websocket"),
-        ("Sec-WebSocket-Version", "13"),
-        ("Sec-WebSocket-Extensions", "permessage-deflate"),
-    ];
-    for (name, value) in common.iter().chain(headers) {
+    for (name, value) in [("Connection", "Upgrade"), ("Upgrade", "websocket")].iter().chain(headers) {
         out.extend(["\r\n", name, ": ", value]);
     }
     out.push_str("\r\n\r\n");
@@ -77,7 +77,7 @@ pub fn check(
     key: &str,
     protocols: &[String],
 ) -> Result<Accepted, String> {
-    let all = |name: &'static str| headers.iter().filter(move |(n, _)| n == name).map(|(_, v)| v.as_str());
+    let all = |name| values(headers, name);
     let has = |name, wanted: &str| {
         all(name).flat_map(|v| v.split(',')).any(|v| v.trim().eq_ignore_ascii_case(wanted))
     };
@@ -90,6 +90,28 @@ pub fn check(
     if !all("sec-websocket-accept").eq([accept(key)]) {
         return Err("the server answered another request".to_owned());
     }
+    choices(headers, protocols)
+}
+
+/// The same for a stream within a connection:
+/// <https://www.rfc-editor.org/rfc/rfc8441#section-5>
+pub fn check_tunnel(
+    status: u16,
+    headers: &[(String, String)],
+    protocols: &[String],
+) -> Result<Accepted, String> {
+    if !(200..300).contains(&status) {
+        return Err(format!("the server answered with status {status}"));
+    }
+    choices(headers, protocols)
+}
+
+fn values<'a>(headers: &'a [(String, String)], name: &'static str) -> impl Iterator<Item = &'a str> {
+    headers.iter().filter(move |(known, _)| known == name).map(|(_, value)| value.as_str())
+}
+
+fn choices(headers: &[(String, String)], protocols: &[String]) -> Result<Accepted, String> {
+    let all = |name| values(headers, name);
     let chosen: Vec<&str> = all("sec-websocket-protocol").collect();
     let protocol = match chosen.as_slice() {
         [] if protocols.is_empty() => "",

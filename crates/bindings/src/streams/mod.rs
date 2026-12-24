@@ -90,7 +90,7 @@ pub fn is_pending(cx: &mut Cx, promise: Value) -> bool {
 }
 
 /// Says that nobody has to hear of it if the promise is rejected.
-fn set_handled(cx: &mut Cx, promise: Value) {
+pub fn set_handled(cx: &mut Cx, promise: Value) {
     if let Value::Object(promise) = promise {
         cx.vm.set_handled(promise);
     }

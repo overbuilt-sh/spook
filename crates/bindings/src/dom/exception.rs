@@ -9,6 +9,14 @@ pub struct DomException {
     pub name: String,
     pub message: String,
     pub limits: Limits,
+    pub closing: Closing,
+}
+
+/// What a `WebSocketError` says about the end of a connection.
+#[derive(Clone, Debug, Default)]
+pub struct Closing {
+    pub code: Option<u16>,
+    pub reason: String,
 }
 
 /// What a `QuotaExceededError` says about what there is and what was wanted.
@@ -22,13 +30,19 @@ impl State for DomException {}
 
 impl DomException {
     pub fn new(name: &str, message: &str) -> Self {
-        Self { name: name.to_owned(), message: message.to_owned(), limits: Limits::default() }
+        Self {
+            name: name.to_owned(),
+            message: message.to_owned(),
+            limits: Limits::default(),
+            closing: Closing::default(),
+        }
     }
 
     /// The object for this, with the interface that errors of this name have.
     pub fn make(self, cx: &mut Cx) -> JsResult {
-        const QUOTA: &str = "QuotaExceededError";
-        cx.create(if self.name == QUOTA { QUOTA } else { "DOMException" }, self)
+        const OWN: [&str; 2] = ["QuotaExceededError", "WebSocketError"];
+        let own = OWN.into_iter().find(|name| *name == self.name);
+        cx.create(own.unwrap_or("DOMException"), self)
     }
 }
 

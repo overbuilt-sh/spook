@@ -306,6 +306,7 @@ impl<'a> Reader<'a> {
                 length: self.optional(Self::count)?,
             },
             10 => Object::Exception(DomException {
+                closing: Default::default(),
                 name: self.string()?,
                 message: self.string()?,
                 limits: Limits {

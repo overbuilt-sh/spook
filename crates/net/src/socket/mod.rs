@@ -6,6 +6,7 @@ mod handshake;
 pub use frame::{Message, Reason};
 
 use crate::metadata::{self, Distance};
+use crate::policies::Space;
 use crate::transport::{Group, Wire};
 use crate::{Access, Client, Cookies, Error, Place, Request, http, policy};
 use frame::{Frame, Reader, Writer};
@@ -91,6 +92,22 @@ enum Order {
     Taken(usize),
 }
 
+/// What a page asks of a connection.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// When messages of this many bytes wait for the page, the server has to wait
+    /// as well.
+    pub max_unread: usize,
+    /// The part of the network where the server has to be.
+    pub space: Option<Space>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_unread: MAX_UNREAD, space: None }
+    }
+}
+
 /// One end of a connection. Dropping this ends it.
 pub struct Socket(UnboundedSender<Order>);
 
@@ -102,11 +119,12 @@ impl Socket {
         origin: String,
         protocols: Vec<String>,
         client: Client,
+        limits: Limits,
         tell: impl Fn(News) + Send + Sync + 'static,
     ) -> Self {
         let (sender, orders) = unbounded_channel();
         crate::transport::runtime().spawn(async move {
-            let end = run(request, &origin, &protocols, client, orders, &tell).await;
+            let end = run(request, &origin, &protocols, client, limits, orders, &tell).await;
             tell(News::Closed(end));
         });
         Self(sender)
@@ -133,11 +151,12 @@ async fn run(
     origin: &str,
     protocols: &[String],
     client: Client,
+    limits: Limits,
     mut orders: UnboundedReceiver<Order>,
     tell: &(impl Fn(News) + Sync),
 ) -> End {
     let opened = tokio::select! {
-        opened = open_in_turn(request, origin, protocols, client, tell) => opened,
+        opened = open_in_turn(request, origin, protocols, client, limits.space, tell) => opened,
         // Nothing can be sent yet, so this is about closing it.
         _ = orders.recv() => return End::failed(),
     };
@@ -145,9 +164,17 @@ async fn run(
     let Accepted { protocol, extensions, deflate } = accepted;
     tell(News::Open { protocol, extensions });
     let (reader, writer) = (Reader::new(rest, deflate), Writer::new(deflate));
-    Talk { reader, writer, out: Vec::new(), marks: VecDeque::new(), unread: 0, ours: false, theirs: None }
-        .run(stream, orders, tell)
-        .await
+    let talk = Talk {
+        reader,
+        writer,
+        out: Vec::new(),
+        marks: VecDeque::new(),
+        unread: 0,
+        max_unread: limits.max_unread,
+        ours: false,
+        theirs: None,
+    };
+    talk.run(stream, orders, tell).await
 }
 
 type Opened = (Wire, Vec<u8>, Accepted);
@@ -159,6 +186,7 @@ async fn open_in_turn(
     origin: &str,
     protocols: &[String],
     client: Client,
+    space: Option<Space>,
     tell: &(impl Fn(News) + Sync),
 ) -> Result<Opened, Error> {
     type Turns = Mutex<HashMap<(String, u16), Weak<tokio::sync::Mutex<()>>>>;
@@ -178,7 +206,7 @@ async fn open_in_turn(
     };
     let _turn = turn.lock().await;
     let late = |_| Error::Network("the server took too long".to_owned());
-    timeout(PATIENCE, open(request, origin, protocols, client, tell)).await.map_err(late)?
+    timeout(PATIENCE, open(request, origin, protocols, client, space, tell)).await.map_err(late)?
 }
 
 /// <https://websockets.spec.whatwg.org/#concept-websocket-establish>
@@ -187,6 +215,7 @@ async fn open(
     origin: &str,
     protocols: &[String],
     client: Client,
+    space: Option<Space>,
     tell: &(impl Fn(News) + Sync),
 ) -> Result<Opened, Error> {
     let first_url = request.url.clone();
@@ -196,14 +225,13 @@ async fn open(
     let _ = request.url.set_scheme(if is_secure { "https" } else { "http" });
     let url = &request.url;
     let access = Access::request(&request, false);
-    let cookies = client.cookies.clone();
-    let (key, cookie) = (handshake::new_key(), cookies.get(url, &access));
+    let cookies = &client.cookies;
+    let cookie = cookies.get(url, &access);
     let protocol = protocols.join(", ");
     let login = (!url.username().is_empty() || url.password().is_some()).then(|| login(url));
     let distance = request.client.as_ref().map(|client| Distance::between(client, url));
     let login = login.or_else(|| cookies.login(url));
-    let mut headers =
-        vec![("Origin", origin), ("User-Agent", crate::USER_AGENT), ("Sec-WebSocket-Key", &key)];
+    let mut headers = vec![("Origin", origin), ("User-Agent", crate::USER_AGENT)];
     headers.extend(metadata::headers(&request, "websocket", distance.unwrap_or_default()));
     headers.extend(request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
     headers.extend(login.as_deref().map(|login| ("Authorization", login)));
@@ -213,7 +241,28 @@ async fn open(
     let network = |error: std::io::Error| Error::Network(error.to_string());
     let partition = http::partition_of(&request.place.clone().unwrap_or_else(|| Place::top(url)));
     let group = Group { partition, with_credentials: true };
-    let mut stream = client.transport.dial(url, group, policy::reach(&request)).await?;
+    let reach = policy::reach(&request);
+    let hear = |headers: &[(String, String)]| {
+        let own = headers.iter().filter(|(name, _)| name == "set-cookie");
+        let lines: Vec<String> = own.map(|(_, line)| line.clone()).collect();
+        if !lines.is_empty() {
+            let (cookies, access) = (client.cookies.clone(), Access::request(&request, false));
+            tell(News::Cookies(Received { cookies, url: url.clone(), access, lines }));
+        }
+    };
+    if let Some(space) = space {
+        client.transport.expect(url, &group, reach, space).await?;
+    }
+    headers.extend(handshake::COMMON);
+    // There may be a connection that has room for this.
+    if let Some((status, headers, stream)) = client.transport.tunnel(url, &group, reach, &headers).await? {
+        hear(&headers);
+        let accepted = handshake::check_tunnel(status, &headers, protocols).map_err(Error::Network)?;
+        return Ok((stream, Vec::new(), accepted));
+    }
+    let key = handshake::new_key();
+    headers.push(("Sec-WebSocket-Key", &key));
+    let mut stream = client.transport.dial(url, group, reach).await?;
     stream.write_all(&handshake::request(url, &headers)).await.map_err(network)?;
     stream.flush().await.map_err(network)?;
     let mut answer = Vec::new();
@@ -229,11 +278,7 @@ async fn open(
         }
     };
     let (status, headers) = handshake::parse(&answer[..end]).map_err(Error::Network)?;
-    let lines: Vec<String> =
-        headers.iter().filter(|(name, _)| name == "set-cookie").map(|(_, line)| line.clone()).collect();
-    if !lines.is_empty() {
-        tell(News::Cookies(Received { cookies, url: url.clone(), access, lines }));
-    }
+    hear(&headers);
     let accepted = handshake::check(status, &headers, &key, protocols).map_err(Error::Network)?;
     Ok((stream, answer.split_off(end), accepted))
 }
@@ -261,6 +306,7 @@ struct Talk {
     marks: VecDeque<(usize, usize)>,
     /// How many bytes the page did not look at.
     unread: usize,
+    max_unread: usize,
     /// Whether we said goodbye.
     ours: bool,
     /// What the server said for that.
@@ -293,7 +339,7 @@ impl Talk {
             }
             let wait = deadline.unwrap_or_else(Instant::now);
             tokio::select! {
-                read = from.read_buf(self.reader.input()), if self.unread < MAX_UNREAD => {
+                read = from.read_buf(self.reader.input()), if self.unread < self.max_unread => {
                     if !matches!(read, Ok(1..)) {
                         return self.end();
                     }
@@ -435,7 +481,8 @@ mod tests {
         let (client, (sender, news)) = (Client::default(), channel());
         let request = Request::get(url.clone(), None);
         let tell = move |news| sender.send(news).unwrap();
-        let socket = Socket::open(request, "null".to_owned(), Vec::new(), client.clone(), tell);
+        let socket =
+            Socket::open(request, "null".to_owned(), Vec::new(), client.clone(), Limits::default(), tell);
         let mut all = Vec::new();
         for news in news {
             act(&socket, &news);
@@ -481,8 +528,14 @@ mod tests {
         drop(listener);
         let (sender, news) = channel();
         let tell = move |news| sender.send(news).unwrap();
-        let _socket =
-            Socket::open(Request::get(url, None), String::new(), Vec::new(), Client::default(), tell);
+        let _socket = Socket::open(
+            Request::get(url, None),
+            String::new(),
+            Vec::new(),
+            Client::default(),
+            Limits::default(),
+            tell,
+        );
         assert!(matches!(news.recv().unwrap(), News::Closed(end) if end == End::failed()));
     }
 }

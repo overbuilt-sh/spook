@@ -112,11 +112,13 @@ pub struct Shareable {
     certificate: Option<CertificateDer<'static>>,
     /// Each user has one of these. It says whether there was one before.
     users: Arc<AtomicBool>,
+    /// Whether the server lets requests open streams for something else.
+    pub has_tunnels: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Shareable {
     pub fn new(sender: Multiplexed, address: IpAddr, certificate: Option<CertificateDer<'static>>) -> Self {
-        Self { sender, address, certificate, users: Arc::default() }
+        Self { sender, address, certificate, users: Arc::default(), has_tunnels: Arc::new(|| false) }
     }
 
     /// Whether requests to another server can go here, too:
@@ -296,6 +298,16 @@ impl Pool {
             waiting
         };
         waiting.await.unwrap_or_else(|_| Err(Error::Network("the connection failed".into())))
+    }
+
+    /// A connection where a stream for something else than HTTP can be opened.
+    pub fn tunnels(&self, key: &Key) -> Option<http2::SendRequest<Once>> {
+        let mut state = self.lock();
+        let server = state.servers.get_mut(key)?;
+        let shareable = server.shareable.as_ref()?;
+        let Multiplexed::Http2(sender) = &shareable.sender else { return None };
+        server.used = Some(Instant::now());
+        (!sender.is_closed() && (shareable.has_tunnels)()).then(|| sender.clone())
     }
 
     /// Opens a connection unless there is one.

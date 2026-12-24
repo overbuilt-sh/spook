@@ -3,6 +3,7 @@
 
 use super::{bytes, invoke, iterable, promise_of, resolved, tee, transform};
 use crate::fetch::arriving::Arriving;
+use crate::html::websocket_stream;
 use crate::webidl::Cx;
 use spook_js::{Tracer, Value};
 use std::cell::Cell;
@@ -24,6 +25,8 @@ pub enum Source {
     Transform(Value),
     /// Bytes that are there already, and how many of them were taken.
     Bytes(Arc<[u8]>, Rc<Cell<usize>>),
+    /// A `WebSocketStream`.
+    Socket(Value),
     /// The body of an answer.
     Arriving(Rc<Arriving>),
 }
@@ -35,7 +38,7 @@ impl Source {
             Self::Script { object, pull, cancel } => {
                 [object, pull, cancel].into_iter().for_each(|v| tracer.value(*v));
             }
-            Self::Tee(value, _) | Self::Transform(value) => tracer.value(*value),
+            Self::Tee(value, _) | Self::Transform(value) | Self::Socket(value) => tracer.value(*value),
             Self::Iterator(iterator, next) => {
                 tracer.value(*iterator);
                 tracer.value(*next);
@@ -53,6 +56,10 @@ impl Source {
             Self::Tee(tee, branch) => tee::pull(cx, *tee, *branch),
             Self::Iterator(iterator, next) => iterable::pull(cx, controller, *iterator, *next),
             Self::Transform(stream) => transform::pull(cx, *stream),
+            Self::Socket(socket) => {
+                let result = websocket_stream::pull(cx, *socket);
+                promise_of(cx, result)
+            }
             Self::Bytes(all, taken) => {
                 let result = bytes::pull_from(cx, controller, all, taken).map(|()| Value::Undefined);
                 promise_of(cx, result)
@@ -76,6 +83,7 @@ impl Source {
             Self::Tee(tee, branch) => tee::cancel(cx, *tee, *branch, reason),
             Self::Iterator(iterator, _) => iterable::cancel(cx, *iterator, reason),
             Self::Transform(stream) => transform::cancel(cx, *stream, reason),
+            Self::Socket(socket) => websocket_stream::abandon(cx, *socket, reason),
         }
     }
 }

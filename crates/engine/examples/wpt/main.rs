@@ -7,6 +7,7 @@
 //! `wpt_flags=https` in their query go over HTTPS.
 //! Workers are separate processes, so that a crash or a hang costs one test.
 
+mod http2;
 mod list;
 mod page;
 mod server;
@@ -43,10 +44,10 @@ struct Outcome {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [flag, http, https, certificate] if flag == "--worker" => {
+        [flag, http, https, http2, certificate] if flag == "--worker" => {
             let certificate: Result<_, _> = certificate.split(',').map(str::parse).collect();
-            let (http, https) = (Url::parse(http)?, Url::parse(https)?);
-            page::work(&Address { http, https, certificate: certificate? })
+            let [http, https, http2] = [http, https, http2].map(|url| Url::parse(url));
+            page::work(&Address { http: http?, https: https?, http2: http2?, certificate: certificate? })
         }
         [root, output, rest @ ..] => run(Path::new(root), Path::new(output), &Selection::parse(rest)?),
         _ => {
@@ -220,7 +221,9 @@ impl Worker {
     fn start(origin: &Address) -> Option<Self> {
         let certificate: Vec<String> = origin.certificate.iter().map(u8::to_string).collect();
         let mut process = Command::new(std::env::current_exe().ok()?)
-            .args(["--worker", origin.http.as_str(), origin.https.as_str(), &certificate.join(",")])
+            .arg("--worker")
+            .args([&origin.http, &origin.https, &origin.http2].map(Url::as_str))
+            .arg(certificate.join(","))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Shows why a worker crashed.

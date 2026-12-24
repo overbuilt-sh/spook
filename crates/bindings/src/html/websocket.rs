@@ -1,7 +1,7 @@
 //! <https://websockets.spec.whatwg.org/#the-websocket-interface>
 
 use super::messaging::deliver;
-use super::policy;
+use super::{policy, websocket_stream};
 use crate::dom::events;
 use crate::fetch::blob::Blob;
 use crate::indexed_db::one_or_many;
@@ -10,23 +10,24 @@ use crate::webidl::Member::{self, Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Field, Interface, Platform, State, interface};
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
-use spook_net::{End, Message, News, Request};
+use spook_net::policies::Space;
+use spook_net::{End, Limits, Message, News, Request};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use url::Url;
 
-const CONNECTING: u32 = 0;
-const OPEN: u32 = 1;
+pub const CONNECTING: u32 = 0;
+pub const OPEN: u32 = 1;
 const CLOSING: u32 = 2;
 const CLOSED: u32 = 3;
 
-/// The state of a `WebSocket`.
-struct Socket {
+/// The state of a `WebSocket`, or a part of that of a `WebSocketStream`.
+pub struct Socket {
     id: u64,
-    url: Url,
-    ready: Cell<u32>,
+    pub url: Url,
+    pub ready: Cell<u32>,
     /// How many bytes were not sent yet.
     waiting: Cell<usize>,
     protocol: RefCell<String>,
@@ -39,11 +40,70 @@ struct Socket {
 
 impl State for Socket {}
 
+impl Socket {
+    pub fn new(id: u64, url: Url) -> Self {
+        Self {
+            id,
+            url,
+            ready: Cell::new(CONNECTING),
+            waiting: Cell::new(0),
+            protocol: RefCell::default(),
+            extensions: RefCell::default(),
+            makes_buffers: Cell::new(false),
+            remote: RefCell::default(),
+        }
+    }
+
+    pub fn send(&self, cx: &Cx, message: Message) {
+        // What comes too late counts as well, and is never sent.
+        self.waiting.set(self.waiting.get() + message.size());
+        if let Some(remote) = self.remote.borrow().as_ref().filter(|_| self.ready.get() == OPEN) {
+            remote.send(message);
+        }
+        if let Some(known) = cx.world.sockets.0.borrow_mut().get_mut(&self.id) {
+            known.last = Instant::now();
+        }
+    }
+
+    pub fn sent(&self, bytes: usize) {
+        self.waiting.set(self.waiting.get().saturating_sub(bytes));
+    }
+
+    /// The page looked at this many bytes.
+    pub fn taken(&self, bytes: usize) {
+        if let Some(remote) = &*self.remote.borrow() {
+            remote.taken(bytes);
+        }
+    }
+
+    pub fn is_closing(&self) {
+        self.ready.set(CLOSING.max(self.ready.get()));
+    }
+
+    pub fn close(&self, reason: Option<(u16, String)>) {
+        if self.ready.get() < CLOSING {
+            self.ready.set(CLOSING);
+            if let Some(remote) = &*self.remote.borrow() {
+                remote.close(reason);
+            }
+        }
+    }
+}
+
+/// Lets go of a socket that is closed, or closes it.
+pub fn forget(cx: &Cx, socket: &Socket) {
+    socket.ready.set(CLOSED);
+    socket.remote.take();
+    cx.world.sockets.0.borrow_mut().remove(&socket.id);
+}
+
 struct Known {
     object: ObjectId,
     realm: u32,
     platform: Rc<Platform>,
     socket: Rc<Socket>,
+    /// Whether it is that of a `WebSocketStream`.
+    is_stream: bool,
     /// When something came or went.
     last: Instant,
 }
@@ -57,7 +117,9 @@ impl Sockets {
     /// <https://websockets.spec.whatwg.org/#garbage-collection>
     pub fn trace(&self, tracer: &mut Tracer) {
         for known in self.0.borrow().values() {
-            if known.socket.waiting.get() > 0 || !known.platform.listeners.borrow().is_empty() {
+            // Its streams may be in use without the object.
+            let is_used = known.is_stream || known.socket.waiting.get() > 0;
+            if is_used || !known.platform.listeners.borrow().is_empty() {
                 tracer.object(known.object);
             }
         }
@@ -96,12 +158,16 @@ impl Sockets {
 fn hear(world: &World, id: u64, news: News) {
     let found = world.sockets.0.borrow_mut().get_mut(&id).map(|known| {
         known.last = Instant::now();
-        (known.object, known.realm, known.socket.clone())
+        (known.object, known.realm, known.socket.clone(), known.is_stream)
     });
-    let Some((object, realm, socket)) = found else { return };
+    let Some((object, realm, socket, is_stream)) = found else { return };
     let window = world.window_of(realm);
     world.queue_for(Some(&window), vec![object.into()], move |cx, values| {
-        react(cx, values[0], &socket, news);
+        if is_stream {
+            websocket_stream::react(cx, values[0], news);
+        } else {
+            react(cx, values[0], &socket, news);
+        }
     });
 }
 
@@ -116,9 +182,7 @@ fn react(cx: &mut Cx, object: Value, socket: &Rc<Socket>, news: News) {
             }
         }
         News::Message(message) => {
-            if let Some(remote) = &*socket.remote.borrow() {
-                remote.taken(message.size());
-            }
+            socket.taken(message.size());
             if socket.ready.get() == OPEN {
                 let data = show(cx, socket, message);
                 deliver(
@@ -131,12 +195,10 @@ fn react(cx: &mut Cx, object: Value, socket: &Rc<Socket>, news: News) {
                 );
             }
         }
-        News::Sent(bytes) => socket.waiting.set(socket.waiting.get().saturating_sub(bytes)),
-        News::Closing => socket.ready.set(CLOSING.max(socket.ready.get())),
+        News::Sent(bytes) => socket.sent(bytes),
+        News::Closing => socket.is_closing(),
         News::Closed(End { code, reason, is_clean, has_failed }) => {
-            socket.ready.set(CLOSED);
-            socket.remote.take();
-            cx.world.sockets.0.borrow_mut().remove(&socket.id);
+            forget(cx, socket);
             if has_failed {
                 events::fire(cx, object, "error", false, false);
             }
@@ -161,7 +223,7 @@ fn show(cx: &mut Cx, socket: &Socket, message: Message) -> JsResult {
 }
 
 /// <https://websockets.spec.whatwg.org/#get-a-url-record>
-fn parse(cx: &mut Cx, text: &str) -> JsResult<Url> {
+pub fn parse(cx: &mut Cx, text: &str) -> JsResult<Url> {
     let base = cx.world.base_url(cx.window().document.get());
     let Ok(mut url) = base.join(text) else {
         return cx.throw("SyntaxError", "This is no address");
@@ -189,12 +251,29 @@ fn are_valid(names: &[String]) -> bool {
     names.iter().all(is_token) && !(0..names.len()).any(is_twice)
 }
 
+pub fn check_names(cx: &mut Cx, names: &[String]) -> JsResult<()> {
+    if are_valid(names) {
+        Ok(())
+    } else {
+        cx.throw("SyntaxError", "The names of the protocols are not valid")
+    }
+}
+
 fn construct(cx: &mut Cx) -> JsResult {
     let address = cx.string(0)?;
+    let mut space = None;
     let protocols = match cx.arg(1) {
         Value::Undefined => Vec::new(),
         Value::Object(object) if !cx.vm.iterator_method(object.into())?.is_object() => {
             // <https://websockets.spec.whatwg.org/#dictdef-websocketinit>
+            if let Some(name) = cx.member_string(Some(object), "targetAddressSpace")? {
+                space = Some(match name.as_str() {
+                    "public" => Space::Public,
+                    "local" => Space::Local,
+                    "loopback" => Space::Loopback,
+                    _ => return cx.type_error("There is no such part of the network"),
+                });
+            }
             match cx.member(Some(object), "protocols")? {
                 Some(names) => one_or_many(cx, names)?.map_or_else(|names| names, |name| vec![name]),
                 None => Vec::new(),
@@ -204,36 +283,40 @@ fn construct(cx: &mut Cx) -> JsResult {
     };
     let protocols: Vec<String> = protocols.iter().map(|name| String::from_utf16_lossy(name)).collect();
     let url = parse(cx, &address)?;
-    if !are_valid(&protocols) {
-        return cx.throw("SyntaxError", "The names of the protocols are not valid");
+    check_names(cx, &protocols)?;
+    let object = cx.construct(Socket::new(cx.world.next_id(), url))?;
+    if let Some(socket) = cx.state_of::<Socket>(object) {
+        connect(cx, object, socket, protocols, Limits { space, ..Limits::default() }, false);
     }
-    let (window, id) = (cx.window(), cx.world.next_id());
-    let mut request = Request::get(url.clone(), cx.world.info(window.document.get()).client());
+    Ok(object)
+}
+
+/// Asks the server. `is_stream` is for that of a `WebSocketStream`.
+pub fn connect(
+    cx: &mut Cx,
+    object: Value,
+    socket: Rc<Socket>,
+    protocols: Vec<String>,
+    limits: Limits,
+    is_stream: bool,
+) {
+    let (window, id) = (cx.window(), socket.id);
+    let mut request = Request::get(socket.url.clone(), cx.world.info(window.document.get()).client());
     request.cause = policy::cause(cx, None);
     request.policies = Some(cx.policies());
     request.headers = vec![("Accept-Language".to_owned(), window.view.region().accept_language())];
     window.sign(&mut request);
-    let object = cx.construct(Socket {
-        id,
-        url,
-        ready: Cell::new(CONNECTING),
-        waiting: Cell::new(0),
-        protocol: RefCell::default(),
-        extensions: RefCell::default(),
-        makes_buffers: Cell::new(false),
-        remote: RefCell::default(),
-    })?;
     let known = object.as_object().and_then(|object| cx.world.platform(cx.vm, object.into()));
-    let (Some(platform), Some(socket)) = (known, cx.state_of::<Socket>(object)) else { return Ok(object) };
+    let Some(platform) = known else { return };
     let post = cx.world.post.clone();
     let tell = move |news| post.send(move |world, _| hear(world, id, news));
     let (origin, client) = (window.origin.ascii_serialization(), window.view.loader().client());
-    *socket.remote.borrow_mut() = Some(spook_net::Socket::open(request, origin, protocols, client, tell));
+    *socket.remote.borrow_mut() =
+        Some(spook_net::Socket::open(request, origin, protocols, client, limits, tell));
     if let Value::Object(object) = object {
-        let known = Known { object, realm: window.realm, platform, socket, last: Instant::now() };
+        let known = Known { object, realm: window.realm, platform, socket, is_stream, last: Instant::now() };
         cx.world.sockets.0.borrow_mut().insert(id, known);
     }
-    Ok(object)
 }
 
 fn send(cx: &mut Cx) -> JsResult {
@@ -249,14 +332,7 @@ fn send(cx: &mut Cx) -> JsResult {
     if socket.ready.get() == CONNECTING {
         return cx.throw("InvalidStateError", "The socket is not connected yet");
     }
-    // What comes too late counts as well, and is never sent.
-    socket.waiting.set(socket.waiting.get() + message.size());
-    if let Some(remote) = socket.remote.borrow().as_ref().filter(|_| socket.ready.get() == OPEN) {
-        remote.send(message);
-    }
-    if let Some(known) = cx.world.sockets.0.borrow_mut().get_mut(&socket.id) {
-        known.last = Instant::now();
-    }
+    socket.send(cx, message);
     Ok(Value::Undefined)
 }
 
@@ -277,12 +353,7 @@ fn close(cx: &mut Cx) -> JsResult {
     if reason.len() > 123 {
         return cx.throw("SyntaxError", "The reason is too long");
     }
-    if socket.ready.get() < CLOSING {
-        socket.ready.set(CLOSING);
-        if let Some(remote) = &*socket.remote.borrow() {
-            remote.close(code.map(|code| (code, reason)));
-        }
-    }
+    socket.close(code.map(|code| (code, reason)));
     Ok(Value::Undefined)
 }
 

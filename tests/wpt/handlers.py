@@ -1,12 +1,13 @@
 """Runs the Python handlers of Web Platform Tests with WPT's own server.
 
-usage: handlers.py <wpt checkout> <port> <second port> <HTTPS port> <second HTTPS port> <certificate with key>
+usage: handlers.py <wpt checkout> <port> <second port> <HTTPS port> <second HTTPS port> <HTTP/2 port>
+    <certificate with key>
 
 The ports are those of the server in front, which passes requests for handlers
 on. It also does the encryption, so this has one port for what came over HTTP
 and one for HTTPS, for handlers to see the scheme. Those of WebSockets have
 servers of their own, which clients reach directly: one for ws and one for wss.
-Prints all four ports, and ends with the standard input.
+Prints all four own ports, and ends with the standard input.
 """
 
 import logging
@@ -47,8 +48,8 @@ def serve_sockets(certificate=None):
 
 
 def main():
-    ports = [int(port) for port in sys.argv[2:6]]
-    http, https = ports[:2], ports[2:]
+    ports = [int(port) for port in sys.argv[2:7]]
+    http, https, http2 = ports[:2], ports[2:4], ports[4:]
     logger = logging.getLogger()
     logger.setLevel(logging.CRITICAL)
     settings = ConfigBuilder(
@@ -58,14 +59,14 @@ def main():
         browser_host="web-platform.test",
         alternate_hosts={"alt": "not-web-platform.test"},
         doc_root=root,
-        ports={"http": http, "https": https, "ws": [1], "wss": [1], "h2": https[:1]},
+        ports={"http": http, "https": https, "ws": [1], "wss": [1], "h2": http2},
         check_subdomains=False,
         ssl={"type": "none"},
     )
     routes = [("*", "*.py", handlers.python_script_handler), ("GET", "*.asis", handlers.as_is_handler)]
     with settings as config, stash.StashServer():
         # Some handlers of sockets want the stash as soon as they are loaded.
-        sockets = [serve_sockets(), serve_sockets(sys.argv[6])]
+        sockets = [serve_sockets(), serve_sockets(sys.argv[7])]
         # Left out above, as the settings know of no certificate.
         config.ports.update(https=https, ws=sockets[:1], wss=sockets[1:])
         servers = [WebTestHttpd(port=0, doc_root=root, routes=routes, config=config) for _ in range(2)]

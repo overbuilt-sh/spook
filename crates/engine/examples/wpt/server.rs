@@ -2,6 +2,7 @@
 //! That one is slow, so it only gets the requests that need Python:
 //! <https://web-platform-tests.org/writing-tests/server-features.html>
 
+use crate::http2::{self, Behind};
 use crate::list::metadata;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -26,6 +27,8 @@ const DRIVER: &str = include_str!("driver.js");
 struct Ports {
     http: [u16; 2],
     https: [u16; 2],
+    /// This one speaks HTTP/2.
+    http2: u16,
 }
 
 struct Site {
@@ -42,6 +45,7 @@ struct Site {
 pub struct Address {
     pub http: Url,
     pub https: Url,
+    pub http2: Url,
     /// In DER form.
     pub certificate: Vec<u8>,
 }
@@ -95,16 +99,23 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
     let bind = || TcpListener::bind("127.0.0.1:0");
     let (plain, secure) = ([bind()?, bind()?], [bind()?, bind()?]);
     let port = |listener: &TcpListener| listener.local_addr().map(|address| address.port());
-    let ports =
-        Ports { http: [port(&plain[0])?, port(&plain[1])?], https: [port(&secure[0])?, port(&secure[1])?] };
+    // Has the requests that came over HTTP/2.
+    let (http2, inner) = (bind()?, bind()?);
+    let ports = Ports {
+        http: [port(&plain[0])?, port(&plain[1])?],
+        https: [port(&secure[0])?, port(&secure[1])?],
+        http2: port(&http2)?,
+    };
     let python = start_python(&root, ports, &text);
     if python.is_none() {
         eprintln!("cannot run Python, so tests that need it will fail");
     }
+    let behind = Behind { requests: port(&inner)?, sockets: python.map_or(1, |ports| ports[2]) };
+    http2::serve(http2, &config, behind)?;
     let site = Arc::new(Site { root, ports, ids: AtomicUsize::new(0), python });
-    let plain = plain.into_iter().map(|listener| (listener, None));
-    for (listener, config) in plain.chain(secure.into_iter().map(|listener| (listener, Some(config.clone()))))
-    {
+    let plain = plain.into_iter().map(|listener| (listener, "http", None));
+    let secure = secure.into_iter().map(|listener| (listener, "https", Some(config.clone())));
+    for (listener, scheme, config) in plain.chain(secure).chain([(inner, "https", None)]) {
         let site = site.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -112,10 +123,10 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
                 std::thread::spawn(move || {
                     stream.set_nodelay(true).ok()?;
                     match config {
-                        None => site.talk(stream, "http"),
+                        None => site.talk(stream, scheme),
                         Some(config) => {
                             let connection = ServerConnection::new(config).ok()?;
-                            site.talk(StreamOwned::new(connection, stream), "https")
+                            site.talk(StreamOwned::new(connection, stream), scheme)
                         }
                     }
                 });
@@ -123,7 +134,12 @@ pub fn serve(root: PathBuf) -> Result<Address, Box<dyn Error>> {
         });
     }
     let url = |scheme: &str, port: u16| Url::parse(&format!("{scheme}://{HOST}:{port}/"));
-    Ok(Address { http: url("http", ports.http[0])?, https: url("https", ports.https[0])?, certificate })
+    Ok(Address {
+        http: url("http", ports.http[0])?,
+        https: url("https", ports.https[0])?,
+        http2: url("https", ports.http2)?,
+        certificate,
+    })
 }
 
 /// Starts `tests/wpt/handlers.py`, which ends together with this process.
@@ -135,7 +151,7 @@ fn start_python(root: &Path, ports: Ports, certificate: &str) -> Option<[u16; 4]
     let mut process = Command::new("python3")
         .arg(script)
         .arg(root)
-        .args(ports.http.iter().chain(&ports.https).map(u16::to_string))
+        .args(ports.http.iter().chain(&ports.https).chain([&ports.http2]).map(u16::to_string))
         .arg(&file)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -484,7 +500,8 @@ impl Site {
             "hosts" => domain(second, if key == "alt" { OTHER_HOST } else { HOST }),
             "ports" => match (key, self.python) {
                 ("http", _) => self.ports.http[usize::from(second == "1")].to_string(),
-                ("https" | "h2", _) => self.ports.https[usize::from(second == "1")].to_string(),
+                ("h2", _) => self.ports.http2.to_string(),
+                ("https", _) => self.ports.https[usize::from(second == "1")].to_string(),
                 ("ws", Some(ports)) => ports[2].to_string(),
                 ("wss", Some(ports)) => ports[3].to_string(),
                 // Nothing answers there.

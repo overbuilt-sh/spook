@@ -46,7 +46,7 @@ pub use navigated::Navigated;
 pub use policy::may_use;
 pub use server_timing::Metric;
 pub use site::{Place, is_same_site, site, site_of};
-pub use socket::{End, Message, News, Received, Socket};
+pub use socket::{End, Limits, Message, News, Received, Socket};
 pub use spook_policy as policies;
 pub use spook_policy::is_local;
 pub use strict::StrictHosts;

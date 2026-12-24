@@ -20,6 +20,7 @@ fn serve() -> (Url, Receiver<(String, String)>) {
             let path = first.split(' ').nth(1).unwrap().to_owned();
             let body = "const socket = new WebSocket(`ws://${location.host}/worker-socket`)";
             let (kind, body) = match path.as_str() {
+                "/empty" => ("text/html", ""),
                 "/worker.js" => ("text/javascript", body),
                 _ => (
                     "text/html",
@@ -57,4 +58,41 @@ fn sockets_of_pages_and_workers_send_cookies() {
     all.sort();
     let expected = ["/page-socket", "/worker-socket"].map(|path| (path.to_owned(), "login=me".to_owned()));
     assert_eq!(all, expected);
+}
+
+#[test]
+fn streams_of_sockets_say_what_went_wrong() {
+    let (url, _seen) = serve();
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(url.join("empty").unwrap());
+    let is_there =
+        &mut |page: &mut Page| page.evaluate("location.pathname").is_ok_and(|path| path == "/empty");
+    page.run_until(Duration::from_secs(20), is_there);
+    let script = "
+        self.log = [];
+        const stream = new WebSocketStream(`ws://${location.host}/refused-socket`);
+        for (const name of ['opened', 'closed']) {
+            stream[name].catch((error) => log.push(`${name}: ${error.constructor.name}`));
+        }
+        const controller = new AbortController();
+        const stopped = new WebSocketStream(`ws://${location.host}/socket`, { signal: controller.signal });
+        stopped.closed.catch((error) => log.push(`stopped: ${error}`));
+        controller.abort('enough');
+        const error = new WebSocketError('gone', { reason: 'late' });
+        log.push([error instanceof DOMException, error.name, error.closeCode, error.reason].join());
+        for (const options of [{ closeCode: 1001 }, { reason: 'x'.repeat(124) }]) {
+            try {
+                stream.close(options);
+            } catch (error) {
+                log.push(error.name);
+            }
+        }
+        ''";
+    page.evaluate(script).unwrap();
+    page.run_until(Duration::from_secs(20), &mut |page| page.evaluate("log.length").unwrap() == "6");
+    assert_eq!(
+        page.evaluate("log.sort().join('; ')").unwrap(),
+        "InvalidAccessError; SyntaxError; closed: WebSocketError; opened: WebSocketError; stopped: enough; \
+         true,WebSocketError,1000,late"
+    );
 }

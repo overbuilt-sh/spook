@@ -4,19 +4,21 @@
 //! certificate.
 
 use hyper::body::{Bytes, Frame, Incoming};
+use hyper::ext::Protocol;
 use hyper::service::service_fn;
-use hyper::{Request as Asked, Response as Answer, StatusCode};
+use hyper::{Method, Request as Asked, Response as Answer, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use spook_net::policies::Space;
-use spook_net::{Client, Credentials, Error, Place, Request, Url, trust_only};
+use spook_net::{Client, Credentials, Error, Limits, Message, News, Place, Request, Socket, Url, trust_only};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -88,11 +90,26 @@ fn serve(refused: Option<&'static str>) -> (u16, Arc<Seen>) {
                     if session.handshake_kind() == Some(rustls::HandshakeKind::Resumed) {
                         noted.resumed.fetch_add(1, Ordering::SeqCst);
                     }
-                    let service = service_fn(|request: Asked<Incoming>| {
+                    let service = service_fn(|mut request: Asked<Incoming>| {
                         let host = request.uri().host().unwrap_or("").to_owned();
                         noted.requests.lock().unwrap().push((id, host.clone()));
                         let is_refused = refused == Some(host.as_str()) && own != host;
                         async move {
+                            if request.method() == Method::CONNECT {
+                                assert_eq!(
+                                    request.extensions().get(),
+                                    Some(&Protocol::from_static("websocket"))
+                                );
+                                let stream = hyper::upgrade::on(&mut request);
+                                tokio::spawn(async move {
+                                    // A message, and goodbye.
+                                    let mut stream = TokioIo::new(stream.await.unwrap());
+                                    stream.write_all(b"\x81\x02hi\x88\x02\x03\xe8").await.unwrap();
+                                    let mut rest = Vec::new();
+                                    stream.read_to_end(&mut rest).await
+                                });
+                                return Ok(Answer::new(Text(None)));
+                            }
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             let mut answer = Answer::new(Text(Some("hello")));
                             if is_refused {
@@ -101,7 +118,8 @@ fn serve(refused: Option<&'static str>) -> (u16, Arc<Seen>) {
                             Ok::<_, Infallible>(answer)
                         }
                     });
-                    let server = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+                    let mut server = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+                    server.enable_connect_protocol();
                     let _ = server.serve_connection(TokioIo::new(stream), service).await;
                 });
             }
@@ -182,5 +200,31 @@ fn an_early_connection_is_used() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
     assert_eq!(get(&client, "a.localhost", port), 200);
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn sockets_share_connections_with_requests() {
+    let (port, seen) = serve(None);
+    let client = Client::default();
+    let place = Some(Place::top(&page()));
+    let own = Request { place, ..Request::get(url("a.localhost", port), page()) };
+    client.fetch(&own).unwrap();
+    let mut address = own.url.clone();
+    address.set_scheme("wss").unwrap();
+    let (sender, news) = std::sync::mpsc::channel();
+    let tell = move |news| drop(sender.send(news));
+    let request = Request { url: address, ..own };
+    let _socket =
+        Socket::open(request, "https://page.example".into(), Vec::new(), client, Limits::default(), tell);
+    let mut messages = Vec::new();
+    let end = loop {
+        match news.recv_timeout(Duration::from_secs(20)).unwrap() {
+            News::Message(Message::Text(text)) => messages.push(text),
+            News::Closed(end) => break end,
+            _ => {}
+        }
+    };
+    assert_eq!((messages, end.code, end.is_clean), (vec!["hi".to_owned()], 1000, true));
     assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
 }

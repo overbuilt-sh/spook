@@ -51,6 +51,7 @@ pub mod timers;
 pub mod trusted_types;
 pub mod user_activation;
 pub mod websocket;
+pub mod websocket_stream;
 
 use crate::dom::shadow;
 use crate::webidl::Cx;

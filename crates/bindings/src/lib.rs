@@ -278,6 +278,8 @@ const MAIN: &[&Interface] = &[
     &html::broadcast::BROADCAST_CHANNEL,
     &html::event_source::EVENT_SOURCE,
     &html::websocket::WEB_SOCKET,
+    &html::websocket_stream::WEB_SOCKET_STREAM,
+    &html::websocket_stream::WEB_SOCKET_ERROR,
     &html::websocket::CLOSE_EVENT,
     &workers::WORKER,
     &workers::SHARED_WORKER,

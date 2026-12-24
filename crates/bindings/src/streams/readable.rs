@@ -111,7 +111,15 @@ pub fn end(cx: &mut Cx, stream: Value) {
     }
 }
 
-/// Ends such a stream with an error.
+pub fn is_open(cx: &Cx, stream: Value) -> bool {
+    matches!(data::<Readable>(cx, stream).state.get(), Status::Readable)
+}
+
+pub fn controller(cx: &Cx, stream: Value) -> Value {
+    data::<Readable>(cx, stream).controller.get()
+}
+
+/// Ends a stream of the browser with an error.
 pub fn fail(cx: &mut Cx, stream: Value, reason: Value) {
     controller::error(cx, data::<Readable>(cx, stream).controller.get(), reason);
 }

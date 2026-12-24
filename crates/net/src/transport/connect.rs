@@ -6,6 +6,7 @@ use super::pool::{Key, Shareable};
 use super::{network, quic};
 use crate::Error;
 use hyper::client::conn::{http1, http2};
+use hyper::upgrade::Upgraded;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::client::{Resumption, verify_server_name};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -16,7 +17,7 @@ use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -159,6 +160,8 @@ async fn open(
 pub enum Wire {
     Plain(TcpStream),
     Secure(Box<TlsStream<TcpStream>>),
+    /// A stream within a connection that others use too.
+    Within(Box<TokioIo<Upgraded>>),
 }
 
 /// Opens one, and tells to which address.
@@ -253,8 +256,19 @@ async fn greet_multiplexed(
         .keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(45));
     let (sender, connection) = builder.handshake(TokioIo::new(stream)).await.map_err(network)?;
-    tokio::spawn(async move { drop(connection.await) });
-    Ok(Opened::Many(Shareable::new(sender.into(), address, certificate)))
+    let connection = Arc::new(Mutex::new(connection));
+    let polled = connection.clone();
+    // Another task reads the settings of the server, and does not wake this one, so
+    // what they say has to be asked for.
+    let has_tunnels = move || lock(&connection).is_extended_connect_protocol_enabled();
+    tokio::spawn(poll_fn(move |cx| Pin::new(&mut *lock(&polled)).poll(cx).map(drop)));
+    let mut shareable = Shareable::new(sender.into(), address, certificate);
+    shareable.has_tunnels = Arc::new(has_tunnels);
+    Ok(Opened::Many(shareable))
+}
+
+fn lock<T>(connection: &Mutex<T>) -> MutexGuard<'_, T> {
+    connection.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether a certificate is also one for another name.
@@ -270,9 +284,13 @@ macro_rules! either {
         match $this.get_mut() {
             Wire::Plain($stream) => $do,
             Wire::Secure($stream) => $do,
+            Wire::Within($stream) => $do,
         }
     };
 }
+
+/// How much of a message goes into a connection that others use too at once.
+const MAX_PIECE: usize = 1 << 14;
 
 impl AsyncRead for Wire {
     fn poll_read(
@@ -286,6 +304,9 @@ impl AsyncRead for Wire {
 
 impl AsyncWrite for Wire {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        // These would take all at once, whether the server has room for it or not.
+        let is_within = matches!(&*self, Self::Within(_));
+        let bytes = if is_within { &bytes[..bytes.len().min(MAX_PIECE)] } else { bytes };
         either!(self, stream => Pin::new(stream).poll_write(cx, bytes))
     }
 
