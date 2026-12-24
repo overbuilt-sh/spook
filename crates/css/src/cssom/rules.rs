@@ -23,6 +23,7 @@ pub enum RuleKind {
     /// `@layer a, b;`
     LayerStatement,
     Scope,
+    StartingStyle,
     FontFace,
     CounterStyle,
     FontPaletteValues,
@@ -205,6 +206,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "media" => (RuleKind::Media, media_text(&text)),
             "supports" => (RuleKind::Supports, text),
             "layer" => (RuleKind::Layer, text),
+            "starting-style" if prelude.is_empty() => (RuleKind::StartingStyle, text),
             "scope" => (RuleKind::Scope, write_scope(prelude, around)?),
             "font-face"
             | "counter-style"
@@ -229,7 +231,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
         let mut found = rule(kind, prelude);
         match kind {
             RuleKind::Keyframes => found.rules = read_keyframes(block),
-            RuleKind::Media | RuleKind::Supports | RuleKind::Layer => {
+            RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::StartingStyle => {
                 let (declarations, rules) = read_block(block, &Around { depth, ..around.clone() });
                 if !declarations.is_empty() {
                     found.rules.push(nested(declarations));
@@ -632,6 +634,7 @@ pub fn write_rule(
         RuleKind::Supports => "@supports",
         RuleKind::Layer => "@layer",
         RuleKind::Scope => "@scope",
+        RuleKind::StartingStyle => "@starting-style",
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
@@ -656,7 +659,12 @@ pub fn write_rule(
     }
     let is_group = matches!(
         kind,
-        RuleKind::Media | RuleKind::Supports | RuleKind::Layer | RuleKind::Scope | RuleKind::Keyframes
+        RuleKind::Media
+            | RuleKind::Supports
+            | RuleKind::Layer
+            | RuleKind::Scope
+            | RuleKind::StartingStyle
+            | RuleKind::Keyframes
     );
     if !is_group && rules.is_empty() {
         out.push_str(" { ");
