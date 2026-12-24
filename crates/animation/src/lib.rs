@@ -16,6 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use style::Styled;
 
+/// How long what nobody sees stays as it is, in milliseconds.
+const HIDDEN: f64 = 200.0;
+
 /// All animations of a document that do something, or will.
 #[derive(Default)]
 pub struct Animations {
@@ -226,13 +229,26 @@ impl Animations {
     }
 
     /// When to go on, or `None` if nothing happens by itself. This is the
-    /// current time if something always moves.
-    pub fn next_change(&self) -> Option<f64> {
+    /// current time if something always moves. What `is_hidden` says nobody can
+    /// see only moves a few times a second.
+    pub fn next_change(&self, is_hidden: &dyn Fn(&Animation) -> bool) -> Option<f64> {
         if !self.leaving.is_empty() || !self.noted.is_empty() {
             return Some(self.now);
         }
-        let all = self.all().filter_map(|animation| animation.borrow().next_change(self.now));
-        all.min_by(f64::total_cmp)
+        let mut next: Option<f64> = None;
+        for animation in self.all() {
+            let animation = animation.borrow();
+            let Some(mut change) = animation.next_change(self.now) else { continue };
+            if change <= self.now {
+                if animation.is_pending() || !is_hidden(&animation) {
+                    return Some(self.now);
+                }
+                let end = animation.time_of(animation.end()).filter(|end| *end > self.now);
+                change = (self.now + HIDDEN).min(end.unwrap_or(f64::INFINITY));
+            }
+            next = Some(next.map_or(change, |next| next.min(change)));
+        }
+        next
     }
 
     /// Whether effects are different since they were taken.
