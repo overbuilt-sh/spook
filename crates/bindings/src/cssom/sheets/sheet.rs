@@ -20,6 +20,8 @@ pub struct SheetObject {
     rules: RefCell<HashMap<*const Rule, (Rc<Rule>, Value)>>,
     /// Whether `replace` is at work.
     is_locked: Cell<bool>,
+    /// What was in the element, if its document has no window.
+    text: Option<String>,
 }
 
 impl State for SheetObject {
@@ -31,7 +33,7 @@ impl State for SheetObject {
 
 impl SheetObject {
     fn new(sheet: Rc<ScriptSheet>, owner: Value) -> Self {
-        Self { sheet, owner, rules: RefCell::default(), is_locked: Cell::new(false) }
+        Self { sheet, owner, rules: RefCell::default(), is_locked: Cell::new(false), text: None }
     }
 
     /// The object of a rule. `this` is that of the sheet.
@@ -61,8 +63,40 @@ pub fn of_element(cx: &mut Cx) -> JsResult {
     object_for(cx, node)
 }
 
+/// The text of `<style>` in a document without a window. The engine shows no
+/// such document, but scripts parse style sheets with them.
+fn unshown_text(cx: &Cx, node: NodeId) -> Option<String> {
+    if cx.world.window_for(node).is_some() {
+        return None;
+    }
+    let document = cx.world.document.borrow();
+    let element = document.element(node).filter(|element| element.name.as_str() == "style")?;
+    let kind = element.attr("type").unwrap_or("");
+    let is_css = kind.is_empty() || kind.eq_ignore_ascii_case("text/css");
+    (is_css && document.is_connected(node)).then(|| document.text_content(node))
+}
+
+/// The elements in a document or shadow tree that have a style sheet.
+pub fn nodes(cx: &Cx, root: NodeId) -> Vec<NodeId> {
+    if cx.world.window_for(root).is_some() {
+        return cx.view_of(root).sheets(root);
+    }
+    let inside: Vec<NodeId> = cx.world.document.borrow().descendants(root).collect();
+    inside.into_iter().filter(|node| unshown_text(cx, *node).is_some()).collect()
+}
+
+/// The sheet of an element if that has one now.
+fn current(cx: &mut Cx, node: NodeId) -> Option<Rc<ScriptSheet>> {
+    let object = object_for(cx, node).ok()?;
+    Some(cx.state_of::<SheetObject>(object)?.sheet.clone())
+}
+
 pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
-    let Some(sheet) = cx.view_of(node).sheet(node) else { return Ok(Value::Null) };
+    let text = unshown_text(cx, node);
+    let sheet = cx.view_of(node).sheet(node);
+    if text.is_none() && sheet.is_none() {
+        return Ok(Value::Null);
+    }
     let owner = cx.wrap(node)?;
     let outer = std::mem::replace(&mut cx.this, owner);
     let known = cx.platform().and_then(|platform| {
@@ -70,13 +104,29 @@ pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
         cache.iter().find(|(name, _)| *name == "sheet").map(|(_, value)| *value)
     });
     let is_it = |known: &Value| {
-        cx.state_of::<SheetObject>(*known).is_some_and(|state| Rc::ptr_eq(&state.sheet, &sheet))
+        cx.state_of::<SheetObject>(*known).is_some_and(|state| match &sheet {
+            Some(sheet) => Rc::ptr_eq(&state.sheet, sheet),
+            None => state.text == text,
+        })
     };
     let result = match known.filter(is_it) {
         Some(known) => Ok(cx.vm.keep(known)),
         None => {
             let realm = cx.world.window_for(node).map_or(0, |window| window.realm);
-            let object = cx.in_realm(realm, |cx| cx.create("CSSStyleSheet", SheetObject::new(sheet, owner)));
+            let sheet = sheet.unwrap_or_else(|| {
+                let media = crate::dom::mutation::attr(cx, node, "media").unwrap_or_default();
+                let base = Some(cx.world.base_url(node));
+                ScriptSheet::loaded(
+                    text.as_deref().unwrap_or("").into(),
+                    media,
+                    base,
+                    None,
+                    true,
+                    Rc::new([]),
+                )
+            });
+            let state = SheetObject { text, ..SheetObject::new(sheet, owner) };
+            let object = cx.in_realm(realm, |cx| cx.create("CSSStyleSheet", state));
             if let Ok(object) = object {
                 cx.set_cached("sheet", object);
             }
@@ -90,12 +140,12 @@ pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
 /// `disabled` of `<style>`
 pub fn is_disabled(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    Ok(cx.view_of(node).sheet(node).is_some_and(|sheet| sheet.is_disabled()).into())
+    Ok(current(cx, node).is_some_and(|sheet| sheet.is_disabled()).into())
 }
 
 pub fn set_disabled(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    if let Some(sheet) = cx.view_of(node).sheet(node) {
+    if let Some(sheet) = current(cx, node) {
         sheet.set_disabled(cx.bool(0));
         sheet.touch();
         cx.view_of(node).rules_changed(&sheet);
@@ -217,7 +267,7 @@ pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
     Get("ownerNode", |cx| {
         let state = cx.state::<SheetObject>()?;
         let node = cx.node_of(state.owner);
-        let sheet = node.and_then(|node| cx.view_of(node).sheet(node));
+        let sheet = node.and_then(|node| current(cx, node));
         let is_current = sheet.is_some_and(|sheet| Rc::ptr_eq(&sheet, &state.sheet));
         Ok(if is_current { state.owner } else { Value::Null })
     }),

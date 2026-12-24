@@ -234,6 +234,12 @@ impl ScriptSheet {
         }
     }
 
+    /// Takes over the media of its element, which changed.
+    pub fn follow(&self, media: &str) {
+        self.set_media(Self::usable_media(media));
+        self.parsed.take();
+    }
+
     pub fn is_disabled(&self) -> bool {
         self.disabled.get()
     }
