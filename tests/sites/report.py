@@ -69,9 +69,11 @@ def differences(theirs: dict, ours: dict) -> list:
         what = f"{one['kind']} “{one['label']}”"
         if not other["there"]:
             out.append(f"{what}: not there")
+        elif "after" not in one or "after" not in other:
+            out.append(f"{what}: the visit ended here")
         elif reacted(one) and not reacted(other):
             out.append(f"{what}: nothing happened")
-        elif one["after"]["url"] != other["after"]["url"]:
+        elif address(one["after"]["url"]) != address(other["after"]["url"]):
             out.append(f"{what}: led to {other['after']['url']} instead of {one['after']['url']}")
     return out
 
