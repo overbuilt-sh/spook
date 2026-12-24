@@ -141,6 +141,8 @@ struct State {
     seeking: Option<Nanos>,
     /// Whether there is a picture for where it is since the last jump.
     has_picture: bool,
+    /// Whether there ever was one.
+    had_picture: bool,
     ready: Ready,
     is_running: bool,
     has_ended: bool,
@@ -589,7 +591,8 @@ impl Main {
         }
         let is_over = state.is_complete && at >= end;
         let ready = match until {
-            _ if !has_picture => Ready::Metadata,
+            // After a jump, the old one shows until the new one is there.
+            _ if !has_picture && !state.had_picture => Ready::Metadata,
             Some(_) if is_over => Ready::Current,
             Some(until) if until >= at.saturating_add(ENOUGH) => Ready::Enough,
             Some(until) if until > at + SECOND / 50 => Ready::Future,
@@ -602,7 +605,7 @@ impl Main {
             state.ready = ready;
             news.push(News::Ready(ready));
         }
-        if ready >= Ready::Current && state.seeking.take().is_some() {
+        if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
             news.push(News::Seeked);
         }
         if is_over && state.is_playing && state.seeking.is_none() && !state.has_ended {
@@ -864,7 +867,7 @@ impl Seeing {
         let is_right = self.shared.change(|state| {
             let is_right = jumps == Some(state.jumps);
             if is_right {
-                state.has_picture = true;
+                (state.has_picture, state.had_picture) = (true, true);
                 lock(&self.shared.shown).now = Some(picture);
             }
             is_right
