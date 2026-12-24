@@ -237,12 +237,13 @@ impl Lookahead {
 
 /// Whether an element could run a script without the user, shows another
 /// document, which may, goes elsewhere after a while, or has rules that only
-/// the page's thread follows.
+/// the page's thread follows, or takes the focus.
 fn may_run(element: &Element) -> bool {
     let has_rules =
         || element.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("speculationrules"));
     (element.name == "script" && (is_script(element) || has_rules()))
         || matches!(element.name.as_str(), "iframe" | "frame")
+        || element.attr("autofocus").is_some()
         || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
         || element.attributes.iter().any(|a| a.name.starts_with("on") && !a.value.trim().is_empty())
 }

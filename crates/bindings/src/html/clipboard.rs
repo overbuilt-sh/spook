@@ -2,12 +2,12 @@
 //! Pages can use it after the user did something, and the host asks before one
 //! gets to read what is there.
 
-use super::input;
-use crate::dom::range;
+use crate::embedder::Clip;
 use crate::fetch::body;
 use crate::jobs;
 use crate::webidl::Member::{self, Async, Get, Secure};
 use crate::webidl::{Cx, Interface, interface};
+use spook_dom::{Document, NodeData, NodeId};
 use spook_js::{JsResult, Value};
 use spook_net::policies::Feature;
 
@@ -44,16 +44,63 @@ fn write_text(cx: &mut Cx) -> JsResult {
     if !may(cx, Feature::CLIPBOARD_WRITE) {
         return cx.throw("NotAllowedError", REFUSED);
     }
-    cx.world.embedder.copy(text);
+    cx.world.embedder.copy(Clip { text, html: None });
     Ok(Value::Undefined)
 }
 
-/// `document.execCommand("copy")`, with the selection of the document. Returns
-/// whether there was something to copy.
-pub fn copy_selection(cx: &mut Cx, selection: Value) -> bool {
-    let text = input::selected_text(&cx.world).or_else(|| range::selected_text(cx, selection));
-    let text = text.filter(|text| !text.is_empty() && may(cx, Feature::CLIPBOARD_WRITE));
-    text.map(|text| cx.world.embedder.copy(text)).is_some()
+/// Whether a script may do what copies or cuts.
+pub fn can_write(cx: &Cx) -> bool {
+    may(cx, Feature::CLIPBOARD_WRITE)
+}
+
+/// Puts texts into the clipboard, by their types.
+pub fn put(cx: &mut Cx, items: Vec<(String, String)>) {
+    let mut clip = Clip::default();
+    for (kind, text) in items {
+        match kind.as_str() {
+            "text/plain" => clip.text = text,
+            "text/html" => clip.html = Some(text),
+            _ => {}
+        }
+    }
+    cx.world.embedder.copy(clip);
+}
+
+/// What is not taken over from other pages, as it does something or changes
+/// how the rest of this one looks.
+const UNWANTED: &[&str] = &[
+    "applet", "base", "embed", "frame", "frameset", "iframe", "link", "meta", "noscript", "object", "script",
+    "style", "template", "title",
+];
+
+/// Removes from pasted markup what could run in the page that gets it.
+pub fn clean(document: &mut Document, fragment: NodeId) {
+    let nodes: Vec<NodeId> = document.descendants(fragment).filter(|node| *node != fragment).collect();
+    for node in nodes {
+        if matches!(document.data(node), Some(NodeData::Comment(_))) {
+            document.detach(node);
+            continue;
+        }
+        let Some(element) = document.element(node) else { continue };
+        if UNWANTED.contains(&element.name.to_ascii_lowercase().as_str()) {
+            document.detach(node);
+            continue;
+        }
+        let is_unwanted = |name: &str, value: &str| {
+            let name = name.to_ascii_lowercase();
+            let value: String =
+                value.chars().filter(|c| !c.is_ascii_whitespace() && !c.is_control()).collect();
+            name.starts_with("on")
+                || matches!(name.as_str(), "srcdoc" | "formaction" | "autofocus" | "contenteditable" | "is")
+                || value.to_ascii_lowercase().starts_with("javascript:")
+                || matches!(name.as_str(), "from" | "to" | "by" | "values") && value.contains(':')
+        };
+        let names: Vec<_> =
+            element.attributes.iter().filter(|a| is_unwanted(&a.name, &a.value)).cloned().collect();
+        if let Some(element) = document.element_mut(node).filter(|_| !names.is_empty()) {
+            element.attributes.retain(|attribute| !names.contains(attribute));
+        }
+    }
 }
 
 pub const CLIPBOARD: Interface = interface("Clipboard")

@@ -6,7 +6,7 @@ use super::{
     owner, queue_toggle, top_layer, within,
 };
 use crate::dom::mutation;
-use crate::html::{focus, forms, html_name, is_shown, reflect};
+use crate::html::{autofocus, focus, forms, html_name, is_shown, reflect};
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::{JsResult, Value};
@@ -162,8 +162,9 @@ fn focus_inside(cx: &mut Cx, node: NodeId) {
     }
     let is_own = mutation::attr(cx, node, "autofocus").is_some();
     let control = if is_own { Some(node) } else { focus::autofocus_delegate(cx, node) };
-    if let Some(control) = control {
+    if let Some(control) = control.filter(|control| focus::delegate(cx, *control).is_some()) {
         focus::run(cx, control);
+        autofocus::end(cx, control);
     }
 }
 

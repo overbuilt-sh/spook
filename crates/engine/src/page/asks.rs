@@ -4,7 +4,7 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Dialog, FileRequest, Tell, give_files, may_object, objects, pick_choice,
+    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Tell, give_files, may_object, objects, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -25,7 +25,7 @@ pub struct Asks {
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
     /// Text for the clipboard.
-    pub copied: RefCell<Option<String>>,
+    pub copied: RefCell<Option<Clip>>,
     /// Whether a script wants the page to be printed.
     pub wants_print: Cell<bool>,
     /// Also filled by other threads.
@@ -144,7 +144,7 @@ impl Page {
     }
 
     /// What a script put into the clipboard since the last call.
-    pub fn copied(&mut self) -> Option<String> {
+    pub fn copied(&mut self) -> Option<Clip> {
         self.tabs.asks.copied.take()
     }
 

@@ -99,14 +99,14 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>, Steps) {
                     events.push(Event::Text { range, node: *node, style, origin });
                 }
             }
-            InlineItem::LineBreak { style } => {
+            InlineItem::LineBreak { node, style } => {
                 if style.clear != Clear::default() {
                     events.push(Event::Clear(style.clear));
                 }
                 text.push('\n');
                 (after_space, in_word) = (true, false);
                 let (range, style) = (start..text.len(), style.clone());
-                events.push(Event::Text { range, node: None, style, origin: None });
+                events.push(Event::Text { range, node: Some(*node), style, origin: Some(*node) });
             }
             InlineItem::Open { node, style, start } => {
                 events.push(Event::Open { node: *node, style: style.clone(), start: *start });

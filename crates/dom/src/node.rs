@@ -373,6 +373,8 @@ pub struct DocumentKind {
     pub mode: Mode,
     /// Whether this is an XML document rather than an HTML document.
     pub xml: bool,
+    /// Whether the user can edit all of it: `designMode`.
+    pub design: bool,
 }
 
 /// How a shadow root was attached.

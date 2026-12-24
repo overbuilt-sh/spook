@@ -8,7 +8,7 @@ use crate::embedder::{Policies, ReferrerPolicy, Request};
 use crate::webidl::{Cx, world_of};
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Element, NodeId};
 use spook_js::{CodeFrom, JsResult, Value, Vm};
 use spook_net::policies::{Cause, Entry, Inline, Violation, reported};
 use std::rc::Rc;
@@ -124,12 +124,16 @@ pub fn find_new(cx: &mut Cx, document: NodeId) {
         let found = tree.descendants(document).filter(|n| tree.element(*n).is_some_and(matters));
         found.filter(|n| examined.insert(*n)).collect()
     };
-    for node in find(&|e| e.is_html("meta") || e.is_html("base")) {
-        if super::html_name(cx, node) == "meta" {
-            meta(cx, node);
-            super::refresh::meta(cx, node);
-        } else {
-            base_changed(cx, node);
+    let matters = |e: &Element| e.is_html("meta") || e.is_html("base") || e.attr("autofocus").is_some();
+    for node in find(&matters) {
+        super::autofocus::connected(cx, node);
+        match super::html_name(cx, node).as_str() {
+            "meta" => {
+                meta(cx, node);
+                super::refresh::meta(cx, node);
+            }
+            "base" => base_changed(cx, node),
+            _ => {}
         }
     }
     if !policies.has_csp() {

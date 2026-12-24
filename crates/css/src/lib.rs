@@ -19,11 +19,11 @@ pub use cascade::{
     Viewport,
 };
 pub use cssom::{
-    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, declaration_texts, declarations_for,
-    easing_text, find_sided, font_style, import_text, inner_rule_text, is_property, join_sides,
-    keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text, part_names,
-    remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names, value_text,
-    write_declarations, write_rule,
+    DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, declaration_texts,
+    declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text, is_property,
+    join_sides, keyframe_selector_text, lone_style, media_matches, media_text, page_selector_text,
+    part_names, remove_declaration, rule_text, rule_texts, scope_text, selector_text, share, side_names,
+    value_text, write_declarations, write_rule,
 };
 pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{

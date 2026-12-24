@@ -1162,6 +1162,18 @@ impl<'a> Painter<'a, '_> {
                     color: style.color,
                     blur: None,
                 });
+                let caret = self.selected.and_then(|selected| selected.caret(fragment));
+                // On whole pixels, to be sharp.
+                let caret = caret.map(|along| [(rect.x + along).floor(), rect.y, 1.0, rect.height]);
+                let composing = self.selected.and_then(|selected| selected.composing(fragment));
+                let composing =
+                    composing.map(|[from, to]| [rect.x + from, rect.y + rect.height - 1.0, to - from, 1.0]);
+                let extra = caret.into_iter().chain(composing);
+                self.list.items.extend(extra.map(|rect| DisplayItem::Rect {
+                    rect,
+                    radii,
+                    color: style.color,
+                }));
                 // The colors of the page may not be readable on a mark.
                 for mark in marks {
                     self.list.items.extend([

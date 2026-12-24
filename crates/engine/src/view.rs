@@ -22,6 +22,7 @@ use crate::page::Tabs;
 use crate::paint::{self, Painting};
 use crate::prefetch::Prefetched;
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
+use crate::selecting::Shown;
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
@@ -30,7 +31,7 @@ use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Connect, Dialog, Embedder, FileRequest, FontState,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect,
     Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas, SharedSurface, Side,
     StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
@@ -137,6 +138,8 @@ pub struct View {
     selection: RefCell<Option<Rc<LiveRange>>>,
     /// What of that is in SVG elements, as it was last drawn.
     highlights: RefCell<Option<Rc<Highlights>>>,
+    /// Text that an input method is changing.
+    composing: RefCell<Option<Rc<LiveRange>>>,
     /// What scripts have to hear about: what was scrolled, and what still is.
     /// `None` stands for the page.
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
@@ -223,7 +226,7 @@ pub struct Frame {
     focused: Option<NodeId>,
     search: Option<Search>,
     finds: Option<Finds>,
-    selection: Option<Selection>,
+    selected: Shown,
     pub painting: Painting,
 }
 
@@ -296,6 +299,7 @@ impl View {
             search: RefCell::default(),
             selection: RefCell::default(),
             highlights: RefCell::default(),
+            composing: RefCell::default(),
             scrolled: RefCell::default(),
             rests_at: Cell::default(),
             glides: RefCell::default(),
@@ -895,13 +899,13 @@ impl View {
             (document.interaction().focused, document.animation_version())
         };
         let (moves, images) = (self.images.borrow().moves, self.shown_images.get());
-        let selection = self.selection();
+        let shown = self.shown_selection();
         if let Some(frame) = &*self.frame.borrow()
             && Rc::ptr_eq(&frame.laid, &laid)
             && (frame.animated, frame.moves, frame.images) == (animated, moves, images)
             && frame.focused == focused
             && frame.search == *self.search.borrow()
-            && frame.selection == selection
+            && frame.selected == shown
         {
             return frame.clone();
         }
@@ -910,7 +914,7 @@ impl View {
             && Rc::ptr_eq(&old.laid, &laid)
             && (old.moves, old.images, old.focused) == (moves, images, focused)
             && old.search == *self.search.borrow()
-            && old.selection == selection
+            && old.selected == shown
             && let Some(frame) = self.redrawn(old)
         {
             *self.frame.borrow_mut() = Some(frame.clone());
@@ -921,7 +925,7 @@ impl View {
         self.web_fonts.borrow().activate();
         let viewport = self.current_viewport();
         let (search, finds) = self.finds(&laid.tree, &laid.movers);
-        let mut selected = selection.map(|selection| self.selected(&laid, selection));
+        let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
         let painting = self.with_scene(document, |scene, find| {
@@ -935,8 +939,17 @@ impl View {
             measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
         });
         self.web_fonts.borrow_mut().start();
-        let frame =
-            Rc::new(Frame { laid, animated, moves, images, focused, search, finds, selection, painting });
+        let frame = Rc::new(Frame {
+            laid,
+            animated,
+            moves,
+            images,
+            focused,
+            search,
+            finds,
+            selected: shown,
+            painting,
+        });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -957,12 +970,40 @@ impl View {
         (start != end).then_some((start, end))
     }
 
+    /// Where the caret is in something that the user can edit, if it is there.
+    fn caret(&self) -> Option<Point> {
+        let point = {
+            let selection = self.selection.borrow();
+            let range = selection.as_ref()?;
+            (range.start.get() == range.end.get()).then(|| range.start.get())?
+        };
+        let document = self.document.borrow();
+        let host = spook_bindings::editing_host(&document, point.0)?;
+        let is_in_use = document.interaction().focused.is_none_or(|focused| {
+            document.is_inclusive_descendant(host, focused)
+                || document.is_inclusive_descendant(focused, host)
+                    && !document.element(focused).is_some_and(|element| element.is_text_control())
+        });
+        is_in_use.then_some(point)
+    }
+
+    fn shown_selection(&self) -> Shown {
+        let composing = self.composing.borrow();
+        let composing = composing.as_ref().map(|range| (range.start.get(), range.end.get()));
+        Shown { range: self.selection(), caret: self.caret(), composing }
+    }
+
     /// Where the caret is in the text control with the focus, or the end of what
     /// is selected there, as `[x, y, width, height]` in the window of the page.
     pub fn caret_area(self: &Rc<Self>) -> Option<[f32; 4]> {
         let node = self.document.borrow().interaction().focused?;
         let view = self.view_of(node);
         let laid = view.laid();
+        if let Some(caret) = view.caret() {
+            let (rect, corner) = (view.text_rect(&laid, caret)?.0, view.corner());
+            let [x, y, height] = [rect.x, rect.y, rect.height].map(|side| side as f32);
+            return Some([x + corner[0], y + corner[1], 1.0, height]);
+        }
         let editing = {
             let document = view.document.borrow();
             crate::controls::editing(&document, laid.tree.root.as_ref()?, &view.fonts)?
@@ -1084,7 +1125,7 @@ impl View {
             }
             picture => pictures.get(picture),
         };
-        let styles = self.styles.borrow();
+        let (styles, url) = (self.styles.borrow(), self.url.borrow());
         let host = Surroundings {
             document,
             styles: &styles,
@@ -1093,6 +1134,7 @@ impl View {
             pictures: &find,
             kind: Kind::Page,
             highlights: self.highlights.borrow().clone(),
+            address: url.as_ref().and_then(|url| url.as_str().split('#').next()),
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
     }
@@ -2088,8 +2130,8 @@ impl Embedder for View {
         }
     }
 
-    fn copy(&self, text: String) {
-        self.tabs.asks.copied.replace(Some(text));
+    fn copy(&self, clip: Clip) {
+        self.tabs.asks.copied.replace(Some(clip));
         self.signal.wake();
     }
 
@@ -2283,6 +2325,10 @@ impl Embedder for View {
 
     fn selected_text(&self, start: Point, end: Point) -> Option<String> {
         Some(self.text_between(start, end))
+    }
+
+    fn set_composing(&self, range: Option<Rc<LiveRange>>) {
+        self.composing.replace(range);
     }
 
     fn set_selection(&self, range: Option<Rc<LiveRange>>) {

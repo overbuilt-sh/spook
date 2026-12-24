@@ -372,6 +372,31 @@ impl Document {
         }
     }
 
+    /// Whether the user can edit what is in an element:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#editing-host>
+    pub fn is_editing_host(&self, id: NodeId) -> bool {
+        let is_set = |element: &Element| {
+            element.namespace == Namespace::Html
+                && element.attr("contenteditable").is_some_and(|value| {
+                    ["", "true", "plaintext-only"].iter().any(|word| value.eq_ignore_ascii_case(word))
+                })
+        };
+        self.element(id).is_some_and(|element| {
+            is_set(element) || self.parent(id).is_some_and(|parent| self.is_design(parent))
+        })
+    }
+
+    /// Whether a node is a document that the user can edit.
+    pub fn is_design(&self, id: NodeId) -> bool {
+        matches!(self.data(id), Some(NodeData::Document(DocumentKind { design: true, .. })))
+    }
+
+    pub fn set_design(&mut self, id: NodeId, design: bool) {
+        if let Some(NodeData::Document(kind)) = self.data_mut(id) {
+            kind.design = design;
+        }
+    }
+
     pub fn set_mode(&mut self, id: NodeId, mode: Mode) {
         if let Some(NodeData::Document(kind)) = self.data_mut(id) {
             kind.mode = mode;

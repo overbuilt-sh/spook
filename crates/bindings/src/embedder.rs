@@ -63,6 +63,20 @@ pub enum TextStep {
     Document,
 }
 
+/// Something in the clipboard of the system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub text: String,
+    /// The same with how it looks, if that is known.
+    pub html: Option<String>,
+}
+
+impl From<String> for Clip {
+    fn from(text: String) -> Self {
+        Self { text, html: None }
+    }
+}
+
 /// Values that a script stored with a history entry.
 pub type State = Rc<crate::html::structured_clone::Stored>;
 
@@ -415,8 +429,8 @@ pub trait Embedder {
     /// Has the user print the page, once it is there.
     fn print(&self) {}
 
-    /// Puts text into the clipboard of the system.
-    fn copy(&self, _text: String) {}
+    /// Puts something into the clipboard of the system.
+    fn copy(&self, _clip: Clip) {}
 
     /// Tells what is in the clipboard, or nothing if the user minds that.
     fn read_clipboard(&self, tell: Tell) {
@@ -604,6 +618,9 @@ pub trait Embedder {
 
     /// Shows what is selected from now on, wherever the range goes.
     fn set_selection(&self, _range: Option<Rc<LiveRange>>) {}
+
+    /// Marks the text that an input method is changing.
+    fn set_composing(&self, _range: Option<Rc<LiveRange>>) {}
 
     /// Scrolls until a place in the text is seen.
     fn reveal_text(&self, _at: Point) {}

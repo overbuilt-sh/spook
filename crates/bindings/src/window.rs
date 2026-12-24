@@ -85,6 +85,8 @@ pub struct Window {
     pub types: Types,
     pub animations: Objects,
     pub close_watchers: Manager,
+    pub autofocus: crate::html::autofocus::Autofocus,
+    pub editing: Rc<crate::editing::State>,
     pub user: User,
     pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
@@ -152,6 +154,7 @@ impl Window {
         tracer.object(self.navigable.proxy);
         self.animations.trace(tracer);
         self.close_watchers.trace(tracer);
+        self.editing.trace(&self.platform.world, tracer);
         self.reports.trace(tracer);
         self.timeline.trace(tracer);
         self.types.trace(tracer);
@@ -582,6 +585,8 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         is_closed: Cell::new(false),
         animations: Objects::default(),
         close_watchers: Manager::default(),
+        autofocus: Default::default(),
+        editing: Rc::default(),
         types: Types::default(),
         user: User::default(),
         services: Services::default(),

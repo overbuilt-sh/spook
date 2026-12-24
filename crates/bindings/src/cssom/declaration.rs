@@ -351,6 +351,13 @@ impl Declaration {
     }
 }
 
+/// What the `style` attribute of an element says about a property.
+pub fn inline_value(cx: &Cx, element: NodeId, property: &str) -> Option<String> {
+    let document = cx.world.document.borrow();
+    let list = declaration_texts(document.element(element)?.style_attribute()?);
+    find(&list, property).map(|known| known.value)
+}
+
 /// Sets some properties in the `style` attribute of an element at once.
 pub fn set_inline(cx: &mut Cx, element: Value, values: &[(String, String)]) -> JsResult<()> {
     let style = Declaration { element, computed: None };

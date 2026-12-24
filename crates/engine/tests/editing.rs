@@ -1,0 +1,280 @@
+//! Writing in elements that the page lets the user edit.
+
+use spook_engine::{Clip, Key, Modifiers, Page};
+
+const WIDTH: u32 = 400;
+const HEIGHT: u32 = 300;
+
+/// Letters are 12 pixels wide, and lines 30 pixels high.
+const STYLE: &str =
+    "<!doctype html><style>*{margin:0;padding:0;outline:0} body{font:20px/30px monospace}</style>";
+
+const SCRIPT: &str = "<script>log = [];\
+    for (const type of ['compositionstart', 'compositionend', 'beforeinput', 'input'])\
+      addEventListener(type, e => log.push([type, e.inputType, e.data].filter(x => x).join(' ')), true);\
+    take = () => log.splice(0).join();</script>";
+
+const SHIFT: Modifiers = Modifiers { shift: true, control: false, alt: false, meta: false };
+/// Works on every system.
+const COMMAND: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers { shift: false, control: false, alt: false, meta: true }
+} else {
+    Modifiers { shift: false, control: true, alt: false, meta: false }
+};
+
+fn load(html: &str) -> Page {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    page.load_html(&format!("{STYLE}{html}"), None);
+    page.wait();
+    page
+}
+
+fn run(page: &mut Page, script: &str) -> String {
+    page.evaluate(script).unwrap()
+}
+
+fn press(page: &mut Page, key: &str, modifiers: Modifiers) {
+    page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() });
+}
+
+fn write(page: &mut Page, text: &str) {
+    for letter in text.chars() {
+        press(page, letter.encode_utf8(&mut [0; 4]), Modifiers::default());
+    }
+}
+
+fn keys(page: &mut Page, names: &str) {
+    names.split(' ').for_each(|name| press(page, name, Modifiers::default()));
+}
+
+fn drawn(page: &mut Page) -> Vec<u8> {
+    let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    page.render(&mut pixels, WIDTH, HEIGHT, 1.0);
+    pixels
+}
+
+fn is_dark(page: &mut Page, x: u32, y: u32) -> bool {
+    drawn(page)[((y * WIDTH + x) * 4) as usize] < 128
+}
+
+/// The caret as the browser is told: its left side and top.
+fn caret(page: &Page) -> Option<(i32, i32)> {
+    page.caret_area().map(|[x, y, ..]| (x.round() as i32, y.round() as i32))
+}
+
+#[test]
+fn text_goes_where_one_clicks() {
+    let mut page = load(&format!("<div id=e contenteditable>one <b>two</b></div><p>no{SCRIPT}"));
+    page.click(37.0, 15.0);
+    let before = caret(&page).unwrap();
+    assert_eq!(before.0, 36);
+    assert!(is_dark(&mut page, 36, before.1 as u32 + 2));
+    write(&mut page, "x");
+    assert_eq!(
+        run(&mut page, "e.innerHTML + take()"),
+        "onex <b>two</b>beforeinput insertText x,input insertText x"
+    );
+    assert_eq!(caret(&page).unwrap().0, 48);
+    page.click(86.0, 15.0);
+    write(&mut page, "y");
+    assert_eq!(run(&mut page, "e.innerHTML"), "onex <b>twyo</b>");
+    // Nowhere else
+    page.click(13.0, 45.0);
+    assert_eq!(caret(&page), None);
+    write(&mut page, "z");
+    assert_eq!(run(&mut page, "document.body.innerText.trim()"), "onex twyo\n\nno");
+}
+
+#[test]
+fn an_empty_host_has_a_line_to_write_on() {
+    let mut page = load("<div id=e contenteditable></div><p>after");
+    assert_eq!(run(&mut page, "e.offsetHeight"), "30");
+    page.click(100.0, 15.0);
+    assert_eq!(caret(&page).map(|caret| caret.0), Some(0));
+    write(&mut page, "ab");
+    assert_eq!(run(&mut page, "e.innerHTML"), "ab");
+    keys(&mut page, "Backspace Backspace");
+    assert_eq!(run(&mut page, "e.textContent + e.offsetHeight"), "30");
+    assert_eq!(caret(&page).map(|caret| caret.0), Some(0));
+}
+
+#[test]
+fn enter_changes_nothing_around_the_host() {
+    for inside in ["", " ", "<b></b>", "<b> </b>\n", "<div></div>", "<br>"] {
+        let mut page = load(&format!(
+            "<p>a</p><div id=e contenteditable>{inside}</div><p id=o contenteditable>b</p><p>c"
+        ));
+        run(&mut page, "getSelection().collapse(e, 0)");
+        keys(&mut page, "Enter x");
+        assert_eq!(
+            run(&mut page, "document.body.children.length + o.outerHTML"),
+            "4<p id=\"o\" contenteditable=\"\">b</p>"
+        );
+        assert_eq!(run(&mut page, "e.innerText.trim() + e.offsetHeight"), "x60", "{inside}");
+    }
+}
+
+#[test]
+fn the_caret_moves_over_empty_lines() {
+    let mut page = load("<div id=e contenteditable>ab</div>");
+    page.click(390.0, 15.0);
+    let top = caret(&page).unwrap().1;
+    keys(&mut page, "Enter");
+    assert_eq!(caret(&page), Some((0, top + 30)));
+    keys(&mut page, "Enter c");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<div>ab</div><div><br></div><div>c</div>");
+    assert_eq!(caret(&page), Some((12, top + 60)));
+    let mut places = Vec::new();
+    for _ in 0..5 {
+        keys(&mut page, "ArrowLeft");
+        places.push(caret(&page).unwrap());
+    }
+    assert_eq!(places, [(0, top + 60), (0, top + 30), (24, top), (12, top), (0, top)]);
+    let mut places = Vec::new();
+    for _ in 0..3 {
+        keys(&mut page, "ArrowDown");
+        places.push(caret(&page).unwrap().1);
+    }
+    assert_eq!(places, [top + 30, top + 60, top + 60]);
+    keys(&mut page, "ArrowUp");
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<div>ab</div><div>x</div><div>c</div>");
+    page.click(200.0, 75.0);
+    keys(&mut page, "ArrowLeft Backspace");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<div>ab</div><div>xc</div>");
+}
+
+#[test]
+fn line_breaks_have_lines() {
+    let mut page = load("<div id=e contenteditable>a<br><br>b</div>");
+    page.click(100.0, 45.0);
+    assert_eq!(caret(&page).unwrap().0, 0);
+    write(&mut page, "x");
+    assert_eq!(run(&mut page, "e.innerHTML"), "a<br>x<br>b");
+    keys(&mut page, "ArrowRight y");
+    assert_eq!(run(&mut page, "e.innerHTML"), "a<br>x<br>yb");
+    press(&mut page, "Enter", SHIFT);
+    assert_eq!(run(&mut page, "e.innerHTML"), "a<br>x<br>y<br>b");
+}
+
+#[test]
+fn steps_can_be_undone() {
+    let mut page = load(&format!("<div id=e contenteditable><p>a</p></div>{SCRIPT}"));
+    page.click(100.0, 15.0);
+    write(&mut page, "bc");
+    keys(&mut page, "Enter");
+    write(&mut page, "d");
+    let last = "<p>abc</p><p>d</p>";
+    assert_eq!(run(&mut page, "take(); e.innerHTML"), last);
+    for _ in 0..3 {
+        press(&mut page, "z", COMMAND);
+    }
+    assert_eq!(run(&mut page, "e.innerHTML"), "<p>a</p>");
+    assert!(run(&mut page, "take()").starts_with("beforeinput historyUndo,input historyUndo"));
+    for _ in 0..3 {
+        press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    }
+    assert_eq!(run(&mut page, "e.innerHTML"), last);
+}
+
+#[test]
+fn text_and_markup_are_pasted() {
+    let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
+    page.click(13.0, 15.0);
+    let html = "<b>x</b><script>alert(1)</script><img src=x onerror=alert(1)>";
+    page.paste(&Clip { text: "x".into(), html: Some(html.into()) });
+    let shown = run(&mut page, "e.innerHTML");
+    assert!(shown.starts_with("a<b>x</b>") && shown.ends_with('b'), "{shown}");
+    assert!(!shown.contains("onerror") && !shown.contains("script"), "{shown}");
+    run(
+        &mut page,
+        "e.textContent = 'one two'; getSelection().setBaseAndExtent(e.firstChild, 0, e.firstChild, 4); take()",
+    );
+    assert_eq!(page.copy(true).unwrap().text, "one ");
+    assert_eq!(run(&mut page, "e.textContent + take()"), "twobeforeinput deleteByCut,input deleteByCut");
+    page.paste(&Clip::from("1\n2".to_owned()));
+    assert_eq!(run(&mut page, "e.innerText"), "1\n2two");
+}
+
+#[test]
+fn text_is_composed() {
+    let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
+    page.click(13.0, 15.0);
+    let line =
+        |page: &mut Page| (28..30).any(|y| is_dark(page, 20, y)) || (20..30).any(|y| is_dark(page, 14, y));
+    page.compose("mm", Some((2, 2)), false);
+    assert_eq!(run(&mut page, "e.textContent"), "ammb");
+    assert!(line(&mut page));
+    assert_eq!(caret(&page).unwrap().0, 36);
+    page.compose("é", None, true);
+    assert_eq!(run(&mut page, "e.textContent"), "aéb");
+    let log = run(&mut page, "take()");
+    assert!(
+        log.starts_with(
+            "compositionstart,beforeinput insertCompositionText mm,input insertCompositionText mm"
+        )
+    );
+    assert!(log.ends_with("compositionend é"), "{log}");
+}
+
+#[test]
+fn text_after_a_link_is_not_part_of_it() {
+    let mut page = load("<div id=e contenteditable><b><a href=x>ab</a></b></div>");
+    page.click(100.0, 15.0);
+    write(&mut page, "cd");
+    assert_eq!(run(&mut page, "e.innerHTML"), "<b><a href=\"x\">ab</a>cd</b>");
+}
+
+#[test]
+fn whole_documents_can_be_edited_in_frames() {
+    let mut page =
+        load("<iframe id=f srcdoc='<!doctype html><body onkeydown=\"n = event.key\">ab'></iframe>");
+    run(&mut page, "f.contentDocument.designMode = 'on'");
+    page.click(100.0, 15.0);
+    write(&mut page, "c");
+    assert_eq!(run(&mut page, "f.contentDocument.body.innerHTML + f.contentWindow.n"), "abcc");
+}
+
+#[test]
+fn spaces_stay_where_words_go() {
+    let mut page = load("<div id=e contenteditable>a <b>b</b> cd</div>");
+    page.click(200.0, 15.0);
+    let word = Modifiers {
+        alt: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    press(&mut page, "Backspace", word);
+    assert_eq!(run(&mut page, "e.innerHTML"), "a <b>b</b>&nbsp;");
+    write(&mut page, "e");
+    assert_eq!(run(&mut page, "e.innerHTML"), "a <b>b</b> e");
+}
+
+#[test]
+fn pages_decide() {
+    let script = "<script>e.addEventListener('beforeinput', event => {\
+        event.preventDefault();\
+        const [range] = event.getTargetRanges();\
+        log = [event.inputType, event.data, range.startOffset, range.endOffset].join();\
+      });</script>";
+    let mut page = load(&format!("<div id=e contenteditable>ab</div>{script}"));
+    page.click(100.0, 15.0);
+    keys(&mut page, "Backspace");
+    assert_eq!(run(&mut page, "log + e.textContent"), "deleteContentBackward,,1,2ab");
+    write(&mut page, "c");
+    assert_eq!(run(&mut page, "log + e.textContent"), "insertText,c,2,2ab");
+}
+
+#[test]
+fn commands_change_the_look() {
+    let mut page = load("<div id=e contenteditable>one two</div>");
+    page.click(5.0, 15.0);
+    page.click(5.0, 15.0);
+    press(&mut page, "b", COMMAND);
+    assert_eq!(run(&mut page, "e.innerHTML"), "<b>one</b> two");
+    assert_eq!(run(&mut page, "document.execCommand('italic')"), "true");
+    assert_eq!(
+        run(&mut page, "e.innerHTML + document.queryCommandState('bold')"),
+        "<b><i>one</i></b> twotrue"
+    );
+}

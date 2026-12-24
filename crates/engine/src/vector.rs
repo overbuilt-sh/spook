@@ -84,6 +84,8 @@ pub struct Surroundings<'a> {
     pub pictures: Pictures<'a>,
     pub kind: Kind,
     pub highlights: Option<Rc<Highlights>>,
+    /// That of the document, without a fragment.
+    pub address: Option<&'a str>,
 }
 
 /// What kind of document SVG elements are in.
@@ -162,6 +164,10 @@ impl Host for Surroundings<'_> {
         if self.kind == Kind::Picture {
             self.instances.boxes.borrow_mut().insert(key, items);
         }
+    }
+
+    fn is_own(&self, address: &str) -> bool {
+        self.address == Some(address)
     }
 
     fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId)) {
@@ -432,6 +438,7 @@ impl Vector {
             pictures: &pictures,
             kind,
             highlights: None,
+            address: None,
         };
         run(&Scene::new(document, styles.map(), &self.fonts, &host))
     }

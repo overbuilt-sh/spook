@@ -47,7 +47,8 @@ pub struct TextLine {
     pub skips_ink: bool,
 }
 
-/// Where text starts in a node of the document, in bytes.
+/// Where text starts in a node of the document, in bytes. For a line break that is
+/// the element that makes it, as it is for the fragment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub node: NodeId,

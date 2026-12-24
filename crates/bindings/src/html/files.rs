@@ -110,6 +110,11 @@ fn list(cx: &mut Cx, node: NodeId) -> JsResult {
     cx.create("FileList", FileList(files))
 }
 
+/// A list of `File` objects.
+pub fn list_with(cx: &mut Cx, files: Vec<Value>) -> JsResult {
+    cx.create("FileList", FileList(files))
+}
+
 /// `input.files`
 pub fn files(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;

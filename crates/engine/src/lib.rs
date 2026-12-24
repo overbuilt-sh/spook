@@ -64,7 +64,9 @@ pub use services::{Areas, Browser, Services};
 pub use site_data::SiteData;
 pub use source::source_of;
 pub use spook_bindings::input::{Key, Modifiers};
-pub use spook_bindings::{Choice, ChoiceRequest, ChosenFile, Dialog, FileRequest, NewTab, Region, Tell};
+pub use spook_bindings::{
+    Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, Region, Tell,
+};
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};

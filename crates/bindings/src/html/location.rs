@@ -7,6 +7,7 @@ use crate::embedder::{CacheMode, Mode, Navigation, Request, Revisit};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
+use spook_dom::{Document, Interaction, NodeId};
 use spook_js::{JsResult, Value};
 use url::Url;
 
@@ -178,16 +179,18 @@ pub fn moved(cx: &mut Cx, url: Url) {
     }
 }
 
+/// The part of a document that an address points at.
+pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId> {
+    let fragment = url.fragment().filter(|fragment| !fragment.is_empty())?;
+    document.element_by_id(root, fragment).or_else(|| document.element_by_id(root, &percent_decode(fragment)))
+}
+
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment>
 fn set_target(cx: &Cx, url: &Url) {
     let root = cx.window().document.get();
     let mut document = cx.world.document.borrow_mut();
-    let target = url.fragment().filter(|f| !f.is_empty()).and_then(|fragment| {
-        document
-            .element_by_id(root, fragment)
-            .or_else(|| document.element_by_id(root, &percent_decode(fragment)))
-    });
-    let interaction = spook_dom::Interaction { target, ..document.interaction() };
+    let target = indicated(&document, root, url);
+    let interaction = Interaction { target, ..document.interaction() };
     document.set_interaction(interaction);
 }
 

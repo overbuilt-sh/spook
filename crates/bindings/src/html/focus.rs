@@ -132,7 +132,7 @@ fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
 /// The element that gets the focus if this one is asked to: itself, or one in
 /// its shadow tree.
 /// <https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area>
-fn delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
+pub fn delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
     if is_focusable(cx, node) && !delegates_focus(cx, node) {
         return Some(node);
     }
@@ -287,6 +287,9 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
         ..now
     });
     super::input::remember(cx);
+    if let Some(node) = new {
+        crate::editing::typing::enter(cx, node);
+    }
     service_workers::focus_moved(&cx.world);
     tell(cx, &windows[1], "focus");
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);

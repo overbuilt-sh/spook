@@ -403,7 +403,7 @@ impl Browser {
             Command::Paste => return self.effects.push(super::Effect::Paste),
             _ if !edit.has_selection() || *field == Field::Password => return,
             command => {
-                self.effects.push(super::Effect::Copy(edit.selected_text().to_owned()));
+                self.effects.push(super::Effect::Copy(edit.selected_text().to_owned().into()));
                 if *command != Command::Cut {
                     return;
                 }

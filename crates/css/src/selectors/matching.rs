@@ -548,9 +548,14 @@ fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -
         if element.is_text_control() {
             return element.attr("readonly").is_none() && !document.is_disabled(id);
         }
+        let is_fixed = |n: NodeId| {
+            let value = document.element(n).and_then(|e| e.attr("contenteditable"));
+            value.is_some_and(|value| value.eq_ignore_ascii_case("false"))
+        };
         let mut around = std::iter::once(id).chain(document.ancestors(id));
-        let editable = around.find_map(|n| document.element(n)?.attr("contenteditable"));
-        editable.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        around
+            .find_map(|n| if document.is_editing_host(n) { Some(true) } else { is_fixed(n).then_some(false) })
+            == Some(true)
     };
     // An element has the focus if something in its shadow tree does.
     let is_focused = || {

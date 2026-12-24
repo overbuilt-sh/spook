@@ -7,7 +7,7 @@ use super::{
     overlay, owner, queue_toggle, within,
 };
 use crate::dom::{events, mutation};
-use crate::html::{focus, html_name, is_shown};
+use crate::html::{autofocus, focus, html_name, is_shown};
 use crate::webidl::{Cx, Interface, Member, Reflect};
 use spook_dom::NodeId;
 use spook_js::{JsResult, Value};
@@ -150,7 +150,11 @@ fn opened(cx: &mut Cx, node: NodeId) {
 pub fn focus_inside(cx: &mut Cx, node: NodeId) {
     let is_own = mutation::attr(cx, node, "autofocus").is_some();
     let control = if is_own { None } else { focus::focus_delegate(cx, node) };
-    focus::run(cx, control.unwrap_or(node));
+    let control = control.unwrap_or(node);
+    if focus::delegate(cx, control).is_some() {
+        focus::run(cx, control);
+        autofocus::end(cx, control);
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/interactive-elements.html#close-the-dialog>

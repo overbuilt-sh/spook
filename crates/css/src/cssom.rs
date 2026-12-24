@@ -412,7 +412,7 @@ fn number(n: f32) -> String {
     if matches!(text, "-0" | "") { "0".to_owned() } else { text.to_owned() }
 }
 
-pub(crate) fn color_text(Color { r, g, b, a }: Color) -> String {
+pub fn color_text(Color { r, g, b, a }: Color) -> String {
     if a == 255 {
         return format!("rgb({r}, {g}, {b})");
     }
