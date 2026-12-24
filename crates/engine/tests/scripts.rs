@@ -1047,3 +1047,39 @@ fn names_of_windows_do_not_go_to_other_sites() {
         assert_eq!(page.title().trim_end(), title.trim_end());
     }
 }
+
+#[test]
+fn functions_of_other_windows_change_the_history_of_this_one() {
+    // YouTube takes them from a frame that it removes again.
+    let mut page = load(serve(&[("/", HTML, "<body>")]));
+    let script = "const frame = document.body.appendChild(document.createElement('iframe'));
+        const { pushState, replaceState } = frame.contentWindow.History.prototype, gone = frame.contentWindow.history;
+        pushState.call(history, { a: 1 }, '', '/one');
+        const seen = [location.pathname, history.state.a, history.state instanceof Object];
+        frame.remove();
+        replaceState.call(history, 2, '', '/two');
+        const attempt = run => { try { return run() } catch (error) { return error.name } };
+        [...seen, location.pathname, history.state, attempt(() => gone.length)].join(' ')";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("/one 1 true /two 2 SecurityError"));
+}
+
+#[test]
+fn pages_can_have_many_style_sheets() {
+    let url = serve(&[
+        ("/", HTML, "<body>"),
+        ("/a.css", "200 OK\r\nContent-Type: text/css", "body { width: 50px }"),
+    ]);
+    let mut page = load(url);
+    let script = "loaded = 0; failed = 0;
+        for (let i = 0; i < 100; i++) {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet'; link.href = 'a.css';
+            link.onload = () => loaded++; link.onerror = () => failed++;
+            document.head.append(link);
+        }";
+    page.evaluate(script).unwrap();
+    page.run_until(std::time::Duration::from_secs(20), &mut |page| {
+        page.evaluate("loaded + failed").as_deref() == Ok("100")
+    });
+    assert_eq!(page.evaluate("[loaded, failed].join(' ')").as_deref(), Ok("100 0"));
+}

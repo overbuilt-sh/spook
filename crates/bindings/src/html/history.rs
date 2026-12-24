@@ -2,52 +2,77 @@
 
 use super::{location, structured_clone};
 use crate::dom::events;
-use crate::embedder::{Navigation, State};
+use crate::embedder::{self, Navigation};
 use crate::webidl::Member::{Attr, Get, Method};
-use crate::webidl::{Cx, Interface, interface};
+use crate::webidl::{Cx, Interface, State, interface};
+use crate::window::Window;
 use spook_js::{JsResult, Value};
+use std::rc::{Rc, Weak};
 use url::Url;
 
+/// The window that a history is of. Functions of other windows work on it too.
+struct Owner(Weak<Window>);
+
+impl State for Owner {}
+
+pub fn of_window(cx: &mut Cx) -> JsResult {
+    let window = Rc::downgrade(&cx.window());
+    cx.cached("history", |cx| cx.create("History", Owner(window)))
+}
+
+/// Does something in the window that this history is of.
+fn in_own(cx: &mut Cx, run: fn(&mut Cx) -> JsResult) -> JsResult {
+    let window = cx.state::<Owner>()?.0.upgrade();
+    match window.filter(|window| !window.is_closed.get()) {
+        Some(window) => cx.in_realm(window.realm, run),
+        None => cx.throw("SecurityError", "The document of this history is gone"),
+    }
+}
+
+fn go(cx: &mut Cx, by: i32) -> JsResult {
+    match by {
+        0 => location::reload(cx),
+        _ => cx.view().navigate(Navigation::Traverse(by)),
+    }
+    Ok(Value::Undefined)
+}
+
 pub const HISTORY: Interface = interface("History").members(&[
-    Get("length", |cx| Ok(cx.view().history_length().into())),
+    Get("length", |cx| in_own(cx, |cx| Ok(cx.view().history_length().into()))),
     Attr(
         "scrollRestoration",
-        |cx| cx.cached("scrollRestoration", |cx| cx.new_string("auto")),
+        |cx| in_own(cx, |cx| cx.cached("scrollRestoration", |cx| cx.new_string("auto"))),
         |cx| {
-            let value = cx.string(0)?;
-            if matches!(value.as_str(), "auto" | "manual") {
-                let value = cx.vm.new_string(&value);
-                cx.set_cached("scrollRestoration", value);
-            }
-            Ok(Value::Undefined)
+            in_own(cx, |cx| {
+                let value = cx.string(0)?;
+                if matches!(value.as_str(), "auto" | "manual") {
+                    let value = cx.vm.new_string(&value);
+                    cx.set_cached("scrollRestoration", value);
+                }
+                Ok(Value::Undefined)
+            })
         },
     ),
     // The same object until the entry changes.
     Get("state", |cx| {
-        cx.cached("state", |cx| {
-            let document = cx.window().document.get();
-            let state = cx.world.info(document).state.borrow().clone();
-            state.map_or(Ok(Value::Null), |state| structured_clone::load(cx, &state))
+        in_own(cx, |cx| {
+            cx.cached("state", |cx| {
+                let document = cx.window().document.get();
+                let state = cx.world.info(document).state.borrow().clone();
+                state.map_or(Ok(Value::Null), |state| structured_clone::load(cx, &state))
+            })
         })
     }),
     Method("go", 0, |cx| {
-        let delta = cx.long(0)?;
-        match delta {
-            0 => location::reload(cx),
-            _ => cx.view().navigate(Navigation::Traverse(delta)),
-        }
-        Ok(Value::Undefined)
+        in_own(cx, |cx| {
+            let by = cx.long(0)?;
+            go(cx, by)
+        })
     }),
-    Method("back", 0, |cx| {
-        cx.view().navigate(Navigation::Traverse(-1));
-        Ok(Value::Undefined)
-    }),
-    Method("forward", 0, |cx| {
-        cx.view().navigate(Navigation::Traverse(1));
-        Ok(Value::Undefined)
-    }),
-    Method("pushState", 2, |cx| change(cx, false)),
-    Method("replaceState", 2, |cx| change(cx, true)),
+    Method("back", 0, |cx| in_own(cx, |cx| go(cx, -1))),
+    Method("forward", 0, |cx| in_own(cx, |cx| go(cx, 1))),
+    Method("pushState", 2, |cx| in_own(cx, |cx| change(cx, false))),
+    Method("replaceState", 2, |cx| in_own(cx, |cx| change(cx, true))),
 ]);
 
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps>
@@ -65,7 +90,7 @@ fn change(cx: &mut Cx, replace: bool) -> JsResult {
             None => return cx.throw("SecurityError", "The document cannot have this address"),
         }
     }
-    let state = State::new(state);
+    let state = embedder::State::new(state);
     *cx.world.info(document).state.borrow_mut() = Some(state.clone());
     *cx.world.info(document).url.borrow_mut() = url.clone();
     forget_state(cx);
@@ -95,7 +120,7 @@ fn forget_state(cx: &mut Cx) {
 }
 
 /// The current entry changed to another one of the same document.
-pub fn traversed(cx: &mut Cx, url: Url, state: Option<State>) {
+pub fn traversed(cx: &mut Cx, url: Url, state: Option<embedder::State>) {
     let window = cx.window();
     let document = window.document.get();
     *cx.world.info(document).state.borrow_mut() = state.clone();
@@ -103,7 +128,7 @@ pub fn traversed(cx: &mut Cx, url: Url, state: Option<State>) {
     // Handlers of `popstate` already see the new address.
     location::moved(cx, url);
     let outer = std::mem::replace(&mut cx.this, window.this.into());
-    let history = cx.cached("history", |cx| cx.create("History", ())).unwrap_or_default();
+    let history = of_window(cx).unwrap_or_default();
     cx.this = history;
     let key = cx.vm.key("state");
     let value = cx.vm.get_value(history, key).unwrap_or(Value::Null);

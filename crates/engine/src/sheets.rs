@@ -17,7 +17,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
-/// Style sheets loaded per page. More are ignored.
+/// Style sheets loaded for one element, with all that they import. More are
+/// ignored.
 const MAX_STYLESHEETS: isize = 64;
 const MAX_IMPORT_DEPTH: usize = 8;
 
@@ -88,12 +89,13 @@ struct Loading {
     encoding: Encoding,
     /// Whether the document is in quirks mode.
     is_lax: bool,
-    /// How many more may be loaded.
+    /// How many more may be loaded for the same element.
     budget: Arc<AtomicIsize>,
 }
 
 impl Source {
     fn load(self, loading: &Loading) -> Option<Loaded> {
+        let loading = &Loading { budget: budget(), ..loading.clone() };
         let mut main = None;
         let texts = match &self.content {
             Content::Inline(css) => {
@@ -214,12 +216,7 @@ pub fn gather(
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading = Loading {
-        network: network.clone(),
-        encoding,
-        is_lax: false,
-        budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
-    };
+    let loading = Loading { network: network.clone(), encoding, is_lax: false, budget: budget() };
     let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
@@ -318,11 +315,10 @@ impl Sheets {
                 script: None,
             })
             .collect();
-        let budget = Arc::new(AtomicIsize::new(MAX_STYLESHEETS));
         Self {
             sheets,
             adopted: Vec::new(),
-            loading: Loading { network, encoding, is_lax: false, budget },
+            loading: Loading { network, encoding, is_lax: false, budget: budget() },
             signal,
             parsed,
             engine: None,
@@ -605,6 +601,10 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
     });
     sheets.push(style);
     sheets
+}
+
+fn budget() -> Arc<AtomicIsize> {
+    Arc::new(AtomicIsize::new(MAX_STYLESHEETS))
 }
 
 fn media_rule(media: &str) -> String {

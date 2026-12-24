@@ -867,7 +867,7 @@ pub const WINDOW: Interface = interface("Window")
                 location::go(cx, &window, &address, false)
             },
         ),
-        Get("history", |cx| cx.cached("history", |cx| cx.create("History", ()))),
+        Get("history", crate::html::history::of_window),
         Get("customElements", custom_elements::registry),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
