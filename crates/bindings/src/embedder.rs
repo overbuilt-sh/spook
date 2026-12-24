@@ -228,6 +228,8 @@ pub struct PictureSource {
     /// Of a request with CORS.
     pub cors: Option<Credentials>,
     pub referrer_policy: ReferrerPolicy,
+    /// The hashes that it may have, if that matters.
+    pub integrity: String,
     /// What it is for, which decides which policy allows it.
     pub destination: Destination,
     /// Whether it is one of those in a `srcset`.
@@ -274,6 +276,7 @@ impl From<Url> for PictureSource {
             url,
             cors: None,
             referrer_policy: ReferrerPolicy::Unset,
+            integrity: String::new(),
             destination: Destination::Image,
             is_from_set: false,
             is_from_style: true,
@@ -305,6 +308,7 @@ impl PictureSource {
                 _ => Destination::Image,
             },
             cors: element.attr("crossorigin").map(credentials),
+            integrity: String::new(),
             referrer_policy: element
                 .attr("referrerpolicy")
                 .and_then(ReferrerPolicy::from_name)
@@ -325,6 +329,7 @@ impl PictureSource {
             mode: if self.cors.is_some() { Mode::Cors } else { Mode::NoCors },
             credentials: self.cors.unwrap_or_default(),
             referrer_policy: self.referrer_policy.or(from.referrer_policy),
+            integrity: self.integrity.clone(),
             destination: self.destination,
             is_from_set: self.is_from_set,
             initiator: if self.initiator.is_empty() { from.initiator } else { self.initiator },

@@ -63,7 +63,7 @@ use spook_layout::{
     layout_again,
 };
 use spook_media::Sound;
-use spook_net::policies::{Cause, Policies};
+use spook_net::policies::{Cause, Policies, ReferrerPolicy};
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
     TellSocket, Url,
@@ -1519,6 +1519,15 @@ impl View {
             };
             if is_shared {
                 source.cors = Some(Credentials::SameOrigin);
+            }
+            if element.is_none() {
+                let asked = link::modifiers(address);
+                source.cors = asked.cross_origin.as_deref().map(spook_bindings::credentials).or(source.cors);
+                source.referrer_policy = asked
+                    .referrer_policy
+                    .and_then(|name| ReferrerPolicy::from_name(&name))
+                    .unwrap_or_default();
+                source.integrity = (*asked.integrity).to_owned();
             }
             source.is_document = is_document;
             // Scripts ask for it once the user is near.

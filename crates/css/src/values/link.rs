@@ -126,6 +126,71 @@ pub fn parameters(cursor: &mut Cursor) -> Option<Vec<LinkParameter>> {
     Some(found)
 }
 
+/// How a `url()` wants its address to be asked for:
+/// <https://drafts.csswg.org/css-values-5/#request-url-modifiers>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modifiers {
+    /// `anonymous` or `use-credentials`.
+    pub cross_origin: Option<Rc<str>>,
+    pub integrity: Rc<str>,
+    pub referrer_policy: Option<Rc<str>>,
+}
+
+const REFERRER_POLICIES: [&str; 8] = [
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    "origin",
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+];
+
+impl Modifiers {
+    fn read(&mut self, name: &str, mut body: Cursor) -> Option<()> {
+        body.trim();
+        let [token] = body.tokens() else { return None };
+        let word = |known: &[&str]| {
+            let Token::Ident(word) = token else { return None };
+            known.iter().find(|name| word.eq_ignore_ascii_case(name)).map(|name| Rc::from(*name))
+        };
+        match (name.to_ascii_lowercase().as_str(), token) {
+            ("cross-origin", _) => self.cross_origin = Some(word(&["anonymous", "use-credentials"])?),
+            ("referrer-policy", _) => self.referrer_policy = Some(word(&REFERRER_POLICIES)?),
+            ("integrity", Token::String(hashes)) => self.integrity = hashes.as_str().into(),
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+/// Reads what comes after the address in a `url()`.
+pub(crate) fn of_url(mut cursor: Cursor) -> Option<(Vec<LinkParameter>, Modifiers)> {
+    let (mut parameters, mut modifiers) = (Vec::new(), Modifiers::default());
+    cursor.trim();
+    while let Some(token) = cursor.next() {
+        let Token::Function(name) = token else { return None };
+        let body = cursor.block(&Token::CloseParen);
+        if name.eq_ignore_ascii_case("param") {
+            parameters.push(LinkParameter::parse(body)?);
+        } else {
+            modifiers.read(name, body)?;
+        }
+        cursor.skip_whitespace();
+    }
+    Some((parameters, modifiers))
+}
+
+/// How an address in a style has to be asked for.
+pub fn modifiers(address: &str) -> Modifiers {
+    let (_, own, _) = split(address);
+    if own.is_empty() {
+        return Modifiers::default();
+    }
+    of_url(Cursor::new(&tokenize(own))).unwrap_or_default().1
+}
+
 pub fn text(parameters: Option<&[LinkParameter]>) -> String {
     let Some(parameters) = parameters else { return "none".to_owned() };
     parameters.iter().map(LinkParameter::text).collect::<Vec<_>>().join(", ")
@@ -205,7 +270,7 @@ pub(crate) fn pass(address: &str, element: &str, style: &ComputedStyle) -> Optio
     }
     let (plain, own, _) = split(address);
     let mut out = address.split_once(PASSED).map_or(address, |(before, _)| before).to_owned();
-    let own = parameters(&mut Cursor::new(&tokenize(own))).unwrap_or_default();
+    let own = of_url(Cursor::new(&tokenize(own))).unwrap_or_default().0;
     if !element.is_empty() || !own.is_empty() {
         out.push(PASSED);
         out.push_str(element);
@@ -246,6 +311,25 @@ mod tests {
         for css in ["param()", "param(red: 1)", "param(--a red)", "param(--a) param(--b)", "param(--a),", "1"]
         {
             assert_eq!(text(css), None, "{css}");
+        }
+    }
+
+    #[test]
+    fn addresses_say_how_to_ask_for_them() {
+        let read = |css: &str| {
+            let address = crate::values::content::url(&mut Cursor::new(&tokenize(css)))?;
+            let Modifiers { cross_origin, integrity, referrer_policy } = modifiers(&address);
+            assert_eq!(split(&address).0, "a.png");
+            let words = [cross_origin, Some(integrity), referrer_policy];
+            Some(words.map(|word| word.as_deref().unwrap_or("-").to_owned()).join(" "))
+        };
+        let all = "url('a.png' Cross-Origin(anonymous) integrity('sha256-a') param(--b: 1) referrer-policy(ORIGIN))";
+        assert_eq!(read(all).as_deref(), Some("anonymous sha256-a origin"));
+        assert_eq!(read("url('a.png')").as_deref(), Some("-  -"));
+        for css in
+            ["cross-origin()", "cross-origin(all)", "integrity(a)", "referrer-policy(some)", "other(a)", "a"]
+        {
+            assert_eq!(read(&format!("url('a.png' {css})")), None, "{css}");
         }
     }
 
