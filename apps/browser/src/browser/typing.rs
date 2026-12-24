@@ -148,7 +148,7 @@ impl Browser {
         match field {
             Field::Address => {
                 let (start, room) = header::text_area(self.pane_width());
-                Some((super::MARGIN + super::BORDER + start, room))
+                Some((self.pane()[0] + super::BORDER + start, room))
             }
             _ => {
                 let panels = self.overlays.iter_mut().rev().map(|(_, panel)| panel);

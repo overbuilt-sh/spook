@@ -338,6 +338,21 @@ fn tabs_can_be_at_the_side() {
     (0..30).for_each(|_| browser.run(Command::CloseTab(None)));
     draw(&mut browser);
 
+    // The caret goes where the mouse is in the address.
+    browser.edit_address();
+    browser.replace_typed("example.org");
+    browser.typing.as_mut().unwrap().suggestions.clear();
+    let [start, _, _, _] = browser.caret_area().unwrap();
+    let word = browser.shared.text_width("example.org");
+    let half = browser.shared.text_width("example");
+    let [left, top, ..] = browser.pane();
+    browser.mouse_moved(start - word + half, top + 20.0, none);
+    assert!(start - word > left);
+    browser.mouse_pressed(0, none);
+    browser.mouse_released(0, none);
+    assert_eq!(browser.typing.as_ref().unwrap().edit.caret(), "example".len());
+    browser.run(Command::Done);
+
     // What has no control moves the window.
     browser.effects.clear();
     browser.mouse_moved(100.0, 500.0, none);
