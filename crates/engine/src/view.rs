@@ -63,7 +63,8 @@ use spook_layout::{
 use spook_media::Sound;
 use spook_net::policies::{Cause, Policies};
 use spook_net::{
-    Control, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket, Url,
+    Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
+    TellSocket, Url,
 };
 use spook_storage::Stores;
 use spook_svg::{Highlights, Scene, outermost};
@@ -1502,7 +1503,7 @@ impl View {
                 (None, _) => url.into(),
             };
             if is_shared {
-                source.cors = Some(Default::default());
+                source.cors = Some(Credentials::SameOrigin);
             }
             source.is_document = is_document;
             // Scripts ask for it once the user is near.

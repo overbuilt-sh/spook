@@ -70,6 +70,27 @@ fn load(url: Url) -> Page {
 }
 
 #[test]
+fn masks_come_from_origins_that_let_everybody_read() {
+    let other = serve(&[(
+        "/open.svg",
+        "image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><path d='M0 0h9v9H0z'/></svg>",
+    )]);
+    let mut page = load(serve(&[(
+        "/",
+        HTML,
+        "<body style='margin: 0'><div id=d style='width: 9px; height: 9px; background: red'></div>",
+    )]));
+    page.evaluate(&format!("d.style.mask = 'url({other}open.svg)'")).unwrap();
+    let mut pixels = vec![0; 200 * 100 * 4];
+    page.render(&mut pixels, 200, 100, 1.0);
+    page.wait();
+    page.render(&mut pixels, 200, 100, 1.0);
+    let at = (4 * 200 + 4) * 4;
+    assert_eq!(pixels[at..at + 3], [255, 0, 0]);
+}
+
+#[test]
 fn sites_are_told_the_language_and_time_zone() {
     const SOURCE: &str = "<body><script>const get = async init => (await fetch('language', init)).text();
         (async () => document.body.textContent = [
