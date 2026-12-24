@@ -818,3 +818,16 @@ fn aspect_ratio_is_written_as_given() {
     assert_eq!(style.aspect_ratio.value(), None);
     assert!(style.aspect_ratio.is_auto());
 }
+
+#[test]
+fn contained_intrinsic_sizes_keep_their_auto() {
+    let text =
+        |css: &str, name: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>").value_text(name).unwrap();
+    assert_eq!(text("contain-intrinsic-size:auto 1px", "contain-intrinsic-size"), "auto 1px");
+    assert_eq!(text("contain-intrinsic-size:auto 1px 2px", "contain-intrinsic-size"), "auto 1px 2px");
+    assert_eq!(text("contain-intrinsic-size:auto 1px auto 1px", "contain-intrinsic-size"), "auto 1px");
+    assert_eq!(text("contain-intrinsic-size:none", "contain-intrinsic-size"), "none");
+    assert_eq!(text("contain-intrinsic-size:auto none", "contain-intrinsic-size"), "auto none");
+    assert_eq!(text("contain-intrinsic-width:auto 5px", "contain-intrinsic-width"), "auto 5px");
+    assert_eq!(text("contain-intrinsic-height:5px", "contain-intrinsic-height"), "5px");
+}

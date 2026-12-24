@@ -572,7 +572,7 @@ impl Builder<'_> {
         let Source::Element(id) = source else { return None };
         let contained = |natural: Natural| {
             let containment = style.containment(true);
-            let [width, height] = style.contain_intrinsic.map(|size| Some(size.unwrap_or(0.0)));
+            let [width, height] = style.contain_intrinsic.map(|size| Some(size.value().unwrap_or(0.0)));
             let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
             let natural = natural.zoomed(style.scale);
             Natural {

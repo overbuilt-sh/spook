@@ -359,10 +359,15 @@ impl ComputedStyle {
                 })
             }
             L::ContainIntrinsicWidth | L::ContainIntrinsicHeight => {
+                use crate::values::contain::IntrinsicSize;
                 let at = usize::from(property == L::ContainIntrinsicHeight);
                 let sizes = [a, b].map(|style| &style.contain_intrinsic[at]);
                 put(&mut self.contain_intrinsic[at], sizes[0], sizes[1], how, |a, b| {
-                    both(*a, *b, |a, b| how.number(a, b).max(0.0))
+                    (a.auto == b.auto && a.present == b.present).then(|| IntrinsicSize {
+                        size: if a.present { how.number(a.size, b.size).max(0.0) } else { 0.0 },
+                        present: a.present,
+                        auto: a.auto,
+                    })
                 })
             }
             L::GridTemplateColumns => {

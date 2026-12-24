@@ -8,7 +8,7 @@ use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
 use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
-use crate::values::contain::{Containment, ContentVisibility};
+use crate::values::contain::{Containment, ContentVisibility, IntrinsicSize};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
@@ -204,7 +204,7 @@ pub struct ComputedStyle {
     contain: Containment,
     pub(super) content_visibility: ContentVisibility,
     /// The width and height of the content if it does not count.
-    pub contain_intrinsic: [Option<f32>; 2],
+    pub contain_intrinsic: [IntrinsicSize; 2],
     pub will_change: WillChange,
     pub margin: Edges<Size>,
     pub padding: Edges<LengthPercentage>,
@@ -404,7 +404,7 @@ impl Default for ComputedStyle {
             vertical_box: false,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
-            contain_intrinsic: [None; 2],
+            contain_intrinsic: [IntrinsicSize::NONE; 2],
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
@@ -1605,11 +1605,17 @@ impl ComputedStyle {
             }
             (
                 Longhand::ContainIntrinsicWidth | Longhand::ContainIntrinsicHeight,
-                Value::ContainIntrinsic(size),
+                Value::ContainIntrinsic { length, auto },
             ) => {
                 let axis = usize::from(property == Longhand::ContainIntrinsicHeight);
-                self.contain_intrinsic[axis] =
-                    size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
+                self.contain_intrinsic[axis] = match length {
+                    Some(length) => IntrinsicSize {
+                        size: context.length(length, font_size).resolve(0.0).max(0.0),
+                        present: true,
+                        auto: *auto,
+                    },
+                    None => IntrinsicSize { auto: *auto, ..IntrinsicSize::NONE },
+                };
             }
             (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates }) => {
                 self.will_change = WillChange {

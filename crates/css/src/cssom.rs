@@ -23,6 +23,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::contain::IntrinsicSize;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -237,6 +238,16 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(aspect_ratio_text(*ratio));
             }
         }
+        "contain-intrinsic-size" => {
+            let same = declarations.len() == 2 && declarations[0].value == declarations[1].value;
+            if let Some((first, second)) = intrinsic_parts(&tokens) {
+                let first = write_tokens(first);
+                return Some(match (same, second) {
+                    (true, _) | (false, None) => first,
+                    (false, Some(second)) => format!("{first} {}", write_tokens(second)),
+                });
+            }
+        }
         _ => {}
     }
     if own.starts_with("animation") || own.starts_with("transition") {
@@ -404,6 +415,61 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// The one or two values of a `contain-intrinsic-size` shorthand in tokens.
+fn intrinsic_parts(tokens: &[Token]) -> Option<(&[Token], Option<&[Token]>)> {
+    let skip = |mut at: usize| {
+        while matches!(tokens.get(at), Some(Token::Whitespace)) {
+            at += 1;
+        }
+        at
+    };
+    let end = |start: usize| -> usize {
+        let mut at = skip(start);
+        if matches!(tokens.get(at), Some(Token::Ident(name)) if name.eq_ignore_ascii_case("auto")) {
+            at = skip(at + 1);
+        }
+        if matches!(tokens.get(at), Some(Token::Function(_) | Token::OpenParen)) {
+            let mut depth = 0usize;
+            while at < tokens.len() {
+                match &tokens[at] {
+                    Token::Function(_) | Token::OpenParen => depth += 1,
+                    Token::CloseParen => {
+                        depth = depth.saturating_sub(1);
+                        at += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            at
+        } else {
+            (at + 1).min(tokens.len())
+        }
+    };
+    let start = skip(0);
+    let first = end(start);
+    let next = skip(first);
+    if next >= tokens.len() {
+        return Some((&tokens[start..first], None));
+    }
+    let second = end(next);
+    (skip(second) >= tokens.len()).then_some((&tokens[start..first], Some(&tokens[next..second])))
+}
+
+/// A contained intrinsic size as scripts see it: `auto 1px`, `none`, `5px`.
+fn intrinsic_text(size: IntrinsicSize) -> String {
+    match (size.auto, size.value()) {
+        (true, Some(length)) => format!("auto {}", px(length)),
+        (true, None) => "auto none".to_owned(),
+        (false, Some(length)) => px(length),
+        (false, None) => "none".to_owned(),
+    }
 }
 
 /// An aspect ratio as scripts see it: `auto 16 / 9`, with the numbers as written.
@@ -1046,9 +1112,16 @@ impl ComputedStyle {
                     }),
                 }
             }
+            "contain-intrinsic-size" => {
+                let [width, height] = self.contain_intrinsic;
+                if width == height {
+                    intrinsic_text(width)
+                } else {
+                    format!("{} {}", intrinsic_text(width), intrinsic_text(height))
+                }
+            }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                let size = self.contain_intrinsic[usize::from(name.ends_with("height"))];
-                size.map_or_else(|| word("none"), px)
+                intrinsic_text(self.contain_intrinsic[usize::from(name.ends_with("height"))])
             }
             "isolation" => on(self.isolated, "isolate", "auto"),
             "flex-direction" => word(match (flex.column, flex.reverse) {
@@ -1230,6 +1303,27 @@ mod tests {
         ] {
             assert_eq!(value_text("aspect-ratio", bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn contained_intrinsic_sizes_are_written_once() {
+        for (input, expected) in [
+            ("5px 5px", "5px"),
+            ("auto 1px", "auto 1px"),
+            ("auto 1px auto 1px", "auto 1px"),
+            ("1px auto 1px", "1px auto 1px"),
+            ("1px auto 1px", "1px auto 1px"),
+            ("none none", "none"),
+            ("auto none", "auto none"),
+            ("2vw 3px", "2vw 3px"),
+        ] {
+            assert_eq!(value_text("contain-intrinsic-size", input).as_deref(), Some(expected), "{input}");
+        }
+        for bad in ["20%", "1px 1%", "auto", "1px auto", "none auto", "1px 1px auto", "1px auto auto"] {
+            assert_eq!(value_text("contain-intrinsic-size", bad), None, "{bad}");
+        }
+        assert_eq!(value_text("contain-intrinsic-width", "auto 1px").as_deref(), Some("auto 1px"));
+        assert_eq!(value_text("contain-intrinsic-width", "20%"), None);
     }
 
     #[test]

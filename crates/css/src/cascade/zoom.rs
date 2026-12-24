@@ -157,7 +157,7 @@ impl ComputedStyle {
             columns.width.iter_mut().chain(&mut columns.height).for_each(|own| *own *= by);
             columns.rule.width *= by;
         }
-        style.contain_intrinsic.iter_mut().flatten().for_each(|own| *own *= by);
+        style.contain_intrinsic.iter_mut().filter(|own| own.present).for_each(|own| own.size *= by);
         all(&mut style.margin, size);
         all(&mut style.inset, size);
         all(&mut style.padding, change);

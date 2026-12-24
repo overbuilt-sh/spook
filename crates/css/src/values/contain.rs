@@ -98,12 +98,36 @@ pub fn content_visibility(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &[("visible", Visible), ("auto", Auto), ("hidden", Hidden)]).map(Value::ContentVisibility)
 }
 
-/// A size for an empty box, or `None`. The `auto` before it would remember an
-/// earlier size.
+/// A size for a box whose content does not count, while it is contained:
+/// <https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override>
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IntrinsicSize {
+    /// The size in CSS pixels, when there is one.
+    pub size: f32,
+    /// Whether there is a size at all, `none` otherwise.
+    pub present: bool,
+    /// Whether the last remembered size comes before it.
+    pub auto: bool,
+}
+
+impl IntrinsicSize {
+    pub const NONE: Self = Self { size: 0.0, present: false, auto: false };
+
+    /// The size in CSS pixels, if one is given.
+    pub fn value(self) -> Option<f32> {
+        self.present.then_some(self.size)
+    }
+}
+
+/// `auto? [ none | <length [0,∞]> ]`
 pub fn intrinsic_size(cursor: &mut Cursor) -> Option<Value> {
-    if keyword(cursor, &[("auto", ())]).is_some() {
+    let auto = keyword(cursor, &[("auto", ())]).is_some();
+    if auto {
         cursor.skip_whitespace();
     }
     let none = keyword(cursor, &[("none", None::<Length>)]);
-    none.or_else(|| non_negative_length(cursor).map(Some)).map(Value::ContainIntrinsic)
+    let length = none.or_else(|| {
+        non_negative_length(cursor).filter(|length| !matches!(length, Length::Percent(_))).map(Some)
+    })?;
+    Some(Value::ContainIntrinsic { length, auto })
 }

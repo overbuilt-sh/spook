@@ -346,7 +346,10 @@ pub enum Value {
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
     ColorScheme(ColorScheme),
-    ContainIntrinsic(Option<Length>),
+    ContainIntrinsic {
+        length: Option<Length>,
+        auto: bool,
+    },
     Svg(SvgValue<Length>),
     Scroll(ScrollValue),
     /// What announced changes do already.
