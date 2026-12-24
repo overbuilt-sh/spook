@@ -555,6 +555,7 @@ mod tests {
         assert_eq!(serialized("1px * sign(1em)"), "calc(1px * sign(1em))");
         assert_eq!(serialized("1em / 1em"), "calc(1em / 1em)");
         assert_eq!(serialized("10px - 10%"), "calc(-10% + 10px)");
+        assert_eq!(length("calc(1px * -infinity)", 100.0), Some(-1e9));
     }
 
     #[test]

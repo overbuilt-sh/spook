@@ -26,7 +26,15 @@ fn parse_length_with(cursor: &mut Cursor, hint: Hint) -> Option<Length> {
     let calc = simplify(calc, hint);
     *cursor = ahead;
     Some(match calc {
-        Calc::Length(length) => length,
+        Calc::Length(length) => {
+            let value = plain_value(&length);
+            if value.is_finite() && value >= 0.0 {
+                length
+            } else {
+                // Negative and non-finite results are clamped where the property wants them.
+                Length::Calc(Calc::Length(length).into())
+            }
+        }
         other => Length::Calc(other.into()),
     })
 }
@@ -115,6 +123,7 @@ pub fn parse_angle(cursor: &mut Cursor) -> Option<f32> {
     let calc = simplify(calc, Hint::None);
     let Calc::Angle(degrees) = calc else { return None };
     *cursor = ahead;
+    let degrees = if degrees.is_finite() { degrees } else { 0.0 };
     Some(degrees.to_radians())
 }
 
@@ -147,7 +156,13 @@ pub fn parse_resolution(cursor: &mut Cursor) -> Option<f32> {
     let calc = simplify(calc, Hint::None);
     let Calc::Resolution(dppx) = calc else { return None };
     *cursor = ahead;
-    Some(dppx)
+    Some(if dppx.is_finite() {
+        dppx.max(0.0)
+    } else if dppx.is_nan() || dppx.is_sign_negative() {
+        0.0
+    } else {
+        finite(dppx)
+    })
 }
 
 /// How percentages are typed where a property needs a single value.

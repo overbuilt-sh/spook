@@ -282,6 +282,16 @@ fn time(cursor: &mut Cursor) -> Option<f64> {
     }
 }
 
+/// A duration: a math function that comes out negative is clamped to zero.
+fn duration_time(cursor: &mut Cursor) -> Option<f64> {
+    let is_math = matches!(cursor.peek(), Some(Token::Function(_)));
+    let time = time(cursor)?;
+    if time < 0.0 {
+        return is_math.then_some(0.0);
+    }
+    Some(time)
+}
+
 /// The number that was most likely written, as `0.1` has no exact value.
 fn decimal(n: f32) -> f64 {
     n.to_string().parse().unwrap_or(f64::from(n))
@@ -331,13 +341,12 @@ pub fn longhand(cursor: Cursor, part: MotionPart) -> Option<Value> {
         };
         cursor.split_commas().into_iter().map(one).collect()
     }
-    let duration = |cursor: &mut Cursor| time(cursor).filter(|time| *time >= 0.0);
     let values = match part {
         P::Name => MotionValues::Names(all(cursor, name)?),
         P::Duration => MotionValues::Times(all(cursor, |cursor| {
-            keyword(cursor, &[("auto", None)]).or_else(|| duration(cursor).map(Some))
+            keyword(cursor, &[("auto", None)]).or_else(|| duration_time(cursor).map(Some))
         })?),
-        P::TransitionDuration => MotionValues::Times(all(cursor, |cursor| duration(cursor).map(Some))?),
+        P::TransitionDuration => MotionValues::Times(all(cursor, |cursor| duration_time(cursor).map(Some))?),
         P::Delay | P::TransitionDelay => MotionValues::Times(all(cursor, |cursor| time(cursor).map(Some))?),
         P::Easing | P::TransitionEasing => MotionValues::Easings(all(cursor, Easing::parse)?),
         P::Count => MotionValues::Counts(all(cursor, count)?),
@@ -389,7 +398,7 @@ pub fn animation(cursor: Cursor) -> Parsed {
         let (mut direction, mut fill, mut state, mut named) = (None, None, None, None);
         while !item.is_empty() {
             let found = if duration.is_none() {
-                let time = time(&mut item).filter(|time| *time >= 0.0).map(Some);
+                let time = duration_time(&mut item).map(Some);
                 once(&mut duration, time.or_else(|| keyword(&mut item, &[("auto", None)])))
             } else {
                 delay.is_none() && once(&mut delay, time(&mut item).map(Some))
@@ -437,7 +446,7 @@ pub fn transition(cursor: Cursor) -> Parsed {
         let (mut behavior, mut named) = (None, None);
         while !item.is_empty() {
             let found = if duration.is_none() {
-                once(&mut duration, time(&mut item).filter(|time| *time >= 0.0))
+                once(&mut duration, duration_time(&mut item))
             } else {
                 delay.is_none() && once(&mut delay, time(&mut item))
             };
