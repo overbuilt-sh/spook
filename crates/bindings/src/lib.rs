@@ -33,6 +33,7 @@ mod world;
 
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
+pub use dom::aria::default_of;
 pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use editing::host_of as editing_host;
 pub use embedder::FontState;
@@ -42,17 +43,21 @@ pub use embedder::{
     Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
+pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
+pub use html::focus::takes_focus;
+pub use html::forms::{labeled as labeled_control, value as control_value};
 pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::policy::{nonce_of, read_meta};
+pub use html::reflect::linked as linked_elements;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
@@ -173,9 +178,11 @@ const MAIN: &[&Interface] = &[
     &html::media::AUDIO,
     &html::media::VIDEO,
     &html::media::TIME_RANGES,
-    &html::media::TRACKS,
-    &html::media::TRACK,
-    &html::media::CUES,
+    &html::media::ERROR,
+    &html::media::QUALITY,
+    &html::media::tracks::TRACKS,
+    &html::media::tracks::TRACK,
+    &html::media::tracks::CUES,
     &html::elements::BASE,
     &html::elements::BODY,
     &html::elements::BR,

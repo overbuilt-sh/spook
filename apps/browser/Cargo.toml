@@ -15,6 +15,7 @@ replay = []
 
 [dependencies]
 arboard = { version = "3", default-features = false }
+cpal = "0.18"
 getrandom.workspace = true
 iana-time-zone = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
@@ -31,6 +32,11 @@ winit.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-core = "0.3"
+serde.workspace = true
+zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }

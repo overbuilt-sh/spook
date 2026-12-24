@@ -11,7 +11,7 @@ use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
-use crate::geometry;
+use crate::geometry::{self, Placed};
 use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
 use crate::laid::Laid;
@@ -45,7 +45,7 @@ use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
-    Size, StyleInput, StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
+    Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -54,6 +54,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
     layout_again,
 };
+use spook_media::Sound;
 use spook_net::policies::{Cause, Policies};
 use spook_net::{
     Control, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket, Url,
@@ -171,6 +172,7 @@ pub struct View {
     choices: RefCell<Choices>,
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
+    films: RefCell<HashMap<NodeId, (spook_media::Screen, [u32; 2])>>,
     /// Counts changes to surfaces.
     drawings: Cell<u64>,
     /// The last drawing of several documents, and what it was made of.
@@ -184,6 +186,8 @@ pub struct View {
     unit_changes: Cell<u64>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
+    /// What screen readers know of the document, once there are any.
+    pub accessible: RefCell<spook_accessibility::Tree>,
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -320,6 +324,7 @@ impl View {
             shows_bars: Cell::default(),
             bars: RefCell::default(),
             surfaces: RefCell::default(),
+            films: RefCell::default(),
             drawings: Cell::new(0),
             drawing: RefCell::default(),
             styles: RefCell::default(),
@@ -328,6 +333,7 @@ impl View {
             unit_changes: Cell::new(0),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
+            accessible: RefCell::default(),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -381,11 +387,11 @@ impl View {
 
     // Documents inside of this one.
 
-    fn children(&self) -> Vec<Rc<Self>> {
+    pub fn children(&self) -> Vec<Rc<Self>> {
         self.children.borrow().iter().filter_map(|(_, view)| view.upgrade()).collect()
     }
 
-    fn child(&self, container: NodeId) -> Option<Rc<Self>> {
+    pub fn child(&self, container: NodeId) -> Option<Rc<Self>> {
         self.children.borrow().iter().find(|(node, _)| *node == Some(container))?.1.upgrade()
     }
 
@@ -438,15 +444,9 @@ impl View {
 
     fn area_in(&self, laid: &Laid, node: NodeId, style: &ComputedStyle) -> Option<[f32; 4]> {
         let place = laid.place(&self.document.borrow(), node)?;
-        let padding = &style.padding;
-        let resolve = |length: &LengthPercentage| length.resolve(place.around);
-        let [left, top] =
-            [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
-        let [right, bottom] =
-            [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
+        let ([left, top], [width, height]) = content_box(&place, style);
         let rect = laid.on_window(&place, self.scroll.get());
-        let size = [place.size[0] - left - right, place.size[1] - top - bottom].map(|length| length.max(0.0));
-        Some([rect.x as f32 + left, rect.y as f32 + top, size[0], size[1]])
+        Some([rect.x as f32 + left, rect.y as f32 + top, width, height])
     }
 
     /// The innermost document at a point of the viewport, and where the point
@@ -454,18 +454,30 @@ impl View {
     pub fn view_at(self: &Rc<Self>, x: f32, y: f32) -> (Rc<Self>, f32, f32) {
         let (mut view, mut x, mut y) = (self.clone(), x, y);
         loop {
-            let hit = view.hit(x, y);
-            let inside = hit.and_then(|node| Some((view.child(node)?, view.content_area(node)?)));
-            match inside {
-                Some((child, [left, top, width, height]))
-                    if x >= left && y >= top && x < left + width && y < top + height =>
-                {
-                    let zoom = hit.map_or(1.0, |node| view.zoom_of(node));
-                    (view, x, y) = (child, (x - left) / zoom, (y - top) / zoom);
-                }
-                _ => return (view, x, y),
-            }
+            let Some((child, [left, top])) = view.child_at(x, y) else { return (view, x, y) };
+            (view, x, y) = (child, left, top);
         }
+    }
+
+    /// The document in the topmost element at a point, if the point is in it,
+    /// and where it is in there.
+    fn child_at(&self, x: f32, y: f32) -> Option<(Rc<Self>, [f32; 2])> {
+        let (node, [x, y]) = self.hit_in(x, y)?;
+        let child = self.child(node)?;
+        let place = self.laid().place(&self.document.borrow(), node)?;
+        let style = self.styles.borrow().map().get(&node).cloned()?;
+        let ([left, top], size) = content_box(&place, &style);
+        let point = [x - left, y - top];
+        // Round corners of the box cut the document in it too.
+        let outer = place.size;
+        let [right, bottom] = [outer[0] - left - size[0], outer[1] - top - size[1]];
+        let mut radii = style.corner_radii(outer[0], outer[1]);
+        let insets = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (radius, inset) in radii.iter_mut().zip(insets) {
+            *radius = [(radius[0] - inset[0]).max(0.0), (radius[1] - inset[1]).max(0.0)];
+        }
+        let zoom = self.zoom_of(node);
+        is_in_corners(size, radii, point).then_some((child, point.map(|length| length / zoom)))
     }
 
     /// Where the corner of this document is in that of the page.
@@ -818,6 +830,11 @@ impl View {
             pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
         web_fonts.start();
+    }
+
+    /// Calls `run` with the styles as they were last worked out.
+    pub fn with_styled<T>(&self, run: impl FnOnce(&StyleMap, &CounterStyles) -> T) -> T {
+        run(self.styles.borrow().map(), &self.counter_styles.borrow())
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
@@ -1220,10 +1237,13 @@ impl View {
                 _ => image,
             }
         });
-        let surfaces = self.surfaces.borrow();
+        let (surfaces, films) = (self.surfaces.borrow(), self.films.borrow());
         let find = |picture: Picture| match picture {
             Picture::Element(node) if surfaces.contains_key(&node) => {
                 surfaces.get(&node)?.upgrade().map(Image::Surface)
+            }
+            Picture::Element(node) if films.contains_key(&node) => {
+                films.get(&node).map(|(screen, size)| Image::Film(screen.clone(), *size))
             }
             picture => pictures.get(picture),
         };
@@ -1263,6 +1283,11 @@ impl View {
 
     /// The topmost element at a point of the viewport that has a box there.
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.hit_in(x, y).map(|(node, _)| node)
+    }
+
+    /// The same, and where the point is in that box, before any transforms.
+    fn hit_in(&self, x: f32, y: f32) -> Option<(NodeId, [f32; 2])> {
         let frame = self.frame();
         let document = self.document.borrow();
         let now = |_, shift: &Shift| shift.get();
@@ -1271,7 +1296,7 @@ impl View {
                 return None;
             }
             if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
-                return Some(node);
+                return Some((node, point));
             }
             let fragment = frame.laid.find(&document, node)?;
             let inside = match &fragment.content {
@@ -1284,7 +1309,7 @@ impl View {
                 _ => None,
             };
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node))
+            inside.or(is_hit.then_some(node)).map(|node| (node, point))
         })
     }
 
@@ -1474,9 +1499,9 @@ impl View {
         if self.glides.borrow().is_empty() {
             return;
         }
-        let now = Instant::now();
+        let (now, scale) = (Instant::now(), self.scale.get());
         let places: Vec<_> =
-            self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now))).collect();
+            self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now, scale))).collect();
         for (node, (place, is_there)) in places {
             self.put_at(node, place, false);
             // Boxes can go away, or stop to scroll.
@@ -2008,6 +2033,17 @@ impl View {
         }
         out + rest
     }
+}
+
+/// The corner of the content box of an element in its border box, and its size.
+fn content_box(place: &Placed, style: &ComputedStyle) -> ([f32; 2], [f32; 2]) {
+    let padding = &style.padding;
+    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let [left, top] = [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
+    let [right, bottom] =
+        [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
+    let size = [place.size[0] - left - right, place.size[1] - top - bottom].map(|length| length.max(0.0));
+    ([left, top], size)
 }
 
 fn used_pixels(value: f32) -> String {
@@ -2661,10 +2697,8 @@ impl Embedder for View {
 
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         let inside = self.element_at(x, y)?;
-        let Some(child) = self.child(inside) else { return Some(inside) };
-        let Some([left, top, ..]) = self.content_area(inside) else { return Some(inside) };
-        let zoom = f64::from(self.zoom_of(inside));
-        child.target_at((x - f64::from(left)) / zoom, (y - f64::from(top)) / zoom).or(Some(inside))
+        let Some((child, [x, y])) = self.child_at(x as f32, y as f32) else { return Some(inside) };
+        child.target_at(x.into(), y.into()).or(Some(inside))
     }
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
@@ -2821,7 +2855,7 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Dense(..) | Image::Awaited => return None,
+            Image::Surface(_) | Image::Film(..) | Image::Dense(..) | Image::Awaited => return None,
         };
         Some(Pixels { picture, size, is_shared })
     }
@@ -2833,6 +2867,37 @@ impl Embedder for View {
         // It may have another size now.
         self.seen_images.set(u64::MAX);
         self.surface_changed();
+    }
+
+    fn show_film(&self, node: NodeId, film: Option<(spook_media::Screen, [u32; 2])>) {
+        let mut films = self.films.borrow_mut();
+        films.retain(|_, (screen, _)| !screen.is_over());
+        match film {
+            Some(film) => _ = films.insert(node, film),
+            None => _ = films.remove(&node),
+        }
+        drop(films);
+        self.surface_resized();
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.tabs.is_hidden.get()
+    }
+
+    fn play_sound(&self, sound: &Sound, is_on: bool) -> bool {
+        let mixer = self.session.mixer.borrow();
+        let Some(mixer) = &*mixer else { return false };
+        if is_on {
+            mixer.start(sound);
+        } else {
+            mixer.stop(sound);
+        }
+        is_on
+    }
+
+    /// Without a sound card, nobody hears it.
+    fn may_start_sound(&self) -> bool {
+        self.session.mixer.borrow().is_none()
     }
 
     fn surface_resized(&self) {

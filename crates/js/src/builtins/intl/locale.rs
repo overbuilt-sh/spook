@@ -112,9 +112,9 @@ pub(super) fn slots_of(vm: &Vm, value: Value) -> Option<Rc<Locale>> {
 }
 
 fn this_locale(vm: &mut Vm, call: &Call) -> JsResult<Rc<Locale>> {
-    match slots_of(vm, call.this) {
+    match slots_of(vm, call.this()) {
         Some(locale) => Ok(locale),
-        None => vm.wrong_receiver("Intl.Locale.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.Locale.prototype method", call.this()),
     }
 }
 
@@ -141,7 +141,7 @@ fn with_likely_subtags(vm: &mut Vm, call: &Call, change: fn(&mut Locale)) -> JsR
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     vm.require_new(call, "Intl.Locale")?;
-    let prototype = vm.prototype_for(call.new_target, |i| i.intl_locale_prototype)?;
+    let prototype = vm.prototype_for(call.new_target(), |i| i.intl_locale_prototype)?;
     vm.keep(prototype.into());
     let tag = call.arg(vm, 0);
     if !matches!(tag, Value::String(_) | Value::Object(_)) {

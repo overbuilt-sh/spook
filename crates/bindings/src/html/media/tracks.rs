@@ -1,0 +1,189 @@
+//! Tracks of text: <https://html.spec.whatwg.org/multipage/media.html#timed-text-tracks>
+//!
+//! Scripts can add them, but their files are not loaded yet.
+
+use crate::cssom::sheets::Items;
+use crate::dom::{events, mutation};
+use crate::webidl::Member::{ArrayLike, Attr, Get, Handler, Method};
+use crate::webidl::{Cx, Interface, State, interface};
+use spook_dom::NodeId;
+use spook_js::{JsResult, Tracer, Value};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const KINDS: [&str; 5] = ["subtitles", "captions", "descriptions", "chapters", "metadata"];
+
+struct Track {
+    from: From,
+    mode: Cell<&'static str>,
+}
+
+/// Where a track comes from.
+enum From {
+    /// A `<track>`, whose attributes describe it.
+    Element(Value),
+    Script {
+        kind: String,
+        label: String,
+        language: String,
+    },
+}
+
+impl State for Track {
+    fn trace(&self, tracer: &mut Tracer) {
+        if let From::Element(element) = self.from {
+            tracer.value(element);
+        }
+    }
+}
+
+/// The text tracks of a media element.
+struct Tracks {
+    element: Value,
+    /// Those that `addTextTrack` added.
+    added: RefCell<Vec<Value>>,
+}
+
+impl State for Tracks {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.value(self.element);
+        self.added.borrow().iter().for_each(|track| tracer.value(*track));
+    }
+}
+
+pub fn tracks(cx: &mut Cx) -> JsResult {
+    let element = cx.this;
+    cx.cached("textTracks", |cx| cx.create("TextTrackList", Tracks { element, added: RefCell::default() }))
+}
+
+/// `addTextTrack`
+pub fn add(cx: &mut Cx) -> JsResult {
+    let kind = cx.string(0)?;
+    if !KINDS.contains(&kind.as_str()) {
+        return cx.type_error("There is no such kind of track");
+    }
+    let (label, language) = (cx.string_or(1, "")?, cx.string_or(2, "")?);
+    let list = tracks(cx)?;
+    let track = Track { from: From::Script { kind, label, language }, mode: Cell::new("hidden") };
+    let track = cx.create("TextTrack", track)?;
+    if let Some(tracks) = cx.state_of::<Tracks>(list) {
+        tracks.added.borrow_mut().push(track);
+    }
+    cx.queue(vec![list, track], |cx, values| {
+        let event = events::create(cx, "TrackEvent", "addtrack", [false; 3], &[("track", values[1])]);
+        events::dispatch(cx, values[0], event);
+    });
+    Ok(track)
+}
+
+/// The track of the `<track>` that `this` is.
+pub fn track_of(cx: &mut Cx) -> JsResult {
+    let (element, node) = (cx.this, cx.this_node()?);
+    cx.cached("track", |cx| {
+        let is_default = mutation::attr(cx, node, "default").is_some();
+        let mode = Cell::new(if is_default { "showing" } else { "disabled" });
+        cx.create("TextTrack", Track { from: From::Element(element), mode })
+    })
+}
+
+/// The `<track>`s in a media element.
+fn track_elements(cx: &mut Cx, list: &Tracks) -> Vec<NodeId> {
+    let Some(node) = cx.node_of(list.element) else { return Vec::new() };
+    let document = cx.world.document.borrow();
+    document.children(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("track"))).collect()
+}
+
+fn count(cx: &mut Cx) -> JsResult<usize> {
+    let list = cx.state::<Tracks>()?;
+    Ok(track_elements(cx, &list).len() + list.added.borrow().len())
+}
+
+/// <https://html.spec.whatwg.org/multipage/media.html#list-of-text-tracks>
+fn item(cx: &mut Cx, index: usize) -> JsResult {
+    let list = cx.state::<Tracks>()?;
+    let elements = track_elements(cx, &list);
+    let Some(node) = elements.get(index) else {
+        let added = list.added.borrow().get(index - elements.len()).copied();
+        return Ok(added.unwrap_or(Value::Null));
+    };
+    let element = cx.wrap(*node)?;
+    let this = std::mem::replace(&mut cx.this, element);
+    let track = track_of(cx);
+    cx.this = this;
+    track
+}
+
+/// What an attribute of the `<track>` says, or what the script said.
+fn described(cx: &mut Cx, name: &str, said: fn(&From) -> &str) -> JsResult {
+    let track = cx.state::<Track>()?;
+    let From::Element(element) = track.from else { return cx.new_string(said(&track.from)) };
+    let value = cx.node_of(element).and_then(|node| mutation::attr(cx, node, name));
+    let value = match (name, value) {
+        ("kind", None) => "subtitles".to_owned(),
+        ("kind", Some(kind)) => {
+            let known = KINDS.iter().find(|known| kind.eq_ignore_ascii_case(known));
+            (*known.unwrap_or(&"metadata")).to_owned()
+        }
+        (_, value) => value.unwrap_or_default(),
+    };
+    cx.new_string(&value)
+}
+
+pub const TRACKS: Interface =
+    interface("TextTrackList").extends("EventTarget").class(|| Rc::new(Items { count, item })).members(&[
+        ArrayLike,
+        Get("length", |cx| Ok(count(cx)?.into())),
+        Method("getTrackById", 1, |cx| cx.string(0).map(|_| Value::Null)),
+        Handler("onchange"),
+        Handler("onaddtrack"),
+        Handler("onremovetrack"),
+    ]);
+
+pub const TRACK: Interface = interface("TextTrack").extends("EventTarget").members(&[
+    Get("kind", |cx| {
+        described(cx, "kind", |from| match from {
+            From::Script { kind, .. } => kind,
+            From::Element(_) => "",
+        })
+    }),
+    Get("label", |cx| {
+        described(cx, "label", |from| match from {
+            From::Script { label, .. } => label,
+            From::Element(_) => "",
+        })
+    }),
+    Get("language", |cx| {
+        described(cx, "srclang", |from| match from {
+            From::Script { language, .. } => language,
+            From::Element(_) => "",
+        })
+    }),
+    Get("id", |cx| cx.new_string("")),
+    Attr(
+        "mode",
+        |cx| {
+            let mode = cx.state::<Track>()?.mode.get();
+            cx.new_string(mode)
+        },
+        |cx| {
+            let mode = cx.string(0)?;
+            let known = ["disabled", "hidden", "showing"].into_iter().find(|known| *known == mode);
+            if let Some(mode) = known {
+                cx.state::<Track>()?.mode.set(mode);
+            }
+            Ok(Value::Undefined)
+        },
+    ),
+    Get("cues", |cx| match cx.state::<Track>()?.mode.get() {
+        "disabled" => Ok(Value::Null),
+        _ => cx.cached("cues", |cx| cx.create("TextTrackCueList", ())),
+    }),
+    Handler("oncuechange"),
+]);
+
+/// Always empty, as the files of tracks are not loaded yet.
+pub const CUES: Interface = interface("TextTrackCueList").members(&[
+    ArrayLike,
+    Get("length", |_| Ok(0.0.into())),
+    Method("getCueById", 1, |cx| cx.string(0).map(|_| Value::Null)),
+]);

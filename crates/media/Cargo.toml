@@ -1,0 +1,16 @@
+[package]
+name = "spook-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Films and sound: reading files, decoding, and keeping time, without documents or sound cards"
+
+[lints]
+workspace = true
+
+[dependencies]
+fabric_opus.workspace = true
+fabric_vp8.workspace = true
+lewton.workspace = true
+rusty_vp9.workspace = true

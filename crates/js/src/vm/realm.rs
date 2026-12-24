@@ -26,7 +26,8 @@ macro_rules! intrinsics {
 }
 
 intrinsics! {
-    object, object_prototype, object_to_string, function, function_prototype, throw_type_error, array,
+    object, object_prototype, object_to_string, function, function_prototype, throw_type_error, no_callee,
+    function_has_instance, array, array_species,
     array_prototype, array_values, array_to_string, iterator, iterator_prototype,
     array_iterator_prototype, array_iterator_next, string_iterator_prototype, map_iterator_prototype,
     set_iterator_prototype, regexp_string_iterator_prototype, iterator_helper_prototype,

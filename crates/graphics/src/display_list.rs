@@ -5,6 +5,7 @@ use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::{BorderStyle, Color};
+use spook_media::Screen;
 use spook_text::{OutlineCommand, ShapedText};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -50,7 +51,7 @@ impl StrokeShape {
 }
 
 /// `[horizontal, vertical]` corner radii, clockwise from the top left.
-pub type Radii = [[f32; 2]; 4];
+pub use spook_css::Radii;
 
 /// Some text on one line. `origin` is the start of the baseline.
 #[derive(Clone, Debug)]
@@ -135,6 +136,11 @@ pub enum DisplayItem {
     /// Whatever is on a surface at the time of drawing.
     Surface {
         surface: Arc<Mutex<Surface>>,
+        rect: [f32; 4],
+    },
+    /// The picture of a film that is due at the time of drawing.
+    Film {
+        screen: Screen,
         rect: [f32; 4],
     },
     /// The shadow of `shape`, which shows only outside of `edge`. An inset one
@@ -238,7 +244,8 @@ impl DisplayItem {
             | Self::Image { rect, .. }
             | Self::Gradient { rect, .. }
             | Self::Drawing { rect, .. }
-            | Self::Surface { rect, .. } => (*rect, 0.0),
+            | Self::Surface { rect, .. }
+            | Self::Film { rect, .. } => (*rect, 0.0),
             // Waves are higher than the line is thick.
             Self::Line { rect, .. } => (*rect, 4.0 * rect[3]),
             Self::Text { shaped, origin, size, blur, .. } => {
@@ -301,7 +308,10 @@ impl DisplayList {
         let is_reference = |item: &DisplayItem| {
             matches!(
                 item,
-                DisplayItem::PushShift(_) | DisplayItem::PushUnshift(_) | DisplayItem::Surface { .. }
+                DisplayItem::PushShift(_)
+                    | DisplayItem::PushUnshift(_)
+                    | DisplayItem::Surface { .. }
+                    | DisplayItem::Film { .. }
             )
         };
         let places = self.items.iter().enumerate().filter(|(_, item)| is_reference(item));

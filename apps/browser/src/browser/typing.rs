@@ -25,6 +25,7 @@ pub enum Field {
     History,
     Bookmarks,
     BookmarkName,
+    SpaceName,
     /// In the settings: where new tabs go, and which sites are listed.
     Home,
     Sites,
@@ -35,12 +36,13 @@ pub enum Field {
 }
 
 impl Field {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Address,
         Self::Find,
         Self::History,
         Self::Bookmarks,
         Self::BookmarkName,
+        Self::SpaceName,
         Self::Home,
         Self::Sites,
         Self::Answer,
@@ -56,6 +58,7 @@ impl Field {
             Self::History => "history",
             Self::Bookmarks => "bookmarks",
             Self::BookmarkName => "bookmark-name",
+            Self::SpaceName => "space-name",
             Self::Home => "home",
             Self::Sites => "sites",
             Self::Answer => "answer",
@@ -132,8 +135,9 @@ impl Browser {
             Field::Answer => self.answer.clone(),
             Field::UserName => self.login.0.clone(),
             Field::Password => self.login.1.clone(),
+            Field::SpaceName => self.naming.as_ref().map(|n| n.name.clone()).unwrap_or_default(),
             Field::BookmarkName => {
-                let bookmarks = self.shared.bookmarks.borrow();
+                let bookmarks = self.space.bookmarks.borrow();
                 self.editing.and_then(|id| bookmarks.get(id)).map(|one| one.title.clone()).unwrap_or_default()
             }
         }
@@ -202,6 +206,18 @@ impl Browser {
         Some((typing.field, typed))
     }
 
+    /// Puts text in place of all that is in the field.
+    pub(super) fn replace_typed(&mut self, text: &str) {
+        let Some(typing) = &mut self.typing else { return };
+        typing.edit.select_all();
+        if text.is_empty() {
+            typing.edit.delete(Step::Left);
+        } else {
+            typing.edit.insert(text);
+        }
+        self.text_changed(false);
+    }
+
     /// Takes in that the text changed. `completes` is for what was added at the
     /// end, as opposed to deleted.
     pub(super) fn text_changed(&mut self, completes: bool) {
@@ -218,9 +234,14 @@ impl Browser {
             Some(Field::Answer) => self.answer = text,
             Some(Field::UserName) => self.login.0 = text,
             Some(Field::Password) => self.login.1 = text,
+            Some(Field::SpaceName) => {
+                if let Some(naming) = &mut self.naming {
+                    naming.name = text;
+                }
+            }
             Some(Field::BookmarkName) => {
                 if let Some(id) = self.editing {
-                    self.shared.bookmarks.borrow_mut().change(id, Some(&text), None);
+                    self.space.bookmarks.borrow_mut().change(id, Some(&text), None);
                 }
             }
             None => {}
@@ -231,7 +252,7 @@ impl Browser {
     fn suggest(&mut self, completes: bool) {
         let Some(typing) = &mut self.typing else { return };
         let settings = self.shared.settings.borrow();
-        let history = self.shared.history.borrow();
+        let history = self.space.history.borrow();
         let text = typing.edit.text().to_owned();
         let words = history::words(&text);
         (typing.chosen, typing.completed) = (0, None);
@@ -292,7 +313,7 @@ impl Browser {
                     command: Command::SelectTab(tab.id),
                 });
             }
-            for one in self.shared.bookmarks.borrow().suggest(&words, MOST_BOOKMARKS) {
+            for one in self.space.bookmarks.borrow().suggest(&words, MOST_BOOKMARKS) {
                 if let Some(url) = one.url().filter(|url| !is_known(&list, url)) {
                     list.push(Suggestion {
                         kind: Kind::Bookmark,
@@ -336,6 +357,7 @@ impl Browser {
                 self.tabs.active_mut().is_typed = kind == Kind::Address;
             }
             Field::Find => self.run(Command::FindNext),
+            Field::SpaceName => self.run(Command::KeepSpace),
             Field::BookmarkName | Field::Home => self.run(Command::Done),
             Field::History
             | Field::Bookmarks

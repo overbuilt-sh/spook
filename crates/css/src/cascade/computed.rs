@@ -1,6 +1,7 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
+use crate::corners::fit_corners;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -1039,19 +1040,11 @@ impl ComputedStyle {
 
     /// The same if it only has some of its corners.
     pub fn radii_of(&self, corners: [bool; 4], width: f32, height: f32) -> [[f32; 2]; 4] {
-        let mut radii = self
-            .border_radius
-            .each_ref()
-            .map(|[x, y]| [x.resolve(width).clamp(0.0, 1e9), y.resolve(height).clamp(0.0, 1e9)]);
+        let mut radii = self.border_radius.each_ref().map(|[x, y]| [x.resolve(width), y.resolve(height)]);
         for (radius, _) in radii.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
             *radius = [0.0; 2];
         }
-        let [a, b, c, d] = radii;
-        let sides =
-            [(width, a[0] + b[0]), (height, b[1] + c[1]), (width, c[0] + d[0]), (height, d[1] + a[1])];
-        let taken = sides.iter().filter(|(side, radii)| radii > side);
-        let share = taken.fold(1.0, |share: f32, (side, radii)| share.min(side.max(0.0) / radii));
-        radii.map(|radius| radius.map(|length| length * share))
+        fit_corners([width, height], radii)
     }
 
     pub(super) fn shape_mut(&mut self) -> &mut FlowShape {

@@ -1,0 +1,184 @@
+//! Films and sound in pages. The files are described in
+//! `crates/media/tests/README.md`.
+
+use spook_engine::media::{Mixer, RATE};
+use spook_engine::{Page, Url};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Two seconds of 64 by 48 pixels. After the first of them, it is white and
+/// beeps for 200 ms.
+const VP9: &[u8] = include_bytes!("../../media/tests/flash-vp9-opus.webm");
+const VP8: &[u8] = include_bytes!("../../media/tests/flash-vp8-vorbis.webm");
+
+/// Serves a page, and films that start wherever they are asked to.
+fn serve(page: &'static str) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            let request = request.to_lowercase();
+            let from = request.split_once("range: bytes=").and_then(|(_, range)| range.split_once('-'));
+            let from: Option<usize> = from.and_then(|(from, _)| from.parse().ok());
+            let (status, kind, body) = match request.split(' ').nth(1).unwrap_or_default() {
+                "/" => ("200 OK", "text/html", page.as_bytes()),
+                "/vp9.webm" => ("206 Partial Content", "video/webm", VP9),
+                "/vp8.webm" => ("206 Partial Content", "video/webm", VP8),
+                "/other.webm" => ("200 OK", "video/webm", &b"This is something else."[..]),
+                _ => ("404 Not Found", "text/html", &b"missing"[..]),
+            };
+            let from = from.filter(|_| status.starts_with("206")).unwrap_or(0).min(body.len());
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len() - from
+            );
+            let mut stream = reader.into_inner();
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..]));
+        }
+    });
+    url
+}
+
+fn load(url: Url, mixer: Option<Arc<Mixer>>) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_mixer(mixer);
+    page.navigate(url);
+    page.wait();
+    page
+}
+
+/// Runs a script until it returns something.
+fn run(page: &mut Page, script: &str) -> String {
+    page.evaluate(&format!(
+        "var result = undefined; (async () => {{ {script} }})().then(it => result = String(it), it => result = 'failed: ' + it)"
+    ))
+    .unwrap();
+    page.run_until(Duration::from_secs(20), &mut |page| page.evaluate("result").unwrap() != "undefined");
+    page.evaluate("result").unwrap()
+}
+
+/// The color at a place of the page.
+fn pixel(page: &mut Page, [x, y]: [u32; 2]) -> [u8; 3] {
+    let mut pixels = vec![0; 200 * 100 * 4];
+    page.render(&mut pixels, 200, 100, 1.0);
+    let at = ((y * 200 + x) * 4) as usize;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+const EVENTS: &str = "const film = document.querySelector('video'), log = [];
+    const next = name => new Promise(done => film.addEventListener(name, done, { once: true }));
+    for (const name of ['loadstart', 'durationchange', 'resize', 'loadedmetadata', 'loadeddata', 'canplay',
+        'canplaythrough', 'play', 'playing', 'pause', 'seeking', 'seeked', 'ended', 'error', 'emptied'])
+        film.addEventListener(name, () => {
+            // Once more if the file is not as long as it says, at any time until it is all there.
+            if (name !== 'durationchange' || !log.includes(name)) log.push(name);
+        });";
+
+#[test]
+fn films_play_to_the_end() {
+    for name in ["vp9.webm", "vp8.webm"] {
+        let mut page = load(serve("<style>body { margin: 0 } video { display: block }</style><video>"), None);
+        let script = format!(
+            "{EVENTS} film.src = '{name}'; log.push(film.networkState);
+            await next('canplaythrough');
+            log.push(film.videoWidth, film.videoHeight, film.duration.toFixed(1), film.readyState, film.paused);
+            log.push(film.buffered.length, film.buffered.end(0) === film.duration);
+            film.currentTime = 1.1; log.push(film.seeking);
+            await next('seeked'); log.push(film.currentTime);
+            film.playbackRate = 4;
+            const promise = film.play(); await promise; await next('ended');
+            log.push(film.ended, film.paused, film.currentTime === film.duration, film.played.length);
+            return log.join()"
+        );
+        assert_eq!(
+            run(&mut page, &script),
+            "3,loadstart,durationchange,resize,loadedmetadata,loadeddata,canplay,canplaythrough,\
+             64,48,2.0,4,true,1,true,true,seeking,seeked,1.1,play,playing,pause,ended,true,true,true,1",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn pictures_of_films_are_drawn() {
+    const PAGE: &str =
+        "<style>body { margin: 0; background: #00f } video { display: block; width: 128px }</style>
+        <video src=vp9.webm></video>";
+    let mut page = load(serve(PAGE), None);
+    assert_eq!(run(&mut page, "return document.querySelector('video').offsetHeight"), "96");
+    assert_eq!(pixel(&mut page, [100, 90]), [0; 3]);
+    assert_eq!(pixel(&mut page, [150, 90]), [0, 0, 255]);
+    let seek = "const film = document.querySelector('video');
+        film.currentTime = 1.1;
+        await new Promise(done => film.onseeked = done);
+        const canvas = new OffscreenCanvas(10, 10).getContext('2d');
+        canvas.drawImage(film, 0, 0);
+        return canvas.getImageData(5, 5, 1, 1).data[1] > 250";
+    assert_eq!(run(&mut page, seek), "true");
+    assert!(pixel(&mut page, [100, 90]).iter().all(|value| *value > 250));
+}
+
+#[test]
+fn others_are_tried_if_a_film_cannot_be_played() {
+    let mut page = load(serve("<video></video>"), None);
+    let script = "const film = document.querySelector('video'), failed = [];
+        for (const [name, type] of [['a.mp4', 'video/mp4; codecs=\"none\"'], ['missing.webm', ''],
+            ['other.webm', 'video/webm'], ['vp9.webm', 'video/webm']]) {
+            const source = document.createElement('source');
+            source.src = name; source.type = type;
+            source.onerror = () => failed.push(name);
+            film.append(source);
+        }
+        await new Promise(done => film.onloadeddata = done);
+        const found = film.currentSrc.split('/').pop();
+        film.src = 'missing.webm';
+        await new Promise(done => film.onerror = done);
+        const why = await film.play().catch(error => error.name);
+        return [...failed, found, film.error.code, film.networkState, why].join()";
+    assert_eq!(run(&mut page, script), "a.mp4,missing.webm,other.webm,vp9.webm,4,3,NotSupportedError");
+}
+
+#[test]
+fn sound_is_heard_when_its_picture_shows() {
+    let mixer = Arc::new(Mixer::new(|| ()));
+    let mut page = load(serve("<video src=vp9.webm autoplay></video>"), Some(mixer.clone()));
+    // Nobody asked for any sound.
+    let refused = "const film = document.querySelector('video');
+        const why = await film.play().catch(error => error.name);
+        return why + film.paused";
+    assert_eq!(run(&mut page, refused), "NotAllowedErrortrue");
+    assert!(mixer.is_silent());
+    page.click(150.0, 90.0);
+    assert_eq!(run(&mut page, "await document.querySelector('video').play(); return 'plays'"), "plays");
+    // A sound card that takes 10 ms each time, and needs 30 ms to be heard.
+    let mut at = Instant::now() + Duration::from_millis(30);
+    let mut heard = None;
+    let start = Instant::now();
+    while heard.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "nothing was heard");
+        let mut out = [[0.0; 2]; RATE as usize / 100];
+        mixer.mix_into(&mut out, at);
+        if let Some(first) = out.iter().position(|moment| moment[0].abs() > 0.05) {
+            heard = Some(at + Duration::from_secs_f64(first as f64 / f64::from(RATE)));
+        }
+        at += Duration::from_millis(10);
+        page.run_until(Duration::from_millis(5), &mut |_| false);
+        std::thread::sleep(at.saturating_duration_since(Instant::now() + Duration::from_millis(30)));
+    }
+    std::thread::sleep(heard.unwrap().saturating_duration_since(Instant::now()));
+    let time: f64 = page.evaluate("document.querySelector('video').currentTime").unwrap().parse().unwrap();
+    // Opus spreads what starts suddenly by a few milliseconds.
+    assert!((0.99..1.1).contains(&time), "the sound came at {time}");
+    page.evaluate("document.querySelector('video').muted = true").unwrap();
+    assert!(mixer.is_silent());
+    assert_eq!(run(&mut page, "return document.querySelector('video').paused"), "false");
+}

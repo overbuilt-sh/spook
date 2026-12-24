@@ -363,7 +363,7 @@ pub enum Value {
 pub struct Unparsed {
     pub property: String,
     pub tokens: Rc<[Token]>,
-    /// Whether plain numbers are lengths, as in attributes of SVG.
+    /// Whether plain numbers are lengths, as in some attributes of SVG.
     pub is_plain: bool,
 }
 

@@ -490,7 +490,7 @@ impl<'a> Painter<'a, '_> {
                 && let Some(area) = cut(placed.fragment, placed.x, placed.y)
             {
                 let rect = sides(area);
-                let region = crate::hits::Region::Rect(rect);
+                let region = crate::hits::Region::Rect(rect, Default::default());
                 self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
                 self.list.items.push(DisplayItem::PushClip { rect, radii: Default::default() });
             }
@@ -902,10 +902,11 @@ impl<'a> Painter<'a, '_> {
             let clip = DisplayItem::PushClip { rect: area, radii };
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
-            let clip =
-                fragment.clip().map(|_| DisplayItem::PushClip { rect: area, radii: Default::default() });
-            let clips = usize::from(clip.is_some());
-            items.extend(clip);
+            // Nothing shows around one that is a whole document.
+            let clips = usize::from(self.scene.is_whole(node) || fragment.clip().is_some());
+            if clips > 0 {
+                items.push(DisplayItem::PushClip { rect: area, radii: Default::default() });
+            }
             let start = items.len();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             // Blending reaches out of this unless it is a group by itself.

@@ -8,6 +8,7 @@ use spook_bindings::{PictureSource, SharedSurface};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
+use spook_media::Screen;
 use spook_net::policies::Cause;
 use spook_net::{Loading, Request, Response, ResponseKind, Url};
 use spook_svg::smil::Next;
@@ -28,6 +29,8 @@ pub enum Image {
     Vector(Rc<Vector>),
     /// What a `<canvas>` shows.
     Surface(SharedSurface),
+    /// What a `<video>` shows, and how large that is.
+    Film(Screen, [u32; 2]),
     /// One of an element that is still loading. Its box is there already, with
     /// the size that the page gives it, so that nothing moves later:
     /// <https://html.spec.whatwg.org/multipage/rendering.html#images-3>
@@ -135,6 +138,7 @@ impl Image {
             Self::Bitmap(bitmap) => Natural::exact(bitmap.width(), bitmap.height()),
             Self::Vector(vector) => vector.natural_size(),
             Self::Awaited => Natural::exact(0.0, 0.0),
+            Self::Film(_, [width, height]) => Natural::exact(*width as f32, *height as f32),
             Self::Dense(image, density) => {
                 let natural = image.natural_size();
                 let scaled = |length: Option<f32>| length.map(|length| length / density);
@@ -186,6 +190,9 @@ impl Image {
             }
             Self::Surface(surface) => {
                 items.push(DisplayItem::Surface { surface: surface.clone(), rect: area });
+            }
+            Self::Film(screen, _) => {
+                items.push(DisplayItem::Film { screen: screen.clone(), rect: area });
             }
             Self::Vector(vector) => vector.draw(area, items),
             Self::Dense(image, _) => image.draw(area, items),

@@ -1,11 +1,13 @@
 //! Markers: <https://svgwg.org/svg2-draft/painting.html#Markers>
 
-use crate::matrix::{Matrix, invert, multiply, rotation, translation};
+use crate::matrix::{Matrix, invert, multiply, rotation, scale_of, translation};
 use crate::measure::raise;
-use crate::paint::{Painter, Paints, unit};
+use crate::paint::{Painter, Paints, unit, without_transforms};
 use crate::scene::{View, Viewport, diagonal, view_box};
-use spook_css::svg::{SvgProperty as P, leading_number};
-use spook_dom::Element;
+use spook_css::path::segments;
+use spook_css::svg::{SvgProperty as P, SvgValue, leading_number};
+use spook_dom::{Element, NodeId};
+use spook_layout::outlines::outline;
 use spook_text::OutlineCommand;
 
 type Point = [f32; 2];
@@ -26,7 +28,7 @@ impl Vertex {
             (Some(a), Some(b)) => {
                 let (x, y) = (a.cos() + b.cos(), a.sin() + b.sin());
                 // Straight back is a quarter turn from both.
-                if x.hypot(y) < 1e-4 { a + std::f32::consts::FRAC_PI_2 } else { y.atan2(x) }
+                if x.hypot(y) < 1e-4 { a - std::f32::consts::FRAC_PI_2 } else { y.atan2(x) }
             }
             (a, b) => a.or(b).unwrap_or(0.0),
         }
@@ -87,8 +89,24 @@ impl Painter<'_, '_> {
         if matches!(element.name.as_str(), "rect" | "circle" | "ellipse") {
             return;
         }
-        let vertices = vertices(path);
+        let mut vertices = vertices(path);
+        if let Some(SvgValue::Path { data, .. }) = style.svg.get(P::D).filter(|_| element.name == "path")
+            && data.contains(['a', 'A'])
+        {
+            // An arc is one segment, but takes several curves.
+            let mut ends = Vec::new();
+            outline(segments(data), &mut Vec::new(), |length| ends.push(length));
+            let mut index = 0;
+            vertices.retain(|_| {
+                index += 1;
+                ends.binary_search(&index).is_ok()
+            });
+        }
         let width = style.svg.length(P::StrokeWidth, diagonal(view.viewport)).unwrap_or(1.0);
+        let width = match style.svg.word(P::VectorEffect) {
+            "non-scaling-stroke" => width / scale_of(without_transforms(style, view.matrix)[1]).max(1e-6),
+            _ => width,
+        };
         let last = vertices.len().saturating_sub(1);
         let mut show = |property: P, vertex: &Vertex, is_start: bool| {
             if let Some(address) = style.svg.url(property) {
@@ -108,8 +126,27 @@ impl Painter<'_, '_> {
 
     fn marker(&mut self, address: &str, vertex: &Vertex, is_start: bool, width: f32, paints: &Paints) {
         let (scene, view, from) = (self.scene, paints.view, paints.node);
-        let Some((node, element)) = scene.refer(from, address, "marker") else { return };
-        let Some(style) = scene.styles.get(&node) else { return };
+        if scene.target(from, address).is_none() {
+            // Paints of what it is on are from this document.
+            paints.found.iter().zip([P::Fill, P::Stroke]).for_each(|(found, property)| {
+                let Paints { node, style, area, outer, .. } = paints;
+                _ = found.set(self.paint(*node, style, property, *area, view, *outer));
+            });
+            scene.with(from, address, Some("marker"), |scene, node, _| {
+                let mut painter = Painter::new(scene);
+                painter.marker_element(node, vertex, is_start, width, paints);
+                self.out.append(&mut painter.out);
+            });
+            return;
+        }
+        if let Some((node, _)) = scene.refer(from, address, "marker") {
+            self.marker_element(node, vertex, is_start, width, paints);
+        }
+    }
+
+    fn marker_element(&mut self, node: NodeId, vertex: &Vertex, is_start: bool, width: f32, paints: &Paints) {
+        let (scene, view) = (self.scene, paints.view);
+        let (Some(element), Some(style)) = (scene.svg(node), scene.styles.get(&node)) else { return };
         let size = |name, basis| scene.length(element, style, name, basis).unwrap_or(3.0);
         let area = [size("markerWidth", view.viewport[0]), size("markerHeight", view.viewport[1])];
         let Some(viewport) = scene.fitted(element, [0.0, 0.0, area[0], area[1]]) else { return };

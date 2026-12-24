@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
-use crate::heap::{Elements, PropertyKey, Slots};
+use crate::heap::{ArrayIterator, Elements, IterationKind, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
 use crate::value::unpack;
@@ -22,7 +22,7 @@ pub(super) enum Flow {
     /// Calls the function below `count` arguments on the stack.
     Call {
         count: usize,
-        new_target: Value,
+        new_target: Packed,
     },
     TailCall(usize),
     /// Looks at the topmost frame again.
@@ -106,9 +106,9 @@ impl Vm {
                     self.last_thrown = None;
                     return Ok(Unwound::Caught);
                 }
-                self.heap.recent.push(value);
+                self.heap.recent.push(value.into());
             }
-            let (coroutine, returns_promise) = (frame.coroutine, frame.returns_promise);
+            let coroutine = frame.coroutine;
             // What counts is where it was thrown, not who passes it on.
             if let Error::Exception(value) = error
                 && self.last_thrown.replace(value) != Some(value)
@@ -117,10 +117,10 @@ impl Vm {
                 self.thrown_at = Some((Rc::clone(&frame.code), frame.pc.saturating_sub(1)));
             }
             self.stack.truncate(frame.base - 2);
-            self.realm = frame.caller_realm;
-            self.frames.pop();
+            self.realm = frame.caller_realm as u32;
+            self.frames.leave();
             if let Some(coroutine) = coroutine {
-                match self.finish_coroutine(coroutine, Err(error), returns_promise) {
+                match self.finish_coroutine(coroutine, Err(error)) {
                     Ok(value) => return Ok(Unwound::Value(value)),
                     Err(next) => error = next,
                 }
@@ -130,7 +130,7 @@ impl Vm {
 
     /// Runs the topmost frame until the number of frames is back at `depth`.
     /// With `pending`, it starts by throwing that.
-    pub(crate) fn run(&mut self, depth: usize, mut pending: Option<Error>) -> JsResult {
+    pub(crate) fn run(&mut self, depth: usize, mut pending: Option<Error>) -> JsResult<Packed> {
         let recent = self.heap.recent.len();
         if depth == 0 {
             (self.was_muted, self.last_thrown, self.thrown_at) = (false, None, None);
@@ -141,13 +141,13 @@ impl Vm {
                     Unwound::Caught => {}
                     Unwound::Value(value) => {
                         if self.frames.len() <= depth {
-                            return Ok(value);
+                            return Ok(value.into());
                         }
                         self.push(value);
                     }
                 }
             }
-            let Some(frame) = self.frames.last() else { return Ok(Value::Undefined) };
+            let Some(frame) = self.frames.last() else { return Ok(Packed::UNDEFINED) };
             let code = Rc::clone(&frame.code);
             let mut pc = frame.pc;
             let base = frame.base;
@@ -157,7 +157,7 @@ impl Vm {
                 () => {
                     match self.frames.last_mut() {
                         Some(frame) => frame,
-                        None => return Ok(Value::Undefined),
+                        None => return Ok(Packed::UNDEFINED),
                     }
                 };
             }
@@ -177,11 +177,11 @@ impl Vm {
             // Gives the result of a finished or suspended frame to whoever called it.
             macro_rules! deliver {
                 ($value:expr) => {{
-                    let value = $value;
+                    let value: Packed = $value.into();
                     if self.frames.len() <= depth {
                         return Ok(value);
                     }
-                    self.push(value);
+                    self.stack.push(value);
                     continue 'frame;
                 }};
             }
@@ -200,7 +200,7 @@ impl Vm {
             macro_rules! begin_call {
                 ($count:expr, $new_target:expr) => {{
                     match check!(self.begin_call($count, $new_target)) {
-                        Some(value) => self.push(value),
+                        Some(value) => self.stack.push(value),
                         None => continue 'frame,
                     }
                 }};
@@ -211,14 +211,14 @@ impl Vm {
                     let count = $count;
                     if self.leave_for_tail_call(count) {
                         // The frame on top is that of the caller now.
-                        match self.begin_call(count, Value::Undefined) {
+                        match self.begin_call(count, Packed::UNDEFINED) {
                             Ok(Some(value)) => deliver!(value),
                             Ok(None) => {}
                             Err(error) => pending = Some(error),
                         }
                         continue 'frame;
                     }
-                    begin_call!(count, Value::Undefined);
+                    begin_call!(count, Packed::UNDEFINED);
                     continue 'frame;
                 }};
             }
@@ -249,7 +249,7 @@ impl Vm {
                 ($count:expr, $new_target:expr) => {{
                     match check!(self.begin_call($count, $new_target)) {
                         Some(value) => {
-                            self.push(value);
+                            self.stack.push(value);
                             self.stack.resize(end, Packed::UNDEFINED);
                         }
                         None => continue 'frame,
@@ -273,7 +273,10 @@ impl Vm {
                         (Some(a), Some(b)) if !matches!($op, BinaryOp::In | BinaryOp::InstanceOf) => {
                             compute_numbers($op, a, b)
                         }
-                        _ => check!(self.binary($op, left.get(), right.get())).into(),
+                        _ => match self.compare_directly($op, left, right) {
+                            Some(result) => Packed::bool(result),
+                            None => check!(self.binary($op, left.get(), right.get())).into(),
+                        },
                     };
                     set!($to, result);
                 }};
@@ -286,7 +289,10 @@ impl Vm {
                         _ => match $op {
                             BinaryOp::StrictEq => self.packed_equal(left, right),
                             BinaryOp::StrictNe => !self.packed_equal(left, right),
-                            op => check!(self.binary(op, left.get(), right.get())) == Value::TRUE,
+                            op => match self.compare_directly(op, left, right) {
+                                Some(holds) => holds,
+                                None => check!(self.binary(op, left.get(), right.get())) == Value::TRUE,
+                            },
                         },
                     };
                     take_jump!(holds == $when);
@@ -477,15 +483,15 @@ impl Vm {
                         let count = usize::from(count);
                         self.stack.truncate(base + usize::from(callee) + count);
                         safe_point!();
-                        call_at!(count, Value::Undefined);
+                        call_at!(count, Packed::UNDEFINED);
                     }
                     Op::NewAt { callee, count } => {
-                        let function = get!(callee).get();
+                        let function = get!(callee);
                         let count = usize::from(count);
                         self.stack.truncate(base + usize::from(callee) + count);
                         safe_point!();
-                        if !self.is_constructor(function) {
-                            let what = self.describe(function);
+                        if !self.is_constructor(function.get()) {
+                            let what = self.describe(function.get());
                             check!(self.throw_type::<()>(&format!("{what} is not a constructor")));
                         }
                         call_at!(count, function);
@@ -499,9 +505,8 @@ impl Vm {
                     Op::ReturnRegister(value) => {
                         let mut value = get!(value);
                         let frame = frame!();
-                        let (coroutine, returns_promise) = (frame.coroutine, frame.returns_promise);
-                        let (is_construct, caller_realm) = (frame.is_construct, frame.caller_realm);
-                        if is_construct {
+                        let (coroutine, caller_realm) = (frame.coroutine, frame.caller_realm);
+                        if frame.is_construct() {
                             if value.as_object().is_none() {
                                 value = self.stack[base - 1];
                             }
@@ -510,13 +515,13 @@ impl Vm {
                                 code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
                             }
                         }
-                        self.realm = caller_realm;
+                        self.realm = caller_realm as u32;
                         self.stack.truncate(base - 2);
-                        self.frames.pop();
+                        self.frames.leave();
                         if let Some(coroutine) = coroutine {
                             let value = value.get();
-                            self.heap.recent.push(value);
-                            match self.finish_coroutine(coroutine, Ok(value), returns_promise) {
+                            self.heap.recent.push(value.into());
+                            match self.finish_coroutine(coroutine, Ok(value)) {
                                 Ok(value) => deliver!(value),
                                 Err(error) => {
                                     pending = Some(error);
@@ -525,7 +530,7 @@ impl Vm {
                             }
                         }
                         if self.frames.len() <= depth {
-                            return Ok(value.get());
+                            return Ok(value);
                         }
                         self.stack.push(value);
                         continue 'frame;
@@ -657,11 +662,15 @@ impl Vm {
                         jump_if!(op, when, get!(left), constant!(constant));
                     }
                     Op::Step { slot, to } => {
-                        let value = check!(self.step_iterator(base + usize::from(slot)));
-                        if let Some(value) = value {
-                            set!(to, value.into());
+                        let at = base + usize::from(slot);
+                        let value = match self.step_array(at) {
+                            Some(value) => value,
+                            None => check!(self.step_iterator(at)).map_or(Packed::EMPTY, Packed::new),
+                        };
+                        if !value.is_empty() {
+                            set!(to, value);
                         }
-                        take_jump!(value.is_none());
+                        take_jump!(value.is_empty());
                     }
 
                     // Everything else works on the real stack.
@@ -684,7 +693,7 @@ impl Vm {
                         }
                         Flow::Resume => continue 'frame,
                         Flow::Deliver(value) => deliver!(value),
-                        Flow::Stop => return Ok(Value::Undefined),
+                        Flow::Stop => return Ok(Packed::UNDEFINED),
                     },
                 }
             }
@@ -715,7 +724,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn is_truthy(&self, value: Packed) -> bool {
+    pub(crate) fn is_truthy(&self, value: Packed) -> bool {
         match value {
             Packed::TRUE => true,
             Packed::FALSE | Packed::UNDEFINED | Packed::NULL => false,
@@ -969,7 +978,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    fn fast_element(&mut self, object: Packed, index: u32) -> Option<Packed> {
+    pub(crate) fn fast_element(&mut self, object: Packed, index: u32) -> Option<Packed> {
         let id = object.as_object()?;
         let object = &self.heap.objects[id];
         match (&object.kind, &object.elements) {
@@ -1125,6 +1134,34 @@ impl Vm {
         self.stack[at] = Packed::new(record.iterator);
         self.stack[at + 1] = Packed::new(record.next);
         self.stack[at + 2] = Packed::new(Value::FALSE);
+    }
+
+    /// The next element of an ordinary array, whose iterator is at `at` on the
+    /// stack. Empty at the end, and `None` if the iterator has to be asked.
+    #[inline]
+    fn step_array(&mut self, at: usize) -> Option<Packed> {
+        let [iterator, next, is_done] = [self.stack[at], self.stack[at + 1], self.stack[at + 2]];
+        if is_done != Packed::FALSE || next != Packed::object(self.intrinsics().array_iterator_next) {
+            return None;
+        }
+        let iterator = iterator.as_object()?;
+        let Kind::ArrayIterator(state) = &self.heap[iterator].kind else { return None };
+        let ArrayIterator { target: Some(target), index, kind: IterationKind::Values } = **state else {
+            return None;
+        };
+        let array = &self.heap[target];
+        let (Kind::Array { length, .. }, Elements::Dense(values, _)) = (&array.kind, &array.elements) else {
+            return None;
+        };
+        // The iterator ends itself.
+        if index >= u64::from(*length) {
+            return None;
+        }
+        let value = values.get(index as usize).copied().filter(|value| !value.is_empty())?;
+        if let Kind::ArrayIterator(state) = &mut self.heap[iterator].kind {
+            state.index += 1;
+        }
+        Some(value)
     }
 
     /// Advances the iterator in the three stack slots from `at`.

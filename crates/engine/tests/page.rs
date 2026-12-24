@@ -1288,6 +1288,26 @@ fn round_corners_let_the_mouse_through() {
 }
 
 #[test]
+fn focus_that_scripts_move_shows_only_without_the_mouse() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<style>body { margin: 0 } * { height: 20px }</style><button id=a></button><div id=c></div>
+        <div id=b tabindex=0></div>";
+    let moves = "a.focus(); document.activeElement.blur(); b.focus(); b.matches(':focus-visible')";
+    page.load_html(html, None);
+    assert_eq!(page.evaluate(moves).unwrap(), "true");
+    for (y, shows) in [(5.0, "false"), (195.0, "true")] {
+        page.load_html(html, None);
+        page.mouse_pressed(5.0, y, 0, Modifiers::default());
+        page.mouse_released(5.0, y, 0, Modifiers::default());
+        assert_eq!(page.evaluate(moves).unwrap(), shows, "{y}");
+    }
+    page.load_html(html, None);
+    page.mouse_pressed(5.0, 5.0, 0, Modifiers::default());
+    page.key_pressed(&Key { key: "x".into(), ..Key::default() });
+    assert_eq!(page.evaluate(moves).unwrap(), "true");
+}
+
+#[test]
 fn corners_rounder_than_there_is_room_can_be_clicked() {
     let mut page = Page::new(200.0, 200.0);
     for radius in ["9999px", "1e30px", "50% / 20px", "20px"] {
@@ -2014,4 +2034,19 @@ fn frames_of_the_same_origin_have_the_encoding_of_the_page() {
         page.evaluate("window.seen?.toSorted().join()").as_deref() == Ok("UTF-8,windows-1252")
     });
     assert_eq!(page.evaluate("window.seen?.toSorted().join()").as_deref(), Ok("UTF-8,windows-1252"));
+}
+
+#[test]
+fn what_scrolling_leads_to_does_not_wait() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<div style='height: 900px'></div><script>onscroll = () => setTimeout(() => {
+        document.title = 'heard' })</script>";
+    page.load_html(html, None);
+    page.wait();
+    page.evaluate("scrollTo(0, 50); ''").unwrap();
+    let start = std::time::Instant::now();
+    page.wait();
+    assert_eq!(page.evaluate("document.title").unwrap(), "heard");
+    // Pages that nothing wakes are given up on after a minute.
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
 }

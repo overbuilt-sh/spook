@@ -962,6 +962,12 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     let anonymous = Rc::new(anonymous);
     let mut blocks = Vec::new();
     let mut run = Vec::new();
+    // Spaces alone are never an item, not even where `white-space` keeps them:
+    // <https://drafts.csswg.org/css-flexbox/#flex-items>
+    let matters = |item: &InlineItem| match item {
+        InlineItem::Text { text, .. } if holds_items(parent.display) => !is_blank(text),
+        item => matters(item),
+    };
     let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>| {
         let run = std::mem::take(run);
         // One without lines can still be the first or last box, which is where
@@ -1019,9 +1025,12 @@ fn has_edges(style: &ComputedStyle) -> bool {
 
 /// Whether text is more than spaces that collapse.
 fn is_solid(text: &str, style: &ComputedStyle) -> bool {
-    !text.is_empty()
-        && (!style.white_space.collapses_spaces()
-            || !text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
+    !text.is_empty() && (!style.white_space.collapses_spaces() || !is_blank(text))
+}
+
+/// Whether text is nothing but what `white-space` is about.
+fn is_blank(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// Whether inline content has any line with a height:

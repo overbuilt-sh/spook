@@ -9,6 +9,7 @@ use spook_bindings::{
     BlobLoader, Connect, Home, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
 };
 use spook_graphics::Bitmap;
+use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
 use spook_net::{
     CacheMode, Control, Credentials, Error, Event, EventStream, Load, Loading, Loads, Mode, Place, Request,
@@ -40,6 +41,8 @@ pub struct Session {
     pub sheets: Rc<ParsedSheets>,
     /// What the host lets its own pages show, by name.
     pub pictures: GivenPictures,
+    /// Where the sound of pages goes, if anyone can hear it.
+    pub mixer: RefCell<Option<Arc<Mixer>>>,
     /// The `sessionStorage` of every page.
     pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
     /// Where to reach the pages.
@@ -59,6 +62,7 @@ impl Session {
             storage: RefCell::default(),
             sheets: Rc::default(),
             pictures: Rc::default(),
+            mixer: RefCell::default(),
             tabs: RefCell::default(),
             posts: RefCell::default(),
             saved: RefCell::default(),

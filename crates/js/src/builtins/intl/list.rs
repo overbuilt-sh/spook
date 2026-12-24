@@ -66,13 +66,13 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn this_format(vm: &mut Vm, call: &Call) -> JsResult<Rc<ListFormat>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::ListFormat(format) => Some(format),
         _ => None,
     });
     match found {
         Some(format) => Ok(format),
-        None => vm.wrong_receiver("Intl.ListFormat.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.ListFormat.prototype method", call.this()),
     }
 }
 

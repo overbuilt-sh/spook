@@ -1,5 +1,6 @@
 use super::*;
-use crate::pages::{Pages, State, services};
+use crate::pages::{Pages, State, Whose, services};
+use crate::spaces::FIRST;
 use spook_engine::{Context, Modifiers, Notice, Visit};
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -30,8 +31,12 @@ fn titled(pages: &Pages, tab: TabId, title: &str) {
 }
 
 fn open(pages: &Pages, title: &str) -> TabId {
+    open_in(pages, title, FIRST, false)
+}
+
+fn open_in(pages: &Pages, title: &str, space: SpaceId, is_private: bool) -> TabId {
     let tab = pages::next_id();
-    pages.send(Order::Open { tab, is_private: false, history: None });
+    pages.send(Order::Open { tab, space, is_private, history: None });
     let url = Url::parse(&format!("data:text/html,<title>{title}</title>")).unwrap();
     pages.send(Order::Navigate(tab, url, 1));
     titled(pages, tab, title);
@@ -40,7 +45,7 @@ fn open(pages: &Pages, title: &str) -> TabId {
 
 #[test]
 fn tabs_come_back_after_their_process_broke() {
-    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let tabs = [open(&pages, "one"), open(&pages, "two")];
     let first = pages.process_of(tabs[0]).unwrap();
     pages.kill();
@@ -119,7 +124,7 @@ fn files_and_the_web_are_in_different_processes() {
     std::fs::write(&path, html).unwrap();
     let file = Url::from_file_path(&path).unwrap();
 
-    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let beside = open(&pages, "beside");
     let (tab, pane) = (open(&pages, "first"), pages::next_id());
     pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
@@ -166,13 +171,163 @@ fn files_and_the_web_are_in_different_processes() {
 
 #[test]
 fn private_tabs_have_their_own_process() {
-    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let usual = open(&pages, "usual");
     let private = pages::next_id();
-    pages.send(Order::Open { tab: private, is_private: true, history: None });
+    pages.send(Order::Open { tab: private, space: FIRST, is_private: true, history: None });
     assert_ne!(pages.process_of(private).unwrap(), pages.process_of(usual).unwrap());
     pages.send(Order::Close(private));
     assert_eq!(pages.count(), 1);
+}
+
+/// Nor with private tabs, whatever pages open and wherever tabs go.
+#[test]
+fn spaces_never_share_a_process() {
+    let path = std::env::temp_dir().join(format!("spook-spaces-{}.html", std::process::id()));
+    std::fs::write(&path, "<title>file</title>").unwrap();
+    let file = Url::from_file_path(&path).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+    let opens = "opens</title><script>onclick = () => window.open('data:text/html,<title>new</title>')\
+        </script><title>";
+    let mut tabs = Vec::new();
+    for (space, is_private) in [(FIRST, false), (4, false), (9, false), (4, true), (FIRST, true)] {
+        pages.open_space(space, None);
+        let whose = if is_private { Whose::Private } else { Whose::Space(space) };
+        let (tab, pane) = (open_in(&pages, "one", space, is_private), pages::next_id());
+        let url = Url::parse(&format!("data:text/html,<title>{opens}</title>")).unwrap();
+        pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        pages.send(Order::Navigate(tab, url, 2));
+        titled(&pages, tab, "opens");
+        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default()));
+        pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default()));
+        let opened =
+            |news| if let News::Opened { opener, tab, .. } = news { Some((opener, tab)) } else { None };
+        let (opener, new) = wait_for(&pages, opened);
+        assert_eq!(opener, tab);
+        assert_eq!(pages.process_of(new), pages.process_of(tab));
+        let other = open_in(&pages, "two", space, is_private);
+        pages.send(Order::Navigate(other, file.clone(), 2));
+        titled(&pages, other, "file");
+        tabs.extend([(whose, false, tab), (whose, false, new), (whose, true, other)]);
+    }
+    // All of them are still where they were.
+    let mut served: HashMap<u64, HashSet<(Whose, bool)>> = HashMap::new();
+    for (whose, is_files, tab) in tabs {
+        served.entry(pages.process_of(tab).unwrap()).or_default().insert((whose, is_files));
+    }
+    assert_eq!((served.len(), pages.count()), (8, 8));
+    assert!(served.values().all(|whose| whose.len() == 1), "{served:?}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Whoever deletes the files of a space has to know that nothing has them open.
+#[test]
+fn spaces_are_closed_once_nothing_uses_them() {
+    let directory = std::env::temp_dir().join(format!("spook-closed-{}", std::process::id()));
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+    pages.open_space(3, Some(&directory));
+    let (stays, _) = (open(&pages, "stays"), open_in(&pages, "goes", 3, false));
+    let private = open_in(&pages, "private", 3, true);
+    assert!(!services(Some(&directory)).browser.keeps_data());
+    pages.close_space(3);
+    wait_for(&pages, |news| matches!(news, News::SpaceClosed(3)).then_some(()));
+    assert!(services(Some(&directory)).browser.keeps_data());
+    assert!(pages.process_of(stays).is_some() && pages.process_of(private).is_some());
+    assert_eq!(pages.count(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// What a page has just stored is there after its process ended.
+#[test]
+fn processes_write_everything_before_they_end() {
+    let directory = std::env::temp_dir().join(format!("spook-written-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let html = "<title>wait</title><script>
+        const request = indexedDB.open('db');
+        request.onupgradeneeded = () => request.result.createObjectStore('all');
+        request.onsuccess = () => {
+            const all = request.result.transaction('all', 'readwrite').objectStore('all');
+            all.get(1).onsuccess = event => {
+                const known = [event.target.result, localStorage.known].join();
+                all.put(location.search, 1).onsuccess = () => {
+                    localStorage.known = location.search;
+                    document.title = known;
+                };
+            };
+        };</script>";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let web = format!("http://localhost:{}/", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = io::Write::write_all(
+                &mut stream,
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{html}",
+                    html.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+    pages.open_space(5, Some(&directory));
+    // The process of a space that is not in front ends with its last tab.
+    let stays = open(&pages, "stays");
+    pages.send(Order::Show(1, Some(stays)));
+    for (now, known) in [("?a", ","), ("?b", "?a,?a"), ("?c", "?b,?b")] {
+        let tab = pages::next_id();
+        pages.send(Order::Open { tab, space: 5, is_private: false, history: None });
+        pages.send(Order::Navigate(tab, Url::parse(&format!("{web}{now}")).unwrap(), 1));
+        titled(&pages, tab, known);
+        pages.send(Order::Close(tab));
+        assert_eq!(pages.count(), 1);
+        // The next one would only find what is written.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    drop(pages);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Processes have no sound card, and films go by what the browser plays.
+#[test]
+fn films_are_heard() {
+    let film = include_bytes!("../../../../crates/media/tests/flash-vp9-opus.webm");
+    let path = std::env::temp_dir().join(format!("spook-heard-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("film.webm"), film).unwrap();
+    let html = "<title>film</title><body><video src=film.webm></video><script>
+        const film = document.querySelector('video');
+        onclick = () => film.play().catch(error => document.title = error);
+        film.onended = () => document.title = 'ended';</script>";
+    std::fs::write(path.join("film.html"), html).unwrap();
+
+    let (sender, begins) = channel();
+    let mixer = Arc::new(Mixer::new(move || _ = sender.send(())));
+    let pages = Pages::start(Arc::new(|| {}), services(None), Some(mixer.clone())).unwrap();
+    let (tab, pane) = (open(&pages, "one"), pages::next_id());
+    pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
+    pages.send(Order::Show(pane, Some(tab)));
+    pages.send(Order::Navigate(tab, Url::from_file_path(path.join("film.html")).unwrap(), 2));
+    titled(&pages, tab, "film");
+    assert!(mixer.is_silent());
+    pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default()));
+    pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default()));
+    begins.recv_timeout(LIMIT).unwrap();
+    let (start, mut at, mut heard) = (Instant::now(), Duration::ZERO, 0);
+    // As a sound card does it, until nothing plays any more.
+    while !mixer.is_silent() {
+        assert!(start.elapsed() < LIMIT);
+        let mut moments = [[0.0; 2]; 480];
+        mixer.mix_into(&mut moments, start + at);
+        heard += moments.iter().filter(|moment| moment[0].abs() > 0.01).count();
+        at += Duration::from_millis(10);
+        std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
+    }
+    assert!(heard > 1000, "{heard}");
+    titled(&pages, tab, "ended");
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 type Said = mpsc::Receiver<(ToPages, Vec<Handle>)>;
@@ -192,7 +347,7 @@ fn pages_have_all_fonts() {
     page.run_until(LIMIT, &mut |page| !page.title().is_empty());
 
     assert!(page.title().len() > 40, "{}", page.title());
-    let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
     let tab = open(&pages, "first");
     let mut url = Url::parse("data:text/html,").unwrap();
     url.set_path(&format!("text/html,{}", html.replace('%', "%25").replace('#', "%23")));
@@ -205,13 +360,18 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
     let ((say, said), (events, inbox)) = (channel(), channel());
     let child = Command::new("true").spawn().unwrap();
     let file = Url::parse("file:///home/seen.html").unwrap();
-    let tabs = [(1, HashSet::new()), (2, [file].into())].into();
+    let terms = Terms { space: FIRST, is_private: false };
+    let tab = |files| Tab { files, terms };
+    let tabs = [(1, tab(HashSet::new())), (2, tab([file].into()))].into();
     let known = Known { tabs, panes: [7].into(), ..Known::default() };
+    let voice = Voice(Arc::new(Mutex::new(Some(say))));
     let ear = Ear {
         number: 3,
-        group: Group { is_private: false, is_files: false },
+        group: Group { whose: Whose::Space(FIRST), is_files: false },
         services: services(None),
-        voice: Voice(Arc::new(Mutex::new(Some(say)))),
+        sound: asks_for_sound(&voice),
+        speakers: None,
+        voice,
         child: Arc::new(Mutex::new(child)),
         known: Arc::new(Mutex::new(known)),
         events,
@@ -237,6 +397,7 @@ fn pages_that_lie_are_found_out() {
     assert_eq!(broken([opened(own), opened(own)]), "a tab has the number of another one");
     assert_eq!(broken([FromPages::Hello(VERSION)]), "it started already");
     let url = Url::parse("https://example.org/a").unwrap();
+    assert_eq!(broken([FromPages::Sound(vec![[0.0; 2]], false)]), "nobody asked for so much sound");
     let file = |id| FromPages::Download { tab: 1, id, file: Ok((url.clone(), "a".into(), None)) };
     assert_eq!(broken([file(1), file(1)]), "there are too many downloads");
 }
@@ -348,7 +509,7 @@ fn only_the_user_gives_permissions() {
 
     let all = Power::ALL.map(|power| (power.name().to_owned(), true));
     let agreed = [(site.origin().ascii_serialization(), all.into())].into();
-    lock(&ear.known).agreed.note(false, agreed);
+    lock(&ear.known).agreed.note(Whose::Space(FIRST), agreed);
     ear.hear(seeks(&url("https://example.com/"), 3)).unwrap();
     assert!(matches!(said.try_recv(), Ok((ToPages::Place(3, place), _)) if place == no));
     ear.hear(shows(5)).unwrap();
@@ -370,6 +531,39 @@ fn only_the_user_gives_permissions() {
     assert!(!one.is_wanted() && other.is_wanted());
     lock(&ear.known).forget(1);
     assert!(!other.is_wanted());
+}
+
+/// What the user said in one space says nothing about others.
+#[test]
+fn permissions_go_by_where_a_tab_is_from() {
+    let (mut ear, said, inbox) = ear();
+    let site = Url::parse("https://example.org/a").unwrap();
+    let says = |is_fine| -> crate::powers::Said {
+        let all = Power::ALL.map(|power| (power.name().to_owned(), is_fine));
+        [(site.origin().ascii_serialization(), all.into())].into()
+    };
+    let mut known = lock(&ear.known);
+    known.agreed = Agreed::new(vec![Permission::Location]);
+    known.agreed.note(Whose::Space(5), says(true));
+    for (tab, space, is_private) in [(11, 5, true), (12, 6, true), (13, 6, false)] {
+        known.tabs.insert(tab, Tab { files: HashSet::new(), terms: Terms { space, is_private } });
+    }
+    drop(known);
+    let seeks = |tab| FromPages::Seeks { tab, url: site.clone(), id: tab, is_exact: false, after: 0.0 };
+    let opened = (3 << NUMBERS) + 7;
+    ear.hear(FromPages::News(News::Opened { opener: 12, tab: opened, is_in_front: true })).unwrap();
+    inbox.try_recv().unwrap();
+    for tab in [12, 13, opened] {
+        ear.hear(seeks(tab)).unwrap();
+        assert!(matches!(said.try_recv(), Ok((ToPages::Place(_, Err(NoPlace::Denied)), _))), "{tab}");
+    }
+    ear.hear(seeks(11)).unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::Seeks(11, _)))));
+    // What was said in private windows comes first there.
+    lock(&ear.known).agreed.note(Whose::Private, says(false));
+    lock(&ear.known).seekers.clear();
+    ear.hear(seeks(11)).unwrap();
+    assert!(matches!(said.try_iter().last(), Some((ToPages::Place(11, Err(NoPlace::Denied)), _))));
 }
 
 /// What a page without a site may do is not written down.

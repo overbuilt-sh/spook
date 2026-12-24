@@ -1,8 +1,9 @@
 //! What sites may only do if the user agrees, and what waits for that.
 
+use crate::pages::{SpaceId, Whose};
 use serde::{Deserialize, Serialize};
 use spook_engine::{Permission, Permit, Tell, TellPermit, Url};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Power {
@@ -59,27 +60,35 @@ impl From<Permission> for Power {
     }
 }
 
+/// By whose answers a tab goes. Tabs that a page opens go by those of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terms {
+    /// Where it is, or was opened from if it is private.
+    pub space: SpaceId,
+    pub is_private: bool,
+}
+
 /// What pages of a process may do. The browser goes by its own, as a page may
 /// have changed the other one.
 #[derive(Default)]
 pub struct Agreed {
     /// What the system can do for a page.
     can: Vec<Permission>,
-    /// In usual windows, and in private ones, if there are any here.
-    said: [Said; 2],
+    /// Only of those that tabs of the process go by.
+    said: HashMap<Whose, Said>,
 }
 
 impl Agreed {
     pub fn new(can: Vec<Permission>) -> Self {
-        Self { can, said: Default::default() }
+        Self { can, said: HashMap::new() }
     }
 
-    pub fn note(&mut self, is_private: bool, said: Said) {
-        self.said[usize::from(is_private)] = said;
+    pub fn note(&mut self, whose: Whose, said: Said) {
+        self.said.insert(whose, said);
     }
 
     /// What the system cannot do is not asked about.
-    pub fn permit(&self, permission: Permission, url: &Url) -> Permit {
+    pub fn permit(&self, terms: Terms, permission: Permission, url: &Url) -> Permit {
         let power = Power::from(permission);
         // The answer is only kept for sites that can be told apart.
         let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
@@ -87,8 +96,9 @@ impl Agreed {
             return Permit::Denied;
         }
         // Nothing of private windows is written down, but the rest counts there.
-        let [usual, private] = &self.said;
-        match power.of(private, url).or_else(|| power.of(usual, url)) {
+        let of = |whose| power.of(self.said.get(&whose)?, url);
+        let private = terms.is_private.then(|| of(Whose::Private)).flatten();
+        match private.or_else(|| of(Whose::Space(terms.space))) {
             Some(true) => Permit::Granted,
             Some(false) => Permit::Denied,
             None => Permit::Ask,

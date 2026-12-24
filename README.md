@@ -45,7 +45,8 @@ From our own runners on 23 and 24 December 2026. They are not directly comparabl
 
 ## Try it
 
-You need [Rust](https://rustup.rs). CI builds and tests on macOS and Linux.
+You need [Rust](https://rustup.rs). CI builds and tests on macOS and Linux. Linux also needs the headers of ALSA for
+sound, which are in `libasound2-dev` on Debian and Ubuntu.
 
 ```sh
 git clone https://github.com/overbuilt-sh/spook
@@ -63,7 +64,8 @@ On macOS, `sh apps/browser/macos/bundle.sh` makes an application of it, at `targ
 Mac only. Move it to Applications to choose it as the default browser in System Settings.
 
 Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, Shift and `T` to reopen a tab, `R` to
-reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs.
+reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cmd, Option and an arrow (Ctrl, Alt and
+`PageUp` or `PageDown` elsewhere) go to the next space or the one before.
 
 ## How it fits together
 
@@ -99,6 +101,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Motion:** CSS animations and transitions, Web Animations from scripts, SVG animation
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, SVG shapes, 2D canvas, and images
   that fit the screen (`srcset`, `<picture>`) and load when they are near
+- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, with sound in time, from scripts and by themselves
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
@@ -109,17 +112,17 @@ The browser keeps cookies and site data in the system's directory for applicatio
   compression, service workers, URL patterns
 - **Policies:** CSP with reports, sandboxes, Trusted Types, referrers, mixed content, HSTS, subresource integrity,
   cross-origin isolation, and private networks out of reach of public sites
-- **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
-  restart; search from the address field and in pages, history, bookmarks, downloads, uploads, zoom, the source of
-  pages, printing and saving as PDF, and settings; light and dark, for pages too; pages have to ask before they read
-  the clipboard, and on macOS before they see where the user is or show notifications;
-  text is selected with the mouse or the keyboard, to copy it or search for it; and input methods work, as for
-  Japanese, Chinese and accents
+- **Browser:** windows, private windows, spaces that each have their own tabs, logins, history and bookmarks, tabs that
+  can be moved, pinned and reopened, and tabs and logins that survive a restart; search from the address field and in
+  pages, history, bookmarks, downloads, uploads, zoom, the source of pages, printing and saving as PDF, and settings;
+  light and dark, for pages too; pages have to ask before they read the clipboard, and on macOS before they see where
+  the user is or show notifications; text is selected with the mouse or the keyboard, to copy it or search for it; and
+  input methods work, as for Japanese, Chinese and accents
 
 ## Not yet
 
-Smooth scrolling and scroll snapping, audio and video, extensions, and a process for each
-site. Much of this is being built right now.
+Smooth scrolling and scroll snapping, streamed video as on YouTube, MP4 and MP3, controls for films, extensions, and a
+process for each site. Protected films (DRM) are not planned. Much of this is being built right now.
 
 ## Working on Spook
 

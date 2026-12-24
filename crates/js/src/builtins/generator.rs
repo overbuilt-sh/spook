@@ -33,15 +33,15 @@ pub(super) fn set_up(vm: &mut Vm) {
         &[
             ("next", 1, |vm, call| {
                 let value = call.arg(vm, 0);
-                vm.enqueue_async_generator(call.this, Completion::Normal(value))
+                vm.enqueue_async_generator(call.this(), Completion::Normal(value))
             }),
             ("return", 1, |vm, call| {
                 let value = call.arg(vm, 0);
-                vm.enqueue_async_generator(call.this, Completion::Return(value))
+                vm.enqueue_async_generator(call.this(), Completion::Return(value))
             }),
             ("throw", 1, |vm, call| {
                 let value = call.arg(vm, 0);
-                vm.enqueue_async_generator(call.this, Completion::Throw(value))
+                vm.enqueue_async_generator(call.this(), Completion::Throw(value))
             }),
         ],
     );
@@ -80,7 +80,7 @@ fn link(vm: &mut Vm, functions: ObjectId, generators: ObjectId) {
 
 fn resume(vm: &mut Vm, call: &Call, completion: fn(Value) -> Completion) -> JsResult {
     let value = call.arg(vm, 0);
-    match call.this {
+    match call.this() {
         Value::Object(id) if vm.coroutine(id).is_some_and(|c| c.kind == CoroutineKind::Generator) => {
             vm.resume_generator(id, completion(value))
         }
@@ -127,11 +127,11 @@ fn async_dispose(vm: &mut Vm, call: &Call) -> JsResult {
     let capability = vm.new_capability(constructor.into())?;
     let result = (|| {
         let name = vm.names.return_;
-        let method = vm.get_method(call.this, name)?;
+        let method = vm.get_method(call.this(), name)?;
         if method.is_undefined() {
             return vm.call(capability.resolve, Value::Undefined, &[Value::Undefined]);
         }
-        let result = vm.call(method, call.this, &[])?;
+        let result = vm.call(method, call.this(), &[])?;
         let promise = vm.promise_resolve(constructor, result)?;
         let on_fulfilled = vm.new_closure(|_, _| Ok(Value::Undefined), 1, Vec::new());
         let reaction =
@@ -144,7 +144,7 @@ fn async_dispose(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn begin(vm: &mut Vm, call: &Call) -> JsResult<(IteratorRecord, Capability)> {
-    let record = match call.this {
+    let record = match call.this() {
         Value::Object(id) => match vm.heap[id].kind {
             Kind::AsyncFromSyncIterator { iterator, next } => {
                 Some(IteratorRecord { iterator: iterator.get(), next: next.get() })
@@ -153,7 +153,7 @@ fn begin(vm: &mut Vm, call: &Call) -> JsResult<(IteratorRecord, Capability)> {
         },
         _ => None,
     };
-    let Some(record) = record else { return vm.wrong_receiver("next", call.this) };
+    let Some(record) = record else { return vm.wrong_receiver("next", call.this()) };
     let constructor = vm.intrinsics().promise.into();
     Ok((record, vm.new_capability(constructor)?))
 }

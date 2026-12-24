@@ -209,10 +209,7 @@ impl Painter<'_, '_> {
             let color = style.svg.color(P::FloodColor, style.color);
             faded(color, style.svg.number(P::FloodOpacity).unwrap_or(1.0))
         };
-        let deviation = |default: f32| {
-            let deviation = pair("stdDeviation", default);
-            if deviation.iter().any(|n| *n < 0.0) { [0.0; 2] } else { units.scale(deviation) }
-        };
+        let deviation = |default: f32| units.scale(pair("stdDeviation", default).map(|n| n.max(0.0)));
         Some(match element.name.as_str() {
             "feBlend" => Effect::Blend(blend_mode(word("mode"))),
             "feColorMatrix" => {

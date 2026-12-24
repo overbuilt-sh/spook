@@ -1,0 +1,237 @@
+//! The frames of a track that are there, as Media Source Extensions keep them:
+//! <https://w3c.github.io/media-source/#track-buffers>
+
+use crate::{Coded, Nanos, SECOND};
+use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
+
+/// From when until when.
+pub type Range = [Nanos; 2];
+
+/// Frames are not further apart than this if something is just rounded.
+const ROUNDING: Nanos = SECOND / 100;
+
+#[derive(Default)]
+pub struct Buffer {
+    /// By when they are decoded.
+    frames: BTreeMap<Nanos, Coded>,
+    ranges: Vec<Range>,
+    bytes: usize,
+    /// The longest frame.
+    longest: Nanos,
+    group: Option<Group>,
+    /// Whether frames are thrown away until decoding can start.
+    needs_key: bool,
+}
+
+/// Frames that came one after the other.
+struct Group {
+    order: Nanos,
+    duration: Nanos,
+    /// Where the last of them ends.
+    end: Nanos,
+}
+
+impl Buffer {
+    pub fn ranges(&self) -> &[Range] {
+        &self.ranges
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// How far apart frames can be and still follow each other.
+    fn gap(&self) -> Nanos {
+        self.longest.max(ROUNDING)
+    }
+
+    /// The range with this time in it, or one that starts right after.
+    pub fn range_at(&self, time: Nanos) -> Option<Range> {
+        let next = self.ranges.partition_point(|[_, end]| *end <= time);
+        // Files often start a little later than at zero.
+        self.ranges.get(next).copied().filter(|[start, _]| *start <= time.saturating_add(self.gap()))
+    }
+
+    /// What comes next is not related to what came before.
+    pub fn start_group(&mut self) {
+        self.group = None;
+        self.needs_key = true;
+    }
+
+    /// Adds a frame, in place of those at the same time:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
+    pub fn add(&mut self, mut frame: Coded) {
+        let is_apart = |group: &Group| {
+            frame.order < group.order || frame.order - group.order > (2 * group.duration).max(SECOND / 5)
+        };
+        if self.group.as_ref().is_some_and(is_apart) {
+            self.start_group();
+        }
+        if self.needs_key && !frame.is_key {
+            return;
+        }
+        self.needs_key = false;
+        let end = frame.time.saturating_add(frame.duration);
+        let from = match &self.group {
+            Some(group) if group.end > frame.time => None,
+            Some(group) => Some(group.end),
+            None => Some(frame.time),
+        };
+        if let Some(from) = from.filter(|_| self.ranges.last().is_some_and(|[_, last]| *last > frame.time)) {
+            self.remove(from, end);
+        }
+        if let Some(group) = &self.group {
+            // Frames that are not shown can have the time of the next one.
+            frame.order = frame.order.max(group.order + 1);
+        }
+        let last = self.group.as_ref().map_or(end, |group| group.end);
+        self.group = Some(Group { order: frame.order, duration: frame.duration, end: last.max(end) });
+        self.longest = self.longest.max(frame.duration.min(SECOND));
+        self.widen([frame.time, end]);
+        self.bytes += frame.data.len();
+        if let Some(old) = self.frames.insert(frame.order, frame) {
+            self.bytes -= old.data.len();
+        }
+    }
+
+    fn widen(&mut self, [start, end]: Range) {
+        let gap = self.gap();
+        let first = self.ranges.partition_point(|range| range[1].saturating_add(gap) < start);
+        let after = self.ranges.partition_point(|range| range[0] <= end.saturating_add(gap));
+        if first < after {
+            let whole = [self.ranges[first][0].min(start), self.ranges[after - 1][1].max(end)];
+            self.ranges.splice(first..after, [whole]);
+        } else {
+            self.ranges.insert(first, [start, end]);
+        }
+    }
+
+    /// Takes frames out, and those that cannot be decoded without them:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-removal>
+    pub fn remove(&mut self, from: Nanos, until: Nanos) {
+        // Pictures can be shown in another order than that of decoding, but not
+        // far from it.
+        let near = self.gap() + SECOND;
+        let around = from.saturating_sub(near)..until.saturating_add(near);
+        let is_in = |frame: &Coded| (from..until).contains(&frame.time);
+        let mut gone: Vec<Nanos> =
+            self.frames.range(around).filter(|(_, frame)| is_in(frame)).map(|(order, _)| *order).collect();
+        let Some(last) = gone.last().copied() else { return };
+        let after = self.frames.range((Excluded(last), Unbounded));
+        gone.extend(after.take_while(|(_, frame)| !frame.is_key).map(|(order, _)| *order));
+        for order in gone {
+            if let Some(frame) = self.frames.remove(&order) {
+                self.bytes -= frame.data.len();
+            }
+        }
+        self.ranges.clear();
+        let mut times: Vec<_> = self.frames.values().map(|frame| [frame.time, frame.duration]).collect();
+        times.sort_unstable();
+        times.into_iter().for_each(|[time, duration]| self.widen([time, time.saturating_add(duration)]));
+    }
+
+    /// The frame to start decoding with, to be right at some time.
+    pub fn key_before(&self, time: Nanos) -> Option<&Coded> {
+        let range = self.range_at(time)?;
+        let key = self.frames.range(..=time).rev().map(|(_, frame)| frame).find(|frame| frame.is_key);
+        key.filter(|key| key.time >= range[0])
+            .or_else(|| self.frames.range(range[0]..).next().map(|(_, f)| f))
+    }
+
+    /// The frame to decode after another one, unless something is missing in
+    /// between.
+    pub fn after(&self, order: Nanos, time: Nanos) -> Option<&Coded> {
+        let (_, frame) = self.frames.range((Excluded(order), Unbounded)).next()?;
+        let range = self.range_at(time);
+        (range.is_some_and(|[start, end]| (start..=end).contains(&frame.time))).then_some(frame)
+    }
+
+    /// The last frame between two others that decoding can start with.
+    pub fn last_key(&self, after: Nanos, until: Nanos) -> Option<&Coded> {
+        if after >= until {
+            return None;
+        }
+        let between = self.frames.range((Excluded(after), std::ops::Bound::Included(until)));
+        between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key)
+    }
+
+    /// When the last frame ends.
+    pub fn end(&self) -> Nanos {
+        self.ranges.last().map_or(0, |[_, end]| *end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Nanos = SECOND / 1000;
+
+    fn frame(time: i64, is_key: bool, name: u8) -> Coded {
+        let time = time * MS;
+        Coded {
+            track: Default::default(),
+            time,
+            order: time,
+            duration: 40 * MS,
+            is_key,
+            discard: 0,
+            data: [name].into(),
+        }
+    }
+
+    fn names(buffer: &Buffer) -> String {
+        buffer.frames.values().map(|frame| char::from(frame.data[0])).collect()
+    }
+
+    fn filled(times: impl IntoIterator<Item = i64>, name: u8) -> Buffer {
+        let mut buffer = Buffer::default();
+        times.into_iter().for_each(|at| buffer.add(frame(at, at % 160 == 0, name)));
+        buffer
+    }
+
+    #[test]
+    fn frames_that_follow_each_other_are_one_range() {
+        // Rounded to thirds of what they should be.
+        let buffer = filled([0, 40, 81, 120, 159], b'a');
+        assert_eq!(buffer.ranges(), [[0, 199 * MS]]);
+        assert_eq!(buffer.bytes(), 5);
+        let buffer = filled([0, 40, 80, 800, 840, 880], b'a');
+        assert_eq!(buffer.ranges(), [[0, 120 * MS], [800 * MS, 920 * MS]]);
+        assert_eq!(buffer.range_at(300 * MS), None);
+        assert_eq!(buffer.key_before(850 * MS).unwrap().time, 800 * MS);
+        assert_eq!(buffer.after(40 * MS, 40 * MS).unwrap().time, 80 * MS);
+        assert_eq!(buffer.after(80 * MS, 80 * MS), None);
+    }
+
+    #[test]
+    fn new_frames_replace_old_ones_and_what_needs_them() {
+        let mut buffer = filled((0..480).step_by(40), b'a');
+        buffer.start_group();
+        // This cannot be decoded.
+        buffer.add(frame(120, false, b'x'));
+        for time in [160, 200] {
+            buffer.add(frame(time, time == 160, b'b'));
+        }
+        assert_eq!(names(&buffer), "aaaabbaaaa");
+        assert_eq!(buffer.ranges(), [[0, 240 * MS], [320 * MS, 480 * MS]]);
+        assert_eq!(buffer.bytes(), 10);
+        buffer.remove(0, 100 * MS);
+        assert_eq!(names(&buffer), "bbaaaa");
+    }
+
+    #[test]
+    fn frames_that_are_not_shown_stay() {
+        let mut buffer = Buffer::default();
+        buffer.add(frame(0, true, b'a'));
+        for name in *b"bc" {
+            buffer.add(frame(40, false, name));
+        }
+        assert_eq!(names(&buffer), "abc");
+    }
+}

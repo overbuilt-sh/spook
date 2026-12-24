@@ -467,8 +467,9 @@ impl Styles {
         styles
     }
 
-    /// The styles of an element and those in it as if it was inside of one with
-    /// another style. Which rules match stays the same.
+    /// The styles of an element and those in it as if it was at the top of a
+    /// tree of its own, inside of an element with another style:
+    /// <https://svgwg.org/svg2-draft/struct.html#UseStyleInheritance>
     pub fn instance(
         &self,
         document: &Document,
@@ -480,7 +481,7 @@ impl Styles {
         let (Some(engine), Some(viewport)) = (&self.engine, self.viewport) else { return styles };
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
-            document: &Tree::with(document, known),
+            document: &Tree::with(document, known).alone(node),
             container: None,
             viewport,
             active: &self.active,
@@ -494,8 +495,7 @@ impl Styles {
         let mut open = vec![(node, parent.clone())];
         while let Some((id, parent)) = open.pop() {
             let (Some(element), Some(facts)) = (document.element(id), self.facts_of(id)) else { continue };
-            let known = self.map.entry(id).map(|entry| entry.matches.clone());
-            let matches = known.unwrap_or_else(|| engine.find(&context, id, element, facts).into());
+            let matches = engine.find(&context, id, element, facts).into();
             let (style, base) = engine.compute(&context, id, &matches, &parent, top.map(|top| &**top));
             open.extend(document.flat_children(id).map(|child| (child, style.clone())));
             styles.insert(Entry { node: id, style, base, matches });
@@ -514,7 +514,7 @@ impl Styles {
     ) -> Option<Rc<ComputedStyle>> {
         let mut instead = Vec::new();
         if let Some((name, value)) = value {
-            super::presentation::property(name, value, &mut instead);
+            super::presentation::property(name, value, false, &mut instead);
             if instead.is_empty() {
                 return None;
             }

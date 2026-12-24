@@ -14,7 +14,7 @@ pub fn constructor(vm: &mut Vm, machine: &Machine) -> ObjectId {
     machine.prototypes.borrow_mut().insert(vm.current_realm(), prototype);
     vm.define_function(prototype, "type", 0, |vm, call| {
         let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
-        let Some(func) = func_of(vm, call.this) else {
+        let Some(func) = func_of(vm, call.this()) else {
             return vm.throw_type("This is not a function of WebAssembly");
         };
         let ty = world.wasm.store.borrow().func_type(func).clone();

@@ -26,7 +26,8 @@ use hyper::{Method, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
 use pool::{Arriving, Connection, Pool};
 use spook_policy::Space;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use url::Url;
@@ -74,7 +75,12 @@ pub struct Answer {
 #[derive(Clone, Default)]
 pub struct Transport {
     pool: Arc<Pool>,
+    /// Which servers a WebSocket is connecting to.
+    turns: Arc<Mutex<Turns>>,
 }
+
+/// By host and port.
+type Turns = HashMap<(String, u16), Weak<tokio::sync::Mutex<()>>>;
 
 impl Transport {
     /// Opens a connection that a request will likely need, within `reach`.
@@ -85,6 +91,20 @@ impl Transport {
                 pool.open_early(key);
             }
         });
+    }
+
+    /// What a WebSocket has to hold while it connects to a server.
+    /// <https://www.rfc-editor.org/rfc/rfc6455#section-4.1>
+    pub fn turn(&self, url: &Url) -> Arc<tokio::sync::Mutex<()>> {
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let server = (host, url.port_or_known_default().unwrap_or_default());
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        turns.get(&server).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let turn = Arc::default();
+            turns.insert(server, Arc::downgrade(&turn));
+            turn
+        })
     }
 
     /// Fails unless a server is in this part of the network.

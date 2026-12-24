@@ -842,6 +842,24 @@ pub trait Embedder {
     /// Says what a `<canvas>` shows from now on.
     fn show_surface(&self, _node: NodeId, _surface: &crate::SharedSurface) {}
 
+    /// Says what a `<video>` shows from now on, and how large that is.
+    fn show_film(&self, _node: NodeId, _film: Option<(spook_media::Screen, [u32; 2])>) {}
+
+    /// Whether nobody can see the page.
+    fn is_hidden(&self) -> bool {
+        false
+    }
+
+    /// Has a sound heard, or not anymore. Returns whether it is.
+    fn play_sound(&self, _sound: &spook_media::Sound, _is_on: bool) -> bool {
+        false
+    }
+
+    /// Whether pages may make sound before the user does something.
+    fn may_start_sound(&self) -> bool {
+        true
+    }
+
     /// Says that something was drawn on a surface.
     fn surface_changed(&self) {}
 

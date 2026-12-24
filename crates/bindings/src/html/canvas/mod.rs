@@ -209,7 +209,7 @@ fn refuse_placeholder(cx: &mut Cx) -> JsResult<()> {
     }
 }
 
-pub fn set_side(cx: &mut Cx, name: &str) -> JsResult {
+pub fn set_side(cx: &mut Cx, name: &'static str) -> JsResult {
     refuse_placeholder(cx)?;
     let default = if name == "width" { 300 } else { 150 };
     crate::html::reflect::set(cx, name, crate::webidl::Reflect::ULong(default))
@@ -316,8 +316,11 @@ pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> 
                 is_clean: is_shared,
             }));
         }
-        // Without support for videos there is never a frame.
-        Some((_, name)) if name == "video" => return Ok(None),
+        Some((node, name)) if name == "video" => {
+            let Some((frame, is_clean)) = super::media::frame(cx, node) else { return Ok(None) };
+            let picture = Picture::from_rgba(frame.width as u32, frame.height as u32, &frame.rgba());
+            return Ok(picture.map(|picture| Source::new(picture, is_clean)));
+        }
         _ => return cx.type_error("The argument is not a picture"),
     }
     let Some(backing) = backing_of(cx, value).filter(|backing| !backing.size().contains(&0)) else {

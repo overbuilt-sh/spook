@@ -1,6 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
 pub mod activation;
+pub mod assist;
 pub mod autofocus;
 pub mod broadcast;
 pub mod canvas;
@@ -103,10 +104,14 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_connected(cx, node),
-        "video" => loads::poster_changed(cx, node),
         "iframe" | "frame" => navigable::connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
+        "audio" => media::connected(cx, node),
+        "video" => {
+            loads::poster_changed(cx, node);
+            media::connected(cx, node);
+        }
         _ => {}
     }
 }
@@ -131,6 +136,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
         "link" | "style" => cx.view_of(node).sheets_changed(),
         "iframe" | "frame" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
+        "audio" | "video" => media::disconnected(cx, node),
         _ => {}
     }
     overlays::popover::removed(cx, node);
@@ -154,6 +160,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
             }
         }
         "style" => loads::style_changed(cx, node),
+        "audio" | "video" => media::children_changed(cx, node),
         _ => {}
     }
     shadow::content_changed(cx, node, None);
@@ -204,8 +211,15 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
                 loads::offers_changed(cx, picture, node);
             }
         }
-        ("video", "poster") => loads::poster_changed(cx, node),
-        ("img" | "iframe" | "video", "loading") => loads::hurry(cx, node),
+        ("audio" | "video", _) => {
+            match name {
+                "poster" if element == "video" => loads::poster_changed(cx, node),
+                "loading" if element == "video" => loads::hurry(cx, node),
+                _ => {}
+            }
+            media::attribute_changed(cx, node, name, new);
+        }
+        ("img" | "iframe", "loading") => loads::hurry(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("iframe" | "frame", "name") => {
             if let Some(navigable) = cx.world.navigable_in(node) {

@@ -207,7 +207,7 @@ impl Vm {
     /// The realm a function belongs to.
     pub fn realm_of(&self, function: Value) -> Option<u32> {
         match &self.heap[function.as_object()?].kind {
-            Kind::Closure(closure) => Some(closure.realm),
+            Kind::Closure { realm, .. } | Kind::Method { realm, .. } => Some(*realm),
             Kind::Native(native) => Some(native.realm),
             Kind::Bound(bound) => self.realm_of(bound.target.into()),
             Kind::Proxy(proxy) => self.realm_of(proxy.parts?.0.into()),

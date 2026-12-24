@@ -16,6 +16,7 @@ pub mod panel;
 pub mod screens;
 pub mod settings;
 pub mod sheet;
+pub mod spaces;
 pub mod start;
 pub mod strip;
 pub mod suggestions;
@@ -41,6 +42,7 @@ pub mod icons {
     pub const DOWN: &str = "M4 6.2L8 10.2l4-4";
     pub const UP: &str = "M4 9.8L8 5.8l4 4";
     pub const RELOAD: &str = "M12.8 8a4.8 4.8 0 1 1-1.5-3.5M12.9 2.4v2.7h-2.7";
+    pub const CHECK: &str = "M3.6 8.4l3 3 5.8-6.6";
     pub const DOTS: &str = "M3.5 8h.01M8 8h.01M12.5 8h.01";
     pub const LOCK: &str = "M5.2 7V5.4a2.8 2.8 0 0 1 5.6 0V7M4.6 7h6.8a.9.9 0 0 1 .9.9v4a.9.9 0 0 1-.9.9H4.6a.9.9 0 0 1-.9-.9v-4a.9.9 0 0 1 .9-.9z";
     pub const WARNING: &str = "M8 2.8l5.7 10H2.3zM8 6.6v2.8M8 11.2h.01";

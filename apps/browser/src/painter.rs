@@ -184,6 +184,15 @@ impl Easel {
 
     /// When the page has taken too long for something.
     fn due(&self) -> Option<Instant> {
+        self.next_turn().into_iter().chain(self.next_picture()).min()
+    }
+
+    /// When a film shows something else.
+    fn next_picture(&self) -> Option<Instant> {
+        self.shot.as_ref()?.scene.moment.next_picture(Instant::now())
+    }
+
+    fn next_turn(&self) -> Option<Instant> {
         let known = self.guess.as_ref().map_or(0, |guess| guess.until);
         self.shot.as_ref()?.ahead.as_ref()?;
         let next = self.turns.iter().find(|turn| turn.id > known)?;
@@ -286,10 +295,12 @@ impl Painter {
         if !easel.has_room() {
             return;
         }
-        if easel.due().is_some_and(|due| due <= Instant::now()) {
+        if easel.next_turn().is_some_and(|due| due <= Instant::now()) {
             easel.guess();
         }
         let is_moved = easel.guess.as_ref().is_some_and(|guess| !guess.is_shown);
+        let plays = easel.shot.as_mut().is_some_and(|shot| shot.scene.moment.play(Instant::now()));
+        let is_moved = is_moved || plays;
         let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved) else { return };
         if std::mem::take(&mut easel.is_new) {
             // These only fail once nobody is left to tell.
@@ -319,13 +330,16 @@ impl Painter {
             Some(old) => rasterizer.redraw(&old.scene, &shot.scene, pixels, width, height, shot.scale),
             None => rasterizer.draw(&shot.scene, pixels, width, height, shot.scale),
         };
+        let start = Instant::now();
         let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
+        crate::trace::drew(start, self.rasterizer.drawn());
         let is_heavy = shot.scene.weight() > HEAVY;
         if !is_broken && !is_heavy {
             let (scene, scale) = (shot.scene.clone(), shot.scale);
             easel.painted = Some(Painted { scene, scale, size: (width, height) });
         }
-        if is_broken || shot.ahead.is_none() || is_heavy {
+        let has_films = shot.scene.moment.has_films();
+        if is_broken || !has_films && (shot.ahead.is_none() || is_heavy) {
             easel.shot = None;
         }
         if is_broken {

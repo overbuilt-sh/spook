@@ -4,6 +4,7 @@
 use super::borders::{self, Line};
 use super::columns::Track;
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
+use spook_css::columns::Breaks;
 use spook_css::{BorderStyle, Color, ComputedStyle, Display, Edges, Float, Overflow, Position, Size};
 use spook_css::{Clear, LengthPercentage};
 use spook_dom::{Document, Namespace, NodeId};
@@ -263,6 +264,9 @@ fn split_style(style: &mut Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     (inner.z_index, inner.opacity, inner.clip) = (None, 1.0, None);
     (inner.transform, inner.isolated, inner.is_item) = (None, false, false);
     inner.will_change = initial.will_change;
+    // Breaks are about both together.
+    let Breaks { before, after, inside, .. } = initial.breaks;
+    inner.breaks = Breaks { before, after, inside, ..inner.breaks };
     inner.display = Display::Table;
     outer.into()
 }

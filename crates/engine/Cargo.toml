@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+spook-accessibility.workspace = true
 spook-animation.workspace = true
 spook-bindings.workspace = true
 spook-css.workspace = true
@@ -22,6 +23,7 @@ spook-encoding.workspace = true
 spook-html.workspace = true
 spook-js.workspace = true
 spook-layout.workspace = true
+spook-media.workspace = true
 spook-net.workspace = true
 spook-svg.workspace = true
 spook-text.workspace = true

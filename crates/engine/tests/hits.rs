@@ -1,0 +1,319 @@
+//! What the mouse can hit has to be what is drawn.
+
+use spook_engine::Page;
+
+const SIZE: [u32; 2] = [200, 160];
+
+/// Draws a page whose element `t` is red, and nothing else, and says where the
+/// mouse finds something else than what is drawn.
+fn differences(css: &str, body: &str, scroll: &str) -> Vec<String> {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0; font: 20px/20px sans-serif }} #t {{ background: red;
+        color: transparent }} {css}</style>{body}"
+    );
+    page.load_html(&html, None);
+    page.wait();
+    page.evaluate(&format!("{scroll};''")).unwrap();
+    page.wait();
+    let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];
+    assert!(page.render(&mut pixels, SIZE[0], SIZE[1], 1.0));
+    let color = |x: u32, y: u32| {
+        let at = ((y * SIZE[0] + x) * 4) as usize;
+        [pixels[at], pixels[at + 1], pixels[at + 2]]
+    };
+    let (mut wrong, mut red) = (Vec::new(), 0);
+    for y in 1..SIZE[1] - 1 {
+        // Some points of each line are enough, others than in the line above.
+        for x in (1 + y * 4 % 11..SIZE[0] - 1).step_by(11) {
+            // Edges are up to rounding.
+            let own = color(x, y);
+            let is_edge = (y - 1..=y + 1).any(|b| (x - 1..=x + 1).any(|a| color(a, b) != own));
+            if is_edge {
+                continue;
+            }
+            let is_drawn = own == [255, 0, 0];
+            red += u32::from(is_drawn);
+            let is_hit = page.element_id_at(x as f32 + 0.5, y as f32 + 0.5).as_deref() == Some("t");
+            if is_drawn != is_hit {
+                wrong.push(format!("{x},{y} is {own:?}, hit: {is_hit}"));
+            }
+        }
+    }
+    assert!(red > 5, "nothing is red with {css} {body}");
+    wrong
+}
+
+#[track_caller]
+fn check(cases: &[(&str, &str)]) {
+    let mut failed = String::new();
+    for (css, body) in cases {
+        let wrong = differences(css, body, "");
+        if !wrong.is_empty() {
+            failed +=
+                &format!("{css} {body}\n    {} points, as {:?}\n", wrong.len(), &wrong[..wrong.len().min(3)]);
+        }
+    }
+    assert!(failed.is_empty(), "\n{failed}");
+}
+
+const BOX: &str = "<div id=t></div>";
+
+#[test]
+fn round_corners() {
+    let radii = [
+        "9999px",
+        "1e30px",
+        "50%",
+        "50% / 20%",
+        "30% 70% 70% 30% / 30% 30% 70% 70%",
+        "80px 20px / 10px 60px",
+        // Only one side is too short for these.
+        "10px 10px 10px 10px / 100px 10px 10px 100px",
+        "150px 40px 5px 5px / 20px",
+        "0 0 200px 0",
+        "40px 0 / 0 40px",
+        "9999px 0 0 9999px",
+    ];
+    let css = radii.map(|radii| format!("#t {{ width: 150px; height: 70px; border-radius: {radii} }}"));
+    check(&css.each_ref().map(|css| (css.as_str(), BOX)));
+    let css = radii.map(|radii| format!("#t {{ margin: 9px; border: solid red; border-width: 20px 3px 0 30px; width: 90px; height: 40px; border-radius: {radii} }}"));
+    check(&css.each_ref().map(|css| (css.as_str(), BOX)));
+}
+
+#[test]
+fn clips_in_clips() {
+    let nested = "<div class=a><div class=b><div id=t></div></div></div>";
+    check(&[
+        ("div { overflow: hidden } .a { width: 150px; height: 100px; border-radius: 9999px } #t { height: 300px }", nested),
+        (
+            "div { overflow: hidden } .a { width: 150px; height: 100px; border-radius: 50% / 20% }
+            .b { margin: 20px 0 0 30px; height: 150px; border-radius: 80px 0 } #t { height: 300px }",
+            nested,
+        ),
+        (
+            ".a { overflow: hidden; width: 90px; height: 90px; border: 15px solid blue; border-radius: 100px }
+            .b { overflow: clip; border-radius: 30px; margin: 10px } #t { height: 300px }",
+            nested,
+        ),
+        // One axis stays open.
+        (".a { overflow-x: clip; width: 90px; height: 40px; border-radius: 40px } #t { width: 300px; height: 100px }", nested),
+        // This one is not in the clip.
+        (".a { overflow: hidden; width: 90px; height: 40px } #t { position: absolute; width: 120px; height: 90px }", nested),
+        (".a { overflow: hidden; position: relative; width: 90px; height: 40px } #t { position: absolute; width: 120px; height: 90px }", nested),
+        (".a { contain: paint; width: 90px; height: 40px; border-radius: 20px } #t { width: 120px; height: 90px }", nested),
+        ("#t { position: absolute; width: 90px; height: 90px; clip: rect(10px, 60px, 50px, 20px) }", BOX),
+        (".a { overflow: hidden; width: 100px; height: 60px; border-radius: 30px; transform: rotate(20deg) translate(30px, 20px) } #t { height: 90px; border-radius: 9999px }", nested),
+    ]);
+}
+
+#[test]
+fn clip_paths() {
+    let css = [
+        "inset(10px 20px 5px 30px)",
+        "inset(10px round 9999px)",
+        "inset(0 round 60px 10px / 20px)",
+        "circle(30px at 50px 40px)",
+        "ellipse(50% 30%)",
+        "polygon(0 0, 100% 50%, 0 100%)",
+        "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 30px 20px, 90px 20px, 90px 50px, 30px 50px, 30px 20px)",
+        "path('M 10 10 Q 100 0 90 70 Z')",
+        "border-box",
+        "padding-box",
+        "content-box",
+        "url(#c)",
+    ]
+    .map(|path| format!("#t {{ width: 120px; height: 60px; margin: 10px; padding: 9px; border: 6px solid red; border-radius: 40px; clip-path: {path} }}"));
+    let body = "<div id=t></div><svg width=0 height=0 style='position: absolute'><clipPath id=c><circle cx=50 cy=40 r=30 /></clipPath></svg>";
+    check(&css.each_ref().map(|css| (css.as_str(), body)));
+}
+
+#[test]
+fn transforms() {
+    let own = [
+        "transform: rotate(30deg)",
+        "transform: scale(0.5, 1.5)",
+        "transform: skewX(20deg); border-radius: 9999px",
+        "rotate: 45deg; scale: 0.7; translate: 10px 20px",
+        "transform: rotate(90deg); transform-origin: 30px 40px",
+        "transform: scale(-1, 1) translateX(20px); clip-path: polygon(0 0, 100% 50%, 0 100%)",
+        "transform: perspective(200px) rotateX(40deg)",
+        "zoom: 1.5",
+        "offset-path: path('M 90 70 L 160 120'); offset-distance: 30%",
+        "position: relative; left: 30px; top: 20px; opacity: 0.999",
+        "filter: hue-rotate(0deg); margin: 9px",
+        "will-change: transform; border-radius: 9999px",
+    ];
+    let css = own.map(|css| format!("#t {{ width: 90px; height: 60px; margin: 30px; {css} }}"));
+    check(&css.each_ref().map(|css| (css.as_str(), BOX)));
+    let nested = "<div class=a><div class=b><div id=t></div></div></div>";
+    check(&[
+        (
+            ".a { transform: rotate(20deg) } .b { transform: scale(0.8) translate(20px, 9px); overflow: hidden; height: 60px } #t { width: 90px; height: 90px; rotate: -45deg }",
+            nested,
+        ),
+        (
+            ".a { transform: translate(20px, 30px) } #t { position: fixed; top: 10px; left: 20px; width: 90px; height: 60px }",
+            nested,
+        ),
+        (".a { zoom: 0.5 } .b { zoom: 3 } #t { width: 60px; height: 40px; border-radius: 9999px }", nested),
+        (
+            ".a { perspective: 200px } #t { width: 90px; height: 90px; margin: 20px; transform: rotateY(50deg) }",
+            nested,
+        ),
+        (
+            "#t { width: 60px; height: 40px; margin: 40px; writing-mode: vertical-rl; border-radius: 30px 0 }",
+            BOX,
+        ),
+    ]);
+}
+
+#[test]
+fn scrolled_boxes() {
+    let tall = "<div class=a><div class=b><div id=t></div><p></p></div></div><p></p>";
+    let base = "p { margin: 0; width: 900px; height: 900px } .a { overflow: auto; width: 120px; height: 90px; margin: 10px;
+        scrollbar-width: none }";
+    let all = [
+        (
+            "#t { width: 70px; height: 80px; border-radius: 9999px }",
+            "scrollTo(5, 6); a.scrollTop = 30; a.scrollLeft = 20",
+        ),
+        (
+            ".a { transform: rotate(10deg) } #t { width: 70px; height: 80px }",
+            "scrollTo(5, 6); a.scrollTop = 30",
+        ),
+        ("#t { position: sticky; top: 20px; width: 70px; height: 30px }", "a.scrollTop = 200"),
+        (
+            "#t { position: sticky; top: 20px; width: 70px; height: 30px; transform: rotate(10deg) }",
+            "a.scrollTop = 200",
+        ),
+        ("#t { position: fixed; top: 50px; left: 90px; width: 70px; height: 60px }", "scrollTo(40, 300)"),
+        (
+            "#t { position: fixed; top: 50px; left: 90px; width: 70px; height: 60px; transform: rotate(30deg) }",
+            "scrollTo(40, 300)",
+        ),
+        (
+            ".b { position: fixed; top: 9px; left: 90px; width: 70px; height: 90px; overflow: hidden; border-radius: 30px } #t { height: 60px; margin-top: 60px }",
+            "scrollTo(40, 300); b.scrollTop = 50",
+        ),
+        (
+            ".a { will-change: transform } #t { position: fixed; top: 20px; left: 30px; width: 170px; height: 60px }",
+            "scrollTo(0, 9); a.scrollTop = 7",
+        ),
+        (
+            ".a { position: relative } .b { overflow: auto; height: 60px; clip-path: inset(5px round 30px) } #t { height: 300px }",
+            "a.scrollTop = 20; b.scrollTop = 70",
+        ),
+        (
+            "html { zoom: 1.5 } #t { position: fixed; top: 20px; left: 30px; width: 70px; height: 60px }",
+            "scrollTo(0, 90)",
+        ),
+    ];
+    let mut failed = String::new();
+    for (css, scroll) in all {
+        let scroll = format!("const [a, b] = ['.a', '.b'].map(s => document.querySelector(s)); {scroll}");
+        let wrong = differences(&format!("{base} {css}"), tall, &scroll);
+        if !wrong.is_empty() {
+            failed += &format!("{css}\n    {} points, as {:?}\n", wrong.len(), &wrong[..wrong.len().min(3)]);
+        }
+    }
+    assert!(failed.is_empty(), "\n{failed}");
+}
+
+#[test]
+fn boxes_in_pieces() {
+    let words = "<div class=a>aaaa <span id=t>bbbb cccc dddd eeee ffff gggg</span> hhhh</div>";
+    // Text can be hit beyond the corners of its box, so these have none.
+    let pieces = "<div class=a><div id=t></div></div>";
+    check(&[
+        (".a { width: 120px; line-height: 40px }", words),
+        (".a { width: 120px; line-height: 40px } #t { position: relative; left: 20px; top: 9px }", words),
+        (".a { width: 120px; line-height: 40px; writing-mode: vertical-rl }", words),
+        (
+            ".a { width: 120px } #t { display: inline-block; width: 60px; height: 50px; border-radius: 50% }",
+            pieces,
+        ),
+        (".a { columns: 3; column-gap: 20px; height: 60px } #t { height: 150px }", pieces),
+        (
+            ".a { columns: 2; column-gap: 20px; height: 90px } #t { height: 150px; border-radius: 30px }",
+            pieces,
+        ),
+        (
+            ".a { columns: 2; column-gap: 20px; height: 90px } #t { height: 150px; border-radius: 9999px }",
+            pieces,
+        ),
+        (
+            ".a { columns: 2; column-gap: 20px; height: 90px }
+            #t { height: 150px; border-radius: 30px; box-decoration-break: clone }",
+            pieces,
+        ),
+    ]);
+}
+
+#[test]
+fn what_is_on_top() {
+    let two = "<div id=t></div><div class=b></div>";
+    let table = "<table><tr><td>a<td id=t>b<tr><td>c<td>d</table>";
+    check(&[
+        (
+            "#t { width: 90px; height: 90px } .b { margin: -50px 0 0 40px; width: 90px; height: 90px; background: blue }",
+            two,
+        ),
+        (
+            "#t { width: 90px; height: 90px; position: relative } .b { margin: -50px 0 0 40px; width: 90px; height: 90px; background: blue }",
+            two,
+        ),
+        (
+            "#t { width: 90px; height: 90px } .b { margin: -50px 0 0 40px; width: 90px; height: 90px; background: blue; border-radius: 9999px }",
+            two,
+        ),
+        (
+            "#t { width: 90px; height: 90px } .b { position: absolute; top: 20px; left: 20px; width: 90px; height: 90px; background: blue; clip-path: circle(20px) }",
+            two,
+        ),
+        (
+            "#t { width: 90px; height: 90px } .b { position: relative; z-index: -1; margin: -50px 0 0 40px; width: 90px; height: 90px; background: blue }",
+            two,
+        ),
+        (
+            "#t { width: 90px; height: 90px; float: left } .b { width: 150px; height: 60px; background: blue }",
+            two,
+        ),
+        ("#t { width: 90px; height: 90px } .b { position: absolute; inset: 0; pointer-events: none }", two),
+        ("#t { width: 90px; height: 90px } .b { position: absolute; inset: 0; visibility: hidden }", two),
+        ("#t { width: 90px; height: 90px } .b { position: absolute; inset: 0; transform: scale(0) }", two),
+        ("td { width: 40px; height: 30px } table { border-collapse: collapse }", table),
+        ("td { width: 40px; height: 30px; border-radius: 15px }", table),
+    ]);
+}
+
+#[test]
+fn frames() {
+    let inside = "<style>body { margin: 0 } #t { width: 90px; height: 70px; margin: 9px; background: red;
+        border-radius: 9999px } p { height: 900px }</style><div id=t></div><p></p>";
+    let body = format!("<iframe srcdoc=\"{inside}\"></iframe><p></p>");
+    let base =
+        "iframe { width: 130px; height: 90px; border: 5px solid blue; padding: 7px } p { height: 900px }";
+    let mut failed = String::new();
+    for css in [
+        "",
+        "iframe { border-radius: 9999px }",
+        "iframe { transform: rotate(20deg) }",
+        "iframe { transform: scale(0.5); transform-origin: 0 0; border-radius: 40px }",
+        "iframe { zoom: 0.7 }",
+        "iframe { position: fixed; top: 20px; left: 30px }",
+        "body { transform: translate(20px, 30px) scale(0.8) }",
+    ] {
+        for scroll in ["", "scrollTo(0, 12)", "frames[0].scrollTo(0, 15)"] {
+            let wrong = differences(&format!("{base} {css}"), &body, scroll);
+            if !wrong.is_empty() {
+                failed += &format!(
+                    "{css} {scroll}\n    {} points, as {:?}\n",
+                    wrong.len(),
+                    &wrong[..wrong.len().min(3)]
+                );
+            }
+        }
+    }
+    assert!(failed.is_empty(), "\n{failed}");
+}

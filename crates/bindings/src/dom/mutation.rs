@@ -193,6 +193,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     };
     super::range::removing(&cx.world, node, parent, index);
     super::traversal::removing(cx, node);
+    crate::html::media::removing(cx, node);
     let removed: Vec<NodeId> = if was_connected {
         cx.world.document.borrow().shadow_including_descendants(node)
     } else {

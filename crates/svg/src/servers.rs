@@ -4,7 +4,7 @@ use crate::matrix::{IDENTITY, Matrix, invert, multiply, translation};
 use crate::measure::Area;
 use crate::paint::Painter;
 use crate::scene::{Scene, View, by_box, fit, href, of_box, view_box};
-use spook_css::svg::{SvgProperty as P, leading_number, transform_attribute};
+use spook_css::svg::{SvgProperty as P, leading_number};
 use spook_css::{Color, ComputedStyle};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
@@ -57,20 +57,16 @@ impl<'a> Chain<'a> {
     }
 
     fn transform(&self, size: [f32; 2]) -> Matrix {
-        // Attributes that are empty count, but not those that are wrong.
-        let own = self.0.iter().find(|(_, element, style)| {
-            let name = if element.name == "pattern" { "patternTransform" } else { "gradientTransform" };
-            style.transform.as_ref().is_some_and(|own| !own.is_none())
-                || element.shown_attr(name).is_some_and(|own| transform_attribute(own).is_some())
-        });
-        let own = own.and_then(|link| link.2.transform.as_ref().filter(|own| !own.is_none()));
+        // Attributes that are empty or wrong do not count.
+        let own = self.0.iter().find_map(|link| link.2.transform.as_ref().filter(|own| !own.is_none()));
         own.map_or(IDENTITY, |own| own.shape_matrix([0.0, 0.0, size[0], size[1]]))
     }
 }
 
 impl Painter<'_, '_> {
     /// What to paint with if a property refers to an element. `None` if there
-    /// is no such element, and nothing inside of that if it does not show.
+    /// is no such element or if it cannot be used, and nothing inside of that
+    /// if it shows nothing.
     pub fn server(
         &mut self,
         from: NodeId,
@@ -78,7 +74,20 @@ impl Painter<'_, '_> {
         area: &dyn Fn() -> Option<Area>,
         viewport: [f32; 2],
     ) -> Option<Option<Brush>> {
-        let node = self.scene.target(from, address)?;
+        match self.scene.target(from, address) {
+            Some(node) => self.serve(node, area, viewport),
+            None => self.scene.with(from, address, None, |scene, node, _| {
+                Painter::new(scene).serve(node, area, viewport)
+            })?,
+        }
+    }
+
+    fn serve(
+        &mut self,
+        node: NodeId,
+        area: &dyn Fn() -> Option<Area>,
+        viewport: [f32; 2],
+    ) -> Option<Option<Brush>> {
         let name = self.scene.svg(node)?.name.as_str();
         if !matches!(name, "linearGradient" | "radialGradient" | "pattern") {
             return None;
@@ -96,14 +105,14 @@ impl Painter<'_, '_> {
             return None;
         }
         if name == "pattern" {
-            return Some(self.pattern(node, &chain, area, viewport));
+            return self.pattern(node, &chain, area, viewport);
         }
         let stops = chain.0.iter().find_map(|link| Some(stops(self.scene, link.0)).filter(|s| !s.is_empty()));
         // Without any stops it is like `none`.
         let Some(stops) = stops else { return Some(None) };
         let is_linear = chain.0[0].2.svg.word(P::ColorInterpolation) == "linearrgb";
         let stops = if is_linear { in_linear_light(stops) } else { stops };
-        Some(gradient(self.scene, name, &chain, stops, area, viewport))
+        Some(Some(gradient(self.scene, name, &chain, stops, area, viewport)?))
     }
 
     fn pattern(
@@ -112,7 +121,7 @@ impl Painter<'_, '_> {
         chain: &Chain,
         area: &dyn Fn() -> Option<Area>,
         viewport: [f32; 2],
-    ) -> Option<Brush> {
+    ) -> Option<Option<Brush>> {
         let boxed = |name: &str, default: bool| {
             chain.with(name).map_or(default, |(element, _)| by_box(element, name, default))
         };
@@ -139,7 +148,7 @@ impl Painter<'_, '_> {
             // Content starts at the corner of the tile.
             None if inner => {
                 let moved = translation(tile[0], tile[1]);
-                (multiply(moved, of_box([0.0, 0.0, bounds[2], bounds[3]])), [1.0; 2])
+                (multiply(moved, of_box([0.0, 0.0, bounds[2], bounds[3]])), viewport)
             }
             None => (translation(tile[0], tile[1]), viewport),
         };
@@ -150,9 +159,12 @@ impl Painter<'_, '_> {
         let view = View { matrix, viewport: inside, styles: self.scene.styles };
         let transform = chain.transform(viewport);
         invert(transform)?;
+        // Nothing shows of what is in itself.
         let items =
-            self.within(node, |painter| painter.apart(|painter| painter.children(content, view, None)))?;
-        Some(Brush::Pattern(ShapePattern { items: items.into(), tile, transform, opacity: 1.0 }.into()))
+            self.within(node, |painter| painter.apart(|painter| painter.children(content, view, None)));
+        Some(items.map(|items| {
+            Brush::Pattern(ShapePattern { items: items.into(), tile, transform, opacity: 1.0 }.into())
+        }))
     }
 }
 
@@ -202,6 +214,10 @@ fn in_linear_light(stops: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
     out
 }
 
+fn is_repeated(chain: &Chain) -> bool {
+    chain.attr("spreadMethod").is_some_and(|spread| matches!(spread.trim(), "reflect" | "repeat"))
+}
+
 fn gradient(
     scene: &Scene,
     name: &str,
@@ -237,6 +253,16 @@ fn gradient(
         GradientShape::Radial(focus, start, center, end)
     };
     let own = chain.transform([width, height]);
+    // Around its middle, it is the same as one that starts there with stops further out.
+    let (shape, stops) = match shape {
+        GradientShape::Radial(focus, start, center, end)
+            if focus == center && start > 0.0 && start < end && !is_repeated(chain) =>
+        {
+            let moved = |(at, color)| ((start + at * (end - start)) / end, color);
+            (GradientShape::Radial(focus, 0.0, center, end), stops.into_iter().map(moved).collect())
+        }
+        shape => (shape, stops),
+    };
     let transform = if boxed { multiply(of_box(bounds), own) } else { own };
     invert(transform)?;
     let spread = match chain.attr("spreadMethod").map(str::trim) {

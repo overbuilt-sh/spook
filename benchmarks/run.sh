@@ -20,7 +20,7 @@ if [ ! -e "$work/installed" ]; then
     sudo wget -qO /etc/apt/sources.list.d/ladybird.sources https://apt.ladybird.org/ladybird-noble.sources
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ladybird xvfb openbox brotli zstd ethtool \
-        libnss3-tools libxcb-cursor0 python3-numpy python3-pil python3-xlib build-essential \
+        libnss3-tools libxcb-cursor0 python3-numpy python3-pil python3-xlib build-essential libasound2-dev \
         fontconfig fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji >/dev/null
     file=helium-$helium-x86_64_linux.tar.xz
     curl -sSfL -o "$work/download/$file" "https://github.com/imputnet/helium-linux/releases/download/$helium/$file"

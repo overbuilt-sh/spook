@@ -209,6 +209,9 @@ impl Cutter {
             None => {
                 let mut whole = fragment.clone();
                 (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
+                // What others keep at the breaks is not a part of this.
+                let kept = self.starts[first + 1..=last].iter().map(|from| self.clones.at(*from));
+                whole.rect.height -= kept.map(|[above, below]| above + below).sum::<f32>();
                 (Some(Rc::new(whole)), 0.0)
             }
         };

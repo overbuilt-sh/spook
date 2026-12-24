@@ -5,21 +5,27 @@
 //! gets [`News`]. All pages are on one thread, as they share fonts and stored
 //! data. See [`crate::process`] for how both sides talk.
 
+use crate::accessible::Act;
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
-use crate::powers::{Agreed, Power, Reply, Said};
+use crate::powers::{Agreed, Power, Reply, Said, Terms};
 use crate::printing::{self, Purpose};
 use crate::process::{Event, Process};
+use crate::spaces::FIRST;
+use crate::trace::Round;
 use serde::{Deserialize, Serialize};
+use spook_engine::accessibility::{Id, Update};
+use spook_engine::media::{Mixer, Moment};
 use spook_engine::{
-    Borders, ChoiceRequest, ChosenFile, Clip, Context, Departure, Dialog, Download, Failure, FileRequest,
-    Finding, Key, Modifiers, MouseCursor, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Picture,
-    Region, Seeker, Services, SignIn, SiteData, TellPermit, Url, Visit, Wish, is_file, is_web, wire,
+    Assist, Borders, ChoiceRequest, ChosenFile, Clip, Context, Departure, Dialog, Download, Failure,
+    FileRequest, Finding, Key, Modifiers, MouseCursor, NodeId, NoticeOrder, Noticed, Page, Permission,
+    Permit, Picture, Region, Seeker, Services, SignIn, SiteData, TellPermit, Url, Visit, Wish, is_file,
+    is_web, wire,
 };
 use spook_ipc::Memory;
 use spook_remote::flow::Piece;
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::rc::Rc;
@@ -29,6 +35,18 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 pub type TabId = u64;
+
+/// One of the sets of tabs that share no data, see [`crate::spaces`].
+pub type SpaceId = u64;
+
+/// Whose cookies, stored data and connections a page has. No two of them ever
+/// share any of that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Whose {
+    Space(SpaceId),
+    /// Private windows have their own, until the last one closes.
+    Private,
+}
 
 /// An id that nothing else has.
 pub fn next_id() -> u64 {
@@ -49,8 +67,14 @@ const PAUSE: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(100);
 /// Pages with deep trees need more than threads usually get.
 pub const STACK: usize = 256 << 20;
+/// How long what serves pages may take to notice that they are gone.
+const LETTING_GO: Duration = Duration::from_secs(2);
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
+/// How long screen readers wait at least before they hear of the next change,
+/// and how much longer than finding out about it takes.
+const READING_PAUSE: Duration = Duration::from_millis(60);
+const READING_SHARE: u32 = 8;
 
 /// Something that the wheel did, or fingers on a trackpad.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -72,9 +96,10 @@ pub enum Wheel {
 
 #[derive(Serialize, Deserialize)]
 pub enum Order {
-    /// Makes a page.
+    /// Makes a page. Private ones only have what the user chose in a space.
     Open {
         tab: TabId,
+        space: SpaceId,
         is_private: bool,
         history: Option<(Vec<Visit>, usize)>,
     },
@@ -87,16 +112,20 @@ pub enum Order {
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
     Area(PaneId, Area),
-    /// How large sites are shown, by [`site_key`], in private tabs or others.
-    Zooms(bool, BTreeMap<String, f32>),
-    /// What sites may do in private tabs or others, by origin and name. What
-    /// counts for others counts in private ones as well.
-    Permits(bool, Said),
+    /// How large sites are shown, by [`site_key`].
+    Zooms(Whose, BTreeMap<String, f32>),
+    /// What sites may do, by origin and name. What counts in a space also does in
+    /// private windows that were opened from it.
+    Permits(Whose, Said),
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     LessMotion(bool),
+    /// Whether something wants to hear [`News::Accessible`].
+    Listen(bool),
+    /// Does something for the user with an element.
+    Assist(TabId, Id, Act),
     Moved(PaneId, f32, f32, Modifiers),
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
@@ -133,14 +162,15 @@ pub enum Order {
     Download(TabId, Url),
     /// Makes a file of the page on paper of this size, see [`News::Printed`].
     Print(TabId, Purpose, [f32; 2]),
-    /// The name and the password that the user has on a server.
-    SignIn(TabId, String, String),
+    /// The name and the password that the user has on the server that asked. The
+    /// pages do not get them.
+    SignIn(TabId, SignIn, String, String),
     /// Asks whether something is lost if the tab closes, see [`News::Objects`].
     AskToClose(TabId),
-    /// Asks what sites have stored, in private windows or others.
-    SiteData(PaneId, bool),
+    /// Asks what sites have stored.
+    SiteData(PaneId, Whose),
     /// Removes what a site stored, or all of them.
-    ForgetSite(bool, Option<String>),
+    ForgetSite(Whose, Option<String>),
     /// What a pane shows is being drawn, so that the next can follow.
     Taken(PaneId),
     /// Drawing a page broke the engine.
@@ -184,6 +214,7 @@ impl Order {
             | Self::AskToClose(tab)
             | Self::Broke(tab)
             | Self::Noticed(tab, ..)
+            | Self::Assist(tab, ..)
             | Self::Wake(tab) => For::Tab(*tab),
             Self::Show(pane, _)
             | Self::Area(pane, _)
@@ -206,6 +237,7 @@ impl Order {
             | Self::Grant(..)
             | Self::PrefersDark(_)
             | Self::LessMotion(_)
+            | Self::Listen(_)
             | Self::ForgetSite(..)
             | Self::Save(_)
             | Self::Quit => For::All,
@@ -222,6 +254,7 @@ impl Order {
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
                 | Self::LessMotion(_)
+                | Self::Listen(_)
                 | Self::Moved(..)
                 | Self::Left(_)
                 | Self::Released(..)
@@ -337,6 +370,9 @@ pub enum News {
     Leaves(TabId, Departure),
     /// All of an [`Order::Save`] is done.
     Saved(u64),
+    /// What screen readers have to know about a page that is shown, or what
+    /// changed about it.
+    Accessible(TabId, Vec<Update>),
     // These are said in another way between the processes. They have to come last,
     // as the others would be counted wrong.
     #[serde(skip)]
@@ -352,6 +388,13 @@ pub enum News {
     /// A file to save, or why there is none.
     #[serde(skip)]
     Download(TabId, Result<Download, String>),
+    // Pages do not know of spaces.
+    /// Nothing uses the files of a space anymore.
+    #[serde(skip)]
+    SpaceClosed(SpaceId),
+    /// What sites store in a space will be forgotten, for this reason.
+    #[serde(skip)]
+    SpaceForgets(SpaceId, String),
 }
 
 /// A file in the format of [`crate::printing`].
@@ -380,6 +423,7 @@ impl News {
             | Self::Printed(tab, ..)
             | Self::Found(tab, _)
             | Self::Leaves(tab, _)
+            | Self::Accessible(tab, _)
             | Self::Objects(tab, _) => Some(*tab),
             Self::Frame(_, frame) => Some(frame.tab),
             Self::Cursor(..)
@@ -389,6 +433,8 @@ impl News {
             | Self::Link(..)
             | Self::Menu(..)
             | Self::SiteData(..)
+            | Self::SpaceClosed(_)
+            | Self::SpaceForgets(..)
             | Self::Saved(_) => None,
         }
     }
@@ -429,6 +475,10 @@ pub enum Told {
     Seeks(TabId, Url, Seeker),
     Download(TabId, Result<Download, String>),
     File(u64, Piece),
+    /// There is something to hear.
+    Plays,
+    /// What comes next of it, and whether that is the end.
+    Sound(Vec<Moment>, bool),
 }
 
 impl From<News> for Told {
@@ -472,38 +522,36 @@ impl State {
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// The window's side.
 /// Pages that share a process. Those with other cookies and stored data never
 /// do, and neither do files of the user and the web.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
-    pub is_private: bool,
+    pub whose: Whose,
     pub is_files: bool,
-}
-
-impl Group {
-    /// Whether it gets to know what sites may do in private windows, or in others.
-    fn hears_permits(self, is_private: bool) -> bool {
-        self.is_private || !is_private
-    }
 }
 
 /// What the browser knows of a tab, to take it to another process.
 struct Held {
     group: Group,
+    /// Where it was opened from, if it is private.
+    space: SpaceId,
     visits: Vec<Visit>,
     current: usize,
 }
 
+/// The window's side.
 pub struct Pages {
-    services: Services,
-    /// For as long as there are private tabs.
-    private: RefCell<Option<Services>>,
+    /// Those of the spaces that were opened, and those of private tabs for as long
+    /// as there are any.
+    services: RefCell<HashMap<Whose, Services>>,
     /// Those that broke are not here, until there is a new tab.
     processes: RefCell<HashMap<Group, Process>>,
     tabs: RefCell<HashMap<TabId, Held>>,
     /// Which tab a pane shows.
     panes: RefCell<HashMap<PaneId, TabId>>,
+    /// The space that was shown last. It keeps a process without any tabs, so that
+    /// the next one opens at once.
+    front: Cell<SpaceId>,
     /// How many processes there were.
     count: Cell<u64>,
     events: Receiver<Event>,
@@ -511,6 +559,7 @@ pub struct Pages {
     /// What came while waiting for something else.
     early: RefCell<VecDeque<News>>,
     settings: RefCell<Settings>,
+    speakers: Option<Arc<Mixer>>,
     /// Whether anything will be there after a restart.
     pub keeps_data: bool,
     /// Tells the window that something happened, from any thread.
@@ -523,34 +572,42 @@ pub struct Pages {
 #[derive(Default)]
 struct Settings {
     areas: HashMap<PaneId, Area>,
-    /// For usual tabs, and private ones.
-    zooms: [Option<BTreeMap<String, f32>>; 2],
-    permits: [Option<Said>; 2],
+    zooms: HashMap<Whose, BTreeMap<String, f32>>,
+    permits: HashMap<Whose, Said>,
     prefers_dark: Option<bool>,
     less_motion: Option<bool>,
+    is_heard: Option<bool>,
 }
 
 impl Settings {
     fn note(&mut self, order: &Order) {
         match order {
             Order::Area(pane, area) => _ = self.areas.insert(*pane, *area),
-            Order::Zooms(is_private, zooms) => self.zooms[usize::from(*is_private)] = Some(zooms.clone()),
-            Order::Permits(is_private, said) => self.permits[usize::from(*is_private)] = Some(said.clone()),
+            Order::Zooms(whose, zooms) => _ = self.zooms.insert(*whose, zooms.clone()),
+            Order::Permits(whose, said) => _ = self.permits.insert(*whose, said.clone()),
             Order::PrefersDark(dark) => self.prefers_dark = Some(*dark),
             Order::LessMotion(less) => self.less_motion = Some(*less),
+            Order::Listen(is_heard) => self.is_heard = Some(*is_heard),
             _ => {}
         }
     }
 
-    fn orders(&self, group: Group) -> Vec<Order> {
+    fn permits(&self, whose: Whose) -> Order {
+        Order::Permits(whose, self.permits.get(&whose).cloned().unwrap_or_default())
+    }
+
+    /// For a process whose tabs were opened from these spaces.
+    fn orders(&self, group: Group, spaces: impl Iterator<Item = SpaceId>) -> Vec<Order> {
         // Panes have an area once they show something.
-        let is_private = group.is_private;
-        let zooms = self.zooms[usize::from(is_private)].clone();
-        let zooms = zooms.map(|zooms| Order::Zooms(is_private, zooms));
-        let permits = [false, true].into_iter().zip(&self.permits).filter(|(of, _)| group.hears_permits(*of));
-        let permits = permits.filter_map(|(of, said)| Some(Order::Permits(of, said.clone()?)));
-        let dark = self.prefers_dark.map(Order::PrefersDark);
-        zooms.into_iter().chain(permits).chain(dark).chain(self.less_motion.map(Order::LessMotion)).collect()
+        let zooms = self.zooms.get(&group.whose).cloned().map(|zooms| Order::Zooms(group.whose, zooms));
+        let spaces = spaces.map(Whose::Space).filter(|space| *space != group.whose);
+        let mut orders = vec![self.permits(group.whose)];
+        orders.extend(spaces.map(|space| self.permits(space)));
+        orders.extend(zooms);
+        orders.extend(self.prefers_dark.map(Order::PrefersDark));
+        orders.extend(self.less_motion.map(Order::LessMotion));
+        orders.extend(self.is_heard.map(Order::Listen));
+        orders
     }
 }
 
@@ -590,17 +647,43 @@ fn save_cookies(services: &Services) -> std::io::Result<()> {
     std::thread::Builder::new().name("cookies".into()).spawn(run).map(|_| ())
 }
 
+/// Waits until nobody else has these, as whoever serves a process notices a bit
+/// later that it is gone.
+fn have_alone(services: &Services) {
+    let end = Instant::now() + LETTING_GO;
+    while Arc::strong_count(&services.browser) > 1 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl Drop for Pages {
+    /// Another browser can have the files after this.
+    fn drop(&mut self) {
+        self.processes.get_mut().clear();
+        let services = self.services.get_mut();
+        services.values().for_each(have_alone);
+        // It waits for the first space, and expects all of them to be free then.
+        services.retain(|whose, _| *whose == Whose::Space(FIRST));
+    }
+}
+
 impl Pages {
-    /// `wake` is called from another thread when there is news.
-    pub fn start(wake: Waker, services: Services) -> Result<Self, spook_ipc::Error> {
+    /// `wake` is called from another thread when there is news. The services are
+    /// those of the first space. Without `speakers` nobody hears the sound of
+    /// pages.
+    pub fn start(
+        wake: Waker,
+        services: Services,
+        speakers: Option<Arc<Mixer>>,
+    ) -> Result<Self, spook_ipc::Error> {
         let (outbox, events) = channel();
         let keeps_data = services.browser.keeps_data();
         if keeps_data {
             save_cookies(&services)?;
         }
         let pages = Self {
-            services,
-            private: RefCell::default(),
+            services: RefCell::new([(Whose::Space(FIRST), services)].into()),
+            front: Cell::new(FIRST),
             processes: RefCell::default(),
             tabs: RefCell::default(),
             panes: RefCell::default(),
@@ -609,12 +692,13 @@ impl Pages {
             outbox,
             early: RefCell::default(),
             settings: RefCell::default(),
+            speakers,
             keeps_data,
             wake,
             asking: RefCell::default(),
         };
         // Most start with a page of the web.
-        pages.start_process(Group { is_private: false, is_files: false })?;
+        pages.start_process(Group { whose: Whose::Space(FIRST), is_files: false })?;
         Ok(pages)
     }
 
@@ -623,14 +707,15 @@ impl Pages {
             return Ok(());
         }
         self.count.set(self.count.get() + 1);
-        let services = if group.is_private {
-            self.private.borrow_mut().get_or_insert_with(Services::default).clone()
-        } else {
-            self.services.clone()
-        };
+        // A space that was not opened must not get the data of another one.
+        let services = self.services.borrow_mut().entry(group.whose).or_default().clone();
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
-        let process = Process::start(self.count.get(), group, services, outbox, wake)?;
-        self.settings.borrow().orders(group).into_iter().for_each(|order| process.send(order));
+        let process = Process::start(self.count.get(), group, services, self.speakers.clone(), outbox, wake)?;
+        let tabs = self.tabs.borrow();
+        let spaces: HashSet<SpaceId> =
+            tabs.values().filter(|held| held.group == group).map(|held| held.space).collect();
+        let orders = self.settings.borrow().orders(group, spaces.into_iter());
+        orders.into_iter().for_each(|order| process.send(order));
         self.processes.borrow_mut().insert(group, process);
         Ok(())
     }
@@ -638,14 +723,12 @@ impl Pages {
     /// Lets go of processes that nobody needs, without waiting for them.
     fn end_processes(&self) {
         let tabs = self.tabs.borrow();
-        let is_used = |group: &Group| {
-            let is_usual = !group.is_private && !group.is_files;
-            is_usual || tabs.values().any(|held| held.group == *group)
-        };
+        let usual = Group { whose: Whose::Space(self.front.get()), is_files: false };
+        let is_used = |group: &Group| *group == usual || tabs.values().any(|held| held.group == *group);
         let unused: Vec<Process> =
             self.processes.borrow_mut().extract_if(|group, _| !is_used(group)).map(|(_, old)| old).collect();
-        if !tabs.values().any(|held| held.group.is_private) {
-            self.private.take();
+        if !tabs.values().any(|held| held.group.whose == Whose::Private) {
+            self.services.borrow_mut().remove(&Whose::Private);
         }
         if !unused.is_empty()
             && let Err(error) = std::thread::Builder::new().name("ends".into()).spawn(move || drop(unused))
@@ -663,11 +746,12 @@ impl Pages {
         match &order {
             // Tabs that broke only come back if the user wants that, so pages that
             // break each time do not go on forever.
-            Order::Open { tab, is_private, history } => {
+            Order::Open { tab, space, is_private, history } => {
                 let (visits, current) = history.clone().unwrap_or_default();
                 let is_files = visits.get(current).is_some_and(|visit| is_file(&visit.url));
-                let group = Group { is_private: *is_private, is_files };
-                self.tabs.borrow_mut().insert(*tab, Held { group, visits, current });
+                let whose = if *is_private { Whose::Private } else { Whose::Space(*space) };
+                let group = Group { whose, is_files };
+                self.tabs.borrow_mut().insert(*tab, Held { group, space: *space, visits, current });
                 if !self.has_process(*tab, group) {
                     return;
                 }
@@ -684,7 +768,7 @@ impl Pages {
                 }
             }
             Order::Show(pane, tab) => return self.show(*pane, *tab),
-            Order::ForgetSite(is_private, site) => self.forget_site(*is_private, site.as_deref()),
+            Order::ForgetSite(whose, site) => self.forget_site(*whose, site.as_deref()),
             _ => {}
         }
         let gone = if let Order::Close(tab) = &order { Some(*tab) } else { None };
@@ -700,7 +784,7 @@ impl Pages {
         let group_of = |tab: &TabId| self.tabs.borrow().get(tab).map(|held| held.group);
         let group = match (order.target(), &order) {
             // The pane shows something of the browser then.
-            (_, Order::SiteData(_, is_private)) => Some(Group { is_private: *is_private, is_files: false }),
+            (_, Order::SiteData(_, whose)) => Some(Group { whose: *whose, is_files: false }),
             (For::Tab(tab), _) => group_of(&tab),
             (For::Pane(pane), _) => self.panes.borrow().get(&pane).and_then(group_of),
             (For::All, Order::Save(id)) => {
@@ -709,15 +793,16 @@ impl Pages {
             (For::All, order) => {
                 for (group, process) in &*processes {
                     match order {
-                        Order::Zooms(is_private, zooms) if *is_private == group.is_private => {
-                            process.send(Order::Zooms(*is_private, zooms.clone()));
+                        Order::Zooms(whose, zooms) if *whose == group.whose => {
+                            process.send(Order::Zooms(*whose, zooms.clone()));
                         }
-                        Order::Permits(is_private, said) if group.hears_permits(*is_private) => {
-                            process.send(Order::Permits(*is_private, said.clone()));
+                        Order::Permits(whose, said) if self.goes_by(*group, *whose) => {
+                            process.send(Order::Permits(*whose, said.clone()));
                         }
-                        Order::ForgetSite(is_private, site) if *is_private == group.is_private => {
-                            process.send(Order::ForgetSite(*is_private, site.clone()));
+                        Order::ForgetSite(whose, site) if *whose == group.whose => {
+                            process.send(Order::ForgetSite(*whose, site.clone()));
                         }
+                        Order::Listen(is_heard) => process.send(Order::Listen(*is_heard)),
                         Order::PrefersDark(dark) => process.send(Order::PrefersDark(*dark)),
                         Order::LessMotion(less) => process.send(Order::LessMotion(*less)),
                         _ => {}
@@ -731,7 +816,15 @@ impl Pages {
         }
     }
 
+    /// Whether tabs of a process go by what the user said there. Private ones go by
+    /// that of the space that they were opened from as well.
+    fn goes_by(&self, group: Group, whose: Whose) -> bool {
+        let is_from = |held: &Held| held.group == group && Whose::Space(held.space) == whose;
+        group.whose == whose || self.tabs.borrow().values().any(is_from)
+    }
+
     /// Starts the process for a tab if there is none, or says that the tab broke.
+    /// Either way, it knows what sites may do where the tab is from.
     fn has_process(&self, tab: TabId, group: Group) -> bool {
         if let Err(error) = self.start_process(group) {
             eprintln!("pages do not work: {error}");
@@ -739,6 +832,13 @@ impl Pages {
             self.early.borrow_mut().push_back(News::Broken(tab));
             (self.wake)();
             return false;
+        }
+        let from = self.tabs.borrow().get(&tab).map(|held| Whose::Space(held.space));
+        if let Some(from) = from.filter(|from| *from != group.whose) {
+            let order = self.settings.borrow().permits(from);
+            if let Some(process) = self.processes.borrow().get(&group) {
+                process.send(order);
+            }
         }
         true
     }
@@ -759,15 +859,15 @@ impl Pages {
         let panes: Vec<PaneId> = self.panes.borrow().iter().filter_map(shown).collect();
         panes.iter().for_each(|pane| self.pass_on(Order::Show(*pane, None)));
         self.pass_on(Order::Close(tab));
-        let history = {
+        let (history, space) = {
             let mut tabs = self.tabs.borrow_mut();
             let Some(held) = tabs.get_mut(&tab) else { return };
             held.group = new;
-            (!held.visits.is_empty()).then(|| (held.visits.clone(), held.current))
+            ((!held.visits.is_empty()).then(|| (held.visits.clone(), held.current)), held.space)
         };
         self.asking.borrow_mut().take_if(|(asking, _)| *asking == tab);
         if self.has_process(tab, new) {
-            self.pass_on(Order::Open { tab, is_private: new.is_private, history });
+            self.pass_on(Order::Open { tab, space, is_private: new.whose == Whose::Private, history });
             panes.iter().for_each(|pane| self.show(*pane, Some(tab)));
         }
         self.end_processes();
@@ -791,16 +891,81 @@ impl Pages {
                 self.pass_on(Order::Area(pane, area));
             }
             self.pass_on(Order::Show(pane, Some(tab)));
+            if let Some(Whose::Space(space)) = group_of(tab).map(|group| group.whose)
+                && self.front.replace(space) != space
+            {
+                self.end_processes();
+            }
         }
     }
 
     /// Pages only forget what they have themselves.
-    fn forget_site(&self, is_private: bool, site: Option<&str>) {
-        let private = self.private.borrow();
-        let services = if is_private { private.as_ref() } else { Some(&self.services) };
-        if let Some(services) = services {
+    fn forget_site(&self, whose: Whose, site: Option<&str>) {
+        if let Some(services) = self.services.borrow().get(&whose) {
             let sites = site.map_or_else(|| services.sites(), |site| [site.to_owned()].into());
             sites.iter().for_each(|site| services.browser.forget_site(site));
+        }
+    }
+
+    /// Has a space keep its data in a directory, or forget it without one. This
+    /// comes before anything else about it. The first one is there from the start.
+    pub fn open_space(&self, space: SpaceId, directory: Option<&Path>) {
+        let whose = Whose::Space(space);
+        // Opening a directory again would only let this read it.
+        if space == FIRST || self.services.borrow().contains_key(&whose) {
+            return;
+        }
+        let opened = directory.map(Services::with_profile).transpose().and_then(|services| {
+            let services = services.unwrap_or_default();
+            if services.browser.keeps_data() {
+                save_cookies(&services)?;
+            }
+            Ok(services)
+        });
+        let why = match &opened {
+            Ok(services) if directory.is_none() || services.browser.keeps_data() => None,
+            Ok(_) => Some("another browser uses it".to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        self.services.borrow_mut().insert(whose, opened.unwrap_or_default());
+        if let Some(why) = why {
+            self.early.borrow_mut().push_back(News::SpaceForgets(space, why));
+            (self.wake)();
+        }
+    }
+
+    /// Closes all pages of a space, see [`News::SpaceClosed`].
+    pub fn close_space(&self, space: SpaceId) {
+        let whose = Whose::Space(space);
+        self.tabs.borrow_mut().retain(|_, held| held.group.whose != whose);
+        self.panes.borrow_mut().retain(|_, tab| self.tabs.borrow().contains_key(tab));
+        let processes: Vec<Process> = self
+            .processes
+            .borrow_mut()
+            .extract_if(|group, _| group.whose == whose)
+            .map(|(_, old)| old)
+            .collect();
+        let services = self.services.borrow_mut().remove(&whose);
+        self.settings.borrow_mut().zooms.remove(&whose);
+        // Private tabs from there do not go by it any longer.
+        self.send(Order::Permits(whose, Said::default()));
+        self.settings.borrow_mut().permits.remove(&whose);
+        let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
+        // Its files are open until all of this is gone, which can take a while.
+        let close = move || {
+            drop(processes);
+            if let Some(services) = services {
+                have_alone(&services);
+                services.browser.save(true);
+                services.browser.finish();
+            }
+            // This only fails once the window is gone.
+            let _ = outbox.send(Event::SpaceClosed(space));
+            wake();
+        };
+        if let Err(error) = std::thread::Builder::new().name("closes".into()).spawn(close) {
+            // The next start removes the files then.
+            eprintln!("a space could not be closed: {error}");
         }
     }
 
@@ -881,6 +1046,7 @@ impl Pages {
     fn take(&self, event: Event) {
         match event {
             Event::News(number, news) => self.take_news(number, news),
+            Event::SpaceClosed(space) => self.early.borrow_mut().push_back(News::SpaceClosed(space)),
             Event::Gone(number) => {
                 let mut processes = self.processes.borrow_mut();
                 let gone = processes.iter().find(|(_, process)| process.number == number);
@@ -916,10 +1082,11 @@ impl Pages {
                     held.current = state.current;
                 }
             }
-            News::Opened { tab, .. } => {
+            News::Opened { opener, tab, .. } => {
                 let mut tabs = self.tabs.borrow_mut();
-                let Some(group) = group.flatten().filter(|_| !tabs.contains_key(tab)) else { return };
-                tabs.insert(*tab, Held { group, visits: Vec::new(), current: 0 });
+                let from = tabs.get(opener).map(|held| (held.group, held.space));
+                let Some((group, space)) = from.filter(|_| !tabs.contains_key(tab)) else { return };
+                tabs.insert(*tab, Held { group, space, visits: Vec::new(), current: 0 });
             }
             News::Broken(tab) => {
                 self.tabs.borrow_mut().remove(tab);
@@ -956,8 +1123,10 @@ impl Pages {
                 }
             }
         }
-        self.services.browser.save(true);
-        self.services.browser.finish();
+        for services in self.services.borrow().values() {
+            services.browser.save(true);
+            services.browser.finish();
+        }
     }
 }
 
@@ -970,6 +1139,7 @@ pub fn host(
     first_tab: TabId,
     can: Vec<Permission>,
     borders: Borders,
+    speakers: Option<Arc<Mixer>>,
     own: Sender<Order>,
     outbox: Sender<Told>,
     ready: &Sender<Sender<Job>>,
@@ -978,6 +1148,7 @@ pub fn host(
     let mut first = Page::with_services(800.0, 600.0, services);
     first.set_region(region);
     first.set_borders(borders);
+    first.set_mixer(speakers);
     let rasterizer = first.rasterizer().on_threads(painter::threads());
     let jobs = painter::start(rasterizer, own.clone(), outbox.clone())?;
     let _ = ready.send(jobs.clone());
@@ -991,6 +1162,7 @@ pub fn host(
         outbox,
         zooms: BTreeMap::new(),
         agreed: Rc::new(RefCell::new(Agreed::new(can))),
+        is_heard: false,
     };
     host.run(inbox);
     Ok(())
@@ -1009,6 +1181,8 @@ struct Host {
     zooms: BTreeMap<String, f32>,
     /// What the user said that sites may do.
     agreed: Rc<RefCell<Agreed>>,
+    /// Whether a screen reader wants to know what is in pages.
+    is_heard: bool,
 }
 
 struct Tab {
@@ -1030,6 +1204,11 @@ struct Tab {
     has_printed: bool,
     /// What a search in it has found.
     finding: Option<Finding>,
+    /// Whether screen readers do not know yet what changed, and when they can
+    /// hear of it. Also what had the focus when they last did.
+    is_news: bool,
+    hears: Option<Instant>,
+    heard_focus: Option<Vec<Option<Id>>>,
 }
 
 struct Pane {
@@ -1071,6 +1250,9 @@ impl Tab {
             files: 0,
             has_printed: false,
             finding: None,
+            is_news: true,
+            hears: None,
+            heard_focus: None,
         }
     }
 }
@@ -1102,6 +1284,7 @@ impl Host {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(time) => inbox.recv_timeout(time.saturating_duration_since(Instant::now())),
             };
+            let mut round = Round::start();
             let mut orders = VecDeque::new();
             match first {
                 Ok(order) => orders.push_back(order),
@@ -1111,9 +1294,14 @@ impl Host {
             orders.extend(inbox.try_iter());
             while let Some(order) = orders.pop_front() {
                 if matches!(order, Order::Quit) {
+                    // The process ends now, and what is not written then is lost.
+                    self.first.save();
                     return;
                 }
                 if !orders.front().is_some_and(|next| replaces(next, &order)) {
+                    if let Some(round) = &mut round {
+                        round.follows(&order);
+                    }
                     self.follow(order);
                 }
             }
@@ -1124,8 +1312,12 @@ impl Host {
             // The state tells which page the rest is about.
             let later = self.open_tabs();
             self.tell();
+            self.tell_readers();
             later.into_iter().for_each(|told| self.send(told));
             self.draw();
+            if let Some(round) = round {
+                round.end();
+            }
         }
     }
 
@@ -1168,7 +1360,9 @@ impl Host {
 
     fn follow(&mut self, order: Order) {
         match order {
-            Order::Open { tab, history, .. } => self.open(tab, history),
+            Order::Open { tab, space, is_private, history } => {
+                self.open(tab, Terms { space, is_private }, history);
+            }
             Order::Close(tab) => self.forget(tab),
             Order::Arrive(tab, departure) => {
                 self.with(tab, |tab| {
@@ -1193,12 +1387,15 @@ impl Host {
             }
             Order::Show(pane, tab) => {
                 self.leave(pane);
+                let last = self.panes.get(&pane).and_then(|pane| pane.tab);
+                last.into_iter().chain(tab).for_each(|tab| self.unhear(tab));
                 let pane = self.panes.entry(pane).or_default();
                 (pane.tab, pane.is_stale, pane.cursor) = (tab, true, None);
                 self.fit(tab);
                 if let Some(tab) = tab {
                     self.follow(Order::Wake(tab));
                 }
+                self.watch();
             }
             Order::Area(pane, area) => {
                 let pane = self.panes.entry(pane).or_default();
@@ -1208,8 +1405,8 @@ impl Host {
                     self.fit(tab);
                 }
             }
-            Order::Permits(is_private, said) => {
-                self.agreed.borrow_mut().note(is_private, said);
+            Order::Permits(whose, said) => {
+                self.agreed.borrow_mut().note(whose, said);
                 for tab in self.tabs.values_mut() {
                     tab.page.permits_changed();
                 }
@@ -1233,6 +1430,24 @@ impl Host {
                 for tab in tabs {
                     self.with(tab, |tab| tab.page.set_less_motion(less));
                 }
+            }
+            Order::Listen(is_heard) => {
+                self.is_heard = is_heard;
+                let known: Vec<TabId> = self.tabs.keys().copied().collect();
+                known.into_iter().for_each(|tab| self.unhear(tab));
+            }
+            Order::Assist(tab, id, act) => {
+                self.with(tab, |tab| {
+                    let act = match act {
+                        Act::Press => Assist::Press,
+                        Act::Focus => Assist::Focus,
+                        Act::Write(text) => Assist::Write(text),
+                        Act::SetValue(value) => Assist::SetValue(value),
+                        Act::Reveal => return tab.page.reveal_accessible(id),
+                    };
+                    (tab.files, tab.has_printed) = (0, false);
+                    tab.page.assist(id, &act);
+                });
             }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -1318,8 +1533,8 @@ impl Host {
                 });
             }
             Order::Print(tab, purpose, paper) => self.print(tab, purpose, paper),
-            Order::SignIn(tab, name, password) => {
-                self.with(tab, |tab| tab.page.sign_in_as(&name, &password));
+            Order::SignIn(tab, asked, name, password) => {
+                self.with(tab, |tab| tab.page.sign_in_as(&asked, &name, &password));
             }
             Order::AskToClose(tab) => {
                 let objects = self.with(tab, |tab| tab.page.objects()).unwrap_or(false);
@@ -1385,7 +1600,7 @@ impl Host {
         }
     }
 
-    fn open(&mut self, id: TabId, history: Option<(Vec<Visit>, usize)>) {
+    fn open(&mut self, id: TabId, terms: Terms, history: Option<(Vec<Visit>, usize)>) {
         let mut page = self.first.sibling();
         self.links().prepare(&mut page, id);
         page.set_opens_tabs(true);
@@ -1395,8 +1610,11 @@ impl Host {
             page.restore(visits, current);
         }
         let agreed = self.agreed.clone();
-        page.set_permits(Some(Rc::new(move |permission, url| agreed.borrow().permit(permission, url))));
+        page.set_permits(Some(Rc::new(move |permission, url| {
+            agreed.borrow().permit(terms, permission, url)
+        })));
         self.tabs.insert(id, Tab::new(page));
+        self.watch();
     }
 
     /// The page only has to make the sheets. Writing them goes on elsewhere.
@@ -1492,6 +1710,7 @@ impl Host {
             told.extend(files.into_iter().map(|file| Told::Download(opener, file)));
             for (tab, is_in_front, held) in opened {
                 self.tabs.insert(tab, held);
+                self.watch();
                 self.follow(Order::Wake(tab));
                 told.push(News::Opened { opener, tab, is_in_front }.into());
             }
@@ -1520,6 +1739,14 @@ impl Host {
             }
         }
         changed.into_iter().for_each(|tab| self.fit(Some(tab)));
+    }
+
+    /// Tells pages whether anyone can see them.
+    fn watch(&mut self) {
+        let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        for (id, tab) in &mut self.tabs {
+            tab.page.set_hidden(!shown.contains(id));
+        }
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -1588,7 +1815,10 @@ impl Host {
     /// When the next page wants to go on, or to be drawn.
     fn next_turn(&self) -> Option<Instant> {
         let turns = self.tabs.values().filter(|tab| tab.is_waiting).map(|tab| tab.turn + PAUSE);
-        turns.chain(self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten()).min()
+        let hears =
+            self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
+        let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).min()
     }
 
     fn give_turns(&mut self) {
@@ -1609,12 +1839,52 @@ impl Host {
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for id in touched {
             let state = self.with(id, |tab| {
-                tab.is_touched = false;
+                (tab.is_touched, tab.is_news) = (false, true);
                 state(&mut tab.page, tab.followed, tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
                 self.send(News::State(id, state.into()));
+            }
+        }
+    }
+
+    /// Has screen readers hear everything about a page the next time.
+    fn unhear(&mut self, tab: TabId) {
+        if let Some(tab) = self.tabs.get_mut(&tab) {
+            (tab.is_news, tab.hears, tab.heard_focus) = (true, None, None);
+            tab.page.forget_accessible();
+        }
+    }
+
+    /// Tells screen readers what changed about pages that show. Those that
+    /// always change only do so now and then.
+    fn tell_readers(&mut self) {
+        if !self.is_heard {
+            return;
+        }
+        let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        for id in shown {
+            let start = Instant::now();
+            let Some(tab) = self.tabs.get_mut(&id).filter(|tab| tab.is_news) else { continue };
+            // It is asked again once that is over.
+            if tab.hears.is_some_and(|due| due > start) {
+                continue;
+            }
+            let updates = self.with(id, |tab| {
+                let updates = tab.page.read_accessible();
+                let focus = Some(focus_of(&updates));
+                let has_moved = tab.heard_focus != focus;
+                tab.heard_focus = focus;
+                let is_same = |update: &Update| update.nodes.is_empty() && update.gone.is_empty();
+                (has_moved || !updates.iter().all(is_same)).then_some(updates)
+            });
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                (tab.is_touched, tab.is_news) = (false, false);
+                tab.hears = Some(Instant::now() + READING_PAUSE.max(start.elapsed() * READING_SHARE));
+            }
+            if let Some(Some(updates)) = updates {
+                self.send(News::Accessible(id, updates));
             }
         }
     }
@@ -1668,6 +1938,11 @@ impl Host {
             }
         }
     }
+}
+
+/// What has the focus in each document of a page.
+fn focus_of(updates: &[Update]) -> Vec<Option<Id>> {
+    updates.iter().map(|update| update.focus).collect()
 }
 
 /// What a page needs to reach the rest of the browser.
@@ -1794,9 +2069,9 @@ mod tests {
 
     #[test]
     fn wheels_do_not_wait_for_scripts() {
-        let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+        let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
         let (tab, pane) = (next_id(), next_id());
-        pages.send(Order::Open { tab, is_private: false, history: None });
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
         let url = "data:text/html,<style>*{margin:0}p{height:90px}</style><p style=background:red>\
@@ -1832,9 +2107,9 @@ mod tests {
 
     #[test]
     fn a_mouse_at_rest_knows_what_is_under_it() {
-        let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+        let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
         let (tab, pane) = (next_id(), next_id());
-        pages.send(Order::Open { tab, is_private: false, history: None });
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
         // The link goes away once the mouse was over it for a while. What is there
@@ -1911,9 +2186,9 @@ mod tests {
         let (mut starts, mut paints) = (Vec::new(), Vec::new());
         for _ in 0..15 {
             let start = Instant::now();
-            let pages = Pages::start(Arc::new(|| {}), services(None)).unwrap();
+            let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
             let (tab, pane) = (next_id(), next_id());
-            pages.send(Order::Open { tab, is_private: false, history: None });
+            pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
             pages.send(Order::Area(pane, AREA));
             pages.send(Order::Show(pane, Some(tab)));
             assert!(frame(&pages));

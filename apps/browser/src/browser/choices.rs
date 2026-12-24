@@ -23,9 +23,11 @@ fn shortened(path: &Path) -> String {
 impl Browser {
     pub(super) fn settings_html(&self, out: &mut Html) {
         let all = self.shared.settings.borrow();
+        let sites = self.space.sites.borrow();
         let directory = all.downloads.clone().or_else(store::downloads).unwrap_or_default();
         let look = settings::Look {
             settings: &all,
+            permissions: &sites.permissions,
             is_private: self.is_private,
             directory: &shortened(&directory),
             query: &self.library.sites_query,
@@ -76,7 +78,7 @@ impl Browser {
     }
 
     pub(super) fn ask_for_sites(&self) {
-        self.send(Order::SiteData(self.id, self.is_private));
+        self.send(Order::SiteData(self.id, self.whose()));
     }
 
     pub(super) fn run_choices(&mut self, command: Command) {
@@ -94,15 +96,16 @@ impl Browser {
                 self.show_menu(Menu::new(self.mouse, items));
             }
             Command::ForgetSite(site) => {
-                self.send(Order::ForgetSite(self.is_private, site));
+                self.send(Order::ForgetSite(self.whose(), site));
                 self.ask_for_sites();
             }
             Command::ForgetPermissions(site) => {
                 self.shared.private_permits.borrow_mut().remove(&site);
-                self.choose(|settings| _ = settings.permissions.remove(&site));
-                self.shared.tell_permits();
+                self.space.sites.borrow_mut().permissions.remove(&site);
+                self.shared.tell_permits(&self.space);
+                self.effects.push(Effect::SettingsChanged);
             }
-            _ => {}
+            command => self.run_spaces(command),
         }
     }
 }

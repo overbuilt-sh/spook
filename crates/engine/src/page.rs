@@ -11,6 +11,8 @@ pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
 
+mod accessible;
+
 use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
@@ -32,6 +34,7 @@ use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
+use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies};
 use spook_net::{CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
@@ -225,10 +228,17 @@ impl Page {
         self.session.services.browser.keeps_data()
     }
 
+    /// Keeps other processes from using the directory, also after the last page
+    /// that does is gone. That is nothing if [`Page::keeps_data`] is not so.
+    pub fn profile_lock(&self) -> Option<std::fs::File> {
+        self.session.services.browser.lock()
+    }
+
     /// Writes cookies and stored data to disk, and waits for that. Otherwise it
     /// happens on its own, a second after a change at most.
     pub fn save(&self) {
         self.session.save(true);
+        self.session.stores.finish();
         self.session.services.browser.finish();
     }
 
@@ -310,11 +320,18 @@ impl Page {
         self.sibling_with(Services::default())
     }
 
-    /// The same, with those from somewhere else.
+    /// Like [`Page::sibling`], but with the cookies and stored data of another
+    /// directory, see [`Page::with_profile`]. The directory must not be open yet.
+    pub fn profile_sibling(&self, directory: &Path) -> std::io::Result<Self> {
+        Ok(self.sibling_with(Services::with_profile(directory)?))
+    }
+
+    /// Like [`Page::sibling`], but with cookies and stored data from somewhere else.
     pub fn sibling_with(&self, services: Services) -> Self {
         let Viewport { width, height, .. } = self.viewport;
         let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
+        session.mixer.replace(self.session.mixer.borrow().clone());
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.inherit(self);
         page
@@ -360,6 +377,22 @@ impl Page {
     /// English and UTC.
     pub fn set_region(&mut self, region: Region) {
         *self.session.region.borrow_mut() = region;
+    }
+
+    /// Where the sound of this page and its siblings goes. Without this nobody
+    /// hears any.
+    pub fn set_mixer(&mut self, mixer: Option<Arc<Mixer>>) {
+        self.session.mixer.replace(mixer);
+    }
+
+    /// Whether anyone can see the page. Films in hidden ones go on, but decode no
+    /// pictures.
+    pub fn set_hidden(&mut self, is_hidden: bool) {
+        if self.tabs.is_hidden.replace(is_hidden) != is_hidden
+            && let Some(Scripts { world, .. }) = &self.shown.scripts
+        {
+            world.players.watch(!is_hidden);
+        }
     }
 
     /// Lets scripts open windows. Nobody sees them, so this is for hosts that
@@ -484,9 +517,9 @@ impl Page {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             if kept.is_some() {
                 world.post.set_asleep(false);
-                shown(vm, world, true);
+                measure(Stage::Script, || shown(vm, world, true));
             }
-            traversed(vm, world, url, state);
+            measure(Stage::Script, || traversed(vm, world, url, state));
         }
         self.shown.view.set_scroll(scroll);
         self.signal.wake();
@@ -640,11 +673,12 @@ impl Page {
             view.start_motion(world.is_complete());
             *last_frame = Some((now, (*id, view.stamp())));
             // What scripts do in a frame may move or resize something again.
-            let has_changed = world.has_view_changed();
-            view.wants_frame.set(view.wants_frame.get() || has_changed);
-            if world.wants_frame() || has_changed {
-                view.wake_at(now + FRAME);
+            if world.has_view_changed() {
+                view.wants_frame.set(true);
             }
+            // What came up in there, such as tasks, was not counted above.
+            view.wake_at(Instant::now());
+            self.signal.wake();
         }
     }
 

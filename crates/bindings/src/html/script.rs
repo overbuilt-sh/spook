@@ -925,6 +925,7 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     policy::find_new(cx, document, &new);
     super::custom_elements::upgrade_all(cx, &new);
     super::navigable::find_containers(cx, &new);
+    super::media::find_new(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
 }
@@ -1031,6 +1032,7 @@ fn finish(cx: &mut Cx) {
         || !scripts.ordered.borrow().is_empty()
         || !scripts.unordered.borrow().is_empty()
         || window.loads.delay_load()
+        || world.players.delay_load(window.realm)
         || world.has_loading_children(&window.navigable);
     if blocked || window.is_closed.get() {
         return;

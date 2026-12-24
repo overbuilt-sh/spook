@@ -155,14 +155,20 @@ both ends.
   not fit, or files that come too fast. Tabs then say that their page broke. A new process only starts when the user
   loads one of them again, so a page that breaks each time does not do so forever.
 - **Times** are counted from the same moment in both processes.
+- **The browser plays the sound.** A process cannot reach the sound card. The browser asks it for the next moments
+  whenever the card needs more, 80 ms ahead, and says when they will be heard, as films go by that. More than it asked
+  for is against the rules.
+- **A process writes everything before it ends**, for which it has two seconds.
 
 What is still believed until the steps after the sandbox: the policies, the client and the place of a request, and which
 site a page is of when it asks for something that the user allowed.
 
 A process never serves two logins, and never both files of the user and the web:
 
-- Private windows have a process of their own, with their own cookies and stored data. So will every space with a login
-  of its own.
+- Every [space](0019-spaces.md) has a process of its own, and private windows have another, each with their own cookies
+  and stored data. Windows that a page opens stay with it. What the user allowed counts by the space that a tab was
+  opened in, also for private tabs, and a process only hears of the spaces that its tabs are from.
+- The files of a space are only deleted once its processes have ended.
 - **Files are only given to the process that shows files.** When a tab goes from a file to the web or back, the browser
   takes it to the other process, along with its history and what a form sends. A process of the web that says it shows
   a file is ended, unless that file was in the history that the browser gave it. Links from the web to files lead

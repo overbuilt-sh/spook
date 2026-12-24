@@ -1,5 +1,6 @@
 //! `spook-browser [address or file]...`
 
+mod accessible;
 mod app;
 mod bookmarks;
 mod browser;
@@ -21,17 +22,17 @@ mod process;
 mod search;
 mod session;
 mod settings;
+mod sound;
+mod spaces;
 mod store;
 mod tabs;
+mod trace;
 mod ui;
 
 use app::{App, Wake};
-use bookmarks::Bookmarks;
 use browser::Shared;
-use history::History;
 use instance::Offer;
 use pages::{Pages, Waker};
-use settings::Settings;
 use spook_engine::Services;
 use std::error::Error;
 use std::path::Path;
@@ -92,7 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-'));
     let addresses: Vec<String> = addresses.map(instance::complete).collect();
     let Some(services) = open(profile.as_deref(), &addresses)? else { return Ok(()) };
-    let pages = Pages::start(wake, services)?;
+    let pages = Pages::start(wake, services, Some(sound::speakers()))?;
     if let Some(profile) = profile.as_deref().filter(|_| pages.keeps_data) {
         let proxy = event_loop.create_proxy();
         // If the event loop is gone, whoever waits for an answer notices.
@@ -102,16 +103,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let store = Store::new(profile.filter(|_| pages.keeps_data));
-    let settings = store.load(settings::FILE, Settings::from_text);
-    let history = store.load(history::FILE, History::from_text);
-    let bookmarks = store.load(bookmarks::FILE, Bookmarks::from_text);
     let display = event_loop.owned_display_handle();
     let proxy = event_loop.create_proxy();
     let own = proxy.clone();
     // This only fails once the event loop is gone.
     platform::listen(move |request| _ = proxy.send_event(Wake::Request(request)));
-    let mut app =
-        App::new(display, own, Shared::new(pages, settings, history, bookmarks), has_news, store, addresses)?;
+    let mut app = App::new(display, own, Shared::new(pages, store), has_news, addresses)?;
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }

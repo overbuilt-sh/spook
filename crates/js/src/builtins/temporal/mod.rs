@@ -89,13 +89,13 @@ fn create(vm: &mut Vm, object: Object) -> Value {
 /// What a constructor returns.
 fn construct(vm: &mut Vm, call: &Call, object: Object) -> JsResult {
     let prototype = prototype_of(&object);
-    if let Value::Object(target) = call.new_target {
+    if let Value::Object(target) = call.new_target() {
         // The default prototype may come from a realm that has not used `Temporal` yet.
         // A revoked proxy has no realm, which only matters if its prototype is no object.
         let realm = vm.function_realm(target).unwrap_or(vm.realm);
         temporal_of(vm, realm);
     }
-    vm.create_from(call.new_target, prototype, Kind::Temporal(Box::new(object))).map(Value::from)
+    vm.create_from(call.new_target(), prototype, Kind::Temporal(Box::new(object))).map(Value::from)
 }
 
 /// `Date.prototype.toTemporalInstant`, for a time in milliseconds.
@@ -117,9 +117,9 @@ pub(super) fn slots(vm: &Vm, value: Value) -> Option<&Object> {
 
 /// The slots of the receiver of a method, if it is of the kind that `pick` wants.
 fn receiver<T>(vm: &mut Vm, call: &Call, pick: fn(&Object) -> Option<T>) -> JsResult<T> {
-    match slots(vm, call.this).and_then(pick) {
+    match slots(vm, call.this()).and_then(pick) {
         Some(found) => Ok(found),
-        None => vm.wrong_receiver("of Temporal", call.this),
+        None => vm.wrong_receiver("of Temporal", call.this()),
     }
 }
 

@@ -27,7 +27,7 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
     let interface = Interface { name: "DateTimeFormat", length: 0, construct, has_supported_locales: true };
     let prototype = interface.set_up(vm, intl);
     vm.getter(prototype, "format", |vm, call| {
-        let format = unwrap(vm, call.this, |i| i.intl_date_time_format_prototype)?;
+        let format = unwrap(vm, call.this(), |i| i.intl_date_time_format_prototype)?;
         this_format(vm, format)?;
         bound_function(vm, format, 1, |vm, call| {
             let format = this_format(vm, call.capture(vm, 0))?;
@@ -47,7 +47,7 @@ pub(super) fn set_up(vm: &mut Vm, intl: ObjectId) {
                 Ok(source_parts(vm, parts))
             }),
             ("formatToParts", 1, |vm, call| {
-                let format = this_format(vm, call.this)?;
+                let format = this_format(vm, call.this())?;
                 let (format, time) = formattable_or_now(vm, &format, call.arg(vm, 0))?;
                 Ok(parts_array(vm, format.format(time)))
             }),
@@ -335,7 +335,7 @@ fn time_to_format(
 }
 
 fn range(vm: &mut Vm, call: &Call) -> JsResult<Vec<(Part, Source)>> {
-    let format = this_format(vm, call.this)?;
+    let format = this_format(vm, call.this())?;
     let (start, end) = (call.arg(vm, 0), call.arg(vm, 1));
     if start.is_undefined() || end.is_undefined() {
         return vm.throw_type("start and end of a range are required");
@@ -358,7 +358,7 @@ fn range(vm: &mut Vm, call: &Call) -> JsResult<Vec<(Part, Source)>> {
 }
 
 fn resolved_options(vm: &mut Vm, call: &Call) -> JsResult {
-    let format = unwrap(vm, call.this, |i| i.intl_date_time_format_prototype)?;
+    let format = unwrap(vm, call.this(), |i| i.intl_date_time_format_prototype)?;
     let format = this_format(vm, format)?;
     let mut out = Properties::new(vm);
     let setup = &format.setup;

@@ -205,6 +205,12 @@ const MATH: [&str; 22] = [
     "atan2",
 ];
 
+/// Whether what is in a function is worked out, or replaced by something else.
+pub fn is_calculated(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    MATH.contains(&&*name) || matches!(&*name, "var" | "env" | "attr")
+}
+
 /// Whether there is a `sign()` of a percentage where only lengths can be parts
 /// of something: in functions other than those for math, or anywhere if `all`.
 pub fn has_loose_sign(tokens: &[Token], all: bool) -> bool {

@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 spook-dom = { path = "crates/dom" }
+spook-accessibility = { path = "crates/accessibility" }
 spook-encoding = { path = "crates/encoding" }
 spook-html = { path = "crates/html" }
 spook-css = { path = "crates/css" }
@@ -26,12 +27,16 @@ spook-storage = { path = "crates/storage" }
 spook-net = { path = "crates/net" }
 spook-js = { path = "crates/js" }
 spook-wasm = { path = "crates/wasm" }
+spook-media = { path = "crates/media" }
 spook-animation = { path = "crates/animation" }
 spook-bindings = { path = "crates/bindings" }
 spook-engine = { path = "crates/engine" }
 spook-ipc = { path = "crates/ipc" }
 spook-sandbox = { path = "crates/sandbox" }
 
+fabric_opus = "0.1.4"
+fabric_vp8 = "0.1.3"
+rusty_vp9 = "0.4.0"
 fixed_decimal = "0.7"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
@@ -62,6 +67,7 @@ icu_segmenter = { version = "~2.2.0", features = ["auto"] }
 indexmap = "2"
 krilla = { version = "0.7", default-features = false, features = ["raster-images"] }
 jiff-tzdb = "1"
+lewton = { version = "0.10.2", default-features = false }
 num-bigint = "0.4"
 num-traits = "0.2"
 ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }

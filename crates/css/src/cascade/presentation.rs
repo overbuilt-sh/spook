@@ -2,6 +2,7 @@
 //! <https://svgwg.org/svg2-draft/styling.html#PresentationAttributes>
 
 use crate::syntax::{Cursor, Token, tokenize};
+use crate::values::calc::is_calculated;
 use crate::values::svg::{SvgProperty, path_attribute, transform_attribute};
 use crate::values::transform::Transform;
 use crate::values::{Declaration, Longhand, Unparsed, Value, longhands, parse_property};
@@ -74,13 +75,13 @@ pub fn is_attribute(tag: &str, name: &str) -> bool {
 pub fn animated(element: &Element) -> Vec<Declaration> {
     let mut parsed = Vec::new();
     for (name, value) in element.animated().into_iter().flat_map(|animated| &animated.properties) {
-        property(name, value, &mut parsed);
+        property(name, value, false, &mut parsed);
     }
     parsed
 }
 
 /// Reads the value that an attribute has for the property with its name.
-pub fn property(name: &str, value: &str, out: &mut Vec<Declaration>) {
+pub fn property(name: &str, value: &str, quirks: bool, out: &mut Vec<Declaration>) {
     let is_plain = takes_plain_numbers(name);
     let mut tokens = if is_plain { with_units(tokenize(value)) } else { tokenize(value) };
     if name == "filter" {
@@ -98,23 +99,37 @@ pub fn property(name: &str, value: &str, out: &mut Vec<Declaration>) {
     }
     let start = out.len();
     parse_property(name, Cursor::new(&tokens), false, out);
-    if is_plain && let Some(Value::Unparsed(first)) = out.get(start).map(|first| &first.value) {
+    // Values of custom properties are as in style sheets, where only pages in
+    // quirks mode can leave units out.
+    let is_custom =
+        |token: &Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("var"));
+    if is_plain
+        && let Some(Value::Unparsed(first)) = out.get(start).map(|first| &first.value)
+        && (quirks || !tokens.iter().any(is_custom))
+    {
         let unparsed = Rc::new(Unparsed { is_plain, ..(**first).clone() });
         out[start..].iter_mut().for_each(|d| d.value = Value::Unparsed(unparsed.clone()));
     }
 }
 
-/// Makes plain numbers lengths.
+/// Makes plain numbers lengths. Those that are part of something to work out
+/// or to replace stay what they are.
 pub fn with_units(mut tokens: Vec<Token>) -> Vec<Token> {
+    let mut depth = 0;
     for token in &mut tokens {
-        if let Token::Number(n) = token {
-            *token = Token::Dimension(*n, "px".to_owned());
+        match token {
+            Token::Function(name) if depth > 0 || is_calculated(name) => depth += 1,
+            Token::OpenParen if depth > 0 => depth += 1,
+            Token::CloseParen if depth > 0 => depth -= 1,
+            Token::Number(n) if depth == 0 => *token = Token::Dimension(*n, "px".to_owned()),
+            _ => {}
         }
     }
     tokens
 }
 
-pub fn attributes(element: &Element) -> Vec<Declaration> {
+/// `quirks` is whether the page is in quirks mode.
+pub fn attributes(element: &Element, quirks: bool) -> Vec<Declaration> {
     let mut out = Vec::new();
     let tag = element.name.as_str();
     let mut push =
@@ -156,7 +171,7 @@ pub fn attributes(element: &Element) -> Vec<Declaration> {
                 push(Longhand::Custom, Value::Custom(name.into(), tokens.into()));
             }
             _ if applies(tag, name) => {
-                property(name, value, &mut parsed);
+                property(name, value, quirks, &mut parsed);
             }
             _ => {}
         }

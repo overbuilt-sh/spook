@@ -25,6 +25,7 @@ spook-graphics.workspace = true
 spook-encoding.workspace = true
 spook-html.workspace = true
 spook-js.workspace = true
+spook-media.workspace = true
 spook-net.workspace = true
 spook-svg.workspace = true
 spook-text.workspace = true

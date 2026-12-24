@@ -2,8 +2,10 @@
 
 use crate::{DisplayItem, DisplayList, Shift, Surface};
 use spook_css::Color;
+use spook_media::{Picture, Screen};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 use tiny_skia::Pixmap;
 
 /// A page as it was at one moment. It can be drawn on another thread, as
@@ -37,6 +39,7 @@ impl Scene {
 pub struct Moment {
     shifts: HashMap<usize, [f32; 2]>,
     surfaces: HashMap<usize, Option<Arc<Pixmap>>>,
+    films: Vec<(Screen, Option<Arc<Picture>>)>,
 }
 
 fn address<T>(thing: &T) -> usize {
@@ -46,6 +49,7 @@ fn address<T>(thing: &T) -> usize {
 impl Moment {
     fn of(list: &DisplayList) -> Self {
         let mut moment = Self::default();
+        let now = Instant::now();
         for item in list.references() {
             match item {
                 DisplayItem::PushShift(shift) | DisplayItem::PushUnshift(shift) => {
@@ -53,6 +57,11 @@ impl Moment {
                 }
                 DisplayItem::Surface { surface, .. } => {
                     moment.surfaces.insert(address(&**surface), pixels(surface));
+                }
+                DisplayItem::Film { screen, .. }
+                    if !moment.films.iter().any(|(known, _)| known == screen) =>
+                {
+                    moment.films.push((screen.clone(), screen.picture(now)));
                 }
                 _ => {}
             }
@@ -68,6 +77,34 @@ impl Moment {
     /// How far something moved then, or by now if the list has it deeper inside.
     pub(crate) fn shift(&self, shift: &Shift) -> [f32; 2] {
         self.shifts.get(&address(shift)).copied().unwrap_or_else(|| shift.get())
+    }
+
+    /// Shows the pictures of films that are due by now. Returns whether there are
+    /// others than before.
+    pub fn play(&mut self, now: Instant) -> bool {
+        let mut has_changed = false;
+        for (screen, shown) in &mut self.films {
+            let picture = screen.picture(now);
+            has_changed |= picture.as_ref().map(Arc::as_ptr) != shown.as_ref().map(Arc::as_ptr);
+            *shown = picture;
+        }
+        has_changed
+    }
+
+    pub fn has_films(&self) -> bool {
+        !self.films.is_empty()
+    }
+
+    /// When a film has another picture, if one plays.
+    pub fn next_picture(&self, now: Instant) -> Option<Instant> {
+        self.films.iter().filter_map(|(screen, _)| screen.next(now)).min()
+    }
+
+    pub(crate) fn picture(&self, screen: &Screen) -> Option<Arc<Picture>> {
+        match self.films.iter().find(|(known, _)| known == screen) {
+            Some((_, picture)) => picture.clone(),
+            None => screen.picture(Instant::now()),
+        }
     }
 
     pub(crate) fn pixels(&self, surface: &Mutex<Surface>) -> Option<Arc<Pixmap>> {

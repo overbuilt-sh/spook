@@ -47,20 +47,20 @@ pub(super) fn set_up(vm: &mut Vm) {
         &[
             ("hasOwnProperty", 1, |vm, call| {
                 let key = vm.to_property_key(call.arg(vm, 0))?;
-                let object = vm.to_object(call.this)?;
+                let object = vm.to_object(call.this())?;
                 Ok(vm.get_own_property(object, key)?.is_some().into())
             }),
             ("isPrototypeOf", 1, is_prototype_of),
             ("propertyIsEnumerable", 1, |vm, call| {
                 let key = vm.to_property_key(call.arg(vm, 0))?;
-                let object = vm.to_object(call.this)?;
+                let object = vm.to_object(call.this())?;
                 Ok(vm.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable()).into())
             }),
             ("toLocaleString", 0, |vm, call| {
                 let name = vm.names.to_string;
-                vm.invoke(call.this, name, &[])
+                vm.invoke(call.this(), name, &[])
             }),
-            ("valueOf", 0, |vm, call| Ok(vm.to_object(call.this)?.into())),
+            ("valueOf", 0, |vm, call| Ok(vm.to_object(call.this())?.into())),
             ("__defineGetter__", 2, |vm, call| define_accessor(vm, call, true)),
             ("__defineSetter__", 2, |vm, call| define_accessor(vm, call, false)),
             ("__lookupGetter__", 1, |vm, call| lookup_accessor(vm, call, true)),
@@ -69,7 +69,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     );
     let to_string = vm.method(prototype, "toString", 0, to_string);
     vm.getter(prototype, "__proto__", |vm, call| {
-        let object = vm.to_object(call.this)?;
+        let object = vm.to_object(call.this())?;
         Ok(vm.get_prototype_of(object)?.into())
     });
     vm.setter(prototype, "__proto__", set_proto);
@@ -79,8 +79,8 @@ pub(super) fn set_up(vm: &mut Vm) {
 }
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
-    if call.is_construct() && call.new_target != Value::Object(call.callee) {
-        return Ok(vm.create_from(call.new_target, |i| i.object_prototype, Kind::Ordinary)?.into());
+    if call.is_construct() && call.new_target() != Value::Object(call.callee) {
+        return Ok(vm.create_from(call.new_target(), |i| i.object_prototype, Kind::Ordinary)?.into());
     }
     let value = call.arg(vm, 0);
     if value.is_nullish() {
@@ -330,11 +330,11 @@ fn set_prototype_of(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn set_proto(vm: &mut Vm, call: &Call) -> JsResult {
-    if call.this.is_nullish() {
+    if call.this().is_nullish() {
         return vm.throw_type("Object.prototype.__proto__ called on null or undefined");
     }
     let prototype = call.arg(vm, 0);
-    if let Value::Object(object) = call.this
+    if let Value::Object(object) = call.this()
         && (prototype.is_object() || prototype == Value::Null)
         && !vm.set_prototype_of(object, prototype.as_object())?
     {
@@ -345,7 +345,7 @@ fn set_proto(vm: &mut Vm, call: &Call) -> JsResult {
 
 fn is_prototype_of(vm: &mut Vm, call: &Call) -> JsResult {
     let Value::Object(mut value) = call.arg(vm, 0) else { return Ok(Value::FALSE) };
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     while let Some(prototype) = vm.get_prototype_of(value)? {
         vm.tick()?;
         if prototype == object {
@@ -357,11 +357,11 @@ fn is_prototype_of(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
-    if call.this.is_nullish() {
-        let name = if call.this.is_undefined() { "[object Undefined]" } else { "[object Null]" };
+    if call.this().is_nullish() {
+        let name = if call.this().is_undefined() { "[object Undefined]" } else { "[object Null]" };
         return Ok(vm.new_string(name));
     }
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let builtin = if vm.is_array(object.into())? {
         "Array"
     } else {
@@ -390,7 +390,7 @@ fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn define_accessor(vm: &mut Vm, call: &Call, getter: bool) -> JsResult {
-    let object = vm.to_object(call.this)?;
+    let object = vm.to_object(call.this())?;
     let function = call.arg(vm, 1);
     vm.require_callable(function)?;
     let descriptor = Descriptor { enumerable: Some(true), configurable: Some(true), ..Descriptor::default() };
@@ -405,7 +405,7 @@ fn define_accessor(vm: &mut Vm, call: &Call, getter: bool) -> JsResult {
 }
 
 fn lookup_accessor(vm: &mut Vm, call: &Call, getter: bool) -> JsResult {
-    let mut object = vm.to_object(call.this)?;
+    let mut object = vm.to_object(call.this())?;
     let key = vm.to_property_key(call.arg(vm, 0))?;
     loop {
         vm.tick()?;

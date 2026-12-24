@@ -236,9 +236,7 @@ impl Heap {
         for string in &self.units {
             marker.string(*string);
         }
-        for value in &self.recent {
-            marker.value(*value);
-        }
+        marker.packed(&self.recent);
         for atom in self.registry.values() {
             marker.atom(*atom);
         }
@@ -316,11 +314,16 @@ impl Trace for Kind {
                     data.trace(&mut Tracer(m));
                 }
             }
-            Kind::Closure(c) => {
-                m.realm(c.realm);
-                c.code.trace(m);
-                c.environment.iter().for_each(|e| m.environment(*e));
-                c.home.iter().chain(&c.instance_init).for_each(|o| m.object(*o));
+            Kind::Closure { realm, code, environment } => {
+                m.realm(*realm);
+                code.trace(m);
+                environment.iter().for_each(|e| m.environment(*e));
+            }
+            Kind::Method { realm, code, rest } => {
+                m.realm(*realm);
+                code.trace(m);
+                rest.0.iter().for_each(|e| m.environment(*e));
+                rest.1.home.iter().chain(&rest.1.instance_init).for_each(|o| m.object(*o));
             }
             Kind::Native(n) => {
                 m.realm(n.realm);

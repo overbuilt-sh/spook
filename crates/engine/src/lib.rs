@@ -64,9 +64,12 @@ pub use page::{
     Asker, Borders, Context, Departure, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
     SignIn, Visit, Waker, Wish, is_file, is_web,
 };
+pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};
 pub use site_data::SiteData;
 pub use source::source_of;
+pub use spook_accessibility as accessibility;
+pub use spook_bindings::Assist;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
     Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
@@ -75,7 +78,11 @@ pub use spook_bindings::{
 pub use spook_css::MouseCursor;
 pub use spook_dom::NodeId;
 pub use spook_graphics::{Rasterizer, Scene};
-pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only, wire};
+/// Where the sound of pages goes.
+pub mod media {
+    pub use spook_media::{Mixer, Moment, Output, RATE, Source};
+}
+pub use spook_net::{Cookie, SameSite, Url, is_local, trace, trust_only, wire};
 pub use spook_text::font_paths;
 pub use view::{Message, Sheet};
 

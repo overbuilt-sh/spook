@@ -3,7 +3,7 @@
 use crate::Radii;
 use crate::canvas::Bounds;
 use crate::vector::Target;
-use spook_css::{BorderStyle, Color};
+use spook_css::{BorderStyle, Color, fit_corners};
 use tiny_skia::{FillRule, LineCap, Path, PathBuilder, Stroke, StrokeDash, Transform};
 
 /// Adds a rectangle with elliptical corners.
@@ -12,16 +12,7 @@ pub fn rounded(builder: &mut PathBuilder, [left, top, right, bottom]: Bounds, ra
     if !(width > 0.0 && height > 0.0) {
         return;
     }
-    // Radii that do not fit shrink together.
-    let sums = [
-        (width, radii[0][0] + radii[1][0]),
-        (height, radii[1][1] + radii[2][1]),
-        (width, radii[2][0] + radii[3][0]),
-        (height, radii[3][1] + radii[0][1]),
-    ];
-    let fit = sums.iter().filter(|(_, sum)| *sum > 0.0).map(|(side, sum)| side / sum).fold(1.0, f32::min);
-    // A corner is square unless both of its radii are positive.
-    let [a, b, c, d] = radii.map(|r| if r[0] > 0.0 && r[1] > 0.0 { r.map(|n| n * fit) } else { [0.0; 2] });
+    let [a, b, c, d] = fit_corners([width, height], radii);
     // Distance of cubic control points that approximates a quarter circle.
     let k = 0.447_715_2;
     let start = [left + a[0], top];

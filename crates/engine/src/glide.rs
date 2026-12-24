@@ -16,6 +16,8 @@ const STIFFNESS: f32 = 20.0;
 /// It is there once it is this close, in pixels, and this slow, for each second.
 const CLOSE: f32 = 0.5;
 const SLOW: f32 = 20.0;
+/// It leaves with at least this step. Pages take less for not having moved.
+const FIRST: f32 = 1.0;
 
 pub struct Glide {
     /// What scrolls. `None` stands for the page.
@@ -58,12 +60,20 @@ impl Glide {
         ([across.0, down.0], [across.1, down.1])
     }
 
-    /// Where it is at some time, and whether that is its end.
-    pub fn place(&self, now: Instant) -> ([f32; 2], bool) {
+    /// Where it is at some time, and whether that is its end. On the way there
+    /// it is always on whole pixels, of which a point has `scale`.
+    pub fn place(&self, now: Instant, scale: f32) -> ([f32; 2], bool) {
         let (place, speed) = self.at(now);
         let is_there =
             (0..2).all(|axis| (place[axis] - self.to[axis]).abs() < CLOSE && speed[axis].abs() < SLOW);
-        (if is_there { self.to } else { place }, is_there)
+        if is_there {
+            return (self.to, true);
+        }
+        // One that was turned is already moving.
+        let has_left =
+            self.speed != [0.0; 2] || (0..2).any(|axis| (place[axis] - self.from[axis]).abs() >= FIRST);
+        let on_pixels = |length: f32| if scale > 0.0 { (length * scale).round() / scale } else { length };
+        (if has_left { place.map(on_pixels) } else { self.from }, false)
     }
 }
 
@@ -75,16 +85,17 @@ mod tests {
     fn glides_never_go_back() {
         let start = Instant::now();
         let mut glide = Glide::new(None, [0.0, 100.0], [0.0, 900.0], start);
-        assert_eq!(glide.place(start), ([0.0, 100.0], false));
+        assert_eq!(glide.place(start, 2.0), ([0.0, 100.0], false));
         let (mut last, mut steps) = (100.0, 0);
         for step in 1..200 {
             let now = start + STEP * step;
             if step == 10 {
                 // Another key does not make it jump.
                 glide.turn([0.0, 1700.0], now);
-                assert!((glide.place(now).0[1] - last) < 60.0);
+                assert!((glide.place(now, 2.0).0[1] - last) < 60.0);
             }
-            let (place, is_there) = glide.place(now);
+            let (place, is_there) = glide.place(now, 2.0);
+            assert_eq!(place[1] * 2.0, (place[1] * 2.0).round());
             assert!(place[1] >= last && place[1] <= 1700.0 && place[0] == 0.0, "{place:?} after {last}");
             last = place[1];
             if is_there {
@@ -94,5 +105,14 @@ mod tests {
         }
         assert_eq!(last, 1700.0);
         assert!((40..90).contains(&steps), "{steps}");
+    }
+
+    #[test]
+    fn glides_leave_with_a_whole_step() {
+        let start = Instant::now();
+        let glide = Glide::new(None, [0.0; 2], [0.0, 746.0], start);
+        let places = (1..100).map(|step| glide.place(start + STEP * step / 8, 2.0).0[1]);
+        let first = places.into_iter().find(|place| *place != 0.0);
+        assert!(first.is_some_and(|place| place >= 1.0), "{first:?}");
     }
 }

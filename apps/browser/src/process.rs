@@ -6,13 +6,15 @@
 //! as it makes sense for the tabs that are there. Who breaks the rules is ended.
 
 use crate::pages::{
-    self, Answer, Answering, Area, Frame, Group, News, Order, PaneId, Question, TabId, Told, Waker,
+    self, Answer, Answering, Area, Frame, Group, News, Order, PaneId, Question, SpaceId, TabId, Told, Waker,
     system_region,
 };
 use crate::painter::{Canvas, Job};
 use crate::platform;
-use crate::powers::{Agreed, Power, Reply};
+use crate::powers::{Agreed, Power, Reply, Terms};
+use crate::sound::{self, Remote};
 use serde::{Deserialize, Serialize};
+use spook_engine::media::{Mixer, Moment, Source};
 use spook_engine::{
     Borders, Dialog, Download, NoPlace, NoticeOrder, Noticed, Permission, Permit, Place, Region, Seeker,
     Services, SignIn, SiteData, Tell, TellPermit, Url, is_file, is_web, wire,
@@ -72,6 +74,8 @@ enum ToPages {
         is_files: bool,
         /// What sites can ask for on this system.
         can: Vec<Permission>,
+        /// Whether anybody can hear pages.
+        has_sound: bool,
     },
     Order(Order),
     /// Comes with the memory for frames of this size.
@@ -85,6 +89,8 @@ enum ToPages {
     Permit(u64, Permit),
     /// Where the user is.
     Place(u64, Result<Place, NoPlace>),
+    /// Asks for this many moments of sound, the first of which will be heard then.
+    Mix(usize, #[serde(with = "wire::moment")] Instant),
     TookFile(u64, usize),
     StopFile(u64),
 }
@@ -122,6 +128,10 @@ enum FromPages {
     },
     /// Nobody waits for that any more.
     StopsSeeking(u64),
+    /// There is something to hear.
+    Plays,
+    /// The next moments of it, and whether nothing comes after them.
+    Sound(Vec<Moment>, bool),
     Download {
         tab: TabId,
         id: u64,
@@ -180,7 +190,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let handle = io::stdin().as_fd().try_clone_to_owned()?;
     match host(Channel::from_handle(handle)?) {
-        // The browser is gone, or wants this to end.
+        // The browser is gone, or wants this to end, and the pages take too long.
         Err(Error::Closed) | Ok(()) => std::process::exit(0),
         Err(error) => Err(error.into()),
     }
@@ -199,7 +209,9 @@ fn host(channel: Channel) -> Result<(), Error> {
     let Channel { mut sender, mut receiver } = channel;
     receiver.allow(MAX_TO_PAGES);
     sender.send(&FromPages::Hello(VERSION), &[])?;
-    let (ToPages::Start { clock, region, first_tab, is_files, can }, handles) = receiver.receive()? else {
+    let (ToPages::Start { clock, region, first_tab, is_files, can, has_sound }, handles) =
+        receiver.receive()?
+    else {
         return Err(Error::Broken("the first message is something else"));
     };
     wire::set_clock(clock);
@@ -211,12 +223,17 @@ fn host(channel: Channel) -> Result<(), Error> {
     std::thread::Builder::new()
         .name("to browser".into())
         .spawn(move || tell_all(&mut sender, &told, &own, &again))?;
+    let plays = outbox.clone();
+    // This only fails once this process ends.
+    let mixer = Arc::new(Mixer::new(move || _ = plays.send(Told::Plays)));
+    let (sounds, speakers) = (outbox.clone(), has_sound.then(|| mixer.clone()));
     let (ready, jobs) = mpsc::channel();
     let own = orders.clone();
     let borders = if is_files { Borders::Files } else { Borders::Web };
     let run = move || {
         let _end = EndsProcess;
-        let result = pages::host(services, region, first_tab, can, borders, own, outbox, &ready, &inbox);
+        let result =
+            pages::host(services, region, first_tab, can, borders, speakers, own, outbox, &ready, &inbox);
         if let Err(error) = result {
             eprintln!("pages do not work: {error}");
             std::process::exit(1);
@@ -225,7 +242,15 @@ fn host(channel: Channel) -> Result<(), Error> {
     std::thread::Builder::new().name("pages".into()).stack_size(pages::STACK).spawn(run)?;
     let jobs: mpsc::Sender<Job> = jobs.recv().map_err(|_| Error::Closed)?;
     loop {
-        let (message, handles) = receiver.receive()?;
+        let (message, handles) = match receiver.receive() {
+            Err(Error::Closed) => {
+                // They end the process once everything is written.
+                let _ = orders.send(Order::Quit);
+                std::thread::sleep(PATIENCE);
+                return Ok(());
+            }
+            received => received?,
+        };
         // Sending only fails once the pages are gone, and with them this process.
         match message {
             ToPages::Start { .. } => return Err(Error::Broken("it started already")),
@@ -265,6 +290,16 @@ fn host(channel: Channel) -> Result<(), Error> {
                 let seeker = lock(&waiting).seekers.remove(&id);
                 if let Some(seeker) = seeker {
                     seeker.tell(place);
+                }
+            }
+            ToPages::Mix(count, heard) => {
+                let mut moments = vec![[0.0; 2]; count.min(sound::AHEAD)];
+                mixer.mix_into(&mut moments, heard);
+                let is_over = mixer.is_silent();
+                let _ = sounds.send(Told::Sound(moments, is_over));
+                // Something may have begun before that was said.
+                if is_over && !mixer.is_silent() {
+                    let _ = sounds.send(Told::Plays);
                 }
             }
             ToPages::TookFile(id, bytes) => {
@@ -368,6 +403,8 @@ fn tell(
             });
             FromPages::Download { tab, id, file }
         }
+        Told::Plays => FromPages::Plays,
+        Told::Sound(moments, is_over) => FromPages::Sound(moments, is_over),
         Told::File(id, Piece::Data(data)) => FromPages::File(id, data),
         Told::File(id, Piece::End(result)) => FromPages::EndFile(id, result),
     };
@@ -381,6 +418,8 @@ pub enum Event {
     News(u64, News),
     /// The process with this number ended.
     Gone(u64),
+    /// Nothing uses the files of a space anymore.
+    SpaceClosed(SpaceId),
 }
 
 /// Says something to the process, without ever waiting for it.
@@ -408,12 +447,18 @@ struct Slots {
     memories: Vec<(u64, Arc<Memory>)>,
 }
 
+/// What the browser knows of a tab in the process.
+struct Tab {
+    /// The files that were in its history when it came here.
+    files: HashSet<Url>,
+    terms: Terms,
+}
+
 /// What the browser knows of the pages in the process.
 #[derive(Default)]
 struct Known {
-    /// Those that are there, and the files that were in the history of each when
-    /// it came here.
-    tabs: HashMap<TabId, HashSet<Url>>,
+    /// Those that are there.
+    tabs: HashMap<TabId, Tab>,
     /// The panes that show one of them.
     panes: HashSet<PaneId>,
     slots: HashMap<PaneId, Slots>,
@@ -444,6 +489,7 @@ impl Process {
         number: u64,
         group: Group,
         services: Services,
+        speakers: Option<Arc<Mixer>>,
         events: mpsc::Sender<Event>,
         wake: Waker,
     ) -> Result<Self, Error> {
@@ -469,10 +515,11 @@ impl Process {
         let voice = Voice(Arc::new(Mutex::new(Some(say))));
         let (hello, has_begun) = channel();
         let own = open_services(services.clone(), Rules { files: group.is_files }, &child)?;
+        let has_sound = speakers.is_some();
         let write = move || {
             if has_begun.recv().is_ok() {
                 // Nobody has to know here if this fails.
-                let _ = write(sender, (number, group, can), own, &sayings);
+                let _ = write(sender, (number, group, can, has_sound), own, &sayings);
             }
         };
         std::thread::Builder::new().name("to pages".into()).spawn(write)?;
@@ -485,6 +532,8 @@ impl Process {
             known: known.clone(),
             events,
             wake,
+            sound: asks_for_sound(&voice),
+            speakers,
             files: HashMap::new(),
         };
         let ear =
@@ -504,11 +553,12 @@ impl Process {
     pub fn send(&self, order: Order) {
         let mut known = lock(&self.known);
         let order = match order {
-            Order::Open { tab, is_private, history } => {
+            Order::Open { tab, space, is_private, history } => {
                 let visits = history.iter().flat_map(|(visits, _)| visits);
                 let files = visits.map(|visit| &visit.url).filter(|url| is_file(url)).cloned();
-                known.tabs.insert(tab, files.collect());
-                Order::Open { tab, is_private, history }
+                let terms = Terms { space, is_private };
+                known.tabs.insert(tab, Tab { files: files.collect(), terms });
+                Order::Open { tab, space, is_private, history }
             }
             Order::Show(pane, Some(tab)) => {
                 known.panes.insert(pane);
@@ -535,20 +585,24 @@ impl Process {
                 known.copies = true;
                 Order::Copy { pane, cut }
             }
-            Order::Permits(is_private, said) => {
-                known.agreed.note(is_private, said.clone());
-                Order::Permits(is_private, said)
+            Order::Permits(whose, said) => {
+                known.agreed.note(whose, said.clone());
+                Order::Permits(whose, said)
             }
-            Order::SiteData(pane, is_private) => {
+            Order::SiteData(pane, whose) => {
                 known.lists.push_back(pane);
-                Order::SiteData(pane, is_private)
+                Order::SiteData(pane, whose)
             }
-            Order::SignIn(tab, name, password) => {
-                // No page gets to know this.
-                if let Some(SignIn { url, .. }) = known.sign_ins.remove(&tab) {
+            Order::SignIn(tab, asked, name, password) => {
+                // No page gets to know this, and only the server that the user was
+                // asked about does.
+                if let Some(SignIn { url, .. }) =
+                    known.sign_ins.get(&tab).filter(|now| **now == asked).cloned()
+                {
+                    known.sign_ins.remove(&tab);
                     self.services.browser.sign_in(&url, &name, &password);
                 }
-                Order::SignIn(tab, String::new(), String::new())
+                Order::SignIn(tab, asked, String::new(), String::new())
             }
             order => order,
         };
@@ -589,7 +643,8 @@ impl Known {
     }
 
     fn may_locate(&self, tab: TabId, url: &Url) -> bool {
-        match self.agreed.permit(Permission::Location, url) {
+        let Some(Tab { terms, .. }) = self.tabs.get(&tab) else { return false };
+        match self.agreed.permit(*terms, Permission::Location, url) {
             Permit::Granted => true,
             Permit::Ask => self.located.contains(&(tab, url.clone())),
             Permit::Denied => false,
@@ -624,6 +679,12 @@ impl Known {
     }
 }
 
+/// What the process plays, as it is needed.
+fn asks_for_sound(voice: &Voice) -> Arc<Remote> {
+    let voice = voice.clone();
+    Arc::new(Remote::new(move |count, heard| voice.say(ToPages::Mix(count, heard))))
+}
+
 /// Lets the process ask for things, and gives the other end of that.
 fn open_services(services: Services, rules: Rules, child: &Arc<Mutex<Child>>) -> Result<Handle, Error> {
     let (own, other) = Channel::pair()?;
@@ -640,7 +701,7 @@ fn open_services(services: Services, rules: Rules, child: &Arc<Mutex<Child>>) ->
 
 fn write(
     mut sender: Sender,
-    (number, group, can): (u64, Group, Vec<Permission>),
+    (number, group, can, has_sound): (u64, Group, Vec<Permission>, bool),
     services: Handle,
     sayings: &mpsc::Receiver<(ToPages, Vec<Handle>)>,
 ) -> Result<(), Error> {
@@ -650,6 +711,7 @@ fn write(
         first_tab: (number << NUMBERS) + 1,
         is_files: group.is_files,
         can,
+        has_sound,
     };
     sender.send(&start, &[services.as_fd()])?;
     for (message, handles) in sayings {
@@ -686,6 +748,9 @@ struct Ear {
     known: Arc<Mutex<Known>>,
     events: mpsc::Sender<Event>,
     wake: Waker,
+    /// What the pages play, which is over once this is gone.
+    sound: Arc<Remote>,
+    speakers: Option<Arc<Mixer>>,
     /// Files that the pages want to save.
     files: HashMap<u64, Inlet>,
 }
@@ -741,7 +806,9 @@ impl Ear {
 
     /// Whether a tab can have an address here.
     fn may_show(&self, known: &Known, tab: TabId, url: &Url) -> bool {
-        self.group.is_files || !is_file(url) || known.tabs.get(&tab).is_some_and(|files| files.contains(url))
+        self.group.is_files
+            || !is_file(url)
+            || known.tabs.get(&tab).is_some_and(|tab| tab.files.contains(url))
     }
 
     /// Whether the user can be asked about something for a page.
@@ -837,6 +904,21 @@ impl Ear {
                 lock(&self.known).stop_seeking(|of, _| of == id);
                 return Ok(());
             }
+            FromPages::Plays => {
+                self.sound.begin();
+                if let Some(speakers) = &self.speakers {
+                    let source: Arc<dyn Source> = self.sound.clone();
+                    speakers.add(&source);
+                }
+                return Ok(());
+            }
+            FromPages::Sound(moments, is_over) => {
+                return if self.sound.take(moments, is_over) {
+                    Ok(())
+                } else {
+                    Err(Error::Broken("nobody asked for so much sound"))
+                };
+            }
             FromPages::Download { tab, id, file } => {
                 let file = match file {
                     Err(error) => Err(error),
@@ -885,11 +967,12 @@ impl Ear {
                 if *tab >> NUMBERS != self.number || known.tabs.contains_key(tab) {
                     return Err(Error::Broken("a tab has the number of another one"));
                 }
-                if !known.tabs.contains_key(opener) {
+                let Some(Tab { terms, .. }) = known.tabs.get(opener) else {
                     self.voice.say(ToPages::Order(Order::Close(*tab)));
                     return Ok(None);
-                }
-                known.tabs.insert(*tab, HashSet::new());
+                };
+                let new = Tab { files: HashSet::new(), terms: *terms };
+                known.tabs.insert(*tab, new);
             }
             News::State(tab, state) if known.tabs.contains_key(tab) => {
                 let visits = state.visits.iter().map(|visit| &visit.url);
@@ -943,7 +1026,9 @@ impl Ear {
                 match &mut news {
                     News::Blocked(_, url) if is_led(url) => return Ok(None),
                     News::Notices(tab, url, NoticeOrder::Show(notice)) => {
-                        if known.agreed.permit(Permission::Notifications, url) != Permit::Granted {
+                        let terms = known.tabs.get(tab).map(|tab| tab.terms);
+                        let permit = |terms| known.agreed.permit(terms, Permission::Notifications, url);
+                        if terms.map(permit) != Some(Permit::Granted) {
                             let no = Order::Noticed(*tab, notice.id, Noticed::Failed);
                             self.voice.say(ToPages::Order(no));
                             return Ok(None);

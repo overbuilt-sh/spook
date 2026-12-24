@@ -2,6 +2,7 @@
 
 use crate::server::{self, Address};
 use spook_dom::{Document, Element};
+use spook_engine::accessibility::{Id, Mark};
 use spook_engine::{
     Clip, Cookie, Key, Modifiers, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit, Place, Scene,
     Seeker, Services, Sheet, TellPermit, Url, trust_only,
@@ -140,6 +141,16 @@ fn drive(page: &mut Page, around: &mut Surroundings) -> bool {
             let cookies: Vec<String> = page.cookies().iter().map(describe).collect();
             let _ = page.evaluate(&format!("__driver.answer = [{}]; ''", cookies.join(", ")));
         }
+        "role" => {
+            let found = page.role_and_name("__driver.element");
+            let answer =
+                found.map(|(_, role, name)| format!("{{role: {}, label: {}}}", quoted(role), quoted(&name)));
+            let _ = page.evaluate(&format!("__driver.answer = {}; ''", answer.unwrap_or("null".into())));
+        }
+        "accessible" => {
+            let answer = accessible(page, text(0)).unwrap_or("null".into());
+            let _ = page.evaluate(&format!("__driver.answer = {answer}; ''"));
+        }
         "report" => page.report_test(&fields.join("\t")),
         "permit" => {
             let permit = match text(1) {
@@ -216,20 +227,46 @@ fn use_clipboard(page: &mut Page, key: &Key) {
     }
 }
 
+/// A text in a script.
+fn quoted(text: &str) -> String {
+    let units: Vec<String> = text.encode_utf16().map(|unit| format!("\\u{unit:04x}")).collect();
+    format!("\"{}\"", units.concat())
+}
+
+/// What a screen reader hears of something, in a script. Without its `name`,
+/// that is the element that the driver holds.
+fn accessible(page: &mut Page, name: &str) -> Option<String> {
+    let id = match name.split_once(':') {
+        Some((node, part)) => Id { node: node.parse().ok()?, part: part.parse().ok()? },
+        None => page.role_and_name("__driver.element")?.0,
+    };
+    page.read_accessible();
+    let (node, parent) = page.accessible_node(id)?;
+    let name = |id: &Id| format!("'{}:{}'", id.node, id.part);
+    let children: Vec<String> = node.children.iter().map(name).collect();
+    let mark = |mark: Option<Mark>| mark.map_or("undefined".to_owned(), |mark| quoted(mark.name()));
+    Some(format!(
+        "{{accessibilityId: {}, parent: {}, children: [{}], role: {}, label: {}, checked: {}, pressed: {}}}",
+        name(&id),
+        parent.as_ref().map_or("null".to_owned(), name),
+        children.join(", "),
+        quoted(node.role.name()),
+        quoted(&node.name),
+        mark(node.checked),
+        mark(node.pressed),
+    ))
+}
+
 /// A cookie as <https://w3c.github.io/webdriver/#cookies> wants it, in a script.
 fn describe(cookie: &Cookie) -> String {
-    let text = |text: &str| {
-        let units: Vec<String> = text.encode_utf16().map(|unit| format!("\\u{unit:04x}")).collect();
-        format!("\"{}\"", units.concat())
-    };
     let since = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
     let expiry = cookie.expires.map(|time| format!(", expiry: {}", since(time))).unwrap_or_default();
     format!(
         "{{name: {}, value: {}, path: {}, domain: {}, secure: {}, httpOnly: {}, sameSite: '{:?}'{expiry}}}",
-        text(&cookie.name),
-        text(&cookie.value),
-        text(&cookie.path),
-        text(&cookie.domain),
+        quoted(&cookie.name),
+        quoted(&cookie.value),
+        quoted(&cookie.path),
+        quoted(&cookie.domain),
         cookie.secure,
         cookie.http_only,
         cookie.same_site,
