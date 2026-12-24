@@ -19,7 +19,7 @@ const MAX_PARTS: usize = 8;
 /// that they grow instead, as filters that overlap would never be done.
 const MAX_SPLITS: usize = 16;
 /// If more of the picture than this changes, all of it is drawn.
-const MOST: f32 = 0.7;
+const MOST: f32 = 0.9;
 
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 const EVERYTHING: Bounds = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
@@ -140,6 +140,31 @@ impl<'a> Placed<'a> {
             return Some(carried);
         }
         Some(shown(drawn(self.item(thing), place.transform)?, place.limit, place.reach))
+    }
+
+    /// The same as [`Self::effect`], in parts, as there is nothing in the middle of
+    /// a border.
+    fn effects(&self, thing: &Thing) -> Option<Vec<Bounds>> {
+        let all = self.effect(thing)?;
+        let place = self.place(thing);
+        let DisplayItem::Border { rect, radii, widths: [top, right, bottom, left], .. } = self.item(thing)
+        else {
+            return Some(vec![all]);
+        };
+        if place.carried.is_some() || !is_upright(place.transform) {
+            return Some(vec![all]);
+        }
+        // Between its corners, a side is as wide as it says.
+        let [first, second, third, fourth] = radii.map(|[_, y]| y);
+        let (top, bottom) = (top.max(first).max(second), bottom.max(third).max(fourth));
+        let [x, y, width, height] = *rect;
+        let inside = [x + left, y + top, width - left - right, height - top - bottom];
+        if inside[2] <= 0.0 || inside[3] <= 0.0 {
+            return Some(vec![all]);
+        }
+        // Lines may be a pixel wider, and edges move by a part of one.
+        let hole = grown(bounds_of(place.transform, inside), -2.0 - place.reach);
+        Some(if is_empty(hole) { vec![all] } else { without(all, hole).collect() })
     }
 
     fn backdrops(&self) -> impl Iterator<Item = Bounds> {
@@ -286,8 +311,8 @@ impl Comparison<'_> {
         [(&self.old, old), (&self.new, new)].into_iter().all(|(placed, thing)| {
             let DisplayItem::Rect { rect, radii, .. } = placed.item(thing) else { return false };
             let place = placed.place(thing);
-            // Clips are given one pixel larger, and may be moved by a part of one.
-            let shown = intersect(aligned(place.transform, *rect), grown(place.limit, -2.0));
+            // Clips are given one pixel larger.
+            let shown = intersect(aligned(place.transform, *rect), grown(place.limit, -1.0));
             *radii == Radii::default() && contains(shown, self.whole)
         })
     }
@@ -412,8 +437,8 @@ pub fn between(
                 continue;
             }
             if !comparison.is_same(thing, thing)? {
-                parts.push(moved(comparison.old.effect(thing)?, by));
-                parts.push(comparison.new.effect(thing)?);
+                parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
+                parts.extend(comparison.new.effects(thing)?);
             }
         }
     }
@@ -421,16 +446,16 @@ pub fn between(
     let mut next = [0; 2];
     for (one, other) in matches.into_iter().chain(ends) {
         for thing in &things[0][next[0]..one] {
-            parts.push(moved(comparison.old.effect(thing)?, by));
+            parts.extend(comparison.old.effects(thing)?.into_iter().map(|part| moved(part, by)));
         }
         for thing in &things[1][next[1]..other] {
-            parts.push(comparison.new.effect(thing)?);
+            parts.extend(comparison.new.effects(thing)?);
         }
         if let (Some(one), Some(other)) = (things[0].get(one), things[1].get(other))
             && !comparison.is_same(one, other)?
         {
-            parts.push(moved(comparison.old.effect(one)?, by));
-            parts.push(comparison.new.effect(other)?);
+            parts.extend(comparison.old.effects(one)?.into_iter().map(|part| moved(part, by)));
+            parts.extend(comparison.new.effects(other)?);
         }
         next = [one + 1, other + 1];
     }
