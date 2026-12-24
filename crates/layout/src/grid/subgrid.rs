@@ -126,7 +126,16 @@ pub fn hand_down(
             } else if let Some(gap) = gap {
                 to = (to + outer[index + 1][0] - gap) / 2.0;
             }
-            *track = [from - origin, to.max(from) - origin];
+            if to < from {
+                // Larger gaps than there is room for leave the ends in place.
+                let at = match index {
+                    0 => from,
+                    _ if index + 1 == count => to.max(origin),
+                    _ => (from + to) / 2.0,
+                };
+                (from, to) = (at, at);
+            }
+            *track = [from - origin, to - origin];
         }
     }
     let baselines = baselines.map_or_else(Vec::new, |baselines| {

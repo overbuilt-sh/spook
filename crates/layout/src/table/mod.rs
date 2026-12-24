@@ -208,6 +208,9 @@ impl Layout<'_> {
                     fragment.rect.x -= place.x;
                     fragment.rect.y -= place.y;
                     fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height), rtl));
+                    if index + 1 == table.rows.len() && rows[index].above > 0.0 {
+                        contents.last_baseline = Some(area.y + rows[index].above);
+                    }
                     if index == 0 {
                         // Without any text, the bottom of the content stands in.
                         let empty = area.height - inset(&cell.node.style, width).bottom;
@@ -226,8 +229,6 @@ impl Layout<'_> {
             fragment.shift(relative_offset(&section.style, width, None, rtl));
             contents.fragments.push(fragment);
         }
-        let has_text = rows.first().is_some_and(|row| row.above > 0.0);
-        contents.last_baseline = contents.first_baseline.filter(|_| has_text);
         for (node, row) in &table.asides {
             let place = Rect { x: left, y: row_area(*row, *row).y, width: right - left, height: 0.0 };
             contents.fragments.push(placeholder(node, place, [f32::from(rtl), 0.0]));
