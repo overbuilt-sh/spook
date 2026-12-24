@@ -163,8 +163,14 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return Some(write_tokens(value.tokens()));
     }
     let has_references = crate::cascade::has_references(value.tokens());
+    // What it means shows only once the references are replaced, and their names
+    // keep their capitals: <https://drafts.csswg.org/css-variables/#serializing-custom-props>
+    if has_references {
+        let mut tokens = value.tokens().to_vec();
+        close(&mut tokens);
+        return Some(write_tokens(&tokens));
+    }
     if (name.ends_with("opacity") || name.ends_with("shape-image-threshold"))
-        && !has_references
         && let [Token::Percentage(percent)] = value.tokens()
     {
         return Some(number(percent / 100.0));
@@ -174,7 +180,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some((*order).to_owned());
     }
-    if (name.contains("color") || matches!(name, "fill" | "stroke")) && !has_references {
+    if (name.contains("color") || matches!(name, "fill" | "stroke")) {
         let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
         let mut cursor = value;
         if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
@@ -192,9 +198,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
-    if !has_references {
-        tokens = sums::simplify(&tokens);
-    }
+    tokens = sums::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
@@ -206,9 +210,6 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     let text = write_tokens(&tokens);
-    if has_references {
-        return Some(text);
-    }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     match own {
         "shape-outside"
@@ -1183,6 +1184,8 @@ mod tests {
         assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
         assert_eq!(value_text("width", "10px;"), None);
         assert_eq!(value_text("width", "red"), None);
+        let reference = "calc(var(--Own-Name) + 1px)";
+        assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
     }
