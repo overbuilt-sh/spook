@@ -254,6 +254,36 @@ impl Compiler<'_> {
                 }
             }
             [_, b, c] if float => match name {
+                "faceforward" if b.ty == ty && c.ty == ty => {
+                    let d = self.dot(c, b)?;
+                    let flip = self.pair(B::Ge, d.r[0], 0)?;
+                    let mut out = a;
+                    for r in &mut out.r[..ty.len()] {
+                        let neg = self.emit(Op::Unary(U::Neg, *r))?;
+                        *r = self.emit(Op::Select(flip, neg, *r))?;
+                    }
+                    return Ok(out);
+                }
+                "refract" if b.ty == ty && c.ty == FLOAT => {
+                    let dot = self.dot(a, b)?.r[0];
+                    let eta = c.r[0];
+                    let d2 = self.pair(B::Mul, dot, dot)?;
+                    let e2 = self.pair(B::Mul, eta, eta)?;
+                    let sine2 = self.pair(B::Sub, 1, d2)?;
+                    let t = self.pair(B::Mul, e2, sine2)?;
+                    let k = self.pair(B::Sub, 1, t)?;
+                    let ok = self.pair(B::Ge, k, 0)?;
+                    let root = self.emit(Op::Unary(U::Sqrt, k))?;
+                    let projection = self.pair(B::Mul, eta, dot)?;
+                    let coeff = self.pair(B::Add, projection, root)?;
+                    let incident = self.binary("*", a, c)?;
+                    let normal = self.binary("*", b, Value::scalar(FLOAT, coeff))?;
+                    let mut out = self.binary("-", incident, normal)?;
+                    for r in &mut out.r[..ty.len()] {
+                        *r = self.emit(Op::Select(ok, *r, 0))?;
+                    }
+                    return Ok(out);
+                }
                 "clamp" if compatible(b) && b.ty == c.ty => {
                     let t = self.zip(B::Max, a, b, ty)?;
                     return self.zip(B::Min, t, c, ty);
