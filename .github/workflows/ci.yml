@@ -7,11 +7,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Pushes to main come faster than runs finish, and each result matters.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   test:
     strategy:
@@ -19,6 +14,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # One group for each system, so that waiting for a free Mac holds up nothing
+    # else. Runs on main finish: pushes come faster, and each result matters.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
@@ -37,4 +37,4 @@ jobs:
       - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check bans licenses sources
+          command: check advisories bans licenses sources
