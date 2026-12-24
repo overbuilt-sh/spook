@@ -29,6 +29,7 @@ mod service;
 mod site;
 mod socket;
 mod strict;
+pub mod trace;
 mod transport;
 mod types;
 pub mod wire;

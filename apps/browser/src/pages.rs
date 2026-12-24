@@ -8,6 +8,7 @@
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use crate::printing::{self, Purpose};
+use crate::trace::Round;
 use spook_engine::{
     ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
     Modifiers, MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
@@ -524,6 +525,7 @@ impl Host {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(time) => inbox.recv_timeout(time.saturating_duration_since(Instant::now())),
             };
+            let mut round = Round::start();
             let mut orders = VecDeque::new();
             match first {
                 Ok(order) => orders.push_back(order),
@@ -536,6 +538,9 @@ impl Host {
                     return;
                 }
                 if !orders.front().is_some_and(|next| replaces(next, &order)) {
+                    if let Some(round) = &mut round {
+                        round.follows(&order);
+                    }
                     self.follow(order);
                 }
             }
@@ -549,6 +554,9 @@ impl Host {
             self.draw();
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
+            }
+            if let Some(round) = round {
+                round.end();
             }
         }
     }
