@@ -20,6 +20,29 @@ We looked at two other ways:
 - **A table of offsets beside the list.** Documents inside of others would need their entries renumbered whenever the
   lists are joined.
 
+## Pages that are busy
+
+Pages draw nothing themselves. They hand a `Scene` to a thread that draws: the display list, how far everything has
+moved, and what is on canvases, all as they were at that moment. So a script and a drawing do not wait for each other.
+
+That alone does not scroll a page whose script runs for a second. So a scene comes with an `Ahead`, which has the areas
+for hit testing, the tree of what moves and the gesture so far. The wheel goes to the page and to the painter. If the page
+does not answer within 20 ms, the painter does the same as the page would, with the same code for choosing what scrolls
+and for sticky boxes, and draws the last scene with other offsets.
+
+This is a guess, and the page has the last word. Each scene says up to which turn of the wheel the page knows, and the
+painter adds only later ones. If the page did something else, its next scene shows that. A page that keeps up is never
+drawn twice.
+
+The painter does not guess
+
+- if any listener for the wheel may call `preventDefault`. Those of the whole page may not, unless they ask for it.
+- for a document inside of the page, as its scrolling is not in the scene.
+- if a scene has more than 4 MB of canvases. Keeping it would make the page copy them before each change.
+
+Scrollbars stay where they were during a guess. A script that moves things when the page scrolls does so late, as in other
+browsers.
+
 ## Scrollbars
 
 They lie over the page, as on macOS, and take no room. `scrollbar-gutter` has no effect then, as its specification says.

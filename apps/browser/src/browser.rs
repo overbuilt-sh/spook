@@ -7,7 +7,8 @@ use crate::draw::{Canvas, Corners};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
-    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id, site_key, system_region,
+    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, Wheel, next_id, site_key,
+    system_region,
 };
 use crate::platform::title_bar::TitleBar;
 use crate::settings::Settings;
@@ -1088,7 +1089,7 @@ impl Browser {
 
     /// Fingers start to scroll on a trackpad.
     pub fn wheel_started(&mut self) {
-        self.send(Order::WheelStarted(self.id));
+        self.shared.pages.wheel(self.id, Wheel::Started, Modifiers::default());
     }
 
     pub fn wheel(&mut self, by: [f32; 2], modifiers: Modifiers) {
@@ -1107,7 +1108,7 @@ impl Browser {
         } else if self.is_in_page(x, y) && self.sheet().is_none() {
             if self.shows_page() {
                 let (x, y) = self.to_page(x, y);
-                self.send(Order::Wheel(self.id, x, y, by, modifiers));
+                self.shared.pages.wheel(self.id, Wheel::Turned(x, y, by), modifiers);
             } else {
                 self.screen.scroll_by(by[1]);
                 self.is_stale = true;

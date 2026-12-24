@@ -35,8 +35,8 @@ pub struct Link {
 pub enum LinkKind {
     /// Hides what is outside.
     Clip { rect: Rect, radii: Radii },
-    /// Moves everything.
-    Shift(Arc<Shift>),
+    /// Moves everything. The number is that of the mover.
+    Shift(u32, Arc<Shift>),
 }
 
 /// A coordinate system inside another one, or inside the page's.
@@ -118,19 +118,36 @@ impl HitMap {
         self.areas.push(Area { rect, radii, node, link, space });
     }
 
-    /// The topmost node at a point in the window. `resolve` gets the node of an
-    /// area and the point as seen from its corner, and says what is there.
-    pub fn find(
+    /// The innermost mover among a link and those around it.
+    pub fn mover(&self, mut link: Option<u32>) -> Option<u32> {
+        while let Some(index) = link {
+            let Link { parent, kind, .. } = &self.links[index as usize];
+            if let LinkKind::Shift(mover, _) = kind {
+                return Some(*mover);
+            }
+            link = *parent;
+        }
+        None
+    }
+
+    /// The topmost thing at a point in the window. `shifts` says how far a
+    /// mover moves things. `resolve` gets the node of an area, the point as
+    /// seen from its corner and the link around it, and says what is there.
+    pub fn find<T>(
         &self,
         window: [f32; 2],
         scroll: [f32; 2],
-        resolve: impl Fn(NodeId, [f32; 2]) -> Option<NodeId>,
-    ) -> Option<NodeId> {
+        shifts: impl Fn(u32, &Shift) -> [f32; 2],
+        resolve: impl Fn(NodeId, [f32; 2], Option<u32>) -> Option<T>,
+    ) -> Option<T> {
         // How far each link and those around it move things.
         let mut moved: Vec<[f32; 2]> = Vec::with_capacity(self.links.len());
         for link in &self.links {
             let [x, y] = link.parent.map_or([0.0; 2], |parent| moved[parent as usize]);
-            let [across, down] = if let LinkKind::Shift(shift) = &link.kind { shift.get() } else { [0.0; 2] };
+            let [across, down] = match &link.kind {
+                LinkKind::Shift(mover, shift) => shifts(*mover, shift),
+                LinkKind::Clip { .. } => [0.0; 2],
+            };
             moved.push([x + across, y + down]);
         }
         let moved = |link: Option<u32>| link.map_or([0.0; 2], |link| moved[link as usize]);
@@ -178,7 +195,7 @@ impl HitMap {
                 Some(radii) => contains_rounded(area.rect, radii, [x, y]),
                 None => contains(area.rect, [x, y]),
             } && shown(area.link);
-            is_there.then(|| resolve(area.node, [x - area.rect[0], y - area.rect[1]])).flatten()
+            is_there.then(|| resolve(area.node, [x - area.rect[0], y - area.rect[1]], area.link)).flatten()
         })
     }
 }

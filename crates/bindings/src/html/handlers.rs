@@ -164,7 +164,7 @@ fn new_listener(kind: &str, callback: Value, source: Option<&str>) -> Rc<Listene
 
 /// Sets, changes or removes a handler. One that changes keeps its place among
 /// the listeners.
-fn install(platform: &Platform, kind: &str, callback: Value, source: Option<&str>) {
+fn install(world: &World, platform: &Platform, kind: &str, callback: Value, source: Option<&str>) {
     let mut listeners = platform.listeners.borrow_mut();
     let known = listeners.iter().position(|l| l.handler && *l.kind == *kind);
     if callback == Value::Null && source.is_none() {
@@ -179,7 +179,10 @@ fn install(platform: &Platform, kind: &str, callback: Value, source: Option<&str
             listener.current.set(callback);
             *listener.source.borrow_mut() = source.map(Into::into);
         }
-        None => listeners.push(new_listener(kind, callback, source)),
+        None => {
+            world.note_listener(kind, None);
+            listeners.push(new_listener(kind, callback, source));
+        }
     }
 }
 
@@ -208,7 +211,7 @@ pub fn set(cx: &mut Cx, kind: &str) -> JsResult {
     let value = cx.arg(0);
     let callback = if value.is_object() { value } else { Value::Null };
     if let Some(platform) = target(cx, kind) {
-        install(&platform, smil::event_of(kind), callback, None);
+        install(&cx.world, &platform, smil::event_of(kind), callback, None);
     }
     Ok(Value::Undefined)
 }
@@ -238,7 +241,7 @@ fn set_source(cx: &Cx, kind: &str, source: Option<&str>) {
     if let Some(platform) = target(cx, kind) {
         let is_window = platform.node.is_none();
         if is_window || is_known(kind, GLOBAL_HANDLERS) || is_known(kind, smil::HANDLERS) {
-            install(&platform, smil::event_of(kind), Value::Null, source);
+            install(&cx.world, &platform, smil::event_of(kind), Value::Null, source);
         }
     }
 }

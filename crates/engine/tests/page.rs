@@ -1185,3 +1185,96 @@ fn formulas_show_in_inline_elements() {
     );
     assert_eq!(pixel(&mut page, 15, 15), [255, 0, 0, 255]);
 }
+
+/// Draws a scene that is 200 pixels wide and high.
+fn picture_of(page: &Page, scene: &spook_engine::Scene) -> Vec<u8> {
+    let mut pixels = vec![0; 200 * 200 * 4];
+    assert!(page.rasterizer().draw(scene, &mut pixels, 200, 200, 1.0));
+    pixels
+}
+
+#[test]
+fn pictures_scroll_ahead_just_like_their_page() {
+    let mut page = Page::new(200.0, 200.0);
+    let stripes = "background: repeating-linear-gradient(red, blue 37px, lime 90px)";
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0; height: 900px; {stripes} }} div {{ overflow: auto }}
+            #outer {{ height: 120px; width: 150px; background: white }}
+            #inner {{ height: 60px; width: 100px; margin: 20px }} #inner p {{ height: 200px; width: 300px; {stripes} }}
+            #own {{ height: 50px; overscroll-behavior: contain }} #own p {{ height: 90px; {stripes} }}
+            h1 {{ position: sticky; top: 5px; height: 10px; margin: 0; background: black }}
+            nav {{ position: fixed; right: 0; bottom: 0; width: 20px; height: 20px; background: navy }}</style>
+            <div id=outer><h1></h1><div id=inner><h1></h1><p></p></div><p style='height: 90px'></p></div>
+            <h1></h1><div id=own><p></p></div><nav></nav>"
+        ),
+        None,
+    );
+    let turns: [(f32, f32, [f32; 2]); 12] = [
+        (60.0, 60.0, [0.0, 50.0]),
+        (60.0, 60.0, [40.0, 100.0]),
+        (60.0, 60.0, [500.0, 0.0]),
+        (60.0, 60.0, [0.0, 30.0]),
+        (60.0, 60.0, [0.0, 90.0]),
+        (60.0, 60.0, [0.0, 25.0]),
+        (190.0, 190.0, [0.0, -10.0]),
+        (30.0, 130.0, [0.0, 10.0]),
+        (30.0, 130.0, [0.0, 500.0]),
+        (30.0, 130.0, [0.0, 10.0]),
+        (190.0, 100.0, [0.0, 5000.0]),
+        (190.0, 100.0, [0.0, -4000.0]),
+    ];
+    for is_gesture in [false, true] {
+        let mut scene = page.scene(1.0);
+        let mut ahead = page.ahead().unwrap();
+        for (index, (x, y, by)) in turns.into_iter().enumerate() {
+            let at = std::time::Instant::now();
+            if is_gesture && index % 3 == 0 {
+                ahead.wheel_started(at);
+                page.wheel_started_at(at);
+            }
+            // Half of them come from a page that knows of all turns before.
+            if index % 2 == 0 {
+                (scene, ahead) = (page.scene(1.0), page.ahead().unwrap());
+            }
+            let has_moved = ahead.wheel_turned(x, y, by, at);
+            ahead.apply(&mut scene);
+            assert_eq!(page.wheel_turned_at(x, y, by, Modifiers::default(), at), has_moved, "turn {index}");
+            let now = page.scene(1.0);
+            assert_eq!(scene.scroll, now.scroll, "turn {index}");
+            assert!(picture_of(&page, &scene) == picture_of(&page, &now), "turn {index} looks different");
+        }
+        page.scroll_to(0.0);
+    }
+}
+
+#[test]
+fn pages_that_may_stop_the_wheel_are_not_scrolled_ahead() {
+    let mut page = Page::new(200.0, 200.0);
+    let mut can_scroll = |html: &str| {
+        page.load_html(html, None);
+        page.wait();
+        page.ahead().is_some()
+    };
+    let listens = |options: &str| {
+        format!("{TALL}<script>box.addEventListener('wheel', e => e.preventDefault(){options})</script>")
+    };
+    assert!(can_scroll(&listens(", { passive: true }")));
+    assert!(!can_scroll(&listens("")));
+    // Listeners of the whole page are passive unless they say otherwise.
+    assert!(can_scroll(&format!("{TALL}<script>addEventListener('wheel', () => 1)</script>")));
+    assert!(!can_scroll(&format!("{TALL}<script>box.onwheel = () => false</script>")));
+}
+
+#[test]
+fn frames_scroll_on_their_own() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = "<body style='margin: 0; height: 900px'><iframe srcdoc='<p style=height:900px>'
+        style='width: 100px; height: 100px; border: 0'></iframe>";
+    page.load_html(html, None);
+    page.wait();
+    let mut ahead = page.ahead().unwrap();
+    let at = std::time::Instant::now();
+    assert!(!ahead.wheel_turned(50.0, 50.0, [0.0, 20.0], at));
+    assert!(ahead.wheel_turned(150.0, 150.0, [0.0, 20.0], at));
+}

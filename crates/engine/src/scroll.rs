@@ -8,13 +8,14 @@
 //! any scrolling. Drawing, hit testing and geometry look up the shifts here, so
 //! that scrolling needs none of the work before.
 
-use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Position, Viewport, WritingMode};
+use spook_css::scroll::Overscroll;
+use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// How far each box is scrolled. Those that are not shown stay in here.
 pub type Offsets = HashMap<NodeId, [f32; 2]>;
@@ -85,6 +86,57 @@ impl Links {
     }
 }
 
+/// The longest pause within a gesture, and before its momentum.
+const PAUSE: Duration = Duration::from_millis(150);
+
+/// Fingers that move on a trackpad, and the momentum after that.
+#[derive(Clone)]
+pub struct Gesture<T> {
+    pub last: Instant,
+    /// How far it went in all.
+    path: [f32; 2],
+    /// What each axis scrolls until the end, once that is known.
+    pub targets: [Option<T>; 2],
+}
+
+impl<T> Gesture<T> {
+    /// Starts a new one, unless one goes on.
+    pub fn start(current: &mut Option<Self>, at: Instant) {
+        if current.as_ref().is_none_or(|gesture| gesture.is_over(at)) {
+            *current = Some(Self { last: at, path: [0.0; 2], targets: [None, None] });
+        }
+    }
+
+    pub fn is_over(&self, at: Instant) -> bool {
+        at.saturating_duration_since(self.last) >= PAUSE
+    }
+
+    /// How far a turn of the wheel scrolls, and the gesture that it is part of.
+    pub fn turn(current: Option<Self>, mut by: [f32; 2], at: Instant) -> ([f32; 2], Option<Self>) {
+        let Some(mut gesture) = current.filter(|gesture| !gesture.is_over(at)) else { return (by, None) };
+        let path = [gesture.path[0] + by[0].abs(), gesture.path[1] + by[1].abs()];
+        (gesture.last, gesture.path) = (at, path);
+        // Fingers never move in a perfectly straight line.
+        for axis in 0..2 {
+            if path[axis] * 2.0 < path[1 - axis] {
+                by[axis] = 0.0;
+            }
+        }
+        (by, Some(gesture))
+    }
+
+    /// The same with other names for its targets, if all of them have one.
+    pub fn map<U>(&self, name: impl Fn(&T) -> Option<U>) -> Option<Gesture<U>> {
+        let mut targets = [None, None];
+        for (new, old) in targets.iter_mut().zip(&self.targets) {
+            if let Some(old) = old {
+                *new = Some(name(old)?);
+            }
+        }
+        Some(Gesture { last: self.last, path: self.path, targets })
+    }
+}
+
 /// Something that moves what is in it.
 pub struct Mover {
     pub node: Option<NodeId>,
@@ -105,7 +157,8 @@ pub struct Scroller {
     pub port: Rect,
     /// The least and greatest offsets, across and down.
     pub range: [[f32; 2]; 2],
-    pub style: Rc<ComputedStyle>,
+    pub overflow: [Overflow; 2],
+    pub overscroll: [Overscroll; 2],
 }
 
 pub struct Sticky {
@@ -210,7 +263,9 @@ impl Tree {
         let scroller = (is_block && is_scroller(document, fragment)).then(|| {
             let index = self.movers.len() as u32;
             self.scrollers.insert(address(fragment), index);
-            let scroller = Scroller { port, range: [[0.0; 2]; 2], style: style.clone() };
+            let overflow = [style.overflow_x, style.overflow_y];
+            let overscroll = style.scroll.overscroll;
+            let scroller = Scroller { port, range: [[0.0; 2]; 2], overflow, overscroll };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -369,6 +424,14 @@ impl Tree {
 
     /// Puts everything where it belongs after something scrolled.
     pub fn place(&self, page: [f32; 2], offsets: &mut Offsets) {
+        for (mover, shift) in self.movers.iter().zip(self.shifts(page, offsets)) {
+            mover.shift.set(shift);
+        }
+    }
+
+    /// Where everything belongs, in the order of [`Self::movers`].
+    pub fn shifts(&self, page: [f32; 2], offsets: &mut Offsets) -> Vec<[f32; 2]> {
+        let mut shifts = Vec::with_capacity(self.movers.len());
         for mover in &self.movers {
             let shift = match &mover.kind {
                 Kind::Scroller(scroller) => {
@@ -378,17 +441,45 @@ impl Tree {
                         offset.map(|along| -along)
                     })
                 }
-                Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page),
+                Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page, &shifts),
             };
-            mover.shift.set(shift);
+            shifts.push(shift);
         }
+        shifts
     }
 
-    fn stuck(&self, sticky: &Sticky, link: Link, page: [f32; 2]) -> [f32; 2] {
+    /// The innermost box from `mover` outwards that the user can still scroll
+    /// that way, or what the last one says about boxes around it.
+    /// <https://drafts.csswg.org/css-overscroll-1/#scroll-chaining-and-boundary-default-actions>
+    pub fn find_scroller(
+        &self,
+        mut mover: Option<u32>,
+        axis: usize,
+        by: f32,
+        offset: impl Fn(NodeId) -> [f32; 2],
+    ) -> Result<NodeId, Overscroll> {
+        while let Some(index) = self.scroller_around(mover) {
+            let Mover { node, around, kind, .. } = &self.movers[index as usize];
+            if let (Some(node), Kind::Scroller(scroller)) = (node, kind) {
+                let ([least, most], from) = (scroller.range[axis], offset(*node)[axis]);
+                if scroller.overflow[axis].is_user_scrollable() && (from + by).clamp(least, most) != from {
+                    return Ok(*node);
+                }
+                if scroller.overscroll[axis] != Overscroll::Auto {
+                    return Err(scroller.overscroll[axis]);
+                }
+            }
+            mover = around.mover;
+        }
+        Err(Overscroll::Auto)
+    }
+
+    /// `shifts` has at least those of everything around it.
+    fn stuck(&self, sticky: &Sticky, link: Link, page: [f32; 2], shifts: &[[f32; 2]]) -> [f32; 2] {
         let scroller = self.scroller_around(link.mover);
         let port = self.port(scroller);
         let scrolled = match scroller {
-            Some(index) => self.movers[index as usize].shift.get().map(|along| -along),
+            Some(index) => shifts[index as usize].map(|along| -along),
             None if link.is_pinned => [0.0; 2],
             None => page,
         };
@@ -398,10 +489,9 @@ impl Tree {
         while next != scroller
             && let Some(index) = next
         {
-            let mover = &self.movers[index as usize];
-            let by = mover.shift.get();
+            let by = shifts[index as usize];
             moved = [moved[0] + by[0], moved[1] + by[1]];
-            next = mover.around.mover;
+            next = self.movers[index as usize].around.mover;
         }
         let Sticky { rect, margin, inside, insets, .. } = sticky;
         let axis = |start: f32, size: f32, area: [f32; 2], view: [f32; 2], margins: [f32; 2], wanted| {

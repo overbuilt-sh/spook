@@ -44,6 +44,23 @@ const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
 
+/// Something that the wheel did, or fingers on a trackpad.
+#[derive(Clone, Copy)]
+pub struct Turn {
+    /// Later ones have greater numbers.
+    pub id: u64,
+    pub at: Instant,
+    pub what: Wheel,
+}
+
+#[derive(Clone, Copy)]
+pub enum Wheel {
+    /// Fingers start to scroll.
+    Started,
+    /// Where the mouse is, and how far to scroll.
+    Turned(f32, f32, [f32; 2]),
+}
+
 pub enum Order {
     /// Makes a page.
     Open {
@@ -65,9 +82,7 @@ pub enum Order {
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
     Released(PaneId, f32, f32, u8, Modifiers),
-    /// Fingers start to scroll on a trackpad.
-    WheelStarted(PaneId),
-    Wheel(PaneId, f32, f32, [f32; 2], Modifiers),
+    Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
     Insert(PaneId, String),
@@ -116,6 +131,7 @@ impl Order {
                 | Self::Released(..)
                 | Self::KeyReleased(..)
                 | Self::Wake(_)
+                | Self::Wheel(_, Turn { what: Wheel::Started, .. }, _)
         )
     }
 }
@@ -324,6 +340,13 @@ impl Pages {
         }
     }
 
+    /// The page scrolls, or the painter does so for it if the page is busy.
+    pub fn wheel(&self, pane: PaneId, what: Wheel, modifiers: Modifiers) {
+        let turn = Turn { id: next_id(), at: Instant::now(), what };
+        self.send(Order::Wheel(pane, turn, modifiers));
+        let _ = self.jobs.send(Job::Wheel(pane, turn));
+    }
+
     /// Gives the memory of a frame back.
     pub fn give_back(&self, pane: PaneId, buffer: Vec<u8>) {
         let _ = self.jobs.send(Job::Return(pane, buffer));
@@ -397,6 +420,9 @@ struct Pane {
     area: Area,
     /// Whether to draw even if the page did not change.
     is_stale: bool,
+    /// The last turn of the wheel that the page knows and the painter does not
+    /// know of.
+    turned: Option<u64>,
     /// Whether something waits to be drawn, so that more has to wait as well.
     is_full: bool,
     cursor: Option<MouseCursor>,
@@ -435,6 +461,7 @@ impl Default for Pane {
             tab: None,
             area: Area::default(),
             is_stale: false,
+            turned: None,
             is_full: false,
             cursor: None,
             link: None,
@@ -507,6 +534,7 @@ impl Host {
     }
 
     fn forget(&mut self, tab: TabId) {
+        let _ = self.jobs.send(Job::Forget(tab));
         if let Some(held) = self.tabs.remove(&tab) {
             // What is broken may break again while it is cleaned up.
             let _ = catch_unwind(AssertUnwindSafe(move || drop(held)));
@@ -579,11 +607,17 @@ impl Host {
                 }
                 self.point(pane);
             }
-            Order::WheelStarted(pane) => _ = self.in_pane(pane, |page, _| page.wheel_started()),
-            Order::Wheel(pane, x, y, by, modifiers) => {
-                self.in_pane(pane, |page, zoom| {
-                    page.wheel_turned(x / zoom, y / zoom, by.map(|by| by / zoom), modifiers)
+            Order::Wheel(pane, turn, modifiers) => {
+                self.in_pane(pane, |page, zoom| match turn.what {
+                    Wheel::Started => page.wheel_started_at(turn.at),
+                    Wheel::Turned(x, y, by) => {
+                        let by = by.map(|by| by / zoom);
+                        page.wheel_turned_at(x / zoom, y / zoom, by, modifiers, turn.at);
+                    }
                 });
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.turned = Some(turn.id);
+                }
             }
             Order::KeyPressed(pane, key) => {
                 self.noticed(pane);
@@ -875,7 +909,13 @@ impl Host {
             else {
                 continue;
             };
-            if pane.area.scale <= 0.0 || !(pane.is_stale || needs_drawing) || pane.is_full {
+            if pane.area.scale <= 0.0 || pane.is_full {
+                continue;
+            }
+            if !(pane.is_stale || needs_drawing) {
+                if let Some(turn) = pane.turned.take() {
+                    let _ = self.jobs.send(Job::Turned(id, turn));
+                }
                 continue;
             }
             pane.frames.changed();
@@ -891,10 +931,11 @@ impl Host {
             }
             let start = Instant::now();
             (pane.is_stale, pane.is_full) = (false, true);
-            let area = pane.area;
+            let (area, turned) = (pane.area, pane.turned.take());
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
-                Shot { tab, area, scale, scene: page.scene(scale) }
+                let scene = page.scene(scale);
+                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);
@@ -1023,4 +1064,44 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
     };
     page.scroll_by_key(by, in_pages);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheels_do_not_wait_for_scripts() {
+        let pages = Pages::start(Arc::new(|| {}), None).unwrap();
+        let (tab, pane) = (next_id(), next_id());
+        pages.send(Order::Open { tab, is_private: false, history: None });
+        pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        let url = "data:text/html,<style>*{margin:0}p{height:90px}</style><p style=background:red>\
+            <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);}\
+            </script>";
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap()));
+        let shows = |color: [u8; 3]| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if let Some(News::Frame(pane, Frame { pixels, .. })) = pages.wait(Duration::from_secs(1)) {
+                    let is_it = pixels[..3] == color;
+                    pages.give_back(pane, pixels);
+                    if is_it {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        assert!(shows([255, 0, 0]));
+        let key =
+            Key { key: "a".into(), code: "KeyA".into(), modifiers: Modifiers::default(), repeat: false };
+        pages.send(Order::KeyPressed(pane, key));
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        pages.wheel(pane, Wheel::Turned(9.0, 9.0, [0.0, 90.0]), Modifiers::default());
+        assert!(shows([0, 255, 0]));
+        assert!(start.elapsed() < Duration::from_secs(2), "it took {:?}", start.elapsed());
+    }
 }

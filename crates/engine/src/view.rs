@@ -1,6 +1,7 @@
 //! A document that is shown, with its style and layout. Scripts reach the
 //! engine through this.
 
+use crate::ahead::Ahead;
 use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
@@ -10,7 +11,7 @@ use crate::loader;
 use crate::network::{Network, Session, Signal, Workers};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
-use crate::scroll::{Link, Offsets, Tree, clamp};
+use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
@@ -29,7 +30,7 @@ use spook_css::{
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
-use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
+use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, Sources, layout};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Load, Place, Url};
@@ -161,7 +162,7 @@ pub struct Frame {
     finds: Option<Finds>,
     pub tree: LayoutTree,
     pub painting: Painting,
-    pub movers: Tree,
+    pub movers: Arc<Tree>,
     places: OnceCell<Places>,
 }
 
@@ -681,7 +682,7 @@ impl View {
             let tree = measure(Stage::Layout, || {
                 layout(document, self.root, styles.map(), &counters, viewport, sources)
             });
-            let movers = Tree::new(document, &tree, viewport);
+            let movers = Arc::new(Tree::new(document, &tree, viewport));
             self.scroll.set(clamp(self.scroll.get(), movers.range));
             movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
             let (search, finds) = self.finds(&tree, &movers);
@@ -807,7 +808,8 @@ impl View {
     pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
         let frame = self.frame();
         let document = self.document.borrow();
-        frame.painting.hits.find([x, y], self.scroll.get(), |node, point| {
+        let now = |_, shift: &Shift| shift.get();
+        frame.painting.hits.find([x, y], self.scroll.get(), now, |node, point, _| {
             if document.is_inert(node) {
                 return None;
             }
@@ -974,11 +976,25 @@ impl View {
             seen = intersect(seen, area(mover.node?)?);
             next = mover.around.mover;
         }
-        Some((own, seen, scroller.range, self.offset(Some(node)), scroller.style.clone()))
+        Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
     }
 
     fn is_at_rest(&self) -> bool {
         self.rests_at.get().is_none_or(|time| time <= Instant::now())
+    }
+
+    /// What scrolls a picture of this document without the document.
+    pub fn ahead(&self, gesture: Option<Gesture<Option<NodeId>>>) -> Ahead {
+        let frame = self.frame();
+        Ahead {
+            hits: frame.painting.hits.clone(),
+            movers: frame.movers.clone(),
+            overflow: frame.tree.overflow,
+            offsets: self.offsets.borrow().clone(),
+            scroll: self.scroll.get(),
+            embedded: self.children.borrow().iter().filter_map(|(node, _)| *node).collect(),
+            gesture,
+        }
     }
 
     /// Whether scripts have to hear about scrolling, here or further inside.
@@ -999,28 +1015,17 @@ impl View {
         loop {
             let frame = view.frame();
             let movers = &frame.movers;
-            let goes = |offset: [f32; 2], range: [[f32; 2]; 2]| {
-                let [least, most] = range[axis];
-                (offset[axis] + by).clamp(least, most) != offset[axis]
-            };
             let around = |node: &NodeId| Some(frame.places().get(node)?.first()?.link.mover);
             let own = |node: &NodeId| movers.of_node(*node).map(|(index, _)| Some(index));
-            let mut next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
-            while let Some(index) = movers.scroller_around(next)
-                && let Some(scroller) = movers.scroller_at(index)
-            {
-                let mover = &movers.movers[index as usize];
-                let style = &scroller.style;
-                let overflow = [style.overflow_x, style.overflow_y][axis];
-                if overflow.is_user_scrollable() && goes(view.offset(mover.node), scroller.range) {
-                    return Some((view.clone(), mover.node));
-                }
-                if style.scroll.overscroll[axis] != Overscroll::Auto {
-                    return None;
-                }
-                next = mover.around.mover;
+            let next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
+            match movers.find_scroller(next, axis, by, |node| view.offset(Some(node))) {
+                Ok(node) => return Some((view.clone(), Some(node))),
+                Err(Overscroll::Auto) => {}
+                Err(_) => return None,
             }
-            if frame.tree.overflow[axis].is_user_scrollable() && goes(view.scroll.get(), movers.range) {
+            let ([least, most], from) = (movers.range[axis], view.scroll.get()[axis]);
+            let goes = (from + by).clamp(least, most) != from;
+            if goes && frame.tree.overflow[axis].is_user_scrollable() {
                 return Some((view.clone(), None));
             }
             let root = frame.tree.root.as_ref();

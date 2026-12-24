@@ -20,6 +20,12 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// How many bytes of its own it keeps. Pages have to copy these before they
+    /// change them, for as long as the scene is there.
+    pub fn weight(&self) -> usize {
+        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum()
+    }
+
     pub fn new(list: Arc<DisplayList>, background: Color, scroll: [f32; 2]) -> Self {
         Self { moment: Moment::of(&list), list, over: DisplayList::default(), background, scroll }
     }
@@ -52,6 +58,11 @@ impl Moment {
             }
         }
         moment
+    }
+
+    /// Has something elsewhere than it was.
+    pub fn set_shift(&mut self, shift: &Shift, to: [f32; 2]) {
+        self.shifts.insert(address(shift), to);
     }
 
     /// How far something moved then, or by now if the list has it deeper inside.

@@ -370,6 +370,7 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
         return Ok(Value::Undefined);
     }
     listeners.push(listener.clone());
+    cx.world.note_listener(&listener.kind, listener.passive);
     drop(listeners);
     if let Some(signal) = signal {
         let target = cx.this;

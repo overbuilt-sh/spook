@@ -8,10 +8,12 @@ pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
 
+use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
+use crate::scroll::Gesture;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
 use crate::view::{Frame, Message, Setup, View};
@@ -71,7 +73,7 @@ pub struct Page {
     shows_bars: bool,
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
-    gesture: Option<Gesture>,
+    gesture: Option<Gesture<Target>>,
     /// Where the mouse was last pressed, for keys that scroll.
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
     /// Whether the mouse is selecting text in a control.
@@ -90,18 +92,6 @@ type Looks = Vec<(Option<NodeId>, usize, bool, u8)>;
 
 /// Something that scrolls: a node's box in a document, or the document.
 type Target = (Rc<View>, Option<NodeId>);
-
-/// Fingers that move on a trackpad, and the momentum after that.
-struct Gesture {
-    last: Instant,
-    /// How far it went in all.
-    path: [f32; 2],
-    /// What each axis scrolls until the end, once that is known.
-    targets: [Option<Target>; 2],
-}
-
-/// The longest pause within a gesture, and before its momentum.
-const PAUSE: Duration = Duration::from_millis(150);
 
 struct Dragged {
     view: Rc<View>,
@@ -1009,6 +999,18 @@ impl Page {
     /// Turns the mouse wheel, which scrolls unless the page does something
     /// else. Returns true if this moved the page.
     pub fn wheel_turned(&mut self, x: f32, y: f32, by: [f32; 2], modifiers: Modifiers) -> bool {
+        self.wheel_turned_at(x, y, by, modifiers, Instant::now())
+    }
+
+    /// The same for a turn that waited since `at`.
+    pub fn wheel_turned_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        by: [f32; 2],
+        modifiers: Modifiers,
+        at: Instant,
+    ) -> bool {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             let mouse = mouse(x, y, 0, modifiers);
             let goes_on =
@@ -1021,18 +1023,7 @@ impl Page {
         self.shown.goal = None;
         let (inside, x, y) = self.shown.view.view_at(x, y);
         let node = inside.hit(x, y);
-        let mut gesture = self.gesture.take().filter(|gesture| gesture.last.elapsed() < PAUSE);
-        let mut by = by;
-        if let Some(Gesture { last, path, .. }) = &mut gesture {
-            *last = Instant::now();
-            *path = [path[0] + by[0].abs(), path[1] + by[1].abs()];
-            // Fingers never move in a perfectly straight line.
-            for axis in 0..2 {
-                if path[axis] * 2.0 < path[1 - axis] {
-                    by[axis] = 0.0;
-                }
-            }
-        }
+        let (by, mut gesture) = Gesture::turn(self.gesture.take(), by, at);
         let mut moved = false;
         for (axis, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
             // What scrolled first keeps the gesture, even at its end.
@@ -1053,9 +1044,29 @@ impl Page {
     /// does. All turns of the wheel from here on belong together until there
     /// is a pause.
     pub fn wheel_started(&mut self) {
-        if self.gesture.as_ref().is_none_or(|gesture| gesture.last.elapsed() >= PAUSE) {
-            self.gesture = Some(Gesture { last: Instant::now(), path: [0.0; 2], targets: [None, None] });
+        self.wheel_started_at(Instant::now());
+    }
+
+    /// The same for one that waited since `at`.
+    pub fn wheel_started_at(&mut self, at: Instant) {
+        Gesture::start(&mut self.gesture, at);
+    }
+
+    /// What scrolls the last [`Self::scene`] while this page is busy. There is
+    /// none if scripts may want to keep the page from scrolling.
+    pub fn ahead(&self) -> Option<Ahead> {
+        let blocks = |scripts: &Scripts| scripts.world.may_block_wheel();
+        if self.previous.is_some() || self.shown.scripts.as_ref().is_some_and(blocks) {
+            return None;
         }
+        let view = &self.shown.view;
+        let current = self.gesture.as_ref().filter(|gesture| !gesture.is_over(Instant::now()));
+        let own = |(inside, node): &Target| Rc::ptr_eq(inside, view).then_some(*node);
+        let gesture = match current {
+            Some(gesture) => Some(gesture.map(own)?),
+            None => None,
+        };
+        Some(view.ahead(gesture))
     }
 
     /// Scrolls for a key: what is around the element with the focus, or around

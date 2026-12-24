@@ -20,6 +20,7 @@
 //! There is no process isolation or sandbox yet. Do not use this for anything
 //! sensitive.
 
+mod ahead;
 mod backgrounds;
 mod bars;
 mod controls;
@@ -43,6 +44,7 @@ mod vector;
 mod view;
 mod web_fonts;
 
+pub use ahead::Ahead;
 pub use downloads::Download;
 pub use page::{Asker, Context, Failure, FailureKind, Finding, Page, Picture, SignIn, Visit, Waker, Wish};
 pub use site_data::SiteData;

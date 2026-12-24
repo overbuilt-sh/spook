@@ -33,7 +33,7 @@ pub struct Painting {
     /// Whether the page has no background, so that what is around it shows.
     pub is_clear: bool,
     pub list: Arc<DisplayList>,
-    pub hits: HitMap,
+    pub hits: Arc<HitMap>,
     drawings: Vec<Drawing>,
 }
 
@@ -100,7 +100,7 @@ pub fn paint(
             background: Color::WHITE,
             is_clear: true,
             list: list.into(),
-            hits: HitMap::default(),
+            hits: Arc::default(),
             drawings: Vec::new(),
         };
     };
@@ -148,7 +148,13 @@ pub fn paint(
     }
     let Painter { mut list, hits, page_color, drawings, .. } = painter;
     list.finish();
-    Painting { background: page_color, is_clear: source.is_none(), list: list.into(), hits, drawings }
+    Painting {
+        background: page_color,
+        is_clear: source.is_none(),
+        list: list.into(),
+        hits: hits.into(),
+        drawings,
+    }
 }
 
 /// Behind selected text.
@@ -359,7 +365,7 @@ impl<'a> Painter<'a, '_> {
 
     fn shift(&mut self, fragment: &Fragment, part: Part, parent: Option<u32>, mover: u32) -> u32 {
         let shift = &self.movers.movers[mover as usize].shift;
-        self.link(fragment, part, parent, || LinkKind::Shift(shift.clone()))
+        self.link(fragment, part, parent, || LinkKind::Shift(mover, shift.clone()))
     }
 
     fn link(
@@ -755,7 +761,7 @@ impl<'a> Painter<'a, '_> {
             let is_undone = |link: u32| kept.contains(&Pushed::Undone(link));
             let undone = kept.iter().filter_map(|pushed| match pushed {
                 Pushed::Link(link) if !wanted.contains(pushed) && !is_undone(*link) => {
-                    let is_shift = matches!(self.hits.links[*link as usize].kind, LinkKind::Shift(_));
+                    let is_shift = matches!(self.hits.links[*link as usize].kind, LinkKind::Shift(..));
                     is_shift.then_some(Pushed::Undone(*link))
                 }
                 _ => None,
@@ -769,10 +775,10 @@ impl<'a> Painter<'a, '_> {
             let (Pushed::Link(link) | Pushed::Undone(link)) = pushed;
             self.list.items.push(match &self.hits.links[link as usize].kind {
                 LinkKind::Clip { rect, radii } => DisplayItem::PushClip { rect: *rect, radii: *radii },
-                LinkKind::Shift(shift) if matches!(pushed, Pushed::Undone(_)) => {
+                LinkKind::Shift(_, shift) if matches!(pushed, Pushed::Undone(_)) => {
                     DisplayItem::PushUnshift(shift.clone())
                 }
-                LinkKind::Shift(shift) => DisplayItem::PushShift(shift.clone()),
+                LinkKind::Shift(_, shift) => DisplayItem::PushShift(shift.clone()),
             });
             self.pushed.push(pushed);
         }

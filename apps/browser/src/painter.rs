@@ -1,16 +1,26 @@
 //! Draws pages on a thread of its own, so that drawing does not keep scripts
 //! waiting, nor scripts the drawing.
+//!
+//! The painter knows of the wheel as well. If a page takes too long to scroll,
+//! the painter moves the last picture of it. That is a guess: what the page
+//! says later replaces it.
 
-use crate::pages::{Area, Frame, News, Order, PaneId, TabId, Waker};
-use spook_engine::{Rasterizer, Scene};
-use std::collections::HashMap;
+use crate::pages::{Area, Frame, News, Order, PaneId, TabId, Turn, Waker, Wheel};
+use spook_engine::{Ahead, Rasterizer, Scene};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
 /// Scenes can be nested deeply.
 const STACK: usize = 64 << 20;
 /// How many frames of a window can be under way.
 const FRAMES: usize = 2;
+/// How long pages may take to scroll. That is a little more than a frame, so
+/// nothing is drawn twice for those that keep up.
+const PATIENCE: Duration = Duration::from_millis(20);
+/// Scenes that keep more than this are not kept in case the page gets slow.
+const HEAVY: usize = 4 << 20;
 
 pub enum Job {
     /// Something new to show in a pane. The next one only comes after
@@ -18,6 +28,12 @@ pub enum Job {
     Show(PaneId, Box<Shot>),
     /// Memory of a frame that is not needed anymore.
     Return(PaneId, Vec<u8>),
+    /// The page gets to know of this as well.
+    Wheel(PaneId, Turn),
+    /// The page knows of the wheel until here, and still looks as it did.
+    Turned(PaneId, u64),
+    /// A page is gone.
+    Forget(TabId),
 }
 
 pub struct Shot {
@@ -25,14 +41,92 @@ pub struct Shot {
     pub area: Area,
     /// Device pixels per CSS pixel.
     pub scale: f32,
+    /// How many logical pixels a CSS pixel has.
+    pub zoom: f32,
     pub scene: Scene,
+    /// What scrolls the scene, if that can be done without the page.
+    pub ahead: Option<Ahead>,
+    /// The last turn of the wheel that the page knew of, if any is new.
+    pub turned: Option<u64>,
 }
 
 #[derive(Default)]
 struct Easel {
+    /// Whether the shot is still to be drawn.
+    is_new: bool,
     shot: Option<Shot>,
     buffers: Vec<Vec<u8>>,
     given: usize,
+    /// What the wheel did that the page did not answer yet.
+    turns: VecDeque<Turn>,
+    guess: Option<Guess>,
+}
+
+/// Where the page may be by now.
+struct Guess {
+    ahead: Ahead,
+    /// The last turn that is in it.
+    until: u64,
+    /// Whether it was drawn like that.
+    is_shown: bool,
+}
+
+impl Easel {
+    fn show(&mut self, shot: Shot) {
+        if let Some(turned) = shot.turned {
+            self.turns.retain(|turn| turn.id > turned);
+        }
+        // What was shown ahead of the page stays there.
+        let was_ahead = self.guess.take().is_some();
+        (self.shot, self.is_new) = (Some(shot), true);
+        if was_ahead {
+            self.guess();
+        }
+    }
+
+    fn turned(&mut self, until: u64) {
+        self.turns.retain(|turn| turn.id > until);
+        if self.guess.take().is_some() {
+            self.is_new = true;
+            self.guess();
+        }
+    }
+
+    /// Follows the wheel without the page. Returns false if that is not
+    /// possible.
+    fn guess(&mut self) -> bool {
+        let Some(shot) = &self.shot else { return false };
+        let Some(last) = self.turns.back() else { return false };
+        if self.guess.is_none() {
+            let Some(ahead) = shot.ahead.clone() else { return false };
+            self.guess = Some(Guess { ahead, until: 0, is_shown: true });
+        }
+        let Some(guess) = &mut self.guess else { return false };
+        for Turn { at, what, .. } in self.turns.iter().filter(|turn| turn.id > guess.until) {
+            match what {
+                Wheel::Started => guess.ahead.wheel_started(*at),
+                Wheel::Turned(x, y, by) => {
+                    let ([x, y], by) = ([x, y].map(|at| at / shot.zoom), by.map(|by| by / shot.zoom));
+                    guess.is_shown &= !guess.ahead.wheel_turned(x, y, by, *at);
+                }
+            }
+        }
+        guess.until = last.id;
+        true
+    }
+
+    /// When the page has taken too long for something.
+    fn due(&self) -> Option<Instant> {
+        let known = self.guess.as_ref().map_or(0, |guess| guess.until);
+        self.shot.as_ref()?.ahead.as_ref()?;
+        let next = self.turns.iter().find(|turn| turn.id > known)?;
+        // Once it is late, there is no use in waiting for it again.
+        Some(if self.guess.is_some() { next.at } else { next.at + PATIENCE })
+    }
+
+    fn has_room(&self) -> bool {
+        !self.buffers.is_empty() || self.given < FRAMES
+    }
 }
 
 struct Painter {
@@ -62,14 +156,18 @@ pub fn start(
 impl Painter {
     fn run(mut self, inbox: &Receiver<Job>) {
         // Ends when both the window and the pages are gone.
-        while let Ok(job) = inbox.recv() {
-            for job in std::iter::once(job).chain(inbox.try_iter()) {
-                match job {
-                    Job::Show(pane, shot) => self.easels.entry(pane).or_default().shot = Some(*shot),
-                    Job::Return(pane, buffer) => {
-                        self.easels.entry(pane).or_default().buffers.push(buffer);
-                    }
-                }
+        loop {
+            // Without memory for it, a frame waits for the window.
+            let due = self.easels.values().filter(|easel| easel.has_room()).filter_map(Easel::due).min();
+            let first = match due {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+            };
+            if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+                return;
+            }
+            for job in first.ok().into_iter().chain(inbox.try_iter()) {
+                self.follow(job);
             }
             let panes: Vec<PaneId> = self.easels.keys().copied().collect();
             for pane in panes {
@@ -78,24 +176,60 @@ impl Painter {
         }
     }
 
+    fn follow(&mut self, job: Job) {
+        match job {
+            Job::Show(pane, shot) => self.easels.entry(pane).or_default().show(*shot),
+            Job::Return(pane, buffer) => self.easels.entry(pane).or_default().buffers.push(buffer),
+            Job::Wheel(pane, turn) => self.easels.entry(pane).or_default().turns.push_back(turn),
+            Job::Turned(pane, until) => self.easels.entry(pane).or_default().turned(until),
+            Job::Forget(tab) => {
+                let of_tab = |easel: &Easel| easel.shot.as_ref().is_some_and(|shot| shot.tab == tab);
+                for (pane, easel) in self.easels.iter_mut().filter(|(_, easel)| of_tab(easel)) {
+                    if easel.is_new {
+                        let _ = self.pages.send(Order::Taken(*pane));
+                    }
+                    (easel.shot, easel.is_new, easel.guess) = (None, false, None);
+                    easel.turns.clear();
+                }
+            }
+        }
+    }
+
     fn draw(&mut self, pane: PaneId) {
         let Some(easel) = self.easels.get_mut(&pane) else { return };
-        // Without memory for it, a frame waits for the window.
-        if easel.shot.is_none() || (easel.buffers.is_empty() && easel.given == FRAMES) {
+        if !easel.has_room() {
             return;
         }
-        let Some(Shot { tab, area, scale, scene }) = easel.shot.take() else { return };
+        if easel.due().is_some_and(|due| due <= Instant::now()) {
+            easel.guess();
+        }
+        let is_moved = easel.guess.as_ref().is_some_and(|guess| !guess.is_shown);
+        let Some(shot) = easel.shot.as_mut().filter(|_| easel.is_new || is_moved) else { return };
+        if std::mem::take(&mut easel.is_new) {
+            // These only fail once nobody is left to tell.
+            let _ = self.pages.send(Order::Taken(pane));
+        }
+        if let Some(guess) = &mut easel.guess {
+            guess.ahead.apply(&mut shot.scene);
+            guess.is_shown = true;
+        } else if let Some(ahead) = &mut shot.ahead {
+            // An earlier guess may have been wrong.
+            ahead.apply(&mut shot.scene);
+        }
         let mut pixels = easel.buffers.pop().unwrap_or_else(|| {
             easel.given += 1;
             Vec::new()
         });
-        // These only fail once nobody is left to tell.
-        let _ = self.pages.send(Order::Taken(pane));
+        let (tab, area) = (shot.tab, shot.area);
         let (width, height) = area.pixels();
         pixels.resize(width as usize * height as usize * 4, 0);
         let rasterizer = &mut self.rasterizer;
-        let draw = || rasterizer.draw(&scene, &mut pixels, width, height, scale);
-        if catch_unwind(AssertUnwindSafe(draw)).is_err() {
+        let draw = || rasterizer.draw(&shot.scene, &mut pixels, width, height, shot.scale);
+        let is_broken = catch_unwind(AssertUnwindSafe(draw)).is_err();
+        if is_broken || shot.ahead.is_none() || shot.scene.weight() > HEAVY {
+            easel.shot = None;
+        }
+        if is_broken {
             easel.buffers.push(pixels);
             self.rasterizer = self.rasterizer.fresh();
             let _ = self.pages.send(Order::Broke(tab));
@@ -103,5 +237,81 @@ impl Painter {
         }
         let _ = self.window.send(News::Frame(pane, Frame { tab, area, pixels }));
         (self.wake)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spook_engine::{Modifiers, Page};
+    use std::sync::Arc;
+
+    const AREA: Area = Area { width: 40.0, height: 40.0, scale: 1.0 };
+
+    fn shot(page: &mut Page, turned: Option<u64>) -> Box<Shot> {
+        let scene = page.scene(1.0);
+        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned }.into()
+    }
+
+    /// The color at the top left of the next frame.
+    fn next(jobs: &Sender<Job>, news: &Receiver<News>) -> [u8; 3] {
+        match news.recv_timeout(Duration::from_secs(20)) {
+            Ok(News::Frame(pane, Frame { pixels, .. })) => {
+                let color = [pixels[0], pixels[1], pixels[2]];
+                jobs.send(Job::Return(pane, pixels)).unwrap();
+                color
+            }
+            _ => panic!("there is no frame"),
+        }
+    }
+
+    #[test]
+    fn busy_pages_scroll() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html(
+            "<style>* { margin: 0 } p { height: 50px }</style><p style='background: red'></p>
+            <p style='background: lime'></p><p style='background: blue'></p>",
+            None,
+        );
+        let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+        let ((orders, _inbox), (window, news)) = (channel(), channel());
+        let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {})).unwrap();
+        let wheel = |id, by| {
+            let what = Wheel::Turned(20.0, 20.0, [0.0, by]);
+            let turn = Turn { id, at: Instant::now(), what };
+            jobs.send(Job::Wheel(7, turn)).unwrap();
+            turn
+        };
+        jobs.send(Job::Show(7, shot(&mut page, None))).unwrap();
+        assert_eq!(next(&jobs, &news), red);
+        // The page says nothing at all.
+        wheel(1, 50.0);
+        assert_eq!(next(&jobs, &news), lime);
+        wheel(2, 50.0);
+        assert_eq!(next(&jobs, &news), blue);
+        // It drew something in between, which must not take the user back.
+        page.wheel_turned(20.0, 20.0, [0.0, 50.0], Modifiers::default());
+        jobs.send(Job::Show(7, shot(&mut page, Some(1)))).unwrap();
+        assert_eq!(next(&jobs, &news), blue);
+        // It did not scroll for the second one after all.
+        jobs.send(Job::Turned(7, 2)).unwrap();
+        assert_eq!(next(&jobs, &news), lime);
+        // Nothing goes on about pages that are gone.
+        jobs.send(Job::Forget(1)).unwrap();
+        wheel(3, 50.0);
+        assert!(news.recv_timeout(PATIENCE * 5).is_err());
+    }
+
+    #[test]
+    fn pages_have_time_to_answer() {
+        let mut page = Page::new(40.0, 40.0);
+        page.load_html("<p style='height: 900px'>", None);
+        let mut easel = Easel::default();
+        easel.show(*shot(&mut page, None));
+        let at = Instant::now();
+        easel.turns.push_back(Turn { id: 1, at, what: Wheel::Turned(9.0, 9.0, [0.0, 9.0]) });
+        assert_eq!(easel.due(), Some(at + PATIENCE));
+        easel.show(*shot(&mut page, Some(1)));
+        assert!(easel.due().is_none() && easel.guess.is_none());
     }
 }

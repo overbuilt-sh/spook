@@ -135,6 +135,8 @@ pub struct World {
     pub observers: Observers,
     /// Whether a script changes single properties of a `style` attribute.
     pub is_styling: Cell<bool>,
+    /// Whether any listener so far can keep the wheel from scrolling.
+    blocks_wheel: Cell<bool>,
     pub ranges: RefCell<Vec<Weak<LiveRange>>>,
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
@@ -259,6 +261,7 @@ impl World {
             deadline: Cell::new(None),
             patience: Cell::default(),
             stops: Cell::new(0),
+            blocks_wheel: Cell::new(false),
             observers: Observers::default(),
             is_styling: Cell::new(false),
             ranges: RefCell::default(),
@@ -928,6 +931,19 @@ impl World {
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }
+    }
+
+    /// Notes a listener for an event that may be one of the wheel.
+    pub fn note_listener(&self, kind: &str, passive: Option<bool>) {
+        if matches!(kind, "wheel" | "mousewheel") && passive != Some(true) {
+            self.blocks_wheel.set(true);
+        }
+    }
+
+    /// Whether scripts may keep the wheel from scrolling, so that it has to
+    /// wait for them.
+    pub fn may_block_wheel(&self) -> bool {
+        self.blocks_wheel.get()
     }
 
     /// Whether a new frame matters to scripts even if nothing changed.
