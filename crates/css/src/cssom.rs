@@ -519,6 +519,10 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
 
 /// At most six digits after the point, and no more than needed.
 fn number(n: f32) -> String {
+    // Most are whole, and writing all digits of the others takes long.
+    if n.fract() == 0.0 && n.abs() < 1e6 {
+        return (n as i32).to_string();
+    }
     let text = format!("{:.6}", f64::from(n));
     // What was written with few digits is shown with few digits.
     let short = n.to_string();
