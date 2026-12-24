@@ -704,7 +704,8 @@ fn what_loads_early_is_asked_for_again() {
 
 #[test]
 fn pages_hear_how_long_things_took() {
-    let source = "<style>p { background: url(/own.png) }</style><p>a</p><script>
+    // The script comes first, as what is shown before it loads before it.
+    let source = "<script>
         const seen = [];
         new PerformanceObserver(list => seen.push(...list.getEntries().map(e => e.entryType + ' ' + e.name)))
             .observe({ entryTypes: ['mark', 'measure', 'resource'] });
@@ -717,7 +718,7 @@ fn pages_hear_how_long_things_took() {
                 load.responseStatus, load.decodedBodySize, load.responseEnd >= load.responseStart];
             document.title = known.join() + (load.requestStart > 0);
         });
-        </script><iframe src=/inside></iframe>";
+        </script><style>p { background: url(/own.png) }</style><p>a</p><iframe src=/inside></iframe>";
     let routes = [
         ("/", HTML, source),
         ("/data", TEXT, "12345"),
