@@ -343,6 +343,20 @@ impl Surface {
         self.settle();
     }
 
+    /// Fills whole pixels, from left and top to right and bottom, with a color that hides what was there.
+    pub fn fill_pixels(&mut self, [left, top, right, bottom]: [usize; 4], color: Color) {
+        let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
+        let (width, height) = (pixels.width() as usize, pixels.height() as usize);
+        let (right, bottom) = (right.min(width), bottom.min(height));
+        if left >= right || top >= bottom {
+            return;
+        }
+        let color = tiny_skia::ColorU8::from_rgba(color.r, color.g, color.b, 255).premultiply();
+        for row in pixels.pixels_mut()[top * width..bottom * width].chunks_exact_mut(width) {
+            row[left..right].fill(color);
+        }
+    }
+
     /// Fills a path that is given in pixels.
     pub fn fill(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
         let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
@@ -570,6 +584,20 @@ mod tests {
             clip: None,
             smooth: true,
         }
+    }
+
+    #[test]
+    fn whole_pixels_are_filled_like_paths() {
+        let color = Color { r: 12, g: 200, b: 77, a: 255 };
+        let (mut quick, mut slow) = (Surface::new(20, 20), Surface::new(20, 20));
+        quick.fill_pixels([5, 5, 15, 15], color);
+        slow.fill(&square(5.0, 15.0), false, &pen(&Ink::Color(color)));
+        assert_eq!(quick.read(0, 0, 20, 20), slow.read(0, 0, 20, 20));
+        // Only the part on the surface.
+        quick.fill_pixels([18, 18, usize::MAX, usize::MAX], color);
+        quick.fill_pixels([30, 0, 40, 10], RED);
+        assert_eq!(quick.read(19, 19, 1, 1), [12, 200, 77, 255]);
+        assert!(!quick.read(0, 0, 20, 20).as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
     }
 
     #[test]

@@ -168,3 +168,43 @@ fn endless_scripts_are_stopped() {
     assert!(is_done);
     assert_eq!(page.log().matches("took too long").count(), 3);
 }
+
+#[test]
+fn rectangles_are_filled_the_same_in_any_way() {
+    let mut page = Page::new("<canvas id=c width=20 height=20>", &[]);
+    page.run(
+        "const g = c.getContext('2d'); g.fillStyle = '#123456';
+         const at = (x, y) => [...g.getImageData(x, y, 1, 1).data].join();
+         const clean = () => { g.reset(); g.fillStyle = '#123456'; };",
+    );
+    // Beyond the edges, backwards, moved and scaled.
+    assert_eq!(page.run("g.fillRect(-5, -5, 8, 8); console.log(at(2, 2), at(3, 3))"), "18,52,86,255 0,0,0,0");
+    assert_eq!(
+        page.run("clean(); g.fillRect(9, 9, -4, -4); console.log(at(5, 5), at(9, 9), at(4, 4))"),
+        "18,52,86,255 0,0,0,0 0,0,0,0"
+    );
+    assert_eq!(
+        page.run("clean(); g.setTransform(2, 0, 0, 2, 4, 4); g.fillRect(1, 1, 2, 2); console.log(at(5, 5), at(6, 6), at(9, 9), at(10, 10))"),
+        "0,0,0,0 18,52,86,255 18,52,86,255 0,0,0,0"
+    );
+    // Half pixels, clips and alpha still count.
+    assert_eq!(
+        page.run("clean(); g.fillRect(0.5, 0, 1, 1); console.log(at(0, 0).split(',')[3] < 200)"),
+        "true"
+    );
+    assert_eq!(
+        page.run(
+            "clean(); g.rect(0, 0, 2, 2); g.clip(); g.fillRect(0, 0, 9, 9); console.log(at(1, 1), at(5, 5))"
+        ),
+        "18,52,86,255 0,0,0,0"
+    );
+    assert_eq!(
+        page.run("clean(); g.globalAlpha = 0.5; g.fillRect(0, 0, 9, 9); console.log(at(1, 1).split(',')[3])"),
+        "128"
+    );
+    // What is not a number is made one, once.
+    assert_eq!(
+        page.run("clean(); let n = 0; g.fillRect({ valueOf() { n++; return 0 } }, 0, '4', 4); console.log(n, at(3, 3))"),
+        "1 18,52,86,255"
+    );
+}

@@ -287,6 +287,37 @@ fn rectangle(cx: &mut Cx) -> JsResult<Option<Outline>> {
     Ok(Some(path))
 }
 
+/// Fills a rectangle of whole pixels with one opaque color, if that is all there is to do. Pages draw maps and
+/// games from a great many of these.
+fn fill_pixels(cx: &mut Cx) -> JsResult<bool> {
+    let mut rect = [0.0; 4];
+    for (index, side) in rect.iter_mut().enumerate() {
+        // Turning anything else into a number may run a script, which must happen once.
+        let Some(number) = cx.arg(index).as_number() else { return Ok(false) };
+        *side = number;
+    }
+    let context = cx.state::<Context>()?;
+    let settings = context.settings.borrow();
+    let Style::Color(color) = settings.fill else { return Ok(false) };
+    let [a, b, c, d, e, f] = settings.transform;
+    let is_plain = color.a == 255
+        && settings.alpha == 1.0
+        && settings.blend == Blend::OVER
+        && settings.shadow.color.a == 0
+        && settings.clip.is_none()
+        && b == 0.0
+        && c == 0.0;
+    let [x, y, width, height] = rect;
+    let (x, y) = ([x, x + width].map(|x| x * a + e), [y, y + height].map(|y| y * d + f));
+    if !is_plain || ![x, y].iter().flatten().all(|side| side.fract() == 0.0) {
+        return Ok(false);
+    }
+    let place = [x[0].min(x[1]), y[0].min(y[1]), x[0].max(x[1]), y[0].max(y[1])];
+    context.surface().fill_pixels(place.map(|side| side as usize), color);
+    context.backing.changed(cx);
+    Ok(true)
+}
+
 fn clear_rect(cx: &mut Cx) -> JsResult {
     let Some(rect) = numbers::<4>(cx)? else { return Ok(Value::Undefined) };
     let context = cx.state::<Context>()?;
@@ -699,6 +730,9 @@ const MEMBERS: &[Member] = &[
     // Rectangles.
     Method("clearRect", 4, clear_rect),
     Method("fillRect", 4, |cx| {
+        if fill_pixels(cx)? {
+            return Ok(Value::Undefined);
+        }
         if let Some(path) = rectangle(cx)? {
             cx.state::<Context>()?.fill(cx, &path, false);
         }
