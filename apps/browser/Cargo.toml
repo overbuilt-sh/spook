@@ -42,7 +42,7 @@ zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-  "std", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
+  "std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
   "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-core-location = { version = "0.3", default-features = false, features = [
@@ -54,6 +54,6 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 ] }
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSRange", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
   "objc2-core-foundation",
 ] }

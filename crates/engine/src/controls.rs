@@ -6,7 +6,7 @@ use crate::laid::around;
 use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
-use spook_css::{Color, ComputedStyle, LineHeight};
+use spook_css::{Color, ComputedStyle, LineHeight, TextAlign};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
 use spook_layout::{Fragment, FragmentContent, Rect, control_text, shown_offset, value_offset};
@@ -53,6 +53,14 @@ impl<'a> Control<'a> {
         let mut control = Self { fonts, fragment, text, runs: Vec::new() };
         for child in &fragment.children {
             control.collect(child, 0.0, 0.0);
+        }
+        if control.text.is_empty() {
+            // What was found are the words of the placeholder.
+            let start = control.start();
+            control.runs.truncate(1);
+            for run in &mut control.runs {
+                (run.x, run.reversed) = (start, run.style.rtl.then_some(0.0));
+            }
         }
         Some(control)
     }
@@ -103,6 +111,31 @@ impl<'a> Control<'a> {
             rect.width - border.right - padding(&style.padding.right),
             rect.height - border.bottom - padding(&style.padding.bottom),
         ]
+    }
+
+    /// Where a text begins that is still empty. This can be in the middle of
+    /// the placeholder, but never depends on it.
+    fn start(&self) -> f32 {
+        let ([left, _, right, _], style) = (self.inside(), &self.fragment.style);
+        // The caret has to fit in.
+        let last = (right - 1.0).max(left);
+        let indent = style.text_indent.resolve(right - left);
+        match style.text_align {
+            TextAlign::Center | TextAlign::BlocksCenter => {
+                (left + right + if style.rtl { -indent } else { indent }) / 2.0
+            }
+            TextAlign::Left | TextAlign::BlocksLeft if style.rtl => left,
+            TextAlign::Right | TextAlign::BlocksRight if !style.rtl => last,
+            TextAlign::End => {
+                if style.rtl {
+                    left
+                } else {
+                    last
+                }
+            }
+            _ if style.rtl => last - indent,
+            _ => left + indent,
+        }
     }
 
     /// The left and top of the caret at a place in the text, and its height.

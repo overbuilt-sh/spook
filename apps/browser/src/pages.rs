@@ -12,7 +12,7 @@ use crate::powers::{Agreed, Power, Reply, Said, Terms};
 use crate::printing::{self, Purpose};
 use crate::process::{Event, Process};
 use crate::spaces::FIRST;
-use crate::trace::Round;
+use crate::trace::{Asked, Round};
 use serde::{Deserialize, Serialize};
 use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::{Mixer, Moment};
@@ -65,6 +65,8 @@ const FAR: f32 = 1e9;
 const PAUSE: Duration = Duration::from_secs(1);
 /// How long after a change of the page to look what is under the mouse now.
 const LOOK: Duration = Duration::from_millis(100);
+/// How long scripts wait until what the user did shows.
+const ANSWER: Duration = Duration::from_millis(16);
 /// Pages with deep trees need more than threads usually get.
 pub const STACK: usize = 256 << 20;
 /// How long what serves pages may take to notice that they are gone.
@@ -247,6 +249,19 @@ impl Order {
     /// Whether the user waits for this to happen. A script that waits for an
     /// answer of the user does not get to be in the way then.
     fn is_urgent(&self) -> bool {
+        self.is_input()
+            && !matches!(
+                self,
+                Self::Moved(..)
+                    | Self::Left(_)
+                    | Self::Released(..)
+                    | Self::KeyReleased(..)
+                    | Self::Wheel(_, Turn { what: Wheel::Started, .. }, _)
+            )
+    }
+
+    /// Whether this is something that the user does.
+    pub fn is_input(&self) -> bool {
         !matches!(
             self,
             Self::Area(..)
@@ -255,12 +270,9 @@ impl Order {
                 | Self::PrefersDark(_)
                 | Self::LessMotion(_)
                 | Self::Listen(_)
-                | Self::Moved(..)
-                | Self::Left(_)
-                | Self::Released(..)
-                | Self::KeyReleased(..)
+                | Self::Taken(_)
+                | Self::Broke(_)
                 | Self::Wake(_)
-                | Self::Wheel(_, Turn { what: Wheel::Started, .. }, _)
         )
     }
 }
@@ -463,6 +475,8 @@ pub enum Told {
         tab: TabId,
         area: Area,
         id: u64,
+        /// The first thing that the user did that this answers.
+        asked: Option<Asked>,
     },
     Asks {
         tab: TabId,
@@ -493,6 +507,8 @@ pub struct Frame {
     pub id: u64,
     /// Tightly packed RGBA. The process of the pages can still change it.
     pub pixels: Arc<Memory>,
+    /// The first thing that the user did that this answers.
+    pub asked: Option<Asked>,
 }
 
 /// What the interface shows of a page.
@@ -1140,6 +1156,7 @@ pub fn host(
     can: Vec<Permission>,
     borders: Borders,
     speakers: Option<Arc<Mixer>>,
+    is_awaited: Arc<AtomicBool>,
     own: Sender<Order>,
     outbox: Sender<Told>,
     ready: &Sender<Sender<Job>>,
@@ -1149,7 +1166,8 @@ pub fn host(
     first.set_region(region);
     first.set_borders(borders);
     first.set_mixer(speakers);
-    let rasterizer = first.rasterizer().on_threads(painter::threads());
+    first.set_awaited(is_awaited.clone());
+    let rasterizer = first.rasterizer().on_threads(painter::threads()).for_frames();
     let jobs = painter::start(rasterizer, own.clone(), outbox.clone())?;
     let _ = ready.send(jobs.clone());
     let host = Host {
@@ -1160,6 +1178,9 @@ pub fn host(
         panes: HashMap::new(),
         own,
         outbox,
+        is_awaited,
+        asked: None,
+        answer: None,
         zooms: BTreeMap::new(),
         agreed: Rc::new(RefCell::new(Agreed::new(can))),
         is_heard: false,
@@ -1178,6 +1199,12 @@ struct Host {
     own: Sender<Order>,
     jobs: Sender<Job>,
     outbox: Sender<Told>,
+    /// Whether the user did something that is not followed yet.
+    is_awaited: Arc<AtomicBool>,
+    /// The first thing that the user did that does not show yet.
+    asked: Option<Asked>,
+    /// Until when scripts wait for something that the user did to show.
+    answer: Option<Instant>,
     zooms: BTreeMap<String, f32>,
     /// What the user said that sites may do.
     agreed: Rc<RefCell<Agreed>>,
@@ -1286,6 +1313,9 @@ impl Host {
             };
             let mut round = Round::start();
             let mut orders = VecDeque::new();
+            // What comes from here on may be for the next round.
+            self.is_awaited.store(false, Ordering::Relaxed);
+            let mut has_input = false;
             match first {
                 Ok(order) => orders.push_back(order),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1298,6 +1328,9 @@ impl Host {
                     self.first.save();
                     return;
                 }
+                let asked = crate::trace::arrived(&order);
+                self.asked = self.asked.or(asked);
+                has_input |= order.is_input();
                 if !orders.front().is_some_and(|next| replaces(next, &order)) {
                     if let Some(round) = &mut round {
                         round.follows(&order);
@@ -1305,7 +1338,19 @@ impl Host {
                     self.follow(order);
                 }
             }
-            self.give_turns();
+            if has_input {
+                self.answer = self.answer.or_else(|| Some(Instant::now() + ANSWER));
+            }
+            // What the user did shows before scripts go on.
+            if let Some(end) = self.answer {
+                self.zoom();
+                if self.draw(true) || end <= Instant::now() {
+                    self.answer = None;
+                }
+            }
+            if self.answer.is_none() {
+                self.give_turns();
+            }
             self.look_at_rest();
             self.zoom();
             self.look_again();
@@ -1314,7 +1359,7 @@ impl Host {
             self.tell();
             self.tell_readers();
             later.into_iter().for_each(|told| self.send(told));
-            self.draw();
+            self.draw(false);
             if let Some(round) = round {
                 round.end();
             }
@@ -1815,7 +1860,8 @@ impl Host {
 
     /// When the next page wants to go on, or to be drawn.
     fn next_turn(&self) -> Option<Instant> {
-        let turns = self.tabs.values().filter(|tab| tab.is_waiting).map(|tab| tab.turn + PAUSE);
+        let turns = self.tabs.values().filter(|tab| tab.is_waiting && self.answer.is_none());
+        let turns = turns.map(|tab| tab.turn + PAUSE).chain(self.answer);
         let hears =
             self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
         let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
@@ -1824,8 +1870,13 @@ impl Host {
 
     fn give_turns(&mut self) {
         let now = Instant::now();
-        let is_due = |(id, tab): (&TabId, &Tab)| (tab.is_waiting && tab.turn + PAUSE <= now).then_some(*id);
-        let due: Vec<TabId> = self.tabs.iter().filter_map(is_due).collect();
+        let due = self.tabs.iter().filter(|(_, tab)| tab.is_waiting && tab.turn + PAUSE <= now);
+        let (mut due, others): (Vec<_>, Vec<_>) = due.partition(|(id, _)| self.is_shown(**id));
+        // One that nobody sees is enough, and only while nobody waits.
+        if !self.is_awaited.load(Ordering::Relaxed) {
+            due.extend(others.into_iter().min_by_key(|(_, tab)| tab.turn));
+        }
+        let due: Vec<TabId> = due.into_iter().map(|(id, _)| *id).collect();
         for tab in due {
             self.with(tab, |tab| {
                 (tab.is_waiting, tab.turn) = (false, now);
@@ -1891,23 +1942,34 @@ impl Host {
         }
     }
 
-    fn draw(&mut self) {
+    /// Shows what changed, at once if the user waits for it. Returns whether
+    /// nothing is left for later.
+    fn draw(&mut self, is_answer: bool) -> bool {
+        let mut is_done = true;
         let panes: Vec<PaneId> = self.panes.keys().copied().collect();
         for id in panes {
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             let Some(tab) = pane.tab else { continue };
             pane.due = None;
             let Some((needs_drawing, is_busy)) =
-                self.tabs.get(&tab).map(|tab| (tab.page.needs_drawing(), tab.is_waiting))
+                self.tabs.get(&tab).map(|tab| (tab.page.needs_drawing(), tab.is_waiting && !is_answer))
             else {
                 continue;
             };
-            if pane.area.scale <= 0.0 || pane.is_full {
+            if pane.area.scale <= 0.0 {
+                continue;
+            }
+            if pane.is_full {
+                is_done &= !needs_drawing;
                 continue;
             }
             if !(pane.is_stale || needs_drawing) {
                 if let Some(turn) = pane.turned.take() {
                     let _ = self.jobs.send(Job::Turned(id, turn));
+                }
+                if !is_busy && !is_answer {
+                    // It changed nothing.
+                    self.asked = None;
                 }
                 continue;
             }
@@ -1920,15 +1982,16 @@ impl Host {
             // A new size or another tab does not wait.
             if let (Next::Wait(due), false) = (next, pane.is_stale) {
                 pane.due = due;
+                is_done = false;
                 continue;
             }
             let start = Instant::now();
             (pane.is_stale, pane.is_full) = (false, true);
-            let (area, turned) = (pane.area, pane.turned.take());
+            let (area, turned, asked) = (pane.area, pane.turned.take(), self.asked.take());
             let scene = self.with(tab, |Tab { page, zoom, .. }| {
                 let scale = area.scale * *zoom;
                 let scene = page.scene(scale);
-                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned }
+                Shot { tab, area, scale, zoom: *zoom, scene, ahead: page.ahead(), turned, asked }
             });
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             pane.frames.drawn(start);
@@ -1939,6 +2002,7 @@ impl Host {
                 let _ = self.jobs.send(Job::Show(id, shot.into()));
             }
         }
+        is_done
     }
 }
 
@@ -2104,6 +2168,40 @@ mod tests {
         pages.wheel(pane, Wheel::Turned(9.0, 9.0, [0.0, 90.0]), Modifiers::default());
         assert!(shows([0, 255, 0]));
         assert!(start.elapsed() < Duration::from_secs(2), "it took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn answers_show_before_scripts_go_on() {
+        let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+        let (tab, pane) = (next_id(), next_id());
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
+        pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        let url = "data:text/html,<body style=background:red><script>onkeydown=()=>{\
+            document.body.style.background='lime';let end=Date.now()+3000;\
+            setTimeout(()=>{while(Date.now()<end);})}</script>";
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
+        let mut start = None;
+        let end = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < end {
+            let Some(News::Frame(pane, Frame { id, pixels, .. })) = pages.wait(Duration::from_secs(1)) else {
+                continue;
+            };
+            let mut color = [0; 3];
+            pixels.read(0, &mut color).unwrap();
+            pages.give_back(pane, id);
+            if color == [255, 0, 0] && start.is_none() {
+                let (key, code) = ("a".into(), "KeyA".into());
+                let key = Key { key, code, modifiers: Modifiers::default(), repeat: false };
+                pages.send(Order::KeyPressed(pane, key));
+                start = Some(Instant::now());
+            } else if color == [0, 255, 0] {
+                let took = start.unwrap().elapsed();
+                assert!(took < Duration::from_secs(2), "it took {took:?}");
+                return;
+            }
+        }
+        panic!("it never shows");
     }
 
     #[test]

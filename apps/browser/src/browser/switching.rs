@@ -316,6 +316,7 @@ impl Browser {
             warning: "This cannot be undone.",
             no: Some("Cancel"),
             yes: "Delete",
+            is_final: true,
             ..Default::default()
         };
         sheet::html(out, self.theme, &look);

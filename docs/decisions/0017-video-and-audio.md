@@ -46,7 +46,8 @@ not measured yet.** libvpx is not needed: it takes about as long, and is C.
 
 - **What it is made of:** no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
   follow libvpx, but it does not come with its licence, so [we add that](../../crates/media/NOTICE.md).
-- **Fuzzing** with the address sanitizer found no access outside of memory so far. It found additions that overflow in
+- **Fuzzing** with the address sanitizer found no access outside of memory so far. A few bytes could make `lewton` take
+  gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
   the inverse transform with broken films, which wrap in a release build, as in C.
 - **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
   a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.

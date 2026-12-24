@@ -43,6 +43,7 @@ use spook_text::Fonts;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,8 @@ const MAX_KEPT: usize = 8;
 const FRAME: Duration = Duration::from_millis(16);
 /// How long scripts may go on before the host gets its turn.
 const TURN: Duration = Duration::from_millis(10);
+/// The same while the user waits for something.
+const SHORT_TURN: Duration = Duration::from_millis(3);
 /// How long the previous page stays while the new one has nothing to show.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -84,6 +87,7 @@ pub struct Page {
     drawn_bars: Looks,
     shows_bars: bool,
     keys_glide: bool,
+    is_awaited: Arc<AtomicBool>,
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
     gesture: Option<Gesture<Target>>,
@@ -292,6 +296,7 @@ impl Page {
             drawn_bars: Looks::new(),
             shows_bars: false,
             keys_glide: false,
+            is_awaited: Arc::default(),
             dragged: None,
             gesture: None,
             pressed_at: None,
@@ -352,6 +357,7 @@ impl Page {
         self.set_less_motion(other.viewport.less_motion);
         self.keys_glide = other.keys_glide;
         self.borders = other.borders;
+        self.is_awaited = other.is_awaited.clone();
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
         self.set_saves_files(other.tabs.asks.saves_files.get());
@@ -392,13 +398,21 @@ impl Page {
         self.session.mixer.replace(mixer);
     }
 
+    /// Scripts make room sooner while this is set, as the user did something that
+    /// the page does not know of yet.
+    pub fn set_awaited(&mut self, is_awaited: Arc<AtomicBool>) {
+        self.is_awaited = is_awaited;
+    }
+
     /// Whether anyone can see the page. Films in hidden ones go on, but decode no
-    /// pictures.
+    /// pictures, and nothing waits for frames.
     pub fn set_hidden(&mut self, is_hidden: bool) {
         if self.tabs.is_hidden.replace(is_hidden) != is_hidden
             && let Some(Scripts { world, .. }) = &self.shown.scripts
         {
             world.players.watch(!is_hidden);
+            world.visibility_changed();
+            self.signal.wake();
         }
     }
 
@@ -642,18 +656,26 @@ impl Page {
         if let Some(next) = view.next_motion() {
             view.wake_at(next);
         }
-        let end = Instant::now() + TURN;
+        let limit = || {
+            let start = Instant::now();
+            let is_awaited = &self.is_awaited;
+            move || {
+                let limit = if is_awaited.load(Ordering::Relaxed) { SHORT_TURN } else { TURN };
+                start.elapsed() > limit
+            }
+        };
+        let is_enough = limit();
         while let Some((id, result)) = view.answer() {
             view.clear_as_asked();
             measure(Stage::Script, || world.respond(vm, id, result));
-            if Instant::now() > end {
+            if is_enough() {
                 // The others can wait until this was drawn.
                 view.wake_at(Instant::now());
                 self.signal.wake();
                 break;
             }
         }
-        match measure(Stage::Script, || world.run(vm, TURN)) {
+        match measure(Stage::Script, || world.run(vm, limit())) {
             Some(Duration::ZERO) => {
                 // That there is more to do has to show.
                 view.wake_at(Instant::now());
@@ -668,6 +690,10 @@ impl Page {
             view.wake_at(Instant::now() + delay);
         }
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
+        // What nobody sees has no frames, but may have to become ready first.
+        if self.tabs.is_hidden.get() && self.previous.is_none() {
+            return;
+        }
         if view.wants_frame.get()
             || world.wants_frame()
             || view.has_news()
@@ -1510,6 +1536,15 @@ impl Page {
         let scene = self.scene(scale);
         let rasterizer = &mut self.rasterizer;
         measure(Stage::Draw, || rasterizer.draw(&scene, pixels, width, height, scale))
+    }
+
+    /// Gives back the memory of where everything is on the page, while nobody
+    /// sees it. Drawing the page or asking for places in it brings all of that
+    /// back, which takes as long as laying it out for the first time. Without
+    /// anything to give back this costs nothing.
+    pub fn drop_boxes(&mut self) {
+        (self.previous, self.drawn) = (None, None);
+        self.shown.view.drop_boxes();
     }
 
     /// The visible part of the page as it is now, for drawing it elsewhere with

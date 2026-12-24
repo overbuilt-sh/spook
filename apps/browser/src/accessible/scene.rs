@@ -149,7 +149,7 @@ impl Scene {
     }
 
     /// The document that a surface shows.
-    fn top(&self, surface: SurfaceId) -> Option<Key> {
+    pub fn top(&self, surface: SurfaceId) -> Option<Key> {
         Some(Key::Node(surface, self.surfaces.get(&surface)?.first()?.root()?.id))
     }
 
@@ -646,6 +646,39 @@ fn untangle(trees: &mut [Tree]) {
     }
 }
 
+/// What macOS needs, where texts are things of their own.
+#[cfg(any(target_os = "macos", test))]
+impl Scene {
+    /// Where the lines of the text of something are in the window, each with the
+    /// character that it starts with.
+    pub fn line_areas(&self, key: Key) -> Vec<(usize, [f32; 4])> {
+        let Key::Node(surface, id) = key else { return Vec::new() };
+        let places = self.window_of(key).into_iter().flat_map(|window| &window.surfaces);
+        let place = places.into_iter().find(|place| place.surface == surface);
+        let (Some(place), Some((tree, _))) = (place, self.found(surface, id)) else { return Vec::new() };
+        let lines = self.lines_in(key, &self.content(key));
+        let area = |line: &Line| self.in_window(key, place, tree.in_window(line.area));
+        lines.into_iter().filter_map(|(at, line)| Some((at, area(line)?))).collect()
+    }
+
+    /// Everything directly in something, with texts as things of their own.
+    pub fn parts(&self, key: Key) -> Vec<Key> {
+        let Key::Node(surface, id) = key else { return self.children(key) };
+        let Some((tree, node)) = self.found(surface, id) else { return Vec::new() };
+        let shown = node.details.as_ref().and_then(|details| details.document);
+        match shown.filter(|document| self.found(surface, *document).is_some()) {
+            Some(document) => vec![Key::Node(surface, document)],
+            None => tree.children(node).map(|child| Key::Node(surface, child.id)).collect(),
+        }
+    }
+
+    /// Where the selection of the document with the focus starts and ends.
+    pub fn selection_in(&self, surface: SurfaceId) -> Option<[Spot; 2]> {
+        let trees = self.surfaces.get(&surface)?;
+        trees.iter().rev().find(|tree| tree.focus().is_some()).or(trees.first())?.selection
+    }
+}
+
 /// What is in something. `has` says whether a document is there.
 fn inside(surface: SurfaceId, tree: &Tree, node: &Node, has: impl Fn(Id) -> bool) -> Content {
     let mut content = Content::default();
@@ -687,6 +720,40 @@ pub fn is_field(node: &Node) -> bool {
             | Role::HtmlInputMonth
             | Role::HtmlInputTime
             | Role::HtmlInputWeek
+    )
+}
+
+/// Whether something is a part of a page that people go to directly.
+pub fn is_landmark(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Banner
+            | Role::Complementary
+            | Role::ContentInfo
+            | Role::Form
+            | Role::Main
+            | Role::Navigation
+            | Role::Region
+            | Role::Search
+            | Role::DocAcknowledgments
+            | Role::DocAfterword
+            | Role::DocAppendix
+            | Role::DocBibliography
+            | Role::DocChapter
+            | Role::DocConclusion
+            | Role::DocCredits
+            | Role::DocEndnotes
+            | Role::DocEpilogue
+            | Role::DocErrata
+            | Role::DocForeword
+            | Role::DocGlossary
+            | Role::DocIndex
+            | Role::DocIntroduction
+            | Role::DocPagelist
+            | Role::DocPart
+            | Role::DocPreface
+            | Role::DocPrologue
+            | Role::DocToc
     )
 }
 

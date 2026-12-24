@@ -1100,6 +1100,7 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
             super::loads::is_image(e)
                 || super::loads::uses_document(e)
                 || is_html && matches!(e.name.as_str(), "link" | "style" | "body" | "frameset")
+                || e.namespace == Namespace::Svg && e.name == "style"
         })
         .filter(|(n, _)| watched.insert(*n))
         .map(|(n, e)| (n, e.name.clone()))

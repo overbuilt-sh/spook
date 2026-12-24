@@ -193,6 +193,45 @@ fn observers_stay_as_long_as_what_they_look_at() {
 }
 
 #[test]
+fn elements_outlive_the_window_that_defined_them() {
+    common::STRESS.set(200);
+    let child = "<script>customElements.define('x-a', class extends HTMLElement {
+            connectedCallback() { top.log.push('in') } disconnectedCallback() { top.log.push('out') } });
+        big = Array(1000).fill(0)</script><x-a></x-a>";
+    let mut page = Page::new(LOG, &[("child.html", child)]);
+    let source = "let n = 0, kept; const next = f => {
+            kept?.remove(); kept = f.contentDocument.querySelector('x-a'); log.length = 0;
+            document.body.append(kept); f.remove();
+            if (++n < 20) frame({ src: 'child.html' }, next); else setTimeout(() => {
+                kept.remove(); document.body.append(kept); console.log(n, log.join()) }, 30) };
+        frame({ src: 'child.html' }, next)";
+    assert_eq!(page.run(source), "20 out,in,out,in");
+    page.run("kept = null; document.querySelector('x-a').remove()");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    let left = page.world.windows.borrow().iter().flatten().count();
+    assert!(left <= 2, "{left} windows are left");
+}
+
+#[test]
+fn frames_go_away_with_their_custom_elements() {
+    common::STRESS.set(200);
+    let mut page = Page::new(LOG, &[]);
+    let source = "let n = 0; const add = () => frame({ srcdoc: `<x-${n}></x-${n}><script>
+            customElements.define('x-${n}', class extends HTMLElement {
+                connectedCallback() { top.log.push(this.localName) } })</script>` }, f => {
+            f.remove(); if (++n < 100) add(); else console.log(n, log.length, log.at(-1)) });
+        add()";
+    assert_eq!(page.run(source), "100 100 x-99");
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    let left = page.world.windows.borrow().iter().flatten().count();
+    assert!(left <= 2, "{left} windows are left");
+}
+
+#[test]
 fn others_find_what_is_in_a_window() {
     let markup = "<p id=x>outer</p><iframe srcdoc='<p id=x>inner</p><p id=y></p><iframe name=z></iframe>'></iframe><script>
         onload = () => { const inner = frames[0], own = inner.document;

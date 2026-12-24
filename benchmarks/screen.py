@@ -53,7 +53,8 @@ class Screen:
 
     def type(self, text: str):
         names = {":": ("colon", True), "/": ("slash", False), ".": ("period", False), "-": ("minus", False),
-                 "_": ("underscore", True)}
+                 "_": ("underscore", True), "?": ("question", True), "=": ("equal", False),
+                 "&": ("ampersand", True), ",": ("comma", False)}
         for c in text:
             name, shifted = names.get(c, (c, c.isupper()))
             self.press(name, *(["Shift_L"] if shifted else []))

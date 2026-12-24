@@ -13,6 +13,7 @@ use crate::painter::{Canvas, Job};
 use crate::platform;
 use crate::powers::{Agreed, Power, Reply, Terms};
 use crate::sound::{self, Remote};
+use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
 use spook_engine::media::{Mixer, Moment, Source};
 use spook_engine::{
@@ -78,6 +79,8 @@ enum ToPages {
         has_sound: bool,
     },
     Order(Order),
+    /// When the user did what the next order is about, if someone wants to know.
+    Asked(Asked),
     /// Comes with the memory for frames of this size.
     Canvas(PaneId, (u32, u32), Vec<u64>),
     /// A frame is not needed any more.
@@ -105,6 +108,7 @@ enum FromPages {
         tab: TabId,
         area: Area,
         id: u64,
+        asked: Option<Asked>,
     },
     Asks {
         tab: TabId,
@@ -229,11 +233,14 @@ fn host(channel: Channel) -> Result<(), Error> {
     let (sounds, speakers) = (outbox.clone(), has_sound.then(|| mixer.clone()));
     let (ready, jobs) = mpsc::channel();
     let own = orders.clone();
+    let is_awaited = Arc::<AtomicBool>::default();
+    let awaited = is_awaited.clone();
     let borders = if is_files { Borders::Files } else { Borders::Web };
     let run = move || {
         let _end = EndsProcess;
-        let result =
-            pages::host(services, region, first_tab, can, borders, speakers, own, outbox, &ready, &inbox);
+        let result = pages::host(
+            services, region, first_tab, can, borders, speakers, awaited, own, outbox, &ready, &inbox,
+        );
         if let Err(error) = result {
             eprintln!("pages do not work: {error}");
             std::process::exit(1);
@@ -261,8 +268,13 @@ fn host(channel: Channel) -> Result<(), Error> {
                     Order::Close(tab) => _ = lock(&waiting).hidden.remove(tab),
                     _ => {}
                 }
+                let is_input = order.is_input();
                 let _ = orders.send(order);
+                if is_input {
+                    is_awaited.store(true, Ordering::Relaxed);
+                }
             }
+            ToPages::Asked(asked) => trace::sent(asked),
             ToPages::Canvas(pane, size, ids) => {
                 let memory = |handle| Memory::from_handle(handle, bytes(size));
                 let memories = handles.into_iter().map(memory).collect::<Result<Vec<_>, _>>()?;
@@ -363,7 +375,7 @@ fn tell(
 ) -> Result<(), Error> {
     let message = match told {
         Told::News(news) => FromPages::News(news),
-        Told::Frame { pane, tab, area, id } => FromPages::Frame { pane, tab, area, id },
+        Told::Frame { pane, tab, area, id, asked } => FromPages::Frame { pane, tab, area, id, asked },
         Told::Asks { tab, dialog, url, can_block, answer } => {
             let id = pages::next_id();
             let mut waiting = lock(waiting);
@@ -620,6 +632,9 @@ impl Process {
             order => order,
         };
         drop(known);
+        if let Some(asked) = trace::asked(&order) {
+            self.voice.say(ToPages::Asked(asked));
+        }
         self.voice.say(ToPages::Order(order));
     }
 }
@@ -851,7 +866,7 @@ impl Ear {
                 Some(news) => news,
                 None => return Ok(()),
             },
-            FromPages::Frame { pane, tab, area, id } => {
+            FromPages::Frame { pane, tab, area, id, asked } => {
                 let known = lock(&self.known);
                 // The window may have another size by now.
                 let Some(slots) = known.slots.get(&pane) else { return Ok(()) };
@@ -865,7 +880,7 @@ impl Ear {
                     self.voice.say(ToPages::Return(pane, id));
                     return Ok(());
                 }
-                News::Frame(pane, Frame { tab, area, id, pixels: memory.clone() })
+                News::Frame(pane, Frame { tab, area, id, pixels: memory.clone(), asked })
             }
             FromPages::Asks { tab, id, dialog, url, can_block } => {
                 let voice = self.voice.clone();

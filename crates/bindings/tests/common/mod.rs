@@ -71,6 +71,8 @@ impl Loader for Resources {
 thread_local! {
     /// How often pages of this test collect garbage; see `Limits::stress_gc`.
     pub static STRESS: Cell<u32> = const { Cell::new(0) };
+    /// How much memory the scripts of pages in this test may use.
+    pub static HEAP: Cell<usize> = Cell::new(Limits::default().heap_bytes);
 }
 
 #[derive(Default)]
@@ -276,7 +278,7 @@ impl Page {
             host.resources.insert(address, (kind.to_owned(), (*content).to_owned()));
         }
         let document = Rc::new(RefCell::new(Document::new()));
-        let limits = Limits { stress_gc: STRESS.get(), ..Limits::default() };
+        let limits = Limits { stress_gc: STRESS.get(), heap_bytes: HEAP.get(), ..Limits::default() };
         let (mut vm, world) = World::new(document, host.clone(), limits);
         let origin = Origin {
             url: Url::parse("https://example.org/dir/page.html").unwrap(),
@@ -303,7 +305,8 @@ impl Page {
             let answer = self.host.resources.answer(&request);
             self.world.respond(&mut self.vm, id, Ok(answer));
         }
-        let next = self.world.run(&mut self.vm, Duration::from_millis(50));
+        let start = Instant::now();
+        let next = self.world.run(&mut self.vm, || start.elapsed() > Duration::from_millis(50));
         let had_frame = self.world.wants_frame();
         self.world.run_frame(&mut self.vm);
         (next, answered || had_frame)

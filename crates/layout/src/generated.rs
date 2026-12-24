@@ -105,6 +105,13 @@ impl<'a> Counters<'a> {
         Self { document, styles, values, made, depth: 0, quotes: 0, scope: 0, visits: 0, watches: Vec::new() }
     }
 
+    /// Those of a box in the margin of a page.
+    pub fn in_margin(document: &'a Document, styles: &'a StyleMap, values: HashMap<Rc<str>, i32>) -> Self {
+        let mut counters = Self::new(document, styles);
+        values.iter().for_each(|(name, value)| counters.reset(name, *value, false));
+        counters
+    }
+
     /// Starts to take note of what an element does with counters from outside.
     pub fn watch(&mut self) {
         let (depth, quotes) = (self.depth, self.quotes);

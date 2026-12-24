@@ -86,18 +86,20 @@ pub struct Reactions {
 
 impl Reactions {
     pub fn trace(&self, tracer: &mut Tracer) {
-        let mut known = HashSet::new();
-        for definition in self.custom.borrow().values() {
-            if known.insert(Rc::as_ptr(definition)) {
-                definition.trace(tracer);
-            }
-        }
         self.stack.borrow().iter().flatten().for_each(|(element, _)| tracer.value(*element));
         for reaction in self.queues.borrow().values().flatten() {
             match reaction {
                 Reaction::Call(_, arguments) => arguments.iter().for_each(|v| tracer.value(*v)),
                 Reaction::Upgrade(definition) => definition.trace(tracer),
             }
+        }
+    }
+
+    /// Marks what defines an element that is in use. Others must not keep it,
+    /// or the window that it is from would never go away.
+    pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
+        if let Some(definition) = self.custom.borrow().get(&node) {
+            definition.trace(tracer);
         }
     }
 

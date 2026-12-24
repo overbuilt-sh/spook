@@ -6,6 +6,7 @@
 //! says later replaces it.
 
 use crate::pages::{Area, Order, PaneId, TabId, Told, Turn, Wheel};
+use crate::trace::Asked;
 use spook_engine::{Ahead, Rasterizer, Scene};
 use spook_ipc::Memory;
 use std::collections::{HashMap, VecDeque};
@@ -50,6 +51,8 @@ pub struct Shot {
     pub ahead: Option<Ahead>,
     /// The last turn of the wheel that the page knew of, if any is new.
     pub turned: Option<u64>,
+    /// The first thing that the user did that this answers.
+    pub asked: Option<Asked>,
 }
 
 #[derive(Default)]
@@ -313,7 +316,7 @@ impl Painter {
             // An earlier guess may have been wrong.
             ahead.apply(&mut shot.scene);
         }
-        let (tab, area) = (shot.tab, shot.area);
+        let (tab, area, asked) = (shot.tab, shot.area, shot.asked.take());
         let (width, height) = area.pixels();
         let Some(canvas) = easel.canvas.as_mut().filter(|canvas| canvas.size == (width, height)) else {
             // The page was told of another size, and will come with that.
@@ -353,7 +356,7 @@ impl Painter {
         if let Err(error) = canvas.copy(index, pixels) {
             eprintln!("a frame was lost: {error}");
         }
-        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: canvas.memories[index].0 });
+        let _ = self.outbox.send(Told::Frame { pane, tab, area, id: canvas.memories[index].0, asked });
     }
 }
 
@@ -366,7 +369,8 @@ mod tests {
 
     fn shot(page: &mut Page, turned: Option<u64>) -> Box<Shot> {
         let scene = page.scene(1.0);
-        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned }.into()
+        Shot { tab: 1, area: AREA, scale: 1.0, zoom: 1.0, scene, ahead: page.ahead(), turned, asked: None }
+            .into()
     }
 
     /// The color at the top left of the next frame.

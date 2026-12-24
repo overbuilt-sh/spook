@@ -163,6 +163,11 @@ impl Object {
         self.kind.is_exotic()
     }
 
+    /// Whether that is only so for index keys, if at all.
+    pub fn has_usual_names(&self) -> bool {
+        self.kind.rules() != Rules::Own
+    }
+
     pub fn is_callable(&self) -> bool {
         match &self.kind {
             Kind::Closure { .. } | Kind::Method { .. } | Kind::Native(_) | Kind::Bound(_) => true,
@@ -287,12 +292,30 @@ impl Kind {
     }
 
     pub fn is_exotic(&self) -> bool {
+        self.rules() != Rules::Usual
+    }
+
+    pub fn rules(&self) -> Rules {
         match self {
-            Self::Proxy(_) | Self::Namespace(_) | Self::TypedArray(_) => true,
-            Self::Host(host) => host.class.is_some(),
-            _ => false,
+            Self::Proxy(_) | Self::Namespace(_) | Self::TypedArray(_) => Rules::Own,
+            Self::Host(host) => match &host.class {
+                None => Rules::Usual,
+                Some(class) if class.only_indexes() => Rules::OwnIndexes,
+                Some(_) => Rules::Own,
+            },
+            _ => Rules::Usual,
         }
     }
+}
+
+/// How the properties of an object are found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rules {
+    /// As for any other object.
+    Usual,
+    /// Only index keys are special.
+    OwnIndexes,
+    Own,
 }
 
 /// What only some functions have: methods, and constructors of classes.

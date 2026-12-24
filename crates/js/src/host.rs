@@ -167,6 +167,12 @@ pub trait HostClass {
         false
     }
 
+    /// Whether all of this is about index keys only, like the items of a list.
+    /// Properties with names are then found as fast as those of other objects.
+    fn only_indexes(&self) -> bool {
+        false
+    }
+
     /// The value and flags of a property the host provides, or `None` for all others.
     fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         Ok(None)

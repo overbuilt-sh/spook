@@ -9,7 +9,7 @@ use crate::replaced::{Natural, embedded_size};
 use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
-use crate::{Origin, Picture, Pictures};
+use crate::{Input, Origin, Picture, Pictures};
 use spook_css::content::ContentItem;
 use spook_css::image::Image;
 use spook_css::math::italic;
@@ -20,6 +20,7 @@ use spook_css::{
     Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Elements in more others than this have no boxes, as laying them out would need
@@ -215,6 +216,39 @@ pub fn build(
     builder.counters.enter(Some(root), style);
     let root = builder.container(Source::Element(root), style);
     Some((root, builder.has_vertical, builder.has_foreign, window))
+}
+
+/// Builds a box in the margin of a page, and tells whether something in it is
+/// vertical. `values` are those of all counters.
+pub fn build_margin(
+    input: &Input,
+    style: &Rc<ComputedStyle>,
+    values: HashMap<Rc<str>, i32>,
+    boxes: &mut Boxes,
+) -> Option<(BoxNode, bool)> {
+    let Input { document, root, styles, counter_styles, sources, .. } = *input;
+    let root = document.children(root).find(|n| document.element(*n).is_some())?;
+    let mut builder = Builder {
+        document,
+        styles,
+        pictures: sources.pictures,
+        adjusted: Vec::new(),
+        writing: WritingMode::HorizontalTb,
+        has_vertical: false,
+        is_volatile: false,
+        has_foreign: false,
+        counters: Counters::in_margin(document, styles, values),
+        counter_styles,
+        letter: None,
+        boxes,
+        body: None,
+        collapses: false,
+        rtl: false,
+    };
+    let mut node = builder.container(Source::Generated(root), style);
+    // It is no part of the element.
+    node.node = None;
+    Some((node, builder.has_vertical))
 }
 
 impl BoxNode {

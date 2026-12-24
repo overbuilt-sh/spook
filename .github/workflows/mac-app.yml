@@ -1,0 +1,59 @@
+name: Mac app
+
+# Started by hand, for a commit whose CI run is green.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app
+  cancel-in-progress: false
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh apps/browser/macos/bundle.sh
+      - run: cargo build --release --locked -p spook-headless
+      - name: Open a page in both
+        run: |
+          mkdir -p "$RUNNER_TEMP/site" out
+          cat > "$RUNNER_TEMP/site/index.html" <<'HTML'
+          <!DOCTYPE html><title>It works</title><h1>It works</h1>
+          <script>requestAnimationFrame(() => requestAnimationFrame(() => fetch("drawn.txt")))</script>
+          HTML
+          echo yes > "$RUNNER_TEMP/site/drawn.txt"
+          python3 -u -m http.server 8123 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" 2> server.log &
+          sleep 2
+          target/release/spook-headless http://127.0.0.1:8123/ out/headless.png 2>&1 | tee headless.log
+          grep -q "It works" headless.log
+          grep -q "GET /drawn.txt" server.log
+          : > server.log
+          SPOOK_PROFILE="$RUNNER_TEMP/profile" target/Spook.app/Contents/MacOS/Spook http://127.0.0.1:8123/ 2> app.log &
+          app=$!
+          for _ in $(seq 60); do grep -q "GET /drawn.txt" server.log && break; sleep 1; done
+          sleep 5
+          screencapture -x out/app.png || true
+          cat app.log server.log
+          kill -0 $app
+          grep -q "GET /drawn.txt" server.log
+          kill $app
+      - name: Pack
+        run: |
+          # Keeps the signature and the permissions, which artifacts lose.
+          ditto -c -k --keepParent target/Spook.app out/Spook.app.zip
+          tar -czf out/spook-headless.tar.gz -C target/release spook-headless
+          git rev-parse HEAD > out/commit.txt
+          (cd out && shasum -a 256 Spook.app.zip spook-headless.tar.gz | tee sums.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spook-mac-${{ github.sha }}
+          path: out
+          retention-days: 7
+          if-no-files-found: error

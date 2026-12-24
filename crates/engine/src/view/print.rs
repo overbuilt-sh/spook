@@ -1,6 +1,4 @@
 //! Draws a document on pages: <https://drafts.csswg.org/css-page-3/>
-//!
-//! Known gaps: the boxes in the margins of pages.
 
 use super::View;
 use crate::images::Image;
@@ -9,6 +7,7 @@ use crate::scroll::Tree;
 use spook_css::page::PageFacts;
 use spook_css::{ComputedStyle, PageStyle, Size, Viewport};
 use spook_graphics::{DisplayItem, DisplayList};
+use spook_layout::margins::{PageCounters, layout_margins};
 use spook_layout::pages::{layout_pages, page_box};
 use spook_layout::{FlowPicture, Input, Picture, Rect, Sources};
 use spook_text::TextShaper;
@@ -187,10 +186,11 @@ impl View {
             }
             let first = pages[0].tree.root.as_ref();
             if first.is_none() {
-                return Ok(vec![(paper, Vec::new(), Vec::new(), Arc::default())]);
+                return Ok(vec![(paper, Vec::new(), Vec::new(), Arc::default(), Vec::new())]);
             }
             let canvas = first.and_then(|root| paint::canvas_source(document, root));
             let mut sheets = Vec::with_capacity(pages.len());
+            let mut counters = PageCounters::new(&looks.root, pages.len());
             for (index, page) in pages.iter().enumerate() {
                 let look = looks.of(facts(index));
                 let Areas { size: paper, outer, content: area, canvas: canvas_area } = areas(&look);
@@ -213,6 +213,11 @@ impl View {
                     }
                 };
                 let own_box = page_box(&look.style, outer);
+                counters.turn_to(&look.style);
+                let in_margins = layout_margins(&input, &look, &counters, outer, paper);
+                // Only what turns the paper is open yet.
+                let mut above = items.clone();
+                let turns = above.len();
                 let paint =
                     |tree, paper: paint::Paper, [width, height]: [f32; 2], items: &mut Vec<DisplayItem>| {
                         let viewport = Viewport { width, height, ..viewport };
@@ -237,6 +242,14 @@ impl View {
                 let all = Rect { x: 0.0, y: 0.0, width: across, height: down };
                 let own = paint(&own_box, paint::Paper { canvas: None, area: all }, paper, &mut items);
                 items.extend_from_slice(&own.items);
+                for own in &in_margins {
+                    let paper_area = paint::Paper { canvas: None, area: all };
+                    let list = if own.z_index < 0 { &mut items } else { &mut above };
+                    // Whatever is behind it shows.
+                    let own = paint(&own.tree, paper_area, paper, &mut Vec::new());
+                    list.extend_from_slice(&own.items);
+                }
+                above.extend((0..turns).map(|_| DisplayItem::Pop));
                 push(DisplayItem::PushTransform([1.0, 0.0, 0.0, 1.0, area.x, area.y]), &mut items);
                 // Nothing goes into the margins.
                 let rect = [canvas_area.x, canvas_area.y, canvas_area.width, canvas_area.height];
@@ -247,7 +260,7 @@ impl View {
                     [area.width, area.height],
                     &mut items,
                 );
-                sheets.push((size, items, open, content));
+                sheets.push((size, items, open, content, above));
             }
             Ok(sheets)
         });
@@ -255,10 +268,11 @@ impl View {
         self.web_fonts.borrow_mut().start();
         let sheets = sheets?;
         // Documents inside of this one need the pictures as well.
-        let whole = sheets.into_iter().map(|(size, mut items, mut open, content)| {
+        let whole = sheets.into_iter().map(|(size, mut items, mut open, content, above)| {
             // Nothing scrolls, so nothing has to stay where it is either.
             self.draw_list(&content, Some([0.0; 2]), &mut items, &mut open);
             items.extend(open.iter().map(|_| DisplayItem::Pop));
+            items.extend(above);
             let mut list = DisplayList::default();
             list.items = items;
             list.finish();

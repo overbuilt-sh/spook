@@ -486,8 +486,10 @@ pub const DOCUMENT: Interface = interface("Document")
                 Ok(Value::Undefined)
             },
         ),
-        Get("hidden", |_| Ok(Value::FALSE)),
-        Get("visibilityState", |cx| cx.new_string("visible")),
+        Get("hidden", |cx| Ok(cx.world.embedder.is_hidden().into())),
+        Get("visibilityState", |cx| {
+            cx.new_string(if cx.world.embedder.is_hidden() { "hidden" } else { "visible" })
+        }),
         Method("hasFocus", 0, |cx| {
             let node = cx.this_node()?;
             Ok(cx.world.window_for(node).is_some().into())

@@ -1,12 +1,91 @@
 //! What the threads of a window spend their time on, see [`spook_engine::trace`].
 
 use crate::pages::Order;
+use serde::{Deserialize, Serialize};
 use spook_engine::timing::{self, Timings};
-use spook_engine::trace;
+use spook_engine::{trace, wire};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Rounds without input that are shorter than this are left out.
 const SHORT: Duration = Duration::from_millis(4);
+
+/// What the user did that no page knows of yet, and when.
+static SENT: Mutex<VecDeque<Asked>> = Mutex::new(VecDeque::new());
+
+/// Something that the user did, and when.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Asked {
+    #[serde(with = "wire::moment")]
+    since: Instant,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Kind {
+    Press,
+    Release,
+    Move,
+    Wheel,
+    Key,
+    Go,
+    Navigate,
+}
+
+impl Kind {
+    fn of(order: &Order) -> Option<Self> {
+        Some(match order {
+            Order::Pressed(..) => Self::Press,
+            Order::Released(..) => Self::Release,
+            Order::Moved(..) => Self::Move,
+            Order::Wheel(..) => Self::Wheel,
+            Order::KeyPressed(..) => Self::Key,
+            Order::Go(..) => Self::Go,
+            Order::Navigate(..) => Self::Navigate,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Press => "press",
+            Self::Release => "release",
+            Self::Move => "move",
+            Self::Wheel => "wheel",
+            Self::Key => "key",
+            Self::Go => "go",
+            Self::Navigate => "navigate",
+        }
+    }
+}
+
+/// What the user does now, if someone wants to know. The process of the pages
+/// hears of it before the order.
+pub fn asked(order: &Order) -> Option<Asked> {
+    let kind = Kind::of(order).filter(|_| trace::is_on())?;
+    Some(Asked { since: Instant::now(), kind })
+}
+
+/// Notes that an order for this comes next.
+pub fn sent(asked: Asked) {
+    if trace::is_on() {
+        SENT.lock().unwrap().push_back(asked);
+    }
+}
+
+/// When that was, once a page hears of it. They come in the same order.
+pub fn arrived(order: &Order) -> Option<Asked> {
+    Kind::of(order).filter(|_| trace::is_on())?;
+    SENT.lock().unwrap().pop_front()
+}
+
+/// Notes how long it took until the window showed an answer.
+pub fn shown(asked: Option<Asked>) {
+    if let Some(Asked { since, kind }) = asked {
+        trace::note(format_args!("shown {:.1} {}", since.elapsed().as_secs_f64() * 1000.0, kind.name()));
+    }
+}
 
 /// One round of the thread of the pages.
 pub struct Round {
@@ -24,16 +103,7 @@ impl Round {
     }
 
     pub fn follows(&mut self, order: &Order) {
-        self.input.extend(match order {
-            Order::Pressed(..) => Some("press"),
-            Order::Released(..) => Some("release"),
-            Order::Moved(..) => Some("move"),
-            Order::Wheel(..) => Some("wheel"),
-            Order::KeyPressed(..) => Some("key"),
-            Order::Go(..) => Some("go"),
-            Order::Navigate(..) => Some("navigate"),
-            _ => None,
-        });
+        self.input.extend(Kind::of(order).map(Kind::name));
     }
 
     pub fn end(self) {

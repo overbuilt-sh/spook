@@ -627,7 +627,10 @@ impl Main {
         }
         if is_running != state.is_running {
             state.is_running = is_running;
-            // Whoever draws has to know that there will be more.
+            // The other thread may wait for a time that comes only now, and whoever
+            // draws has to know that there will be more.
+            state.version += 1;
+            self.shared.changed.notify_all();
             news.push(News::Picture);
         }
         if !is_running {
@@ -1047,6 +1050,21 @@ mod tests {
         player.append(0, VP9[half..].to_vec());
         player.finish();
         wait_for(&news, &News::Ended);
+    }
+
+    #[test]
+    fn pictures_go_on_if_nobody_looks() {
+        for _ in 0..10 {
+            let (player, news) = player(VP9);
+            wait_for(&news, &News::Ready(Ready::Enough));
+            while lock(&player.shared.shown).later.len() < PICTURES {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            player.set_rate(4.0);
+            player.play();
+            wait_for(&news, &News::Ended);
+            assert!(lock(&player.shared.shown).total >= 18);
+        }
     }
 
     #[test]

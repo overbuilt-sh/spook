@@ -39,7 +39,7 @@ mod system {
 mod system {
     use super::{TitleBar, Window, WindowAttributes};
     use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::{MainThreadMarker, MainThreadOnly, Message};
     use objc2_app_kit::{NSColorSpace, NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
     use winit::platform::macos::WindowAttributesExtMacOS;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -48,15 +48,20 @@ mod system {
         attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
     }
 
-    #[allow(unsafe_code)]
     pub fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+        ns_view(window)?.window()
+    }
+
+    /// The view that winit draws a window in.
+    #[allow(unsafe_code)]
+    pub fn ns_view(window: &Window) -> Option<Retained<NSView>> {
         // AppKit objects may only be touched on the main thread.
         MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
         // SAFETY: winit documents this as a pointer to its live NSView, which
         // `window` keeps alive for the duration of this call.
         let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-        view.window()
+        Some(view.retain())
     }
 
     /// An empty toolbar makes the title bar taller and centers the window
@@ -101,6 +106,6 @@ mod system {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use system::ns_window;
 pub use system::{attributes, install, measure, update};
+#[cfg(target_os = "macos")]
+pub use system::{ns_view, ns_window};
