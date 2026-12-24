@@ -14,6 +14,7 @@ use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::ObjectFit;
 use crate::values::inline::Shift;
 use crate::values::math::{self, MathStyle};
+use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::SvgStyle;
@@ -114,6 +115,9 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    pub color_scheme: ColorScheme,
+    /// Whether that makes the element dark.
+    pub dark: bool,
     pub cursor: MouseCursor,
     /// The lines on the text in this box, those of outer elements first. They
     /// are not inherited but apply to nearly all descendants.
@@ -327,6 +331,8 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::ZERO,
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
+            color_scheme: ColorScheme::default(),
+            dark: false,
             cursor: MouseCursor::Auto,
             appearance: true,
             decorations: None,
@@ -460,7 +466,7 @@ impl Context<'_> {
 
     /// Resolves everything but percentages.
     fn length(&self, length: &Length, font_size: f32) -> LengthPercentage {
-        let Viewport { width, height } = self.viewport;
+        let Viewport { width, height, .. } = self.viewport;
         LengthPercentage::Px(match *length {
             Length::Px(n) => n,
             Length::Em(n) => n * font_size,
@@ -522,6 +528,8 @@ impl ComputedStyle {
             together: parent.together,
             table: parent.table,
             pointer_events: parent.pointer_events,
+            color_scheme: parent.color_scheme.clone(),
+            dark: parent.dark,
             cursor: parent.cursor,
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
@@ -553,11 +561,24 @@ impl ComputedStyle {
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
+        // Colors depend on this.
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
+            match &substitutions.resolve(winner, &style.custom, false).value {
+                Value::ColorScheme(scheme) => style.color_scheme = scheme.clone(),
+                Value::Initial => style.color_scheme = ColorScheme::default(),
+                _ => {}
+            }
+        }
+        style.dark = style.color_scheme.is_dark(viewport.dark);
+        if root.is_none() {
+            style.color = canvas(style.dark)[1];
+        }
         let resolved: Vec<_>;
         let substituted: Vec<_>;
         let mut declarations = declarations;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
-            resolved = declarations.iter().map(|d| substitutions.resolve(d, &style.custom)).collect();
+            resolved =
+                declarations.iter().map(|d| substitutions.resolve(d, &style.custom, style.dark)).collect();
             substituted = resolved.iter().map(|d| &**d).collect();
             declarations = &substituted;
         }
@@ -911,6 +932,7 @@ impl ComputedStyle {
                 | Longhand::Visibility
                 | Longhand::TextIndent
                 | Longhand::PointerEvents
+                | Longhand::ColorScheme
                 | Longhand::Cursor
                 | Longhand::TextShadow
                 | Longhand::UnderlineOffset
@@ -930,6 +952,7 @@ impl ComputedStyle {
             Value::Unset | Value::Revert if inherited => self.copy(property, context.parent),
             Value::Initial | Value::Unset | Value::Revert => {
                 let initial = Self {
+                    color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
                     border_width: Edges::all(MEDIUM_BORDER),
                     ..Self::default()
@@ -1284,6 +1307,8 @@ impl ComputedStyle {
                     isolates: *isolates,
                 };
             }
+            // This was the first thing to do.
+            (Longhand::ColorScheme, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
@@ -1639,6 +1664,8 @@ impl ComputedStyle {
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
             Longhand::WillChange => self.will_change = from.will_change,
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            // This was the first thing to do.
+            Longhand::ColorScheme => {}
             Longhand::Appearance => self.appearance = from.appearance,
             Longhand::Cursor => self.cursor = from.cursor,
             Longhand::Float => self.float = from.float,

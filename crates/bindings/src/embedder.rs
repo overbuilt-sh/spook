@@ -514,6 +514,11 @@ pub trait Embedder {
 
     fn matches_media(&self, query: &str) -> bool;
 
+    /// Whether media queries prefer dark pages.
+    fn prefers_dark(&self) -> bool {
+        false
+    }
+
     fn picture(&self, source: &PictureSource) -> Picture;
 
     /// The same, if it is known what wants it.

@@ -23,11 +23,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The size of the initial containing block, in CSS pixels.
+/// The size of the initial containing block, in CSS pixels, and what else
+/// everything in it depends on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     pub width: f32,
     pub height: f32,
+    /// Whether the user prefers dark pages.
+    pub dark: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

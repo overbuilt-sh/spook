@@ -208,7 +208,7 @@ struct Around {
 impl Tree {
     /// The tree has to stay where it is in memory, except for the root.
     pub fn new(document: &Document, layout: &LayoutTree, viewport: Viewport) -> Self {
-        let Viewport { width, height } = viewport;
+        let Viewport { width, height, .. } = viewport;
         let mut tree = Self { window: [width, height], ..Self::default() };
         let Some(root) = &layout.root else { return tree };
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };

@@ -326,7 +326,9 @@ impl View {
         let Some((around, container)) = &self.around else { return self.viewport.get() };
         let area = around.upgrade().and_then(|around| around.content_area(*container));
         let [_, _, width, height] = area.unwrap_or_default();
-        Viewport { width, height }
+        // Frames follow what is around them, not the user.
+        let around = around.upgrade().and_then(|around| around.style_of(*container));
+        Viewport { width, height, dark: around.is_some_and(|style| style.dark) }
     }
 
     /// The element of another document that shows this one.
@@ -811,7 +813,7 @@ impl View {
         // In the middle, unless it is seen already.
         let space = 40.0;
         let is_seen = {
-            let Viewport { width, height } = self.current_viewport();
+            let Viewport { width, height, .. } = self.current_viewport();
             let Rect { x, y, width: wide, height: high } = rect();
             y >= space && y + high <= f64::from(height) - space && x >= 0.0 && x + wide <= f64::from(width)
         };
@@ -1017,7 +1019,7 @@ impl View {
     /// boxes around it, how far it goes and is, and its style.
     pub fn scrolled_area(&self, node: Option<NodeId>) -> Option<ScrolledArea> {
         let frame = self.frame();
-        let Viewport { width, height } = self.current_viewport();
+        let Viewport { width, height, .. } = self.current_viewport();
         let window = [0.0, 0.0, width, height];
         let area = |node: NodeId| {
             let rect = *self.boxes(node).first()?;
@@ -1169,7 +1171,7 @@ impl View {
                     (Rect { x, y, width, height }, self.style_of(target))
                 }
                 None => {
-                    let Viewport { width, height } = self.current_viewport();
+                    let Viewport { width, height, .. } = self.current_viewport();
                     let port = Rect { x: 0.0, y: 0.0, width: width.into(), height: height.into() };
                     let root = frame.tree.root.as_ref();
                     (port, root.map(|root| root.style.clone()))
@@ -1704,7 +1706,7 @@ impl Embedder for View {
     }
 
     fn viewport(&self) -> [f64; 2] {
-        let Viewport { width, height } = self.current_viewport();
+        let Viewport { width, height, .. } = self.current_viewport();
         [width.into(), height.into()]
     }
 
@@ -1807,7 +1809,7 @@ impl Embedder for View {
     }
 
     fn page_size(&self) -> [f64; 2] {
-        let Viewport { width, height } = self.current_viewport();
+        let Viewport { width, height, .. } = self.current_viewport();
         let [across, down] = self.frame().movers.range.map(|[least, most]| most - least);
         [width + across, height + down].map(f64::from)
     }
@@ -1911,6 +1913,10 @@ impl Embedder for View {
 
     fn matches_media(&self, query: &str) -> bool {
         media_matches(query, self.current_viewport())
+    }
+
+    fn prefers_dark(&self) -> bool {
+        self.current_viewport().dark
     }
 
     fn picture(&self, source: &PictureSource) -> PictureState {

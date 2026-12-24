@@ -104,6 +104,7 @@ const COMPUTED: &[&str] = &[
     "clip",
     "clip-path",
     "color",
+    "color-scheme",
     "column-count",
     "column-fill",
     "column-gap",

@@ -19,6 +19,7 @@ pub mod inline;
 pub mod math;
 pub mod path;
 mod property;
+pub mod scheme;
 pub mod scroll;
 pub mod shape;
 pub mod svg;

@@ -89,8 +89,9 @@ pub struct Window {
     seen: Cell<Option<ViewState>>,
 }
 
-/// The size of the viewport, how far it is scrolled, and its pixel ratio.
-type ViewState = ([f64; 2], [f64; 2], f64);
+/// The size of the viewport, how far it is scrolled, its pixel ratio, and
+/// whether the user prefers dark pages.
+type ViewState = ([f64; 2], [f64; 2], f64, bool);
 
 /// Keeps a window that is closed for as long as its functions are used.
 struct Kept(Rc<Window>);
@@ -149,7 +150,7 @@ impl Window {
     }
 
     fn view_state(&self) -> ViewState {
-        (self.view.viewport(), self.view.scroll(), self.view.device_pixel_ratio())
+        (self.view.viewport(), self.view.scroll(), self.view.device_pixel_ratio(), self.view.prefers_dark())
     }
 
     pub fn has_view_changed(&self) -> bool {

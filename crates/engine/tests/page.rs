@@ -1523,3 +1523,48 @@ fn frames_of_pages_that_change_are_the_same() {
         }
     }
 }
+
+#[test]
+fn pages_are_dark_if_they_and_the_user_like_that() {
+    let corner = |page: &mut Page| {
+        let mut pixels = vec![0; 20 * 20 * 4];
+        page.render(&mut pixels, 20, 20, 1.0);
+        pixels[0]
+    };
+    let mut page = Page::new(20.0, 20.0);
+    page.set_prefers_dark(true);
+    page.load_html("<p>plain", None);
+    assert_eq!(corner(&mut page), 255);
+    page.load_html(
+        "<head><meta name=color-scheme content='light dark'></head><script>said = '';
+        matchMedia('(prefers-color-scheme: dark)').onchange = event => said += event.matches</script>",
+        None,
+    );
+    page.wait();
+    assert_eq!(corner(&mut page), 0x12);
+    // All of it is drawn again, not only what is new in it.
+    let (mut rasterizer, mut pixels) = (page.rasterizer(), vec![0; 20 * 20 * 4]);
+    let old = page.scene(1.0);
+    rasterizer.draw(&old, &mut pixels, 20, 20, 1.0);
+    page.set_prefers_dark(false);
+    page.wait();
+    rasterizer.redraw(&old, &page.scene(1.0), &mut pixels, 20, 20, 1.0);
+    assert!(pixels.iter().all(|value| *value == 255));
+    assert_eq!(corner(&mut page), 255);
+    assert_eq!(page.evaluate("said").unwrap(), "false");
+    // Frames of another kind are not seen through.
+    page.load_html(
+        "<style>* { margin: 0; border: 0 } :root { color-scheme: dark }</style>
+        <iframe srcdoc='light' style='display: block'></iframe>",
+        None,
+    );
+    page.wait();
+    assert_eq!(corner(&mut page), 255);
+    page.load_html(
+        "<style>* { margin: 0; border: 0 } :root { color-scheme: dark; background: #123456 }</style>
+        <iframe srcdoc='<style>:root { color-scheme: dark }</style>' style='display: block'></iframe>",
+        None,
+    );
+    page.wait();
+    assert_eq!(corner(&mut page), 0x12);
+}

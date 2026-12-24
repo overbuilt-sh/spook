@@ -112,7 +112,7 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let declarations = parse_declarations(&format!("font: {font}"));
     let mut parent = ComputedStyle::default();
     parent.font_size = 10.0;
-    let viewport = Viewport { width: 0.0, height: 0.0 };
+    let viewport = Viewport { width: 0.0, height: 0.0, dark: false };
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
     Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units))
@@ -806,6 +806,7 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
+            "color-scheme" => self.color_scheme.text().to_owned(),
             "marker" => {
                 let [start, middle, end] = SvgProperty::MARKERS.map(|marker| self.svg_text(marker));
                 if start == middle && middle == end { start } else { String::new() }

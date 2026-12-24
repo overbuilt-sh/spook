@@ -45,7 +45,7 @@ i, em, cite, var, dfn, address { font-style: italic }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 abbr[title], acronym[title] { text-decoration: dotted underline }
-a:link { color: #0000ee; text-decoration: underline }
+a:link { color: LinkText; text-decoration: underline }
 code, kbd, samp, tt, pre { font-family: monospace }
 pre { white-space: pre }
 small { font-size: smaller }
@@ -78,16 +78,16 @@ hr { border: 1px solid gray; margin-block: .5em; color: gray }
 button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
   font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
-  text-transform: none; text-indent: 0; text-shadow: none; color: black; cursor: default;
-  border: 1px solid #767676; border-radius: 4px; padding: 2px 6px; background-color: white;
+  text-transform: none; text-indent: 0; text-shadow: none; color: FieldText; cursor: default;
+  border: 1px solid ButtonBorder; border-radius: 4px; padding: 2px 6px; background-color: Field;
   text-align: start; min-height: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
 textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
 select { box-sizing: border-box; padding-right: 20px; white-space: pre }
-input::placeholder, textarea::placeholder { color: #757575 }
+input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
-  background-color: #efefef; text-align: center; box-sizing: border-box; cursor: default
+  background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
 button { overflow: visible }
 input[type="range" i], input[type="color" i] { width: 130px }

@@ -2,7 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/rendering.html#presentational-hints>
 
 use crate::syntax::parse_declarations;
-use crate::values::Declaration;
+use crate::values::{Declaration, Longhand};
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::fmt::Write;
 
@@ -23,6 +23,19 @@ pub fn hints(
     }
     let mut css = String::new();
     let tag = element.name.as_str();
+    if tag == "html" {
+        // https://html.spec.whatwg.org/multipage/semantics.html#meta-color-scheme
+        let of = |meta: NodeId| {
+            let meta = document.element(meta).filter(|e| e.is_html("meta"))?;
+            let is_it = meta.attr("name").is_some_and(|name| name.eq_ignore_ascii_case("color-scheme"));
+            let all =
+                parse_declarations(&format!("color-scheme:{}", meta.attr("content").filter(|_| is_it)?));
+            all.into_iter().next().filter(|d| d.property == Longhand::ColorScheme)
+        };
+        let head =
+            document.children(id).find(|child| document.element(*child).is_some_and(|e| e.is_html("head")));
+        return head.and_then(|head| document.children(head).find_map(of)).into_iter().collect();
+    }
     if tag == "body" {
         // https://html.spec.whatwg.org/multipage/rendering.html#the-page
         for (side, both, own) in [

@@ -202,7 +202,7 @@ impl Page {
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        Self::for_tab(Viewport { width, height }, fonts, session, Rc::default(), Rc::default())
+        Self::for_tab(Viewport { width, height, dark: false }, fonts, session, Rc::default(), Rc::default())
     }
 
     fn for_tab(
@@ -261,7 +261,7 @@ impl Page {
     /// Creates another page that shares this one's font caches, cookies and
     /// stored data.
     pub fn sibling(&self) -> Self {
-        let Viewport { width, height } = self.viewport;
+        let Viewport { width, height, .. } = self.viewport;
         let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
         page.inherit(self);
         if self.tabs.is_on.get() {
@@ -272,7 +272,7 @@ impl Page {
 
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
-        let Viewport { width, height } = self.viewport;
+        let Viewport { width, height, .. } = self.viewport;
         let mut session = Session::default();
         session.region.clone_from(&self.session.region);
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
@@ -283,6 +283,7 @@ impl Page {
     /// Has the same host as another page.
     pub(crate) fn inherit(&mut self, other: &Self) {
         self.set_scale(other.scale);
+        self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
@@ -827,7 +828,16 @@ impl Page {
     // Geometry. All in CSS pixels.
 
     pub fn resize(&mut self, width: f32, height: f32) {
-        let viewport = Viewport { width, height };
+        self.set_viewport(Viewport { width, height, ..self.viewport });
+    }
+
+    /// Whether the user prefers dark pages. It is up to them what they make of
+    /// it.
+    pub fn set_prefers_dark(&mut self, dark: bool) {
+        self.set_viewport(Viewport { dark, ..self.viewport });
+    }
+
+    fn set_viewport(&mut self, viewport: Viewport) {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.shown.view.viewport.set(viewport);

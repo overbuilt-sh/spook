@@ -2,7 +2,7 @@ use spook_css::*;
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
 
-const VIEWPORT: Viewport = Viewport { width: 800.0, height: 600.0 };
+const VIEWPORT: Viewport = Viewport { width: 800.0, height: 600.0, dark: false };
 
 fn find(doc: &Document, id: &str) -> NodeId {
     doc.descendants(doc.root())
@@ -12,9 +12,13 @@ fn find(doc: &Document, id: &str) -> NodeId {
 
 /// Styles `html` with `css` and returns the style of `#t`.
 fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
+    style_in(css, html, VIEWPORT)
+}
+
+fn style_in(css: &str, html: &str, viewport: Viewport) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
     StyleEngine::new([&parse_stylesheet(css)])
-        .style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size / 2.0)[&find(&doc, "t")]
+        .style(&doc, (doc.root(), None), viewport, &|font, _| font.size / 2.0)[&find(&doc, "t")]
         .clone()
 }
 
@@ -583,7 +587,7 @@ fn font_faces_read_their_descriptors() {
          @media (min-width: 5000px) { @font-face { font-family: b; src: url(b) } }",
     );
     let engine = StyleEngine::new([&sheet]);
-    let faces: Vec<_> = engine.font_faces(Viewport { width: 800.0, height: 600.0 }).collect();
+    let faces: Vec<_> = engine.font_faces(Viewport { width: 800.0, height: 600.0, dark: false }).collect();
     let [face] = faces[..] else { panic!("{faces:?}") };
     assert_eq!(face.family, "my font");
     assert_eq!(face.weight, Some([300, 700]));
@@ -671,4 +675,42 @@ fn shadow_trees_have_their_own_rules() {
     assert!(styles.get(&fallback).is_none());
     document.detach(light);
     assert_eq!(document.flat_parent(fallback), document.parent(fallback));
+}
+
+#[test]
+fn elements_are_light_or_dark() {
+    let look = |css: &str, dark: bool| {
+        let viewport = Viewport { dark, width: 800.0, height: 600.0 };
+        let style = style_in(css, "<div id=t>", viewport);
+        (style.dark, style.color)
+    };
+    // Pages that say nothing are light, whatever the user likes.
+    let css = "@media (prefers-color-scheme: dark) { #t { width: 1px } }";
+    assert_eq!(look(css, true), (false, Color::BLACK));
+    assert_eq!(
+        style_in(css, "<div id=t>", Viewport { dark: true, width: 9.0, height: 9.0 }).width,
+        Size::Fixed(LengthPercentage::Px(1.0))
+    );
+    for (scheme, light, dark) in [
+        ("light dark", false, true),
+        ("dark", true, true),
+        ("light", false, false),
+        ("only dark", true, true),
+        ("nice", false, false),
+    ] {
+        let css = format!(":root {{ color-scheme: {scheme} }}");
+        let color = |dark| if dark { Color::WHITE } else { Color::BLACK };
+        assert_eq!(look(&css, false), (light, color(light)), "{scheme}");
+        assert_eq!(look(&css, true), (dark, color(dark)), "{scheme}");
+    }
+    // Colors know where they are, also in other values and through variables.
+    let sides = "#t { color-scheme: dark; --c: light-dark(red, green); color: var(--c);
+        background: linear-gradient(light-dark(red, green), Canvas); box-shadow: 0 0 1px light-dark(red, green) }";
+    let style = style_of(sides, "<div id=t>");
+    assert_eq!(style.color, GREEN);
+    assert_eq!(style.shadows.as_ref().unwrap()[0].color, Some(GREEN));
+    assert_eq!(style_of("#t { color: red; color: light-dark(green) }", "<div id=t>").color, RED);
+    // Names of other things stay what they are.
+    let family = style_of("#t { font-family: Canvas, Field }", "<div id=t>").font_family.clone();
+    assert_eq!(format!("{family:?}").matches("Canvas").count(), 1);
 }

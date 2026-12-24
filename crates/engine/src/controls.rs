@@ -236,8 +236,9 @@ pub fn draw(
     let side = rect.width.min(rect.height);
     let radius = if kind == "radio" { side / 2.0 } else { side * 0.2 };
     let radii = [[radius; 2]; 4];
+    let field = if style.dark { Color::rgb(43, 43, 43) } else { Color::WHITE };
     let is_filled = kind == "checkbox" && (is_on || is_mixed);
-    items.push(DisplayItem::Rect { rect: area, radii, color: if is_filled { color } else { Color::WHITE } });
+    items.push(DisplayItem::Rect { rect: area, radii, color: if is_filled { color } else { field } });
     if !is_filled {
         items.push(DisplayItem::Border {
             rect: area,

@@ -32,7 +32,7 @@ const RESET: &str = "body,p,ul,div{margin:0;padding:0} body{font-size:20px}";
 
 fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let doc = spook_html::parse(&format!("<!doctype html>{body}"));
-    let viewport = Viewport { width: 200.0, height: 100.0 };
+    let viewport = Viewport { width: 200.0, height: 100.0, dark: false };
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
     let styles = StyleEngine::new(&sheets)
         .style(&doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));

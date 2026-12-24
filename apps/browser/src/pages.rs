@@ -78,6 +78,8 @@ pub enum Order {
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`], in private tabs or others.
     Zooms(bool, BTreeMap<String, f32>),
+    /// Whether the user prefers dark pages.
+    PrefersDark(bool),
     Moved(PaneId, f32, f32, Modifiers),
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
@@ -128,6 +130,7 @@ impl Order {
             self,
             Self::Area(..)
                 | Self::Zooms(..)
+                | Self::PrefersDark(_)
                 | Self::Moved(..)
                 | Self::Left(_)
                 | Self::Released(..)
@@ -597,6 +600,16 @@ impl Host {
             Order::Zooms(is_private, zooms) => {
                 self.zooms[usize::from(is_private)] = zooms;
                 self.tabs.values_mut().for_each(|tab| tab.is_touched = true);
+            }
+            Order::PrefersDark(dark) => {
+                self.first.set_prefers_dark(dark);
+                if let Some(private) = &mut self.private {
+                    private.set_prefers_dark(dark);
+                }
+                let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
+                for tab in tabs {
+                    self.with(tab, |tab| tab.page.set_prefers_dark(dark));
+                }
             }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {

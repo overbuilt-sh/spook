@@ -17,6 +17,7 @@ use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
 use super::math::{self, MathDepth};
+use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
 use super::svg::{self, SvgProperty, SvgValue};
@@ -194,6 +195,7 @@ pub enum Longhand {
     Float,
     Clear,
     TextIndent,
+    ColorScheme,
     /// Whether text runs from right to left.
     Direction,
     WritingMode,
@@ -215,7 +217,8 @@ pub enum Value {
     /// The value of a custom property, not parsed any further.
     Tokens(Rc<[Token]>),
     Custom(Rc<str>, Rc<Value>),
-    /// Has a `var()`, so only an element can tell what it means.
+    /// Has a `var()`, or colors that are not the same in light and dark, so only
+    /// an element can tell what it means.
     Unparsed(Rc<Unparsed>),
     Auto,
     MinContent,
@@ -327,6 +330,7 @@ pub enum Value {
     ContentVisibility(ContentVisibility),
     Cursor(MouseCursor),
     PointerEvents(PointerEvents),
+    ColorScheme(ColorScheme),
     ContainIntrinsic(Option<Length>),
     Svg(SvgValue<Length>),
     Scroll(ScrollValue),
@@ -339,7 +343,7 @@ pub enum Value {
     },
 }
 
-/// A whole declaration that waits for its `var()`s.
+/// A whole declaration that waits for its element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unparsed {
     pub property: String,
@@ -460,6 +464,17 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
     if let Some(value) = wide_keyword(cursor) {
         targets.into_iter().for_each(|t| push(t, value.clone()));
+        return;
+    }
+
+    if scheme::has_two_sides(name, cursor.tokens()) {
+        // It has to be right in any case.
+        let mut all = Vec::new();
+        parse_property(name, Cursor::new(&scheme::one_side(cursor.tokens(), false)), important, &mut all);
+        if !all.is_empty() {
+            let unparsed = Rc::new(Unparsed { property: name.to_owned(), tokens: cursor.tokens().into() });
+            targets.into_iter().for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+        }
         return;
     }
 
@@ -871,6 +886,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "contain-intrinsic-height" | "contain-intrinsic-block-size" => vec![Longhand::ContainIntrinsicHeight],
         "will-change" => vec![Longhand::WillChange],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "color-scheme" => vec![Longhand::ColorScheme],
         "appearance" | "-webkit-appearance" | "-moz-appearance" => vec![Longhand::Appearance],
         "cursor" => vec![Longhand::Cursor],
         "float" => vec![Longhand::Float],
@@ -1049,6 +1065,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
         Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
+        Longhand::ColorScheme => Value::ColorScheme(ColorScheme::parse(&mut cursor)?),
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         // Only whether controls look like the system's.
         Longhand::Appearance => {

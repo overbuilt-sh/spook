@@ -1149,3 +1149,15 @@ fn sites_read_the_clipboard_only_if_the_user_agrees() {
     until(&mut browser, title("again00"));
     assert!(!is_asked(&browser));
 }
+
+#[test]
+fn pages_hear_whether_the_user_likes_them_dark() {
+    let mut browser = browser();
+    browser.set_system_theme(Theme::Dark);
+    let script = "<script>const query = matchMedia('(prefers-color-scheme: dark)');
+        const say = () => document.title = query.matches ? 'Dark' : 'Light';
+        query.onchange = say; say()</script>";
+    go(&mut browser, &page("scheme.html", script), "Dark");
+    browser.set_system_theme(Theme::Light);
+    until(&mut browser, |b| b.tabs.active().title() == "Light");
+}

@@ -44,6 +44,15 @@ impl Color {
         parse_any(cursor, Some(current), 0).map(AnyColor::to_srgb)
     }
 
+    /// What this looks like in front of a color that hides everything.
+    pub fn over(self, behind: Self) -> Self {
+        let mix = |own: u8, other: u8| {
+            let share = u32::from(self.a);
+            ((u32::from(own) * share + u32::from(other) * (255 - share) + 127) / 255) as u8
+        };
+        Self::rgb(mix(self.r, behind.r), mix(self.g, behind.g), mix(self.b, behind.b))
+    }
+
     fn from_hex(digits: &str) -> Option<Self> {
         let digits: Vec<u8> =
             digits.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;

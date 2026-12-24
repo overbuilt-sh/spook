@@ -3,7 +3,7 @@
 pub use super::custom_map::{CustomProperties, Tokens};
 use crate::hash::FastMap;
 use crate::syntax::{Cursor, Token};
-use crate::values::{Declaration, Unparsed, Value, parse_property, wide_keyword};
+use crate::values::{Declaration, Unparsed, Value, parse_property, scheme, wide_keyword};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -192,11 +192,11 @@ pub fn is_valid(tokens: &[Token], depth: usize) -> bool {
 
 type Parsed = (Rc<Unparsed>, CustomProperties, Rc<[Declaration]>);
 
-/// Parses declarations again once their `var()`s are known. Elements that
+/// Parses declarations again once their `var()`s and the scheme are known. Elements that
 /// share custom properties and rules share the result.
 #[derive(Default)]
 pub struct Substitutions {
-    parsed: RefCell<FastMap<(*const Unparsed, *const ()), Parsed>>,
+    parsed: RefCell<FastMap<(*const Unparsed, *const (), bool), Parsed>>,
 }
 
 /// More results than this are not worth their memory.
@@ -214,14 +214,19 @@ impl Substitutions {
         &self,
         declaration: &'a Declaration,
         custom: &CustomProperties,
+        dark: bool,
     ) -> Cow<'a, Declaration> {
         let Value::Unparsed(unparsed) = &declaration.value else { return Cow::Borrowed(declaration) };
         // Keeping both alive in the map keeps their addresses from being reused.
-        let key = (Rc::as_ptr(unparsed), custom.address());
+        let key = (Rc::as_ptr(unparsed), custom.address(), dark);
         let mut parsed = self.parsed.borrow_mut();
         let (.., longhands) = parsed.entry(key).or_insert_with(|| {
             let mut longhands = Vec::new();
             if let Some(tokens) = substitute(&unparsed.tokens, &mut |name| custom.get(name).cloned()) {
+                let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
+                    true => scheme::one_side(&tokens, dark),
+                    false => tokens,
+                };
                 parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
             }
             (unparsed.clone(), custom.clone(), longhands.into())

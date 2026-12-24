@@ -18,6 +18,7 @@ enum Feature {
     /// Whether the quantity compares to each value in one of the ways listed.
     Range(Quantity, Vec<(&'static [Ordering], f32)>),
     Landscape(bool),
+    Dark(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,9 +61,10 @@ impl MediaQuery {
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height } = viewport;
+        let Viewport { width, height, dark } = viewport;
         match self {
             Self::Fixed(value) => *value,
+            Self::Dark(wanted) => dark == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
                 let actual = match quantity {
@@ -177,11 +179,14 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         _ => return None,
     };
     let word = word.as_str();
-    // Pages are always shown in the light scheme, on a screen, with a mouse
+    // Pages are always shown on a screen, with a mouse
     // and with scripts.
     let actual = match name {
         "orientation" => return Some(Feature::Landscape(word == "landscape")),
-        "prefers-color-scheme" => word == "light",
+        "prefers-color-scheme" if matches!(word, "light" | "dark") => {
+            return Some(Feature::Dark(word == "dark"));
+        }
+        "prefers-color-scheme" => false,
         "prefers-reduced-motion" | "prefers-contrast" | "prefers-reduced-transparency" => {
             word == "no-preference"
         }

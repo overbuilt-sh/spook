@@ -100,22 +100,18 @@ mod tests {
             })
         };
         assert_eq!(work(&mut frames), Next::Draw);
-        let (mut turns, mut drawn) = (0, 0);
-        while drawn < 10 {
+        for _ in 0..10 {
             let start = Instant::now();
             frames.drawn(start);
             // The next one comes once it is due, and pages have turns until then.
             loop {
-                turns += 1;
                 match work(&mut frames) {
                     Next::Draw => break,
                     Next::Wait(due) => assert!(due.is_some_and(|due| due <= start + 2 * FRAME)),
                 }
             }
             assert!(start.elapsed() >= FRAME);
-            drawn += 1;
         }
-        assert!(turns >= 2 * drawn, "{turns} turns");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! `spook-headless <address or file> <output.png> [width] [height] [scale] [step]...`
 //!
 //! Steps happen in order once the page has loaded: `click=x,y`, `type=text`,
-//! `key=name`, `scroll=pixels`, `run=script` and `wait=seconds`.
+//! `key=name`, `scroll=pixels`, `run=script`, `scheme=dark` and
+//! `wait=seconds`.
 
 use spook_engine::{Key, Modifiers, Page, parse_address};
 use std::error::Error;
@@ -15,7 +16,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
     }
     let (steps, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|arg| {
-        ["click=", "type=", "key=", "scroll=", "run=", "wait="].iter().any(|step| arg.starts_with(step))
+        ["click=", "type=", "key=", "scroll=", "run=", "wait=", "scheme="]
+            .iter()
+            .any(|step| arg.starts_with(step))
     });
     let [address, output, sizes @ ..] = args.as_slice() else {
         return Err("usage: spook-headless <address or file> <output.png> [width] [height] [scale]".into());
@@ -69,6 +72,7 @@ fn take(page: &mut Page, step: &str) -> Result<(), Box<dyn Error>> {
         }
         "type" => value.chars().for_each(|c| press(page, c.to_string())),
         "key" => press(page, value.to_owned()),
+        "scheme" => page.set_prefers_dark(value == "dark"),
         "wait" => page.run_until(Duration::from_secs_f64(value.parse()?), &mut |_| false),
         "scroll" => _ = page.scroll_by(value.parse()?),
         _ => match page.evaluate(value) {

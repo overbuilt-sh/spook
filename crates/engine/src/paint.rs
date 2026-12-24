@@ -14,6 +14,7 @@ use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter};
 use spook_css::image;
+use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
@@ -112,6 +113,16 @@ pub fn paint(
     let source = Some(root)
         .filter(has_background)
         .or_else(|| root.children.iter().find(is_body).filter(has_background).filter(can_share));
+    let [canvas_color, _] = canvas(root.style.dark);
+    let own = source.map_or(Color::TRANSPARENT, |source| source.style.background_color);
+    let page_color = own.over(canvas_color);
+    let is_empty = root.style.color_scheme == ColorScheme::default()
+        && root
+            .children
+            .iter()
+            .filter(is_body)
+            .filter_map(|body| body.node)
+            .all(|body| document.children(body).next().is_none());
     let tops = on_top(document, root);
     let mut painter = Painter {
         document,
@@ -131,7 +142,7 @@ pub fn paint(
         has_floats: false,
         blends: false,
         backdrops: false,
-        page_color: source.map_or(Color::WHITE, |source| source.style.background_color),
+        page_color,
         outlines: Vec::new(),
         drawings: Vec::new(),
         editing: controls::editing(document, root, fonts),
@@ -150,7 +161,9 @@ pub fn paint(
     list.finish();
     Painting {
         background: page_color,
-        is_clear: source.is_none(),
+        // A page of another kind would not fit to what is around it, unless there
+        // is nothing in it yet.
+        is_clear: source.is_none() && (root.style.dark == viewport.dark || is_empty),
         list: list.into(),
         hits: hits.into(),
         drawings,
@@ -673,7 +686,7 @@ impl<'a> Painter<'a, '_> {
                 items.push(DisplayItem::PushClip { rect: sides(clip), radii });
             }
             if layer.fixed {
-                let Viewport { width, height } = self.viewport;
+                let Viewport { width, height, .. } = self.viewport;
                 (origin, clip) =
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);

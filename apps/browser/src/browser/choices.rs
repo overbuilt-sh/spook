@@ -54,6 +54,7 @@ impl Browser {
         };
         if self.theme != theme {
             (self.theme, self.is_stale) = (theme, true);
+            self.send(Order::PrefersDark(theme.is_dark()));
         }
     }
 
