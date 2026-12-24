@@ -1,5 +1,6 @@
 //! Animations that play: <https://drafts.csswg.org/web-animations/#animations>
 
+use crate::scroll::{ScrollState, ScrollTimeline};
 use crate::timing::{Moment, Phase, Timing};
 use spook_css::easing::Easing;
 use spook_css::motion::{Composite, Fill};
@@ -144,6 +145,14 @@ pub struct Animation {
     pub index: usize,
     /// Whether it belongs to a timeline.
     pub(crate) has_timeline: bool,
+    /// What drives it when it is driven by scrolling.
+    pub(crate) scroll: Option<ScrollTimeline>,
+    /// The progress of that timeline, from 0 to 100, if it is active.
+    scroll_time: Option<f64>,
+    /// The attachment range on that timeline, from 0 to 100.
+    scroll_range: [f64; 2],
+    /// Whether scripts paused it.
+    scroll_paused: bool,
     /// When that starts.
     origin: f64,
     start: Option<f64>,
@@ -187,6 +196,10 @@ impl Animation {
             source,
             index: 0,
             has_timeline: true,
+            scroll: None,
+            scroll_time: None,
+            scroll_range: [0.0, 100.0],
+            scroll_paused: false,
             origin: 0.0,
             start: None,
             hold: None,
@@ -225,6 +238,55 @@ impl Animation {
 
     pub fn has_timeline(&self) -> bool {
         self.has_timeline
+    }
+
+    /// Whether it takes its time from scrolling.
+    pub fn is_scroll(&self) -> bool {
+        self.scroll.is_some()
+    }
+
+    /// Gives it a scroll timeline, or another one, or none.
+    pub fn set_scroll(&mut self, scroll: Option<ScrollTimeline>) {
+        if self.scroll == scroll {
+            return;
+        }
+        self.scroll = scroll;
+        self.scroll_time = None;
+        self.scroll_range = [0.0, 100.0];
+        self.scroll_paused = false;
+        self.start = None;
+        self.hold = None;
+        self.pending = None;
+        self.is_done = false;
+    }
+
+    /// Tells it where the layout says its scroll timeline is. Returns whether
+    /// what it does is different now.
+    pub(crate) fn set_scroll_state(&mut self, state: ScrollState) -> bool {
+        if self.scroll.is_none() {
+            return false;
+        }
+        self.scroll_time = state.progress;
+        self.scroll_range = state.range;
+        if !self.scroll_paused {
+            self.hold = None;
+        }
+        self.has_moved(0.0)
+    }
+
+    /// How its ranges map onto its time.
+    fn scroll_timing(&self) -> Timing {
+        let [start, end] = self.scroll_range;
+        Timing {
+            delay: start,
+            duration: (end - start).max(0.0),
+            fill: self.timing.fill,
+            iteration_start: self.timing.iteration_start,
+            iterations: self.timing.iterations,
+            direction: self.timing.direction,
+            easing: self.timing.easing.clone(),
+            end_delay: 0.0,
+        }
     }
 
     pub fn is_removed(&self) -> bool {
@@ -320,18 +382,26 @@ impl Animation {
 
     /// When it is at some time of its own.
     pub fn time_of(&self, own: f64) -> Option<f64> {
+        if self.scroll.is_some() {
+            return None;
+        }
         let start = self.start?;
         Some(self.origin + if self.rate == 0.0 { start } else { start + own / self.rate })
     }
 
     /// Whether time changes anything about it.
     pub(crate) fn goes(&self) -> bool {
-        self.has_timeline && self.start.is_some() && self.hold.is_none() && self.rate != 0.0
+        self.scroll.is_none()
+            && self.has_timeline
+            && self.start.is_some()
+            && self.hold.is_none()
+            && self.rate != 0.0
     }
 
     /// Whether another one has the same times.
     pub(crate) fn goes_like(&self, other: &Self) -> bool {
-        let times = |one: &Self| (one.has_timeline, one.origin, one.start, one.hold, one.rate);
+        let times =
+            |one: &Self| (one.has_timeline, one.scroll.is_none(), one.origin, one.start, one.hold, one.rate);
         let is_pending = self.is_pending() || other.is_pending();
         !is_pending && times(self) == times(other) && self.timing == other.timing
     }
@@ -378,10 +448,19 @@ impl Animation {
     }
 
     pub fn current_time(&self, now: f64) -> Option<f64> {
+        if self.scroll.is_some() {
+            return self.hold.or(self.scroll_time);
+        }
         self.hold.or_else(|| Some((self.time(now)? - self.start?) * self.rate + 0.0))
     }
 
     pub fn play_state(&self, now: f64) -> PlayState {
+        if self.scroll.is_some() {
+            if self.scroll_paused {
+                return PlayState::Paused;
+            }
+            return if self.scroll_time.is_some() { PlayState::Running } else { PlayState::Idle };
+        }
         let Some(current) = self.current_time(now) else {
             return if self.start.is_none() && self.pending.is_none() {
                 PlayState::Idle
@@ -402,11 +481,17 @@ impl Animation {
     }
 
     pub fn moment(&self, now: f64) -> Moment {
+        if self.scroll.is_some() {
+            return self.scroll_timing().at(self.current_time(now), self.rate < 0.0);
+        }
         self.timing.at(self.current_time(now), self.rate < 0.0)
     }
 
     /// Whether this can still do something, now or by itself later.
     pub fn is_relevant(&self, now: f64) -> bool {
+        if self.scroll.is_some() {
+            return !self.is_removed && !matches!(self.content, Content::None) && self.target.is_some();
+        }
         if self.is_removed || matches!(self.content, Content::None) || self.target.is_none() {
             return self.pending.is_some() || self.play_state(now) == PlayState::Running;
         }
@@ -415,6 +500,9 @@ impl Animation {
 
     /// Whether it goes on by itself, even if only to its end.
     pub fn is_alive(&self, now: f64) -> bool {
+        if self.scroll.is_some() {
+            return self.is_relevant(now);
+        }
         self.is_relevant(now)
             || !self.is_removed && self.has_timeline && self.play_state(now) == PlayState::Running
     }
@@ -443,6 +531,8 @@ impl Animation {
     /// it for good.
     pub(crate) fn effect_to_commit(&self, now: f64) -> Option<Effect> {
         let timing = Timing { fill: Fill::Both, ..self.timing.clone() };
+        let timing =
+            if self.scroll.is_some() { Timing { fill: Fill::Both, ..self.scroll_timing() } } else { timing };
         self.effect_at(timing.at(self.current_time(now), self.rate < 0.0))
     }
 
@@ -527,6 +617,17 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations/#playing-an-animation-section>
     pub fn play(&mut self, rewinds: bool, now: f64) -> Result<(), Fault> {
+        if self.scroll.is_some() {
+            self.scroll_paused = false;
+            self.hold = None;
+            self.pending = None;
+            self.start = None;
+            self.is_done = false;
+            if rewinds {
+                self.scroll_time = None;
+            }
+            return Ok(());
+        }
         let was_pausing = self.pending == Some(Pending::Pause);
         let had_rate = self.pending_rate.is_some();
         let rate = self.effective_rate();
@@ -567,6 +668,14 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations/#pausing-an-animation-section>
     pub fn pause(&mut self, now: f64) -> Result<(), Fault> {
+        if self.scroll.is_some() {
+            if !self.scroll_paused {
+                self.scroll_paused = true;
+                self.hold = Some(self.scroll_time.unwrap_or(0.0));
+            }
+            self.pending = None;
+            return Ok(());
+        }
         if self.pending == Some(Pending::Pause) || self.play_state(now) == PlayState::Paused {
             return Ok(());
         }
@@ -589,6 +698,10 @@ impl Animation {
 
     /// Does what waited for a frame.
     pub fn settle(&mut self, now: f64) {
+        if self.scroll.is_some() {
+            self.pending = None;
+            return;
+        }
         let Some(ready) = self.time(now) else { return };
         match self.pending {
             None => return,
@@ -663,6 +776,11 @@ impl Animation {
             self.canceled_at = time.map(|time| time - self.timing.delay);
             self.news.push(News::Canceled { was_pending });
         }
+        if self.scroll.is_some() {
+            self.scroll = None;
+            self.scroll_time = None;
+            self.scroll_paused = false;
+        }
         (self.hold, self.start, self.is_done) = (None, None, false);
     }
 
@@ -731,6 +849,10 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations/#updating-the-finished-state>
     fn update_finished(&mut self, did_seek: bool, at_once: bool, now: f64) {
+        if self.scroll.is_some() {
+            self.previous = self.current_time(now);
+            return;
+        }
         let unbound = match (did_seek, self.time(now), self.start) {
             (false, Some(time), Some(start)) => Some((time - start) * self.rate + 0.0),
             (false, ..) => self.hold,
@@ -774,6 +896,9 @@ impl Animation {
 
     /// Moves on with the time.
     pub(crate) fn advance(&mut self, now: f64) {
+        if self.scroll.is_some() {
+            return;
+        }
         self.settle(now);
         if self.start.is_some() && !self.is_done {
             self.update_finished(false, false, now);
@@ -782,6 +907,9 @@ impl Animation {
 
     /// When something about it changes next: at once if it always does.
     pub(crate) fn next_change(&self, now: f64) -> Option<f64> {
+        if self.scroll.is_some() {
+            return None;
+        }
         if self.pending.is_some() && self.has_timeline {
             return Some(now);
         }

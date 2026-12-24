@@ -58,7 +58,10 @@ impl Animations {
         for animation in self.of(target.0) {
             let animation = animation.borrow();
             // Those of the element can matter to its pseudo-elements.
-            if animation.is_pending() || !animation.properties().into_iter().all(is_look) {
+            if animation.is_scroll()
+                || animation.is_pending()
+                || !animation.properties().into_iter().all(is_look)
+            {
                 return None;
             }
             if animation.target == Some(target) {

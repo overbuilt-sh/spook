@@ -1195,6 +1195,62 @@ fn styles_animate() {
     assert_eq!(page.evaluate("document.querySelector('div').offsetWidth").as_deref(), Ok("5"));
 }
 
+#[test]
+fn animations_follow_scrolling() {
+    const PAGE: &str = "<style>html, body { margin: 0 } body { height: 200px }
+        #t { width: 10px; height: 10px; background: red;
+             animation: fade 10s linear both; animation-timeline: scroll(root) }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style><div id=t></div>";
+    let url = serve(&[("/", HTML, PAGE)]);
+    let mut page = load(url);
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0"));
+    page.evaluate("scrollTo(0, 50)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.5"));
+    page.evaluate("scrollTo(0, 100)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("1"));
+    page.evaluate("scrollTo(0, 25)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.25"));
+}
+
+#[test]
+fn view_timelines_follow_boxes_through_the_scrollport() {
+    const PAGE: &str = "<style>html, body { margin: 0 } body { height: 300px }
+        #t { width: 10px; height: 50px; margin-top: 100px; background: red;
+             animation: fade 10s linear both; animation-timeline: view() }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style><div id=t></div>";
+    let url = serve(&[("/", HTML, PAGE)]);
+    let mut page = load(url);
+    // The cover range is from the top reaching the bottom of the scrollport to
+    // the bottom reaching the top: scroll offsets 0 to 150.
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0"));
+    page.evaluate("scrollTo(0, 75)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.5"));
+    page.evaluate("scrollTo(0, 150)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("1"));
+    page.evaluate("scrollTo(0, 200)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("1"));
+
+    const RANGED: &str = "<style>html, body { margin: 0 } body { height: 300px }
+        #t { width: 10px; height: 50px; margin-top: 100px; background: red;
+             animation: fade 10s linear both; animation-timeline: view(); animation-range: entry }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style><div id=t></div>";
+    let url = serve(&[("/", HTML, RANGED)]);
+    let mut page = load(url);
+    // The entry range is the first third of the cover range: scroll 0 to 50.
+    page.evaluate("scrollTo(0, 25)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.5"));
+    page.evaluate("scrollTo(0, 50)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("1"));
+}
+
 /// Libraries for icons do this because of `<base>`.
 #[test]
 fn icons_are_found_by_the_address_of_the_page() {

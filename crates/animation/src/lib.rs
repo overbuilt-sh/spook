@@ -4,12 +4,14 @@
 mod animation;
 mod course;
 mod events;
+pub mod scroll;
 mod style;
 mod timing;
 
 pub use animation::{Animation, Content, Fault, Handle, News, PlayState, Reversing, Set, Source, Target};
 pub use course::{Course, Span};
 pub use events::{Event, EventKind};
+pub use scroll::{ScrollSource, ScrollState, ScrollTimeline};
 pub use timing::{Moment, Phase, Timing};
 
 use spook_css::{Effect, Effects, Longhand};
@@ -237,6 +239,25 @@ impl Animations {
                 self.leave(&handle, target);
             } else {
                 covered.extend(properties.into_iter().map(|property| (part, property)));
+            }
+        }
+    }
+
+    /// Whether any animation here takes its time from scrolling.
+    pub fn has_scroll(&self) -> bool {
+        self.all().any(|handle| handle.borrow().scroll.is_some())
+    }
+
+    /// Tells those that scroll where their timelines are now.
+    pub fn update_scroll(&mut self, resolve: &mut dyn FnMut(&ScrollTimeline) -> ScrollState) {
+        let all: Vec<Handle> =
+            self.all().filter(|handle| handle.borrow().scroll.is_some()).cloned().collect();
+        for handle in all {
+            let Some(scroll) = handle.borrow().scroll.clone() else { continue };
+            let state = resolve(&scroll);
+            let target = handle.borrow().target;
+            if handle.borrow_mut().set_scroll_state(state) {
+                self.touch(target);
             }
         }
     }

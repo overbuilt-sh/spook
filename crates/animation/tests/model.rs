@@ -99,3 +99,53 @@ fn hidden_animations_need_few_frames() {
     let end = animations.next_change(true, &|_| Watch::Rarely).expect("it ends");
     assert!(end > 900.0 && end <= 1010.0, "{end}");
 }
+
+#[test]
+fn scroll_timelines_follow_scrolling_without_frames() {
+    use spook_animation::{ScrollSource, ScrollState, ScrollTimeline};
+    use spook_css::timeline::{Axis, RangeBound, Scroller};
+    use spook_dom::NodeId;
+
+    let scroll = ScrollTimeline {
+        source: ScrollSource::Scroll {
+            node: NodeId::from_bits(1),
+            scroller: Scroller::Root,
+            axis: Axis::Block,
+        },
+        range_start: RangeBound::Normal,
+        range_end: RangeBound::Normal,
+    };
+    let timing = Timing { fill: Fill::Both, ..Timing::default() };
+    let content = Content::Keyframes {
+        frames: [].into(),
+        easing: Easing::Linear,
+        composite: Composite::Replace,
+        accumulates: false,
+    };
+    let target = (NodeId::from_bits(1), None);
+    let mut animations = Animations::default();
+    let handle = animations.create(Some(target), timing, content);
+    animations.change(&handle, |animation, _| {
+        animation.set_scroll(Some(scroll));
+        animation.play(true, 0.0).expect("it plays");
+    });
+    assert!(animations.has_scroll());
+    assert!(animations.next_change(true, &|_| Watch::Closely).is_none());
+    animations.take_effects();
+    let effect_at = |animations: &mut Animations, progress: Option<f64>| {
+        let state = ScrollState { progress, range: [20.0, 80.0] };
+        animations.update_scroll(&mut |_| state);
+        let effects = animations.take_effects();
+        let effect = effects.first().and_then(|(_, effects)| effects.own.first())?;
+        match effect {
+            spook_css::Effect::Keyframes { at, .. } => Some(*at),
+            _ => None,
+        }
+    };
+    assert_eq!(effect_at(&mut animations, None), None);
+    assert_eq!(effect_at(&mut animations, Some(10.0)), Some(0.0));
+    assert_eq!(effect_at(&mut animations, Some(50.0)), Some(0.5));
+    assert_eq!(effect_at(&mut animations, Some(90.0)), Some(1.0));
+    // What did not change does not need a new style.
+    assert!(animations.take_effects().is_empty());
+}

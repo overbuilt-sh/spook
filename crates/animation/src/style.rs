@@ -3,12 +3,14 @@
 //! <https://drafts.csswg.org/css-transitions/#starting>
 
 use crate::animation::{Animation, Content, Handle, PlayState, Reversing, Source, Target};
+use crate::scroll::{ScrollSource, ScrollTimeline};
 use crate::timing::{Phase, Timing};
 use crate::{Animations, Fault};
+use spook_css::LengthPercentage;
 use spook_css::easing::Easing;
 use spook_css::mix::How;
 use spook_css::motion::{Fill, MotionStyle, cycled};
-use spook_css::timeline::Timeline;
+use spook_css::timeline::{RangeBound, Timeline};
 use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -24,6 +26,32 @@ pub(crate) struct Styled {
 
 /// Finds the keyframes with a name.
 pub type Find<'a> = &'a dyn Fn(&str) -> Option<Rc<[Keyframe]>>;
+
+/// What drives an animation that follows scrolling.
+fn scroll_timeline(
+    target: Target,
+    motion: &MotionStyle,
+    index: usize,
+    timeline: &Timeline<LengthPercentage>,
+) -> Option<ScrollTimeline> {
+    let source = match timeline {
+        Timeline::Scroll { scroller, axis } => {
+            ScrollSource::Scroll { node: target.0, scroller: *scroller, axis: *axis }
+        }
+        Timeline::View(view) => ScrollSource::View {
+            node: target.0,
+            axis: view.axis,
+            start: view.start.clone(),
+            end: view.end.clone(),
+        },
+        _ => return None,
+    };
+    Some(ScrollTimeline {
+        source,
+        range_start: cycled(&motion.ranges_start, index).unwrap_or(RangeBound::Normal),
+        range_end: cycled(&motion.ranges_end, index).unwrap_or(RangeBound::Normal),
+    })
+}
 
 /// How a transition goes.
 struct Course {
@@ -229,13 +257,18 @@ impl Animations {
             let content = Content::Keyframes { frames, easing, composite, accumulates: false };
             let is_paused = cycled(&motion.paused, index).unwrap_or(false);
             let timeline = cycled(&motion.timelines, index).unwrap_or(Timeline::Auto);
-            let has_timeline = matches!(timeline, Timeline::Auto);
+            let scroll = scroll_timeline(target, motion, index, &timeline);
+            let has_timeline =
+                matches!(timeline, Timeline::Auto | Timeline::Scroll { .. } | Timeline::View(_));
             let handle = if let Some(handle) = known {
                 self.change(&handle, |animation, now| {
                     animation.index = index;
                     take(animation, timing, content);
-                    if !animation.set_by_script.timeline && animation.had_timeline != has_timeline {
-                        animation.set_timeline(has_timeline.then_some(0.0), now);
+                    if !animation.set_by_script.timeline {
+                        animation.set_scroll(scroll.clone());
+                        if animation.had_timeline != has_timeline {
+                            animation.set_timeline(has_timeline.then_some(0.0), now);
+                        }
                     }
                     animation.had_timeline = has_timeline;
                     animation.changed(now);
@@ -253,6 +286,7 @@ impl Animations {
                 let source = Source::Style(name.clone());
                 let mut animation = Animation::new(self.next_id(), Some(target), timing, content, source);
                 (animation.index, animation.was_paused) = (index, is_paused);
+                animation.set_scroll(scroll.clone());
                 (animation.has_timeline, animation.had_timeline) = (has_timeline, has_timeline);
                 self.begin(animation, is_paused)
             };

@@ -1,6 +1,6 @@
 //! Animations and transitions of a document, and when they go on.
 
-use spook_animation::{Animation, Animations, Event, Watch};
+use spook_animation::{Animation, Animations, Event, ScrollState, ScrollTimeline, Watch};
 use spook_css::{Changes, ComputedStyle, Display, StyleInput, Styles};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
@@ -16,18 +16,45 @@ pub struct Motion {
     /// Whether what is worked out ahead goes on without the page, and scripts
     /// hear of iterations then.
     pub is_played: Cell<Option<bool>>,
+    /// Whether any animation here follows scrolling.
+    has_scroll: Cell<bool>,
+    /// Counts changes that matter to those animations.
+    scrolls: Cell<u64>,
 }
 
 impl Default for Motion {
     fn default() -> Self {
         let last = Cell::new((Instant::now(), 0.0));
-        Self { animations: RefCell::default(), last, is_played: Cell::default() }
+        Self {
+            animations: RefCell::default(),
+            last,
+            is_played: Cell::default(),
+            has_scroll: Cell::default(),
+            scrolls: Cell::default(),
+        }
     }
 }
 
 impl Motion {
     pub fn version(&self) -> u64 {
         self.animations.borrow().version()
+    }
+
+    /// Counts what changed for animations that follow scrolling.
+    pub fn scrolls(&self) -> u64 {
+        self.scrolls.get()
+    }
+
+    /// Whether any animation here follows scrolling.
+    pub fn has_scroll(&self) -> bool {
+        self.has_scroll.get()
+    }
+
+    /// Says that something scrolled. Only pages with such animations care.
+    pub fn scroll_changed(&self) {
+        if self.has_scroll.get() {
+            self.scrolls.set(self.scrolls.get() + 1);
+        }
     }
 
     /// When the last frame was, and its time.
@@ -61,7 +88,12 @@ impl Motion {
     }
 
     /// Brings styles up to date, along with what moves because of that.
-    pub fn update(&self, styles: &mut Styles, input: &StyleInput) -> Changes {
+    pub fn update(
+        &self,
+        styles: &mut Styles,
+        input: &StyleInput,
+        scroll: &mut dyn FnMut(&ScrollTimeline) -> ScrollState,
+    ) -> Changes {
         let mut changes = styles.update(input);
         let mut animations = self.animations.borrow_mut();
         if !animations.is_empty() {
@@ -108,6 +140,8 @@ impl Motion {
             }
         }
         animations.retain(|node| styles.map().get(&node).is_some());
+        animations.update_scroll(scroll);
+        self.has_scroll.set(animations.has_scroll());
         for (node, effects) in animations.take_effects() {
             styles.set_effects(node, effects);
         }

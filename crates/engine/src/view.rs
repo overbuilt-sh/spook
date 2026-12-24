@@ -35,7 +35,7 @@ use crate::turning::Turning;
 use crate::unseen::Unseen;
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
-use spook_animation::{Animations, Handle, Target};
+use spook_animation::{Animations, Handle, ScrollSource, ScrollState, ScrollTimeline, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
     LiveRange, Loader, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
@@ -47,6 +47,7 @@ use spook_css::font::FontFace;
 use spook_css::link;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
+use spook_css::timeline::{Axis, Inset, RangeBound, RangeName, Scroller};
 use spook_css::{
     Changes, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
     PointerEvents, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches,
@@ -248,6 +249,8 @@ struct Basis {
     viewport: Viewport,
     /// The version of animations and transitions.
     motion: u64,
+    /// Counts what changed for animations that follow scrolling.
+    scrolls: u64,
 }
 
 /// The list of a document, and how far that is scrolled.
@@ -772,6 +775,7 @@ impl View {
             fonts: web_fonts.generation,
             viewport,
             motion: self.motion.version(),
+            scrolls: self.motion.scrolls(),
         };
         let before = self.basis.replace(Some(basis));
         if before == Some(basis) {
@@ -820,8 +824,14 @@ impl View {
             units: &units,
             fonts: self.unit_changes.get(),
         };
-        let mut changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
-        self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
+        let mut changes = measure(Stage::Style, || {
+            self.motion.update(&mut styles, &input, &mut |timeline| self.scroll_state(timeline))
+        });
+        self.basis.set(Some(Basis {
+            motion: self.motion.version(),
+            scrolls: self.motion.scrolls(),
+            ..basis
+        }));
         if is_checking()
             && let Err(difference) = styles.check(&input)
         {
@@ -1108,6 +1118,10 @@ impl View {
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
+        if self.motion.has_scroll() {
+            // A new layout moves what scroll timelines measure.
+            self.motion.scroll_changed();
+        }
         laid
     }
 
@@ -1135,8 +1149,9 @@ impl View {
     pub fn take_back(&self, aside: Aside) {
         self.update_styles();
         // What animations did shows in the styles.
-        let is_same =
-            self.basis.get().is_some_and(|now| Basis { motion: aside.basis.motion, ..now } == aside.basis);
+        let is_same = self.basis.get().is_some_and(|now| {
+            Basis { motion: aside.basis.motion, scrolls: aside.basis.scrolls, ..now } == aside.basis
+        });
         if !is_same || !self.styles.borrow_mut().go_back(aside.styles) {
             return;
         }
@@ -1168,6 +1183,13 @@ impl View {
     /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
         let mut laid = self.lay_out(true);
+        if self.motion.has_scroll() {
+            let before = self.motion.version();
+            self.update_styles();
+            if self.motion.version() != before {
+                laid = self.lay_out(true);
+            }
+        }
         let (focused, animated) = {
             let document = self.document.borrow();
             (document.interaction().focused, document.animation_version())
@@ -1640,9 +1662,150 @@ impl View {
         true
     }
 
+    /// Where a scroll timeline is now, from the layout and offsets.
+    fn scroll_state(&self, timeline: &ScrollTimeline) -> ScrollState {
+        let default = ScrollState::default();
+        let laid = self.laid.borrow();
+        let Some(laid) = laid.as_deref() else { return default };
+        let document = self.document.borrow();
+        let (node, axis, scroller) = match &timeline.source {
+            ScrollSource::Scroll { node, scroller, axis } => (*node, *axis, Some(scroller)),
+            ScrollSource::View { node, axis, .. } => (*node, *axis, None),
+        };
+        let which = match axis {
+            Axis::Block | Axis::Y => 1,
+            Axis::Inline | Axis::X => 0,
+        };
+        let nearest = |node: NodeId| -> Option<NodeId> {
+            let mut ancestor = document.flat_parent(node);
+            while let Some(around) = ancestor {
+                if around == self.root {
+                    break;
+                }
+                if let Some((_, scroller)) = laid.movers.of_node(around)
+                    && scroller.overflow[which].scrolls()
+                {
+                    return Some(around);
+                }
+                ancestor = document.flat_parent(around);
+            }
+            None
+        };
+        let scroller = scroller.copied();
+        let scroller_node = match scroller {
+            Some(Scroller::Root) => None,
+            Some(Scroller::SelfBox) => {
+                if node == self.root {
+                    None
+                } else if laid.movers.of_node(node).is_some() {
+                    Some(node)
+                } else {
+                    return default;
+                }
+            }
+            Some(Scroller::Nearest) => nearest(node),
+            None => nearest(node),
+        };
+        let viewport = self.current_viewport();
+        let (port_origin, port_size) = match scroller_node {
+            None => ([0.0, 0.0], [viewport.width, viewport.height]),
+            Some(node) => {
+                let Some((_, scroller)) = laid.movers.of_node(node) else { return default };
+                ([scroller.port.x, scroller.port.y], [scroller.port.width, scroller.port.height])
+            }
+        };
+        let offset = match scroller_node {
+            None => self.scroll.get()[which],
+            Some(node) => self.offset(Some(node))[which],
+        };
+        let scroll_range = match scroller_node {
+            None => laid.movers.range[which],
+            Some(node) => {
+                let Some((_, scroller)) = laid.movers.of_node(node) else { return default };
+                scroller.range[which]
+            }
+        };
+        let length = scroll_range[1] - scroll_range[0];
+        if matches!(&timeline.source, ScrollSource::View { .. }) {
+            let places = laid.places(&document, node);
+            let Some(place) = places.first() else { return default };
+            let port = port_size[which];
+            let (start_inset, end_inset) = match &timeline.source {
+                ScrollSource::View { start, end, .. } => {
+                    let inset = |inset: &Inset<spook_css::LengthPercentage>| match inset {
+                        Inset::Auto => 0.0,
+                        Inset::Offset(length) => length.resolve(port),
+                    };
+                    (inset(start), inset(end))
+                }
+                _ => (0.0, 0.0),
+            };
+            let b = place.corner[which] - port_origin[which];
+            let size = place.size[which];
+            let cover0 = f64::from(b - port + end_inset);
+            let cover1 = f64::from(b + size - start_inset);
+            let cover_span = cover1 - cover0;
+            if cover_span.is_nan() || cover_span <= 0.0 {
+                return default;
+            }
+            let to_percent = |at: f64| (at - cover0) / cover_span * 100.0;
+            let progress = Some(to_percent(f64::from(offset)));
+            let s1 = f64::from(b - start_inset);
+            let s2 = f64::from(b + size - port + end_inset);
+            let (contain0, contain1) = (s1.min(s2), s1.max(s2));
+            let named = |name: RangeName| -> [f64; 2] {
+                match name {
+                    RangeName::Cover => [0.0, 100.0],
+                    RangeName::Contain => [to_percent(contain0), to_percent(contain1)],
+                    RangeName::Entry => [0.0, to_percent(contain0)],
+                    RangeName::Exit => [to_percent(contain1), 100.0],
+                    RangeName::EntryCrossing => [0.0, to_percent(s2)],
+                    RangeName::ExitCrossing => [to_percent(s1), 100.0],
+                    RangeName::Scroll => {
+                        [to_percent(f64::from(scroll_range[0])), to_percent(f64::from(scroll_range[1]))]
+                    }
+                }
+            };
+            let bound = |bound: &RangeBound<spook_css::LengthPercentage>, fallback: f64| -> f64 {
+                match bound {
+                    RangeBound::Normal => fallback,
+                    RangeBound::Offset(offset) => {
+                        offset.resolve(cover_span as f32) as f64 / cover_span * 100.0
+                    }
+                    RangeBound::Named { name, offset } => {
+                        let [start, end] = named(*name);
+                        let named_length = ((end - start) / 100.0 * cover_span) as f32;
+                        let share = if named_length.abs() > 0.0 {
+                            f64::from(offset.resolve(named_length)) / f64::from(named_length)
+                        } else {
+                            0.0
+                        };
+                        start + share * (end - start)
+                    }
+                }
+            };
+            let range = [bound(&timeline.range_start, 0.0), bound(&timeline.range_end, 100.0)];
+            return ScrollState { progress, range };
+        }
+        let progress = (length > 0.0).then(|| f64::from((offset - scroll_range[0]) / length * 100.0));
+        let percent = |bound: &RangeBound<spook_css::LengthPercentage>, fallback: f64| match bound {
+            RangeBound::Normal => fallback,
+            RangeBound::Offset(offset) | RangeBound::Named { offset, .. } => {
+                if length > 0.0 {
+                    f64::from(offset.resolve(length) / length * 100.0)
+                } else {
+                    fallback
+                }
+            }
+        };
+        let range = [percent(&timeline.range_start, 0.0), percent(&timeline.range_end, 100.0)];
+        ScrollState { progress, range }
+    }
+
     /// Has everyone hear that something scrolled.
     fn note_scroll(&self, node: Option<NodeId>) {
         self.scrolls.set(self.scrolls.get() + 1);
+        self.motion.scroll_changed();
         for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
             list.push(node);
         }
