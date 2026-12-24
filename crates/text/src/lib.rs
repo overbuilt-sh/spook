@@ -18,7 +18,7 @@ mod web;
 mod woff;
 
 pub use baselines::Baselines;
-pub use color::{ColorGlyph, Layer};
+pub use color::{Coat, ColorGlyph, CompositeMode, Extend, Layer, Shape, Step, Tint};
 pub use database::FontData;
 pub use export::FontFile;
 pub use fonts::Fonts;
