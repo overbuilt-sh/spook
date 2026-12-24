@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 mod buffer;
+mod pixels;
 pub use buffer::{Buffer, Target};
 
 pub const MAX_SIZE: usize = 4096;
