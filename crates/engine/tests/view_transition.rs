@@ -13,6 +13,29 @@ fn run(source: &str) -> String {
 }
 
 #[test]
+fn pending_view_transition_releases_the_viewport() {
+    let mut page = Page::new(24.0, 24.0);
+    page.load_html("<style>html { background:red }</style>", None);
+    page.evaluate(
+        "window.reason = '';
+        const t = document.startViewTransition(() => {
+            document.documentElement.style.background = 'blue';
+            return new Promise(() => {});
+        });
+        t.ready.catch(e => window.reason = e.name)",
+    )
+    .unwrap();
+    page.run_until(Duration::from_secs(6), &mut |page| {
+        page.evaluate("window.reason").unwrap() == "TimeoutError"
+    });
+    assert_eq!(page.evaluate("window.reason").unwrap(), "TimeoutError");
+    assert_eq!(page.evaluate("document.activeViewTransition === null").unwrap(), "true");
+    let mut pixels = [0; 24 * 24 * 4];
+    assert!(page.render(&mut pixels, 24, 24, 1.0));
+    assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+}
+
+#[test]
 fn active_view_transition_types() {
     let result = run("const root = document.documentElement;
         const t = document.startViewTransition({types: ['a', 'a', 'none']});
