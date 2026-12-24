@@ -1,9 +1,11 @@
 //! The bytecode loop.
 
+use std::cell::Cell;
+
 use super::sites::SharedSites;
 use super::*;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
-use crate::heap::{ArrayIterator, Elements, IterationKind, PropertyKey, Slots};
+use crate::heap::{ArrayIterator, Atom, Elements, IterationKind, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
 use crate::value::unpack;
@@ -826,6 +828,16 @@ impl Vm {
             Some(holder) => self.heap.objects[holder].slots[cache.slot as usize],
         };
         if found.is_empty() { None } else { Some(found) }
+    }
+
+    /// The property of a value, with what places in the code found out about its
+    /// shape. For names that built-in functions look up again and again.
+    pub(crate) fn get_known(&mut self, value: Value, key: Atom) -> JsResult {
+        let site = Site { key, cache: Cell::new(Cache::EMPTY) };
+        match self.cached_get(value.into(), &site) {
+            Some(found) => Ok(found.get()),
+            None => self.get_at_site(value, &site),
+        }
     }
 
     pub(crate) fn get_at_site(&mut self, value: Value, site: &Site) -> JsResult {

@@ -7,6 +7,8 @@ use crate::value::{Packed, pack};
 
 /// 2^53 - 1, the largest length of an array-like.
 const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
+/// `map` takes the room for this many results at once.
+const MAX_RESERVED: usize = 1024;
 
 pub(super) fn set_up(vm: &mut Vm) {
     let parent = vm.intrinsics().object_prototype;
@@ -191,6 +193,25 @@ impl Vm {
         self.create_property_or_throw(target, key, value.get())
     }
 
+    /// The same for one that grows with each element.
+    fn append(&mut self, target: ObjectId, position: f64, value: Packed) -> JsResult<()> {
+        let object = &mut self.heap[target];
+        if let Kind::Array { length, length_writable: true } = &mut object.kind
+            && object.extensible
+            && f64::from(*length) == position
+            && *length < u32::MAX
+            && let Elements::Dense(values, Flags::ALL) = &mut object.elements
+            && values.len() == *length as usize
+        {
+            values.push(value);
+            *length += 1;
+            self.heap.allocated += size_of::<Packed>();
+            return Ok(());
+        }
+        let key = self.position_key(position);
+        self.create_property_or_throw(target, key, value.get())
+    }
+
     pub(super) fn get_position(&mut self, object: ObjectId, position: f64) -> JsResult {
         let key = self.position_key(position);
         self.get(object, key)
@@ -206,25 +227,23 @@ impl Vm {
         }
     }
 
-    /// `ArraySpeciesCreate`
-    /// Whether an array has the usual constructor, and that makes usual arrays.
-    fn has_plain_species(&self, array: ObjectId) -> bool {
-        let intrinsics = self.intrinsics();
-        let (constructor, species) = (self.names.constructor, self.names.sym_species);
-        matches!(self.heap[array].kind, Kind::Array { .. })
-            && self.heap.prototype(array) == Some(intrinsics.array_prototype)
-            && self.heap.find_property(array, constructor).is_none()
-            && self.heap.own_value(intrinsics.array_prototype, constructor) == Some(intrinsics.array.into())
-            && self.heap.find_property(intrinsics.array, species).is_some_and(|(slot, _)| {
-                self.heap[intrinsics.array].slots[slot] == Packed::object(intrinsics.array_species)
-            })
+    /// Whether the usual constructor makes usual arrays.
+    fn has_usual_species(&self) -> bool {
+        let array = self.intrinsics().array;
+        self.heap.find_property(array, self.names.sym_species).is_some_and(|(slot, _)| {
+            self.heap[array].slots[slot] == Packed::object(self.intrinsics().array_species)
+        })
     }
 
+    /// `ArraySpeciesCreate`
     fn array_species_create(&mut self, original: ObjectId, length: f64) -> JsResult<ObjectId> {
-        if self.has_plain_species(original) || !self.is_array(original.into())? {
+        if !self.is_array(original.into())? {
             return self.array_with_length(length, None);
         }
-        let mut constructor = self.get(original, self.names.constructor)?;
+        let mut constructor = self.get_known(original.into(), self.names.constructor)?;
+        if constructor == Value::Object(self.intrinsics().array) && self.has_usual_species() {
+            return self.array_with_length(length, None);
+        }
         if let Value::Object(c) = constructor {
             if self.is_constructor(constructor) {
                 let realm = self.function_realm(c)?;
@@ -408,8 +427,10 @@ fn at(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn is_concat_spreadable(vm: &mut Vm, value: Value) -> JsResult<bool> {
-    let Value::Object(object) = value else { return Ok(false) };
-    let spreadable = vm.get(object, vm.names.sym_is_concat_spreadable)?;
+    if !value.is_object() {
+        return Ok(false);
+    }
+    let spreadable = vm.get_known(value, vm.names.sym_is_concat_spreadable)?;
     if spreadable.is_undefined() { vm.is_array(value) } else { Ok(vm.to_boolean(spreadable)) }
 }
 
@@ -423,8 +444,7 @@ fn concat(vm: &mut Vm, call: &Call) -> JsResult {
             if position >= MAX_LENGTH {
                 return vm.throw_type("Array is too long");
             }
-            let key = vm.position_key(position);
-            vm.create_property_or_throw(target, key, item)?;
+            vm.append(target, position, item.into())?;
             position += 1.0;
             continue;
         }
@@ -457,7 +477,10 @@ fn concat(vm: &mut Vm, call: &Call) -> JsResult {
         })?;
         position += length;
     }
-    vm.set_length(target, position)?;
+    let has_length = matches!(vm.heap[target].kind, Kind::Array { length, length_writable: true } if f64::from(length) == position);
+    if !has_length {
+        vm.set_length(target, position)?;
+    }
     Ok(target.into())
 }
 
@@ -612,6 +635,11 @@ fn map(vm: &mut Vm, call: &Call) -> JsResult {
     let length = vm.length_of(object)?;
     vm.require_callable(call.arg(vm, 0))?;
     let target = vm.array_species_create(object, length)?;
+    if let Elements::Dense(values, _) = &mut vm.heap[target].elements
+        && values.is_empty()
+    {
+        values.reserve_exact((length as usize).min(MAX_RESERVED));
+    }
     visit(vm, call, object, length, |vm, position, _, result| vm.fill_position(target, position, result))?;
     Ok(target.into())
 }

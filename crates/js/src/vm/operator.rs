@@ -201,7 +201,7 @@ impl Vm {
             return Ok(self.instance_of(value, target)? == Value::TRUE);
         }
         let Value::Object(mut object) = value else { return Ok(false) };
-        let Value::Object(prototype) = self.get(function, self.names.prototype)? else {
+        let Value::Object(prototype) = self.get_known(target, self.names.prototype)? else {
             return self.throw_type("Function has non-object prototype in instanceof check");
         };
         while let Some(next) = self.get_prototype_of(object)? {

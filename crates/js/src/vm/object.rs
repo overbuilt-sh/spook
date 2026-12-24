@@ -892,7 +892,10 @@ impl Vm {
     /// `GetMethod`: undefined if the property is undefined or null.
     pub(crate) fn get_method(&mut self, value: Value, key: impl Into<PropertyKey>) -> JsResult {
         let key = key.into();
-        let method = self.get_value(value, key)?;
+        let method = match key {
+            PropertyKey::Atom(name) => self.get_known(value, name)?,
+            key => self.get_value(value, key)?,
+        };
         if method.is_nullish() {
             return Ok(Value::Undefined);
         }
