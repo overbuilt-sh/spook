@@ -7,7 +7,7 @@ use super::mutation;
 use crate::html::trusted_types::{self, Given};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, interface, world_of};
-use spook_dom::{Attribute, NodeData, NodeId};
+use spook_dom::{Attribute, Document, Namespace, NodeData, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Value, Vm};
 use std::rc::Rc;
 
@@ -182,12 +182,19 @@ pub fn release(cx: &mut Cx, element: NodeId, namespace: Option<&str>, local: &st
 
 /// An element's attribute by its qualified name.
 pub fn find(cx: &Cx, element: NodeId, name: &str) -> Option<Attribute> {
-    let document = cx.world.document.borrow();
+    find_in(&cx.world.document.borrow(), element, name).cloned()
+}
+
+/// The same without a copy.
+pub fn find_in<'a>(document: &'a Document, element: NodeId, name: &str) -> Option<&'a Attribute> {
     let target = document.element(element)?;
-    let is_html = target.namespace == spook_dom::Namespace::Html && !document.kind(element).xml;
-    let lower = name.to_ascii_lowercase();
-    let name = if is_html { &lower } else { name };
-    target.attributes.iter().find(|a| a.name == name).cloned()
+    let is_upper = name.bytes().any(|byte| byte.is_ascii_uppercase());
+    let is_html = || target.namespace == Namespace::Html && !document.kind(element).xml;
+    if is_upper && is_html() {
+        let lower = name.to_ascii_lowercase();
+        return target.attributes.iter().find(|a| a.name == lower);
+    }
+    target.attributes.iter().find(|a| a.name == name)
 }
 
 pub fn get(cx: &mut Cx, element: NodeId, name: &str) -> JsResult {
