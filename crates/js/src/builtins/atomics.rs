@@ -182,7 +182,10 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     let size = view.element.size();
     let at = view.offset + index * size;
     let waiting = match vm.buffer_bytes(view.buffer) {
-        Some(Memory::Shared(memory)) => memory.wait(at, &expected[..size]).map(Wait::Shared),
+        Some(Memory::Shared(memory)) => {
+            let waker = if is_async { vm.waker.clone() } else { None };
+            memory.wait(at, &expected[..size], waker).map(Wait::Shared)
+        }
         Some(Memory::Local(bytes)) if bytes.borrow().get(at..at + size) == Some(&expected[..size]) => {
             Some(Wait::Local(Rc::clone(bytes), at))
         }
@@ -310,6 +313,12 @@ impl Vm {
             let text = self.new_string(text);
             self.resolve_promise(waiter.promise, text);
         }
+    }
+
+    /// Sets what another thread calls when it wakes a promise of
+    /// `Atomics.waitAsync`. The host then has to call `settle_waiters` here.
+    pub fn set_waker(&mut self, waker: crate::heap::Waker) {
+        self.waker = Some(waker);
     }
 
     /// Whether promises of `Atomics.waitAsync` are pending.

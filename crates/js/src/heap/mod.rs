@@ -17,6 +17,7 @@ pub use arena::{Arena, Handle};
 pub use gc::{Marker, Trace};
 pub use map::{MapData, MapKey};
 pub(crate) use memory::Waiting;
+pub use memory::Waker;
 pub use memory::{Memory, SharedBytes, SharedMemory};
 pub use object::*;
 pub use shape::{Flags, Shape, ShapeId};

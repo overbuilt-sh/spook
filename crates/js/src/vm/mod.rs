@@ -181,6 +181,7 @@ pub struct Vm {
     stress: u32,
     terminated: bool,
     pub(crate) waiters: Vec<AsyncWaiter>,
+    pub(crate) waker: Option<crate::heap::Waker>,
     /// Objects being converted to strings by `join`, to stop at cycles.
     pub(crate) joining: Vec<ObjectId>,
     pub(crate) intl: crate::intl::Defaults,
@@ -221,6 +222,7 @@ impl Vm {
             stress: 0,
             terminated: false,
             waiters: Vec::new(),
+            waker: None,
             joining: Vec::new(),
             intl: crate::intl::Defaults::default(),
             resizer: None,

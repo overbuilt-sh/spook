@@ -311,6 +311,10 @@ impl World {
         world.wasm.set_stress(limits.stress_gc > 0);
         let mut vm = Vm::new(Box::new(Hooks(world.clone())), limits);
         vm.set_resizer(wasm::resize);
+        let post = world.post.clone();
+        vm.set_waker(Arc::new(move || {
+            post.send(|world, vm| world.task(vm, |cx| cx.vm.settle_waiters()));
+        }));
         vm.set_host_data(Box::new(world.clone()));
         (vm, world)
     }

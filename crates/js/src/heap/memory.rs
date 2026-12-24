@@ -139,13 +139,26 @@ pub struct State {
     waiters: Vec<Arc<Waiter>>,
 }
 
+/// Tells a thread that something woke one of its promises.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 /// What `Atomics.wait` and `Atomics.waitAsync` leave behind.
-#[derive(Debug)]
 struct Waiter {
     /// The byte it waits at.
     at: usize,
     is_woken: AtomicBool,
     thread: Thread,
+    /// For threads that do not block.
+    waker: Option<Waker>,
+}
+
+impl std::fmt::Debug for Waiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Waiter")
+            .field("at", &self.at)
+            .field("is_woken", &self.is_woken)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SharedMemory {
@@ -158,13 +171,18 @@ impl SharedMemory {
     }
 
     /// Starts to wait at a place, if the bytes there are as expected.
-    pub(crate) fn wait(self: &Arc<Self>, at: usize, expected: &[u8]) -> Option<Waiting> {
+    pub(crate) fn wait(
+        self: &Arc<Self>,
+        at: usize,
+        expected: &[u8],
+        waker: Option<Waker>,
+    ) -> Option<Waiting> {
         let mut state = self.lock();
         if state.bytes.get(at..at + expected.len()) != Some(expected) {
             return None;
         }
         let waiter =
-            Arc::new(Waiter { at, is_woken: AtomicBool::new(false), thread: std::thread::current() });
+            Arc::new(Waiter { at, is_woken: AtomicBool::new(false), thread: std::thread::current(), waker });
         state.waiters.push(Arc::clone(&waiter));
         Some(Waiting { memory: Arc::clone(self), waiter })
     }
@@ -172,6 +190,7 @@ impl SharedMemory {
     /// Wakes up to `count` of those that wait at a place, and says how many.
     pub(crate) fn notify(&self, at: usize, count: f64) -> f64 {
         let mut woken = 0.0;
+        let mut wakers = Vec::new();
         self.lock().waiters.retain(|waiter| {
             if waiter.at != at || woken >= count {
                 return true;
@@ -179,8 +198,14 @@ impl SharedMemory {
             woken += 1.0;
             waiter.is_woken.store(true, Ordering::Release);
             waiter.thread.unpark();
+            // This thread sees to its own right after.
+            if waiter.thread.id() != std::thread::current().id() {
+                wakers.extend(waiter.waker.clone());
+            }
             false
         });
+        // Not while the memory is locked.
+        wakers.iter().for_each(|wake| wake());
         woken
     }
 }

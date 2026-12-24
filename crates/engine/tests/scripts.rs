@@ -754,6 +754,29 @@ fn isolated_pages_only_have_what_agrees_to_it() {
 }
 
 #[test]
+fn workers_wake_pages_that_wait_for_memory() {
+    const ISOLATED: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin\r\n\
+        Cross-Origin-Embedder-Policy: require-corp";
+    const WORKER: &str = "text/javascript\r\nCross-Origin-Embedder-Policy: require-corp";
+    let source = "<script>
+        const log = [], view = new Int32Array(new SharedArrayBuffer(8)), worker = new Worker('/worker');
+        worker.onmessage = e => log.push(e.data);
+        Atomics.waitAsync(view, 0, 0).value.then(v => log.push(v));
+        worker.postMessage(view)</script>";
+    // The page is at rest when it is woken, and hears of nothing else.
+    let worker = "onmessage = e => setTimeout(() => {
+        const woken = Atomics.notify(e.data, 0);
+        setTimeout(() => postMessage(woken), 200)
+    }, 50)";
+    let routes = [("/", ISOLATED, source), ("/worker", WORKER, worker)];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 2").is_ok_and(|found| found == "true")
+    });
+    assert_eq!(page.evaluate("log.join()").unwrap(), "ok,1");
+}
+
+#[test]
 fn windows_do_not_know_pages_that_want_to_be_alone() {
     const ALONE: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin";
     let child =
