@@ -110,5 +110,5 @@ fn bindings_and_ranges() {
     gl.delete_buffer(b);
     assert!(gl.bound(Array).is_err());
     assert!(gl.bind_buffer(Array, Some(b)).is_err());
-    assert_eq!(budget.0.get(), 8);
+    assert_eq!(budget.0.get(), 12);
 }

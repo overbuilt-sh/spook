@@ -36,6 +36,9 @@ impl Context {
         count: usize,
         index: Option<Index>,
     ) -> Result<(), Error> {
+        self.state.validate()?;
+        let viewport = self.state.viewport;
+        let [near, far] = self.state.depth_range.map(f64::from);
         if count > 300_000 {
             return Err(Error::OutOfMemory);
         }
@@ -79,15 +82,24 @@ impl Context {
                 if !clip.iter().all(|n| n.is_finite()) || w <= 0. || z.abs() > w {
                     return Err(Error::InvalidOperation);
                 }
-                *point = [(x / w + 1.) * 0.5 * width as f64, (y / w + 1.) * 0.5 * height as f64];
+                *point = [
+                    viewport.x as f64 + (x / w + 1.) * 0.5 * viewport.width as f64,
+                    viewport.y as f64 + (y / w + 1.) * 0.5 * viewport.height as f64,
+                ];
                 inv[j] = 1. / w;
-                depth[j] = (z / w + 1.) * 0.5;
+                depth[j] = near + (far - near) * (z / w + 1.) * 0.5;
                 for (k, &(r, _)) in program.varyings.iter().enumerate() {
                     values[j][k] = vertex.get(r)[0] as f64;
                 }
             }
             let [a, mut b, mut c] = points;
             let area = edge(a, b, c);
+            let front = (area > 0.) != self.state.clockwise;
+            let face = if front { super::Face::Front } else { super::Face::Back };
+            if self.state.cull && (self.state.cull_face == face || self.state.cull_face == super::Face::Both)
+            {
+                continue;
+            }
             if area == 0. {
                 continue;
             }
@@ -136,18 +148,13 @@ impl Context {
                             }),
                         );
                     }
-                    fragment.coordinates(coords, area > 0.);
+                    fragment.coordinates(coords, front);
                     fragment.run(&mut fuel)?;
                     for (lane, covered) in mask.into_iter().enumerate() {
                         if !covered || fragment.discarded(lane) {
                             continue;
                         }
-                        let mut color = fragment.output(lane).map(|n| (n.clamp(0., 1.) * 255.).round() as u8);
-                        if !self.attributes.alpha {
-                            color[3] = 255;
-                        }
-                        let pos = (y * width + x + lane) * 4;
-                        self.color.bytes[pos..pos + 4].copy_from_slice(&color);
+                        self.fragment(x + lane, y, front, coords[lane][2], fragment.output(lane));
                     }
                 }
             }
