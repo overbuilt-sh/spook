@@ -8,7 +8,7 @@
 
 mod cascade;
 mod cssom;
-mod hash;
+pub mod hash;
 mod selectors;
 mod syntax;
 mod values;

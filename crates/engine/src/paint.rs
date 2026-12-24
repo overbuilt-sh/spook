@@ -15,15 +15,15 @@ use crate::selecting::{Mark, SELECTION, Selected};
 use crate::shapes;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
+use spook_css::hash::FastMap;
 use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
-use spook_css::{BorderStyle, Color, Display, Float, PointerEvents, Position, Viewport, WritingMode};
+use spook_css::{BorderStyle, Color, PointerEvents, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, MaskLayer, Radii, TextRun};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Picture, Rect, Segment, TextLine};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
 use spook_text::Fonts;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -156,12 +156,11 @@ pub fn paint(
         canvas_area: paper.map_or(EVERYTHING, |paper| paper.area),
         list,
         hits: HitMap::default(),
-        link_of: HashMap::new(),
+        link_of: FastMap::default(),
         pushed: Vec::new(),
         used: None,
         kept: 0,
         space: None,
-        has_floats: false,
         blends: false,
         backdrops: false,
         page_color,
@@ -205,7 +204,7 @@ fn on_top<'a>(document: &Document, root: &'a Fragment) -> Vec<Placed<'a>> {
     let mut found: Vec<(usize, Placed<'a>)> = Vec::new();
     let mut open = if top_layer.is_empty() { Vec::new() } else { vec![(root, 0.0, 0.0, None)] };
     while let Some((fragment, x, y, mut inside)) = open.pop() {
-        if kind(fragment) == Kind::Layer
+        if fragment.painted() == Painted::Layer
             && let Some(at) = top_layer.iter().position(|top| fragment.node == Some(*top))
             // Generated content belongs to the same element.
             && inside != Some(at)
@@ -238,39 +237,6 @@ struct Placed<'a> {
     x: f32,
     y: f32,
     around: Around,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Block,
-    /// Text and inline boxes.
-    Inline,
-    /// Painted as a unit, at the time of the text around it.
-    Atomic,
-    /// The same, but before any text.
-    Float,
-    /// Painted after everything else, or before it.
-    Layer,
-}
-
-fn kind(fragment: &Fragment) -> Kind {
-    let style = &fragment.style;
-    match (&fragment.content, style.display) {
-        (FragmentContent::Text { .. }, _) => Kind::Inline,
-        _ if style.position != Position::Static || fragment.is_stacking_context() => Kind::Layer,
-        _ if style.is_item => Kind::Atomic,
-        _ if style.float != Float::None => Kind::Float,
-        (_, Display::Inline) => Kind::Inline,
-        (
-            _,
-            Display::InlineBlock
-            | Display::InlineFlex
-            | Display::InlineGrid
-            | Display::InlineTable
-            | Display::InlineMath,
-        ) => Kind::Atomic,
-        _ => Kind::Block,
-    }
 }
 
 /// What a link is for.
@@ -306,7 +272,7 @@ struct Painter<'a, 's> {
     list: DisplayList,
     hits: HitMap,
     /// Links made so far, by the address of their fragment.
-    link_of: HashMap<(*const Fragment, Part), u32>,
+    link_of: FastMap<(*const Fragment, Part), u32>,
     /// What is in effect at the end of the display list. The first `kept` are
     /// outside of the current group and cannot be undone within it.
     pushed: Vec<Pushed>,
@@ -314,8 +280,6 @@ struct Painter<'a, 's> {
     /// The link that `pushed` is for.
     used: Option<u32>,
     space: Option<u32>,
-    /// Whether any float was found so far.
-    has_floats: bool,
     /// Whether anything in the current group blends with it, or shows what is
     /// behind it with a filter.
     blends: bool,
@@ -459,17 +423,16 @@ impl<'a> Painter<'a, '_> {
     /// Everything positioned that belongs to the stacking context of `placed`.
     fn layers(&mut self, placed: Placed<'a>, out: &mut Vec<Placed<'a>>) {
         for mut child in self.children(placed) {
-            let kind = kind(child.fragment);
-            let layer = kind == Kind::Layer;
+            let layer = child.fragment.painted() == Painted::Layer;
             if layer && self.tops.contains(&std::ptr::from_ref(child.fragment)) {
                 continue;
             }
-            self.has_floats |= kind == Kind::Float;
             if layer {
                 self.position(&mut child);
                 out.push(child);
             }
-            if !layer || !child.fragment.is_stacking_context() {
+            let inside = &child.fragment.children;
+            if inside.has_layers && !(layer && child.fragment.is_stacking_context()) {
                 self.layers(child, out);
             }
         }
@@ -664,8 +627,11 @@ impl<'a> Painter<'a, '_> {
 
     /// The backgrounds and borders of blocks.
     fn blocks(&mut self, parent: Placed<'a>) {
+        if !parent.fragment.children.has_blocks {
+            return;
+        }
         for child in self.children(parent) {
-            if kind(child.fragment) == Kind::Block {
+            if child.fragment.painted() == Painted::Block {
                 self.decorate(child);
                 self.blocks(child);
             }
@@ -673,13 +639,13 @@ impl<'a> Painter<'a, '_> {
     }
 
     fn floats(&mut self, parent: Placed<'a>) {
-        if !self.has_floats {
+        if !parent.fragment.children.has_floats {
             return;
         }
         for child in self.children(parent) {
-            match kind(child.fragment) {
-                Kind::Block => self.floats(child),
-                Kind::Float => self.unit(child),
+            match child.fragment.painted() {
+                Painted::Block => self.floats(child),
+                Painted::Float => self.unit(child),
                 _ => {}
             }
         }
@@ -688,14 +654,14 @@ impl<'a> Painter<'a, '_> {
     /// The text inside blocks, and what flows with it.
     fn inlines(&mut self, parent: Placed<'a>) {
         for child in self.children(parent) {
-            match kind(child.fragment) {
-                Kind::Block => self.inlines(child),
-                Kind::Inline => {
+            match child.fragment.painted() {
+                Painted::Block => self.inlines(child),
+                Painted::Inline => {
                     self.decorate(child);
                     self.inlines(child);
                 }
-                Kind::Atomic => self.unit(child),
-                Kind::Float | Kind::Layer => {}
+                Painted::Atomic => self.unit(child),
+                Painted::Float | Painted::Layer => {}
             }
         }
     }

@@ -4,7 +4,7 @@ use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
-use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, Position, WritingMode};
+use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
@@ -109,6 +109,21 @@ pub struct Clip {
     pub radii: [[f32; 2]; 4],
 }
 
+/// When a fragment is painted, among those in the same stacking context:
+/// <https://drafts.csswg.org/css2/zindex.html#painting-order>
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Painted {
+    Block,
+    /// Text and inline boxes.
+    Inline,
+    /// Painted as a unit, at the time of the text around it.
+    Atomic,
+    /// The same, but before any text.
+    Float,
+    /// Painted after everything else, or before it.
+    Layer,
+}
+
 /// The fragments in another one. Copies share them until one is changed.
 #[derive(Clone, Debug)]
 pub struct Fragments {
@@ -120,6 +135,12 @@ pub struct Fragments {
     pub is_simple: bool,
     /// The left, upper, right and lower edges of all inside, if that is simple.
     pub reach: [f32; 4],
+    /// Whether any of these is painted with the other blocks.
+    pub has_blocks: bool,
+    /// Whether any float is inside, however deep.
+    pub has_floats: bool,
+    /// The same for what is positioned, or painted as a unit.
+    pub has_layers: bool,
 }
 
 /// Edges around nothing.
@@ -127,7 +148,15 @@ const NOTHING: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32:
 
 impl Default for Fragments {
     fn default() -> Self {
-        Self { list: Rc::default(), is_open: false, is_simple: true, reach: NOTHING }
+        Self {
+            list: Rc::default(),
+            is_open: false,
+            is_simple: true,
+            reach: NOTHING,
+            has_blocks: false,
+            has_floats: false,
+            has_layers: false,
+        }
     }
 }
 
@@ -145,10 +174,15 @@ impl Fragments {
 
     fn sum_up(&mut self) {
         (self.is_open, self.is_simple, self.reach) = (false, true, NOTHING);
+        (self.has_blocks, self.has_floats, self.has_layers) = (false, false, false);
         for child in &*self.list {
             let (rect, inside) = (child.rect, &child.children);
             self.is_open |= inside.is_open || matches!(child.content, FragmentContent::OutOfFlow(_));
             self.is_simple &= inside.is_simple && child.is_simple();
+            let painted = child.painted();
+            self.has_blocks |= painted == Painted::Block;
+            self.has_floats |= inside.has_floats || painted == Painted::Float;
+            self.has_layers |= inside.has_layers || painted == Painted::Layer;
             let [left, top, right, bottom] = inside.reach;
             self.reach = [
                 self.reach[0].min(rect.x + left.min(0.0)),
@@ -268,6 +302,26 @@ impl Fragment {
             && !style.containment(self.is_replaced()).paint
             && !style.is_layout_contained()
             && style.scroll.snap_align == [None; 2]
+    }
+
+    pub fn painted(&self) -> Painted {
+        let style = &self.style;
+        match (&self.content, style.display) {
+            (FragmentContent::Text { .. }, _) => Painted::Inline,
+            _ if style.position != Position::Static || self.is_stacking_context() => Painted::Layer,
+            _ if style.is_item => Painted::Atomic,
+            _ if style.float != Float::None => Painted::Float,
+            (_, Display::Inline) => Painted::Inline,
+            (
+                _,
+                Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineTable
+                | Display::InlineMath,
+            ) => Painted::Atomic,
+            _ => Painted::Block,
+        }
     }
 
     /// Whether this is a whole box, which others can be positioned in.
