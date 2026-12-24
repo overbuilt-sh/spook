@@ -190,6 +190,9 @@ pub struct Extra {
     pub told_open: bool,
     /// Whether this shows as a popover.
     pub popover_open: bool,
+    /// Whether the document for this `<object>` or `<embed>` did not load, so
+    /// that what is inside shows.
+    pub shows_fallback: bool,
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
 }
@@ -246,6 +249,33 @@ impl Element {
 
     pub fn is_html(&self, name: &str) -> bool {
         self.namespace == Namespace::Html && self.name == name
+    }
+
+    /// Whether this shows another document, in a window of its own. For
+    /// `<object>` and `<embed>` their `type` says so, or else how the address
+    /// ends, as this has to be known before anything loads.
+    pub fn is_frame(&self) -> bool {
+        const KINDS: [&str; 5] =
+            ["text/html", "application/xhtml+xml", "text/xml", "application/xml", "text/plain"];
+        const ENDS: [&str; 6] = [".html", ".htm", ".xhtml", ".xht", ".xml", ".txt"];
+        let attribute = match self.name.as_str() {
+            _ if self.namespace != Namespace::Html => return false,
+            "iframe" | "frame" => return true,
+            "object" => "data",
+            "embed" => "src",
+            _ => return false,
+        };
+        let address = self.attr(attribute).unwrap_or("").trim().to_ascii_lowercase();
+        if address.is_empty() || self.extra.as_ref().is_some_and(|extra| extra.shows_fallback) {
+            return false;
+        }
+        let kind = self.attr("type").map(|kind| kind.trim().to_ascii_lowercase());
+        let given = kind.as_deref().filter(|kind| !kind.is_empty()).or_else(|| address.strip_prefix("data:"));
+        if let Some(kind) = given {
+            return KINDS.contains(&kind.split([';', ',']).next().unwrap_or("").trim());
+        }
+        let path = address.split(['?', '#']).next().unwrap_or("");
+        path == "about:blank" || ENDS.iter().any(|end| path.ends_with(end))
     }
 
     /// Whether this animates another element.

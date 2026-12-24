@@ -21,7 +21,7 @@ use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
 use spook_css::{BorderStyle, Color, ComputedStyle, PointerEvents, Position, Viewport, WritingMode};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Brush, DisplayItem, DisplayList, MaskLayer, Radii, Stroke, StrokeShape, TextRun};
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine};
 use spook_svg::Scene;
@@ -900,7 +900,7 @@ impl<'a> Painter<'a, '_> {
             }
             image.draw_zoomed(sides(object), fragment.style.scale, items);
             items.extend((!inside).then_some(DisplayItem::Pop));
-        } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
+        } else if self.document.element(node).is_some_and(Element::is_frame) {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
             let clip = DisplayItem::PushClip { rect: area, radii };

@@ -55,6 +55,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "area" => element.attr("href").is_some(),
         "input" => element.input_type() != "hidden",
         "button" | "select" | "textarea" | "iframe" => true,
+        "object" | "embed" => element.is_frame(),
         "audio" | "video" => element.attr("controls").is_some(),
         "summary" => is_details_summary(document, node),
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),

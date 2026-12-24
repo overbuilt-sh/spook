@@ -265,6 +265,7 @@ impl<'a> Pictures<'a> {
 /// The address of the picture an element shows, unless it has a choice.
 pub fn source(element: &Element) -> Option<&str> {
     let attribute = match element.name.as_str() {
+        "object" | "embed" if element.is_frame() => return None,
         "img" | "embed" => "src",
         "feImage" => {
             // Elements of the page are not loaded.

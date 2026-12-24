@@ -15,7 +15,7 @@ use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::{self, Origin, Window};
 use crate::world::World;
-use spook_dom::{Document, DocumentKind, NodeData, NodeId};
+use spook_dom::{Document, DocumentKind, Element, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::isolation::{self, Opener};
@@ -194,19 +194,28 @@ impl World {
     }
 }
 
-pub fn is_container(name: &str) -> bool {
-    matches!(name, "iframe" | "frame")
+/// Whether an element shows a document. An `<object>` or `<embed>` inside of an
+/// `<object>` only does if that one does not:
+/// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
+fn is_container(tree: &Document, node: NodeId) -> bool {
+    let Some(element) = tree.element(node).filter(|e| e.is_frame()) else { return false };
+    let is_covered = || {
+        let mut around = tree.ancestors(node).skip_while(|n| *n == node).filter_map(|n| tree.element(n));
+        around.any(|e| e.is_html("object") && e.is_frame())
+    };
+    !is_object(&element.name) || !is_covered()
+}
+
+/// Whether it shows what is inside if there is no document.
+fn is_object(name: &str) -> bool {
+    matches!(name, "object" | "embed")
 }
 
 /// Finds elements that the parser added, which have no windows yet.
 pub fn find_containers(cx: &mut Cx, new: &[NodeId]) {
     let found: Vec<NodeId> = {
         let tree = cx.world.document.borrow();
-        let is_new = |n: &NodeId| {
-            tree.element(*n)
-                .is_some_and(|e| is_container(&e.name) && e.namespace == spook_dom::Namespace::Html)
-                && cx.world.navigable_in(*n).is_none()
-        };
+        let is_new = |n: &NodeId| is_container(&tree, *n) && cx.world.navigable_in(*n).is_none();
         new.iter().copied().filter(is_new).collect()
     };
     for node in found {
@@ -217,6 +226,10 @@ pub fn find_containers(cx: &mut Cx, new: &[NodeId]) {
 /// A container is in a document now:
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element>
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    forget_fallback(cx, node);
+    if !is_container(&cx.world.document.borrow(), node) {
+        return;
+    }
     let Some(parent) = cx.world.window_for(node).filter(|_| super::is_shown(cx, node)) else { return };
     let is_full = cx.world.navigables.borrow().len() >= MAX_WINDOWS;
     if is_full || parent.navigable.depth() >= MAX_DEPTH || cx.world.navigable_in(node).is_some() {
@@ -227,6 +240,61 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     cx.world.navigables.borrow_mut().push(navigable.clone());
     show_blank(cx, &navigable, &parent);
     load_attributes(cx, &navigable, node, true);
+}
+
+/// An `<object>` or `<embed>` is asked to show something else.
+pub fn object_changed(cx: &mut Cx, node: NodeId) {
+    forget_fallback(cx, node);
+    let is_container = is_container(&cx.world.document.borrow(), node);
+    match cx.world.navigable_in(node) {
+        Some(navigable) if is_container => load_attributes(cx, &navigable, node, false),
+        Some(navigable) => {
+            close(cx, &navigable);
+            show_inside(cx, node);
+        }
+        None => {
+            connected(cx, node);
+            if !is_container {
+                return;
+            }
+            // It covers what is inside, where others may have shown so far.
+            let inside: Vec<NodeId> = cx.world.document.borrow().descendants(node).collect();
+            for node in inside {
+                if let Some(covered) = cx.world.navigable_in(node)
+                    && is_object(&container_name(cx, &covered))
+                {
+                    close(cx, &covered);
+                }
+            }
+        }
+    }
+}
+
+/// Lets the document of an `<object>` or `<embed>` load once more.
+fn forget_fallback(cx: &Cx, node: NodeId) {
+    let mut tree = cx.world.document.borrow_mut();
+    let shows = |e: &Element| e.extra.as_ref().is_some_and(|extra| extra.shows_fallback);
+    if tree.element(node).is_some_and(shows)
+        && let Some(element) = tree.element_mut(node)
+    {
+        element.extra_mut().shows_fallback = false;
+    }
+}
+
+/// There is no document for an `<object>` or `<embed>`.
+fn fall_back(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId) {
+    if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
+        element.extra_mut().shows_fallback = true;
+    }
+    close(cx, navigable);
+    show_inside(cx, node);
+    events::fire_at(cx, node, "error", false, false);
+}
+
+/// What is inside of an `<object>` shows now, which may be more of these.
+fn show_inside(cx: &mut Cx, node: NodeId) {
+    let inside: Vec<NodeId> = cx.world.document.borrow().descendants(node).collect();
+    find_containers(cx, &inside);
 }
 
 /// Shows an empty document that belongs to whoever asked for it.
@@ -308,7 +376,8 @@ fn separate(cx: &mut Cx, old: &Rc<Navigable>) -> Rc<Navigable> {
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#process-the-iframe-attributes>
 fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new: bool) {
     let Some(parent) = cx.world.window_for(node) else { return };
-    let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
+    let attribute = if super::html_name(cx, node) == "object" { "data" } else { "src" };
+    let source = mutation::attr(cx, node, attribute).filter(|src| !src.trim().is_empty());
     let url = source.and_then(|src| cx.world.resolve(node, &src));
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if loads::put_off(cx, node, Lazy::Frame(load.clone())) {
@@ -355,6 +424,9 @@ fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoa
         return;
     }
     let url = url.filter(|url| !is_inside_itself(cx, navigable, url));
+    if url.is_none() && is_object(&super::html_name(cx, node)) {
+        return fall_back(cx, navigable, node);
+    }
     let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
     match url {
         Some(url) if url.scheme() == "javascript" => {
@@ -747,11 +819,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         .as_ref()
         .and_then(|n| n.window())
         .map(|w| cx.world.info(w.document.get()).policies());
-    request.destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
-        None => Destination::Document,
-        Some("frame") => Destination::Frame,
-        Some(_) => Destination::Iframe,
-    };
+    request.destination = destination(cx, navigable);
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
         // A page that goes elsewhere before it is loaded does not get an entry.
         let is_loading = cx.world.info(target.document.get()).ready.get() != ReadyState::Complete;
@@ -822,8 +890,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         let mut response = match result {
             // Nothing to show, so what is there stays.
             Ok(response) if matches!(response.status, 204 | 205) => return,
-            Ok(response) => response,
-            Err(_) => return fail(cx, &navigable),
+            Ok(response) if response.is_ok() || !is_object(&container_name(cx, &navigable)) => response,
+            _ => return fail(cx, &navigable),
         };
         // What has no server of its own is held to what its creator is.
         let policies = match response.url.scheme() {
@@ -878,6 +946,21 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     navigable.navigation.set(known.get());
 }
 
+fn container_name(cx: &Cx, navigable: &Navigable) -> String {
+    navigable.container.map(|node| super::html_name(cx, node)).unwrap_or_default()
+}
+
+/// What requests for documents in a window say that those are for.
+fn destination(cx: &Cx, navigable: &Navigable) -> Destination {
+    match container_name(cx, navigable).as_str() {
+        _ if navigable.container.is_none() => Destination::Document,
+        "frame" => Destination::Frame,
+        "object" => Destination::Object,
+        "embed" => Destination::Embed,
+        _ => Destination::Iframe,
+    }
+}
+
 /// The encoding of the document around, if it may be the one of what is inside:
 /// <https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding>
 fn encoding_around(cx: &Cx, navigable: &Navigable, url: &Url, policies: &Policies) -> Option<Encoding> {
@@ -894,10 +977,7 @@ fn encoding_around(cx: &Cx, navigable: &Navigable, url: &Url, policies: &Policie
 /// Whether the document around a window takes in one with other policies.
 fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> bool {
     let around = navigable.parent.as_ref().and_then(|parent| parent.window());
-    let destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
-        Some("frame") => Destination::Frame,
-        _ => Destination::Iframe,
-    };
+    let destination = destination(cx, navigable);
     around.is_none_or(|around| {
         cx.world.info(around.document.get()).policies().allows_inside(policies, url, destination)
     })
@@ -905,6 +985,9 @@ fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> 
 
 /// Shows that something could not be loaded, without telling what.
 fn fail(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    if let Some(node) = navigable.container.filter(|_| is_object(&container_name(cx, navigable))) {
+        return fall_back(cx, navigable, node);
+    }
     let address = Url::parse("data:,").expect("this is a valid address");
     let markup = Markup { text: "<!DOCTYPE html><p>This cannot be shown.".to_owned(), ..Markup::default() };
     show(cx, navigable, Source::from(address, markup, Policies::default()), None);

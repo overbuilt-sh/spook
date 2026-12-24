@@ -790,6 +790,7 @@ pub const EMBED: Interface = html(
         Reflect("height", "height", Str),
         Reflect("align", "align", Str),
         Reflect("name", "name", Str),
+        Method("getSVGDocument", 0, navigable::content_document),
     ],
 );
 
@@ -802,8 +803,9 @@ pub const OBJECT: Interface = html(
         Get("form", forms::form),
         Reflect("width", "width", Str),
         Reflect("height", "height", Str),
-        Get("contentDocument", |_| Ok(Value::Null)),
-        Get("contentWindow", |_| Ok(Value::Null)),
+        Get("contentDocument", navigable::content_document),
+        Method("getSVGDocument", 0, navigable::content_document),
+        Get("contentWindow", navigable::content_window),
         Reflect("align", "align", Str),
         Reflect("archive", "archive", Str),
         Reflect("code", "code", Str),

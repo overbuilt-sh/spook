@@ -117,6 +117,7 @@ impl Reader<'_> {
             "dialog" => Role::Dialog,
             "dir" | "dl" | "menu" | "ol" | "ul" => Role::List,
             "em" => Role::Emphasis,
+            "embed" | "object" if element.is_frame() => Role::HtmlIframe,
             "embed" => Role::HtmlEmbed,
             "figcaption" => Role::Caption,
             "figure" => Role::Figure,

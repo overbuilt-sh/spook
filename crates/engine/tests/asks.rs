@@ -528,3 +528,38 @@ fn frames_of_others_only_ask_if_the_page_lets_them() {
     says(&mut page, "1denied");
     assert!(page.seekers().is_empty());
 }
+
+#[test]
+fn objects_show_documents_or_what_is_in_them() {
+    let url = serve(&[
+        ("/inside.html", HTML, "<body style='margin:0;background:lime'><p id=p>inside"),
+        ("/lost", "404 No\r\nContent-Type: text/html", "lost"),
+        (
+            "/",
+            HTML,
+            "<!DOCTYPE html><style>* { margin: 0 } object { display: block }</style><script>said = []</script>
+            <object id=a data=inside.html width=50 height=20 onload='said.push(1)'><b id=ab>no</b></object>
+            <object id=b data=lost type=text/html onerror='said.push(2)'><i id=bi>yes</i>
+            <object id=c data=inside.html></object></object><embed id=d src=inside.html height=30>",
+        ),
+    ]);
+    let (mut page, _) = page(None);
+    page.navigate(url);
+    page.wait();
+    let mut is = |script: &str, wanted: &str| assert_eq!(page.evaluate(script).as_deref(), Ok(wanted));
+    is("said.sort().join()", "1,2");
+    is("[a.offsetWidth, a.offsetHeight, ab.offsetHeight, d.offsetHeight].join()", "50,20,0,30");
+    is("[a, c].map(o => o.contentDocument.getElementById('p').textContent).join()", "inside,inside");
+    is("[b.contentDocument, bi.offsetHeight > 0, c.offsetWidth, frames.length].join()", ",true,300,3");
+    // What is in one with a document shows once it has none.
+    is("a.removeAttribute('data'); [ab.offsetHeight > 0, a.contentWindow, frames.length].join()", "true,,2");
+    is("b.data = 'inside.html'; [bi.offsetHeight, b.offsetWidth].join()", "0,300");
+    page.wait();
+    is_shown(&mut page);
+}
+
+#[track_caller]
+fn is_shown(page: &mut Page) {
+    let inside = "[b.contentDocument.body.innerText.trim(), c.contentWindow].join()";
+    assert_eq!(page.evaluate(inside).as_deref(), Ok("inside,"));
+}

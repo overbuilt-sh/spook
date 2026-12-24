@@ -409,7 +409,8 @@ fn start_selecting(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) {
             tree.flat_ancestors(target).filter_map(|node| tree.element(node)).any(is_it)
         };
         let is_control = |e: &Element| {
-            ["button", "select", "input", "textarea", "iframe", "video", "audio"].iter().any(|n| e.is_html(n))
+            e.is_frame()
+                || ["button", "select", "input", "textarea", "video", "audio"].iter().any(|n| e.is_html(n))
         };
         let is_dragged = |e: &Element| {
             (e.name == "a" && e.attr("href").is_some())

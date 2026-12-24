@@ -251,8 +251,8 @@ impl<'a> Reader<'a> {
     /// What is in something, in the order that it is read.
     pub(crate) fn children(&self, node: NodeId) -> Vec<NodeId> {
         // What is in these is only for those who cannot show them.
-        const CLOSED: [&str; 6] = ["audio", "embed", "iframe", "input", "textarea", "video"];
-        if self.element(node).is_some_and(|e| CLOSED.iter().any(|name| e.is_html(name))) {
+        const CLOSED: [&str; 5] = ["audio", "embed", "input", "textarea", "video"];
+        if self.element(node).is_some_and(|e| e.is_frame() || CLOSED.iter().any(|name| e.is_html(name))) {
             return Vec::new();
         }
         let moved = self.moved();

@@ -263,7 +263,8 @@ fn may_run(element: &Element) -> bool {
     let has_rules =
         || element.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("speculationrules"));
     (element.name == "script" && (is_script(element) || has_rules()))
-        || matches!(element.name.as_str(), "iframe" | "frame" | "audio" | "video")
+        || element.is_frame()
+        || matches!(element.name.as_str(), "audio" | "video")
         || element.attr("autofocus").is_some()
         || responsive::is_lazy(element)
         || element.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
