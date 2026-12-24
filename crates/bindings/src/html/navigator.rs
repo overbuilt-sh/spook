@@ -22,7 +22,7 @@ pub const EVERYWHERE: &[Member] = &[
     Get("appCodeName", |cx| cx.new_string("Mozilla")),
     Get("appName", |cx| cx.new_string("Netscape")),
     Get("appVersion", |cx| cx.new_string(spook_net::USER_AGENT.trim_start_matches("Mozilla/"))),
-    Get("platform", |cx| cx.new_string("")),
+    Get("platform", |cx| cx.new_string(if cfg!(target_os = "macos") { "MacIntel" } else { "Linux x86_64" })),
     Get("product", |cx| cx.new_string("Gecko")),
     Get("userAgent", |cx| cx.new_string(spook_net::USER_AGENT)),
     Get("language", |cx| cx.new_string(cx.view().region().locale())),
