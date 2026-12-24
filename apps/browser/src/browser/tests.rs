@@ -34,8 +34,10 @@ fn browser() -> Browser {
 
 fn draw(browser: &mut Browser) {
     let (width, height) = (browser.size.0 * browser.scale, browser.size.1 * browser.scale);
-    let mut pixels = vec![0; width as usize * height as usize * 4];
-    browser.draw(&mut pixels, width as u32, height as u32);
+    let size = (width as u32, height as u32);
+    let mut canvas = spook_compositor::Software::default();
+    canvas.start(size);
+    browser.draw(&mut canvas, size);
 }
 
 /// Takes in news until something is so.
@@ -553,21 +555,22 @@ fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &
             browser.resize(*width, *height, *scale, BAR);
             browser.menu = menu;
             let (w, h) = ((width * scale) as u32, (height * scale) as u32);
-            let mut pixels = vec![0; w as usize * h as usize * 4];
+            let mut canvas = spook_compositor::Software::default();
+            canvas.start((w, h));
             browser.await_frame();
             // Frames only follow once the window has used the last one.
             for _ in 0..3 {
-                browser.draw(&mut pixels, w, h);
+                browser.draw(&mut canvas, (w, h));
                 let end = Instant::now() + Duration::from_millis(40);
                 until(browser, |_| Instant::now() > end);
             }
-            browser.draw(&mut pixels, w, h);
+            browser.draw(&mut canvas, (w, h));
             let theme = if theme.is_dark() { "dark" } else { "light" };
             let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
             let file = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
             let mut encoder = png::Encoder::new(file, w, h);
             encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+            encoder.write_header().unwrap().write_image_data(canvas.pixels()).unwrap();
         }
     }
 }

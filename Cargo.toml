@@ -16,6 +16,7 @@ spook-html = { path = "crates/html" }
 spook-css = { path = "crates/css" }
 spook-text = { path = "crates/text" }
 spook-layout = { path = "crates/layout" }
+spook-compositor = { path = "crates/compositor" }
 spook-graphics = { path = "crates/graphics" }
 spook-pdf = { path = "crates/pdf" }
 spook-svg = { path = "crates/svg" }
@@ -109,6 +110,7 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 url = { version = "2.5", features = ["serde"] }
 wast = "264"
+wgpu = { version = "31.0.1", default-features = false, features = ["metal", "std", "vulkan", "wgsl"] }
 winit = "0.30"
 
 [workspace.lints.rust]

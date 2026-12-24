@@ -3,7 +3,6 @@
 use crate::bookmarks::BookmarkId;
 use crate::commands::{Command, Shortcut};
 use crate::downloads::{Downloads, Status};
-use crate::draw::{Canvas, Corners};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
@@ -22,6 +21,7 @@ use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
+use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::{
     Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
     Visit, source_of,
@@ -361,12 +361,13 @@ pub struct Browser {
     stops: Stops,
     /// The page as it was drawn last.
     frame: Option<Frame>,
+    /// How many there were.
+    frames: u64,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
     spent: Vec<Vec<u8>>,
     /// What is behind it all, and what it was drawn for.
-    base: Vec<u8>,
-    based_on: Option<([u32; 2], u32, TitleBar, Theme)>,
+    basis: (u64, Option<Basis>),
 
     mouse: (f32, f32),
     is_over_page: bool,
@@ -411,6 +412,9 @@ pub struct Browser {
     pub effects: Vec<Effect>,
 }
 
+/// The size in pixels, the bits of the scale, and what else is behind it all.
+type Basis = ([u32; 2], u32, TitleBar, Theme);
+
 impl Browser {
     pub fn new(shared: Rc<Shared>, space: Rc<Space>, is_private: bool) -> Self {
         let panel = || Panel::new(shared.interface.sibling());
@@ -432,9 +436,9 @@ impl Browser {
             typing: None,
             stops: Stops::default(),
             frame: None,
+            frames: 0,
             spent: Vec::new(),
-            base: Vec::new(),
-            based_on: None,
+            basis: (0, None),
             mouse: (0.0, 0.0),
             is_over_page: false,
             page_cursor: MouseCursor::Default,
@@ -751,6 +755,7 @@ impl Browser {
             frame.asked = old.asked.or(frame.asked);
             self.spent.push(old.pixels);
         }
+        self.frames += 1;
         (self.frame, self.is_stale) = (Some(frame), true);
     }
 
@@ -1531,8 +1536,8 @@ impl Browser {
         }
     }
 
-    /// Draws the window as tightly packed RGBA.
-    pub fn draw(&mut self, pixels: &mut [u8], width: u32, height: u32) {
+    /// Draws the window, which has this many pixels.
+    pub fn draw(&mut self, canvas: &mut dyn Canvas, (width, height): (u32, u32)) {
         self.return_spent();
         self.await_frame();
         self.notice.take_if(|(_, end)| *end <= Instant::now());
@@ -1541,47 +1546,44 @@ impl Browser {
         self.is_stale = false;
         self.asked = self.question_id();
         let scale = self.scale;
-        let mut canvas = Canvas { pixels, width: width as usize, height: height as usize };
         let top = self.title_bar.height;
         let pane = [MARGIN, top, self.size.0 - 2.0 * MARGIN, self.size.1 - top - MARGIN].map(|n| n * scale);
-        let shadow = |canvas: &mut Canvas, theme: Theme, rows| {
+        let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
-        let basis = ([width, height], scale.to_bits(), self.title_bar, self.theme);
-        if self.based_on != Some(basis) {
-            self.based_on = Some(basis);
-            self.base.resize(canvas.pixels.len(), 0);
-            let mut base = Canvas { pixels: &mut self.base, ..canvas };
-            let [red, green, blue] = self.theme.chrome();
-            base.pixels.as_chunks_mut::<4>().0.fill([red, green, blue, 255]);
-            shadow(&mut base, self.theme, 0..height as usize);
-            base.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
-            canvas = Canvas { pixels: canvas.pixels, ..base };
+        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme));
+        if self.basis.1 != basis {
+            self.basis = (self.basis.0 + 1, basis);
         }
-        canvas.pixels.copy_from_slice(&self.base);
+        if canvas.begin(self.basis.0) {
+            canvas.fill([0.0, 0.0, width as f32, height as f32], self.theme.chrome());
+            shadow(canvas, self.theme, 0..height as usize);
+            canvas.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
+            canvas.based();
+        }
 
-        self.draw_strip(&mut canvas);
-        shadow(&mut canvas, self.theme, 0..(top * scale) as usize);
-        self.draw_header(&mut canvas);
-        self.draw_bar(&mut canvas);
-        self.draw_page(&mut canvas);
-        self.draw_overlays(&mut canvas);
+        self.draw_strip(canvas);
+        shadow(canvas, self.theme, 0..(top * scale) as usize);
+        self.draw_header(canvas);
+        self.draw_bar(canvas);
+        self.draw_page(canvas);
+        self.draw_overlays(canvas);
         if let Some((mut menu, mut panel)) = self.menu.take() {
             panel.set(menu.html(self.theme), self.menu_rect(&menu), scale);
             if let Some(place) = menu.chosen_place().filter(|_| std::mem::take(&mut menu.is_moved)) {
                 panel.reveal(place);
             }
-            self.draw_floating(&mut canvas, &mut panel);
+            self.draw_floating(canvas, &mut panel);
             self.menu = Some((menu, panel));
         }
     }
 
     /// Draws a panel that is over the others.
-    fn draw_floating(&self, canvas: &mut Canvas, panel: &mut Panel) {
+    fn draw_floating(&self, canvas: &mut dyn Canvas, panel: &mut Panel) {
         let (rect, scale) = (panel.rect, self.scale);
         let around = [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0].map(|n| n * scale);
         let strength = if self.theme.is_dark() { 0.45 } else { 0.16 };
-        canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..canvas.height);
+        canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..usize::MAX);
         canvas.frame(around, 11.0 * scale, scale, self.theme.border(), self.theme.pane());
         panel.draw(canvas, Corners::all(10.0 * scale));
     }
@@ -1702,7 +1704,7 @@ impl Browser {
         Html { down, typing: self.typed(), ..Html::default() }
     }
 
-    fn draw_overlays(&mut self, canvas: &mut Canvas) {
+    fn draw_overlays(&mut self, canvas: &mut dyn Canvas) {
         let mut old = std::mem::take(&mut self.overlays);
         for (kind, html, rect) in self.wanted_overlays() {
             let known = old.iter().position(|(other, _)| *other == kind).map(|at| old.swap_remove(at).1);
@@ -1713,7 +1715,7 @@ impl Browser {
         }
     }
 
-    fn draw_strip(&mut self, canvas: &mut Canvas) {
+    fn draw_strip(&mut self, canvas: &mut dyn Canvas) {
         let places = self.places();
         let dragged = self.dragged();
         if dragged.is_none() && !self.strip.contains(self.mouse.0, self.mouse.1) {
@@ -1749,7 +1751,7 @@ impl Browser {
         }
     }
 
-    fn draw_header(&mut self, canvas: &mut Canvas) {
+    fn draw_header(&mut self, canvas: &mut dyn Canvas) {
         let width = self.pane_width();
         let is_kept =
             self.tabs.active().url().is_some_and(|url| self.space.bookmarks.borrow().of(url).is_some());
@@ -1826,7 +1828,7 @@ impl Browser {
         }
     }
 
-    fn draw_bar(&mut self, canvas: &mut Canvas) {
+    fn draw_bar(&mut self, canvas: &mut dyn Canvas) {
         if self.has_bar() {
             let mut html = self.new_html();
             crate::ui::library::bar(&mut html, self.theme, &self.space.bookmarks.borrow());
@@ -1857,7 +1859,7 @@ impl Browser {
         text.map(|text| Html { text, ..Html::default() })
     }
 
-    fn draw_page(&mut self, canvas: &mut Canvas) {
+    fn draw_page(&mut self, canvas: &mut dyn Canvas) {
         let rect = self.page_rect();
         let scale = self.scale;
         let corners = Corners { top: 0.0, bottom: (RADIUS - BORDER) * scale };
@@ -1869,7 +1871,8 @@ impl Browser {
         {
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            canvas.put(&frame.pixels, size, [rect[0] * scale, rect[1] * scale], part, corners);
+            let picture = Picture { id: self.id, version: self.frames, size, pixels: &frame.pixels };
+            canvas.put(picture, [rect[0] * scale, rect[1] * scale], part, corners);
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
             let text = without_scheme(link);

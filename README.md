@@ -83,9 +83,10 @@ reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cm
 | `js` | JavaScript engine | |
 | `wasm` | WebAssembly engine | |
 | `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |
-| `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` |
+| `compositor` | Windows put together from pictures, with the graphics card or without | |
+| `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` and `compositor` |
 
-`apps/` may only use `engine` and `pdf`. Each crate lists what it does not support yet at the top of its `lib.rs`.
+`apps/` may only use `engine`, `pdf` and `compositor`. Each crate lists what it does not support yet at the top of its `lib.rs`.
 
 The browser keeps cookies and site data in the system's directory for application data, such as
 `~/Library/Application Support/Spook` on macOS. `SPOOK_PROFILE` names another directory.

@@ -6,6 +6,7 @@ use crate::commands::Command;
 use crate::downloads::Status;
 use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
+use crate::output::{Output, Outputs};
 use crate::pages::{LINE, News, Order, SpaceId, TabId, Whose};
 use crate::platform::{self, Request, title_bar};
 use crate::printing;
@@ -64,7 +65,7 @@ pub enum Purpose {
 }
 
 pub struct App {
-    context: softbuffer::Context<OwnedDisplayHandle>,
+    outputs: Outputs,
     proxy: EventLoopProxy<Wake>,
     shared: Rc<Shared>,
     has_news: Arc<AtomicBool>,
@@ -84,10 +85,9 @@ pub struct App {
 }
 
 struct Window {
-    window: Rc<window::Window>,
-    surface: softbuffer::Surface<OwnedDisplayHandle, Rc<window::Window>>,
+    window: Arc<window::Window>,
+    output: Output,
     browser: Browser,
-    pixels: Vec<u8>,
     cursor: Option<MouseCursor>,
     title: String,
     frames: Frames,
@@ -115,7 +115,7 @@ impl App {
         // This only fails once the event loop is gone.
         let link = Link::new(move |ask| _ = asks.send_event(Wake::Ask(ask)));
         Ok(Self {
-            context: softbuffer::Context::new(display)?,
+            outputs: Outputs::new(display)?,
             proxy,
             shared,
             has_news,
@@ -175,7 +175,7 @@ impl App {
                 attributes = attributes.with_position(LogicalPosition::new(x, y));
             }
         }
-        let window = Rc::new(event_loop.create_window(attributes)?);
+        let window = Arc::new(event_loop.create_window(attributes)?);
         title_bar::install(&window);
         window.set_ime_allowed(true);
         let mut browser = Browser::new(self.shared.clone(), space, is_private);
@@ -196,12 +196,11 @@ impl App {
             }
             None => browser.new_tab(),
         }
-        let surface = softbuffer::Surface::new(&self.context, window.clone())?;
+        let output = self.outputs.open(&window, &self.shared.settings.borrow())?;
         let mut window = Window {
             window,
-            surface,
+            output,
             browser,
-            pixels: Vec::new(),
             cursor: None,
             title: String::new(),
             frames: Frames::new(Arc::default()),
@@ -723,16 +722,13 @@ impl Window {
             return Ok(());
         };
         let start = Instant::now();
-        self.pixels.resize(size.width as usize * size.height as usize * 4, 0);
-        self.browser.draw(&mut self.pixels, size.width, size.height);
-        self.surface.resize(width, height)?;
-        let mut buffer = self.surface.buffer_mut()?;
-        for (to, [r, g, b, _]) in buffer.iter_mut().zip(self.pixels.as_chunks::<4>().0) {
-            *to = u32::from_be_bytes([0, *r, *g, *b]);
-        }
-        self.window.pre_present_notify();
-        buffer.present()?;
-        crate::trace::shown(self.browser.answered());
+        let browser = &mut self.browser;
+        self.output.draw(&self.window, (width, height), |canvas| {
+            browser.draw(canvas, (size.width, size.height));
+            let asked = browser.answered();
+            move || crate::trace::shown(asked)
+        })?;
+        crate::trace::put_together(start);
         self.frames.drawn(start);
         Ok(())
     }
@@ -903,12 +899,15 @@ impl ApplicationHandler<Wake> for App {
                 browser.go_on();
             }
             WindowEvent::RedrawRequested => {
-                if let Err(error) = window.draw() {
+                let checked = self.outputs.check(&mut window.output, &window.window);
+                if let Err(error) = checked.and_then(|()| window.draw()) {
                     self.error = Some(error);
                     event_loop.exit();
                 }
                 return;
             }
+            // What was drawn while nobody could see it was not kept.
+            WindowEvent::Occluded(false) => window.frames.changed(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
                 return;
