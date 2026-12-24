@@ -3,8 +3,8 @@
 use super::{attr, collection, mutation, names, parent_node, shadow};
 use crate::html::trusted_types;
 use crate::webidl::Member::{Attr, Get, Handler, Method, Reflect};
-use crate::webidl::Reflect::{Elements, NullableStr, Str};
-use crate::webidl::{self, Cx, Interface, interface};
+use crate::webidl::Reflect::Str;
+use crate::webidl::{Cx, Interface, interface};
 use spook_css::SelectorTree;
 use spook_dom::{Attribute, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
@@ -191,57 +191,9 @@ pub const ELEMENT: Interface = interface("Element")
         }),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),
-        // ARIA
-        Reflect("role", "role", NullableStr),
-        Reflect("ariaAtomic", "aria-atomic", NullableStr),
-        Reflect("ariaAutoComplete", "aria-autocomplete", NullableStr),
-        Reflect("ariaBusy", "aria-busy", NullableStr),
-        Reflect("ariaChecked", "aria-checked", NullableStr),
-        Reflect("ariaColCount", "aria-colcount", NullableStr),
-        Reflect("ariaColIndex", "aria-colindex", NullableStr),
-        Reflect("ariaColSpan", "aria-colspan", NullableStr),
-        Reflect("ariaActiveDescendantElement", "aria-activedescendant", webidl::Reflect::Element),
-        Reflect("ariaActionsElements", "aria-actions", Elements),
-        Reflect("ariaControlsElements", "aria-controls", Elements),
-        Reflect("ariaDescribedByElements", "aria-describedby", Elements),
-        Reflect("ariaDetailsElements", "aria-details", Elements),
-        Reflect("ariaErrorMessageElements", "aria-errormessage", Elements),
-        Reflect("ariaFlowToElements", "aria-flowto", Elements),
-        Reflect("ariaLabelledByElements", "aria-labelledby", Elements),
-        Reflect("ariaOwnsElements", "aria-owns", Elements),
-        Reflect("ariaCurrent", "aria-current", NullableStr),
-        Reflect("ariaDescription", "aria-description", NullableStr),
-        Reflect("ariaDisabled", "aria-disabled", NullableStr),
-        Reflect("ariaExpanded", "aria-expanded", NullableStr),
-        Reflect("ariaHasPopup", "aria-haspopup", NullableStr),
-        Reflect("ariaHidden", "aria-hidden", NullableStr),
-        Reflect("ariaInvalid", "aria-invalid", NullableStr),
-        Reflect("ariaKeyShortcuts", "aria-keyshortcuts", NullableStr),
-        Reflect("ariaLabel", "aria-label", NullableStr),
-        Reflect("ariaLevel", "aria-level", NullableStr),
-        Reflect("ariaLive", "aria-live", NullableStr),
-        Reflect("ariaModal", "aria-modal", NullableStr),
-        Reflect("ariaMultiLine", "aria-multiline", NullableStr),
-        Reflect("ariaMultiSelectable", "aria-multiselectable", NullableStr),
-        Reflect("ariaOrientation", "aria-orientation", NullableStr),
-        Reflect("ariaPlaceholder", "aria-placeholder", NullableStr),
-        Reflect("ariaPosInSet", "aria-posinset", NullableStr),
-        Reflect("ariaPressed", "aria-pressed", NullableStr),
-        Reflect("ariaReadOnly", "aria-readonly", NullableStr),
-        Reflect("ariaRequired", "aria-required", NullableStr),
-        Reflect("ariaRoleDescription", "aria-roledescription", NullableStr),
-        Reflect("ariaRowCount", "aria-rowcount", NullableStr),
-        Reflect("ariaRowIndex", "aria-rowindex", NullableStr),
-        Reflect("ariaRowSpan", "aria-rowspan", NullableStr),
-        Reflect("ariaSelected", "aria-selected", NullableStr),
-        Reflect("ariaSetSize", "aria-setsize", NullableStr),
-        Reflect("ariaSort", "aria-sort", NullableStr),
-        Reflect("ariaValueMax", "aria-valuemax", NullableStr),
-        Reflect("ariaValueMin", "aria-valuemin", NullableStr),
-        Reflect("ariaValueNow", "aria-valuenow", NullableStr),
-        Reflect("ariaValueText", "aria-valuetext", NullableStr),
     ])
     .mixins(&[
+        super::aria::ARIA,
         parent_node::PARENT_NODE,
         parent_node::CHILD_NODE,
         parent_node::SIBLINGS,

@@ -202,6 +202,18 @@ impl Browser {
         Some((typing.field, typed))
     }
 
+    /// Puts text in place of all that is in the field.
+    pub(super) fn replace_typed(&mut self, text: &str) {
+        let Some(typing) = &mut self.typing else { return };
+        typing.edit.select_all();
+        if text.is_empty() {
+            typing.edit.delete(Step::Left);
+        } else {
+            typing.edit.insert(text);
+        }
+        self.text_changed(false);
+    }
+
     /// Takes in that the text changed. `completes` is for what was added at the
     /// end, as opposed to deleted.
     pub(super) fn text_changed(&mut self, completes: bool) {

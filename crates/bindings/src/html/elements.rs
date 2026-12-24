@@ -623,7 +623,7 @@ fn corner(cx: &mut Cx, read: fn(Rect) -> f64) -> JsResult {
     Ok(place.map_or(0.0, read).into())
 }
 
-fn set_number(cx: &mut Cx, attribute: &str) -> JsResult {
+fn set_number(cx: &mut Cx, attribute: &'static str) -> JsResult {
     super::reflect::set(cx, attribute, ULong(0))
 }
 

@@ -1,7 +1,8 @@
 //! <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflecting-content-attributes-in-idl-attributes>
 
-use crate::dom::mutation;
+use crate::dom::{aria, mutation};
 use crate::webidl::{Cx, Reflect};
+use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, PropertyKey, Value};
 use std::cell::RefCell;
@@ -52,6 +53,7 @@ pub struct Linked {
     given: RefCell<HashMap<(NodeId, String), Vec<NodeId>>>,
     /// What scripts last got for those with several elements.
     seen: RefCell<HashMap<(NodeId, &'static str), Vec<NodeId>>>,
+    pub defaults: aria::Defaults,
 }
 
 impl Linked {
@@ -59,6 +61,7 @@ impl Linked {
     pub fn sweep(&self, document: &Document) {
         self.given.borrow_mut().retain(|(node, _), _| document.data(*node).is_some());
         self.seen.borrow_mut().retain(|(node, _), _| document.data(*node).is_some());
+        self.defaults.sweep(document);
     }
 }
 
@@ -72,9 +75,9 @@ pub fn attribute_changed(cx: &Cx, node: NodeId, attribute: &str) {
 
 /// The elements that an attribute is for, if it is there:
 /// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#attr-associated-elements>
-fn elements(cx: &Cx, node: NodeId, attribute: &str, has_several: bool) -> Option<Vec<NodeId>> {
-    let document = cx.world.document.borrow();
-    let given = cx.world.linked.given.borrow();
+fn elements(world: &World, node: NodeId, attribute: &str, has_several: bool) -> Option<Vec<NodeId>> {
+    let document = world.document.borrow();
+    let given = world.linked.given.borrow();
     if let Some(given) = given.get(&(node, attribute.to_owned())) {
         // They can be in the same tree or in one around it.
         let is_known = |n: &NodeId| {
@@ -92,22 +95,34 @@ fn elements(cx: &Cx, node: NodeId, attribute: &str, has_several: bool) -> Option
     })
 }
 
+/// The elements that an attribute names or a script gave for it, if it is there.
+pub fn linked(world: &World, node: NodeId, attribute: &str) -> Option<Vec<NodeId>> {
+    let own = elements(world, node, attribute, attribute != "aria-activedescendant");
+    own.or_else(|| world.linked.defaults.elements(node, attribute))
+}
+
 /// The element that an attribute names or a script gave for it.
 pub fn element(cx: &Cx, node: NodeId, attribute: &str) -> Option<NodeId> {
-    elements(cx, node, attribute, false)?.first().copied()
+    elements(&cx.world, node, attribute, false)?.first().copied()
 }
 
 /// A frozen array, the same one until its elements change.
 fn element_array(cx: &mut Cx, node: NodeId, attribute: &'static str) -> JsResult {
-    let Some(found) = elements(cx, node, attribute, true) else { return Ok(Value::Null) };
+    let Some(found) = elements(&cx.world, node, attribute, true) else { return Ok(Value::Null) };
     let last = cx.world.linked.seen.borrow_mut().insert((node, attribute), found.clone());
     if last.as_ref() != Some(&found) {
-        let values = found.into_iter().map(|n| cx.wrap(n)).collect::<JsResult<Vec<_>>>()?;
-        let array = cx.vm.new_array(values);
-        cx.freeze(array)?;
-        cx.set_cached(attribute, array.into());
+        let array = array_of(cx, &found)?;
+        cx.set_cached(attribute, array);
     }
     cx.cached(attribute, |_| Ok(Value::Null))
+}
+
+/// A frozen array of elements.
+pub fn array_of(cx: &mut Cx, elements: &[NodeId]) -> JsResult {
+    let values = elements.iter().map(|n| cx.wrap(*n)).collect::<JsResult<Vec<_>>>()?;
+    let array = cx.vm.new_array(values);
+    cx.freeze(array)?;
+    Ok(array.into())
 }
 
 /// A frozen array of texts, the same one until they change.
@@ -142,7 +157,7 @@ fn unsigned(text: Option<&str>) -> Option<u32> {
 }
 
 pub fn get(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
-    let node = cx.this_node()?;
+    let Some(node) = cx.node_of(cx.this) else { return aria::get(cx, attribute, kind) };
     match kind {
         Reflect::Element => {
             let element = element(cx, node, attribute);
@@ -196,8 +211,18 @@ fn element_from(cx: &mut Cx, value: Value) -> JsResult<NodeId> {
     }
 }
 
-pub fn set(cx: &mut Cx, attribute: &str, kind: Reflect) -> JsResult {
-    let node = cx.this_node()?;
+/// The elements that a script gives for an attribute, or `None` to remove it.
+pub fn elements_from(cx: &mut Cx, kind: Reflect) -> JsResult<Option<Vec<NodeId>>> {
+    let value = cx.arg(0);
+    if value.is_nullish() {
+        return Ok(None);
+    }
+    let values = if matches!(kind, Reflect::Element) { vec![value] } else { cx.vm.values_of(value)? };
+    values.into_iter().map(|value| element_from(cx, value)).collect::<JsResult<_>>().map(Some)
+}
+
+pub fn set(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
+    let Some(node) = cx.node_of(cx.this) else { return aria::set(cx, attribute, kind) };
     let text = match kind {
         Reflect::Str | Reflect::Url | Reflect::Enum(..) => cx.string(0)?,
         Reflect::NullableStr | Reflect::NullableEnum(..) => match cx.nullable_string(0)? {
@@ -215,22 +240,8 @@ pub fn set(cx: &mut Cx, attribute: &str, kind: Reflect) -> JsResult {
             }
             return Ok(Value::Undefined);
         }
-        Reflect::Element => {
-            let element = match cx.arg(0) {
-                value if value.is_nullish() => None,
-                value => Some(vec![element_from(cx, value)?]),
-            };
-            set_elements(cx, node, attribute, element);
-            return Ok(Value::Undefined);
-        }
-        Reflect::Elements => {
-            let elements = match cx.arg(0) {
-                value if value.is_nullish() => None,
-                value => {
-                    let values = cx.vm.values_of(value)?;
-                    Some(values.into_iter().map(|v| element_from(cx, v)).collect::<JsResult<_>>()?)
-                }
-            };
+        Reflect::Element | Reflect::Elements => {
+            let elements = elements_from(cx, kind)?;
             set_elements(cx, node, attribute, elements);
             return Ok(Value::Undefined);
         }

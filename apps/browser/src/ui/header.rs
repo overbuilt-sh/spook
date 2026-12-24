@@ -91,7 +91,7 @@ pub fn html(look: &Look) -> String {
     let focused = if typing.is_some() { " focused" } else { "" };
     let _ = write!(
         html,
-        "<div class='row field{focused}' id=address role=textbox aria-label=Address \
+        "<div class='row field{focused}' id=address role=textbox tabindex=0 aria-readonly=false aria-label=Address \
          style='left:{x}px;width:{wide}px'>"
     );
     match typing {

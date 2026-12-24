@@ -511,19 +511,21 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     }
 }
 
-pub const INTERNALS: Interface = interface("ElementInternals").members(&[
-    Get("shadowRoot", |cx| {
-        let owner = cx.state::<crate::dom::collection::Owner>()?.0;
-        let root = cx.node_of(owner).and_then(|n| cx.world.document.borrow().shadow_root(n));
-        cx.wrap_opt(root)
-    }),
-    Method("setFormValue", 1, |_| Ok(Value::Undefined)),
-    Method("setValidity", 0, |_| Ok(Value::Undefined)),
-    Get("willValidate", |_| Ok(Value::TRUE)),
-    Get("validationMessage", |cx| cx.new_string("")),
-    Method("checkValidity", 0, |_| Ok(Value::TRUE)),
-    Method("reportValidity", 0, |_| Ok(Value::TRUE)),
-]);
+pub const INTERNALS: Interface = interface("ElementInternals")
+    .members(&[
+        Get("shadowRoot", |cx| {
+            let owner = cx.state::<crate::dom::collection::Owner>()?.0;
+            let root = cx.node_of(owner).and_then(|n| cx.world.document.borrow().shadow_root(n));
+            cx.wrap_opt(root)
+        }),
+        Method("setFormValue", 1, |_| Ok(Value::Undefined)),
+        Method("setValidity", 0, |_| Ok(Value::Undefined)),
+        Get("willValidate", |_| Ok(Value::TRUE)),
+        Get("validationMessage", |cx| cx.new_string("")),
+        Method("checkValidity", 0, |_| Ok(Value::TRUE)),
+        Method("reportValidity", 0, |_| Ok(Value::TRUE)),
+    ])
+    .mixins(&[crate::dom::aria::ARIA]);
 
 /// `element.attachInternals()`
 pub fn attach_internals(cx: &mut Cx) -> JsResult {

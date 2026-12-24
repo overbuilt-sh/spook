@@ -184,6 +184,8 @@ pub struct View {
     unit_changes: Cell<u64>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
+    /// What screen readers know of the document, once there are any.
+    pub accessible: RefCell<spook_accessibility::Tree>,
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -328,6 +330,7 @@ impl View {
             unit_changes: Cell::new(0),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
+            accessible: RefCell::default(),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -381,11 +384,11 @@ impl View {
 
     // Documents inside of this one.
 
-    fn children(&self) -> Vec<Rc<Self>> {
+    pub fn children(&self) -> Vec<Rc<Self>> {
         self.children.borrow().iter().filter_map(|(_, view)| view.upgrade()).collect()
     }
 
-    fn child(&self, container: NodeId) -> Option<Rc<Self>> {
+    pub fn child(&self, container: NodeId) -> Option<Rc<Self>> {
         self.children.borrow().iter().find(|(node, _)| *node == Some(container))?.1.upgrade()
     }
 
@@ -824,6 +827,11 @@ impl View {
             pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
         web_fonts.start();
+    }
+
+    /// Calls `run` with the styles as they were last worked out.
+    pub fn with_styled<T>(&self, run: impl FnOnce(&StyleMap, &CounterStyles) -> T) -> T {
+        run(self.styles.borrow().map(), &self.counter_styles.borrow())
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {

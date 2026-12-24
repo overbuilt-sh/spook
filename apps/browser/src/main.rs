@@ -1,5 +1,6 @@
 //! `spook-browser [address or file]...`
 
+mod accessible;
 mod app;
 mod bookmarks;
 mod browser;

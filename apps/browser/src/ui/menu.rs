@@ -120,7 +120,7 @@ impl Menu {
             .label{flex:1}\
             .name{color:var(--dim);font-size:12px;font-weight:600}\
             .between{height:1px;margin:4px 10px;background:var(--line)}";
-        let mut html = theme.head(STYLE) + "<div class=menu role=menu>";
+        let mut html = theme.head(STYLE) + "<div class=menu id=items role=menu>";
         for (index, item) in self.items.iter().enumerate() {
             let (label, command, is_enabled) = match item {
                 Item::Entry { label, command, is_enabled } => (label, command, is_enabled),
@@ -145,9 +145,11 @@ impl Menu {
             let keys = Shortcut::of(command).map(|shortcut| shortcut.to_string()).unwrap_or_default();
             let _ = write!(
                 html,
-                "<div class='row item{class}' id=item-{index} role=menuitem aria-disabled={}>\
-                 <div class='label cut'>{}</div><div class=keys>{}</div></div>",
+                "<div class='row item{class}' id=item-{index} role=menuitem aria-disabled={} \
+                 aria-keyshortcuts='{}'>\
+                 <div class='label cut'>{}</div><div class=keys aria-hidden=true>{}</div></div>",
                 !is_enabled,
+                escape(&keys),
                 escape(label),
                 escape(&keys)
             );

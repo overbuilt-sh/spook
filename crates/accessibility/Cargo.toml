@@ -1,0 +1,19 @@
+[package]
+name = "spook-accessibility"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "What a page means to those who do not see it: roles, names and states"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+spook-css.workspace = true
+spook-dom.workspace = true
+spook-layout.workspace = true
+
+[dev-dependencies]
+spook-html.workspace = true
