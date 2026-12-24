@@ -50,6 +50,7 @@ pub mod policy;
 pub mod reflect;
 pub mod refresh;
 pub mod reporting;
+pub mod scheduler;
 pub mod script;
 pub mod speculation;
 pub mod storage;

@@ -162,6 +162,8 @@ pub struct Vm {
     /// Realms that the host comes back to.
     pub(crate) outer_realms: Vec<u32>,
     pub(crate) jobs: VecDeque<Job>,
+    /// What the running script belongs to.
+    pub(crate) origin: Value,
     pub(crate) modules: module::Modules,
     /// Values the host holds on to.
     pub(crate) persistent: Vec<Option<Value>>,
@@ -217,6 +219,7 @@ impl Vm {
             caller: 0,
             outer_realms: Vec::new(),
             jobs: VecDeque::new(),
+            origin: Value::Undefined,
             modules: module::Modules::default(),
             persistent: Vec::new(),
             free_persistent: Vec::new(),
@@ -406,6 +409,7 @@ impl Vm {
             realms,
             realm: current,
             outer_realms,
+            origin,
             jobs,
             modules,
             persistent,
@@ -426,6 +430,7 @@ impl Vm {
                 modules.trace(index as u32, m);
             }
             jobs.iter().for_each(|j| j.trace(m));
+            m.value(*origin);
             persistent.iter().flatten().for_each(|v| m.value(*v));
             rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
             waiters.iter().for_each(|w| m.object(w.promise));

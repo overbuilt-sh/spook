@@ -31,6 +31,8 @@ pub(crate) enum Job {
         capability: Capability,
         error: Option<Value>,
     },
+    /// One that belongs to something the host wants to know then.
+    From(Value, Box<Job>),
 }
 
 impl Trace for Job {
@@ -52,6 +54,10 @@ impl Trace for Job {
             Self::Import { capability, error, .. } => {
                 capability.trace(m);
                 error.iter().for_each(|e| m.value(*e));
+            }
+            Self::From(origin, job) => {
+                m.value(*origin);
+                job.trace(m);
             }
         }
     }
@@ -110,7 +116,7 @@ impl Vm {
         }
         match self.get(object, self.names.then) {
             Ok(then) if self.is_callable(then) => {
-                self.jobs.push_back(Job::ResolveThenable { promise: id, thenable: value, then });
+                self.queue(Job::ResolveThenable { promise: id, thenable: value, then });
             }
             Ok(_) => self.settle(id, PromiseState::Fulfilled, value),
             Err(Error::Exception(error)) => self.reject_promise(id, error),
@@ -170,8 +176,17 @@ impl Vm {
         self.to_object(capability.promise)
     }
 
+    /// Queues a job that belongs to what the running script belongs to.
+    pub(crate) fn queue(&mut self, job: Job) {
+        let origin = self.origin;
+        self.jobs.push_back(if origin.is_undefined() { job } else { Job::From(origin, Box::new(job)) });
+    }
+
     /// `PerformPromiseThen`
     pub(crate) fn add_reaction(&mut self, id: ObjectId, reaction: Reaction) {
+        let origin = self.origin;
+        let reaction =
+            if origin.is_undefined() { reaction } else { Reaction::From(Box::new((origin, reaction))) };
         let Some(promise) = self.promise(id) else { return };
         let (state, argument) = (promise.state, promise.result);
         let was_handled = std::mem::replace(&mut promise.is_handled, true);
@@ -227,8 +242,25 @@ impl Vm {
             self.safe_point()?;
         }
         let Some(job) = self.jobs.pop_front() else { return Ok(()) };
+        let (origin, job) = match job {
+            Job::From(origin, job) => (origin, *job),
+            Job::Reaction { reaction: Reaction::From(inner), state, argument } => {
+                let (origin, reaction) = *inner;
+                (origin, Job::Reaction { reaction, state, argument })
+            }
+            job => (Value::Undefined, job),
+        };
+        self.origin = origin;
+        let result = self.do_job(job);
+        self.origin = Value::Undefined;
+        result
+    }
+
+    fn do_job(&mut self, job: Job) -> JsResult<()> {
         // The job is no longer in the queue, so keep what it needs.
         match job {
+            // These were opened.
+            Job::From(..) | Job::Reaction { reaction: Reaction::From(_), .. } => {}
             Job::Reaction { reaction: Reaction::Await(coroutine), state, argument } => {
                 self.keep(coroutine.into());
                 self.keep(argument);
