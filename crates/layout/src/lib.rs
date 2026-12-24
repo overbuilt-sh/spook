@@ -35,6 +35,7 @@ pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
     Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
 };
+pub use generated::{Part, Spoken, spoken};
 pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
 pub use reuse::{Boxes, Pending};

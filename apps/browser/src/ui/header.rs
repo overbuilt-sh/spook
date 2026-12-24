@@ -2,6 +2,7 @@
 
 use super::{Button, Theme, Typed, escape, icon, icons};
 use crate::tabs::{Tab, name_of};
+use std::borrow::Cow;
 use std::fmt::Write;
 
 pub const HEIGHT: f32 = 42.0;
@@ -10,6 +11,11 @@ const WIDEST: f32 = 560.0;
 const SIDE: f32 = 108.0;
 const PADDING: f32 = 14.0;
 pub const FONT_SIZE: f32 = 13.0;
+/// The most room that things next to the name of the site take.
+const STAR: f32 = 30.0;
+const BLOCKED: f32 = 110.0;
+const ZOOM: f32 = 60.0;
+const SIGN: f32 = 80.0;
 
 /// Where the field is, from the left of the header, and how wide.
 pub fn field(width: f32) -> (f32, f32) {
@@ -61,6 +67,8 @@ pub struct Look<'a> {
     pub is_kept: bool,
     /// How far the downloads are, if there are any: from 0 to 1, or done.
     pub downloads: Option<Option<f32>>,
+    /// How wide a text is in the field.
+    pub measure: &'a dyn Fn(&str) -> f32,
 }
 
 pub fn html(look: &Look) -> String {
@@ -89,7 +97,7 @@ pub fn html(look: &Look) -> String {
     match typing {
         Some(typed) => typed.write(&mut html, "Search or type an address"),
         None => {
-            write_site(&mut html, tab);
+            write_site(&mut html, look);
             write_tools(&mut html, look);
         }
     }
@@ -132,12 +140,13 @@ fn write_tools(html: &mut String, Look { tab, zoom, is_kept, .. }: &Look) {
 
 /// The site and whether the connection to it is secure. The rest of the address
 /// only shows while editing, as it could pretend to be another site.
-fn write_site(html: &mut String, tab: &Tab) {
+fn write_site(html: &mut String, look: &Look) {
+    let tab = look.tab;
     let Some(url) = tab.url() else {
         *html += "<div class=hint>Search or type an address</div>";
         return;
     };
-    let is_secure = tab.state.failure.is_none() && !tab.is_broken;
+    let is_secure = tab.is_there() && tab.state.failure.is_none() && !tab.is_broken;
     match url.scheme() {
         "https" if is_secure => {
             let _ = write!(html, "<div class=sign role=img aria-label=Secure>{}</div>", icon(icons::LOCK));
@@ -148,5 +157,20 @@ fn write_site(html: &mut String, tab: &Tab) {
         }
         _ => {}
     }
-    let _ = write!(html, "<div class='name cut'>{}</div>", escape(name_of(url)));
+    let _ = write!(html, "<div class='name cut'>{}</div>", escape(&shortened(name_of(url), look)));
+}
+
+/// A name without its start if there is no room for all of it. Whose site it is
+/// says the end, and the start can be anything, such as the name of another one.
+fn shortened<'a>(name: &'a str, look: &Look) -> Cow<'a, str> {
+    // The name is in the middle, so what is at the end counts twice.
+    let chips =
+        if look.tab.blocked.is_empty() { 0.0 } else { BLOCKED } + if look.zoom == 1.0 { 0.0 } else { ZOOM };
+    let room = field(look.width).1 - 2.0 * (STAR + chips) - SIGN;
+    if (look.measure)(name) <= room {
+        return name.into();
+    }
+    let starts = name.char_indices().skip(1).map(|(at, _)| format!("…{}", &name[at..]));
+    let mut starts = starts.skip_while(|rest| (look.measure)(rest) > room);
+    starts.next().unwrap_or_else(|| "…".to_owned()).into()
 }

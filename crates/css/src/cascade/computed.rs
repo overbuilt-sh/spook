@@ -8,7 +8,7 @@ use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
-use crate::values::content::{ContentItem, GeneratedStyle, Quotes};
+use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
@@ -911,7 +911,8 @@ impl ComputedStyle {
             let mut picture = shape.picture.clone().filter(|picture| matches!(picture, Image::Url(_)))?;
             of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
         });
-        let content = style.generated.content.as_ref().and_then(|items| {
+        let content = style.generated.content.as_ref().and_then(|content| {
+            let items = &content.items;
             let is_image = |item: &ContentItem| matches!(item, ContentItem::Image(_));
             let new = items.iter().filter(|_| items.iter().any(is_image)).map(|item| match item {
                 ContentItem::Image(address) => {
@@ -919,8 +920,9 @@ impl ComputedStyle {
                 }
                 item => item.clone(),
             });
-            let new: Rc<[ContentItem]> = new.collect();
-            (!new.is_empty() && new != *items).then_some(new)
+            let new: Vec<ContentItem> = new.collect();
+            let alternative = content.alternative.clone();
+            (!new.is_empty() && new != *items).then(|| Rc::new(Content { items: new, alternative }))
         });
         if let Some(background) = background {
             self.background = background;

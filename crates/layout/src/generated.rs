@@ -3,8 +3,9 @@
 //! <https://drafts.csswg.org/css-content/>,
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
-use spook_css::content::{CounterReset, GeneratedStyle, Quotes};
-use spook_css::{ComputedStyle, Display, StyleMap};
+use crate::boxes::MAX_DEPTH;
+use spook_css::content::{Content, ContentItem, CounterReset, GeneratedStyle, Quotes};
+use spook_css::{ComputedStyle, CounterStyles, Display, StyleMap};
 use spook_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -383,6 +384,34 @@ impl<'a> Counters<'a> {
         self.counter(&LIST_ITEM.into())
     }
 
+    /// One part of the content of an element or its pseudo-element, unless that
+    /// is a picture.
+    pub fn text(
+        &mut self,
+        item: &ContentItem,
+        node: NodeId,
+        style: &ComputedStyle,
+        names: &CounterStyles,
+    ) -> String {
+        match item {
+            ContentItem::Text(text) => text.to_string(),
+            ContentItem::Attribute(name) => {
+                let element = self.document.element(node);
+                element.and_then(|e| e.attr(&name.to_ascii_lowercase())).unwrap_or("").to_owned()
+            }
+            ContentItem::Counter(name, style) => names.write(style, self.counter(name)),
+            ContentItem::Counters(name, between, style) => {
+                let values = self.counters(name).into_iter();
+                values.map(|value| names.write(style, value)).collect::<Vec<_>>().join(between)
+            }
+            ContentItem::Quote { open, visible } => {
+                let mark = self.quote(*open, style.quotes.as_ref());
+                if *visible { mark.to_string() } else { String::new() }
+            }
+            ContentItem::Image(_) => String::new(),
+        }
+    }
+
     /// Opens or closes a quote, and returns the mark for it.
     pub fn quote(&mut self, open: bool, quotes: Option<&Quotes>) -> Rc<str> {
         self.note_quotes();
@@ -402,6 +431,91 @@ impl<'a> Counters<'a> {
             }
             None if level == 0 => ["“", "”"][side].into(),
             None => ["‘", "’"][side].into(),
+        }
+    }
+}
+
+/// Where a style sheet adds something to an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Marker,
+    Before,
+    After,
+}
+
+/// What style sheets add to elements, as those hear it who do not see it.
+pub type Spoken = HashMap<(NodeId, Part), String>;
+
+/// Finds that for all elements in `root`.
+pub fn spoken(document: &Document, root: NodeId, styles: &StyleMap, names: &CounterStyles) -> Spoken {
+    let mut speaker = Speaker { counters: Counters::new(document, styles), names, found: Spoken::new() };
+    for child in document.children(root) {
+        speaker.element(child);
+    }
+    speaker.found
+}
+
+struct Speaker<'a> {
+    counters: Counters<'a>,
+    names: &'a CounterStyles,
+    found: Spoken,
+}
+
+impl Speaker<'_> {
+    fn element(&mut self, node: NodeId) {
+        let styles = self.counters.styles;
+        let Some(style) = styles.get(&node) else { return };
+        if style.display == Display::None || self.counters.depth > MAX_DEPTH {
+            return;
+        }
+        self.counters.enter(Some(node), style);
+        let parts = style.parts.as_deref();
+        if style.display == Display::ListItem {
+            self.marker(node, style);
+        }
+        let around = self.counters.descend(style.containment(false).style);
+        if let Some(before) = parts.and_then(|parts| parts.before.as_deref()) {
+            self.part(node, Part::Before, before);
+        }
+        for child in self.counters.document.flat_children(node) {
+            self.element(child);
+        }
+        if let Some(after) = parts.and_then(|parts| parts.after.as_deref()) {
+            self.part(node, Part::After, after);
+        }
+        self.counters.ascend(around);
+    }
+
+    fn marker(&mut self, node: NodeId, item: &ComputedStyle) {
+        let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
+        if let Some(own) = own.filter(|own| own.generated.content.is_some()) {
+            self.content(node, Part::Marker, own);
+        } else if item.list_image.is_none() {
+            let text = self.names.marker(&item.list_style, self.counters.list_item());
+            self.found.extend(text.map(|text| ((node, Part::Marker), text)));
+        }
+    }
+
+    fn part(&mut self, node: NodeId, part: Part, style: &ComputedStyle) {
+        if style.display == Display::None || style.generated.content.is_none() {
+            return;
+        }
+        self.counters.enter(None, style);
+        let around = self.counters.descend(style.containment(false).style);
+        self.content(node, part, style);
+        self.counters.ascend(around);
+    }
+
+    fn content(&mut self, node: NodeId, part: Part, style: &ComputedStyle) {
+        let Some(Content { items, alternative }) = style.generated.content.as_deref() else { return };
+        let mut write = |items: &[ContentItem]| -> String {
+            items.iter().map(|item| self.counters.text(item, node, style, self.names)).collect()
+        };
+        // Quotes in what shows count for others.
+        let shown = write(items);
+        let text = alternative.as_deref().map_or(shown, write);
+        if !text.is_empty() {
+            self.found.insert((node, part), text);
         }
     }
 }

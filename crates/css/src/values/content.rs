@@ -25,6 +25,15 @@ pub enum ContentItem {
     },
 }
 
+/// What `content` says, unless that is `normal` or `none`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Content {
+    pub items: Vec<ContentItem>,
+    /// What screen readers get in place of these:
+    /// <https://drafts.csswg.org/css-content/#alt>
+    pub alternative: Option<Vec<ContentItem>>,
+}
+
 /// Counter names and what they are set to or changed by.
 pub type CounterChanges = Rc<[(Rc<str>, i32)]>;
 
@@ -35,7 +44,7 @@ pub type Quotes = Rc<[[Rc<str>; 2]]>;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GeneratedStyle {
     /// `None` is `normal` or `none`.
-    pub content: Option<Rc<[ContentItem]>>,
+    pub content: Option<Rc<Content>>,
     pub reset: Option<CounterResets>,
     pub increment: Option<CounterChanges>,
     pub set: Option<CounterChanges>,
@@ -91,8 +100,9 @@ pub fn url(cursor: &mut Cursor) -> Option<Rc<str>> {
 }
 
 /// A list of parts, or `None` inside for `none` and `normal`.
-pub fn content(mut cursor: Cursor) -> Option<Option<Rc<[ContentItem]>>> {
+pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
     let mut items = Vec::new();
+    let mut alternative = None;
     while !cursor.is_empty() {
         if let Some(address) = url(&mut cursor) {
             items.push(ContentItem::Image(address));
@@ -129,13 +139,22 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<[ContentItem]>>> {
                     _ => return None,
                 }
             }
-            // Alternative text for screen readers.
-            Token::Delim('/') if !items.is_empty() => break,
+            Token::Delim('/') if !items.is_empty() => {
+                cursor.skip_whitespace();
+                let spoken = content(cursor)??;
+                let is_text =
+                    |item: &ContentItem| !matches!(item, ContentItem::Image(_) | ContentItem::Quote { .. });
+                if spoken.alternative.is_some() || !spoken.items.iter().all(is_text) {
+                    return None;
+                }
+                alternative = Some(spoken.items.clone());
+                break;
+            }
             _ => return None,
         });
         cursor.skip_whitespace();
     }
-    (!items.is_empty()).then(|| Some(items.into()))
+    (!items.is_empty()).then(|| Some(Content { items, alternative }.into()))
 }
 
 #[derive(Clone, Debug, PartialEq)]

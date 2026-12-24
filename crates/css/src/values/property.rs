@@ -8,7 +8,7 @@ use super::calc;
 use super::clamp::{self, Continue};
 use super::columns::{self, Break, ColumnFill, ColumnWrap};
 use super::contain::{self, Containment, ContentVisibility};
-use super::content::{self, ContentItem, CounterChanges, CounterResets, Quotes};
+use super::content::{self, Content, CounterChanges, CounterResets, Quotes};
 use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::filter::{self, BlendMode, Filter};
@@ -284,7 +284,7 @@ pub enum Value {
     /// The address of a picture.
     Url(Option<Rc<str>>),
     /// `None` for `normal` and `none`.
-    Content(Option<Rc<[ContentItem]>>),
+    Content(Option<Rc<Content>>),
     /// `None` for `auto`.
     Quotes(Option<Quotes>),
     Counters(CounterChanges),

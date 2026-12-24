@@ -26,7 +26,7 @@ pub struct Look<'a> {
 const STYLE: &str = "\
     body{background:var(--pane)}\
     .sheet{padding:18px 20px 16px}\
-    h1{font-size:14px;line-height:20px;font-weight:650;margin:0 0 6px}\
+    h1{font-size:14px;line-height:20px;font-weight:650;margin:0 0 6px;overflow-wrap:anywhere}\
     p{margin:0 0 6px;color:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere}\
     p.warn{color:var(--warn)}\
     .input{margin-top:10px}\
@@ -38,7 +38,7 @@ const STYLE: &str = "\
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     out.add(&theme.head(STYLE))
-        .add("<div class=sheet role=dialog aria-modal=true aria-labelledby=title><h1 class=cut id=title>")
+        .add("<div class=sheet role=dialog aria-modal=true aria-labelledby=title><h1 id=title>")
         .say(&look.title)
         .add("</h1>");
     if !look.text.is_empty() {

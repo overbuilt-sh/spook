@@ -1284,10 +1284,75 @@ fn pages_do_not_ask_in_the_name_of_others() {
     let other = Url::parse(&format!("http://{}/", slow.local_addr().unwrap())).unwrap();
     let state = State { target: Some(other.clone()), ..browser.tabs.active().state.clone() };
     browser.tabs.active_mut().update(state);
-    assert_eq!(browser.tabs.active().url(), Some(&other));
+    assert_eq!(browser.tabs.active().url(), Some(&site));
     choose(&mut browser, &Command::Answer(true));
     let sites: Vec<String> = browser.shared.settings.borrow().permissions.keys().cloned().collect();
     assert_eq!(sites, [site.origin().ascii_serialization()]);
+}
+
+/// What the controls above the page show.
+fn look(browser: &Browser) -> header::Look<'_> {
+    header::Look {
+        theme: browser.theme,
+        tab: browser.tabs.active(),
+        width: browser.pane_width(),
+        typing: None,
+        down: None,
+        zoom: 1.0,
+        is_kept: false,
+        downloads: None,
+        measure: &|text| text.chars().count() as f32 * 7.0,
+    }
+}
+
+#[test]
+fn long_names_do_not_hide_whose_site_it_is() {
+    let mut browser = browser();
+    let host = format!("accounts.example.com.{}.evil.example", "a".repeat(60));
+    let tab = browser.tabs.active_mut();
+    tab.screen = None;
+    tab.state.url = Some(Url::parse(&format!("https://{host}/")).unwrap());
+    let html = header::html(&look(&browser));
+    assert!(html.contains("aaa.evil.example</div>") && html.contains(">…a"), "{html}");
+    assert!(!html.contains("accounts"));
+    browser.tabs.active_mut().state.url = Some(Url::parse("https://www.example.com/a").unwrap());
+    assert!(header::html(&look(&browser)).contains(">example.com</div>"));
+    let link = Url::parse("https://example.com:secret@evil.example/a").unwrap();
+    assert_eq!(without_scheme(&link), "evil.example/a");
+}
+
+#[test]
+fn pages_do_not_show_under_the_address_of_others() {
+    let mut browser = browser();
+    // It takes connections, but never says anything.
+    let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = format!("https://localhost:{}/", slow.local_addr().unwrap().port());
+    let own = page(
+        "pretends.html",
+        &format!(
+            "<title>Own</title><script>onload = () => setTimeout(() => {{
+        document.title = 'Pretends'; location = '{other}' }}, 50)</script>"
+        ),
+    );
+    browser.navigate(parse_address(&own).unwrap());
+    let is_leaving =
+        |b: &Browser| b.tabs.active().state.target.as_ref().is_some_and(|to| to.as_str() == other);
+    until(&mut browser, is_leaving);
+    let tab = browser.tabs.active();
+    assert_eq!(tab.title(), "Pretends");
+    let html = header::html(&look(&browser));
+    assert!(tab.url().unwrap().path().ends_with("pretends.html"), "{html}");
+    assert!(!html.contains("localhost"));
+
+    // Whoever types an address sees it at once, but not yet that it is secure.
+    let other = Url::parse(&other).unwrap();
+    browser.navigate(other.clone());
+    assert_eq!(browser.tabs.active().url(), Some(&other));
+    until(&mut browser, |b| {
+        b.tabs.active().sent.as_ref().is_some_and(|(_, order)| b.tabs.active().state.followed >= *order)
+    });
+    assert_eq!(browser.tabs.active().url(), Some(&other));
+    assert!(!header::html(&look(&browser)).contains(crate::ui::icons::LOCK));
 }
 
 #[test]
