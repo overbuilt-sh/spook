@@ -10,7 +10,8 @@ use spook_css::{
     write_declarations,
 };
 use spook_dom::NodeId;
-use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Declaration {
@@ -18,6 +19,15 @@ struct Declaration {
     element: Value,
     /// For computed values: which pseudo-element they are of, if any.
     computed: Option<Option<String>>,
+    /// The text of the attribute when it was last read or written, and what it
+    /// says. Scripts that move things ask for the same many times.
+    read: RefCell<(String, Rc<[DeclarationText]>)>,
+}
+
+impl Declaration {
+    fn new(element: Value, computed: Option<Option<String>>) -> Self {
+        Self { element, computed, read: RefCell::new((String::new(), Rc::new([]))) }
+    }
 }
 
 impl State for Declaration {
@@ -30,7 +40,7 @@ impl State for Declaration {
 pub fn inline_style(cx: &mut Cx) -> JsResult {
     cx.cached("style", |cx| {
         let element = cx.this;
-        cx.create("CSSStyleDeclaration", Declaration { element, computed: None })
+        cx.create("CSSStyleDeclaration", Declaration::new(element, None))
     })
 }
 
@@ -38,7 +48,7 @@ pub fn inline_style(cx: &mut Cx) -> JsResult {
 pub fn rule_style(cx: &mut Cx) -> JsResult {
     let rule = cx.this;
     cx.state::<RuleObject>()?;
-    cx.cached("style", |cx| cx.create("CSSStyleDeclaration", Declaration { element: rule, computed: None }))
+    cx.cached("style", |cx| cx.create("CSSStyleDeclaration", Declaration::new(rule, None)))
 }
 
 /// `getComputedStyle(element, pseudo)`
@@ -49,7 +59,7 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
     }
     let pseudo = cx.nullable_string(1)?.filter(|p| p.starts_with(':'));
     let pseudo = pseudo.map(|p| p.trim_start_matches(':').to_ascii_lowercase());
-    cx.create("CSSStyleDeclaration", Declaration { element, computed: Some(pseudo) })
+    cx.create("CSSStyleDeclaration", Declaration::new(element, Some(pseudo)))
 }
 
 /// What a computed declaration lists.
@@ -287,22 +297,26 @@ impl Declaration {
         cx.node_of(self.element)
     }
 
-    fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
+    fn list(&self, cx: &Cx) -> Rc<[DeclarationText]> {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
-            return state.rule.declarations.borrow().clone();
+            return state.rule.declarations.borrow().as_slice().into();
         }
-        let text = self.node(cx).and_then(|node| {
-            let document = cx.world.document.borrow();
-            document.element(node)?.style_attribute().map(str::to_owned)
-        });
-        text.map(|text| declaration_texts(&text)).unwrap_or_default()
+        let Some(node) = self.node(cx) else { return Rc::new([]) };
+        let document = cx.world.document.borrow();
+        let text = document.element(node).and_then(|element| element.style_attribute()).unwrap_or("");
+        let mut read = self.read.borrow_mut();
+        if read.0 != text {
+            *read = (text.to_owned(), declaration_texts(text).into());
+        }
+        read.1.clone()
     }
 
     fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
-            let names = self.list(cx).into_iter().flat_map(|d| match part_names(&d.name) {
+            let names = self.list(cx);
+            let names = names.iter().flat_map(|d| match part_names(&d.name) {
                 Some(sides) => sides,
-                None => vec![d.name],
+                None => vec![d.name.clone()],
             });
             return names.collect();
         }
@@ -331,8 +345,8 @@ impl Declaration {
         if self.computed.is_some() {
             return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
         }
-        let mut list = self.list(cx);
-        let old = list.clone();
+        let old = self.list(cx);
+        let mut list = old.to_vec();
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
             remove_declaration(&mut list, name);
         } else {
@@ -344,7 +358,7 @@ impl Declaration {
                 None => list.push(new),
             }
         }
-        if list != old {
+        if *list != *old {
             self.write(cx, &list);
         }
         Ok(())
@@ -358,7 +372,12 @@ impl Declaration {
         }
         if let Some(node) = self.node(cx) {
             let outer = cx.world.is_styling.replace(true);
-            mutation::set_attr(cx, node, "style", &write_declarations(list));
+            let text = write_declarations(list);
+            mutation::set_attr(cx, node, "style", &text);
+            // Custom properties can have values that read differently in a list.
+            if !list.iter().any(|known| known.name.starts_with("--")) {
+                *self.read.borrow_mut() = (text, list.into());
+            }
             cx.world.is_styling.set(outer);
         }
     }
@@ -373,14 +392,15 @@ pub fn inline_value(cx: &Cx, element: NodeId, property: &str) -> Option<String> 
 
 /// Sets some properties in the `style` attribute of an element at once.
 pub fn set_inline(cx: &mut Cx, element: Value, values: &[(String, String)]) -> JsResult<()> {
-    let style = Declaration { element, computed: None };
-    let (mut list, old) = (style.list(cx), style.list(cx));
+    let style = Declaration::new(element, None);
+    let old = style.list(cx);
+    let mut list = old.to_vec();
     for (name, value) in values {
         let new = DeclarationText { name: name.clone(), value: value.clone(), important: false };
         remove_declaration(&mut list, name);
         list.push(new);
     }
-    if list != old {
+    if *list != *old {
         style.write(cx, &list);
     }
     Ok(())
@@ -393,7 +413,7 @@ fn name_argument(cx: &mut Cx) -> JsResult<String> {
 
 pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
     .aliases(&["CSSStyleProperties"])
-    .class(|| Rc::new(Properties))
+    .class(|| Rc::<Properties>::default())
     .members(&[
         Attr(
             "cssText",
@@ -455,7 +475,30 @@ pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
     ]);
 
 /// The properties by their names, such as `style.backgroundColor`.
-struct Properties;
+#[derive(Default)]
+struct Properties {
+    /// What the names that scripts used stand for, if that is anything.
+    names: RefCell<FastMap<JsString, Option<Rc<str>>>>,
+}
+
+/// Scripts can make up any number of names.
+const MOST_NAMES: usize = 1024;
+
+impl Properties {
+    fn named(&self, vm: &Vm, key: PropertyKey) -> Option<Rc<str>> {
+        let key = vm.key_name(key);
+        if let Some(known) = self.names.borrow().get(&key) {
+            return known.clone();
+        }
+        let name: Option<Rc<str>> = property_for(&String::from(&key)).map(Into::into);
+        let mut names = self.names.borrow_mut();
+        if names.len() >= MOST_NAMES {
+            names.clear();
+        }
+        names.insert(key, name.clone());
+        name
+    }
+}
 
 fn open(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, Rc<Declaration>)> {
     let world = world_of(vm)?;
@@ -470,13 +513,13 @@ impl HostClass for Properties {
         if vm.is_symbol(key) {
             return Ok(None);
         }
-        let name = vm.key_name(key).to_string();
+        let name = self.named(vm, key);
         let Some((mut cx, state)) = open(vm, object) else { return Ok(None) };
         if let PropertyKey::Index(index) = key {
             let name = state.names(&cx).into_iter().nth(index as usize);
             return Ok(name.map(|n| (cx.vm.new_string(&n), Flags::ALL)));
         }
-        let Some(name) = property_for(&name).filter(|_| !is_inherited(cx.vm, object, key)) else {
+        let Some(name) = name.filter(|_| !is_inherited(cx.vm, object, key)) else {
             return Ok(None);
         };
         let value = state.value(&cx, &name);
@@ -487,7 +530,7 @@ impl HostClass for Properties {
         if vm.is_symbol(key) || is_inherited(vm, object, key) {
             return Ok(None);
         }
-        let Some(name) = property_for(&vm.key_name(key).to_string()) else { return Ok(None) };
+        let Some(name) = self.named(vm, key) else { return Ok(None) };
         let Some((mut cx, state)) = open(vm, object) else { return Ok(None) };
         let value = if value == Value::Null { String::new() } else { cx.text(value)? };
         state.set(&mut cx, &name, &value, false)?;
