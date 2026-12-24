@@ -51,7 +51,9 @@ use spook_layout::{
     layout_again,
 };
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews, Url};
+use spook_net::{
+    Control, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket, Url,
+};
 use spook_storage::Stores;
 use spook_svg::{Highlights, Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -1879,8 +1881,8 @@ pub fn background(network: Network, signal: Arc<Signal>) -> Arc<dyn Loader> {
 }
 
 impl Loader for Background {
-    fn client(&self) -> Client {
-        self.network.client.clone()
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        self.network.cookies.clone()
     }
 
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
@@ -1897,6 +1899,17 @@ impl Loader for Background {
 
     fn listen(&self, request: Request, tell: Box<dyn FnMut(StreamNews) + Send>) -> Option<EventStream> {
         Some(self.network.listen(request, tell))
+    }
+
+    fn open_socket(
+        &self,
+        request: Request,
+        origin: String,
+        protocols: Vec<String>,
+        limits: spook_net::Limits,
+        tell: TellSocket,
+    ) -> Socket {
+        self.network.open_socket(request, origin, protocols, limits, tell)
     }
 
     fn wake(&self) {
@@ -2574,12 +2587,12 @@ impl Embedder for View {
         self.network.place.clone()
     }
 
-    fn cookies(&self) -> Arc<Cookies> {
-        self.session.client.cookies.clone()
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        self.session.services.cookies.clone()
     }
 
     fn service_workers(&self) -> Arc<ServiceWorkers> {
-        self.session.services.clone()
+        self.session.workers.clone()
     }
 
     fn stores(&self) -> Arc<Stores> {

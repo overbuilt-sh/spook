@@ -310,9 +310,9 @@ pub fn connect(
     let Some(platform) = known else { return };
     let post = cx.world.post.clone();
     let tell = move |news| post.send(move |world, _| hear(world, id, news));
-    let (origin, client) = (window.origin.ascii_serialization(), window.view.loader().client());
-    *socket.remote.borrow_mut() =
-        Some(spook_net::Socket::open(request, origin, protocols, client, limits, tell));
+    let origin = window.origin.ascii_serialization();
+    let remote = window.view.loader().open_socket(request, origin, protocols, limits, Box::new(tell));
+    *socket.remote.borrow_mut() = Some(remote);
     if let Value::Object(object) = object {
         let known = Known { object, realm: window.realm, platform, socket, is_stream, last: Instant::now() };
         cx.world.sockets.0.borrow_mut().insert(id, known);

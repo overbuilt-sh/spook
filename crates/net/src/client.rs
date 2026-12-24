@@ -39,24 +39,40 @@ pub enum Event {
 }
 
 /// Something that loads. Dropping this stops it.
-#[derive(Debug)]
-pub struct Loading(JoinHandle<()>);
+pub struct Loading(Option<Box<dyn FnOnce() + Send>>);
 
 impl Drop for Loading {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(stop) = self.0.take() {
+            stop();
+        }
     }
 }
 
 impl Loading {
     pub(crate) fn of(work: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(runtime().spawn(work))
+        runtime().spawn(work).into()
+    }
+
+    pub fn new(stop: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(stop)))
     }
 
     /// Lets it go on without anyone who could stop it.
-    pub fn detach(self) {
-        // Dropping the handle inside alone does not stop it.
-        let _ = std::mem::ManuallyDrop::new(self);
+    pub fn detach(mut self) {
+        self.0 = None;
+    }
+}
+
+impl From<JoinHandle<()>> for Loading {
+    fn from(task: JoinHandle<()>) -> Self {
+        Self::new(move || task.abort())
+    }
+}
+
+impl std::fmt::Debug for Loading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Loading")
     }
 }
 
@@ -189,7 +205,7 @@ impl Client {
         done: impl FnOnce(Result<Response, Error>) + Send + 'static,
     ) -> Loading {
         let client = self.clone();
-        Loading(runtime().spawn(async move { done(client.complete(&request).await) }))
+        runtime().spawn(async move { done(client.complete(&request).await) }).into()
     }
 
     async fn complete(&self, request: &Request) -> Result<Response, Error> {
@@ -203,7 +219,7 @@ impl Client {
     /// The same, but tells what happens as soon as it does.
     pub fn start(&self, request: Request, mut tell: impl FnMut(Event) + Send + 'static) -> Loading {
         let client = self.clone();
-        Loading(runtime().spawn(async move {
+        let task = runtime().spawn(async move {
             let load = async {
                 let (response, mut content) = client.open(&request).await?;
                 tell(Event::Start(Box::new(response)));
@@ -214,7 +230,8 @@ impl Client {
             };
             let result = load.await;
             tell(Event::End(result));
-        }))
+        });
+        task.into()
     }
 
     /// Opens a connection to a server that a document will likely need.

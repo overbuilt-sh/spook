@@ -18,7 +18,9 @@ pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 pub use spook_net::{
     CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind, Revisit,
 };
-use spook_net::{Client, Control, Cookies, Event, EventStream, Load, Loading, Place, StreamNews};
+use spook_net::{
+    Control, Cookies, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews, TellSocket,
+};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
 use std::cell::RefCell;
@@ -238,9 +240,9 @@ pub trait Loader: Send + Sync {
     /// Calls `done` with the answer, on any thread.
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>);
 
-    /// What connections that are not for requests are opened with.
-    fn client(&self) -> Client {
-        Client::default()
+    /// The cookies that service workers have.
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        Arc::new(Cookies::default())
     }
 
     /// Loads something, and calls `tell` with each part as it comes, on any thread.
@@ -266,6 +268,16 @@ pub trait Loader: Send + Sync {
     fn listen(&self, _: Request, _: Box<dyn FnMut(StreamNews) + Send>) -> Option<EventStream> {
         None
     }
+
+    /// Opens a `WebSocket`. `origin` is that of whoever asks.
+    fn open_socket(
+        &self,
+        request: Request,
+        origin: String,
+        protocols: Vec<String>,
+        limits: spook_net::Limits,
+        tell: TellSocket,
+    ) -> Socket;
 
     /// Wakes the thread of the page, for a call to `World::run`.
     fn wake(&self);
@@ -745,7 +757,7 @@ pub trait Embedder {
     /// Where the document is.
     fn place(&self) -> Place;
 
-    fn cookies(&self) -> Arc<Cookies>;
+    fn cookies(&self) -> Arc<dyn ScriptCookies>;
 
     /// What `localStorage` has, by the key of [`Place::storage_key`].
     fn local_storage(&self, key: &str) -> Rc<StorageArea>;

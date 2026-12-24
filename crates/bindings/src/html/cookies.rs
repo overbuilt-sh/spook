@@ -9,32 +9,29 @@ use crate::window::Window;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value, Vm};
-use spook_net::{Access, Change, Cookie, Cookies, Url, default_path};
+use spook_net::{Changed, Place, ScriptCookie, ScriptCookies, Url, default_path};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-type Place = (Arc<Cookies>, Url, Access);
+type Jar = (Arc<dyn ScriptCookies>, Url, Place);
 
-/// The cookies of a document, if it has any, with its address and what it may
-/// do with them.
-fn jar(cx: &Cx, document: NodeId) -> Option<Place> {
+/// The cookies of a document, if it has any, with its address and place, which
+/// say what it may do with them.
+fn jar(cx: &Cx, document: NodeId) -> Option<Jar> {
     let window = cx.world.window_for(document)?;
     let url = cx.world.info(document).url.borrow().clone();
     // Pages that were made by others have their address and cookies.
     let url = if url.has_host() { url } else { cx.world.info(document).client() };
-    let access = Access::script(&url, &window.view.place());
-    Some((window.view.cookies(), url, access))
+    Some((window.view.cookies(), url, window.view.place()))
 }
 
 /// The same for the Cookie Store API, which does not care where a document
 /// says to be now.
-fn of_window(window: &Window) -> Place {
-    let url = window.address.clone();
-    let access = Access::script(&url, &window.view.place());
-    (window.view.cookies(), url, access)
+fn of_window(window: &Window) -> Jar {
+    (window.view.cookies(), window.address.clone(), window.view.place())
 }
 
 fn is_opaque(cx: &Cx, document: NodeId) -> bool {
@@ -48,7 +45,7 @@ pub const COOKIE: Member = Attr(
         if is_opaque(cx, document) {
             return cx.throw("SecurityError", "This document has no origin to have cookies for");
         }
-        let cookies = jar(cx, document).map(|(jar, url, access)| jar.get(&url, &access));
+        let cookies = jar(cx, document).map(|(jar, url, place)| jar.text(&url, &place));
         cx.new_string(&cookies.unwrap_or_default())
     },
     |cx| {
@@ -56,8 +53,8 @@ pub const COOKIE: Member = Attr(
         if is_opaque(cx, document) {
             return cx.throw("SecurityError", "This document has no origin to have cookies for");
         }
-        if let Some((jar, url, access)) = jar(cx, document) {
-            jar.set(&url, &cookie, &access);
+        if let Some((jar, url, place)) = jar(cx, document) {
+            jar.set(&url, &place, &cookie);
         }
         Ok(Value::Undefined)
     },
@@ -76,7 +73,7 @@ pub fn store(cx: &mut Cx) -> JsResult {
     cx.cached("cookieStore", |cx| {
         let window = cx.window();
         let (cookies, mut seen) = (window.view.cookies(), 0);
-        cookies.changes(&mut seen);
+        cookies.changes(&[], &mut seen);
         let is_called = Arc::new(AtomicBool::new(false));
         // It ends with the page and with the object.
         let (post, realm, called) = (cx.world.post.clone(), window.realm, Arc::downgrade(&is_called));
@@ -85,13 +82,13 @@ pub fn store(cx: &mut Cx) -> JsResult {
             // These hear of changes in another way.
             return Ok(object);
         }
-        cookies.watch(move || {
+        cookies.watch(Box::new(move || {
             let Some(called) = called.upgrade().filter(|_| !post.is_stopped()) else { return false };
             if !called.swap(true, Ordering::Relaxed) {
                 post.send(move |world, vm| tell(world, vm, realm));
             }
             true
-        });
+        }));
         Ok(object)
     })
 }
@@ -107,15 +104,15 @@ fn tell(world: &Rc<World>, vm: &mut Vm, realm: u32) {
     let Some((object, store)) = known.and_then(|(_, o)| Some((o, cx.state_of::<Store>(o)?))) else { return };
     store.is_called.store(false, Ordering::Relaxed);
     let mut seen = store.seen.get();
-    let changes = window.view.cookies().changes(&mut seen);
+    let (cookies, url, place) = of_window(&window);
+    let changes = cookies.changes(&[(url, place)], &mut seen);
     store.seen.set(seen);
     if window.is_closed.get() {
         return;
     }
-    let (_, url, access) = of_window(&window);
-    for change in changes.into_iter().filter(|change| access.sees(&change.cookie, &url)) {
+    for change in changes {
         world.queue_for(Some(&window), vec![object], move |cx, values| {
-            let lists = lists(cx, change);
+            let lists = lists(cx, &change);
             let event = events::create(cx, "CookieChangeEvent", "change", [false; 3], &lists);
             events::dispatch(cx, values[0], event);
         });
@@ -123,33 +120,25 @@ fn tell(world: &Rc<World>, vm: &mut Vm, realm: u32) {
 }
 
 /// <https://cookiestore.spec.whatwg.org/#prepare-lists>
-pub fn lists(cx: &mut Cx, change: Change) -> [(&'static str, Value); 2] {
-    let item = Item { name: change.cookie.name, value: change.cookie.value };
+pub fn lists(cx: &mut Cx, change: &Changed) -> [(&'static str, Value); 2] {
     let (mut changed, mut deleted) = (Vec::new(), Vec::new());
     if change.is_removal {
-        deleted.push(item.make(cx, false));
+        deleted.push(make(&change.cookie, cx, false));
     } else {
-        changed.push(item.make(cx, true));
+        changed.push(make(&change.cookie, cx, true));
     }
     [("changed", frozen(cx, changed)), ("deleted", frozen(cx, deleted))]
 }
 
-struct Item {
-    name: String,
-    value: String,
-}
-
-impl Item {
-    fn make(&self, cx: &mut Cx, has_value: bool) -> Value {
-        let object = cx.vm.new_object();
-        let name = cx.vm.new_string(&self.name);
-        cx.put(object, "name", name);
-        if has_value {
-            let value = cx.vm.new_string(&self.value);
-            cx.put(object, "value", value);
-        }
-        object.into()
+fn make(cookie: &ScriptCookie, cx: &mut Cx, has_value: bool) -> Value {
+    let object = cx.vm.new_object();
+    let name = cx.vm.new_string(&cookie.name);
+    cx.put(object, "name", name);
+    if has_value {
+        let value = cx.vm.new_string(&cookie.value);
+        cx.put(object, "value", value);
     }
+    object.into()
 }
 
 /// <https://webidl.spec.whatwg.org/#js-frozen-array>
@@ -203,7 +192,7 @@ fn settle(cx: &mut Cx, make: impl FnOnce(&mut Cx) -> Value + 'static) -> JsResul
     Ok(promise.into())
 }
 
-fn open(cx: &mut Cx) -> JsResult<Place> {
+fn open(cx: &mut Cx) -> JsResult<Jar> {
     let window = cx.window();
     if !window.origin.is_tuple() {
         return cx.throw("SecurityError", "This document has no origin to have cookies for");
@@ -220,9 +209,9 @@ fn name_or_options(cx: &mut Cx) -> JsResult<Result<String, Option<ObjectId>>> {
 }
 
 /// <https://cookiestore.spec.whatwg.org/#query-cookies-algorithm>
-fn query(cx: &mut Cx, needs_filter: bool) -> JsResult<Vec<Item>> {
+fn query(cx: &mut Cx, needs_filter: bool) -> JsResult<Vec<ScriptCookie>> {
     let asked = name_or_options(cx)?;
-    let (jar, mut url, access) = open(cx)?;
+    let (jar, mut url, place) = open(cx)?;
     let name = match asked {
         Ok(name) => Some(name),
         Err(options) => {
@@ -246,8 +235,8 @@ fn query(cx: &mut Cx, needs_filter: bool) -> JsResult<Vec<Item>> {
         }
     };
     let name = name.map(|name| trim(&name).to_owned());
-    let found = jar.list(&url, &access).into_iter().filter(|c| name.as_ref().is_none_or(|n| *n == c.name));
-    Ok(found.map(|Cookie { name, value, .. }| Item { name, value }).collect())
+    let found = jar.list(&url, &place).into_iter();
+    Ok(found.filter(|cookie| name.as_ref().is_none_or(|name| *name == cookie.name)).collect())
 }
 
 fn trim(text: &str) -> &str {
@@ -274,7 +263,7 @@ struct Draft {
 impl Draft {
     /// <https://cookiestore.spec.whatwg.org/#set-cookie-algorithm>
     fn set(self, cx: &mut Cx) -> JsResult {
-        let (jar, url, access) = open(cx)?;
+        let (jar, url, place) = open(cx)?;
         let (name, value) = (trim(&self.name), trim(&self.value));
         let texts = [name, value, &self.path, self.domain.as_deref().unwrap_or("")];
         let is_bad = |c: char| c == ';' || (c < ' ' && c != '\t') || c == '\x7F';
@@ -302,7 +291,7 @@ impl Draft {
         if self.is_partitioned {
             text += "; Partitioned";
         }
-        if !jar.set(&url, &text, &access) {
+        if !jar.set(&url, &place, &text) {
             return cx.type_error("The cookie cannot be set here");
         }
         settle(cx, |_| Value::Undefined)
@@ -372,12 +361,12 @@ pub const COOKIE_STORE: Interface =
     interface("CookieStore").with_service_workers().extends("EventTarget").secure().members(&[
         Async("get", 0, |cx| {
             let found = query(cx, true)?.into_iter().next();
-            settle(cx, move |cx| found.map_or(Value::Null, |item| item.make(cx, true)))
+            settle(cx, move |cx| found.map_or(Value::Null, |item| make(&item, cx, true)))
         }),
         Async("getAll", 0, |cx| {
             let found = query(cx, false)?;
             settle(cx, move |cx| {
-                let items = found.iter().map(|item| item.make(cx, true)).collect();
+                let items = found.iter().map(|item| make(item, cx, true)).collect();
                 cx.vm.new_array(items).into()
             })
         }),

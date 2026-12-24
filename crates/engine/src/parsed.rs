@@ -79,7 +79,8 @@ mod tests {
     fn sites_only_share_with_themselves() {
         let all = ParsedSheets::default();
         let url = |text: &str| Url::parse(text).unwrap();
-        let of = |page: &str| Network::default().at(Place::top(&url(page)));
+        let session = crate::network::Session::default();
+        let of = |page: &str| Network::new(&session).at(Place::top(&url(page)));
         let text = |base: &str| StyleText {
             css: format!("a {{ background: url(b.png) }} /* {} */", "x".repeat(MIN_LENGTH)),
             base: Some(url(base)),

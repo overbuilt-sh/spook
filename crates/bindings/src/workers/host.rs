@@ -9,7 +9,7 @@ use crate::region::Region;
 use crate::service_workers::ServiceWorkers;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
-use spook_net::{Cookies, Place};
+use spook_net::{Cookies, Place, ScriptCookies};
 use spook_storage::Stores;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -209,8 +209,8 @@ impl Embedder for Host {
     }
 
     /// Only documents see them, and service workers.
-    fn cookies(&self) -> Arc<Cookies> {
-        if self.service.is_some() { self.loader.client().cookies } else { Arc::default() }
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        if self.service.is_some() { self.loader.cookies() } else { Arc::new(Cookies::default()) }
     }
 
     fn stores(&self) -> Arc<Stores> {

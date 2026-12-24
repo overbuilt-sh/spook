@@ -1,40 +1,35 @@
 //! Cookies and stored data on disk, between launches.
 //!
-//! Only what a host asks to keep is kept: see [`crate::Page::with_profile`].
+//! Only what a host asks to keep is kept: see [`crate::Page::with_profile`]. The
+//! process that has this gives pages what is theirs, see [`crate::Services`].
 
-use crate::network::Session;
-use spook_bindings::{ServiceWorkers, StorageArea};
+use crate::network::lock;
 use spook_databases::{file_name, key_of};
 use spook_net::private::{self, make_directory};
 use spook_net::{Client, Cookies};
-use spook_storage::{Archive, DIRECTORIES, Folder, Stores};
-use std::cell::{Cell, RefCell};
+use spook_storage::{Archive, DIRECTORIES, Folder};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Changes are written at most this often.
-const INTERVAL: Duration = Duration::from_secs(1);
+pub const INTERVAL: Duration = Duration::from_secs(1);
 /// Larger files are not ours.
 const MAX_FILE: u64 = 64 << 20;
 
 pub struct Profile {
     directory: PathBuf,
     writer: Option<Writer>,
-    /// Which versions were written.
-    cookies: Cell<u64>,
-    strict: Cell<u64>,
-    storage: RefCell<HashMap<String, u64>>,
-    saved: Cell<Option<Instant>>,
+    /// Which versions of cookies and strict hosts were written, and when.
+    saved: Mutex<([u64; 2], Option<Instant>)>,
     /// Files that are there but could not be read. They are left alone, as
     /// writing them would lose what they have.
-    unreadable: RefCell<HashSet<PathBuf>>,
+    unreadable: Mutex<HashSet<PathBuf>>,
 }
 
 /// Writes files on a thread of its own, in order.
@@ -70,11 +65,8 @@ impl Profile {
         Ok(Self {
             directory: directory.to_owned(),
             writer,
-            cookies: Cell::new(0),
-            strict: Cell::new(0),
-            storage: RefCell::default(),
-            saved: Cell::new(None),
-            unreadable: RefCell::default(),
+            saved: Mutex::default(),
+            unreadable: Mutex::default(),
         })
     }
 
@@ -84,7 +76,7 @@ impl Profile {
 
     /// Answers of servers that can be used again. Without them, everything
     /// still works.
-    fn client(&self) -> Client {
+    pub fn client(&self) -> Client {
         let cookies = Arc::new(self.cookies());
         Client::with_cache(cookies.clone(), &self.directory.join("cache"), self.is_kept()).unwrap_or_else(
             |error| {
@@ -94,16 +86,22 @@ impl Profile {
         )
     }
 
-    pub fn cookies(&self) -> Cookies {
+    fn cookies(&self) -> Cookies {
         let cookies = Cookies::default();
         cookies.restore(&self.read(&self.directory.join("cookies")));
         cookies.strict.restore(&self.read(&self.directory.join("strict-hosts")));
         cookies
     }
 
-    pub fn storage(&self, origin: &str) -> StorageArea {
-        let text = self.storage_file(origin).map(|path| self.read(&path)).unwrap_or_default();
-        StorageArea::from_text(&text)
+    /// The `localStorage` of a storage key.
+    pub fn area(&self, key: &str) -> String {
+        self.area_file(key).map(|path| self.read(&path)).unwrap_or_default()
+    }
+
+    pub fn write_area(&self, key: &str, text: String) {
+        if let Some(path) = self.area_file(key) {
+            self.write(path, text);
+        }
     }
 
     /// What a file has, or nothing if there is none or it cannot be read.
@@ -113,31 +111,32 @@ impl Profile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => {
                 eprintln!("could not read {}: {error}", path.display());
-                self.unreadable.borrow_mut().insert(path.to_owned());
+                lock(&self.unreadable).insert(path.to_owned());
                 String::new()
             }
         }
     }
 
-    fn write(&self, writer: &Writer, path: PathBuf, text: String) {
-        if !self.unreadable.borrow().contains(&path) {
+    fn write(&self, path: PathBuf, text: String) {
+        if let Some(writer) = &self.writer
+            && !lock(&self.unreadable).contains(&path)
+        {
             writer.write(path, text);
         }
     }
 
-    /// Where the data of an origin is.
-    fn storage_file(&self, origin: &str) -> Option<PathBuf> {
-        file_name(origin).map(|name| self.directory.join("storage").join(name))
+    fn area_file(&self, key: &str) -> Option<PathBuf> {
+        file_name(key).map(|name| self.directory.join("storage").join(name))
     }
 
-    /// Where databases and caches are kept, if this process may write there.
-    pub fn stores(&self) -> Stores {
+    /// Where databases, caches and files are, if this process may write there.
+    pub fn archives(&self) -> Option<[Arc<dyn Archive>; 4]> {
         let folder = |name| Arc::new(Folder::new(self.directory.join(name))) as Arc<dyn Archive>;
-        Stores::new(self.is_kept().then(|| DIRECTORIES.map(folder)))
+        self.is_kept().then(|| DIRECTORIES.map(folder))
     }
 
     /// How large the files of all storage keys are.
-    pub fn storage_sizes(&self) -> HashMap<String, u64> {
+    pub fn area_sizes(&self) -> HashMap<String, u64> {
         let files = fs::read_dir(self.directory.join("storage")).into_iter().flatten().flatten();
         let known =
             |file: fs::DirEntry| Some((key_of(file.file_name().to_str()?)?, file.metadata().ok()?.len()));
@@ -145,43 +144,31 @@ impl Profile {
     }
 
     /// Removes the file of a storage key, even if it cannot be read.
-    pub fn forget(&self, key: &str) {
-        if let (Some(writer), Some(path)) = (&self.writer, self.storage_file(key)) {
-            self.unreadable.borrow_mut().remove(&path);
+    pub fn forget_area(&self, key: &str) {
+        if let (Some(writer), Some(path)) = (&self.writer, self.area_file(key)) {
+            lock(&self.unreadable).remove(&path);
             writer.write(path, String::new());
         }
     }
 
     /// Writes what changed. Returns when to call this again, if it is too
     /// early now.
-    pub fn save(&self, session: &Session, now: bool) -> Option<Instant> {
-        let writer = self.writer.as_ref()?;
-        let version = session.client.cookies.version();
-        let strict = session.client.cookies.strict.version();
-        let areas = session.storage.borrow();
-        let mut saved = self.storage.borrow_mut();
-        let is_new = |origin: &String, area: &Rc<StorageArea>| {
-            area.version() != saved.get(origin).copied().unwrap_or(0)
-        };
-        let changed: Vec<_> = areas.iter().filter(|(origin, area)| is_new(origin, area)).collect();
-        if version == self.cookies.get() && strict == self.strict.get() && changed.is_empty() {
+    pub fn save(&self, cookies: &Cookies, now: bool) -> Option<Instant> {
+        self.writer.as_ref()?;
+        let mut saved = lock(&self.saved);
+        let (versions, old) = ([cookies.version(), cookies.strict.version()], saved.0);
+        if versions == old {
             return None;
         }
-        if let Some(last) = self.saved.get().filter(|last| !now && last.elapsed() < INTERVAL) {
+        if let Some(last) = saved.1.filter(|last| !now && last.elapsed() < INTERVAL) {
             return Some(last + INTERVAL);
         }
-        self.saved.set(Some(Instant::now()));
-        if version != self.cookies.replace(version) {
-            self.write(writer, self.directory.join("cookies"), session.client.cookies.to_text());
+        *saved = (versions, Some(Instant::now()));
+        if versions[0] != old[0] {
+            self.write(self.directory.join("cookies"), cookies.to_text());
         }
-        if strict != self.strict.replace(strict) {
-            self.write(writer, self.directory.join("strict-hosts"), session.client.cookies.strict.to_text());
-        }
-        for (origin, area) in changed {
-            saved.insert(origin.clone(), area.version());
-            if let Some(path) = self.storage_file(origin) {
-                self.write(writer, path, area.to_text());
-            }
+        if versions[1] != old[1] {
+            self.write(self.directory.join("strict-hosts"), cookies.strict.to_text());
         }
         None
     }
@@ -261,35 +248,4 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     fs::rename(&temporary, path)
-}
-
-impl Session {
-    pub fn with_profile(profile: Profile) -> Self {
-        let mut session = Self::default();
-        session.client = profile.client();
-        session.stores = Arc::new(profile.stores());
-        session.services = Arc::new(ServiceWorkers::new(session.stores.clone()));
-        session.profile = Some(profile);
-        session
-    }
-
-    /// The `localStorage` of an origin.
-    pub fn storage(&self, origin: &str) -> Rc<StorageArea> {
-        let mut areas = self.storage.borrow_mut();
-        let load = || self.profile.as_ref().map(|profile| profile.storage(origin)).unwrap_or_default();
-        areas.entry(origin.to_owned()).or_insert_with(|| Rc::new(load())).clone()
-    }
-
-    /// See [`Profile::save`].
-    pub fn save(&self, now: bool) -> Option<Instant> {
-        self.profile.as_ref()?.save(self, now)
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.save(true);
-        self.services.stop();
-        self.stores.finish();
-    }
 }

@@ -6,7 +6,7 @@ use spook_bindings::{
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
-use spook_net::{Cookies, Place};
+use spook_net::{Client, Place, ScriptCookies, Socket, TellSocket};
 use spook_storage::Stores;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,14 +16,24 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 /// What there is on the network, by address, with its type, and what scripts
-/// asked for.
+/// asked for. Only sockets lead to real servers, with these cookies.
 #[derive(Clone, Default)]
-pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>);
+pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>, Client);
 
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
         self.1.lock().unwrap().push(request.clone());
         done(Ok(self.answer(&request)));
+    }
+    fn open_socket(
+        &self,
+        request: Request,
+        origin: String,
+        protocols: Vec<String>,
+        limits: spook_net::Limits,
+        tell: TellSocket,
+    ) -> Socket {
+        Socket::open(request, origin, protocols, self.2.clone(), limits, tell)
     }
     fn wake(&self) {}
 }
@@ -46,7 +56,6 @@ pub struct Host {
     pub under_mouse: Cell<Option<NodeId>>,
     local: SessionAreas,
     session: Rc<SessionAreas>,
-    cookies: Arc<Cookies>,
     stores: Arc<Stores>,
 }
 
@@ -149,8 +158,8 @@ impl Embedder for Host {
     fn place(&self) -> Place {
         Place::top(&Url::parse("https://example.org/dir/page.html").unwrap())
     }
-    fn cookies(&self) -> Arc<Cookies> {
-        self.cookies.clone()
+    fn cookies(&self) -> Arc<dyn ScriptCookies> {
+        self.resources.2.cookies.clone()
     }
     fn stores(&self) -> Arc<Stores> {
         self.stores.clone()

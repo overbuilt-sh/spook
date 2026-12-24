@@ -45,6 +45,11 @@ pub struct StreamMessage {
 pub struct EventStream(#[allow(dead_code, reason = "this stops when dropped")] Loading);
 
 impl EventStream {
+    /// One that is elsewhere.
+    pub fn new(loading: Loading) -> Self {
+        Self(loading)
+    }
+
     /// Asks for a stream, and again whenever it ends, which `ended` hears of.
     pub fn open(
         client: &Client,

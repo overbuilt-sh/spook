@@ -2,15 +2,16 @@
 
 use crate::page::Waker;
 use crate::parsed::ParsedSheets;
-use crate::profile::Profile;
+use crate::profile::INTERVAL;
+use crate::services::Services;
 use spook_bindings::{
     BlobLoader, Connect, Home, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
 };
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
 use spook_net::{
-    CacheMode, Client, Control, Credentials, Error, Event, EventStream, Load, Loading, Mode, Place, Request,
-    Response, StreamNews, Url,
+    CacheMode, Control, Credentials, Error, Event, EventStream, Load, Loading, Loads, Mode, Place, Request,
+    Response, ScriptCookies, Socket, StreamNews, TellSocket, Url,
 };
 use spook_storage::Stores;
 use std::cell::RefCell;
@@ -27,15 +28,14 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub type GivenPictures = Rc<RefCell<HashMap<String, Arc<Bitmap>>>>;
 
 /// What all pages of a browser share.
-#[derive(Default)]
 pub struct Session {
-    pub client: Client,
+    pub services: Services,
     pub region: RefCell<Region>,
     /// `localStorage` by storage key.
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
     /// What `indexedDB` and `caches` have.
     pub stores: Arc<Stores>,
-    pub services: Arc<ServiceWorkers>,
+    pub workers: Arc<ServiceWorkers>,
     pub sheets: Rc<ParsedSheets>,
     /// What the host lets its own pages show, by name.
     pub pictures: GivenPictures,
@@ -43,8 +43,73 @@ pub struct Session {
     pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
     /// Where to reach the pages.
     pub posts: RefCell<Vec<Weak<Post>>>,
-    /// Where to keep all this after the browser is closed.
-    pub profile: Option<Profile>,
+    /// Which versions of `localStorage` were written, and when.
+    saved: RefCell<(HashMap<String, u64>, Option<Instant>)>,
+}
+
+impl Session {
+    pub fn new(services: Services) -> Self {
+        let stores = Arc::new(Stores::new(services.archives.clone()));
+        Self {
+            workers: Arc::new(ServiceWorkers::new(stores.clone())),
+            stores,
+            services,
+            region: RefCell::default(),
+            storage: RefCell::default(),
+            sheets: Rc::default(),
+            pictures: Rc::default(),
+            tabs: RefCell::default(),
+            posts: RefCell::default(),
+            saved: RefCell::default(),
+        }
+    }
+
+    /// The `localStorage` of a storage key.
+    pub fn storage(&self, key: &str) -> Rc<StorageArea> {
+        let mut areas = self.storage.borrow_mut();
+        let load = || Rc::new(StorageArea::from_text(&self.services.areas.read(key)));
+        areas.entry(key.to_owned()).or_insert_with(load).clone()
+    }
+
+    /// Has everything written that changed. Returns when to call this again, if
+    /// it is too early for that and not wanted `now`.
+    pub fn save(&self, now: bool) -> Option<Instant> {
+        self.save_areas(now).into_iter().chain(self.services.browser.save(now)).min()
+    }
+
+    fn save_areas(&self, now: bool) -> Option<Instant> {
+        let (areas, saved) = (self.storage.borrow(), &mut *self.saved.borrow_mut());
+        let (versions, last) = saved;
+        let is_new =
+            |key: &str, area: &StorageArea| area.version() != versions.get(key).copied().unwrap_or(0);
+        let changed: Vec<_> = areas.iter().filter(|(key, area)| is_new(key, area)).collect();
+        if changed.is_empty() || !self.services.browser.keeps_data() {
+            return None;
+        }
+        if let Some(last) = last.filter(|last| !now && last.elapsed() < INTERVAL) {
+            return Some(last + INTERVAL);
+        }
+        *last = Some(Instant::now());
+        for (key, area) in changed {
+            versions.insert(key.clone(), area.version());
+            self.services.areas.write(key, area.to_text());
+        }
+        None
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new(Services::default())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.save(true);
+        self.workers.stop();
+        self.stores.finish();
+    }
 }
 
 /// More than this are not told to the page.
@@ -56,9 +121,12 @@ type Key = (Url, Option<String>, Option<Credentials>, Destination, ReferrerPolic
 type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
 
 /// Loads things for one document, on any thread.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Network {
-    pub(crate) client: Client,
+    /// Who does that.
+    outside: Arc<dyn Loads>,
+    /// What scripts see of the cookies.
+    pub cookies: Arc<dyn ScriptCookies>,
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
     pub place: Place,
@@ -100,22 +168,52 @@ enum EarlyState {
 impl Network {
     pub fn new(session: &Session) -> Self {
         let accept_language = session.region.borrow().accept_language().into();
-        Self { client: session.client.clone(), accept_language, ..Self::default() }
+        Self::made(
+            (session.services.network.clone(), session.services.cookies.clone()),
+            accept_language,
+            Arc::default(),
+            Place::default(),
+        )
+    }
+
+    fn made(
+        (outside, cookies): (Arc<dyn Loads>, Arc<dyn ScriptCookies>),
+        accept_language: Arc<str>,
+        policies: Arc<Policies>,
+        place: Place,
+    ) -> Self {
+        Self {
+            outside,
+            cookies,
+            policies,
+            place,
+            accept_language,
+            url: Arc::default(),
+            controller: Arc::default(),
+            reserved: None,
+            blobs: Arc::default(),
+            sheets: Arc::default(),
+            early: Arc::default(),
+            loads: Arc::default(),
+        }
     }
 
     /// The same for another document.
     pub fn with(&self, policies: Arc<Policies>) -> Self {
-        let (client, accept_language) = (self.client.clone(), self.accept_language.clone());
-        let reserved = self.reserved.clone();
-        // It is known by now who controls the document.
-        let controller = reserved.as_ref().map(|reserved| reserved.control()).unwrap_or_default();
-        let (place, controller) = (self.place.clone(), Arc::new(Mutex::new(controller)));
-        Self { client, policies, place, accept_language, controller, reserved, ..Self::default() }
+        let (outside, accept_language) =
+            ((self.outside.clone(), self.cookies.clone()), self.accept_language.clone());
+        let mut network = Self::made(outside, accept_language, policies, self.place.clone());
+        if let Some(reserved) = &self.reserved {
+            // It is known by now who controls the document.
+            network.controller = Arc::new(Mutex::new(reserved.control()));
+            network.reserved = Some(reserved.clone());
+        }
+        network
     }
 
     /// Announces the document of a navigation to service workers.
     pub fn announce(&mut self, session: &Session, request: &mut Request, home: Home) {
-        let reserved = session.services.reserve(None, None, request.replaces.clone(), home);
+        let reserved = session.workers.reserve(None, None, request.replaces.clone(), home);
         request.controller = Control::By(reserved.clone());
         self.reserved = Some(reserved);
     }
@@ -288,7 +386,7 @@ impl Network {
             }
         }
         let is_kept = request.keepalive;
-        let loading = self.client.load(self.complete(request), done);
+        let loading = self.outside.load(self.complete(request), Box::new(done));
         if is_kept {
             loading.detach();
             return None;
@@ -303,13 +401,25 @@ impl Network {
 
     /// Loads something, and tells what arrives when it does.
     pub fn stream(&self, request: Request, tell: impl FnMut(Event) + Send + 'static) -> Loading {
-        self.client.start(self.complete(request), tell)
+        self.outside.start(self.complete(request), Box::new(tell))
+    }
+
+    pub fn open_socket(
+        &self,
+        request: Request,
+        origin: String,
+        protocols: Vec<String>,
+        limits: spook_net::Limits,
+        tell: TellSocket,
+    ) -> Socket {
+        self.outside.open_socket(request, origin, protocols, limits, tell)
     }
 
     /// Opens a stream of messages.
     pub fn listen(&self, request: Request, tell: impl FnMut(StreamNews) + Send + 'static) -> EventStream {
         let loads = self.loads.clone();
-        EventStream::open(&self.client, self.complete(request), move |load| self::tell(&loads, load), tell)
+        let ended = move |load| self::tell(&loads, load);
+        self.outside.listen(self.complete(request), Box::new(ended), Box::new(tell))
     }
 
     /// The same for scripts, which may ask for something that started early.
@@ -355,7 +465,7 @@ impl Network {
         let (all, own) = (Arc::downgrade(&self.early), key.clone());
         // Pages know of what they ask for like this even if nothing uses it.
         let load = (request.initiator == "link").then(|| (Load::start(&request), self.loads.clone()));
-        let loading = self.client.load(self.complete(request), move |mut result| {
+        let done = move |mut result: Result<Response, Error>| {
             if let Some((load, loads)) = load {
                 tell(&loads, load.end(&result));
                 if let Ok(response) = &mut result {
@@ -375,7 +485,8 @@ impl Network {
                 _ if is_prefetch => {}
                 _ => *state = EarlyState::Ready(result.into()),
             }
-        });
+        };
+        let loading = self.outside.load(self.complete(request), Box::new(done));
         early.insert(key, Early { policies, state: EarlyState::Loading(None, loading) });
     }
 
@@ -394,9 +505,9 @@ impl Network {
     pub fn connect(&self, url: &Url, place: Option<&Place>, how: Connect) {
         match how {
             Connect::Fully { with_credentials } => {
-                self.client.preconnect(url, place, with_credentials, self.policies.space());
+                self.outside.preconnect(url, place, with_credentials, self.policies.space());
             }
-            Connect::OnlyName => self.client.prepare_name(url, place),
+            Connect::OnlyName => self.outside.prepare_name(url, place),
         }
     }
 }

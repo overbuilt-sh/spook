@@ -9,7 +9,7 @@ use crate::post::lock;
 use crate::webidl::Member::Async;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
-use spook_net::{Access, Change, Cookies};
+use spook_net::{Changed, Place, ScriptCookies};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use url::Url;
@@ -50,31 +50,33 @@ impl ServiceWorkers {
         if self.cookies.is_on.swap(true, Ordering::Relaxed) {
             return;
         }
-        let cookies = setting.home.loader.client().cookies;
-        cookies.changes(&mut lock(&self.cookies.seen));
+        let cookies = setting.home.loader.cookies();
+        cookies.changes(&[], &mut lock(&self.cookies.seen));
         let (all, own) = (Arc::downgrade(self), Arc::downgrade(&cookies));
-        cookies.watch(move || {
+        cookies.watch(Box::new(move || {
             let (Some(all), Some(cookies)) = (all.upgrade(), own.upgrade()) else { return false };
             // Whoever changed it holds locks, and has better things to do.
             if !all.cookies.has_news.swap(true, Ordering::AcqRel) {
-                std::thread::spawn(move || all.cookies_changed(&cookies));
+                std::thread::spawn(move || all.cookies_changed(&*cookies));
             }
             true
-        });
+        }));
     }
 
     /// <https://cookiestore.spec.whatwg.org/#process-cookie-changes>
-    fn cookies_changed(self: &Arc<Self>, cookies: &Cookies) {
+    fn cookies_changed(self: &Arc<Self>, cookies: &dyn ScriptCookies) {
         let mut seen = lock(&self.cookies.seen);
         self.cookies.has_news.store(false, Ordering::Release);
-        let changes = cookies.changes(&mut seen);
+        let wanted = self.inside().wanted_cookies();
+        let whose: Vec<_> = wanted.iter().map(|wanted| wanted.whose.clone()).collect();
+        let changes = cookies.changes(&whose, &mut seen);
         self.change(|inside| {
             for change in changes {
-                for worker in inside.listeners(&change) {
+                for worker in inside.listeners(&wanted, &change) {
                     let change = change.clone();
                     self.dispatch(inside, worker, Box::new(|_, _| {}), move |world, _, token| {
                         let make = move |cx: &mut Cx| {
-                            let lists = lists(cx, change);
+                            let lists = lists(cx, &change);
                             events::create(cx, "ExtendableCookieChangeEvent", KIND, [false; 3], &lists)
                         };
                         global::dispatch(world, token, None, make, |_, _, _| {});
@@ -105,20 +107,42 @@ impl ServiceWorkers {
     }
 }
 
+/// Something that a registration has to see to hear of a change.
+struct Wanted {
+    registration: u64,
+    whose: (Url, Place),
+    /// None if this is its scope.
+    subscription: Option<Subscription>,
+}
+
 impl Inside {
+    /// What registrations want to hear of. The scope of each comes first.
+    fn wanted_cookies(&self) -> Vec<Wanted> {
+        let mut wanted = Vec::new();
+        for (id, own) in self.life.registrations.iter().filter(|(_, own)| !own.cookies.is_empty()) {
+            let Some(Setting { place, .. }) = self.settings.get(&own.key) else { continue };
+            let whose = |url: &Url| (url.clone(), place.clone());
+            wanted.push(Wanted { registration: *id, whose: whose(&own.scope), subscription: None });
+            wanted.extend(own.cookies.iter().map(|subscription| Wanted {
+                registration: *id,
+                whose: whose(&subscription.url),
+                subscription: Some(subscription.clone()),
+            }));
+        }
+        wanted
+    }
+
     /// The workers that want to hear of a change.
-    fn listeners(&self, change: &Change) -> Vec<u64> {
-        let all = self.life.registrations.values().filter(|own| !own.cookies.is_empty());
-        let wanted = all.filter_map(|own| {
-            let worker = own.active?;
-            let Setting { place, .. } = self.settings.get(&own.key)?;
-            let sees = |url: &Url| Access::script(url, place).sees(&change.cookie, url);
-            let is_wanted = |wanted: &Subscription| {
-                wanted.name.as_ref().is_none_or(|name| *name == change.cookie.name) && sees(&wanted.url)
-            };
-            (sees(&own.scope) && own.cookies.iter().any(is_wanted)).then_some(worker)
+    fn listeners(&self, wanted: &[Wanted], change: &Changed) -> Vec<u64> {
+        let seen = || change.seen_by.iter().filter_map(|index| wanted.get(*index));
+        let scopes = seen().filter(|wanted| wanted.subscription.is_none());
+        let listening = scopes.filter(|scope| {
+            seen().filter(|wanted| wanted.registration == scope.registration).any(|wanted| {
+                let name = wanted.subscription.as_ref().map(|subscription| &subscription.name);
+                name.is_some_and(|name| name.as_ref().is_none_or(|name| *name == change.cookie.name))
+            })
         });
-        wanted.collect()
+        listening.filter_map(|scope| self.life.registrations.get(&scope.registration)?.active).collect()
     }
 }
 

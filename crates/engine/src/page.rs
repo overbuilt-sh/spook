@@ -12,8 +12,8 @@ use crate::ahead::Ahead;
 use crate::bars::{self, Bar};
 use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
-use crate::profile::Profile;
 use crate::scroll::Gesture;
+use crate::services::Services;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
 use crate::view::{FirstLook, Frame, Message, Setup, View, background};
@@ -29,7 +29,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
 use spook_net::policies::{Destination, Policies};
-use spook_net::{Access, CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
+use spook_net::{CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
 use std::path::Path;
 use std::rc::Rc;
@@ -203,24 +203,26 @@ impl Page {
     /// Creates a page that keeps cookies and stored data in a directory. Pages
     /// made any other way forget them, except for siblings of this one.
     pub fn with_profile(width: f32, height: f32, directory: &Path) -> std::io::Result<Self> {
-        let session = Session::with_profile(Profile::open(directory)?);
-        Ok(Self::with(width, height, Rc::new(Fonts::new()), Rc::new(session)))
+        Ok(Self::with_services(width, height, Services::with_profile(directory)?))
+    }
+
+    /// Creates a page that has cookies, stored data and the network from
+    /// somewhere else.
+    pub fn with_services(width: f32, height: f32, services: Services) -> Self {
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::new(Session::new(services)))
     }
 
     /// Whether what sites store now will be there after a restart. It will not
     /// if another process uses the directory.
     pub fn keeps_data(&self) -> bool {
-        self.session.profile.as_ref().is_some_and(Profile::is_kept)
+        self.session.services.browser.keeps_data()
     }
 
     /// Writes cookies and stored data to disk, and waits for that. Otherwise it
     /// happens on its own, a second after a change at most.
     pub fn save(&self) {
         self.session.save(true);
-        if let Some(profile) = &self.session.profile {
-            profile.finish();
-            self.session.client.finish();
-        }
+        self.session.services.browser.finish();
     }
 
     fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
@@ -297,8 +299,8 @@ impl Page {
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
         let Viewport { width, height, .. } = self.viewport;
-        let mut session = Session::default();
-        session.region.clone_from(&self.session.region);
+        let session = Session::default();
+        session.region.replace(self.session.region.borrow().clone());
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
         page.inherit(self);
         page
@@ -318,15 +320,13 @@ impl Page {
 
     /// The cookies that this page has, also those that scripts do not see.
     pub fn cookies(&self) -> Vec<Cookie> {
-        let list = |url| self.session.client.cookies.list(url, &Access::user(url));
-        self.url().map(list).unwrap_or_default()
+        self.url().map(|url| self.session.services.browser.cookies(url)).unwrap_or_default()
     }
 
     /// Removes all cookies of this page's site, whatever their paths.
     pub fn remove_cookies(&self) {
         if let Some(host) = self.url().and_then(Url::host_str) {
-            let site = registrable(host);
-            self.session.client.cookies.remove(|cookie| registrable(&cookie.domain) == site);
+            self.session.services.browser.remove_cookies(registrable(host));
         }
     }
 
@@ -494,7 +494,7 @@ impl Page {
         network.announce(&self.session, &mut request, home);
         let ahead = self.shown.view.prefetched.borrow_mut().take(&request);
         // Service workers did not see what came ahead.
-        let ahead = ahead.filter(|_| !self.session.services.would_answer(&url));
+        let ahead = ahead.filter(|_| !self.session.workers.would_answer(&url));
         std::thread::spawn(move || {
             let show = |loaded| {
                 let is_wanted = sender.send(loaded).is_ok();

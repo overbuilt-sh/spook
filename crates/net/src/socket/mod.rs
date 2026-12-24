@@ -8,14 +8,14 @@ pub use frame::{Message, Reason};
 use crate::metadata::{self, Distance};
 use crate::policies::Space;
 use crate::transport::{Group, Wire};
-use crate::{Access, Client, Cookies, Error, Place, Request, http, policy};
+use crate::{Access, Client, Error, Place, Request, http, policy};
 use frame::{Frame, Reader, Writer};
 use handshake::Accepted;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{Instant, sleep_until, timeout};
 
 /// How long a server may take to agree.
@@ -51,22 +51,21 @@ pub enum News {
 
 /// Cookies that a server set while connecting. Scripts must not see them before
 /// the event that says so, so whoever fires that has to keep them.
-pub struct Received {
-    cookies: Arc<Cookies>,
-    url: url::Url,
-    access: Access,
-    lines: Vec<String>,
-}
+pub struct Received(Box<dyn Fn() + Send + Sync>);
 
 impl std::fmt::Debug for Received {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} cookies", self.lines.len())
+        f.write_str("Received")
     }
 }
 
 impl Received {
+    pub fn new(keep: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Box::new(keep))
+    }
+
     pub fn keep(&self) {
-        self.lines.iter().for_each(|line| _ = self.cookies.set(&self.url, line, &self.access));
+        (self.0)();
     }
 }
 
@@ -86,9 +85,13 @@ impl End {
     }
 }
 
-enum Order {
+/// What a page wants from a socket.
+#[derive(Debug)]
+pub enum Order {
     Send(Message),
+    /// To say goodbye after everything that was sent.
     Close(Option<Reason>),
+    /// The page looked at messages of this many bytes.
     Taken(usize),
 }
 
@@ -109,7 +112,7 @@ impl Default for Limits {
 }
 
 /// One end of a connection. Dropping this ends it.
-pub struct Socket(UnboundedSender<Order>);
+pub struct Socket(Box<dyn Fn(Order) + Send + Sync>);
 
 impl Socket {
     /// Connects to the address of a request, whose scheme is `ws` or `wss`.
@@ -127,22 +130,32 @@ impl Socket {
             let end = run(request, &origin, &protocols, client, limits, orders, &tell).await;
             tell(News::Closed(end));
         });
-        Self(sender)
+        // Once the connection is over, orders go nowhere.
+        Self::new(move |order| _ = sender.send(order))
+    }
+
+    /// One that is elsewhere. `follow` is dropped with it.
+    pub fn new(follow: impl Fn(Order) + Send + Sync + 'static) -> Self {
+        Self(Box::new(follow))
+    }
+
+    /// Passes an order on.
+    pub fn follow(&self, order: Order) {
+        (self.0)(order);
     }
 
     pub fn send(&self, message: Message) {
-        // Once the connection is over, this goes nowhere.
-        let _ = self.0.send(Order::Send(message));
+        self.follow(Order::Send(message));
     }
 
     /// Says goodbye after everything that was sent.
     pub fn close(&self, reason: Option<Reason>) {
-        let _ = self.0.send(Order::Close(reason));
+        self.follow(Order::Close(reason));
     }
 
     /// Says that a page looked at messages of this many bytes.
     pub fn taken(&self, bytes: usize) {
-        let _ = self.0.send(Order::Taken(bytes));
+        self.follow(Order::Taken(bytes));
     }
 }
 
@@ -247,7 +260,9 @@ async fn open(
         let lines: Vec<String> = own.map(|(_, line)| line.clone()).collect();
         if !lines.is_empty() {
             let (cookies, access) = (client.cookies.clone(), Access::request(&request, false));
-            tell(News::Cookies(Received { cookies, url: url.clone(), access, lines }));
+            let url = url.clone();
+            let keep = move || lines.iter().for_each(|line| _ = cookies.set(&url, line, &access));
+            tell(News::Cookies(Received::new(keep)));
         }
     };
     if let Some(space) = space {
