@@ -173,17 +173,44 @@ pub enum Size {
     Fixed(LengthPercentage),
 }
 
+/// <https://drafts.csswg.org/css-values-4/#ratio-value>
+/// Kept as written, so that `16 / 9` is not turned into `1.777778 / 1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ratio {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Ratio {
+    /// The width over the height, if it says anything about a box.
+    pub fn value(self) -> Option<f32> {
+        let value = self.width / self.height;
+        (value.is_finite() && value > 0.0).then_some(value)
+    }
+}
+
 /// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AspectRatio {
     /// Whether the ratio of a picture goes before `ratio`.
     pub auto: bool,
-    /// Width over height.
-    pub ratio: Option<f32>,
+    pub ratio: Option<Ratio>,
 }
 
 impl AspectRatio {
     pub const AUTO: Self = Self { auto: true, ratio: None };
+
+    /// The width over the height, if the ratio is not degenerate.
+    pub fn value(&self) -> Option<f32> {
+        self.ratio.and_then(Ratio::value)
+    }
+
+    /// Whether the ratio of a picture goes first. A degenerate ratio, with a
+    /// zero in it, behaves as `auto`.
+    /// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>
+    pub fn is_auto(&self) -> bool {
+        self.auto || (self.ratio.is_some() && self.value().is_none())
+    }
 }
 
 impl Size {

@@ -350,7 +350,8 @@ pub fn specified_gradient(name: &str, body: &[Token]) -> Option<String> {
     Some(format!("{name}({})", written.join(", ")))
 }
 
-fn way(method: HueMethod) -> &'static str {
+/// The way between two hues, as it follows the name of a space.
+pub fn way(method: HueMethod) -> &'static str {
     match method {
         HueMethod::Shorter => "",
         HueMethod::Longer => " longer hue",

@@ -150,7 +150,7 @@ impl<'a> Grid<'a> {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
             // Pictures do not stretch unless they are told to.
-            let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
+            let has_ratio = replaced || node.style.aspect_ratio.value().is_some();
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
             let direction = Direction { rtl: style.rtl, item_rtl: node.style.rtl, reversed: false };

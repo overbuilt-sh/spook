@@ -15,7 +15,7 @@ use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::TabSize;
 use crate::values::transform::{self, TransformStyle};
-use crate::values::{AspectRatio, Display, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{AspectRatio, Display, LengthPercentage, LineHeight, Longhand, Ratio, Size};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -285,10 +285,10 @@ impl ComputedStyle {
                 mixed
             }
             L::AspectRatio => put(&mut self.aspect_ratio, &a.aspect_ratio, &b.aspect_ratio, how, |a, b| {
-                let (Some(first), Some(second)) = (a.ratio, b.ratio) else { return None };
+                let (Some(first), Some(second)) = (a.value(), b.value()) else { return None };
                 let ratio = how.number(first.ln(), second.ln()).exp();
                 (a.auto == b.auto && ratio.is_finite() && ratio > 0.0)
-                    .then_some(AspectRatio { auto: a.auto, ratio: Some(ratio) })
+                    .then_some(AspectRatio { auto: a.auto, ratio: Some(Ratio { width: ratio, height: 1.0 }) })
             }),
             L::Clip => put(&mut self.clip, &a.clip, &b.clip, how, |a, b| {
                 let (a, b) = (a.as_ref()?, b.as_ref()?);

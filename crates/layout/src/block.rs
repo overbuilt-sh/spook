@@ -782,7 +782,7 @@ impl Layout<'_> {
         let mut through = !isolated
             && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
-            && style.aspect_ratio.ratio.is_none()
+            && style.aspect_ratio.value().is_none()
             && nothing(&style.height)
             && nothing(&style.min_height);
         match &node.content {
@@ -1182,7 +1182,7 @@ impl Layout<'_> {
                     Size::MaxContent => self.intrinsic(node, Intrinsic::Max),
                     _ => self.intrinsic(node, intrinsic),
                 };
-                if style.aspect_ratio.ratio.is_none() || node.replaced.is_some() {
+                if style.aspect_ratio.value().is_none() || node.replaced.is_some() {
                     return own;
                 }
                 let inset = inset(style, 0.0);

@@ -1846,14 +1846,9 @@ fn aspect_ratio(mut cursor: Cursor) -> Option<Value> {
                 cursor.skip_whitespace();
                 height = number(&mut cursor).filter(|n| *n >= 0.0)?;
             }
-            value.ratio = Some(width / height);
+            value.ratio = Some(crate::values::Ratio { width, height });
         }
         cursor.skip_whitespace();
-    }
-    // A ratio with a zero in it is none.
-    let is_real = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
-    if value.ratio.is_some_and(|ratio| !is_real(&ratio)) {
-        value = AspectRatio::AUTO;
     }
     (count > 0).then_some(Value::AspectRatio(value))
 }

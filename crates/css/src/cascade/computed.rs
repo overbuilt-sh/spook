@@ -29,7 +29,7 @@ use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
+    PointerEvents, Position, Ratio, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
     VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
@@ -973,7 +973,8 @@ impl ComputedStyle {
         std::mem::swap(&mut style.max_width, &mut style.max_height);
         std::mem::swap(&mut style.overflow_x, &mut style.overflow_y);
         style.contain_intrinsic.reverse();
-        style.aspect_ratio.ratio = style.aspect_ratio.ratio.map(|ratio| 1.0 / ratio);
+        style.aspect_ratio.ratio =
+            style.aspect_ratio.ratio.map(|ratio| Ratio { width: ratio.height, height: ratio.width });
         // Upright letters always go from top to bottom.
         style.rtl &= !(style.writing.stacks_letters() && style.text.orientation == Orientation::Upright);
         style.upright = Some(upright.clone());

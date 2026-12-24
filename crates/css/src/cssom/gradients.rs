@@ -5,8 +5,7 @@ use super::layers::positive;
 use super::{color_text, length, number, write_tokens};
 use crate::syntax::{Token, tokenize};
 use crate::values::LengthPercentage;
-use crate::values::color_space::HueMethod;
-use crate::values::image::{Extent, Gradient, Shape, Stop, StopColor, specified_gradient, usual_space};
+use crate::values::image::{Extent, Gradient, Shape, Stop, StopColor, specified_gradient, usual_space, way};
 
 type Length = LengthPercentage;
 
@@ -136,13 +135,4 @@ fn rounded(n: f32) -> f32 {
 
 fn degrees(angle: f32) -> String {
     format!("{}deg", number(rounded(angle.to_degrees())))
-}
-
-fn way(method: HueMethod) -> &'static str {
-    match method {
-        HueMethod::Shorter => "",
-        HueMethod::Longer => " longer hue",
-        HueMethod::Increasing => " increasing hue",
-        HueMethod::Decreasing => " decreasing hue",
-    }
 }
