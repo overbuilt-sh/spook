@@ -38,7 +38,8 @@ tikv-jemallocator.workspace = true
 zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gilrs = { version = "0.11.2", default-features = false }
+# On a Mac too it only compiles with one of the two ways it knows for Windows.
+gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
