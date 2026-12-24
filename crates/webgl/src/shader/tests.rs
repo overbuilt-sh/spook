@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn preprocessor() {
+    let src = "#version 100
+        #ifdef GL_ES
+        precision highp float;
+        #endif
+        #define SCALE(x,y) ((x)*(y))
+        #define K 0.25
+        #if __VERSION__ == 100
+        void main(){gl_FragColor=vec4(SCALE(vec3(1.,2.,3.),K),1.);}
+        #else
+        #error wrong version
+        #endif";
+    let shader = Shader::compile(Stage::Fragment, src).unwrap();
+    let mut m = machine::Machine::new(&shader);
+    m.run(&mut 1000).unwrap();
+    assert_eq!(m.output(0), [0.25, 0.5, 0.75, 1.]);
+    assert!(Shader::compile(Stage::Fragment, "#define A A A\nA").is_err());
+}
+
+#[test]
 fn optics() {
     let shader = Shader::compile(
         Stage::Fragment,

@@ -2,6 +2,7 @@ mod compiler;
 mod lex;
 mod machine;
 mod math;
+mod preprocess;
 #[cfg(test)]
 mod tests;
 use machine::Op;
