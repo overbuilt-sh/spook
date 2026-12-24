@@ -279,6 +279,121 @@ fn tabs_can_be_dragged() {
 }
 
 #[test]
+fn tabs_can_be_at_the_side() {
+    let mut browser = browser();
+    let none = Modifiers::default();
+    let first = browser.tabs.active().id;
+    let wide = browser.area().width;
+    browser.run(Command::Column(Some(true)));
+    let [left, top, width, _] = browser.page_rect();
+    assert!(left > 170.0 && top < 60.0 && width < wide);
+    click(&mut browser, "new-tab");
+    let second = browser.tabs.active().id;
+    browser.new_tab();
+    let third = browser.tabs.active().id;
+    let order = |browser: &Browser| browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+
+    // They are dragged up and down.
+    let (x, y) = find(&mut browser, &format!("tab-{first}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    browser.mouse_pressed(0, none);
+    assert_eq!(browser.tabs.active().id, first);
+    browser.mouse_moved(x + 80.0, y + 9.0, none);
+    assert_eq!(browser.dragged(), None);
+    browser.mouse_moved(x + 9.0, y + 50.0, none);
+    draw(&mut browser);
+    assert_eq!(order(&browser), [second, first, third]);
+    browser.mouse_released(0, none);
+    click(&mut browser, &format!("close-{first}"));
+    assert_eq!(order(&browser), [second, third]);
+
+    // The edge is dragged as well, until only icons are left.
+    browser.effects.clear();
+    let edge = browser.pane()[0] - 3.0;
+    browser.mouse_moved(edge, 300.0, none);
+    assert_eq!(browser.cursor(), MouseCursor::ColumnResize);
+    browser.mouse_pressed(0, none);
+    browser.mouse_moved(edge + 40.0, 300.0, none);
+    assert_eq!(browser.page_rect()[0], left + 40.0);
+    assert!(browser.effects.is_empty());
+    browser.mouse_moved(60.0, 300.0, none);
+    browser.mouse_released(0, none);
+    assert!(matches!(browser.effects[..], [Effect::SettingsChanged]));
+    browser.effects.clear();
+    assert!(browser.page_rect()[0] < 100.0);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    draw(&mut browser);
+    assert!(browser.overlays.iter().any(|(kind, _)| *kind == Overlay::Name));
+    click(&mut browser, "column");
+    assert_eq!(browser.page_rect()[0], left + 40.0);
+
+    // New ones show, even if the mouse is there.
+    for _ in 0..30 {
+        click(&mut browser, "new-tab");
+    }
+    draw(&mut browser);
+    let places = browser.places();
+    assert_eq!(browser.scroll, places.width - places.room);
+    (0..30).for_each(|_| browser.run(Command::CloseTab(None)));
+    draw(&mut browser);
+
+    // What has no control moves the window.
+    browser.effects.clear();
+    browser.mouse_moved(100.0, 500.0, none);
+    browser.mouse_pressed(0, none);
+    assert!(matches!(browser.effects[..], [Effect::Drag]));
+    browser.mouse_released(0, none);
+    click(&mut browser, "spaces");
+    assert!(matches!(browser.effects[..], [Effect::Drag, Effect::SpacesMenu]));
+    browser.run(Command::Column(None));
+    assert_eq!(browser.area().width, wide);
+}
+
+/// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored picture_columns`
+#[test]
+#[ignore = "writes files for people to look at"]
+fn picture_columns() {
+    let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
+    let save = |browser: &mut Browser, name: &str| {
+        save(&directory, browser, name, &[(1100.0, 720.0, 2.0)]);
+    };
+    let mut browser = browser();
+    let none = Modifiers::default();
+    browser.shared.settings.borrow_mut().has_column = true;
+    let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
+    go(&mut browser, welcome, "Hello from Spook");
+    let first = browser.tabs.active().id;
+    browser.run(Command::PinTab(first, true));
+    let mut second = first;
+    for name in ["Weather in Beirut and what comes after it", "Recipes", "Trains"] {
+        browser.new_tab();
+        let file = format!("column-{}.html", name.len());
+        go(&mut browser, &page(&file, &format!("<title>{name}</title><h1>{name}</h1>")), name);
+        second = browser.tabs.active().id;
+    }
+    browser.new_tab();
+    browser.select(first);
+    save(&mut browser, "column");
+    new_space(&mut browser, "Work");
+    for _ in 0..24 {
+        browser.new_tab();
+    }
+    save(&mut browser, "column-many");
+    browser.switch_to(FIRST);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    save(&mut browser, "column-hover");
+    browser.run(Command::ToggleIcons);
+    let (x, y) = find(&mut browser, &format!("tab-{second}"));
+    browser.mouse_moved(x + 9.0, y + 9.0, none);
+    save(&mut browser, "column-icons");
+    browser.run(Command::Screen(Screen::Settings));
+    browser.run(Command::ToggleIcons);
+    save(&mut browser, "column-settings");
+}
+
+#[test]
 fn menus_open_where_the_mouse_is_and_close_again() {
     let mut browser = browser();
     browser.new_tab();
@@ -422,6 +537,7 @@ fn titles_cannot_add_controls() {
     let places = browser.places();
     let space = Look::new("Work", Color::Red);
     let look = strip::Look {
+        column: None,
         theme: Theme::Light,
         tabs: &browser.tabs,
         places: &places,

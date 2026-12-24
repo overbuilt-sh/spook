@@ -6,6 +6,7 @@
 //! by element id, see [`crate::browser::Browser::control`]. Screen readers go by
 //! the roles and names in it, so all that can be clicked needs both.
 
+pub mod column;
 pub mod downloads;
 pub mod find;
 pub mod header;
@@ -35,6 +36,8 @@ pub const LOGO: &str = include_str!("../../assets/spook.svg");
 
 /// Drawings for 16 by 16 pixels, in lines.
 pub mod icons {
+    pub const COLUMN: &str = "M4.6 3h6.8A1.6 1.6 0 0 1 13 4.6v6.8a1.6 1.6 0 0 1-1.6 1.6H4.6A1.6 1.6 0 0 1 3 11.4V4.6A1.6 1.6 0 0 1 4.6 3zM6.8 3v10";
+    pub const PIN: &str = "M6 2.8h4M6.6 2.8v4L4.8 9.2h6.4L9.4 6.8v-4M8 9.2v4";
     pub const PLUS: &str = "M8 3v10M3 8h10";
     pub const CROSS: &str = "M4 4l8 8M12 4l-8 8";
     pub const BACK: &str = "M9.8 3.5L5.3 8l4.5 4.5";

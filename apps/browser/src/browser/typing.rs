@@ -165,7 +165,7 @@ impl Browser {
         let field = self.typing.as_ref()?.field;
         let (start, _) = self.text_area(field)?;
         let (top, height) = if field == Field::Address {
-            (self.title_bar.height + super::BORDER, header::HEIGHT)
+            (self.pane()[1] + super::BORDER, header::HEIGHT)
         } else {
             let panels = self.overlays.iter_mut().rev().map(|(_, panel)| panel);
             let [_, y, _, height] =

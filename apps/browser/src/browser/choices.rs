@@ -86,6 +86,15 @@ impl Browser {
     pub(super) fn run_choices(&mut self, command: Command) {
         match command {
             Command::Appearance(appearance) => self.choose(|settings| settings.appearance = appearance),
+            Command::Column(wanted) => {
+                self.scroll = 0.0;
+                self.choose(|settings| settings.has_column = wanted.unwrap_or(!settings.has_column));
+            }
+            Command::ToggleIcons => {
+                if self.column().is_some() {
+                    self.choose(|settings| settings.has_icons_only = !settings.has_icons_only);
+                }
+            }
             Command::EngineMenu => {
                 let item = |engine: Engine| Item::new(engine.name(), Command::Engine(engine));
                 self.show_menu(Menu::new(self.mouse, Engine::ALL.into_iter().map(item).collect()));

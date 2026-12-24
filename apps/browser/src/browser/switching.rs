@@ -228,7 +228,7 @@ impl Browser {
             Item::new("New Space…", Command::NewSpace),
             Item::new("Edit This Space…", Command::EditSpace),
         ]);
-        let mut menu = Menu::new((self.title_bar.inset - 6.0, self.title_bar.height - 3.0), items);
+        let mut menu = Menu::new(self.below_space(), items);
         (menu.button, menu.name) = (Some("spaces"), "Spaces");
         self.show_menu(menu);
     }

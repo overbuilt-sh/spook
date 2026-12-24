@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 mod asking;
 mod assisted;
 mod choices;
+mod column;
 mod finding;
 mod library;
 mod menus;
@@ -68,8 +69,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 
-/// What decides how the empty window looks: its size, scale and colors.
-type Basis = ([u32; 2], u32, TitleBar, Theme, Option<Color>);
+/// What decides how the empty window looks: its size, scale, pane and colors.
+type Basis = ([u32; 2], u32, [f32; 4], Theme, Option<Color>);
 
 /// What all windows have in common.
 pub struct Shared {
@@ -317,6 +318,8 @@ enum Held {
         from: f32,
         is_moving: bool,
     },
+    /// The edge of the column with the tabs, and how far from it the mouse is.
+    Edge(f32),
     /// The text of the address, which is being selected.
     Text,
 }
@@ -324,6 +327,8 @@ enum Held {
 /// Parts that are over the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
+    /// The name of a tab that only shows its icon.
+    Name,
     Notice,
     Bookmark,
     Space,
@@ -387,6 +392,8 @@ pub struct Browser {
     last_press: Option<(Instant, f32, f32, u32)>,
     /// How far the tabs are scrolled.
     scroll: f32,
+    /// The active tab when the tabs were scrolled so that it shows.
+    revealed: Option<TabId>,
     /// How large sites are shown in a private window. Others share that.
     zooms: BTreeMap<String, f32>,
     library: Library,
@@ -450,6 +457,7 @@ impl Browser {
             held: None,
             last_press: None,
             scroll: 0.0,
+            revealed: None,
             zooms: BTreeMap::new(),
             library: Library::default(),
             editing: None,
@@ -1158,14 +1166,24 @@ impl Browser {
     // The mouse.
 
     fn pane_width(&self) -> f32 {
-        (self.size.0 - 2.0 * (MARGIN + BORDER)).max(1.0)
+        (self.pane()[2] - 2.0 * BORDER).max(1.0)
+    }
+
+    /// The part of the window that holds the page and its controls.
+    fn pane(&self) -> [f32; 4] {
+        let (left, top) = match self.column() {
+            Some(column) => (column.width, MARGIN),
+            None => (MARGIN, self.title_bar.height),
+        };
+        [left, top, self.size.0 - left - MARGIN, self.size.1 - top - MARGIN]
     }
 
     /// Where the page is in the window.
     fn page_rect(&self) -> [f32; 4] {
         let bar = if self.shared.settings.borrow().shows_bookmarks { BAR_HEIGHT } else { 0.0 };
-        let top = self.title_bar.height + BORDER + header::HEIGHT + bar;
-        [MARGIN + BORDER, top, self.pane_width(), (self.size.1 - top - BORDER - MARGIN).max(1.0)]
+        let [left, top, ..] = self.pane();
+        let top = top + BORDER + header::HEIGHT + bar;
+        [left + BORDER, top, self.pane_width(), (self.size.1 - top - BORDER - MARGIN).max(1.0)]
     }
 
     /// Converts a point in the window to one in the page.
@@ -1200,13 +1218,18 @@ impl Browser {
             }
             return;
         }
+        let along = self.along();
         match &mut self.held {
             Some(Held::Tab { from, is_moving, .. }) => {
-                *is_moving |= (x - *from).abs() > DRAG;
+                *is_moving |= (along - *from).abs() > DRAG;
                 if *is_moving {
                     self.drag_tab();
                 }
                 return;
+            }
+            Some(Held::Edge(grip)) => {
+                let x = x - *grip;
+                return self.drag_edge(x);
             }
             Some(Held::Text) => {
                 let at = self.offset_at(x);
@@ -1252,7 +1275,9 @@ impl Browser {
     }
 
     pub fn lost_focus(&mut self) {
-        self.is_stale |= self.menu.take().is_some() || self.held.take().is_some();
+        self.is_stale |= self.menu.take().is_some();
+        self.let_go_of_edge();
+        self.is_stale |= self.held.take().is_some();
     }
 
     pub fn cursor(&mut self) -> MouseCursor {
@@ -1265,6 +1290,9 @@ impl Browser {
         }
         if self.overlay_at(x, y).is_some() {
             return MouseCursor::Default;
+        }
+        if self.is_at_edge(x, y) {
+            return MouseCursor::ColumnResize;
         }
         match self.control_at(x, y).as_deref() {
             Some(id) if Field::from_id(id).is_some() => MouseCursor::Text,
@@ -1331,6 +1359,9 @@ impl Browser {
                 return self.press(field, command, button, x, count, modifiers);
             }
         }
+        if button == 0 && self.is_at_edge(x, y) {
+            return self.press_edge(x, count);
+        }
         let control = self.control_at(x, y);
         let tab = control.as_deref().and_then(|id| id.strip_prefix("tab-")?.parse::<TabId>().ok());
         match (button, control, tab) {
@@ -1342,8 +1373,9 @@ impl Browser {
                 }
                 let places = self.places();
                 let place = self.tabs.position(id).map_or(0.0, |at| places.tabs[at].0);
-                let grip = x - places.left + self.scroll - place;
-                self.held = Some(Held::Tab { id, grip, from: x, is_moving: false });
+                let from = self.along();
+                let grip = from - places.left + self.scroll - place;
+                self.held = Some(Held::Tab { id, grip, from, is_moving: false });
             }
             (0, Some(id), _) if id == "address" => {
                 self.press_field(Field::Address, x, count, modifiers.shift);
@@ -1352,7 +1384,7 @@ impl Browser {
             (0, Some(id), _) if id == "spaces" => self.run(Command::SpacesMenu),
             (0, Some(id), _) if id == "blocked" => self.run(Command::ShowBlocked),
             (0, Some(id), _) => self.held = Some(Held::Control(id)),
-            (0, None, _) if y < self.title_bar.height => {
+            (0, None, _) if self.moves_window(x, y) => {
                 self.typing = None;
                 self.effects.push(if count == 2 { Effect::Maximize } else { Effect::Drag });
             }
@@ -1418,6 +1450,7 @@ impl Browser {
             return;
         }
         self.is_stale |= self.held.is_some();
+        self.let_go_of_edge();
         match self.held.take() {
             Some(Held::Control(id)) if self.control_at(x, y).as_ref() == Some(&id) => self.control(&id),
             Some(Held::Action(command)) if self.command_at(x, y).as_ref() == Some(&command) => {
@@ -1431,6 +1464,7 @@ impl Browser {
     fn control(&mut self, id: &str) {
         let command = match id {
             "new-tab" => Command::NewTab,
+            "column" => Command::ToggleIcons,
             "menu" => Command::Menu,
             "blocked" => Command::ShowBlocked,
             "spaces" => Command::SpacesMenu,
@@ -1483,7 +1517,10 @@ impl Browser {
     // Tabs in the strip.
 
     fn places(&self) -> strip::Places {
-        strip::Places::new(&self.tabs, self.size.0, self.title_bar)
+        match self.column() {
+            Some(column) => column.places(&self.tabs),
+            None => strip::Places::new(&self.tabs, self.size.0, self.title_bar),
+        }
     }
 
     /// Where the tab that is dragged is.
@@ -1491,7 +1528,7 @@ impl Browser {
         let Some(Held::Tab { id, grip, is_moving: true, .. }) = &self.held else { return None };
         let places = self.places();
         let (_, width) = places.tabs[self.tabs.position(*id)?];
-        let x = self.mouse.0 - places.left + self.scroll - grip;
+        let x = self.along() - places.left + self.scroll - grip;
         Some((*id, x.clamp(self.scroll, (self.scroll + places.room.min(places.width) - width).max(0.0))))
     }
 
@@ -1585,13 +1622,13 @@ impl Browser {
         self.is_stale = false;
         self.asked = self.question_id();
         let scale = self.scale;
-        let top = self.title_bar.height;
-        let pane = [MARGIN, top, self.size.0 - 2.0 * MARGIN, self.size.1 - top - MARGIN].map(|n| n * scale);
+        let top = self.pane()[1];
+        let pane = self.pane().map(|n| n * scale);
         let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
         let tint = self.tint();
-        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme, tint));
+        let basis = Some(([width, height], scale.to_bits(), self.pane(), self.theme, tint));
         if self.basis.1 != basis {
             self.basis = (self.basis.0 + 1, basis);
         }
@@ -1603,7 +1640,9 @@ impl Browser {
         }
 
         self.draw_strip(canvas);
-        shadow(canvas, self.theme, 0..(top * scale) as usize);
+        if self.column().is_none() {
+            shadow(canvas, self.theme, 0..(top * scale) as usize);
+        }
         self.draw_header(canvas);
         self.draw_bar(canvas);
         self.draw_page(canvas);
@@ -1661,9 +1700,10 @@ impl Browser {
             let mut html = self.new_html();
             self.naming_html(&mut html, naming);
             let wide = 300.0_f32.min(width - 16.0);
-            let x = self.title_bar.inset.max(left + 8.0) - 6.0;
-            wanted.push((Overlay::Space, html, [x, self.title_bar.height - 3.0, wide, 400.0]));
+            let (x, y) = self.below_space();
+            wanted.push((Overlay::Space, html, [x.max(6.0), y, wide, 400.0]));
         }
+        wanted.extend(self.name_of_icon());
         if self.shows_downloads {
             let mut html = self.new_html();
             downloads::few(&mut html, self.theme, &self.shared.downloads.borrow(), self.whose());
@@ -1758,7 +1798,11 @@ impl Browser {
     fn draw_strip(&mut self, canvas: &mut dyn Canvas) {
         let places = self.places();
         let dragged = self.dragged();
-        if dragged.is_none() && !self.strip.contains(self.mouse.0, self.mouse.1) {
+        let now = Some(self.tabs.active().id);
+        // They stay where they are under the mouse, unless another one is active.
+        let is_free = !self.strip.contains(self.mouse.0, self.mouse.1) || self.revealed != now;
+        if is_free && !matches!(self.held, Some(Held::Tab { .. })) {
+            self.revealed = now;
             let stop = self.stop().and_then(|stop| stop.id.strip_prefix("tab-")?.parse().ok());
             let shown = stop.and_then(|id| self.tabs.position(id));
             let active = shown.or_else(|| self.tabs.position(self.tabs.active().id)).unwrap_or(0);
@@ -1767,11 +1811,13 @@ impl Browser {
         let turning = self.tabs.iter().filter(|_| !self.needs.less_motion);
         let loading = turning.filter_map(|tab| tab.loading_since).min();
         let space = self.space.look.borrow();
+        // The shadow of the page's part is next to the column.
+        let width = self.column().map_or(self.size.0, |column| column.width - 6.0);
         let look = strip::Look {
             theme: self.theme,
             tabs: &self.tabs,
             places: &places,
-            width: self.size.0,
+            width,
             bar: self.title_bar,
             scroll: self.scroll,
             dragged,
@@ -1779,9 +1825,11 @@ impl Browser {
             turn: loading.map_or(0, |since| (since.elapsed().as_millis() / 80 * 30 % 360) as u32),
             space: (!self.is_private).then_some(&space),
             tint: self.tint(),
+            column: self.column(),
         };
         let html = strip::html(&look);
-        self.strip.set(html, [0.0, 0.0, self.size.0, self.title_bar.height], self.scale);
+        let height = if look.column.is_some() { self.size.1 } else { self.title_bar.height };
+        self.strip.set(html, [0.0, 0.0, width, height], self.scale);
         self.strip.draw(canvas, Corners::default());
     }
 
@@ -1815,8 +1863,8 @@ impl Browser {
             measure: &|text| self.shared.text_width(text),
         };
         let html = header::html(&look);
-        let top = self.title_bar.height + BORDER;
-        self.header.set(html, [MARGIN + BORDER, top, width, header::HEIGHT], self.scale);
+        let [left, top, ..] = self.pane();
+        self.header.set(html, [left + BORDER, top + BORDER, width, header::HEIGHT], self.scale);
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
     }
 

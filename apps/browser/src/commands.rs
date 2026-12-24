@@ -96,6 +96,11 @@ pub enum Command {
     AskToDeleteSpace,
     // Settings.
     Appearance(Appearance),
+    /// Puts the tabs in a column at the side, or along the top, or where they
+    /// are not.
+    Column(Option<bool>),
+    /// Has the column show names, or only icons.
+    ToggleIcons,
     EngineMenu,
     Engine(Engine),
     ChooseDirectory,
@@ -220,6 +225,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (primary(","), Command::Screen(Screen::Settings)),
         (primary("d"), Command::BookmarkPage),
         (shifted("b"), Command::ToggleBookmarks),
+        (shifted("l"), Command::ToggleIcons),
         (primary("9"), Command::SelectLastTab),
     ];
     const DIGITS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];

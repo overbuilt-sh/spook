@@ -1,5 +1,6 @@
 //! The strip along the top of the window that holds the tabs.
 
+use super::column::Column;
 use super::{Button, LOGO, Theme, escape, icon, icons, tile};
 use crate::pages::TabId;
 use crate::platform::title_bar::TitleBar;
@@ -15,10 +16,12 @@ const NARROWEST: f32 = 44.0;
 const NARROWEST_ACTIVE: f32 = 104.0;
 /// From here on there is room for a button to close it.
 const WITH_CLOSE: f32 = 92.0;
+const WITH_TITLE: f32 = 60.0;
 pub const TAB_HEIGHT: f32 = 32.0;
 const BUTTON: f32 = 30.0;
 
-/// Where the tabs are, from the start of the strip's middle.
+/// Where the tabs are, from the start of the strip's middle. In a column, all of
+/// this is from the top to the bottom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Places {
     /// The place and width of each.
@@ -87,9 +90,10 @@ pub struct Look<'a> {
     /// Nothing for private windows.
     pub space: Option<&'a spaces::Look>,
     pub tint: Option<spaces::Color>,
+    pub column: Option<Column>,
 }
 
-const STYLE: &str = "\
+pub const STYLE: &str = "\
     body{background:var(--chrome)}\
     .bar{position:relative;overflow:hidden}\
     .brand{position:absolute;top:0;height:100%}\
@@ -122,6 +126,9 @@ const STYLE: &str = "\
     .new{position:absolute;right:12px}";
 
 pub fn html(look: &Look) -> String {
+    if let Some(column) = &look.column {
+        return super::column::html(look, column);
+    }
     let Look { theme, tabs, places, width, bar, scroll, .. } = look;
     let mut html = theme.head(STYLE);
     html += &super::spaces::strip(*theme, look.tint);
@@ -169,7 +176,7 @@ pub fn html(look: &Look) -> String {
         if x + wide <= 0.0 || x >= room {
             continue;
         }
-        write_tab(&mut html, look, tab, x, wide);
+        write_tab(&mut html, look, tab, [x, 0.0, wide]);
         // Pinned tabs and the edges of the active one need no line.
         let next = tabs.iter().nth(index + 1);
         let is_plain = |tab: &Tab| !tab.is_pinned && tab.id != tabs.active().id;
@@ -178,7 +185,7 @@ pub fn html(look: &Look) -> String {
         }
     }
     if let Some((tab, x, wide)) = front {
-        write_tab(&mut html, look, tab, x, wide);
+        write_tab(&mut html, look, tab, [x, 0.0, wide]);
     }
     let _ = write!(html, "</div><div class=new style='top:{}px'>", top + 2.0);
     let (id, label, is_down) = ("new-tab", "New tab", look.down == Some("new-tab"));
@@ -187,16 +194,16 @@ pub fn html(look: &Look) -> String {
     html + "</div></div>"
 }
 
-fn write_tab(html: &mut String, look: &Look, tab: &Tab, x: f32, width: f32) {
+/// Writes a tab at a place, with a width.
+pub fn write_tab(html: &mut String, look: &Look, tab: &Tab, [x, y, width]: [f32; 3]) {
     let is_active = tab.id == look.tabs.active().id;
-    let is_small = !tab.is_pinned && width < 60.0;
+    // In a column, there also is room for the names of pinned tabs.
+    let is_pin = tab.is_pinned && look.column.is_none();
+    let is_small = !is_pin && look.column.map_or(width < WITH_TITLE, |column| column.is_small);
     let mut class = "row tab".to_owned();
-    for (is_so, name) in [
-        (is_active, " active"),
-        (tab.is_pinned, " pinned"),
-        (is_small, " small"),
-        (!tab.is_loaded, " waiting"),
-    ] {
+    for (is_so, name) in
+        [(is_active, " active"), (is_pin, " pinned"), (is_small, " small"), (!tab.is_loaded, " waiting")]
+    {
         if is_so {
             class += name;
         }
@@ -205,7 +212,7 @@ fn write_tab(html: &mut String, look: &Look, tab: &Tab, x: f32, width: f32) {
     let _ = write!(
         html,
         "<div class='{class}' id=tab-{id} role=tab aria-label='{}' aria-selected={is_active} \
-         style='left:{x}px;width:{width}px'>",
+         style='left:{x}px;top:{y}px;width:{width}px'>",
         escape(tab.title())
     );
     if tab.is_loading() {
@@ -217,9 +224,11 @@ fn write_tab(html: &mut String, look: &Look, tab: &Tab, x: f32, width: f32) {
     } else {
         *html += &tile(tab.icon(), tab.url(), tab.title());
     }
-    if !tab.is_pinned && !is_small {
+    if !is_pin && !is_small {
         let _ = write!(html, "<div class='title cut'>{}</div>", escape(tab.title()));
-        if width >= WITH_CLOSE {
+        if tab.is_pinned {
+            let _ = write!(html, "<div class=pin aria-hidden=true>{}</div>", icon(icons::PIN));
+        } else if width >= WITH_CLOSE {
             let name = format!("close-{id}");
             let down = if look.down == Some(name.as_str()) { " down" } else { "" };
             let _ = write!(
