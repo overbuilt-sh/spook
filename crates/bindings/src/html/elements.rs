@@ -463,6 +463,17 @@ pub const REFERRER_POLICY: Member =
 pub const CROSS_ORIGIN: Member =
     Reflect("crossOrigin", "crossorigin", NullableEnum(&["anonymous", "use-credentials"], "anonymous"));
 
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#blocking-attributes>
+const BLOCKING: Member = Attr(
+    "blocking",
+    |cx| token_list::for_attribute(cx, "blocking", "blocking"),
+    |cx| {
+        let (node, value) = (cx.this_node()?, cx.string(0)?);
+        mutation::set_attr(cx, node, "blocking", &value);
+        Ok(Value::Undefined)
+    },
+);
+
 pub const REL_LIST: Member = Attr(
     "relList",
     |cx| token_list::for_attribute(cx, "relList", "rel"),
@@ -526,6 +537,7 @@ pub const AREA: Interface = html(
 pub const LINK: Interface = html(
     "HTMLLinkElement",
     &[
+        BLOCKING,
         Reflect("href", "href", Url),
         CROSS_ORIGIN,
         Reflect("rel", "rel", Str),
@@ -899,6 +911,7 @@ pub const META: Interface = html(
 pub const STYLE: Interface = html(
     "HTMLStyleElement",
     &[
+        BLOCKING,
         Reflect("media", "media", Str),
         Reflect("type", "type", Str),
         Attr("disabled", sheets::is_disabled, sheets::set_disabled),
@@ -1046,6 +1059,7 @@ fn details_group(cx: &Cx, node: NodeId) -> Vec<NodeId> {
 pub const SCRIPT: Interface = html(
     "HTMLScriptElement",
     &[
+        BLOCKING,
         Static("supports", 1, |cx| {
             let kind = cx.string(0)?;
             Ok(matches!(kind.as_str(), "classic" | "module" | "importmap" | "speculationrules").into())

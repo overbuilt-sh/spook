@@ -527,7 +527,12 @@ pub const RESOURCE: Interface =
             })?;
             cx.new_string(&kind.unwrap_or_default())
         }),
-        Get("renderBlockingStatus", |cx| cx.new_string("non-blocking")),
+        Get("renderBlockingStatus", |cx| {
+            let entry = cx.state::<Entry>()?;
+            let blocks =
+                entry.kind == Kind::Resource && cx.window().timeline.blocking.borrow().contains(&entry.name);
+            cx.new_string(if blocks { "blocking" } else { "non-blocking" })
+        }),
         Get("deliveryType", |cx| {
             let name =
                 about(cx, |loaded| loaded.filter(|loaded| loaded.is_open()).map_or("", Loaded::delivery))?;

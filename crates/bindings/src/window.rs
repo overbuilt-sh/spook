@@ -82,6 +82,7 @@ pub struct Window {
     /// Where the user may go next.
     pub speculation: RefCell<Vec<Rule>>,
     pub loads: Loads,
+    pub rendering: crate::html::rendering::Rendering,
     pub reports: Reports,
     pub timeline: Timeline,
     pub types: Types,
@@ -621,6 +622,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         watches_fonts: Cell::new(false),
         speculation: RefCell::default(),
         loads: Loads::default(),
+        rendering: Default::default(),
         timeline: Timeline::default(),
         reports: Reports::default(),
         iterators: RefCell::new(inside.iterators),

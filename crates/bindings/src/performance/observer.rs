@@ -89,7 +89,8 @@ pub const OBSERVER: Interface = interface("PerformanceObserver")
         StaticGet("supportedEntryTypes", |cx| {
             super::once(cx, "entry types", |cx| {
                 let is_worker = cx.world.is_worker();
-                let names = SUPPORTED.iter().filter(|name| !is_worker || **name != "navigation");
+                let names =
+                    SUPPORTED.iter().filter(|name| !is_worker || !matches!(**name, "navigation" | "paint"));
                 let names = names.map(|name| cx.new_string(name)).collect::<JsResult<Vec<_>>>()?;
                 let list = cx.vm.new_array(names);
                 cx.freeze(list)?;

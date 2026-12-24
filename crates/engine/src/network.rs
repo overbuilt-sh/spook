@@ -523,7 +523,7 @@ impl Network {
 
 fn tell(loads: &Mutex<Vec<Load>>, load: Load) {
     let mut loads = lock(loads);
-    if load.is_told() && loads.len() < MAX_LOADS {
+    if load.has_news() && loads.len() < MAX_LOADS {
         loads.push(load);
     }
 }

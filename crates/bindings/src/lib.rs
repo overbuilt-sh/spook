@@ -59,6 +59,7 @@ pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
+pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};

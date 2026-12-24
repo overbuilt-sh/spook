@@ -22,6 +22,7 @@ use crate::html::notifications::Notices;
 use crate::html::overlays::Overlays;
 use crate::html::permission_status::Statuses;
 use crate::html::reflect::Linked;
+use crate::html::rendering;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
@@ -1069,15 +1070,19 @@ impl World {
         let frame = Instant::now();
         self.frame_time.set(frame);
         self.idle.last_frame.set(self.precise_now());
-        for window in self.open_windows().iter().filter(|window| window.autofocus.is_waiting()) {
+        let windows = rendering::begin(self, self.open_windows());
+        if windows.is_empty() {
+            return;
+        }
+        for window in windows.iter().filter(|window| window.autofocus.is_waiting()) {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
-        for window in self.open_windows() {
+        for window in &windows {
             if window.has_view_changed() {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::cssom::media::view_changed);
             }
         }
-        for window in self.open_windows() {
+        for window in &windows {
             let now = window.timeline.time_of(frame);
             let is_moving = |animations: &RefCell<spook_animation::Animations>| {
                 let is_empty = animations.borrow().is_empty();
@@ -1088,8 +1093,8 @@ impl World {
                 !is_empty
             };
             let has_any = window.view.animations().is_some_and(is_moving);
-            if has_any || crate::animations::wants_frame(&window) {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], |cx| {
+            if has_any || crate::animations::wants_frame(window) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
                     crate::animations::run_frame(cx, now);
                 });
             }
@@ -1106,20 +1111,36 @@ impl World {
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
         }
-        for window in self.open_windows() {
+        for window in &windows {
             if window.loads.has_lazy() {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::loads::look_around);
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }
-        for window in self.open_windows() {
+        // Not those that are held back.
+        for window in &windows {
             window.view.show_first();
-            if window.timeline.has_new_paint(&window) {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::painted);
+            if window.timeline.has_new_paint(window) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::painted);
             }
         }
+    }
+
+    /// Whether the document can be drawn. Until then, the one before it may stay.
+    pub fn is_render_blocked(&self) -> bool {
+        !self.is_stopped() && rendering::is_blocked(self, &self.window_of(0))
+    }
+
+    /// When a document that is not drawn yet will be in any case.
+    pub fn rendering_due(&self) -> Option<Instant> {
+        if self.is_stopped() {
+            return None;
+        }
+        let windows = self.open_windows();
+        let blocked = windows.iter().filter(|window| rendering::is_blocked(self, window));
+        blocked.filter_map(|window| window.rendering.end()).min()
     }
 
     /// Notes a listener for an event that may be one of the wheel.
@@ -1145,7 +1166,16 @@ impl World {
 
     /// Whether a new frame matters to scripts even if nothing changed.
     pub fn wants_frame(&self) -> bool {
-        !self.is_stopped() && (!self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now()))
+        if self.is_stopped() {
+            return false;
+        }
+        let (mut has_new, mut has_any) = (false, false);
+        for window in self.open_windows() {
+            let has_begun = window.rendering.has_begun();
+            has_new |= !has_begun && !rendering::is_blocked(self, &window);
+            has_any |= has_begun;
+        }
+        has_new || has_any && !self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now())
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want

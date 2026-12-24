@@ -89,6 +89,11 @@ pub fn parse_xml_fragment(
 }
 
 impl XmlParser {
+    /// Whether an element is among those that new nodes may go into.
+    pub fn is_open(&self, node: NodeId) -> bool {
+        self.open.iter().any(|open| open.node == node)
+    }
+
     /// Parses into `target`, a document node or a fragment.
     pub fn new(xml: &str, target: NodeId) -> Self {
         Self {
@@ -521,7 +526,7 @@ impl XmlParser {
             document.set_owner(content, document.owner(self.target));
             element.extra_mut().content = Some(content);
         }
-        if local == "script" {
+        if matches!(local, "script" | "link" | "style") {
             element.extra_mut().parser_inserted =
                 matches!(document.data(self.target), Some(NodeData::Document(_)));
         }
