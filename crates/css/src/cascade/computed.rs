@@ -23,7 +23,7 @@ use crate::values::scheme::{ColorScheme, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::SvgStyle;
-use crate::values::text::TabSize;
+use crate::values::text::{Language, TabSize};
 use crate::values::transform::{Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
@@ -109,6 +109,7 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub white_space_trim: WhiteSpaceTrim,
+    pub language: Language,
     pub text: TextStyle,
     pub math: MathStyle,
     pub list_style: ListStyle,
@@ -343,6 +344,7 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
             white_space_trim: WhiteSpaceTrim::NONE,
+            language: Language::Unknown,
             text: TextStyle::default(),
             math: MathStyle::default(),
             list_style: ListStyle::Named(disc),
@@ -570,6 +572,7 @@ impl ComputedStyle {
             writing: parent.writing,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            language: parent.language,
             text: parent.text.clone(),
             math: parent.math,
             list_style: parent.list_style.clone(),
@@ -1365,7 +1368,7 @@ impl ComputedStyle {
             }
             (Longhand::OverflowWrap, Value::OverflowWrap(wrap)) => self.text.overflow_wrap = *wrap,
             (Longhand::WordBreak, Value::WordBreak(word)) => self.text.word_break = *word,
-            (Longhand::LineBreak, Value::Flag(anywhere)) => self.text.breaks_anywhere = *anywhere,
+            (Longhand::LineBreak, Value::LineBreak(line_break)) => self.text.line_break = *line_break,
             (Longhand::Hyphens, Value::Flag(on)) => self.text.hyphens = *on,
             (Longhand::HyphenateCharacter, Value::ListStyle(ListStyle::Text(text))) => {
                 self.text.hyphen = Some(text.clone());
@@ -1874,7 +1877,7 @@ impl ComputedStyle {
             Longhand::TabSize => self.text.tab_size = from.text.tab_size,
             Longhand::OverflowWrap => self.text.overflow_wrap = from.text.overflow_wrap,
             Longhand::WordBreak => self.text.word_break = from.text.word_break,
-            Longhand::LineBreak => self.text.breaks_anywhere = from.text.breaks_anywhere,
+            Longhand::LineBreak => self.text.line_break = from.text.line_break,
             Longhand::Hyphens => self.text.hyphens = from.text.hyphens,
             Longhand::HyphenateCharacter => self.text.hyphen = from.text.hyphen.clone(),
             Longhand::TextJustify => self.text.justifies = from.text.justifies,

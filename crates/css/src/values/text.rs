@@ -17,8 +17,7 @@ pub struct TextStyle {
     pub tab_size: TabSize,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
-    /// `line-break: anywhere`.
-    pub breaks_anywhere: bool,
+    pub line_break: LineBreak,
     /// Whether soft hyphens allow breaks.
     pub hyphens: bool,
     /// What shows where a word is broken, if not a hyphen.
@@ -50,7 +49,7 @@ impl Default for TextStyle {
             tab_size: TabSize::Spaces(8.0),
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
-            breaks_anywhere: false,
+            line_break: LineBreak::Auto,
             hyphens: true,
             hyphen: None,
             align_last: None,
@@ -104,6 +103,65 @@ pub enum WordBreak {
     KeepAll,
     /// Like `overflow-wrap: anywhere`.
     BreakWord,
+}
+
+/// How strictly lines may be broken: <https://drafts.csswg.org/css-text/#line-break-property>
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    #[default]
+    Auto,
+    Loose,
+    Normal,
+    Strict,
+    Anywhere,
+}
+
+impl LineBreak {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Loose => "loose",
+            Self::Normal => "normal",
+            Self::Strict => "strict",
+            Self::Anywhere => "anywhere",
+        }
+    }
+}
+
+/// A content language, as far as typography depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    Unknown,
+    Other,
+    Japanese,
+    Chinese,
+    Korean,
+    Turkish,
+    Dutch,
+    Greek,
+    Lithuanian,
+}
+
+impl Language {
+    pub fn from_tag(tag: &str) -> Self {
+        let primary = tag.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+        match primary.as_str() {
+            "" => Self::Unknown,
+            "ja" => Self::Japanese,
+            "zh" => Self::Chinese,
+            "ko" => Self::Korean,
+            "tr" => Self::Turkish,
+            "nl" => Self::Dutch,
+            "el" => Self::Greek,
+            "lt" => Self::Lithuanian,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn is_cjk(self) -> bool {
+        matches!(self, Self::Japanese | Self::Chinese)
+    }
 }
 
 /// What happens to spaces and line breaks in the source.
