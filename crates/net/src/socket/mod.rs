@@ -228,7 +228,7 @@ async fn open(
     let login = (!url.username().is_empty() || url.password().is_some()).then(|| login(url));
     let distance = request.client.as_ref().map(|client| Distance::between(client, url));
     let login = login.or_else(|| cookies.login(url));
-    let mut headers = vec![("Origin", origin), ("User-Agent", crate::USER_AGENT)];
+    let mut headers = vec![("Origin", origin), ("User-Agent", *crate::USER_AGENT)];
     headers.extend(metadata::headers(&request, "websocket", distance.unwrap_or_default()));
     headers.extend(request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
     headers.extend(login.as_deref().map(|login| ("Authorization", login)));

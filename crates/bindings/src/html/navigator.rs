@@ -24,7 +24,7 @@ pub const EVERYWHERE: &[Member] = &[
     Get("appVersion", |cx| cx.new_string(spook_net::USER_AGENT.trim_start_matches("Mozilla/"))),
     Get("platform", |cx| cx.new_string(if cfg!(target_os = "macos") { "MacIntel" } else { "Linux x86_64" })),
     Get("product", |cx| cx.new_string("Gecko")),
-    Get("userAgent", |cx| cx.new_string(spook_net::USER_AGENT)),
+    Get("userAgent", |cx| cx.new_string(*spook_net::USER_AGENT)),
     Get("language", |cx| cx.new_string(cx.view().region().locale())),
     Get("languages", languages),
     Get("onLine", |_| Ok(Value::TRUE)),

@@ -322,7 +322,7 @@ async fn send(
     let url = &request.url;
     let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
     let mut headers = HeaderMap::new();
-    headers.insert(header::USER_AGENT, HeaderValue::from_static(crate::USER_AGENT));
+    headers.insert(header::USER_AGENT, HeaderValue::from_static(*crate::USER_AGENT));
     for (name, value) in &request.headers {
         let name = HeaderName::try_from(name).map_err(|e| Error::Network(e.to_string()))?;
         // Those above may be replaced.
