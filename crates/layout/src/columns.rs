@@ -314,7 +314,7 @@ impl Layout<'_> {
             self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
         }
 
-        hoist(&mut strip, false);
+        hoist(&mut strip, false, false);
         let mut spanners = Vec::new();
         lift(&mut strip, [0.0; 2], &mut spanners);
         let mut strips = Strips {
@@ -541,12 +541,16 @@ impl Layout<'_> {
         }
         apply(&mut strip, first);
         let placed = self.placed.get();
+        // What gets its place here can be cut like the rest.
+        let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
         for child in &mut strip.children {
             self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
         }
+        self.cutting.set(was_cutting);
+        self.fills.set(left);
         if self.placed.get() != placed {
             // Boxes in the columns of others have their place only now.
-            hoist(&mut strip, false);
+            hoist(&mut strip, false, false);
             let (again, second) = plan(&strip, &cuts);
             planner = again;
             apply(&mut strip, second);

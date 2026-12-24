@@ -11,7 +11,7 @@ use crate::columns::{Filled, Strips};
 use crate::fragment::FragmentContent;
 use crate::{Fragment, Rect};
 use spook_css::columns::Break;
-use spook_css::{Clear, ComputedStyle, Display, Float, Overflow, Size};
+use spook_css::{Clear, ComputedStyle, Display, Float, Overflow, Position, Size};
 use std::ops::Range;
 
 /// More columns than this are not told apart.
@@ -1070,12 +1070,19 @@ impl Ends {
 /// Takes boxes that just got their place out of what stays in one piece, or was
 /// cut already, so that they can be cut on their own. Returns those that have
 /// to go further up.
-pub fn hoist(fragment: &mut Fragment, is_whole: bool) -> Vec<Fragment> {
+///
+/// Fixed boxes also leave relatively positioned ones that do not contain them,
+/// as those move only after they are cut. `is_moved` is whether there are any
+/// around this one.
+pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fragment> {
     let is_inline = fragment.style.display == Display::Inline && !fragment.style.is_item;
     if is_solid(fragment) && !is_inline && fragment.style.contains_absolute() {
         return Vec::new();
     }
     let is_whole = is_whole || is_solid(fragment);
+    let moved = fragment.breaking.as_ref().map_or([0.0; 2], |breaking| breaking.moved);
+    let is_moved = !fragment.style.contains_fixed() && (is_moved || moved != [0.0; 2]);
+    let leaves = |inner: &Fragment| is_moved && inner.style.position == Position::Fixed;
     let lines = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.lines));
     let mut lines = lines.unwrap_or_default();
     let mut found = Vec::new();
@@ -1083,13 +1090,13 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool) -> Vec<Fragment> {
     while index < fragment.children.len() {
         let is_whole = is_whole || lines.iter().any(|line| line.children.contains(&index));
         let child = &mut fragment.children[index];
-        for mut inner in hoist(child, is_whole) {
+        for mut inner in hoist(child, is_whole, is_moved) {
             inner.rect = inner.rect.translate(child.rect.x, child.rect.y);
             found.push(inner);
         }
         if let Some(breaking) = child.breaking.as_mut().filter(|breaking| breaking.is_fresh) {
             breaking.is_fresh = false;
-            if is_whole {
+            if is_whole || leaves(child) {
                 found.push(fragment.children.remove(index));
                 for line in &mut lines {
                     line.children.start -= usize::from(line.children.start > index);
@@ -1105,7 +1112,18 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool) -> Vec<Fragment> {
         breaking.lines = lines;
     }
     if !is_whole {
-        fragment.children.append(&mut found);
+        let (rest, own) = found.into_iter().partition(leaves);
+        found = rest;
+        fragment.children.extend::<Vec<_>>(own);
+    }
+    for inner in found.iter_mut().filter(|inner| leaves(inner)) {
+        let inset = &inner.style.inset;
+        if inset.left == Size::Auto && inset.right == Size::Auto {
+            inner.rect.x += moved[0];
+        }
+        if inset.top == Size::Auto && inset.bottom == Size::Auto {
+            inner.rect.y += moved[1];
+        }
     }
     found
 }

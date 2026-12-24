@@ -1131,3 +1131,16 @@ fn boxes_below_floats_follow_them_to_other_columns() {
     let html = "<div id=m><p></p><div><b></b></div><div id=t style='clear:both;height:20px'></div></div>";
     assert_eq!(boxes(&css, html, "t"), [[100.0, 50.0, 100.0, 20.0]]);
 }
+
+#[test]
+fn positioned_boxes_are_cut_wherever_their_containing_block_is() {
+    // In the box with the inner columns, which only has its place late.
+    let css = format!("{COLUMNS}#i{{columns:2;column-gap:0;position:relative}}#t{{position:absolute}}");
+    let html = "<div id=m><div id=i><p id=t style='width:50px;height:150px'></p></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 50.0]]);
+    // The offset of a box in between counts before the cut.
+    let css = format!("{COLUMNS}.f{{transform:scale(1);height:200px}}.r{{position:relative;top:50px}}");
+    let html = "<div id=m><div class=f><div class=r><p id=t style='position:fixed;width:9px;height:80px'>\
+                </p></div></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 50.0, 9.0, 50.0], [100.0, 0.0, 9.0, 30.0]]);
+}
