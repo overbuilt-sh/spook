@@ -15,6 +15,9 @@ const MAX_SCALED: u64 = 4 * 1024 * 1024;
 /// Pictures with more pixels than this are nearly always shown smaller.
 const LARGE: u64 = 1024 * 1024;
 
+/// How many pieces of a picture to keep. A border has nine.
+const MAX_PIECES: usize = 18;
+
 /// A decoded picture.
 pub struct Bitmap {
     pub(crate) full: Arc<Pixmap>,
@@ -24,6 +27,8 @@ pub struct Bitmap {
     /// What turns it back to how the camera took it, and that picture.
     back: Orientation,
     unturned: OnceLock<Arc<Self>>,
+    /// Pieces that were cut out of it, as x, y, width and height.
+    pieces: Mutex<Vec<([u32; 4], Arc<Self>)>>,
 }
 
 /// The size that a picture was drawn at last, and a copy of that size if a later
@@ -83,6 +88,7 @@ impl Bitmap {
             scaled: Mutex::default(),
             back: Orientation::NoTransforms,
             unturned: OnceLock::new(),
+            pieces: Mutex::default(),
         }
     }
 
@@ -130,7 +136,36 @@ impl Bitmap {
         let scaled = self.scaled.lock().unwrap_or_else(PoisonError::into_inner);
         let scaled = scaled.copy.as_ref().map_or(0, |copy| copy.data().len());
         let unturned = self.unturned.get().filter(|other| !std::ptr::eq(&***other, self));
-        self.full.data().len() + halves.sum::<usize>() + scaled + unturned.map_or(0, |other| other.bytes())
+        let pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        let pieces: usize = pieces.iter().map(|(_, piece)| piece.bytes()).sum();
+        let unturned = unturned.map_or(0, |other| other.bytes());
+        self.full.data().len() + halves.sum::<usize>() + scaled + pieces + unturned
+    }
+
+    /// A piece of it, which does not blend with what is around that when it is
+    /// drawn larger.
+    pub fn piece(&self, area: [u32; 4]) -> Option<Arc<Self>> {
+        let [x, y, width, height] = area;
+        let is_inside =
+            x.checked_add(width)? <= self.full.width() && y.checked_add(height)? <= self.full.height();
+        if !is_inside {
+            return None;
+        }
+        let mut pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, piece)) = pieces.iter().find(|(known, _)| *known == area) {
+            return Some(piece.clone());
+        }
+        let mut cut = Pixmap::new(width, height)?;
+        let rows = self.full.pixels().chunks_exact(self.full.width() as usize).skip(y as usize);
+        for (to, from) in cut.pixels_mut().chunks_exact_mut(width as usize).zip(rows) {
+            to.copy_from_slice(&from[x as usize..(x + width) as usize]);
+        }
+        let piece = Arc::new(Self::of(cut));
+        if pieces.len() >= MAX_PIECES {
+            pieces.clear();
+        }
+        pieces.push((area, piece.clone()));
+        Some(piece)
     }
 
     pub fn width(&self) -> f32 {

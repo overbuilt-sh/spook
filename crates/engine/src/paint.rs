@@ -5,6 +5,7 @@
 //! page come first, then their text, then whatever is positioned.
 
 use crate::backgrounds::{self, Areas};
+use crate::border_images;
 use crate::controls::{self, Editing};
 use crate::deck::Decks;
 use crate::find::{self, Finds};
@@ -1318,7 +1319,16 @@ impl<'a> Painter<'a, '_> {
                 }
                 let (widths, colors, styles) = (fragment.border, style.border_color, style.border_style);
                 let widths = [widths.top, widths.right, widths.bottom, widths.left];
-                if widths.iter().any(|w| *w > 0.0) {
+                let mut has_picture = false;
+                if let Some(image) = &style.border_image
+                    && image.source != image::Image::None
+                {
+                    self.use_link(around.flow);
+                    let items = &mut self.list.items;
+                    let image = (&**image, style.turns_pictures());
+                    has_picture = border_images::draw(image, style.scale, rect, widths, self.pictures, items);
+                }
+                if !has_picture && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
