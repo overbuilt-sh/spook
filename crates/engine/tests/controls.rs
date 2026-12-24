@@ -504,7 +504,7 @@ fn what_was_typed_can_be_undone() {
 #[test]
 fn carets_go_along_the_lines_that_are_seen() {
     let mut page = page(
-        "<style>textarea{display:block;width:60px;height:90px;border:0;padding:0;font:10px/10px monospace}</style>\
+        "<style>textarea{display:block;width:40px;height:90px;border:0;padding:0;font:10px/10px monospace}</style>\
          <textarea id=t></textarea>",
     );
     // The first line goes on in the next one, and one is empty.

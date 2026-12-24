@@ -1,13 +1,13 @@
 //! What opens next to controls of pages.
 
 use super::Browser;
-use crate::draw::Canvas;
 use crate::pages::{Order, TabId};
 use crate::ui::calendar::Calendar;
 use crate::ui::colors::Colors;
 use crate::ui::offers::Offers;
 use crate::ui::popup::{Outcome, Popup};
 use crate::ui::{Html, Panel};
+use spook_compositor::Canvas;
 use spook_engine::{Key, PickerKind, PickerRequest, Problem};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -205,7 +205,7 @@ impl Browser {
         (shown.popup.is_modal() || focused.is_some()).then_some((shown.panel.surface, focused))
     }
 
-    pub(super) fn draw_popup(&mut self, canvas: &mut Canvas) {
+    pub(super) fn draw_popup(&mut self, canvas: &mut dyn Canvas) {
         const SPACE: f32 = 6.0;
         const EDGE: f32 = 8.0;
         let Some(mut shown) = self.popup.take() else { return };
