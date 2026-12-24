@@ -39,6 +39,9 @@ const PATIENCE: Nanos = SECOND / 2;
 const TIME: Duration = Duration::from_millis(250);
 /// How long a single step of a decoder may take.
 const LONGEST: Duration = Duration::from_secs(5);
+/// How many bytes the frames of a film may take. Files are far smaller, unless
+/// they were made to have as many frames as possible.
+const MOST: usize = 600 << 20;
 /// Threads with nothing to do look around after this.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -806,11 +809,16 @@ impl Main {
         }
         let mut news = Vec::new();
         let mut needs_pictures = false;
+        let mut bytes = 0;
         let result = self.shared.change(|state| {
+            let mut result = Ok(());
             for event in events {
                 match event {
                     Event::Start(start) => {
-                        state.start(source, &start)?;
+                        result = state.start(source, &start);
+                        if result.is_err() {
+                            break;
+                        }
                         if !state.is_file {
                             news.push(News::Duration(start.duration));
                         }
@@ -834,8 +842,16 @@ impl Main {
                     Event::Cluster | Event::Index(_) => {}
                 }
             }
-            Ok(())
+            let lanes = [&mut state.pictures, &mut state.sound].into_iter().flatten();
+            for lane in lanes {
+                lane.buffer.settle();
+                bytes += lane.buffer.bytes();
+            }
+            result
         });
+        if bytes > MOST {
+            self.shared.fail(Failure::Decode(Broken("it takes too much memory")));
+        }
         news.into_iter().for_each(|news| (self.shared.tell)(news));
         if needs_pictures {
             let seeing = Seeing { shared: self.shared.clone(), decoder: None };
