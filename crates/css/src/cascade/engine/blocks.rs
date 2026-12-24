@@ -16,7 +16,7 @@ pub struct Block {
     sheet: Rc<Stylesheet>,
     /// The element that it is in, if that matters.
     owner: Option<NodeId>,
-    rules: Range<usize>,
+    pub(super) rules: Range<usize>,
 }
 
 /// What tells a style sheet from others.
