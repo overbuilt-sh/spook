@@ -116,6 +116,7 @@ pub const LONGHANDS: &[&str] = &[
     "font-family",
     "font-feature-settings",
     "font-kerning",
+    "font-language-override",
     "font-palette",
     "font-size",
     "font-stretch",

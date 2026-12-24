@@ -862,6 +862,11 @@ impl ComputedStyle {
                 TabSize::Spaces(n) => number(n),
                 TabSize::Px(n) => px(n),
             },
+            "font-language-override" => {
+                let language = self.font_options.as_ref().and_then(|options| options.language);
+                let tag = language.map(|tag| String::from_utf8_lossy(&tag).trim_end().to_owned());
+                tag.map_or_else(|| "normal".to_owned(), |tag| quoted(&tag))
+            }
             "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
                 OverflowWrap::Normal => "normal",
                 OverflowWrap::BreakWord => "break-word",
