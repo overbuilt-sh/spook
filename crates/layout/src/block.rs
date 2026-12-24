@@ -509,6 +509,8 @@ impl Layout<'_> {
                 std::mem::take(&mut contents.groups)
             },
             grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+            limit: (space.exact_height.is_none() && max_height.is_finite())
+                .then_some(max_height.max(min_height) + vertical),
             solid: style.overflow_x.is_user_scrollable()
                 || style.overflow_y.is_user_scrollable()
                 || style.clamp.is_some()

@@ -1,6 +1,6 @@
 //! Cuts boxes in pieces that go where a plan has made room for them.
 
-use crate::breaks::{Clones, LineSpan, Repeats, SLACK, is_section, is_solid};
+use crate::breaks::{Clones, LineSpan, Repeats, SLACK, is_across, is_section, is_solid};
 use crate::columns::{anonymous, reach, size};
 use crate::fragment::{Cut, FragmentContent};
 use crate::{Fragment, Rect};
@@ -157,7 +157,13 @@ impl Cutter {
             if let Some((edges, until)) = kept {
                 self.clones.push(edges, start + until);
             }
-            self.cut(child, start, line.map(|line| [start + line.top, start + line.bottom]), &mut found);
+            let band = line.map(|line| [start + line.top, start + line.bottom]);
+            if is_across(&fragment, &child) {
+                let cut = |cutter: &mut Self| cutter.cut(child, start, band, &mut found);
+                Clones::without_last(self, |cutter| &mut cutter.clones, cut);
+            } else {
+                self.cut(child, start, band, &mut found);
+            }
             if kept.is_some() {
                 self.clones.pop();
             }
