@@ -10,7 +10,9 @@ use crate::webidl::Member::{Async, Attr, Const, Get, Handler, Method, Reflect};
 use crate::webidl::Reflect::{Bool, Enum, ULong, Url};
 use crate::webidl::{Cx, Interface, State, interface};
 use playing::Media;
-pub use playing::{Players, attribute_changed, children_changed, connected, disconnected, find_new, frame};
+pub use playing::{
+    Players, attribute_changed, children_changed, connected, disconnected, find_new, frame, look, removing,
+};
 use spook_js::{JsResult, Value};
 use spook_media::Answer;
 use std::rc::Rc;
@@ -112,6 +114,7 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
         playing::pause(cx, &media);
         Ok(Value::Undefined)
     }),
+    Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
     Reflect("autoplay", "autoplay", Bool),
     Reflect("loop", "loop", Bool),
     Reflect("controls", "controls", Bool),
@@ -133,12 +136,10 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     ),
     Attr(
         "muted",
-        |cx| Ok(media(cx)?.is_muted.get().into()),
+        |cx| Ok(media(cx)?.is_muted().into()),
         |cx| {
             let (is_muted, media) = (cx.bool(0), media(cx)?);
-            if media.is_muted.replace(is_muted) != is_muted {
-                playing::volume_changed(cx, &media);
-            }
+            playing::set_muted(cx, &media, is_muted);
             Ok(Value::Undefined)
         },
     ),

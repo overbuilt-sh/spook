@@ -4,6 +4,7 @@
 
 use super::Failure as Error;
 use crate::dom::{events, mutation};
+use crate::embedder::Rect;
 use crate::embedder::{Destination, Mode, Request, credentials};
 use crate::html::policy;
 use crate::post::Rest;
@@ -49,7 +50,10 @@ pub struct Media {
     has_sound: Cell<Option<bool>>,
     pub is_paused: Cell<bool>,
     pub is_seeking: Cell<bool>,
-    pub is_muted: Cell<bool>,
+    /// Whether scripts turned the sound off or on.
+    muted: Cell<Option<bool>>,
+    /// What the attribute says otherwise.
+    starts_muted: Cell<bool>,
     pub volume: Cell<f64>,
     pub rate: Cell<f64>,
     pub usual_rate: Cell<f64>,
@@ -68,8 +72,13 @@ pub struct Media {
     promises: RefCell<Vec<Value>>,
     /// The `<source>` that it tries.
     candidate: Cell<Option<NodeId>>,
+    /// Whether that was taken out, so that `candidate` is the one before it.
+    is_candidate_gone: Cell<bool>,
     /// Whether it waits for another `<source>`.
     wants_source: Cell<bool>,
+    /// Whether it waits until it is near to what the user sees.
+    is_lazy: Cell<bool>,
+    is_near: Cell<bool>,
     /// Counts what was loaded. News about what came before does not matter.
     run: Cell<u64>,
     player: RefCell<Option<Arc<Player>>>,
@@ -121,6 +130,11 @@ impl Players {
     /// Whether the load event of a window waits for one.
     pub fn delay_load(&self, realm: u32) -> bool {
         self.0.borrow().values().any(|media| media.realm == realm && media.delays_load.get())
+    }
+
+    /// Whether some wait until the user is near.
+    pub fn has_lazy(&self) -> bool {
+        self.0.borrow().values().any(|media| media.is_lazy.get())
     }
 
     /// Whether anyone can see the page.
@@ -211,8 +225,12 @@ impl Media {
         !self.is_paused.get() && !self.has_ended() && self.ready.get() >= Ready::Future
     }
 
+    pub fn is_muted(&self) -> bool {
+        self.muted.get().unwrap_or(self.starts_muted.get())
+    }
+
     fn is_silent(&self) -> bool {
-        self.is_muted.get() || self.volume.get() == 0.0 || self.has_sound.get() == Some(false)
+        self.is_muted() || self.volume.get() == 0.0 || self.has_sound.get() == Some(false)
     }
 }
 
@@ -249,7 +267,8 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         has_sound: Cell::new(None),
         is_paused: Cell::new(true),
         is_seeking: Cell::new(false),
-        is_muted: Cell::new(mutation::attr(cx, node, "muted").is_some()),
+        muted: Cell::new(None),
+        starts_muted: Cell::new(has_attribute(cx, node, "muted")),
         volume: Cell::new(1.0),
         rate: Cell::new(1.0),
         usual_rate: Cell::new(1.0),
@@ -262,7 +281,10 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         played_from: Cell::new(None),
         promises: RefCell::default(),
         candidate: Cell::new(None),
+        is_candidate_gone: Cell::new(false),
         wants_source: Cell::new(false),
+        is_lazy: Cell::new(false),
+        is_near: Cell::new(false),
         run: Cell::new(0),
         player: RefCell::default(),
         file: RefCell::default(),
@@ -275,8 +297,14 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
 
 // What the document does.
 
+fn attribute(cx: &Cx, node: NodeId, name: &str) -> Option<String> {
+    let document = cx.world.document.borrow();
+    let mut all = document.element(node)?.attributes.iter();
+    all.find(|own| own.namespace.is_none() && own.name == name).map(|own| own.value.clone())
+}
+
 fn has_attribute(cx: &Cx, node: NodeId, name: &str) -> bool {
-    mutation::attr(cx, node, name).is_some()
+    attribute(cx, node, name).is_some()
 }
 
 /// An element with something to play came into a document.
@@ -333,6 +361,17 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
                 start_if_wanted(cx, &media);
             }
         }
+        "muted" => {
+            if let Some(media) = cx.world.players.of(node) {
+                media.starts_muted.set(new.is_some());
+                hear_it(cx, &media);
+            }
+        }
+        "loading" if !new.is_some_and(is_lazy) => {
+            if let Some(media) = cx.world.players.of(node) {
+                wake(cx, &media);
+            }
+        }
         "preload" => {
             if let Some(media) = cx.world.players.of(node) {
                 fetch_on(cx, &media);
@@ -352,7 +391,7 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         select(cx, &media);
     } else if media.wants_source.get() && first_source(cx, node, media.candidate.get()).is_some() {
         media.wants_source.set(false);
-        media.delays_load.set(true);
+        media.delays_load.set(!may_wait(cx, &media));
         media.network.set(LOADING);
         let run = media.run.get();
         later(cx, &media, move |cx, media| {
@@ -360,6 +399,20 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
                 next_source(cx, media);
             }
         });
+    }
+}
+
+/// A node leaves its parent. If that is the `<source>` that is tried, the next
+/// one is that after it.
+pub fn removing(cx: &Cx, node: NodeId) {
+    let document = cx.world.document.borrow();
+    let Some(media) = document.parent(node).and_then(|parent| cx.world.players.of(parent)) else { return };
+    if media.candidate.get() == Some(node) {
+        let is_source = |node: &NodeId| document.element(*node).is_some_and(|it| it.is_html("source"));
+        let before =
+            document.children(media.node).take_while(|child| *child != node).filter(is_source).last();
+        media.candidate.set(before);
+        media.is_candidate_gone.set(true);
     }
 }
 
@@ -408,6 +461,7 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
     // for those that wait for it.
     media.run.set(media.run.get() + 1);
     media.wants_source.set(false);
+    media.is_lazy.set(false);
     media.file.take();
     let had_player = media.player.take().is_some();
     if had_player {
@@ -446,7 +500,8 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
 fn select(cx: &mut Cx, media: &Rc<Media>) {
     media.network.set(NO_SOURCE);
     media.shows_poster.set(true);
-    media.delays_load.set(true);
+    media.is_near.set(false);
+    media.delays_load.set(!may_wait(cx, media));
     let run = media.run.get();
     queue_microtask(cx, vec![media.object.into()], move |cx, values| {
         let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
@@ -458,8 +513,53 @@ fn select(cx: &mut Cx, media: &Rc<Media>) {
     cx.world.embedder.wake_after(Duration::ZERO);
 }
 
+/// Whether a `loading` attribute says to wait.
+fn is_lazy(value: &str) -> bool {
+    value.eq_ignore_ascii_case("lazy")
+}
+
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#will-lazy-load-element-steps>
+fn may_wait(cx: &Cx, media: &Media) -> bool {
+    !media.is_near.get() && attribute(cx, media.node, "loading").is_some_and(|value| is_lazy(&value))
+}
+
+/// Goes on with one that waited until the user is near.
+fn wake(cx: &mut Cx, media: &Rc<Media>) {
+    if media.is_lazy.replace(false) {
+        media.is_near.set(true);
+        select_now(cx, media);
+    }
+}
+
+/// Wakes those that are near to what the user sees, once layout is up to date.
+pub fn look(cx: &mut Cx) {
+    /// How far away that is, so that they have started once they are seen.
+    const NEAR: f64 = 1000.0;
+    let all: Vec<_> =
+        cx.world.players.0.borrow().values().filter(|media| media.is_lazy.get()).cloned().collect();
+    for media in all {
+        if !crate::html::is_shown(cx, media.node) {
+            continue;
+        }
+        let view = cx.view_of(media.node);
+        let [width, height] = view.viewport();
+        let is_near = |at: Rect| {
+            at.x < width + NEAR && at.x + at.width > -NEAR && at.y < height + NEAR && at.y + at.height > -NEAR
+        };
+        if view.boxes(media.node).into_iter().any(is_near) {
+            let realm = media.realm;
+            cx.in_realm(realm, |cx| wake(cx, &media));
+        }
+    }
+}
+
 fn select_now(cx: &mut Cx, media: &Rc<Media>) {
-    let address = mutation::attr(cx, media.node, "src");
+    if may_wait(cx, media) {
+        media.is_lazy.set(true);
+        media.delays_load.set(false);
+        return;
+    }
+    let address = attribute(cx, media.node, "src");
     if address.is_none() && first_source(cx, media.node, None).is_none() {
         media.network.set(EMPTY);
         media.delays_load.set(false);
@@ -468,6 +568,7 @@ fn select_now(cx: &mut Cx, media: &Rc<Media>) {
     media.network.set(LOADING);
     fire_soon(cx, media, "loadstart");
     media.candidate.set(None);
+    media.is_candidate_gone.set(false);
     let Some(address) = address else { return next_source(cx, media) };
     let url = cx.world.resolve(media.node, &address).filter(|_| !address.is_empty());
     match url {
@@ -483,10 +584,17 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
         let Some(source) = source else {
             media.wants_source.set(true);
             media.network.set(NO_SOURCE);
-            media.delays_load.set(false);
+            let run = media.run.get();
+            // Scripts hear of what failed before.
+            later(cx, media, move |_, media| {
+                if media.run.get() == run && media.wants_source.get() {
+                    media.delays_load.set(false);
+                }
+            });
             return;
         };
         media.candidate.set(Some(source));
+        media.is_candidate_gone.set(false);
         let is_kind = |kind: String| spook_media::can_play(&kind) != Answer::No;
         let is_right = mutation::attr(cx, source, "type").filter(|kind| !kind.is_empty()).is_none_or(is_kind)
             && mutation::attr(cx, source, "media")
@@ -494,15 +602,19 @@ fn next_source(cx: &mut Cx, media: &Rc<Media>) {
         let address = mutation::attr(cx, source, "src").filter(|address| !address.is_empty() && is_right);
         match address.and_then(|address| cx.world.resolve(source, &address)) {
             Some(url) => return open(cx, media, url),
-            None => source_failed(cx, source),
+            None => source_failed(cx, media, source),
         }
     }
 }
 
-fn source_failed(cx: &mut Cx, source: NodeId) {
-    if let Ok(source) = cx.wrap(source) {
-        cx.queue(vec![source], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
-    }
+fn source_failed(cx: &mut Cx, media: &Rc<Media>, source: NodeId) {
+    let Ok(source) = cx.wrap(source) else { return };
+    let (window, media, run) = (cx.world.window_of(media.realm), media.clone(), media.run.get());
+    cx.world.queue_for(Some(&window), vec![source], move |cx, values| {
+        if media.run.get() == run {
+            events::fire(cx, values[0], "error", false, false);
+        }
+    });
 }
 
 /// Starts to play the file at an address.
@@ -697,11 +809,13 @@ fn unplayable(cx: &mut Cx, media: &Rc<Media>, why: &'static str) {
     // Nothing that it still has to say matters.
     media.run.set(media.run.get() + 1);
     match media.candidate.get() {
-        Some(source) => {
-            source_failed(cx, source);
+        source if source.is_some() || media.is_candidate_gone.get() => {
+            if let Some(source) = source.filter(|_| !media.is_candidate_gone.get()) {
+                source_failed(cx, media, source);
+            }
             next_source(cx, media);
         }
-        None => fail_now(cx, media, NOT_SUPPORTED, why),
+        _ => fail_now(cx, media, NOT_SUPPORTED, why),
     }
 }
 
@@ -838,7 +952,7 @@ fn tell_playing(cx: &mut Cx, media: &Rc<Media>) {
 /// Has the element show the film, unless there is a poster that nobody asked to
 /// go away.
 fn show(cx: &Cx, media: &Media) {
-    let has_poster = mutation::attr(cx, media.node, "poster").is_some_and(|poster| !poster.is_empty());
+    let has_poster = attribute(cx, media.node, "poster").is_some_and(|poster| !poster.is_empty());
     if let Some(size) = media.size.get().filter(|_| !(has_poster && media.shows_poster.get())) {
         let screen = media.with(Player::screen);
         cx.view_of(media.node).show_film(media.node, screen.map(|screen| (screen, size)));
@@ -884,6 +998,7 @@ pub fn play(cx: &mut Cx, media: &Rc<Media>) -> JsResult {
         reject(cx, promise, error);
         return Ok(promise);
     }
+    wake(cx, media);
     media.promises.borrow_mut().push(promise);
     start(cx, media);
     Ok(promise)
@@ -989,6 +1104,14 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     fire_soon(cx, media, "seeking");
     media.with(|player| player.seek(nanos(to)));
     fetch_on(cx, media);
+}
+
+pub fn set_muted(cx: &mut Cx, media: &Rc<Media>, is_muted: bool) {
+    let was_muted = media.is_muted();
+    media.muted.set(Some(is_muted));
+    if was_muted != is_muted {
+        volume_changed(cx, media);
+    }
 }
 
 pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {

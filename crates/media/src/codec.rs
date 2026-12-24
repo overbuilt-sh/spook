@@ -2,7 +2,6 @@
 //! replaced.
 
 use crate::{Broken, Codec, Colors, Look, Picture, Plane, Track, Use};
-use fabric_vp9::Samples;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
 use lewton::header::{IdentHeader, SetupHeader, read_header_ident, read_header_setup};
 use lewton::samples::InterleavedSamples;
@@ -30,7 +29,7 @@ pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
     let Use::Pictures(look) = track.kind else { return Err(Broken("it has no pictures")) };
     match track.codec {
         Codec::Vp8 => Ok(Box::new(Vp8 { decoder: Default::default(), look })),
-        Codec::Vp9 => Ok(Box::new(Vp9 { decoder: Default::default(), look })),
+        Codec::Vp9 => Ok(Box::new(Vp9 { look, ..Vp9::default() })),
         _ => Err(Broken("no decoder knows these pictures")),
     }
 }
@@ -97,15 +96,28 @@ impl Pictures for Vp8 {
     }
 }
 
+#[derive(Default)]
 struct Vp9 {
-    decoder: fabric_vp9::Decoder,
+    decoder: rusty_vp9::Vp9Decoder,
     look: Look,
+    /// Those of the last frame that said so.
+    colors: Colors,
+    is_full: bool,
 }
 
-/// The size that a frame says to have, before anything is made for it, if it
-/// says so: <https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf>
+/// What a frame says about itself before anything is made for it:
+/// <https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf>
 /// (6.2).
-fn vp9_size(data: &[u8]) -> Option<[usize; 2]> {
+#[derive(Debug, Default, PartialEq)]
+struct Vp9Start {
+    /// `None` if it is that of another frame.
+    size: Option<[usize; 2]>,
+    /// The number of the colors, and whether they use all of the range.
+    colors: Option<(usize, bool)>,
+}
+
+/// Returns `None` if it ends early, or is something else.
+fn vp9_start(data: &[u8]) -> Option<Vp9Start> {
     let mut place = 0;
     let mut bits = |count: usize| {
         (0..count).try_fold(0usize, |value, _| {
@@ -122,75 +134,111 @@ fn vp9_size(data: &[u8]) -> Option<[usize; 2]> {
     if profile == 3 {
         bits(1)?;
     }
+    let mut start = Vp9Start::default();
     // Shown again.
     if bits(1)? == 1 {
-        return None;
+        return Some(start);
     }
     let (is_inter, is_shown, is_resilient) = (bits(1)? == 1, bits(1)? == 1, bits(1)? == 1);
     let is_intra_only = is_inter && !is_shown && bits(1)? == 1;
-    if is_inter {
-        if !is_intra_only {
+    if is_inter && !is_resilient {
+        bits(2)?;
+    }
+    if is_inter && !is_intra_only {
+        // Which frames it replaces, and which it is made from.
+        bits(8 + 3 * 4)?;
+        for _ in 0..3 {
+            if bits(1)? == 1 {
+                return Some(start);
+            }
+        }
+    } else {
+        if bits(24)? != 0x49_8342 {
             return None;
         }
-        if !is_resilient {
-            bits(2)?;
-        }
-    }
-    if bits(24)? != 0x49_8342 {
-        return None;
-    }
-    if !is_inter || profile > 0 {
-        if profile >= 2 {
-            bits(1)?;
-        }
-        const RGB: usize = 7;
-        if bits(3)? != RGB {
-            bits(1)?;
-            if profile & 1 == 1 {
-                bits(3)?;
+        if !is_inter || profile > 0 {
+            if profile >= 2 {
+                bits(1)?;
             }
-        } else if profile & 1 == 1 {
-            bits(1)?;
+            const RGB: usize = 7;
+            let colors = bits(3)?;
+            let is_full = colors == RGB || bits(1)? == 1;
+            if profile & 1 == 1 {
+                bits(if colors == RGB { 1 } else { 3 })?;
+            }
+            start.colors = Some((colors, is_full));
+        }
+        if is_inter {
+            bits(8)?;
         }
     }
-    if is_inter {
-        bits(8)?;
-    }
-    Some([bits(16)? + 1, bits(16)? + 1])
+    start.size = Some([bits(16)? + 1, bits(16)? + 1]);
+    Some(start)
+}
+
+/// The frames in a packet, which can have some that are not shown (Annex B).
+fn vp9_frames(data: &[u8]) -> Vec<&[u8]> {
+    let find = || {
+        let last = *data.last().filter(|last| *last >> 5 == 0b110)?;
+        let (bytes, count) = (usize::from(last >> 3 & 3) + 1, usize::from(last & 7) + 1);
+        let start = data.len().checked_sub(2 + bytes * count).filter(|start| data[*start] == last)?;
+        let sizes = data[start + 1..data.len() - 1].chunks_exact(bytes);
+        let mut rest = &data[..start];
+        let mut frames = Vec::with_capacity(count);
+        for size in sizes {
+            let size = size.iter().rev().fold(0, |size, byte| size << 8 | usize::from(*byte));
+            let (frame, after) = rest.split_at_checked(size)?;
+            rest = after;
+            frames.push(frame);
+        }
+        Some(frames)
+    };
+    find().unwrap_or_else(|| vec![data])
 }
 
 impl Pictures for Vp9 {
     fn decode(&mut self, data: &[u8]) -> Result<Vec<Arc<Picture>>, Broken> {
-        if vp9_size(data).is_some_and(|[width, height]| width * height > MAX_PIXELS) {
-            return Err(Broken("the pictures are too large"));
+        const WRONG: Broken = Broken("a frame of VP9 is broken");
+        for start in vp9_frames(data).into_iter().filter_map(vp9_start) {
+            if start.size.is_some_and(|[width, height]| width * height > MAX_PIXELS) {
+                return Err(Broken("the pictures are too large"));
+            }
+            if let Some((colors, is_full)) = start.colors {
+                self.is_full = is_full;
+                self.colors = match colors {
+                    2 | 4 => Colors::Bt709,
+                    5 => Colors::Bt2020,
+                    7 => Colors::Rgb,
+                    _ => Colors::Bt601,
+                };
+            }
         }
-        let pictures = self.decoder.decode(data).map_err(|_| Broken("a frame of VP9 is broken"))?;
-        let convert = |picture: fabric_vp9::Picture| {
-            let shift = picture.bit_depth.saturating_sub(8);
-            let planes = picture.planes.map(|plane| Plane {
-                stride: plane.stride,
-                data: match plane.samples {
-                    Samples::Eight(data) => data,
-                    Samples::High(data) => data.into_iter().map(|value| (value >> shift) as u8).collect(),
-                },
+        self.decoder.push(data, None).map_err(|_| WRONG)?;
+        let mut pictures = Vec::new();
+        loop {
+            let picture = match self.decoder.next_frame() {
+                Ok(picture) => picture,
+                Err(rusty_vp9::Error::Again) => return Ok(pictures),
+                Err(_) => return Err(WRONG),
+            };
+            let mut planes = picture.planes.into_iter().zip(picture.strides).map(|(data, stride)| {
+                if picture.bit_depth == 8 {
+                    return Plane { data, stride };
+                }
+                let shift = picture.bit_depth - 8;
+                let values = data.as_chunks::<2>().0.iter().map(|two| u16::from_le_bytes(*two) >> shift);
+                Plane { data: values.map(|value| value as u8).collect(), stride: stride / 2 }
             });
-            let colors = match picture.color_space {
-                2 | 4 => Colors::Bt709,
-                5 => Colors::Bt2020,
-                7 => Colors::Rgb,
-                _ => Colors::Bt601,
-            };
             let picture = Picture {
-                width: picture.width,
-                height: picture.height,
-                planes,
+                width: picture.width as usize,
+                height: picture.height as usize,
+                planes: std::array::from_fn(|_| planes.next().unwrap_or_default()),
                 halved: [picture.subsampling_x == 1, picture.subsampling_y == 1],
-                colors,
-                is_full: picture.full_range,
+                colors: self.colors,
+                is_full: self.is_full,
             };
-            cropped(picture, &self.look)
-        };
-        Ok(pictures.into_iter().map(convert).collect())
+            pictures.push(cropped(picture, &self.look));
+        }
     }
 }
 
@@ -286,18 +334,35 @@ impl Sounds for Vorbis {
 mod tests {
     use super::*;
 
+    fn pack(bits: &str) -> Vec<u8> {
+        let byte =
+            |bits: &[u8]| bits.iter().fold(0, |value, bit| value << 1 | (bit - b'0')) << (8 - bits.len());
+        bits.as_bytes().chunks(8).map(byte).collect()
+    }
+
+    #[test]
+    fn packets_can_have_many_frames() {
+        // Two frames of one and two bytes.
+        let index = 0b1100_0001;
+        assert_eq!(vp9_frames(&[1, 2, 3, index, 1, 2, index]), [&[1][..], &[2, 3]]);
+        assert_eq!(vp9_frames(&[1, index, 1, 2, index]), [[1, index, 1, 2, index]]);
+        assert_eq!(vp9_frames(&[1, 2]), [[1, 2]]);
+        assert!(vp9_frames(&[index]) == [[index]] && vp9_frames(&[]) == [[0; 0]]);
+    }
+
     #[test]
     fn sizes_are_known_before_decoding() {
         // A key frame of profile 0 that is shown, with 1920 by 1080 pixels.
         let bits =
             format!("10{}{}{}{}{:024b}{}{:016b}{:016b}", "00", "0", "0", "10", 0x49_8342, "0010", 1919, 1079);
-        let bytes: Vec<u8> = bits
-            .as_bytes()
-            .chunks(8)
-            .map(|byte| byte.iter().fold(0, |value, bit| value << 1 | (bit - b'0')) << (8 - byte.len()))
-            .collect();
-        assert_eq!(vp9_size(&bytes), Some([1920, 1080]));
-        assert_eq!(vp9_size(&bytes[..6]), None);
+        let bytes = pack(&bits);
+        let start = Vp9Start { size: Some([1920, 1080]), colors: Some((1, false)) };
+        assert_eq!(vp9_start(&bytes), Some(start));
+        assert_eq!(vp9_start(&bytes[..6]), None);
+        // One that takes the place of others, and has a size of its own.
+        let bits = format!("10000101{}{}{}{:016b}{:016b}", "0", "1".repeat(20), "000", 63, 47);
+        let bytes = pack(&bits);
+        assert_eq!(vp9_start(&bytes), Some(Vp9Start { size: Some([64, 48]), colors: None }));
         assert_eq!(vp8_size(&[0, 0, 0, 0x9D, 1, 0x2A, 64, 0, 48, 0x40]), Some([64, 48]));
     }
 

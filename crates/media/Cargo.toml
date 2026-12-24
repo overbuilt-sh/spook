@@ -12,5 +12,5 @@ workspace = true
 [dependencies]
 fabric_opus.workspace = true
 fabric_vp8.workspace = true
-fabric_vp9.workspace = true
 lewton.workspace = true
+rusty_vp9.workspace = true
