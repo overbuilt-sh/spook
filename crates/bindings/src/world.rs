@@ -996,7 +996,7 @@ impl World {
             crate::html::policy::collect(self);
             if scheduler::run(self, vm, scheduler::URGENT) {
                 self.scripts_progress(vm);
-                if Instant::now() > end {
+                if is_enough() {
                     return Some(Duration::ZERO);
                 }
                 continue;
