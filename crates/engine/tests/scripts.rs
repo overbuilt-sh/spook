@@ -962,6 +962,73 @@ fn deep_trees_are_shown_in_part() {
     assert_eq!(title, "done");
 }
 
+/// Frameworks call themselves through `map` and others for each level of a page.
+#[test]
+fn scripts_have_more_space_on_threads_for_pages() {
+    let count = || {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<p>x", None);
+        let run =
+            "let most = 0; const deeper = n => { most = Math.max(most, n); [0].map(() => deeper(n + 1)) };
+            try { deeper(1) } catch (e) { if (!(e instanceof RangeError)) throw e } String(most)";
+        page.evaluate(run).unwrap().parse::<usize>().unwrap()
+    };
+    let usual = std::thread::spawn(count).join().unwrap();
+    let more = spook_engine::spawn_for_pages("page", count).unwrap().join().unwrap();
+    assert!(usual > 10 && more > usual * 6, "{usual} {more}");
+}
+
+/// However scripts call themselves, they get an error in the end, and what
+/// they do at the deepest place still has enough space.
+#[test]
+fn endless_recursion_ends_with_an_error_on_threads_for_pages() {
+    const WAYS: [&str; 19] = [
+        "const f = () => f(); f()",
+        "const f = () => [0].map(f); f()",
+        "const f = () => [2, 1].sort(f); f()",
+        "const f = () => 'a'.replace(/a/, f); f()",
+        "const f = () => Reflect.apply(f, null, []); f()",
+        "const f = () => JSON.stringify({ toJSON: f }); f()",
+        "const f = () => JSON.parse('[1]', f); f()",
+        "const f = function* () { yield* f() }; [...f()]",
+        "const f = () => { for (const x of { [Symbol.iterator]: f }); }; f()",
+        "const f = () => eval('f()'); f()",
+        "class A { constructor() { new this.constructor } } new A",
+        "const o = { get x() { return this.x } }; o.x",
+        "const o = { toString() { return `${this}` } }; String(o)",
+        "let p = {}; for (let i = 0; i < 1e5; i++) p = new Proxy(p, {}); p.x",
+        "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; JSON.stringify(a)",
+        "eval('['.repeat(1e6) + ']'.repeat(1e6))",
+        "new RegExp('('.repeat(1e6) + ')'.repeat(1e6))",
+        "new Function('return ' + '-('.repeat(1e6) + '1' + ')'.repeat(1e6))",
+        "JSON.parse('['.repeat(1e6))",
+    ];
+    let work = || {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html("<div id=d>x</div>", None);
+        for way in WAYS {
+            let run = format!("(() => {{ try {{ {way}; return 'none' }} catch (e) {{ return e.name }} }})()");
+            let end = page.evaluate(&run).unwrap();
+            assert!(end == "RangeError" || end == "SyntaxError", "{way}: {end}");
+        }
+        // Events report what goes wrong instead of throwing it.
+        let run = "let calls = 0; d.onclick = () => { calls++; d.click(); d.dispatchEvent(new Event('click')) };
+            const others = n => { d.addEventListener('a', () => { if (calls++ < 1e4) d.dispatchEvent(new Event('a')) }) };
+            others(); d.dispatchEvent(new Event('a')); String(calls > 10)";
+        assert_eq!(page.evaluate(run).as_deref(), Ok("true"));
+        // Layout, styles, parsing and copies from as deep as it gets.
+        let run = "let at = d; for (let i = 0; i < 500; i++) at = at.appendChild(document.createElement('div'));
+            at.append('deep'); let seen = 0, tried = 0;
+            const deeper = () => { try { [0].map(deeper) } catch (e) {
+                if (tried++ < 3) try { d.style.width = 50 + tried + 'px'; seen += d.offsetWidth;
+                    seen += getComputedStyle(at).width.length; d.cloneNode(true).innerHTML.length } catch (e) {}
+                if (tried < 9) throw e } };
+            deeper(); d.style.width = '70px'; [tried > 2, d.offsetWidth].join()";
+        assert_eq!(page.evaluate(run).as_deref(), Ok("true,70"));
+    };
+    spook_engine::spawn_for_pages("page", work).unwrap().join().unwrap();
+}
+
 #[test]
 fn sandboxes_stay_closed_when_the_address_changes() {
     const SANDBOXED: &str = "text/html\r\nContent-Security-Policy: sandbox allow-scripts";
