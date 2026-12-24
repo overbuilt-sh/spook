@@ -1009,6 +1009,9 @@ impl View {
             }
         };
         let laid = Laid::new(document, tree, viewport);
+        if let Some(old) = &*self.laid.borrow() {
+            laid.follow(old);
+        }
         if !laid.is_print {
             self.stay(&laid);
             self.scroll.set(clamp(self.scroll.get(), laid.movers.range));

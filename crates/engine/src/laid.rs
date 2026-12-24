@@ -8,13 +8,27 @@ use spook_bindings::Rect;
 use spook_css::Viewport;
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, LayoutTree};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Finding this many single elements is about as much work as finding all.
 const MAX_SEARCHES: u32 = 16;
+/// How many elements a layout remembers for the next one.
+const MAX_ASKED: usize = 1000;
+
+/// Whoever watches elements asks for the same ones after each layout. So they
+/// are all looked for at once, and nothing else is.
+#[derive(Default)]
+struct Asked {
+    /// Those that somebody wanted to know of this layout.
+    here: HashSet<NodeId>,
+    /// Those of the one before.
+    before: HashSet<NodeId>,
+    /// Where the latter are, once somebody asked.
+    found: Option<Places>,
+}
 
 pub struct Laid {
     pub tree: LayoutTree,
@@ -26,6 +40,7 @@ pub struct Laid {
     pub number: u64,
     places: OnceCell<Places>,
     searches: Cell<u32>,
+    asked: RefCell<Asked>,
     /// Only made once somebody selects text.
     texts: OnceCell<Texts>,
 }
@@ -42,8 +57,16 @@ impl Laid {
             number,
             places: OnceCell::new(),
             searches: Cell::new(0),
+            asked: RefCell::default(),
             texts: OnceCell::new(),
         }
+    }
+
+    /// Expects the same questions as the layout before this.
+    pub fn follow(&self, old: &Self) {
+        let old = old.asked.borrow();
+        let before = if old.here.is_empty() { &old.before } else { &old.here };
+        self.asked.borrow_mut().before = before.clone();
     }
 
     pub fn texts(&self) -> &Texts {
@@ -54,8 +77,10 @@ impl Laid {
     /// The pieces of the box of an element.
     pub fn places(&self, document: &Document, node: NodeId) -> Vec<Placed> {
         let Some(root) = &self.tree.root else { return Vec::new() };
-        if self.places.get().is_none() && self.searches.replace(self.searches.get() + 1) < MAX_SEARCHES {
-            let places = geometry::places_of(root, &self.movers, &around(document, node), node);
+        self.note(node);
+        if self.places.get().is_none()
+            && let Some(places) = self.search(root, document, node)
+        {
             if is_checking() {
                 let all = geometry::places(root, &self.movers).remove(&node).unwrap_or_default();
                 assert_eq!(format!("{places:?}"), format!("{all:?}"), "not all of {node:?} was found");
@@ -64,6 +89,32 @@ impl Laid {
         }
         let places = self.places.get_or_init(|| geometry::places(root, &self.movers));
         places.get(&node).cloned().unwrap_or_default()
+    }
+
+    fn note(&self, node: NodeId) {
+        let mut asked = self.asked.borrow_mut();
+        if asked.here.len() < MAX_ASKED {
+            asked.here.insert(node);
+        }
+    }
+
+    /// Finds an element without looking at all of them, unless that was done too
+    /// often.
+    fn search(&self, root: &Fragment, document: &Document, node: NodeId) -> Option<Vec<Placed>> {
+        let mut asked = self.asked.borrow_mut();
+        let Asked { before, found, .. } = &mut *asked;
+        if before.contains(&node) {
+            let find = || {
+                let around = all_around(document, before);
+                geometry::places_of(root, &self.movers, &around, &|node| before.contains(&node))
+            };
+            return Some(found.get_or_insert_with(find).get(&node).cloned().unwrap_or_default());
+        }
+        if self.searches.replace(self.searches.get() + 1) >= MAX_SEARCHES {
+            return None;
+        }
+        let around = around(document, node);
+        geometry::places_of(root, &self.movers, &around, &|it| it == node).remove(&node).or(Some(Vec::new()))
     }
 
     pub fn place(&self, document: &Document, node: NodeId) -> Option<Placed> {
@@ -85,6 +136,16 @@ impl Laid {
         let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
         Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect }
     }
+}
+
+/// Some elements, and those whose boxes they can be in.
+fn all_around(document: &Document, nodes: &HashSet<NodeId>) -> HashSet<NodeId> {
+    let mut all = HashSet::new();
+    for node in nodes {
+        // What is around one that is known is known as well.
+        let _ = document.flat_ancestors(*node).try_for_each(|node| all.insert(node).then_some(()));
+    }
+    all
 }
 
 /// The elements whose boxes an element can be in, and itself.

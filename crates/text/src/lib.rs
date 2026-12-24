@@ -80,6 +80,36 @@ pub struct ShapedText {
     pub runs: Vec<GlyphRun>,
     /// The width without the spaces at the end, for layout to remember.
     pub kept: OnceLock<f32>,
+    pub mark: Mark,
+}
+
+/// A number that stands for how a text looks, for whoever compares many. It is
+/// not part of the text, and a copy that may be changed starts without it.
+#[derive(Default)]
+pub struct Mark(OnceLock<u64>);
+
+impl Mark {
+    pub fn get(&self, find: impl FnOnce() -> u64) -> u64 {
+        *self.0.get_or_init(find)
+    }
+}
+
+impl Clone for Mark {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Mark")
+    }
 }
 
 /// Glyphs that belong together, and the letters they stand for.
