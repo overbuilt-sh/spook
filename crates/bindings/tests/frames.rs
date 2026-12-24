@@ -58,6 +58,18 @@ fn blank_frames_are_there_at_once() {
 }
 
 #[test]
+fn documents_that_are_opened_take_the_address_of_who_did_it() {
+    let mut page = Page::new(LOG, &[]);
+    let source = "location.hash = 'x'; const f = document.body.appendChild(document.createElement('iframe'));
+        const w = f.contentWindow, own = w.document; own.open(); own.write('<p>text'); own.close();
+        w.history.replaceState(null, '', '/other');
+        const gone = document.body.appendChild(document.createElement('iframe')), old = gone.contentDocument;
+        gone.remove(); old.open(); document.open(); document.close();
+        console.log(own.URL, own.baseURI, w.location.pathname, old.URL, location.hash)";
+    assert_eq!(page.run(source), "https://example.org/other https://example.org/other /other about:blank #x");
+}
+
+#[test]
 fn frames_go_to_other_documents() {
     let resources = [("b.html", "<body onload='parent.log.push(location.hash)'><p id=x>")];
     let mut page = Page::new(LOG, &resources);
