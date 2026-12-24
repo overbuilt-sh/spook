@@ -8,6 +8,47 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use tiny_skia::Pixmap;
 
+/// The old viewport of a view transition. Only the pixels survive capture.
+pub struct Snapshot {
+    bitmap: Arc<crate::Bitmap>,
+    rect: [f32; 4],
+}
+
+impl Snapshot {
+    pub fn capture(
+        scene: &Scene,
+        rasterizer: &mut crate::Rasterizer,
+        [width, height]: [f32; 2],
+        scale: f32,
+    ) -> Option<Self> {
+        let [w, h] = [width, height].map(|side| (side * scale).round() as u32);
+        // At most 64 MiB for the old viewport, even at high display scales.
+        if !scale.is_finite() || scale <= 0.0 || u64::from(w) * u64::from(h) > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mut pixels = Pixmap::new(w, h)?;
+        if !rasterizer.draw(scene, pixels.data_mut(), w, h, scale) {
+            return None;
+        }
+        let bitmap = Arc::new(crate::Bitmap::of(pixels));
+        Some(Self { bitmap, rect: [0.0, 0.0, w as f32 / scale, h as f32 / scale] })
+    }
+
+    /// Both viewports are opaque. Leaving the live one opaque underneath
+    /// gives the same sum as blending two complementary fades with plus-lighter.
+    pub fn draw(&self, over: &mut DisplayList, opacity: f32) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let rect = self.rect;
+        over.items.extend([
+            DisplayItem::PushOpacity(opacity),
+            DisplayItem::Image { bitmap: self.bitmap.clone(), rect, tiling: crate::Tiling::once(rect) },
+            DisplayItem::Pop,
+        ]);
+    }
+}
+
 /// A page as it was at one moment. It can be drawn on another thread, as
 /// nothing that the page does later changes it.
 #[derive(Clone)]
@@ -121,6 +162,39 @@ mod tests {
     use super::*;
     use crate::Rasterizer;
     use crate::surface::Picture;
+
+    #[test]
+    fn view_transition_cross_fade() {
+        let mut list = DisplayList::default();
+        list.items.push(DisplayItem::Rect {
+            rect: [2.0, 0.0, 1.0, 1.0],
+            radii: Default::default(),
+            color: Color { r: 255, g: 0, b: 0, a: 255 },
+        });
+        list.finish();
+        let old = Scene::new(Arc::new(list), Color::WHITE, [2.0, 0.0]);
+        let mut rasterizer = Rasterizer::default();
+        assert!(Snapshot::capture(&old, &mut rasterizer, [8192.0; 2], 2.0).is_none());
+        let picture = Snapshot::capture(&old, &mut rasterizer, [2.0, 1.0], 2.0).unwrap();
+        let weak = Arc::downgrade(&picture.bitmap);
+        assert_eq!(picture.bitmap.width(), 4.0);
+        let blue = Color { r: 0, g: 0, b: 255, a: 255 };
+        for opacity in [1.0, 0.5, 0.0] {
+            let mut live = Scene::new(Arc::default(), blue, [0.0; 2]);
+            picture.draw(&mut live.over, opacity);
+            live.over.finish();
+            let mut pixels = [0; 32];
+            assert!(rasterizer.draw(&live, &mut pixels, 4, 2, 2.0));
+            let red = (opacity * 255.0).round() as u8;
+            assert!(pixels[0].abs_diff(red) <= 1);
+            assert_eq!(pixels[1], 0);
+            assert!(pixels[2].abs_diff(255 - red) <= 1);
+            assert_eq!(pixels[3], 255);
+            assert_eq!(pixels[10], 255);
+        }
+        drop(picture);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn scenes_stay_as_they_were() {
