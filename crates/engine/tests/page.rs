@@ -2271,3 +2271,13 @@ fn pages_have_keys_for_what_is_in_them() {
     let labels = page.evaluate("[q.accessKeyLabel, p.accessKeyLabel].join()").unwrap();
     assert_eq!(labels, if is_mac { "⌃⌥Q," } else { "Alt+Q," });
 }
+
+#[test]
+fn only_controls_have_an_appearance_of_their_own() {
+    let mut page = Page::new(800.0, 600.0);
+    let html = "<!doctype html><style>.bare { all: unset }</style>
+        <p></p><button></button><button class=bare></button><input type=checkbox><progress></progress>";
+    page.load_html(html, None);
+    let script = "[...document.body.children].map((e) => getComputedStyle(e).appearance).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("none,auto,none,auto,auto"));
+}
