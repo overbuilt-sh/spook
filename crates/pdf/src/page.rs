@@ -125,7 +125,7 @@ impl<'a, 'b> Painter<'a, 'b> {
         while let Some(item) = items.get(index) {
             let one = &items[index..=index];
             index += 1;
-            match item {
+            match &*item.now() {
                 DisplayItem::Rect { rect, radii, color } => {
                     if let Some(path) = vector::rectangle(*rect, *radii) {
                         self.fill(&path, *color, FillRule::Winding, Transform::identity());
@@ -239,7 +239,7 @@ impl<'a, 'b> Painter<'a, 'b> {
                 }
                 // Paper does not scroll.
                 DisplayItem::PushFixed => self.pushes.push(Push::default()),
-                DisplayItem::Backdrop { .. } | DisplayItem::Embedded(..) => {}
+                DisplayItem::Backdrop { .. } | DisplayItem::Embedded(..) | DisplayItem::PushLive(..) => {}
                 DisplayItem::Pop if self.pushes.len() > outer => self.pop(),
                 DisplayItem::Pop => {}
             }

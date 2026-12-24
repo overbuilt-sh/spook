@@ -298,6 +298,8 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
         | DisplayItem::PushShift(_)
         | DisplayItem::PushUnshift(_)
         | DisplayItem::Pop => {}
+        // So is how these look.
+        DisplayItem::PushLive(part, _) => part.hash(hasher),
     }
 }
 

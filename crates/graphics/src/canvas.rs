@@ -476,7 +476,7 @@ impl<'a> Canvas<'a> {
                 }
                 count += 1;
             };
-            match item {
+            match &*self.moment.item(item) {
                 DisplayItem::Rect { rect, .. }
                 | DisplayItem::Border { rect, .. }
                 | DisplayItem::Image { rect, .. }
@@ -521,6 +521,7 @@ impl<'a> Canvas<'a> {
                 | DisplayItem::PushClipPath { .. }
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushBlend(_)
+                | DisplayItem::PushLive(..)
                 | DisplayItem::PushOpacity(_) => transforms.push((transform, limit)),
                 DisplayItem::PushFilters(filters) => {
                     reach += filter::reach(filters, transform.sx.hypot(transform.ky));

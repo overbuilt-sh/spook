@@ -1,6 +1,6 @@
 use crate::contents::Contents;
 use crate::effects::Effects;
-use crate::{Bitmap, Brush, Gradient, Surface};
+use crate::{Bitmap, Brush, Gradient, Live, LookPart, Surface};
 use spook_css::background::Composite;
 use spook_css::decoration::LineStyle;
 use spook_css::filter::{BlendMode, Filter};
@@ -223,6 +223,8 @@ pub enum DisplayItem {
     PushShift(Arc<Shift>),
     /// Leaves out what a shift around this does.
     PushUnshift(Arc<Shift>),
+    /// Does whatever a part of a look says at the time of drawing.
+    PushLive(LookPart, Arc<Live>),
     Pop,
 }
 
@@ -272,6 +274,7 @@ impl DisplayItem {
                 | Self::PushFixed
                 | Self::PushShift(_)
                 | Self::PushUnshift(_)
+                | Self::PushLive(..)
         )
     }
 }
@@ -312,6 +315,7 @@ impl DisplayList {
                 item,
                 DisplayItem::PushShift(_)
                     | DisplayItem::PushUnshift(_)
+                    | DisplayItem::PushLive(..)
                     | DisplayItem::Surface { .. }
                     | DisplayItem::Film { .. }
             )

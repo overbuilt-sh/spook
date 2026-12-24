@@ -15,7 +15,8 @@ use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Posit
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// How far each box is scrolled. Those that are not shown stay in here.
@@ -193,6 +194,10 @@ pub struct Tree {
     window: [f32; 2],
     pub range: [[f32; 2]; 2],
     pub snaps: Option<Snaps>,
+    /// The transforms of fragments that got another one since the layout, by
+    /// where these are in memory.
+    turned: RwLock<FastMap<usize, [f32; 6]>>,
+    is_turned: AtomicBool,
 }
 
 fn address(fragment: &Fragment) -> usize {
@@ -250,6 +255,26 @@ impl Tree {
             }
         }
         tree
+    }
+
+    /// Gives a fragment another transform.
+    pub fn turn(&self, address: usize, transform: [f32; 6]) {
+        self.turned.write().unwrap_or_else(PoisonError::into_inner).insert(address, transform);
+        self.is_turned.store(true, Ordering::Relaxed);
+    }
+
+    /// The transform that a fragment got since the layout.
+    pub fn turned(&self, address: usize) -> Option<[f32; 6]> {
+        self.turned.read().unwrap_or_else(PoisonError::into_inner).get(&address).copied()
+    }
+
+    /// The transform that a fragment has by now.
+    pub fn transform(&self, fragment: &Fragment) -> Option<[f32; 6]> {
+        let own = fragment.transform()?;
+        if !self.is_turned.load(Ordering::Relaxed) {
+            return Some(own);
+        }
+        self.turned(address(fragment)).or(Some(own))
     }
 
     fn walk(

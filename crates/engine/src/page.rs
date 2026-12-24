@@ -1088,7 +1088,7 @@ impl Page {
     }
 
     pub fn content_height(&mut self) -> f32 {
-        self.shown.view.laid().tree.height
+        self.shown.view.settled().tree.height
     }
 
     // Input. Points are relative to the viewport.
