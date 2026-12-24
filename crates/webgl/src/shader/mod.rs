@@ -2,6 +2,8 @@ mod compiler;
 mod lex;
 mod machine;
 mod math;
+#[cfg(test)]
+mod tests;
 use machine::Op;
 use std::collections::BTreeMap;
 
@@ -86,6 +88,7 @@ enum Storage {
     Local,
     Const,
 }
+#[derive(Clone)]
 struct Var {
     value: Value,
     storage: Storage,
