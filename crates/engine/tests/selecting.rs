@@ -359,3 +359,20 @@ fn long_pages_are_quick() {
     let start = std::time::Instant::now();
     eprintln!("{} letters in {:?}", selected(&page).len(), start.elapsed());
 }
+
+#[test]
+fn ranges_have_a_box_for_each_line() {
+    // What a script finds becomes a text that can be read back.
+    let page = load(
+        "<div style='width:80px' id=a>one <b>two</b> three</div><p id=b></p>\
+         <script>const say = [], range = new Range(), rects = (from, at, to, end) => {\
+            range.setStart(from, at); range.setEnd(to, end);\
+            return [...range.getClientRects()].map(r => [Math.round(r.x / 12), Math.floor(r.y / 30), Math.round(r.width / 12)]).join(' ') };\
+         const [one, bold, three] = a.childNodes;\
+         say.push(rects(one, 1, one, 3), rects(one, 2, one, 2), rects(one, 2, three, 3), rects(a, 1, a, 2));\
+         document.title = say.join('|')</script>",
+    );
+    // Letters, lines and letters. An element counts as well as the text in it.
+    let expected = "1,0,2|2,0,0|2,0,1 0,1,3 0,1,3 0,2,2|0,1,3 0,1,3";
+    assert_eq!(page.title(), expected);
+}

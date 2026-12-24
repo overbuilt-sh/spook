@@ -103,7 +103,22 @@ impl Run {
         match at {
             0 => 0.0,
             at if at >= self.text.len() => self.sides()[0],
-            at => fonts.shape_in(&self.style.font(), &self.text[..at], Some(self.rtl)).width,
+            at => {
+                let (shaped, clusters) = &*fonts.clusters(&self.style.font(), &self.text, Some(self.rtl));
+                let start = clusters.iter().map(|own| own.start).filter(|start| *start <= at).max();
+                let next = clusters.iter().map(|own| own.start).filter(|start| *start > at).min();
+                // Several glyphs can stand for the same letters.
+                let own = clusters.iter().filter(|own| Some(own.start) == start);
+                let (left, right) = own.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), own| {
+                    (left.min(own.left), right.max(own.right))
+                });
+                let Some(start) = start else { return 0.0 };
+                // Letters that share a glyph have equal parts of it.
+                let letters = |part: Range<usize>| self.text[part].graphemes(true).count() as f32;
+                let all = letters(start..next.unwrap_or(self.text.len())).max(1.0);
+                let before = if self.rtl { shaped.width - right } else { left };
+                before + (right - left) * letters(start..at) / all
+            }
         }
     }
 
@@ -126,6 +141,19 @@ impl Run {
         let is_nearer = |at: usize| (self.until(fonts, at) - along).abs();
         let nearest = if is_nearer(ends[next]) < is_nearer(before) { ends[next] } else { before };
         [nearest, before.min(last)]
+    }
+
+    /// Which of its text comes from a part of its node, in bytes.
+    fn shown(&self, document: &Document, part: &Range<usize>) -> Range<usize> {
+        let places = sources(&self.text, self.source(document));
+        let first = self.origin.at as usize;
+        let at = |place: usize| {
+            let found = places.iter().find(|(_, source)| first + *source >= place);
+            found.map_or(self.text.len(), |(shown, _)| *shown)
+        };
+        // A hyphen that layout adds belongs to what is before it.
+        let is_all = places.last().is_some_and(|(_, source)| first + *source <= part.end);
+        at(part.start)..if is_all { self.text.len() } else { at(part.end) }
     }
 
     /// The part of its node that it shows, without what is left out after it.
@@ -291,6 +319,20 @@ impl Texts {
         let place = places.iter().find(|(_, source)| *source >= at).or(places.last())?;
         Some((index, place.0))
     }
+}
+
+/// The area of two boxes that are next to each other on a line.
+fn join(a: Rect, b: Rect, is_vertical: bool) -> Option<Rect> {
+    let is_near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    let touch = |a: [f64; 2], b: [f64; 2]| is_near(a[0] + a[1], b[0]) || is_near(b[0] + b[1], a[0]);
+    if is_vertical {
+        let is_line = is_near(a.x, b.x) && is_near(a.width, b.width);
+        let touches = is_line && touch([a.y, a.height], [b.y, b.height]);
+        return touches.then(|| Rect { y: a.y.min(b.y), height: a.height + b.height, ..a });
+    }
+    let is_line = is_near(a.y, b.y) && is_near(a.height, b.height);
+    let touches = is_line && touch([a.x, a.width], [b.x, b.width]);
+    touches.then(|| Rect { x: a.x.min(b.x), width: a.width + b.width, ..a })
 }
 
 /// What one comes across on the way from one place in a document to another.
@@ -679,6 +721,42 @@ impl View {
         Some((Rect { x: rect.x + x, y: rect.y + y, ..rect }, run.link))
     }
 
+    /// Where part of a text is in the window, with a box for each line. A place
+    /// between two letters has a box without a width.
+    pub fn text_areas(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
+        let laid = self.laid();
+        let texts = laid.texts();
+        let document = &*self.document.borrow();
+        let on_window = |run: &Run, extent: [f32; 2]| {
+            let ([x, y], rect) = (self.moved(&laid, run.link).map(f64::from), run.rect(extent));
+            Rect { x: rect.x + x, y: rect.y + y, ..rect }
+        };
+        if part.is_empty() {
+            let Some((index, at)) = texts.run_of(document, (node, part.start)) else { return Vec::new() };
+            let run = &texts.runs[index];
+            return vec![on_window(run, run.extent(&self.fonts, at..at))];
+        }
+        let Some(text) = document.text(node) else { return Vec::new() };
+        let part = byte(text, part.start)..byte(text, part.end);
+        let runs = texts.of_node.get(&node).into_iter().flatten().map(|run| &texts.runs[*run]);
+        let mut found: Vec<(Rect, bool)> = Vec::new();
+        for run in runs.filter(|run| part.end > run.origin.at as usize) {
+            let is_all = part == (0..text.len());
+            let shown = if is_all { 0..run.text.len() } else { run.shown(document, &part) };
+            if shown.is_empty() {
+                continue;
+            }
+            let own = on_window(run, run.extent(&self.fonts, shown));
+            let is_vertical = run.style.writing.is_vertical();
+            let last = found.last_mut().filter(|(_, rtl)| *rtl == run.rtl);
+            match last.and_then(|last| Some((join(last.0, own, is_vertical)?, last))) {
+                Some((both, last)) => last.0 = both,
+                None => found.push((own, run.rtl)),
+            }
+        }
+        found.into_iter().map(|(area, _)| area).collect()
+    }
+
     /// What of the text is selected, and how that looks.
     pub fn selected(&self, laid: &Laid, (start, end): (Point, Point)) -> Selected {
         let mut selected = Selected::default();
@@ -698,15 +776,7 @@ impl View {
                 if run.text.is_empty() || part.end <= first {
                     continue;
                 }
-                let mut shown = 0..run.text.len();
-                if part != (0..length) {
-                    let places = sources(&run.text, run.source(document));
-                    let at = |place: usize| {
-                        let found = places.iter().find(|(_, source)| first + *source >= place);
-                        found.map_or(run.text.len(), |(shown, _)| *shown)
-                    };
-                    shown = at(part.start)..at(part.end);
-                }
+                let shown = if part == (0..length) { 0..run.text.len() } else { run.shown(document, &part) };
                 if shown.is_empty() {
                     continue;
                 }

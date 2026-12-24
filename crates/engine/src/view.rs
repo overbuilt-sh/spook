@@ -2259,7 +2259,7 @@ impl Embedder for View {
             let is_svg = |n: &NodeId| document.element(*n).is_some_and(|e| e.namespace == Namespace::Svg);
             document.parent(node).filter(is_svg)
         };
-        let Some(parent) = parent else { return self.boxes(node) };
+        let Some(parent) = parent else { return self.text_areas(node, part) };
         let letters =
             self.ask(parent, |scene, placed| scene.letters(parent, placed.view)).unwrap_or_default();
         let matrix = self.svg_matrix_of(parent, true);

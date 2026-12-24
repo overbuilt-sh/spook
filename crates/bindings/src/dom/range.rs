@@ -10,6 +10,7 @@ use spook_dom::{Document, NodeData, NodeId};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub type Point = (NodeId, u32);
@@ -678,25 +679,38 @@ fn insert_node(cx: &mut Cx, range: &LiveRange, node: NodeId) -> JsResult<()> {
     Ok(())
 }
 
+/// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
 fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
     let range = this(cx)?;
-    let nodes: Vec<NodeId> = {
+    let (start, end) = (range.start.get(), range.end.get());
+    let nodes: Vec<(NodeId, Option<NodeId>)> = {
         let document = cx.world.document.borrow();
-        let mut nodes: Vec<NodeId> = contained(&document, &range).collect();
-        nodes.extend([range.start.get().0, range.end.get().0].into_iter().filter(|n| is_text(&document, *n)));
-        nodes.dedup();
+        let edge = |(node, _): Point| Some((node, None)).filter(|_| is_text(&document, node));
+        let mut nodes: Vec<_> = edge(start).into_iter().collect();
+        nodes.extend(contained(&document, &range).map(|node| (node, document.parent(node))));
+        nodes.extend(edge(end).filter(|_| start.0 != end.0));
         nodes
     };
-    let (start, end) = (range.start.get(), range.end.get());
-    let boxes = |node: NodeId| {
-        if !is_text(&cx.world.document.borrow(), node) {
-            return cx.view_of(node).boxes(node);
+    // The boxes of an element stand for those of the elements in it.
+    let mut covered: HashSet<NodeId> = HashSet::new();
+    let mut found = Vec::new();
+    for (node, parent) in nodes {
+        if is_text(&cx.world.document.borrow(), node) {
+            let first = if start.0 == node { start.1 } else { 0 };
+            let last = if end.0 == node { end.1 } else { length(&cx.world.document.borrow(), node) };
+            found.extend(cx.view_of(node).text_boxes(node, first..last));
+        } else if parent.is_some_and(|parent| covered.contains(&parent)) {
+            covered.insert(node);
+        } else {
+            let boxes = cx.view_of(node).boxes(node);
+            // Those with `display: contents` have none.
+            if !boxes.is_empty() {
+                covered.insert(node);
+            }
+            found.extend(boxes);
         }
-        let first = if start.0 == node { start.1 } else { 0 };
-        let last = if end.0 == node { end.1 } else { length(&cx.world.document.borrow(), node) };
-        cx.view_of(node).text_boxes(node, first..last)
-    };
-    Ok(nodes.into_iter().flat_map(boxes).collect())
+    }
+    Ok(found)
 }
 
 // Ranges follow changes of the tree.
