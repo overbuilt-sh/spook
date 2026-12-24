@@ -265,7 +265,8 @@ impl Page {
                 let (sender, result) = channel();
                 let signal = self.signal.clone();
                 // The page wants it, so it is held to what the page may load.
-                let network = Network::new(&self.session).with(self.shown.view.policies());
+                let network = Network::new(&self.session);
+                let network = network.with(self.shown.view.policies()).at(self.shown.view.place());
                 network.set_client(self.shown.url.clone());
                 std::thread::spawn(move || {
                     let found = addresses.into_iter().find_map(|url| load_icon(url, &network));
