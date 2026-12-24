@@ -32,6 +32,7 @@ unicode-segmentation.workspace = true
 flate2.workspace = true
 hyper = { workspace = true, features = ["server"] }
 hyper-util.workspace = true
+mimalloc.workspace = true
 png.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

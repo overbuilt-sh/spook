@@ -68,6 +68,11 @@ fn start(
     }
 }
 
+/// Can be told to give memory back to the system, see [`pages`]. The ones that
+/// systems have keep much of what nothing uses anymore.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {

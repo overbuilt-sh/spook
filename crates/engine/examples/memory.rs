@@ -23,6 +23,10 @@ const SIZE: [u32; 2] = [1280, 800];
 /// Pages with deep trees need more than the main thread has.
 const STACK: usize = 256 << 20;
 
+/// The one that the browser has. It can be told to give memory back.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let run = || run().map_err(|error| error.to_string());
     let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run);
@@ -145,6 +149,7 @@ impl Tabs {
     }
 
     fn tell(&self, step: &str, more: &str) {
+        mimalloc::collect(true);
         let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
         let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let of = |text: &str, name: &str| -> f64 {

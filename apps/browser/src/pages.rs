@@ -69,6 +69,8 @@ const ANSWER: Duration = Duration::from_millis(16);
 /// and until all of that is. Going to and fro between tabs costs nothing.
 const HIDDEN: Duration = Duration::from_secs(30);
 const LONG_HIDDEN: Duration = Duration::from_secs(10 * 60);
+/// How long after pages gave memory back the system gets it. More may follow.
+const COLLECT: Duration = Duration::from_secs(1);
 /// Pages with deep trees need more than threads usually get.
 const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
@@ -432,6 +434,7 @@ impl Pages {
                 zooms: Default::default(),
                 said: Rc::default(),
                 is_heard: false,
+                collects: None,
             };
             host.run(&inbox);
         };
@@ -543,6 +546,8 @@ struct Host {
     said: Rc<RefCell<HashMap<Whose, Said>>>,
     /// Whether a screen reader wants to know what is in pages.
     is_heard: bool,
+    /// When to give the system what pages gave back.
+    collects: Option<Instant>,
 }
 
 struct Tab {
@@ -711,6 +716,7 @@ impl Host {
             self.draw(false);
             if self.answer.is_none() {
                 self.drop_hidden();
+                self.collect();
             }
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
@@ -750,6 +756,7 @@ impl Host {
         if let Some(held) = self.tabs.remove(&tab) {
             // What is broken may break again while it is cleaned up.
             let _ = catch_unwind(AssertUnwindSafe(move || drop(held)));
+            self.collects = Some(Instant::now() + COLLECT);
         }
         if !self.tabs.values().any(|tab| tab.whose == Whose::Private) {
             self.private = None;
@@ -1223,6 +1230,14 @@ impl Host {
         }
     }
 
+    /// Tells the allocator to give the system what nothing uses anymore.
+    fn collect(&mut self) {
+        if self.collects.is_some_and(|due| due <= Instant::now()) {
+            self.collects = None;
+            mimalloc::collect(true);
+        }
+    }
+
     /// Gives back what hidden pages do not need. It is made again once they are
     /// shown, or when scripts ask where something is.
     fn drop_hidden(&mut self) {
@@ -1234,6 +1249,7 @@ impl Host {
         let long = tab.hidden.map(|since| since + LONG_HIDDEN).filter(|long| *long > now);
         tab.page.drop_unseen(long.is_some());
         tab.drops = long;
+        self.collects = Some(now + COLLECT);
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -1307,7 +1323,7 @@ impl Host {
             self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
         let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
         let drops = self.tabs.values().filter_map(|tab| tab.drops);
-        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).chain(drops).min()
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).chain(drops).chain(self.collects).min()
     }
 
     fn give_turns(&mut self) {

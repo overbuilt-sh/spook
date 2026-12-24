@@ -18,6 +18,7 @@ arboard = { version = "3", default-features = false }
 cpal = "0.18"
 getrandom.workspace = true
 iana-time-zone = "0.1"
+mimalloc.workspace = true
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde_json.workspace = true
 softbuffer.workspace = true

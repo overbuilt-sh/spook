@@ -6,7 +6,12 @@ use spook_engine::Page;
 
 const SIZE: [u32; 2] = [800, 600];
 
+/// The one that the browser has. It can be told to give memory back.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn megabytes() -> f64 {
+    mimalloc::collect(true);
     let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
     let line = status.lines().find(|line| line.starts_with("Pss_Anon:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
