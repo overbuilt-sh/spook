@@ -7,7 +7,9 @@ pub mod names;
 mod parser;
 pub mod scope;
 
-pub use matching::{Facts, Known, Tree, having_state, matches, matches_around, matches_states};
+pub use matching::{
+    Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
+};
 pub use parser::{
     parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors, supports_selector,
     uses_has,

@@ -16,7 +16,7 @@ use std::rc::Rc;
 pub struct Tree<'a> {
     document: &'a Document,
     positions: RefCell<FastMap<(NodeId, bool, Counted), i64>>,
-    having: RefCell<FastMap<Asked, Found>>,
+    having: Having,
     /// What `&` is true for. Rules can be nested in each other so deeply that
     /// finding out again would take forever.
     nesting: RefCell<FastMap<Nested, bool>>,
@@ -36,13 +36,19 @@ pub struct Known<'a> {
     pub facts: &'a [Option<Facts>],
     pub marks: &'a Marks,
     /// Elements with names that a `:has()` looks for.
-    pub sought: &'a FastMap<Name, FastSet<NodeId>>,
+    pub sought: &'a Sought,
 }
+
+/// By a name and the root of the tree that elements are in. Pages can have
+/// many shadow trees with the same names.
+pub type Sought = FastMap<(Name, NodeId), FastSet<NodeId>>;
 
 /// What selectors ask about an element most.
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub node: NodeId,
+    /// The root of the tree it is in, which may be a shadow root.
+    pub tree: NodeId,
     pub names: Box<[Name]>,
     /// The names of what is around it.
     pub around: Filter,
@@ -58,8 +64,10 @@ type Nested = (*const SelectorList, NodeId, Option<NodeId>, Option<NodeId>);
 /// The rule, what its style sheet is from, the element and the host.
 type Scoped = (*const ScopeRule, Option<NodeId>, NodeId, Option<NodeId>);
 /// The selector, the top of the tree and what `:scope` is.
-type Asked = (*const Selector, NodeId, Option<NodeId>);
-type Found = Rc<FastSet<NodeId>>;
+pub type Asked = (*const Selector, NodeId, Option<NodeId>);
+pub type Found = Rc<FastSet<NodeId>>;
+/// What was found for each `:has()`, as long as the document stays as it is.
+pub type Having = Rc<RefCell<FastMap<Asked, Found>>>;
 
 /// Which siblings a position counts.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,7 +90,7 @@ impl<'a> Tree<'a> {
         Self {
             document,
             positions: RefCell::default(),
-            having: RefCell::default(),
+            having: Having::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
             scope: Cell::new(None),
@@ -93,6 +101,11 @@ impl<'a> Tree<'a> {
 
     pub fn with(document: &'a Document, known: Known<'a>) -> Self {
         Self { known: Some(known), ..Self::new(document) }
+    }
+
+    /// The same, with what others found while the document was the same.
+    pub fn sharing(document: &'a Document, known: Known<'a>, having: &Having) -> Self {
+        Self { having: having.clone(), ..Self::with(document, known) }
     }
 
     fn facts(&self, id: NodeId) -> Option<&'a Facts> {
@@ -196,18 +209,20 @@ impl<'a> Tree<'a> {
         is_match
     }
 
-    /// The elements that may match the subject of a selector in a `:has()`, if
-    /// they are known without looking for them.
-    fn sought(&self, subject: &Compound) -> Option<Vec<NodeId>> {
+    /// The elements of a tree that may match the subject of a selector in a
+    /// `:has()`, if they are known without looking for them.
+    fn sought(&self, subject: &Compound, top: NodeId) -> Option<Vec<NodeId>> {
         let name = subject.names.as_ref()?.first();
         if let Some(name) = name {
-            let nodes = self.known?.sought.get(name);
+            let nodes = self.known?.sought.get(&(*name, top));
             return Some(nodes.into_iter().flatten().copied().collect());
         }
-        subject.pseudo_classes.iter().find_map(|pseudo| match pseudo {
+        let mut nodes = subject.pseudo_classes.iter().find_map(|pseudo| match pseudo {
             PseudoClass::State(state) => having_state(self, *state),
             _ => None,
-        })
+        })?;
+        nodes.retain(|id| self.root_of(*id) == top);
+        Some(nodes)
     }
 
     fn has_any(&self, id: NodeId, (first, selector): &Relative) -> bool {
@@ -218,10 +233,8 @@ impl<'a> Tree<'a> {
             return known.contains(&id);
         }
         let is_match = |id: &NodeId| matches_compound(&selector.subject, self, *id);
-        let matching = match self.sought(&selector.subject) {
-            Some(sought) => {
-                sought.into_iter().filter(|id| self.root_of(*id) == top && is_match(id)).collect()
-            }
+        let matching = match self.sought(&selector.subject, top) {
+            Some(sought) => sought.into_iter().filter(is_match).collect(),
             None => std::iter::once(top).chain(self.descendants(top)).filter(is_match).collect(),
         };
         let found = self.lead_to(matching, *first, selector);
