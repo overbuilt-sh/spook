@@ -33,8 +33,11 @@ const MAX_LIST: u64 = 4 << 20;
 const MAX_TRACKS: usize = 64;
 /// Frames that nothing tells the length of.
 const USUAL_LENGTH: Nanos = SECOND / 30;
+/// No time is further from the start than this, which is 36 years, so that a few
+/// of them can be added up.
+const MAX_TIME: Nanos = 1 << 60;
 
-mod id {
+pub mod id {
     pub const FILE: u32 = 0x1A45_DFA3;
     pub const DOC_TYPE: u32 = 0x4282;
     pub const VOID: u32 = 0xEC;
@@ -485,7 +488,7 @@ impl Reader {
                     match child? {
                         (id::BLOCK, content) => block = Some(content),
                         (id::BLOCK_LENGTH, value) => {
-                            group.duration = Some(self.ticks(unsigned(value)? as i64));
+                            group.duration = Some(self.ticks(unsigned(value)? as i64).max(0));
                         }
                         (id::REFERENCE, _) => group.is_key = false,
                         (id::DISCARD, value) => group.discard = signed(value)?,
@@ -502,7 +505,7 @@ impl Reader {
     }
 
     fn ticks(&self, ticks: i64) -> Nanos {
-        ticks.saturating_mul(self.scale as i64)
+        ticks.saturating_mul(self.scale as i64).clamp(-MAX_TIME, MAX_TIME)
     }
 
     fn track(&self, content: &[u8]) -> Result<Lane, Broken> {
@@ -658,10 +661,10 @@ impl Reader {
                 tell(Event::Frame(held));
             }
             if exact.is_some_and(|length| length > 0) {
-                time += frame.duration;
+                time = (time + frame.duration).min(MAX_TIME);
                 tell(Event::Frame(frame));
             } else {
-                time += lane.usual.unwrap_or(0);
+                time = (time + lane.usual.unwrap_or(0)).min(MAX_TIME);
                 // If nothing follows, it is as long as the one before.
                 lane.held = Some(frame);
             }
@@ -890,6 +893,31 @@ pub mod tests {
             let all = [begin.clone(), cluster(0, &[wrong])].concat();
             assert_eq!(Reader::strict().push(&all, &mut |_| {}).is_ok(), is_right);
             assert!(read(&all, 100).is_ok());
+        }
+    }
+
+    #[test]
+    fn times_have_a_limit() {
+        // A cluster at the end of time, whose blocks come later and are long.
+        let blocks = [(0x7F, i64::MAX), (0x80, -1)].map(|(high, length)| {
+            let block = element(id::BLOCK, &[0x81, high, 0xFF, 2, 1, 1, 2]);
+            let length = element(id::BLOCK_LENGTH, &length.to_be_bytes());
+            element(id::GROUP, &[block, length].concat())
+        });
+        for time in [i64::MAX, i64::MIN, -1] {
+            let time = element(id::TIME, &time.to_be_bytes());
+            let cluster = element(id::CLUSTER, &[time, blocks.concat()].concat());
+            let events = read(&file(&[start(&[sound(1, "A_VORBIS")]), cluster]), 50).unwrap();
+            let times = events.iter().filter_map(|event| match event {
+                Event::Frame(frame) => Some((frame.time, frame.duration)),
+                _ => None,
+            });
+            let times: Vec<_> = times.collect();
+            assert_eq!(times.len(), 4);
+            let is_right = |(time, length): &(Nanos, Nanos)| {
+                (-MAX_TIME..=MAX_TIME).contains(time) && (0..=2 * MAX_TIME).contains(length)
+            };
+            assert!(times.iter().all(is_right), "{times:?}");
         }
     }
 
