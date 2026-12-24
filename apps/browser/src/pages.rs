@@ -1538,6 +1538,24 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
 mod tests {
     use super::*;
 
+    /// Waits until a page shows in a color and its script has run, which sets
+    /// the title. Pages can show before that.
+    fn wait_for(pages: &Pages, color: [u8; 3], title: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut is = (false, false);
+        while is != (true, true) {
+            assert!(Instant::now() < end, "it shows, and has the title: {is:?}");
+            match pages.wait(Duration::from_secs(1)) {
+                Some(News::Frame(pane, Frame { pixels, .. })) => {
+                    is.0 = pixels[..3] == color;
+                    pages.give_back(pane, pixels);
+                }
+                Some(News::State(_, state)) => is.1 = state.title == title,
+                _ => {}
+            }
+        }
+    }
+
     #[test]
     fn wheels_do_not_wait_for_scripts() {
         let pages = Pages::start(Arc::new(|| {}), None, None).unwrap();
@@ -1546,8 +1564,8 @@ mod tests {
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
         let url = "data:text/html,<style>*{margin:0}p{height:90px}</style><p style=background:red>\
-            <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);}\
-            </script>";
+            <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);};\
+            document.title='ready'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let shows = |color: [u8; 3]| {
             let end = Instant::now() + Duration::from_secs(20);
@@ -1562,7 +1580,7 @@ mod tests {
             }
             false
         };
-        assert!(shows([255, 0, 0]));
+        wait_for(&pages, [255, 0, 0], "ready");
         let key =
             Key { key: "a".into(), code: "KeyA".into(), modifiers: Modifiers::default(), repeat: false };
         pages.send(Order::KeyPressed(pane, key));
@@ -1582,23 +1600,21 @@ mod tests {
         pages.send(Order::Show(pane, Some(tab)));
         let url = "data:text/html,<body style=background:red><script>onkeydown=()=>{\
             document.body.style.background='lime';let end=Date.now()+3000;\
-            setTimeout(()=>{while(Date.now()<end);})}</script>";
+            setTimeout(()=>{while(Date.now()<end);})};document.title='ready'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
-        let mut start = None;
-        let end = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < end {
+        wait_for(&pages, [255, 0, 0], "ready");
+        let key =
+            Key { key: "a".into(), code: "KeyA".into(), modifiers: Modifiers::default(), repeat: false };
+        pages.send(Order::KeyPressed(pane, key));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
             let Some(News::Frame(pane, Frame { pixels, .. })) = pages.wait(Duration::from_secs(1)) else {
                 continue;
             };
-            let color = [pixels[0], pixels[1], pixels[2]];
+            let is_answer = pixels[..3] == [0, 255, 0];
             pages.give_back(pane, pixels);
-            if color == [255, 0, 0] && start.is_none() {
-                let (key, code) = ("a".into(), "KeyA".into());
-                let key = Key { key, code, modifiers: Modifiers::default(), repeat: false };
-                pages.send(Order::KeyPressed(pane, key));
-                start = Some(Instant::now());
-            } else if color == [0, 255, 0] {
-                let took = start.unwrap().elapsed();
+            if is_answer {
+                let took = start.elapsed();
                 assert!(took < Duration::from_secs(2), "it took {took:?}");
                 return;
             }
@@ -1643,6 +1659,45 @@ mod tests {
         assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
         assert!(cursors.len() >= 2 && cursors.first() != cursors.last(), "{cursors:?}");
         assert_eq!(title, "sm");
+    }
+
+    #[test]
+    fn a_mouse_that_was_there_before_the_page_knows_it_too() {
+        let pages = Pages::start(Arc::new(|| {}), None, None).unwrap();
+        let (tab, pane) = (next_id(), next_id());
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
+        pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+        // Nothing is red or lime unless the mouse is over it.
+        let url = "data:text/html,<style>*{margin:0;display:block;height:90px}head{display:none}\
+            a:hover{background:red}p:hover{background:lime}</style><a href=x:y></a><p></p>\
+            <script>onkeydown=()=>document.links[0].remove();document.title='ready'</script>";
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
+        let end = Instant::now() + Duration::from_secs(30);
+        let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
+        let mut is_pressed = false;
+        while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
+            match pages.wait(Duration::from_secs(1)) {
+                Some(News::Frame(pane, Frame { pixels, .. })) => {
+                    color = [pixels[0], pixels[1], pixels[2]];
+                    pages.give_back(pane, pixels);
+                }
+                Some(News::Cursor(_, cursor)) => cursors.push(cursor),
+                Some(News::Link(_, link)) => links.push(link.is_some()),
+                Some(News::State(_, state)) => title.clone_from(&state.title),
+                _ => {}
+            }
+            if !is_pressed && color == [255, 0, 0] && title == "ready" && links == [true] {
+                pages.send(Order::KeyPressed(pane, Key { key: "a".into(), ..Key::default() }));
+                is_pressed = true;
+            }
+        }
+        assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
+        assert!(
+            cursors.len() >= 2
+                && cursors[cursors.len() - 2..] == [MouseCursor::Pointer, MouseCursor::Default]
+        );
     }
 
     /// `cargo test --release -p spook-browser measure -- --ignored --nocapture`
