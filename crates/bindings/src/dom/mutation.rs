@@ -160,9 +160,7 @@ pub fn move_node(cx: &mut Cx, new_parent: NodeId, node: NodeId, child: Option<No
     };
     let (old_parent, old_previous, old_next, old_index, connected) = {
         let document = cx.world.document.borrow();
-        let Some(old_parent) = document.parent(node) else {
-            return cx.throw("HierarchyRequestError", "The node has no parent");
-        };
+        let old_parent = document.parent(node);
         (
             old_parent,
             document.previous_sibling(node),
@@ -171,8 +169,12 @@ pub fn move_node(cx: &mut Cx, new_parent: NodeId, node: NodeId, child: Option<No
             document.is_connected(new_parent),
         )
     };
+    let Some(old_parent) = old_parent else {
+        return cx.throw("HierarchyRequestError", "The node has no parent");
+    };
     super::range::removing(&cx.world, node, old_parent, old_index);
     super::traversal::removing(cx, node);
+    cx.world.document.borrow_mut().note_moved(node);
     cx.world.document.borrow_mut().detach(node);
     let new_previous = {
         let document = cx.world.document.borrow();
@@ -205,14 +207,17 @@ pub fn move_node(cx: &mut Cx, new_parent: NodeId, node: NodeId, child: Option<No
 }
 
 fn signal_slots(cx: &mut Cx, node: NodeId) {
-    let hosts: Vec<NodeId> = {
+    let targets: Vec<NodeId> = {
         let document = cx.world.document.borrow();
-        let host = |n: NodeId| shadow::host_of(&document, n);
-        let tree_host = host(document.root_of(node));
-        [host(node), tree_host].into_iter().flatten().collect()
+        let own_host = shadow::host_of(&document, node);
+        let root_host = shadow::host_of(&document, document.root_of(node));
+        [Some(node), own_host, root_host].into_iter().flatten().collect()
     };
-    for host in hosts {
+    for host in targets {
         shadow::content_changed(cx, host, None);
+    }
+    if cx.world.document.borrow().element(node).is_some_and(|e| e.is_html("slot")) {
+        shadow::signal(cx, node);
     }
 }
 

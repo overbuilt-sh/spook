@@ -35,6 +35,8 @@ pub enum Change {
     },
     /// A node that does not exist any more.
     Gone(NodeId),
+    /// A node that keeps its state and moves to another parent.
+    Moved(NodeId),
 }
 
 /// What the styles know about a node.
@@ -140,6 +142,12 @@ impl Document {
     pub(crate) fn note_gone(&self, id: NodeId) {
         if self.is_styled(id) {
             self.note(id, || Change::Gone(id));
+        }
+    }
+
+    pub fn note_moved(&self, id: NodeId) {
+        if self.is_styled(id) {
+            self.note(id, || Change::Moved(id));
         }
     }
 

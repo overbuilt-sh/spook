@@ -787,6 +787,13 @@ impl Styles {
         result: &mut Changes,
     ) -> Events {
         let mut events = Events::default();
+        let moved: FastSet<NodeId> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Moved(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
         // First what is gone, as the same nodes may be somewhere else now.
         let (mut gone, mut losers) = (FastSet::default(), Vec::new());
         for change in &changes {
@@ -806,7 +813,10 @@ impl Styles {
                     result.children.extend(Self::showers(document, *parent));
                     result.children.extend(slots_of(document, *parent));
                 }
-                gone.extend(self.forget_tree(document, *child));
+                let keeps = moved.contains(child) && document.is_connected(*child);
+                if !keeps {
+                    gone.extend(self.forget_tree(document, *child));
+                }
                 losers.push(*parent);
             }
         }
@@ -868,6 +878,7 @@ impl Styles {
                 }
                 Change::Slots { host } => events.hosts.push(host),
                 Change::Gone(_) => {}
+                Change::Moved(_) => {}
             }
         }
         for around in std::mem::take(&mut events.controls) {

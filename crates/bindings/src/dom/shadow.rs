@@ -173,13 +173,18 @@ pub fn content_changed(cx: &mut Cx, host: NodeId, slot_name: Option<&str>) {
         document.descendants(root).filter(is_named).collect()
     };
     for slot in slots {
-        let mut signals = cx.world.slot_signals.0.borrow_mut();
-        if !signals.contains(&slot) {
-            signals.push(slot);
-        }
-        drop(signals);
-        super::observer::schedule(cx);
+        signal(cx, slot);
     }
+}
+
+/// Notes that a slot changed what it assigns.
+pub fn signal(cx: &mut Cx, slot: NodeId) {
+    let mut signals = cx.world.slot_signals.0.borrow_mut();
+    if !signals.contains(&slot) {
+        signals.push(slot);
+    }
+    drop(signals);
+    super::observer::schedule(cx);
 }
 
 /// Sends the `slotchange` events that are due.
