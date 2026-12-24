@@ -214,6 +214,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     match own {
+        "text-decoration" => return decoration::specified_text(&tokens),
         "text-decoration-inset" => return decoration::inset_text(&tokens),
         "text-underline-position" => {
             if let Some(Declaration { value: Value::UnderlinePosition(position), .. }) = declarations.first()
@@ -456,6 +457,9 @@ fn length(length: &LengthPercentage) -> String {
         LengthPercentage::Calc(_) => {
             let fixed = length.resolve(0.0);
             let percent = length.resolve(100.0) - fixed;
+            if fixed == 0.0 && percent != 0.0 {
+                return format!("{}%", number(percent));
+            }
             let sign = if fixed < 0.0 { '-' } else { '+' };
             format!("calc({}% {sign} {})", number(percent), px(fixed.abs()))
         }
@@ -797,17 +801,28 @@ impl ComputedStyle {
             }),
             "text-align" => word(text_align(self.text_align)),
             "text-align-last" => word(text.align_last.map_or("auto", text_align)),
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration" => {
+                let own = self.decoration.as_ref();
+                let lines = own.map(|own| own.lines).unwrap_or_default();
+                let mut parts: Vec<String> =
+                    decoration::line_words(lines).into_iter().map(str::to_owned).collect();
+                match own.map(|own| &own.thickness) {
+                    Some(Thickness::FromFont) => parts.push("from-font".to_owned()),
+                    Some(Thickness::Length(value)) => parts.push(length(value)),
+                    _ => {}
+                }
+                let chosen = own.map(|own| own.style).unwrap_or_default();
+                if chosen != LineStyle::Solid {
+                    parts.push(decoration::style_name(chosen).to_owned());
+                }
+                if let Some(color) = own.and_then(|own| own.color) {
+                    parts.push(color_text(color));
+                }
+                if parts.is_empty() { word("none") } else { parts.join(" ") }
+            }
+            "text-decoration-line" => {
                 let own = self.decoration.as_ref().map(|own| own.lines).unwrap_or_default();
-                let lines = [
-                    (own.under, "underline"),
-                    (own.over, "overline"),
-                    (own.through, "line-through"),
-                    (own.blink, "blink"),
-                    (own.spelling, "spelling-error"),
-                    (own.grammar, "grammar-error"),
-                ];
-                let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+                let set = decoration::line_words(own);
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }
             "text-decoration-inset" => {

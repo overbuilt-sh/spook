@@ -157,6 +157,12 @@ pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &words).or_else(|| length(cursor).map(Value::Length))
 }
 
+/// How far an underline is moved from its place.
+pub fn underline_offset(cursor: &mut Cursor) -> Option<Value> {
+    let words = [("auto", Value::Auto)];
+    keyword(cursor, &words).or_else(|| length(cursor).map(Value::Length))
+}
+
 pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
     let mut position = UnderlinePosition::default();
     let mut auto = false;
@@ -271,6 +277,112 @@ pub fn skip_spaces_text(spaces: SkipSpaces) -> String {
         SkipSpaces::Ends { start: false, end: true } => "end".to_owned(),
         SkipSpaces::Ends { start: false, end: false } => "none".to_owned(),
     }
+}
+
+pub fn line_words(lines: Lines) -> Vec<&'static str> {
+    let mut words = Vec::new();
+    for (on, name) in [
+        (lines.under, "underline"),
+        (lines.over, "overline"),
+        (lines.through, "line-through"),
+        (lines.blink, "blink"),
+        (lines.spelling, "spelling-error"),
+        (lines.grammar, "grammar-error"),
+    ] {
+        if on {
+            words.push(name);
+        }
+    }
+    words
+}
+
+pub fn style_name(style: LineStyle) -> &'static str {
+    match style {
+        LineStyle::Solid => "solid",
+        LineStyle::Double => "double",
+        LineStyle::Dotted => "dotted",
+        LineStyle::Dashed => "dashed",
+        LineStyle::Wavy => "wavy",
+    }
+}
+
+/// The `text-decoration` shorthand as it was written, put in canonical order.
+pub fn specified_text(tokens: &[Token]) -> Option<String> {
+    let mut cursor = Cursor::new(tokens);
+    let (mut any, mut own_lines) = (false, None);
+    let (mut own_thickness, mut own_style, mut own_color) = (None, None, None);
+    while !cursor.is_empty() {
+        cursor.skip_whitespace();
+        if cursor.is_empty() {
+            break;
+        }
+        let before = cursor.tokens().len();
+        let mut ahead = cursor;
+        if own_lines.is_none()
+            && let Some(Value::DecorationLines(found)) = lines(&mut ahead)
+        {
+            own_lines = Some(found);
+            cursor = ahead;
+            cursor.skip_whitespace();
+            any = true;
+            continue;
+        }
+        let mut ahead = cursor;
+        if own_thickness.is_none() && thickness(&mut ahead).is_some() {
+            let used = &cursor.tokens()[..before - ahead.tokens().len()];
+            let raw = crate::cssom::write_tokens(used);
+            own_thickness = Some(if raw == "auto" { String::new() } else { length_token(&raw) });
+            cursor = ahead;
+            cursor.skip_whitespace();
+            any = true;
+            continue;
+        }
+        let mut ahead = cursor;
+        if own_style.is_none()
+            && let Some(Value::DecorationStyle(found)) = style(&mut ahead)
+        {
+            own_style = Some(found);
+            cursor = ahead;
+            cursor.skip_whitespace();
+            any = true;
+            continue;
+        }
+        let mut ahead = cursor;
+        if own_color.is_none()
+            && let Some(found) = color(&mut ahead)
+        {
+            let used = &cursor.tokens()[..before - ahead.tokens().len()];
+            let raw = crate::cssom::write_tokens(used);
+            own_color = match found {
+                Value::CurrentColor => Some(String::new()),
+                _ => Some(raw),
+            };
+            cursor = ahead;
+            cursor.skip_whitespace();
+            any = true;
+            continue;
+        }
+        return None;
+    }
+    if !any {
+        return None;
+    }
+    let mut words: Vec<String> = Vec::new();
+    if let Some(lines) = own_lines {
+        words.extend(line_words(lines).into_iter().map(str::to_owned));
+    }
+    if let Some(text) = own_thickness.filter(|text| !text.is_empty()) {
+        words.push(text);
+    }
+    if let Some(chosen) = own_style
+        && chosen != LineStyle::Solid
+    {
+        words.push(style_name(chosen).to_owned());
+    }
+    if let Some(text) = own_color.filter(|text| !text.is_empty()) {
+        words.push(text);
+    }
+    if words.is_empty() { Some("none".to_owned()) } else { Some(words.join(" ")) }
 }
 
 /// A single length component, with zero written as a length.

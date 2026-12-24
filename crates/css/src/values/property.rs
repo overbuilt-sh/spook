@@ -1052,8 +1052,9 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
         Longhand::DecorationColor => color(&mut cursor)?,
-        Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::DecorationThickness => decoration::thickness(&mut cursor)?,
         Longhand::DecorationInset => decoration::inset(&mut cursor)?,
+        Longhand::UnderlineOffset => decoration::underline_offset(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
             keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?

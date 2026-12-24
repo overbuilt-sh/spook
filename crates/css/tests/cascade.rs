@@ -597,6 +597,20 @@ fn decoration_inset_and_skipped_spaces() {
     assert_eq!(value("text-underline-position", "under from-font"), None);
     let style = style_of("#t{text-underline-position:left}", "<p id=t>");
     assert_eq!(style.value_text("text-underline-position").as_deref(), Some("left"));
+    assert_eq!(value("text-underline-offset", "from-font"), None);
+    assert_eq!(value("text-decoration", "underline auto").as_deref(), Some("underline"));
+    assert_eq!(
+        value("text-decoration", "double overline underline").as_deref(),
+        Some("underline overline double")
+    );
+    assert_eq!(
+        value("text-decoration", "overline green from-font").as_deref(),
+        Some("overline from-font green")
+    );
+    let style = style_of("#t{color:#0000ff;text-decoration:underline red from-font}", "<p id=t>");
+    assert_eq!(style.value_text("text-decoration").as_deref(), Some("underline from-font rgb(255, 0, 0)"));
+    let style = style_of("#t{text-underline-offset:calc(200% - 0px)}", "<p id=t>");
+    assert_eq!(style.value_text("text-underline-offset").as_deref(), Some("200%"));
 }
 
 #[test]
