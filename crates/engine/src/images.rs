@@ -12,7 +12,7 @@ use spook_net::{Loading, Request, Response, ResponseKind, Url};
 use spook_svg::smil::Next;
 use spook_text::Fonts;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, PoisonError};
@@ -202,6 +202,8 @@ type Answer = (PictureSource, Option<(Loaded, bool)>);
 /// All pictures of a document. They load once something asks for them.
 pub struct Images {
     known: HashMap<PictureSource, Status>,
+    /// What elements asked for, and not only the layout.
+    asked: HashSet<PictureSource>,
     pending: usize,
     /// Dropping these stops them.
     loading: Vec<Loading>,
@@ -233,6 +235,7 @@ impl Images {
         let (sender, finished) = channel();
         Self {
             known: HashMap::new(),
+            asked: HashSet::new(),
             pending: 0,
             loading: Vec::new(),
             network,
@@ -258,7 +261,8 @@ impl Images {
     /// as only pictures that are there count as known:
     /// <https://html.spec.whatwg.org/multipage/images.html#list-of-available-images>
     pub fn get_again(&mut self, source: &PictureSource, cause: Cause) -> Status {
-        if matches!(self.known.get(source), Some(Status::Failed)) {
+        let is_new = self.asked.insert(source.clone());
+        if !is_new && matches!(self.known.get(source), Some(Status::Failed)) {
             self.known.remove(source);
         }
         self.get_for(source, cause)
