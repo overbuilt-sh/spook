@@ -9,6 +9,8 @@ boat run --no-env --type default --push . 'sh benchmarks/run.sh' > run.log
 Everything after `run.sh` goes to `measure.py`. A full run takes hours; `--pages wikipedia,docs --runs 5` takes minutes.
 **Never run this on your own computer**: it installs browsers and changes the network.
 
+Newest results: [24 December 2026](results/2026-12-24.md).
+
 ## Comparing
 
 The other browsers are measured each time, so compare *Spook ÷ other* and not milliseconds: sites change and so do machines.
