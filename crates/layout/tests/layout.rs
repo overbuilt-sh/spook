@@ -1155,3 +1155,29 @@ fn positioned_boxes_are_cut_wherever_their_containing_block_is() {
                 </p></div></div></div>";
     assert_eq!(boxes(&css, html, "t"), [[0.0, 50.0, 9.0, 50.0], [100.0, 0.0, 9.0, 30.0]]);
 }
+
+#[test]
+fn padding_stays_with_the_end_of_the_content() {
+    let css = format!("{COLUMNS}b{{display:block;height:40px;contain:size}}#p{{padding-bottom:30px}}");
+    let html = "<div id=m><div id=p><b></b><b id=t></b></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 40.0]]);
+    assert_eq!(boxes(&css, html, "p"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 70.0]]);
+    // Columns are never too short for it, nor for a margin at their start.
+    let css = "#m{columns:2} b{display:block;height:50px;contain:size}";
+    let height = |inner: &str| boxes(css, &format!("<div id=m>{inner}</div>"), "m")[0][3];
+    assert_eq!(height("<div style='padding:25px 0'><b></b></div>"), 100.0);
+    assert_eq!(height("<div style='margin-top:30px'><b></b></div>"), 80.0);
+    assert_eq!(height("<b></b><b></b>"), 50.0);
+}
+
+#[test]
+fn floats_move_to_another_column_alone() {
+    let css = format!("{COLUMNS}p{{height:50px}}b{{float:left;width:9px;height:60px;break-inside:avoid}}");
+    // Neither the box around it nor what is below has to go along.
+    let html = "<div id=m><p></p><div id=o style='height:70px'><b id=t></b></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 9.0, 60.0]]);
+    assert_eq!(boxes(&css, html, "o"), [[0.0, 50.0, 100.0, 50.0], [100.0, 0.0, 100.0, 20.0]]);
+    let html =
+        "<div id=m><p></p><b></b><div id=t style='display:flow-root;width:200px;height:9px'></div></div>";
+    assert_eq!(boxes(&css, html, "t")[0][1], 50.0);
+}

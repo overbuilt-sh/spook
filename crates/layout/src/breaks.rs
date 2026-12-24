@@ -232,9 +232,17 @@ pub struct Planner<'a> {
     follower: f32,
     /// Where the current box is without any breaks.
     origin: f32,
-    /// Where floats in the same formatting context ended without breaks, and
-    /// where they do now.
-    floats: Vec<[f32; 2]>,
+    /// The floats in the same formatting context so far.
+    floats: Vec<FloatEnd>,
+}
+
+/// Where a float ends, margins included.
+struct FloatEnd {
+    old: f32,
+    new: f32,
+    /// Where it would start, if it went to another column.
+    left: Option<f32>,
+    side: Float,
 }
 
 /// How much of what starts at a place has to stay together.
@@ -283,9 +291,22 @@ pub fn is_solid(fragment: &Fragment) -> bool {
         || fragment.breaking.as_ref().is_some_and(|breaking| breaking.solid)
 }
 
+/// How much has to follow the last child, if `follower` has to follow the box.
+/// Borders and padding are never cut off from what they are right below.
+fn tail(fragment: &Fragment, end: f32, follower: f32) -> f32 {
+    let edge = fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[1]);
+    let rest = fragment.rect.height - end;
+    if follower > 0.0 || rest <= edge + SLACK { rest.max(0.0) + follower } else { 0.0 }
+}
+
 /// Whether a child is in the flow.
 fn goes_on(child: &Fragment) -> bool {
     !is_aside(child) && child.style.float == Float::None
+}
+
+/// Whether a child can only start where floats before it end.
+fn goes_below(child: &Fragment) -> bool {
+    child.style.clear != Clear::default() || keeps_floats(child)
 }
 
 /// Whether floats in a box do not reach out of it, nor others into it.
@@ -466,14 +487,24 @@ impl<'a> Planner<'a> {
             let count = breaking.lines.len();
             let [orphans, widows] = together(&fragment.style);
             let first = if orphans + widows <= count { orphans } else { count };
-            return breaking.lines[first - 1].bottom;
+            let last = breaking.lines[first - 1].bottom;
+            return if first == count { last + tail(fragment, last, 0.0) } else { last };
         }
         let first = fragment.children.iter().position(|child| !is_aside(child));
-        let Some(first) = first else { return breaking.edges[0] };
+        let [above, below] = breaking.edges;
+        let Some(first) = first else {
+            return if height <= above + below + SLACK { height } else { above };
+        };
         let children = &fragment.children;
         if breaking.stacks {
-            let order: Vec<usize> = (first..children.len()).collect();
-            return children[first].rect.y + self.need(children, &order, 0.0).height;
+            // Floats can go to another column alone, and so can what is below.
+            let has_float = children[first].style.float != Float::None;
+            let mut order = (first..children.len()).skip_while(|index| !goes_on(&children[*index]));
+            let next = order.next().filter(|next| !has_float || !goes_below(&children[*next]));
+            let Some(first) = next else { return above };
+            let order: Vec<usize> = [first].into_iter().chain(order).collect();
+            let last = in_flow(fragment).next_back().map_or(0.0, |last| last.rect.y + last.rect.height);
+            return children[first].rect.y + self.need(children, &order, tail(fragment, last, 0.0)).height;
         }
         if let Groups::Rows(rows) = &breaking.groups
             && !rows.is_empty()
@@ -515,12 +546,11 @@ impl<'a> Planner<'a> {
     }
 
     /// How much room what follows a child needs, if it has to be close.
-    fn follower_of(&self, parent: &Fragment, order: &[usize], follower: f32) -> f32 {
-        let children = &parent.children;
+    fn follower_of(&self, children: &[Fragment], order: &[usize], follower: f32) -> f32 {
         let child = &children[order[0]];
         let end = child.rect.y + child.rect.height;
         let Some(next) = order[1..].iter().position(|index| goes_on(&children[*index])) else {
-            return if follower > 0.0 { follower + (parent.rect.height - end).max(0.0) } else { 0.0 };
+            return follower;
         };
         let rest = &order[1 + next..];
         let next = &children[rest[0]];
@@ -683,9 +713,9 @@ impl<'a> Planner<'a> {
             _ => self.rows(fragment, top, &mut plan),
         };
         let height = fragment.rect.height;
-        let floats: &[_] = if keeps_floats(fragment) { &self.floats } else { &[] };
-        let (old, new) = floats.iter().fold((old, new), |(old, new), [before, after]| {
-            (old.max(before - self.origin), new.max(after - top))
+        let floats: &[FloatEnd] = if keeps_floats(fragment) { &self.floats } else { &[] };
+        let (old, new) = floats.iter().fold((old, new), |(old, new), float| {
+            (old.max(float.old - self.origin), new.max(float.new - top))
         });
         if fragment.children.is_empty() && plan.filled.is_none() {
             let end = self.end(top);
@@ -714,11 +744,18 @@ impl<'a> Planner<'a> {
         Some(plan)
     }
 
-    /// The lowest end of floats that something at `y` in the current box is
-    /// right below of.
-    fn below_floats(&self, y: f32) -> f32 {
-        let above = self.floats.iter().filter(|[old, _]| (old - self.origin - y).abs() < 0.5);
-        above.map(|[_, new]| *new).fold(f32::NEG_INFINITY, f32::max)
+    /// Where a child has to start because of the floats that it is right below
+    /// of without any breaks, if there are some.
+    fn below_floats(&self, child: &Fragment, y: f32) -> Option<f32> {
+        let above = || self.floats.iter().filter(|float| (float.old - self.origin - y).abs() < 0.5);
+        let clear = child.style.clear;
+        let clears = |float: &FloatEnd| if float.side == Float::Left { clear.left } else { clear.right };
+        // If they all went to another column, there is room where they were.
+        let left = above().map(|float| float.left.filter(|_| !clears(float)));
+        let left = left.reduce(|a, b| Some(a?.min(b?))).flatten();
+        let fits = |start: &f32| start + child.rect.height <= self.end(*start) + SLACK;
+        let is_whole = child.style.float == Float::None;
+        left.filter(|start| is_whole && fits(start)).or(above().map(|float| float.new).reduce(f32::max))
     }
 
     /// Where the content of a box ended, and where it does now.
@@ -730,6 +767,9 @@ impl<'a> Planner<'a> {
         plan: &mut Plan,
     ) -> (f32, f32) {
         let count = lines.len();
+        let last = &lines[count - 1];
+        let follower = tail(fragment, last.bottom, follower);
+        let follower = if last.bottom - last.top + follower > self.most() { 0.0 } else { follower };
         let has_rows = fragment.breaking.as_ref().is_some_and(|breaking| breaking.has_rows);
         let [orphans, widows] = if has_rows { [1, 1] } else { together(&fragment.style) };
         let mut shifts = Vec::with_capacity(count);
@@ -783,17 +823,17 @@ impl<'a> Planner<'a> {
             self.reach(fragment, child, y - top, &inner, 0.0, &mut reach);
             if child.style.float != Float::None {
                 let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
-                self.note_float(fragment, child, y + child.rect.height + growth);
+                self.note_float(fragment, child, y + child.rect.height + growth, None);
             }
             plan.moves[index] = (y - top - child.rect.y, inner);
         }
         reach
     }
 
-    fn note_float(&mut self, parent: &Fragment, float: &Fragment, bottom: f32) {
+    fn note_float(&mut self, parent: &Fragment, float: &Fragment, bottom: f32, left: Option<f32>) {
         let below = float.style.margin.bottom.resolve(parent.rect.width).unwrap_or(0.0);
-        let old = self.origin + float.rect.y + float.rect.height;
-        self.floats.push([old + below, bottom + below]);
+        let old = self.origin + float.rect.y + float.rect.height + below;
+        self.floats.push(FloatEnd { old, new: bottom + below, left, side: float.style.float });
     }
 
     /// Takes note of where a child ends, if that can make its parent higher.
@@ -813,6 +853,24 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Finds the place of a float that would start at `y`. Its margins have to
+    /// fit as well, and stay with it.
+    fn float(&mut self, parent: &Fragment, float: &Fragment, y: f32) -> f32 {
+        let margin = &float.style.margin;
+        let [above, below] =
+            [&margin.top, &margin.bottom].map(|m| m.resolve(parent.rect.width).unwrap_or(0.0));
+        let lead = self.lead(float);
+        let whole = above + float.rect.height + below;
+        let bottom = y + float.rect.height;
+        let end = self.end(y) + SLACK;
+        // Even if it can be cut, that is not worth it for a margin.
+        let is_close = bottom <= end && bottom + below > end;
+        let need = if lead >= float.rect.height - SLACK || is_close { whole } else { above + lead };
+        let need = Need::new(if need > self.most() + SLACK { above + lead } else { need });
+        let y = y - above;
+        self.fitted(need, y, Some(Before { top: y, bottom: y })) + above
+    }
+
     /// Children one after the other, in this order.
     fn stack(
         &mut self,
@@ -823,6 +881,8 @@ impl<'a> Planner<'a> {
     ) -> (f32, f32) {
         let children = &fragment.children;
         plan.moves.resize_with(children.len(), Default::default);
+        let end = order.iter().rev().map(|index| &children[*index]).find(|child| goes_on(child));
+        let follower = tail(fragment, end.map_or(0.0, |end| end.rect.y + end.rect.height), follower);
         let mut shift = 0.0;
         let mut before: Option<Before> = None;
         let mut last: Option<&Fragment> = None;
@@ -837,17 +897,27 @@ impl<'a> Planner<'a> {
             }
             let is_float = child.style.float != Float::None;
             let mut y = top + child.rect.y + shift;
-            if is_float || child.style.clear != Clear::default() || keeps_floats(child) {
+            if is_float || goes_below(child) {
                 let above = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
                 let above = if is_float { above } else { 0.0 };
-                y = y.max(self.below_floats(child.rect.y - above) + above);
+                if let Some(start) = self.below_floats(child, child.rect.y - above) {
+                    y = if start < y { start + above } else { y.max(start + above) };
+                    // Unlike margins, this does not end with the column.
+                    before = before.map(|before| Before { bottom: before.bottom.max(y - above), ..before });
+                }
             }
+            let start = y;
             let is_forced = last.is_some_and(|last| is_forced_after(last) || is_forced_before(child));
             if let Some(before) = before.filter(|_| is_forced && !is_float) {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
                 y = self.after(before) + margin.max(0.0);
                 self.forced += 1;
+                self.tallest = self.tallest.max(margin.max(0.0) + self.lead(child));
             } else {
+                if before.is_none() && !is_float {
+                    // It cannot be cut off from the start of the box.
+                    self.tallest = self.tallest.max(y - top + self.lead(child));
+                }
                 let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
                 if let Some(before) = before.filter(|_| !stacks) {
                     // Gaps end with the column, but margins of items do not.
@@ -858,16 +928,12 @@ impl<'a> Planner<'a> {
                 }
                 let before =
                     before.map(|before| if stacks { before } else { Before { bottom: y, ..before } });
-                y = self.place(children, &order[at..], (y, before), follower);
-                let end = self.end(y);
-                let below = child.style.margin.bottom.resolve(fragment.rect.width).unwrap_or(0.0);
-                let bottom = y + child.rect.height;
-                if is_float && bottom <= end + SLACK && bottom + below > end + SLACK && !self.is_start(y) {
-                    // The margins of floats have to fit as well.
-                    y = self.next(y);
-                }
+                y = match is_float {
+                    true => self.float(fragment, child, y),
+                    false => self.place(children, &order[at..], (y, before), follower),
+                };
             }
-            self.follower = if is_float { 0.0 } else { self.follower_of(fragment, &order[at..], follower) };
+            self.follower = if is_float { 0.0 } else { self.follower_of(children, &order[at..], follower) };
             let inner = self.inside(child, y);
             let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
             let over = self.over(child, y, &inner, plan);
@@ -875,7 +941,16 @@ impl<'a> Planner<'a> {
             let moved = y - top - child.rect.y;
             plan.moves[index] = (moved, inner);
             if is_float {
-                self.note_float(fragment, child, y + child.rect.height + growth - over);
+                let left = (y > start + SLACK).then_some(start);
+                self.note_float(fragment, child, y + child.rect.height + growth - over, left);
+                if before.is_none() {
+                    let next =
+                        order[at + 1..].iter().map(|index| &children[*index]).find(|next| goes_on(next));
+                    let is_apart =
+                        next.is_some_and(|next| goes_below(next) && next.rect.y > child.rect.y + SLACK);
+                    let bottom = y + child.rect.height + growth - over;
+                    before = is_apart.then_some(Before { top: y, bottom });
+                }
                 continue;
             }
             shift = moved + growth - over;

@@ -689,7 +689,7 @@ fn balanced<'a>(
     let count = count.max((planner.forced + 1) as f32);
     let whole = if is_forced || before > 0.0 { whole } else { whole.max(planner.bottom) };
     let tallest = planner.tallest.min(whole);
-    let even = if is_forced { 0.0 } else { (planner.bottom - before) / count };
+    let even = if is_forced { (tall - before) / count } else { (planner.bottom - before) / count };
     let mut height = round(even.max(if before > 0.0 { 0.0 } else { tallest })).max(1.0 / 64.0);
     // The greatest height that is too small, and the smallest that is not.
     let (mut low, mut high) = (0.0, whole);
@@ -708,7 +708,12 @@ fn balanced<'a>(
             low = height;
         }
         is_guess = !planner.shortage.is_finite() || high < whole;
-        let next = if is_guess { (low + high) / 2.0 } else { low + planner.shortage.max(1.0 / 64.0) };
+        let mut more = planner.shortage;
+        if is_forced && depth == 0 {
+            // What goes too far can be spread over all of the columns.
+            more = more.min((planner.bottom - before - height * count) / count);
+        }
+        let next = if is_guess { (low + high) / 2.0 } else { low + more.max(1.0 / 64.0) };
         height = round(next);
     }
     high.min(room)
