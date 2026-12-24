@@ -1,6 +1,7 @@
 //! Block formatting: <https://drafts.csswg.org/css2/visuren.html#block-formatting>
 
 use crate::align::{block_space, static_part};
+use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::Clamp;
@@ -17,9 +18,10 @@ use spook_css::align::{Alignment, Direction};
 use spook_css::clamp::LineClamp;
 use spook_css::container::ContainerType;
 use spook_css::{
-    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, TextAlign,
-    transform,
+    Align, Clear, ComputedStyle, Display, Edges, FlexWrap, Float, LengthPercentage, Size, StyleMap,
+    TextAlign, transform,
 };
+use spook_dom::Document;
 use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -196,6 +198,10 @@ pub struct LaidOut {
 }
 
 pub struct Layout<'a> {
+    pub document: &'a Document,
+    pub styles: &'a StyleMap,
+    pub anchors: Anchors,
+    pub scrolls: Option<Scrolls<'a>>,
     pub shaper: &'a dyn TextShaper,
     /// The size of the window.
     pub window: [f32; 2],
@@ -677,7 +683,7 @@ impl Layout<'_> {
             }
             None => [width / 2.0, inset.top + contents.height + inset.bottom - border.bottom],
         };
-        Some(Scrolling { end, area: None }.into())
+        Some(Scrolling { end, ..Scrolling::default() }.into())
     }
 
     /// Where to cut off the content of a box, if it has to be. `limit` is the

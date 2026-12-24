@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// The content of a MathML element.
+#[derive(Clone)]
 pub struct Formula {
     kind: Kind,
     children: Vec<Rc<BoxNode>>,
@@ -38,6 +39,7 @@ pub struct Formula {
 
 type Written = Option<Box<str>>;
 
+#[derive(Clone)]
 enum Kind {
     /// Things next to each other. Those directly in a formula always have
     /// space around their signs.
@@ -72,6 +74,7 @@ enum Kind {
 }
 
 /// The attributes of `<mpadded>`.
+#[derive(Clone)]
 struct Padding {
     above: Written,
     below: Written,

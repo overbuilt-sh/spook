@@ -10,6 +10,7 @@ use crate::position::{self, Surroundings};
 use crate::turn::upright;
 use crate::{Boxes, Fragment, Input, LayoutTree, Rect, start};
 use spook_css::align::{Alignment, Place};
+use spook_css::anchor::Flow;
 use spook_css::content::{CounterReset, GeneratedStyle};
 use spook_css::page::MarginBox;
 use spook_css::{ComputedStyle, Display, Edges, Float, LengthPercentage, Overflow, PageStyle, Position};
@@ -383,7 +384,7 @@ pub fn layout_margins(
         let plain = Rc::new(ComputedStyle::default());
         let mut root = Fragment { children: vec![fragment].into(), ..Fragment::plain(plain, whole) };
         let page = WritingMode::HorizontalTb;
-        layout.settle(&mut root, 0.0, 0.0, Surroundings::new(whole, page));
+        layout.settle(&mut root, 0.0, 0.0, Surroundings::new(whole, Flow { writing: page, rtl: false }));
         if own.has_vertical {
             upright(&mut root, page, paper);
         }
@@ -393,6 +394,7 @@ pub fn layout_margins(
             height: end.max(paper[1]),
             overflow: [Overflow::Hidden; 2],
             has_foreign: false,
+            anchors: Vec::new(),
         };
         InMargin { z_index: own.z_index, tree }
     });

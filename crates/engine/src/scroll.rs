@@ -14,7 +14,7 @@ use spook_css::scroll::Overscroll;
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect};
+use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect, has_room};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -24,6 +24,10 @@ pub type Offsets = FastMap<NodeId, [f32; 2]>;
 
 /// `[left, top, right, bottom]`
 pub type Bounds = [f32; 4];
+
+/// How many boxes in a row can be placed next to each other and still move
+/// along.
+const MAX_CHAIN: usize = 8;
 
 const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 
@@ -61,20 +65,26 @@ impl Default for Links {
 impl Links {
     /// What moves `fragment` itself.
     pub fn of(&self, tree: &Tree, fragment: &Fragment) -> Link {
-        match fragment.style.position {
+        if fragment.style.is_on_top {
+            // Only the window is around it.
+            let links = Self::default();
+            let is_fixed = fragment.style.position == Position::Fixed;
+            let link = if is_fixed { links.fixed } else { links.absolute };
+            return Link { mover: tree.single(fragment), ..link };
+        }
+        let link = match fragment.style.position {
             Position::Absolute => self.absolute,
             Position::Fixed => self.fixed,
-            Position::Sticky => {
-                let mover = tree.sticky(fragment).or(self.flow.mover);
-                Link { mover, ..self.flow }
-            }
-            _ => self.flow,
-        }
+            Position::Sticky => self.flow,
+            _ => return self.flow,
+        };
+        Link { mover: tree.single(fragment).or(link.mover), ..link }
     }
 
     /// The same for what is inside of it. `own` is what moves it.
     pub fn inside(&self, tree: &Tree, fragment: &Fragment, own: Link) -> Self {
-        let mut links = Self { flow: own, ..*self };
+        let around = if fragment.style.is_on_top { Self::default() } else { *self };
+        let mut links = Self { flow: own, ..around };
         if let Some(scroller) = tree.scroller(fragment) {
             links.flow.mover = Some(scroller);
         }
@@ -153,7 +163,7 @@ impl Mover {
     pub fn scroller(&self) -> Option<&Scroller> {
         match &self.kind {
             Kind::Scroller(scroller) => Some(scroller),
-            Kind::Sticky(_) => None,
+            Kind::Sticky(_) | Kind::Anchored(..) => None,
         }
     }
 }
@@ -161,6 +171,9 @@ impl Mover {
 pub enum Kind {
     Scroller(Scroller),
     Sticky(Sticky),
+    /// Next to an element, in some of the two axes. Layout already counted a
+    /// part of the way.
+    Anchored(NodeId, [bool; 2], [f32; 2]),
 }
 
 pub struct Scroller {
@@ -188,7 +201,10 @@ pub struct Sticky {
 pub struct Tree {
     pub movers: Vec<Mover>,
     scrollers: FastMap<usize, u32>,
-    stickies: FastMap<usize, u32>,
+    /// What moves by itself, and not what is in it.
+    single: FastMap<usize, u32>,
+    /// What moves the boxes that others are placed next to.
+    anchors: Vec<(NodeId, Option<Link>)>,
     nodes: FastMap<NodeId, u32>,
     /// The size of the window and how far the page scrolls in it.
     window: [f32; 2],
@@ -198,6 +214,11 @@ pub struct Tree {
     /// where these are in memory.
     turned: RwLock<FastMap<usize, [f32; 6]>>,
     is_turned: AtomicBool,
+    /// What moves boxes that are next to others, and how much room they have if
+    /// they would go somewhere else without it.
+    placed: Vec<(usize, Option<[f32; 4]>)>,
+    /// How far what is on top of the page reaches.
+    top: Option<Bounds>,
 }
 
 fn address(fragment: &Fragment) -> usize {
@@ -233,13 +254,14 @@ impl Tree {
     /// The tree has to stay where it is in memory, except for the root.
     pub fn new(document: &Document, layout: &LayoutTree, viewport: Viewport) -> Self {
         let Viewport { width, height, .. } = viewport;
-        let mut tree = Self { window: [width, height], ..Self::default() };
+        let anchors = layout.anchors.iter().map(|node| (*node, None)).collect();
+        let mut tree = Self { window: [width, height], anchors, ..Self::default() };
         let Some(root) = &layout.root else { return tree };
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
         let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0] };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
         let [flow, absolute, _] = reach.snaps;
-        let [left, _, right, _] = join(reach.flow, reach.absolute);
+        let [left, _, right, _] = join(join(reach.flow, reach.absolute), tree.top.unwrap_or(NOTHING));
         let across = if root.style.rtl { [left.min(0.0), 0.0] } else { [0.0, (right - width).max(0.0)] };
         tree.range = [whole(across), whole([0.0, (layout.height - height).max(0.0)])];
         let areas = flow.into_iter().chain(absolute).collect();
@@ -255,6 +277,12 @@ impl Tree {
             }
         }
         tree
+    }
+
+    /// Whether a box is next to something in an element, which then may not move
+    /// without another layout.
+    pub fn holds_anchors(&self, document: &Document, node: NodeId) -> bool {
+        self.anchors.iter().any(|(anchor, _)| document.flat_ancestors(*anchor).any(|around| around == node))
     }
 
     /// Gives a fragment another transform.
@@ -290,10 +318,22 @@ impl Tree {
         if style.position == Position::Sticky {
             let link = links.flow;
             let sticky = self.new_sticky(fragment, rect, link, around);
-            self.stickies.insert(address(fragment), self.movers.len() as u32);
+            self.single.insert(address(fragment), self.movers.len() as u32);
             self.add(fragment, link, around.linear, Kind::Sticky(sticky));
         }
+        if let Some(anchored) = fragment.anchored()
+            && let Some(anchor) = anchored.anchor
+        {
+            let link = links.of(self, fragment);
+            self.single.insert(address(fragment), self.movers.len() as u32);
+            self.placed.push((self.movers.len(), anchored.room));
+            self.add(fragment, link, around.linear, Kind::Anchored(anchor, anchored.axes, anchored.moved));
+        }
+        if style.is_on_top {
+            around.linear = [1.0, 0.0, 0.0, 1.0];
+        }
         let own = links.of(self, fragment);
+        self.note_anchor(fragment, own);
         let transform = fragment.transform();
         if let Some([a, b, c, d, ..]) = transform {
             let [e, f, g, h] = around.linear;
@@ -316,7 +356,9 @@ impl Tree {
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
-        if fragment.is_box() && style.display != Display::Inline {
+        // Blocks around lines that no element makes contain nothing.
+        let is_anonymous = fragment.node.is_none() && style.display == Display::Block;
+        if fragment.is_box() && style.display != Display::Inline && !is_anonymous {
             let padding = |length: &LengthPercentage| length.resolve(around.content.width);
             let Edges { top, right, bottom, left } = style.padding.map(padding);
             around.fills = scroller;
@@ -351,6 +393,9 @@ impl Tree {
         if is_simple {
             let [left, top, right, bottom] = fragment.children.summary().reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
+            if !self.anchors.is_empty() {
+                self.note_anchors(fragment, inside.flow);
+            }
         }
         for child in fragment.children.iter().filter(|_| !is_simple) {
             let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
@@ -398,6 +443,12 @@ impl Tree {
             shown = turned(shown);
             areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds));
         }
+        if style.is_on_top {
+            if style.position == Position::Absolute {
+                self.top = Some(join(self.top.unwrap_or(NOTHING), shown));
+            }
+            return Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
+        }
         let (target, kind) = match style.position {
             Position::Absolute => (&mut reach.absolute, 1),
             Position::Fixed => (&mut reach.fixed, 2),
@@ -406,6 +457,20 @@ impl Tree {
         *target = join(*target, shown);
         reach.snaps[kind].append(&mut areas);
         reach
+    }
+
+    fn note_anchor(&mut self, fragment: &Fragment, link: Link) {
+        if let Some((_, known)) = self.anchors.iter_mut().find(|(node, _)| fragment.node == Some(*node)) {
+            known.get_or_insert(link);
+        }
+    }
+
+    /// Notes the anchors among boxes that nothing in between moves.
+    fn note_anchors(&mut self, fragment: &Fragment, link: Link) {
+        for child in &fragment.children {
+            self.note_anchor(child, link);
+            self.note_anchors(child, link);
+        }
     }
 
     fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
@@ -468,8 +533,9 @@ impl Tree {
         self.scrollers.get(&address(fragment)).copied()
     }
 
-    pub fn sticky(&self, fragment: &Fragment) -> Option<u32> {
-        self.stickies.get(&address(fragment)).copied()
+    /// What moves a box itself, if it sticks or is next to another one.
+    pub fn single(&self, fragment: &Fragment) -> Option<u32> {
+        self.single.get(&address(fragment)).copied()
     }
 
     /// The box of an element if it scrolls.
@@ -502,10 +568,89 @@ impl Tree {
                     })
                 }
                 Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page, &shifts),
+                // This depends on others that may come later.
+                Kind::Anchored(..) => [0.0; 2],
             };
             shifts.push(shift);
         }
+        for _ in 0..if self.anchors.is_empty() { 0 } else { MAX_CHAIN } {
+            let mut is_same = true;
+            for (index, mover) in self.movers.iter().enumerate() {
+                let shift = match &mover.kind {
+                    Kind::Scroller(_) => continue,
+                    Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page, &shifts),
+                    Kind::Anchored(anchor, axes, moved) => {
+                        self.along((*anchor, *axes, *moved), mover, page, &shifts)
+                    }
+                };
+                is_same &= shifts[index] == shift;
+                shifts[index] = shift;
+            }
+            if is_same {
+                break;
+            }
+        }
         shifts
+    }
+
+    /// Whether boxes are placed next to others.
+    pub fn has_placed(&self) -> bool {
+        !self.placed.is_empty()
+    }
+
+    /// Whether one of those has moved, and whether one does not fit any more.
+    pub fn have_moved(&self, page: [f32; 2], offsets: &mut Offsets) -> [bool; 2] {
+        let shifts = self.shifts(page, offsets);
+        let has_moved = self.placed.iter().any(|(mover, _)| shifts[*mover] != [0.0; 2]);
+        let mut rooms = self.placed.iter().filter_map(|(mover, room)| Some(((*room)?, shifts[*mover])));
+        [has_moved, rooms.any(|(room, shift)| !has_room(room, shift))]
+    }
+
+    /// Whether something moves across and down when the page scrolls, by itself
+    /// or because it stays next to something that does.
+    pub fn follows_page(&self, link: Link) -> [bool; 2] {
+        let mut link = link;
+        let mut follows = [true; 2];
+        for _ in 0..=MAX_CHAIN {
+            if !link.is_pinned {
+                return follows;
+            }
+            let mut around =
+                std::iter::successors(link.mover, |index| self.movers[*index as usize].around.mover);
+            let anchor = around.find_map(|index| match &self.movers[index as usize].kind {
+                Kind::Anchored(anchor, axes, _) => Some((*anchor, *axes)),
+                _ => None,
+            });
+            let Some((anchor, axes)) = anchor else { break };
+            let known = self.anchors.iter().find(|(node, _)| *node == anchor);
+            let Some((_, Some(next))) = known else { break };
+            (0..2).for_each(|axis| follows[axis] &= axes[axis]);
+            link = *next;
+        }
+        [false; 2]
+    }
+
+    /// How far a box moves to stay next to its anchor.
+    fn along(
+        &self,
+        (anchor, axes, moved): (NodeId, [bool; 2], [f32; 2]),
+        own: &Mover,
+        page: [f32; 2],
+        shifts: &[[f32; 2]],
+    ) -> [f32; 2] {
+        let known = self.anchors.iter().find(|(node, _)| *node == anchor);
+        let Some((_, Some(anchor))) = known else { return [0.0; 2] };
+        let on_window = |link: Link| {
+            let [x, y] = self.total(link, false, |index| shifts[index as usize]);
+            if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
+        };
+        let (anchor, around) = (on_window(*anchor), on_window(own.around));
+        let [x, y] = [anchor[0] - around[0], anchor[1] - around[1]];
+        // Its own way is one that transforms still change.
+        let [a, b, c, d] = own.linear;
+        let area = a * d - b * c;
+        let way = if area == 0.0 { [x, y] } else { [(d * x - c * y) / area, (a * y - b * x) / area] };
+        [0, 1].map(|axis| if axes[axis] { way[axis] - moved[axis] } else { 0.0 })
     }
 
     /// The innermost box from `mover` outwards that the user can still scroll
@@ -609,13 +754,18 @@ impl Tree {
     }
 
     /// How far something is from where layout put it, without the page's own
-    /// scrolling. `only_sticky` leaves out all other scrolling too.
+    /// scrolling. `only_sticky` leaves out all scrolling but for what boxes do
+    /// to stick to something or to stay next to it.
     pub fn moved(&self, link: Link, only_sticky: bool) -> [f32; 2] {
+        self.total(link, only_sticky, |index| self.movers[index as usize].shift.get())
+    }
+
+    fn total(&self, link: Link, only_sticky: bool, shift: impl Fn(u32) -> [f32; 2]) -> [f32; 2] {
         let (mut total, mut next) = ([0.0; 2], link.mover);
         while let Some(index) = next {
-            let Mover { around, shift, linear: [a, b, c, d], kind, .. } = &self.movers[index as usize];
-            if !only_sticky || matches!(kind, Kind::Sticky(_)) {
-                let [x, y] = shift.get();
+            let Mover { around, linear: [a, b, c, d], kind, .. } = &self.movers[index as usize];
+            if !only_sticky || matches!(kind, Kind::Sticky(_) | Kind::Anchored(..)) {
+                let [x, y] = shift(index);
                 total = [total[0] + a * x + c * y, total[1] + b * x + d * y];
             }
             next = around.mover;

@@ -43,6 +43,7 @@ fn with<T>(doc: &Document, css: &str, lay_out: &dyn Fn(&Input) -> T) -> T {
         counter_styles: &Default::default(),
         viewport,
         sources,
+        scrolls: None,
     })
 }
 

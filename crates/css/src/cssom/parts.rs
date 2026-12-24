@@ -2,8 +2,8 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, border_image, four, layers, motion, two, value_text};
-use crate::values::WIDE_KEYWORDS;
 use crate::values::inline::write as inline;
+use crate::values::{WIDE_KEYWORDS, position_try};
 
 /// The properties that a shorthand for sides sets, in the order of its values:
 /// all four sides, or the start and the end in one direction.
@@ -44,6 +44,7 @@ const CORNERS: [&str; 4] = [
 /// The properties that a shorthand sets, if its value can be taken apart.
 pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
     let names: &[&str] = match shorthand {
+        "position-try" => &["position-try-order", "position-try-fallbacks"],
         "text-box" => &["text-box-trim", "text-box-edge"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
@@ -272,7 +273,13 @@ impl DeclarationText {
         }
         if matches!(
             self.name.as_str(),
-            "text-box" | "vertical-align" | "marker" | "mask" | "border-image" | "border-radius"
+            "text-box"
+                | "vertical-align"
+                | "marker"
+                | "mask"
+                | "border-image"
+                | "border-radius"
+                | "position-try"
         ) {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
             if !self.is_plain() {
@@ -280,6 +287,7 @@ impl DeclarationText {
             }
             match self.name.as_str() {
                 "marker" => return Some(self.clone()),
+                "position-try" => return Some(self.with(position_try::part(&self.value, at))),
                 "border-radius" => return Some(self.with(&corners(&self.value)?[at])),
                 "border-image" => return Some(self.with(&border_image::parts(&self.value)[at])),
                 "mask" => return Some(self.with(&layers::mask_part(&self.value, at)?)),
@@ -336,7 +344,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     }
     let values = sides.into_iter().map(|side| side.value);
     let value = match name {
-        "text-box" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
+        "text-box" | "position-try" => value_text(name, &values.collect::<Vec<_>>().join(" "))?,
         "vertical-align" => {
             let values: Vec<_> = values.collect();
             inline::vertical_align(&values[0], &values[1], &values[2])

@@ -706,6 +706,10 @@ pub trait Embedder {
 
     fn end_transition(&self) {}
 
+    /// Makes boxes next to others stay on the side where they are now, as this
+    /// is what the user gets to see.
+    fn settle_places(&self) {}
+
     /// The animations of the document, if it can have any.
     fn animations(&self) -> Option<&RefCell<Animations>> {
         None
@@ -740,6 +744,11 @@ pub trait Embedder {
 
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
+
+    /// Whether absolutely positioned boxes in an element are placed in it.
+    fn holds_absolute(&self, _node: NodeId) -> bool {
+        false
+    }
 
     /// How much larger than its own pixels say an element is, which is what
     /// scripts count in. All else here is in pixels of the page.
