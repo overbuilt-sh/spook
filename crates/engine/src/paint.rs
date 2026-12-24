@@ -153,9 +153,9 @@ pub fn paint(
         // Transforms do not move the background of the page.
         painter.canvas_background();
     }
-    painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() });
+    painter.stacking_context(Placed { fragment: root, x: 0.0, y: 0.0, around: Around::default() }, &[]);
     for top in tops {
-        painter.stacking_context(top);
+        painter.stacking_context(top, &[]);
     }
     let Painter { mut list, hits, page_color, drawings, .. } = painter;
     list.finish();
@@ -308,6 +308,48 @@ struct Painter<'a, 's> {
     tops: Vec<*const Fragment>,
 }
 
+/// The box that clips and masks are placed in, when this is a part of it. Clips
+/// start from the first line of a box, and masks go on from line to line:
+/// <https://drafts.csswg.org/css-break/#break-decoration>
+fn whole_box<'a>(placed: &Placed<'a>, pieces: &[Placed<'a>], goes_on: bool) -> Areas<'a> {
+    let fragment = placed.fragment;
+    let border_box = fragment.rect.translate(placed.x, placed.y);
+    if let Some(cut) = &fragment.cut {
+        let [x, y] = cut.at;
+        let Rect { width, height, .. } = cut.whole.rect;
+        let border_box = Rect { x: border_box.x - x, y: border_box.y - y, width, height };
+        return Areas { fragment: &cut.whole, border_box };
+    }
+    let Some(first) = pieces.first() else { return Areas { fragment, border_box } };
+    if !goes_on {
+        return Areas { fragment, border_box: first.fragment.rect.translate(first.x, first.y) };
+    }
+    let is_vertical = fragment.style.writing.is_vertical();
+    let length =
+        |piece: &Placed| if is_vertical { piece.fragment.rect.height } else { piece.fragment.rect.width };
+    let before = pieces.iter().take_while(|piece| !std::ptr::eq(piece.fragment, fragment)).map(length);
+    let (before, all) = (before.sum::<f32>(), pieces.iter().map(length).sum());
+    let border_box = if is_vertical {
+        Rect { y: border_box.y - before, height: all, ..border_box }
+    } else {
+        Rect { x: border_box.x - before, width: all, ..border_box }
+    };
+    Areas { fragment, border_box }
+}
+
+/// The part of a positioned box that the old `clip` property leaves.
+fn cut(fragment: &Fragment, x: f32, y: f32) -> Option<Rect> {
+    let [top, right, bottom, left] = **fragment.style.clip.as_ref()?;
+    let rect = fragment.rect.translate(x, y);
+    let (left, top) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
+    Some(Rect {
+        x: rect.x + left,
+        y: rect.y + top,
+        width: (right.unwrap_or(rect.width) - left).max(0.0),
+        height: (bottom.unwrap_or(rect.height) - top).max(0.0),
+    })
+}
+
 impl<'a> Painter<'a, '_> {
     /// The children of a fragment, ready to paint.
     /// The boxes in a box, but not those in an `<svg>`, which have their place
@@ -350,16 +392,11 @@ impl<'a> Painter<'a, '_> {
             }
             _ => return,
         };
-        let Some(edges) = &fragment.style.clip else { return };
-        let rect = fragment.rect.translate(*x, *y);
-        let [top, right, bottom, left] = **edges;
-        let (left, top) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
-        let area = Rect {
-            x: rect.x + left,
-            y: rect.y + top,
-            width: (right.unwrap_or(rect.width) - left).max(0.0),
-            height: (bottom.unwrap_or(rect.height) - top).max(0.0),
-        };
+        // What is transformed takes its clip along.
+        if fragment.style.is_transformed() {
+            return;
+        }
+        let Some(area) = cut(fragment, *x, *y) else { return };
         around.flow = Some(self.clip(fragment, Part::Whole, around.flow, area, Default::default()));
     }
 
@@ -419,7 +456,8 @@ impl<'a> Painter<'a, '_> {
         self.space = Some(self.hits.spaces.len() as u32 - 1);
     }
 
-    fn stacking_context(&mut self, placed: Placed<'a>) {
+    /// `pieces` has all the parts of the same box, if it is in several lines.
+    fn stacking_context(&mut self, placed: Placed<'a>, pieces: &[Placed<'a>]) {
         let style = &placed.fragment.style;
         self.use_link(placed.around.flow);
         let start = self.list.items.len();
@@ -452,17 +490,24 @@ impl<'a> Painter<'a, '_> {
             };
             self.enter(SpaceKind::Transformed { around: self.space, inverse }, placed.around.flow);
             self.list.items.push(DisplayItem::PushTransform(transform));
+            if matches!(style.position, Position::Absolute | Position::Fixed)
+                && let Some(area) = cut(placed.fragment, placed.x, placed.y)
+            {
+                let rect = sides(area);
+                let region = crate::hits::Region::Rect(rect);
+                self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
+                self.list.items.push(DisplayItem::PushClip { rect, radii: Default::default() });
+            }
         }
         if let Some(clip) = &style.clip_path {
-            let border_box = placed.fragment.rect.translate(placed.x, placed.y);
-            let areas = Areas { fragment: placed.fragment, border_box };
+            let areas = whole_box(&placed, pieces, false);
             if let Some((items, region)) = shapes::clip(self.scene, clip, &areas) {
                 self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
                 self.list.items.extend(items);
             }
         }
         if let Some(mask) = style.mask.as_ref().filter(|mask| mask.is_visible()) {
-            let layers = self.masks(mask, placed);
+            let layers = self.masks(mask, whole_box(&placed, pieces, true));
             self.list.items.push(DisplayItem::PushMask(layers.into()));
         }
         let usable = |filters: &Arc<[Filter<f32>]>| {
@@ -551,7 +596,15 @@ impl<'a> Painter<'a, '_> {
     fn paint_layers(&mut self, layers: &[Placed<'a>]) {
         for layer in layers {
             if layer.fragment.is_stacking_context() {
-                self.stacking_context(*layer);
+                let is_split = layer.fragment.ends != [true; 2] && layer.fragment.cut.is_none();
+                let mut pieces = Vec::new();
+                if is_split
+                    && (layer.fragment.style.clip_path.is_some() || layer.fragment.style.mask.is_some())
+                {
+                    let is_same = |other: &&Placed| other.fragment.node == layer.fragment.node;
+                    pieces.extend(layers.iter().filter(is_same));
+                }
+                self.stacking_context(*layer, &pieces);
             } else {
                 self.unit(*layer);
                 self.paint_outlines();
@@ -703,9 +756,7 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// The masks of a box: <https://drafts.fxtf.org/css-masking/#masks>
-    fn masks(&mut self, mask: &BackgroundStyle, placed: Placed<'a>) -> Vec<MaskLayer> {
-        let border_box = placed.fragment.rect.translate(placed.x, placed.y);
-        let areas = Areas { fragment: placed.fragment, border_box };
+    fn masks(&mut self, mask: &BackgroundStyle, areas: Areas) -> Vec<MaskLayer> {
         let layers = (0..mask.images.len()).filter_map(|index| mask.layer(index));
         layers
             .map(|layer| {
@@ -721,8 +772,12 @@ impl<'a> Painter<'a, '_> {
                 });
                 if let Some(brightness) = brightness {
                     luminance |= brightness && layer.mode == MaskMode::MatchSource;
-                } else if address.is_some_and(|address| address.starts_with('#')) {
-                    // One that is missing has no effect.
+                } else if let Some(address) = address.filter(|address| address.starts_with('#')) {
+                    // One that is missing has no effect, but nothing is left
+                    // with an element that is not a mask.
+                    if self.scene.target(address).is_some() {
+                        return MaskLayer { items, luminance, composite: layer.composite };
+                    }
                     let (rect, radii) = (sides(EVERYTHING), Radii::default());
                     items.push(DisplayItem::Rect { rect, radii, color: Color::BLACK });
                 } else {
@@ -856,7 +911,7 @@ impl<'a> Painter<'a, '_> {
             if let Some(child) = children.iter().find(is_it) {
                 // There may be groups around, so clips have to end in here.
                 let kept = std::mem::replace(&mut self.kept, self.pushed.len());
-                self.stacking_context(*child);
+                self.stacking_context(*child, &[]);
                 self.pop_links(self.kept);
                 self.kept = kept;
             }

@@ -145,5 +145,6 @@ fn takes_plain_numbers(name: &str) -> bool {
             | "word-spacing"
             | "transform-origin"
             | "baseline-shift"
+            | "clip-path"
     ) || matches!(longhands(name).as_deref(), Some([Longhand::Svg(property)]) if property.is_length())
 }

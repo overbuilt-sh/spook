@@ -11,7 +11,7 @@ use spook_css::filter::BlendMode;
 use std::rc::Rc;
 use std::sync::Arc;
 use tiny_skia::{
-    FillRule, Mask, Paint, Path, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint,
+    FillRule, Mask, Paint, Path, PathBuilder, PathSegment, PathStroker, Pixmap, PixmapMut, PixmapPaint,
     PremultipliedColorU8, Rect, Shader, Stroke, Transform,
 };
 
@@ -662,6 +662,15 @@ impl<'a> Canvas<'a> {
             let outline = outline.and_then(|outline| outline.transform(transform));
             return self.fill_large(outline, paint, FillRule::Winding, transform);
         }
+        // Thin lines are drawn fast, but their corners are not exact.
+        let t = &transform;
+        let is_thin = stroke.width * t.sx.abs().max(t.sy.abs()) <= 1.0;
+        if is_thin && t.kx == 0.0 && t.ky == 0.0 && stroke.dash.is_none() && is_angular(path) {
+            let scale = PathStroker::compute_resolution_scale(&transform);
+            if let Some(outline) = trim::stroked(path, stroke, None, scale) {
+                return self.fill_path(&outline, paint, FillRule::Winding, transform);
+            }
+        }
         self.draw(self.whole(), |target, [x, y], mask| {
             target.stroke_path(path, paint, stroke, transform.post_translate(-x, -y), mask);
         });
@@ -859,6 +868,25 @@ fn mix(to: &mut [u8; 4], from: [u8; 4], opacity: f32) {
             }
         }
     }
+}
+
+/// Whether a path is a few lines that go across and down, like a box.
+fn is_angular(path: &Path) -> bool {
+    let mut last = tiny_skia::Point::zero();
+    path.len() <= 12
+        && path.segments().all(|segment| match segment {
+            PathSegment::MoveTo(to) => {
+                last = to;
+                true
+            }
+            PathSegment::LineTo(to) => {
+                let is_straight = last.x == to.x || last.y == to.y;
+                last = to;
+                is_straight
+            }
+            PathSegment::Close => true,
+            _ => false,
+        })
 }
 
 #[cfg(test)]

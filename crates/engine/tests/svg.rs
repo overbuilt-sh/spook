@@ -245,3 +245,32 @@ fn elements_of_other_svg_documents_can_be_used() {
     assert_eq!(row(50), [white, blue]);
     assert_eq!(row(70), [blue, white]);
 }
+
+#[test]
+fn clips_follow_transforms_and_lines() {
+    let show = |html: &str| {
+        let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+        page.load_html(&format!("<!DOCTYPE html><style>body{{margin:0}}</style>{html}"), None);
+        page.wait();
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+        Drawing(pixels)
+    };
+    let (blue, white) = ([0, 0, 255], [255; 3]);
+    let moved = show(
+        "<div style='position:absolute;width:80px;height:40px;background:blue;
+         clip:rect(0,40px,40px,0);transform:translateX(100px)'></div>",
+    );
+    assert_eq!([90, 110, 150].map(|x| moved.at(x, 20)), [white, blue, white]);
+    // The first line decides where the clip of a box in several lines is.
+    let lines = show(
+        "<span style='background:blue;color:blue;font-size:20px;line-height:40px;
+         clip-path:inset(0)'>first<br>second</span>",
+    );
+    assert_eq!([20, 60].map(|y| lines.at(5, y)), [blue, white]);
+    // Edges of clips are where those of the box are drawn.
+    let sharp = show(
+        "<div style='margin-left:10.4px;width:50.3px;height:20.4px;background:blue;clip-path:inset(0)'>",
+    );
+    assert_eq!([9, 10, 60, 61].map(|x| sharp.at(x, 10)), [white, blue, blue, white]);
+}

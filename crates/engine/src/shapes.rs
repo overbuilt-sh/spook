@@ -1,7 +1,4 @@
 //! `clip-path`: <https://drafts.fxtf.org/css-masking/#the-clip-path>
-//!
-//! Known gaps: `<clipPath>` elements in other documents, and boxes cut in
-//! several pieces, each of which is clipped by itself.
 
 use crate::backgrounds::Areas;
 use crate::hits::Region;
@@ -43,10 +40,36 @@ pub fn clip(
         }
         Some(shape) => {
             let (path, even_odd) = of_shape(shape, [width, height])?;
+            if is_whole(&path, [width, height]) {
+                // Its edges are where those of the box are drawn.
+                let rect = [x, y, width, height];
+                return Some((vec![rounded(rect, Radii::default())], Region::Rect(rect)));
+            }
             by_path(path, [x, y], even_odd)
         }
     };
     Some((vec![item], region))
+}
+
+/// Whether a path is the same as the box of this size.
+fn is_whole(path: &[OutlineCommand], [width, height]: [f32; 2]) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let mut corners = [false; 4];
+    let mut last: Option<[f32; 2]> = None;
+    path.iter().all(|command| match command {
+        OutlineCommand::Close => true,
+        OutlineCommand::Move(to) if last.is_some() => last == Some(*to),
+        OutlineCommand::Move(to) | OutlineCommand::Line(to) => {
+            let [x, y] = *to;
+            let on_edges = (near(x, 0.0) || near(x, width)) && (near(y, 0.0) || near(y, height));
+            let is_straight = last.is_none_or(|last| near(last[0], x) || near(last[1], y));
+            corners[usize::from(!near(x, 0.0)) + 2 * usize::from(!near(y, 0.0))] = true;
+            last = Some(*to);
+            on_edges && is_straight
+        }
+        _ => false,
+    }) && corners == [true; 4]
+        && path.len() <= 6
 }
 
 fn by_path(mut path: Vec<OutlineCommand>, [x, y]: [f32; 2], even_odd: bool) -> (DisplayItem, Region) {
@@ -70,8 +93,11 @@ fn reference(areas: &Areas, area: ShapeBox) -> (Rect, Radii) {
         let mut radii = areas.radii(BoxArea::Border);
         let sides = [[by.left, by.top], [by.right, by.top], [by.right, by.bottom], [by.left, by.bottom]];
         for (radius, side) in radii.iter_mut().flatten().zip(sides.iter().flatten()) {
+            // Corners that are nearly sharp stay so further out:
+            // <https://drafts.csswg.org/css-shapes/#valdef-shape-box-margin-box>
+            let share = if *side > 0.0 { (*radius / side).min(1.0) } else { 1.0 };
             if *radius > 0.0 {
-                *radius = (*radius + side).max(0.0);
+                *radius = (*radius + side * (1.0 + (share - 1.0).powi(3))).max(0.0);
             }
         }
         let rect = Rect {
