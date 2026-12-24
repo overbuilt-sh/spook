@@ -1,7 +1,7 @@
 //! Pictures of what takes long to draw and often looks the same in the next
 //! frame, such as shadows, gradients and what is blurred.
 //!
-//! They are only made for what was there in an earlier frame as well, and then
+//! They are only made for what was there in earlier frames as well, and then
 //! as a whole, so that they stay right when the page scrolls.
 
 use crate::DisplayItem;
@@ -18,6 +18,9 @@ use tiny_skia::Pixmap;
 const BUDGET: usize = 96 << 20;
 /// The most pixels of a single one.
 const MAX_AREA: f32 = 8e6;
+/// In how many frames something was there before it gets a picture. What changes
+/// all the time is often drawn twice, as there are two buffers.
+const OFTEN: u32 = 2;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -32,8 +35,9 @@ struct State {
 }
 
 struct Entry {
-    /// The frame that it was there in first.
-    first: u64,
+    /// The last frame that it was there in, and in how many before that.
+    last: u64,
+    count: u32,
     used: Instant,
     /// How many bytes the picture has, once somebody makes it.
     size: usize,
@@ -70,13 +74,16 @@ impl Kept {
         self.0.lock().unwrap().all.values().filter(|entry| entry.picture.get().is_some()).count()
     }
 
-    /// The picture of some items, if they were there before. Whoever gets it
-    /// first has to draw it.
-    pub fn find(&self, canvas: &Canvas, items: &[DisplayItem]) -> Option<Place> {
+    /// The picture of some items, or of a part of them, if they were there often
+    /// enough. Whoever gets it first has to draw it.
+    pub fn find(&self, canvas: &Canvas, items: &[DisplayItem], part: Option<Bounds>) -> Option<Place> {
         if !items.iter().all(is_steady) {
             return None;
         }
-        let bounds = canvas.extent(items)?;
+        let bounds = match part {
+            Some(part) => Some(part).filter(|part| canvas.shows(*part))?,
+            None => canvas.extent(items)?,
+        };
         let [width, height] = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
         if width * height > MAX_AREA {
             return None;
@@ -88,18 +95,26 @@ impl Kept {
         [t.sx, t.kx, t.ky, t.sy, t.tx - t.tx.floor(), t.ty - t.ty.floor()]
             .map(f32::to_bits)
             .hash(&mut hasher);
+        if let Some([left, top, right, bottom]) = part {
+            let (x, y) = (t.tx.floor(), t.ty.floor());
+            [left - x, top - y, right - x, bottom - y].map(f32::to_bits).hash(&mut hasher);
+        }
         let key = hasher.finish();
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let frame = state.frame;
         let entry = state.all.entry(key).or_insert_with(|| Entry {
-            first: frame,
+            last: frame,
+            count: 0,
             used: Instant::now(),
             size: 0,
             picture: Arc::default(),
             _items: items.to_vec(),
         });
         entry.used = Instant::now();
-        if entry.first == frame {
+        if entry.last != frame {
+            (entry.last, entry.count) = (frame, entry.count + 1);
+        }
+        if entry.count < OFTEN {
             return None;
         }
         entry.size = (width * height) as usize * 4;
