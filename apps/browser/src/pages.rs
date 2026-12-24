@@ -88,6 +88,14 @@ pub enum Order {
     KeyPressed(PaneId, Key),
     KeyReleased(PaneId, Key),
     Insert(PaneId, String),
+    /// Shows text of an input method, and which bytes of it are selected.
+    Compose {
+        pane: PaneId,
+        text: String,
+        selected: Option<(usize, usize)>,
+        is_final: bool,
+    },
+    FinishComposing(PaneId),
     /// Searches in a page, or ends that without any text.
     Find(TabId, String),
     /// Goes to the next find, or to the one before.
@@ -183,6 +191,8 @@ pub enum News {
     Frame(PaneId, Frame),
     Cursor(PaneId, MouseCursor),
     Copied(PaneId, String),
+    /// Where text is typed in the pane.
+    Caret(PaneId, [f32; 4]),
     /// The page did not want a key.
     FreeKey(PaneId, Key),
     /// The page broke the engine and is gone.
@@ -668,6 +678,16 @@ impl Host {
                 }
             }
             Order::SelectAll(pane) => _ = self.in_pane(pane, |page, _| page.select_all()),
+            Order::Compose { pane, text, selected, is_final } => {
+                let caret = self.in_pane(pane, |page, zoom| {
+                    page.compose(&text, selected, is_final);
+                    page.caret_area().map(|area| area.map(|at| at * zoom))
+                });
+                if let Some(caret) = caret.flatten() {
+                    self.send(News::Caret(pane, caret));
+                }
+            }
+            Order::FinishComposing(pane) => _ = self.in_pane(pane, |page, _| page.finish_composing()),
             Order::Find(tab, text) => {
                 self.with(tab, |tab| {
                     // This is told even if it is the same as before.

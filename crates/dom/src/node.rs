@@ -173,6 +173,8 @@ pub struct Extra {
     pub defined: bool,
     /// Selected text in a control, in UTF-16 units.
     pub selection: (u32, u32),
+    /// The part of the text in a control that an input method still changes.
+    pub composing: Option<(u32, u32)>,
     /// The form a control belongs to because of where the parser found it.
     pub form: Option<NodeId>,
     /// Whether scripts will not run this `<script>` again.

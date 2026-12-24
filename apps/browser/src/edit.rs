@@ -11,6 +11,8 @@ pub struct Edit {
     undone: Vec<(String, usize)>,
     /// Whether the last change was typed, so that the next one goes with it.
     is_typing: bool,
+    /// The part of the text that an input method still changes.
+    composing: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,43 @@ impl Edit {
         self.anchor != self.caret
     }
 
+    pub fn composing(&self) -> Option<(usize, usize)> {
+        self.composing
+    }
+
+    /// Shows text that an input method is still changing, and which part of it
+    /// is selected. Nothing is left of what is empty.
+    pub fn compose(&mut self, text: &str, selected: Option<(usize, usize)>) {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if self.text.len() + text.len() > MAX_LENGTH || (text.is_empty() && self.composing.is_none()) {
+            return;
+        }
+        let part = self.composing.unwrap_or_else(|| {
+            self.remember(false);
+            self.selection()
+        });
+        self.put(part, &text);
+        if text.is_empty() {
+            return;
+        }
+        self.composing = Some((part.0, self.caret));
+        if let Some((from, to)) = selected
+            && text.is_char_boundary(from)
+            && text.is_char_boundary(to)
+        {
+            (self.anchor, self.caret) = (part.0 + from, part.0 + to);
+        }
+    }
+
+    /// Ends that with the text that was meant.
+    pub fn commit(&mut self, text: &str) {
+        if self.composing.is_none() {
+            return self.insert(text);
+        }
+        self.compose(text, None);
+        self.composing = None;
+    }
+
     fn remember(&mut self, is_typing: bool) {
         self.undone.clear();
         if !(is_typing && self.is_typing) {
@@ -74,6 +113,7 @@ impl Edit {
     }
 
     fn put(&mut self, (start, end): (usize, usize), text: &str) {
+        self.composing = None;
         self.text.replace_range(start..end, text);
         self.caret = start + text.len();
         self.anchor = self.caret;
@@ -114,7 +154,7 @@ impl Edit {
 
     /// Moves the caret, and the selection with it if `extends`.
     pub fn go(&mut self, step: Step, extends: bool) {
-        self.is_typing = false;
+        (self.is_typing, self.composing) = (false, None);
         let (start, end) = self.selection();
         self.caret = match step {
             Step::Left if self.has_selection() && !extends => start,
@@ -127,7 +167,7 @@ impl Edit {
     }
 
     pub fn put_caret(&mut self, at: usize, extends: bool) {
-        self.is_typing = false;
+        (self.is_typing, self.composing) = (false, None);
         self.caret = at.min(self.text.len());
         if !extends {
             self.anchor = self.caret;
@@ -135,7 +175,7 @@ impl Edit {
     }
 
     pub fn select(&mut self, start: usize, end: usize) {
-        self.is_typing = false;
+        (self.is_typing, self.composing) = (false, None);
         (self.anchor, self.caret) = (start.min(self.text.len()), end.min(self.text.len()));
     }
 
@@ -217,6 +257,25 @@ mod tests {
         assert_eq!(edit.text(), "https://example.org/");
         edit.redo();
         assert_eq!(edit.text(), "ab");
+    }
+
+    #[test]
+    fn input_methods_change_text_until_it_is_right() {
+        let mut edit = Edit::from("ab");
+        edit.go(Step::Left, false);
+        edit.compose("に", Some((3, 3)));
+        edit.compose("にほん", Some((0, 3)));
+        assert_eq!((edit.text(), edit.composing(), edit.selection()), ("aにほんb", Some((1, 10)), (1, 4)));
+        edit.commit("日本");
+        assert_eq!((edit.text(), edit.composing(), edit.selection()), ("a日本b", None, (7, 7)));
+        edit.undo();
+        assert_eq!(edit.text(), "ab");
+        // Given up
+        edit.compose("x", None);
+        edit.compose("", None);
+        assert_eq!((edit.text(), edit.composing()), ("ab", None));
+        edit.commit("é");
+        assert_eq!(edit.text(), "aéb");
     }
 
     #[test]

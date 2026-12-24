@@ -1316,6 +1316,28 @@ impl Page {
         }
     }
 
+    /// Shows text that an input method is still changing where the caret is, and
+    /// which bytes of it are selected. The last text is final.
+    pub fn compose(&mut self, text: &str, selected: Option<(usize, usize)>, is_final: bool) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            measure(Stage::Script, || input::compose(vm, world, text, selected, is_final));
+            self.after_scripts();
+        }
+    }
+
+    /// Keeps what an input method was changing as it is.
+    pub fn finish_composing(&mut self) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            measure(Stage::Script, || input::finish_composing(vm, world));
+            self.after_scripts();
+        }
+    }
+
+    /// Where text is typed, as `[x, y, width, height]`.
+    pub fn caret_area(&self) -> Option<[f32; 4]> {
+        self.shown.view.caret_area()
+    }
+
     /// The selected text in the control with the focus, or in the page.
     pub fn selected_text(&self) -> Option<String> {
         let own = input::selected_text(&self.shown.scripts.as_ref()?.world);

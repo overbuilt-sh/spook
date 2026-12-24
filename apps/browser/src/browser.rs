@@ -130,6 +130,10 @@ pub enum Effect {
     FullScreen,
     Copy(String),
     Paste,
+    /// Tells the system where text is typed, for the window of an input method.
+    CaretAt([f32; 4]),
+    /// The input method has to forget the text that it was changing.
+    StopComposing,
     /// Tells the page in a tab what is in the clipboard.
     GiveClipboard(TabId),
     /// The window follows the mouse, or fills the screen after a double click.
@@ -210,6 +214,8 @@ pub struct Browser {
     mouse: (f32, f32),
     is_over_page: bool,
     page_cursor: MouseCursor,
+    /// Whether an input method still changes the text it typed.
+    is_composing: bool,
     /// Where the link goes that the mouse is over.
     link: Option<Url>,
     status: Panel,
@@ -272,6 +278,7 @@ impl Browser {
             mouse: (0.0, 0.0),
             is_over_page: false,
             page_cursor: MouseCursor::Default,
+            is_composing: false,
             link: None,
             status: panel(),
             pressed: 0,
@@ -487,6 +494,10 @@ impl Browser {
             }
             News::Frame(pane, frame) if pane == self.id => self.take_frame(frame),
             News::Cursor(pane, cursor) if pane == self.id => self.page_cursor = cursor,
+            News::Caret(pane, [x, y, width, height]) if pane == self.id && self.typing.is_none() => {
+                let [left, top, ..] = self.page_rect();
+                self.effects.push(Effect::CaretAt([left + x, top + y, width, height]));
+            }
             News::Copied(pane, text) if pane == self.id => self.effects.push(Effect::Copy(text)),
             News::FreeKey(pane, key) if pane == self.id => self.free_key(&key),
             News::SiteData(pane, all) if pane == self.id => {
@@ -551,6 +562,7 @@ impl Browser {
     // Commands.
 
     pub fn run(&mut self, command: Command) {
+        self.finish_composing();
         self.menu = None;
         self.is_stale = true;
         let active = self.tabs.active().id;
@@ -744,6 +756,49 @@ impl Browser {
         } else if self.shows_page() {
             self.send(Order::Insert(self.id, text.to_owned()));
         }
+    }
+
+    /// An input method shows text that it still changes. `selected` are bytes of
+    /// it. If it is empty, the user gave up.
+    pub fn compose(&mut self, text: &str, selected: Option<(usize, usize)>) {
+        if text.is_empty() && !self.is_composing {
+            return;
+        }
+        self.is_composing = !text.is_empty();
+        if let Some(Typing { edit, .. }) = &mut self.typing {
+            edit.compose(text, selected);
+            self.text_changed(false);
+            let caret = self.caret_area();
+            self.effects.extend(caret.map(Effect::CaretAt));
+        } else if self.shows_page() {
+            self.send(Order::Compose { pane: self.id, text: text.to_owned(), selected, is_final: false });
+        }
+    }
+
+    /// The text that an input method made in the end.
+    pub fn commit(&mut self, text: &str) {
+        self.is_composing = false;
+        if let Some(Typing { edit, .. }) = &mut self.typing {
+            edit.commit(text);
+            self.text_changed(false);
+        } else if self.shows_page() {
+            let text = text.to_owned();
+            self.send(Order::Compose { pane: self.id, text, selected: None, is_final: true });
+        }
+    }
+
+    /// Keeps what an input method was changing as it is, because the user does
+    /// something else.
+    fn finish_composing(&mut self) {
+        if !std::mem::take(&mut self.is_composing) {
+            return;
+        }
+        if let Some(Typing { edit, .. }) = &mut self.typing {
+            edit.put_caret(edit.selection().1, false);
+        } else {
+            self.send(Order::FinishComposing(self.id));
+        }
+        self.effects.push(Effect::StopComposing);
     }
 
     // Keys.
@@ -946,6 +1001,7 @@ impl Browser {
     pub fn mouse_pressed(&mut self, button: u8, modifiers: Modifiers) {
         let (x, y) = self.mouse;
         self.is_stale = true;
+        self.finish_composing();
         let count = match self.last_press {
             Some((time, a, b, count))
                 if time.elapsed() < DOUBLE_CLICK && (a - x).abs() < 4.0 && (b - y).abs() < 4.0 =>

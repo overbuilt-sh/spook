@@ -844,6 +844,25 @@ impl View {
         (start != end).then_some((start, end))
     }
 
+    /// Where the caret is in the text control with the focus, or the end of what
+    /// is selected there, as `[x, y, width, height]` in the window of the page.
+    pub fn caret_area(self: &Rc<Self>) -> Option<[f32; 4]> {
+        let node = self.document.borrow().interaction().focused?;
+        let view = self.view_of(node);
+        let laid = view.laid();
+        let editing = {
+            let document = view.document.borrow();
+            crate::controls::editing(&document, laid.tree.root.as_ref()?, &view.fonts)?
+        };
+        let [x, y, width, height] =
+            editing.caret.or_else(|| editing.selection.last().map(|[x, y, w, h]| [x + w, *y, 1.0, *h]))?;
+        let own = *view.boxes(node).first()?;
+        let corner = view.corner();
+        let left = own.x as f32 + corner[0] + x - editing.shift[0];
+        let top = own.y as f32 + corner[1] + y - editing.shift[1];
+        Some([left, top, width, height])
+    }
+
     /// The selected text of this document or one inside of it.
     pub fn copied_text(&self) -> Option<String> {
         let own = self.selection().map(|(start, end)| self.text_between(start, end));

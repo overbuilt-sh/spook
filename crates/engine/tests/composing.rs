@@ -1,0 +1,131 @@
+//! Text that an input method changes until it is right, as for Japanese.
+
+use spook_engine::{Modifiers, Page};
+
+const SCRIPT: &str = "<script>log = [];\
+    for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input', 'change'])\
+      addEventListener(type, e => log.push([type, e.data, e.inputType, e.isComposing, e.cancelable].filter(x => x)\
+        .join(' ')), true);\
+    take = () => log.splice(0).join();</script>";
+
+fn load(html: &str) -> Page {
+    let mut page = Page::new(300.0, 200.0);
+    let style = "<!doctype html><style>*{margin:0;padding:0;border:0;outline:0} input{font:20px/30px monospace;\
+                 display:block;width:200px;height:30px}</style>";
+    page.load_html(&format!("{style}{html}{SCRIPT}"), None);
+    page.wait();
+    page
+}
+
+fn run(page: &mut Page, script: &str) -> String {
+    page.evaluate(script).unwrap()
+}
+
+fn drawn(page: &mut Page) -> Vec<u8> {
+    let mut pixels = vec![0; 300 * 200 * 4];
+    page.render(&mut pixels, 300, 200, 1.0);
+    pixels
+}
+
+const STATE: &str = "i.value + ' ' + i.selectionStart + ' ' + i.selectionEnd";
+
+#[test]
+fn text_changes_until_it_is_final() {
+    let mut page = load("<input id=i value=ab>");
+    run(&mut page, "i.focus(); i.setSelectionRange(1, 1); take()");
+    page.compose("に", Some((3, 3)), false);
+    assert_eq!(run(&mut page, STATE), "aにb 2 2");
+    assert_eq!(
+        run(&mut page, "take()"),
+        "compositionstart true,compositionupdate に true,beforeinput に insertCompositionText true,\
+         input に insertCompositionText true"
+    );
+    // Part of it is selected.
+    page.compose("にほん", Some((3, 9)), false);
+    assert_eq!(run(&mut page, STATE), "aにほんb 2 4");
+    page.compose("日本", None, true);
+    assert_eq!(run(&mut page, STATE), "a日本b 3 3");
+    assert!(run(&mut page, "take()").ends_with("input 日本 insertCompositionText true,compositionend 日本"));
+    // Letters that need no more than one step, as from a list of accents.
+    page.compose("é", None, true);
+    assert_eq!(run(&mut page, STATE), "a日本éb 4 4");
+    assert_eq!(run(&mut page, "take()"), "beforeinput é insertText true,input é insertText");
+    // Giving up
+    run(&mut page, "i.setSelectionRange(0, 3)");
+    page.compose("x", None, false);
+    page.compose("", None, false);
+    assert_eq!(run(&mut page, STATE), "éb 0 0");
+    assert!(run(&mut page, "take()").ends_with(",compositionend"));
+    page.compose("", None, false);
+    assert_eq!(run(&mut page, "take()"), "");
+}
+
+#[test]
+fn composed_text_is_underlined() {
+    let mut page = load("<input id=i>");
+    run(&mut page, "i.focus()");
+    page.compose("      ", Some((6, 6)), false);
+    // In the middle of the letters, away from the caret.
+    let is_dark = |page: &mut Page| {
+        let pixels = drawn(page);
+        (0..30).filter(|y| pixels[(y * 300 + 30) * 4] < 100).count()
+    };
+    assert_eq!(is_dark(&mut page), 1);
+    let [x, y, _, height] = page.caret_area().unwrap();
+    assert!((60.0..90.0).contains(&x) && y >= 0.0 && y + height <= 30.0, "{x} {y} {height}");
+    page.finish_composing();
+    assert_eq!(is_dark(&mut page), 0);
+    assert_eq!(run(&mut page, "i.value.length"), "6");
+}
+
+#[test]
+fn scripts_and_the_user_can_interrupt() {
+    // Setting the same value again, as some libraries do, changes nothing.
+    let mut page = load(
+        "<input id=i oninput='this.value = this.value'><input id=j readonly value=j><input id=k maxlength=2>",
+    );
+    run(&mut page, "i.focus()");
+    page.compose("a", None, false);
+    page.compose("ab", None, false);
+    assert_eq!(run(&mut page, "i.value"), "ab");
+    // The focus goes, and the text stays.
+    run(&mut page, "take()");
+    page.mouse_pressed(5.0, 75.0, 0, Modifiers::default());
+    page.mouse_released(5.0, 75.0, 0, Modifiers::default());
+    assert_eq!(run(&mut page, "i.value + take()"), "abcompositionend ab,change");
+    // There is room for more until the end.
+    page.compose("abc", None, false);
+    assert_eq!(run(&mut page, "k.value"), "abc");
+    page.compose("abc", None, true);
+    assert_eq!(run(&mut page, "k.value"), "ab");
+    run(&mut page, "j.focus(); take()");
+    page.compose("x", None, false);
+    page.compose("x", None, true);
+    assert_eq!(run(&mut page, "j.value + take()"), "j");
+    // Another value ends it, and so does a control that is gone.
+    run(&mut page, "i.oninput = null; i.focus(); i.value = ''");
+    page.compose("a", None, false);
+    run(&mut page, "i.value = 'new'");
+    page.compose("b", None, true);
+    assert_eq!(run(&mut page, "i.value"), "newb");
+    run(&mut page, "i.addEventListener('compositionstart', () => i.remove())");
+    page.compose("c", None, false);
+    page.compose("c", None, true);
+    drawn(&mut page);
+    // Nor does it matter if nothing has the focus.
+    page.compose("c", None, true);
+    assert_eq!(page.caret_area(), None);
+}
+
+#[test]
+fn carets_are_found_in_frames() {
+    let mut page = load(
+        "<iframe style='display:block;margin:50px 0 0 40px' srcdoc='<style>*{margin:0;border:0;padding:0}</style>\
+         <input autofocus id=i style=\"display:block;height:30px\">'></iframe>",
+    );
+    run(&mut page, "frames[0].i.focus()");
+    page.compose("あ", None, false);
+    assert_eq!(run(&mut page, "frames[0].i.value"), "あ");
+    let [x, y, ..] = page.caret_area().unwrap();
+    assert!((45.0..80.0).contains(&x) && (50.0..80.0).contains(&y), "{x} {y}");
+}

@@ -316,6 +316,49 @@ fn text_of_pages_is_selected_and_copied() {
 }
 
 #[test]
+fn input_methods_type_in_fields_and_pages() {
+    let mut browser = browser();
+    let is_caret = |effect: &Effect| matches!(effect, Effect::CaretAt(_));
+    browser.new_tab();
+    browser.compose("にほ", Some((6, 6)));
+    let text = |browser: &Browser| browser.typing.as_ref().unwrap().edit.text().to_owned();
+    assert_eq!(text(&browser), "にほ");
+    assert!(browser.effects.iter().any(is_caret));
+    draw(&mut browser);
+    browser.commit("日本");
+    assert_eq!(text(&browser), "日本");
+    browser.compose("x", None);
+    browser.compose("", None);
+    assert_eq!(text(&browser), "日本");
+
+    let html = "<!doctype html><title>ready</title><body style=margin:0><input autofocus style='display:block' \
+                oninput='document.title = value + event.isComposing'>";
+    browser.navigate(parse_address(&page("composed.html", html)).unwrap());
+    until(&mut browser, |b| b.tabs.active().title() == "ready");
+    let [left, top, ..] = browser.page_rect();
+    let none = Modifiers::default();
+    browser.mouse_moved(left + 20.0, top + 8.0, none);
+    browser.mouse_pressed(0, none);
+    browser.mouse_released(0, none);
+    browser.effects.clear();
+    browser.compose("か", Some((3, 3)));
+    until(&mut browser, |b| b.tabs.active().title() == "かtrue" && b.effects.iter().any(is_caret));
+    let area = browser.effects.iter().find_map(|effect| match effect {
+        Effect::CaretAt(area) => Some(*area),
+        _ => None,
+    });
+    let [x, y, ..] = area.unwrap();
+    assert!(x > left && x < left + 60.0 && y >= top && y < top + 30.0, "{x} {y}");
+    // Doing something else keeps the text.
+    browser.mouse_pressed(0, none);
+    assert!(browser.effects.iter().any(|effect| matches!(effect, Effect::StopComposing)));
+    browser.mouse_released(0, none);
+    browser.run(Command::SelectAll);
+    browser.commit("火");
+    until(&mut browser, |b| b.tabs.active().title() == "火false");
+}
+
+#[test]
 fn titles_cannot_add_controls() {
     let address = page("odd.html", "<title>&lt;b id=new-tab&gt;\"'\u{202E}x</title>");
     let mut browser = browser();

@@ -17,6 +17,8 @@ pub struct Typed {
     pub after: String,
     pub caret: f32,
     pub scroll: f32,
+    /// Where text starts that an input method still changes, and how wide it is.
+    pub composing: Option<(f32, f32)>,
 }
 
 impl Typed {
@@ -37,6 +39,10 @@ impl Typed {
         }
         *html += &escape(&self.after);
         *html += "</div>";
+        if let Some((left, width)) = self.composing {
+            let left = left - self.scroll;
+            let _ = write!(html, "<div class=composing style='left:{left}px;width:{width}px'></div>");
+        }
         if self.selected.is_empty() {
             let _ = write!(html, "<div class=caret style='left:{}px'></div>", self.caret - self.scroll);
         }

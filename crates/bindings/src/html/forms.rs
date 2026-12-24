@@ -317,6 +317,7 @@ pub fn reset(cx: &mut Cx, form: NodeId) {
                 extra.value = None;
                 extra.checked = None;
                 extra.selection = (0, 0);
+                extra.composing = None;
             }
         }
     }
@@ -607,6 +608,7 @@ pub fn set_value(cx: &Cx, node: NodeId, text: &str) {
     if new != old {
         let end = length(&new);
         extra.selection = (end, end);
+        extra.composing = None;
     }
     extra.value = Some(new);
 }

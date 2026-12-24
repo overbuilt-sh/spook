@@ -956,11 +956,14 @@ impl<'a> Painter<'a, '_> {
                 radii,
                 color,
             }));
+            let color = fragment.style.color;
+            let lines = editing.composing.iter();
+            self.list.items.extend(lines.map(|area| DisplayItem::Rect { rect: moved(*area), radii, color }));
             if let Some(caret) = editing.caret {
                 // On whole pixels, to be sharp.
                 let [x, y, width, height] = moved(caret);
                 let rect = [x.floor(), y, width, height];
-                self.list.items.push(DisplayItem::Rect { rect, radii, color: fragment.style.color });
+                self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
         if fragment.style.appearance {

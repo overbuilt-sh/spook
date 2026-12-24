@@ -63,6 +63,10 @@ pub struct Input {
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
     anchor: Cell<Option<u32>>,
+    /// What an input method selects in its text, for the change it makes next,
+    /// and whether that is its last.
+    composed: RefCell<Option<(u32, u32)>>,
+    is_final: Cell<bool>,
     /// What the mouse selects in a page while its button is pressed.
     selecting: Cell<Option<Selecting>>,
     /// The document that the user selected something in.
@@ -1030,6 +1034,92 @@ pub fn insert_text(vm: &mut Vm, world: &Rc<World>, text: &str) {
     });
 }
 
+/// Shows text that an input method is still changing, and which part of it is
+/// selected, in bytes. `is_final` ends that with this text. Nothing is left of
+/// what is empty.
+pub fn compose(vm: &mut Vm, world: &Rc<World>, text: &str, selected: Option<(usize, usize)>, is_final: bool) {
+    world.task(vm, |cx| {
+        let Some(node) = cx.world.document.borrow().interaction().focused else { return };
+        let Some((mut range, is_composing)) = editable_part(cx, node) else { return };
+        if !is_composing {
+            if text.is_empty() {
+                return;
+            }
+            if is_final {
+                return change(cx, node, range, text, "insertText");
+            }
+            let before = selected_text(&cx.world).unwrap_or_default();
+            composition_event(cx, node, "compositionstart", &before);
+            // Scripts may have changed something.
+            match editable_part(cx, node) {
+                Some((now, _)) if cx.world.document.borrow().interaction().focused == Some(node) => {
+                    range = now
+                }
+                _ => return,
+            }
+        }
+        composition_event(cx, node, "compositionupdate", text);
+        let units = |at: usize| length(text.get(..at).unwrap_or(text));
+        *cx.world.input.composed.borrow_mut() = selected.map(|(from, to)| (units(from), units(to)));
+        cx.world.input.is_final.set(is_final || text.is_empty());
+        change(cx, node, range, text, COMPOSED);
+        if is_final || text.is_empty() {
+            end_composing(cx, node);
+        }
+    });
+}
+
+/// Keeps what an input method was changing as it is.
+pub fn finish_composing(vm: &mut Vm, world: &Rc<World>) {
+    world.task(vm, |cx| {
+        let focused = cx.world.document.borrow().interaction().focused;
+        if let Some(node) = focused {
+            end_composing(cx, node);
+        }
+    });
+}
+
+/// The part of a control's text that an input method changes, or what is
+/// selected if none does that yet. Nothing if the user cannot change the text.
+fn editable_part(cx: &Cx, node: NodeId) -> Option<((u32, u32), bool)> {
+    let document = cx.world.document.borrow();
+    let element = document.element(node)?;
+    if !element.is_text_control() || element.attr("readonly").is_some() || document.is_disabled(node) {
+        return None;
+    }
+    let extra = element.extra.as_ref();
+    let composing = extra.and_then(|extra| extra.composing);
+    Some((composing.or(extra.map(|extra| extra.selection)).unwrap_or_default(), composing.is_some()))
+}
+
+fn composition_event(cx: &mut Cx, node: NodeId, name: &str, text: &str) {
+    let Ok(target) = cx.wrap(node) else { return };
+    let view = cx.window().this.into();
+    let fields = [("data", cx.vm.new_string(text)), ("view", view)];
+    let is_cancelable = name != "compositionend";
+    let event = events::create(cx, "CompositionEvent", name, [true, is_cancelable, true], &fields);
+    events::dispatch(cx, target, event);
+}
+
+fn end_composing(cx: &mut Cx, node: NodeId) {
+    let text = {
+        let mut document = cx.world.document.borrow_mut();
+        let is_composing =
+            document.element(node).is_some_and(|e| e.extra.as_ref().is_some_and(|e| e.composing.is_some()));
+        if !is_composing {
+            return;
+        }
+        let text = forms::value(&document, node);
+        let part = document.element_mut(node).and_then(|element| element.extra_mut().composing.take());
+        let (start, end) = part.unwrap_or_default();
+        crate::dom::text::slice(&text, start, end.saturating_sub(start))
+    };
+    composition_event(cx, node, "compositionend", &text);
+}
+
+/// The kind of change that input methods make.
+const COMPOSED: &str = "insertCompositionText";
+
 /// The selected text of the focused control, for copying.
 pub fn selected_text(world: &World) -> Option<String> {
     let document = world.document.borrow();
@@ -1043,21 +1133,30 @@ pub fn selected_text(world: &World) -> Option<String> {
 /// Replaces a part of a control's value for the user.
 fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: &str) {
     let Ok(target) = cx.wrap(node) else { return };
+    let is_composing = kind == COMPOSED;
     let send = |cx: &mut Cx, name: &str, cancelable: bool| {
-        let data = if new.is_empty() || new == "\n" { Value::Null } else { cx.vm.new_string(new) };
+        let data = if (new.is_empty() && !is_composing) || new == "\n" {
+            Value::Null
+        } else {
+            cx.vm.new_string(new)
+        };
         let view = cx.window().this.into();
-        let fields = [("data", data), ("inputType", cx.vm.new_string(kind)), ("view", view)];
+        let kind = cx.vm.new_string(kind);
+        let fields =
+            [("data", data), ("inputType", kind), ("isComposing", is_composing.into()), ("view", view)];
         let event = events::create(cx, "InputEvent", name, [true, cancelable, true], &fields);
         events::dispatch(cx, target, event)
     };
-    if !send(cx, "beforeinput", true) {
+    if !send(cx, "beforeinput", !is_composing) && !is_composing {
         return;
     }
     {
         let mut document = cx.world.document.borrow_mut();
         let old = forms::value(&document, node);
         let Some(element) = document.element_mut(node) else { return };
-        let limit = element.attr("maxlength").and_then(super::reflect::parse_integer);
+        // Letters that become one in the end may take more room until then.
+        let is_limited = !is_composing || cx.world.input.is_final.get();
+        let limit = element.attr("maxlength").filter(|_| is_limited).and_then(super::reflect::parse_integer);
         let mut new =
             if element.name == "input" { new.replace(['\n', '\r'], "") } else { new.replace("\r\n", "\n") };
         if let Some(limit) = limit.and_then(|l| u32::try_from(l).ok()) {
@@ -1069,7 +1168,12 @@ fn change(cx: &mut Cx, node: NodeId, (start, end): (u32, u32), new: &str, kind: 
         let extra = element.extra_mut();
         extra.value = Some(text);
         extra.selection = (caret, caret);
-        cx.world.input.anchor.set(Some(caret));
+        extra.composing = is_composing.then_some((start, caret));
+        if let Some((from, to)) = cx.world.input.composed.take().filter(|_| is_composing) {
+            let within = |at: u32| (start + at).min(caret);
+            extra.selection = (within(from.min(to)), within(from.max(to)));
+        }
+        cx.world.input.anchor.set(Some(extra.selection.0));
     }
     let mut edited = cx.world.input.edited.borrow_mut();
     if !edited.contains(&node) {
@@ -1091,6 +1195,7 @@ pub fn remember(cx: &Cx) {
 /// Sends a `change` event if the user changed the control that had the focus.
 pub fn commit(cx: &mut Cx) {
     let Some((node, before)) = cx.world.input.before.take() else { return };
+    end_composing(cx, node);
     let is_changed = {
         let document = cx.world.document.borrow();
         document.contains(node) && forms::value(&document, node) != before

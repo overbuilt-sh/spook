@@ -18,6 +18,8 @@ pub struct Editing {
     pub node: NodeId,
     pub selection: Vec<Area>,
     pub caret: Option<Area>,
+    /// Lines below text that an input method still changes.
+    pub composing: Vec<Area>,
     /// How far the text moves so that the caret can be seen.
     pub shift: [f32; 2],
 }
@@ -132,17 +134,19 @@ fn selection(document: &Document, node: NodeId) -> Option<(String, usize, usize)
     let element = document.element(node).filter(|element| element.is_text_control())?;
     let value = document.control_value(node);
     let (start, end) = element.extra.as_ref().map_or((0, 0), |extra| extra.selection);
-    let byte = |offset: u32| {
-        let mut left = offset as usize;
-        let found = value.char_indices().find(|(_, c)| {
-            let is_there = left == 0;
-            left = left.saturating_sub(c.len_utf16());
-            is_there
-        });
-        found.map_or(value.len(), |(at, _)| at)
-    };
-    let (start, end) = (byte(start), byte(end.max(start)));
+    let (start, end) = (byte(&value, start), byte(&value, end.max(start)));
     Some((value, start, end))
+}
+
+/// The byte of a text that a UTF-16 unit is at.
+fn byte(value: &str, offset: u32) -> usize {
+    let mut left = offset as usize;
+    let found = value.char_indices().find(|(_, c)| {
+        let is_there = left == 0;
+        left = left.saturating_sub(c.len_utf16());
+        is_there
+    });
+    found.map_or(value.len(), |(at, _)| at)
 }
 
 pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Editing> {
@@ -151,15 +155,24 @@ pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Ed
     let (fragment, ..) = geometry::locate(root, &Tree::default(), &around(document, node), node)?;
     let control = Control::new(document, fonts, fragment, node)?;
     let limit = control.text.len();
-    let [start, end] = [start, end].map(|at| shown_offset(document, node, &value, at).min(limit));
-    let mut selection = Vec::new();
-    for run in control.runs.iter().filter(|run| run.start < end && run.end > start) {
-        let [from, to] = [start, end].map(|at| control.place(run, at.clamp(run.start, run.end)));
-        selection.push([from.min(to), run.y, (to - from).abs(), run.height]);
-    }
+    let shown = |at: usize| shown_offset(document, node, &value, at).min(limit);
+    let areas = |start: usize, end: usize| -> Vec<Area> {
+        let runs = control.runs.iter().filter(|run| run.start < end && run.end > start);
+        let area = |run: &Run| {
+            let [from, to] = [start, end].map(|at| control.place(run, at.clamp(run.start, run.end)));
+            [from.min(to), run.y, (to - from).abs(), run.height]
+        };
+        runs.map(area).collect()
+    };
+    let (start, end) = (shown(start), shown(end));
+    let selection = areas(start, end);
+    let composing = document.element(node).and_then(|element| element.extra.as_ref()?.composing);
+    let composing = composing.map(|(from, to)| areas(shown(byte(&value, from)), shown(byte(&value, to))));
+    let line = |[x, y, width, height]: Area| [x, y + height - 1.0, width, 1.0];
+    let composing = composing.into_iter().flatten().map(line).collect();
     let [x, y, height] = control.caret(end);
     let caret = (start == end).then_some([x, y, 1.0, height]);
-    Some(Editing { node, selection, caret, shift: control.shift(end) })
+    Some(Editing { node, selection, caret, composing, shift: control.shift(end) })
 }
 
 /// The place in a control's value, in UTF-16 units, that is nearest to a point

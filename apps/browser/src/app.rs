@@ -92,6 +92,8 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
+    /// The input method has no text any more, unless its final text comes next.
+    gives_up: bool,
 }
 
 impl App {
@@ -187,6 +189,7 @@ impl App {
             next_frame: None,
             place: Place::default(),
             is_focused: true,
+            gives_up: false,
         };
         window.resize();
         self.windows.iter_mut().for_each(|window| window.is_focused = false);
@@ -248,6 +251,13 @@ impl App {
                     if let Err(error) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
                         eprintln!("could not copy: {error}");
                     }
+                }
+                Effect::CaretAt([x, y, width, height]) => {
+                    window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(width, height));
+                }
+                Effect::StopComposing => {
+                    window.set_ime_allowed(false);
+                    window.set_ime_allowed(true);
                 }
                 Effect::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
                     Ok(text) => browser.insert(&text),
@@ -665,6 +675,9 @@ impl ApplicationHandler<Wake> for App {
         }
         let mut next = self.save_at;
         for window in &mut self.windows {
+            if std::mem::take(&mut window.gives_up) {
+                window.browser.compose("", None);
+            }
             match window.browser.next_frame() {
                 // Other events in the meantime must not put the frame off.
                 Some(delay) => _ = window.next_frame.get_or_insert_with(|| Instant::now() + delay),
@@ -690,6 +703,9 @@ impl ApplicationHandler<Wake> for App {
         let modifiers = self.held_modifiers();
         let window = &mut self.windows[index];
         let browser = &mut window.browser;
+        if !matches!(event, WindowEvent::Ime(_)) && std::mem::take(&mut window.gives_up) {
+            browser.compose("", None);
+        }
         match event {
             WindowEvent::CloseRequested => browser.close_all(Exit::Window),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => window.resize(),
@@ -763,7 +779,13 @@ impl ApplicationHandler<Wake> for App {
                     ElementState::Released => browser.key_released(key),
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => browser.insert(&text),
+            // This also comes just before the final text.
+            WindowEvent::Ime(Ime::Preedit(text, _)) if text.is_empty() => window.gives_up = true,
+            WindowEvent::Ime(Ime::Preedit(text, selected)) => browser.compose(&text, selected),
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                window.gives_up = false;
+                browser.commit(&text);
+            }
             WindowEvent::DroppedFile(path) => {
                 self.waiting.push(path.to_string_lossy().into_owned());
                 return self.open_waiting();

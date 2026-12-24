@@ -156,6 +156,23 @@ impl Browser {
         }
     }
 
+    /// Where the caret of the field is in the window.
+    pub(super) fn caret_area(&mut self) -> Option<[f32; 4]> {
+        let field = self.typing.as_ref()?.field;
+        let (start, _) = self.text_area(field)?;
+        let (top, height) = if field == Field::Address {
+            (self.title_bar.height + super::BORDER, header::HEIGHT)
+        } else {
+            let panels = self.overlays.iter_mut().rev().map(|(_, panel)| panel);
+            let [_, y, _, height] =
+                panels.chain([&mut self.screen]).find_map(|panel| panel.rect_of(field.id()))?;
+            (y, height)
+        };
+        let typing = self.typing.as_ref()?;
+        let caret = self.shared.text_width(&typing.shown(typing.edit.caret()));
+        Some([start + caret - typing.scroll, top, 1.0, height])
+    }
+
     pub(super) fn keep_caret_in_view(&mut self) {
         self.is_stale = true;
         let Some(field) = self.typing.as_ref().map(|typing| typing.field) else { return };
@@ -177,6 +194,10 @@ impl Browser {
             after: typing.part(end..typing.edit.text().len()).into_owned(),
             caret: self.shared.text_width(&typing.shown(typing.edit.caret())),
             scroll: typing.scroll,
+            composing: typing.edit.composing().map(|(start, end)| {
+                let [start, end] = [start, end].map(|at| self.shared.text_width(&typing.shown(at)));
+                (start, end - start)
+            }),
         };
         Some((typing.field, typed))
     }

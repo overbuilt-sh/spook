@@ -73,6 +73,7 @@ const SHARED: &str = "\
     .line.cut{left:0;right:0}\
     .hint{color:var(--dim)}\
     .mark{background:var(--mark);border-radius:2px}\
+    .composing{position:absolute;top:21px;height:1px;background:var(--text)}\
     .caret{position:absolute;top:5px;width:1.5px;height:16px;background:var(--accent)}\
     .input{display:flex;height:28px;box-sizing:border-box;border:1px solid var(--field);border-radius:8px;\
            background:var(--field);padding:0 9px;cursor:text}\
