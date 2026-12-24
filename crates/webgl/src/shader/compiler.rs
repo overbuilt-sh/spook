@@ -6,6 +6,9 @@ use super::{
 
 type Result<T> = std::result::Result<T, String>;
 
+mod functions;
+use functions::{Function, Return};
+
 pub(super) struct Compiler<'a> {
     tokens: Vec<Token<'a>>,
     pos: usize,
@@ -17,6 +20,9 @@ pub(super) struct Compiler<'a> {
     active: Reg,
     discard: Reg,
     precision: [u8; 2],
+    functions: Vec<Function<'a>>,
+    result: Return,
+    loops: Vec<(Reg, Reg)>,
 }
 
 pub(super) fn compile(stage: Stage, source: &str) -> Result<Shader> {
@@ -31,6 +37,9 @@ pub(super) fn compile(stage: Stage, source: &str) -> Result<Shader> {
         active: 1,
         discard: 0,
         precision: if stage == Stage::Vertex { [3, 3] } else { [0, 2] },
+        functions: vec![],
+        result: Return::default(),
+        loops: vec![],
     };
     let out = if stage == Stage::Vertex { "gl_Position" } else { "gl_FragColor" };
     c.scopes[0]
@@ -49,7 +58,8 @@ pub(super) fn compile(stage: Stage, source: &str) -> Result<Shader> {
             };
             c.precision[i] = p;
             c.expect(";")?;
-        } else if c.eat("void") {
+        } else if c.peek() == "void" && c.tokens[c.pos + 1].text == "main" {
+            c.take()?;
             if main {
                 return c.fail("duplicate main");
             }
@@ -59,6 +69,8 @@ pub(super) fn compile(stage: Stage, source: &str) -> Result<Shader> {
             c.expect(")")?;
             c.block()?;
             main = true;
+        } else if Type::parse(c.peek()).is_some() && c.tokens.get(c.pos + 2).is_some_and(|t| t.text == "(") {
+            c.function()?;
         } else {
             let storage = match c.peek() {
                 "attribute" if stage == Stage::Vertex => Storage::Attribute,
@@ -242,6 +254,13 @@ impl<'a> Compiler<'a> {
     }
     fn statement(&mut self) -> Result<()> {
         self.enter()?;
+        let outer = self.active;
+        for mask in [self.result.done, self.loops.last().map_or(0, |p| p.1)] {
+            if mask != 0 {
+                let not = self.emit(Op::Unary(Unary::Not, mask))?;
+                self.active = self.emit(Op::Binary(Binary::And, self.active, not))?;
+            }
+        }
         match self.peek() {
             "{" => self.block()?,
             ";" => {
@@ -261,6 +280,17 @@ impl<'a> Compiler<'a> {
                 self.active = outer;
             }
             "for" => self.for_loop()?,
+            "return" => self.return_value()?,
+            "break" | "continue" if !self.loops.is_empty() => {
+                let exit = self.take()? == "break";
+                self.expect(";")?;
+                let (mut stop, skip) = self.loops.pop().unwrap();
+                if exit {
+                    stop = self.emit(Op::Binary(Binary::Or, stop, self.active))?;
+                }
+                let skip = self.emit(Op::Binary(Binary::Or, skip, self.active))?;
+                self.loops.push((stop, skip));
+            }
             "discard" if self.stage == Stage::Fragment => {
                 self.take()?;
                 self.expect(";")?;
@@ -275,6 +305,7 @@ impl<'a> Compiler<'a> {
             }
             _ => self.assign()?,
         }
+        self.active = outer;
         self.depth -= 1;
         Ok(())
     }
@@ -309,6 +340,7 @@ impl<'a> Compiler<'a> {
         self.expect(")")?;
         let start = self.pos;
         let outer = self.active;
+        self.loops.push((0, 0));
         for iteration in 0..=256 {
             let run = match cmp {
                 "<" => i < end,
@@ -336,6 +368,8 @@ impl<'a> Compiler<'a> {
             )]));
             self.statement()?;
             self.scopes.pop();
+            let masks = self.loops.last_mut().unwrap();
+            masks.1 = masks.0;
             if !run {
                 break;
             }
@@ -344,6 +378,7 @@ impl<'a> Compiler<'a> {
             };
             i = next;
         }
+        self.loops.pop();
         self.active = outer;
         Ok(())
     }
@@ -450,7 +485,7 @@ impl<'a> Compiler<'a> {
                         self.expect(",")?;
                     }
                 }
-                self.call(name, &args)?
+                self.invoke(name, &args)?
             }
             name => self.lookup(name)?.1.value,
         };
@@ -461,6 +496,33 @@ impl<'a> Compiler<'a> {
                 v.ty.1 = fields.len();
                 for (i, j) in fields.into_iter().enumerate() {
                     v.r[i] = old.r[j];
+                }
+                continue;
+            }
+            if self.eat("[") {
+                let index = self.expr(0)?;
+                self.expect("]")?;
+                if index.ty != INT || v.ty.1 == 1 {
+                    return self.fail("invalid index");
+                }
+                let n = v.ty.1;
+                let width = if v.ty.0 == Kind::Matrix { n } else { 1 };
+                let old = v;
+                v = Value::scalar(Type(old.ty.base(), width), 0);
+                if let Op::Constant(i) = self.code[index.r[0] as usize] {
+                    if i < 0. || i >= n as f32 {
+                        return self.fail("index out of bounds");
+                    }
+                    let start = i as usize * width;
+                    v.r[..width].copy_from_slice(&old.r[start..start + width]);
+                } else {
+                    for i in 0..n {
+                        let r = self.emit(Op::Constant(i as f32))?;
+                        let yes = self.emit(Op::Binary(Binary::Eq, index.r[0], r))?;
+                        for k in 0..width {
+                            v.r[k] = self.emit(Op::Select(yes, old.r[i * width + k], v.r[k]))?;
+                        }
+                    }
                 }
                 continue;
             }
