@@ -595,6 +595,73 @@ fn old_encodings() {
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
 
+/// Many pages have most of their style from scripts, and change their address
+/// without loading anything.
+#[test]
+fn styles_of_scripts_outlive_the_address_of_the_page() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html",
+            "<link rel=stylesheet href=own.css><style id=s>p { color: red }</style><p>a</p><script>
+            const made = document.createElement('style'), adopted = new CSSStyleSheet();
+            document.head.append(made);
+            made.sheet.insertRule('p { color: rgb(1, 1, 1) }');
+            s.sheet.insertRule('p { margin-left: 1px }', 1);
+            adopted.replaceSync('p { padding-left: 2px }');
+            adopted.insertRule('p { padding-right: 3px }');
+            document.adoptedStyleSheets = [adopted];
+            const link = document.querySelector('link'), p = document.querySelector('p');
+            const all = () => [link, s, made].map(e => e.sheet);
+            let before;
+            function look() {
+                // Any other sheet makes the page look at all of them again.
+                document.head.append(document.createElement('style'));
+                const c = getComputedStyle(p);
+                before ??= all();
+                return [c.color.slice(4, -1), c.marginLeft, c.paddingLeft, c.paddingRight, c.textIndent,
+                    all().every((sheet, i) => sheet && sheet === before[i])].join('; ');
+            }
+            </script>",
+        ),
+        ("/own.css", "text/css", "p { text-indent: 4px }"),
+    ]);
+    let mut page = load(url);
+    let expected = "1, 1, 1; 1px; 2px; 3px; 4px; true";
+    let mut after = |change: &str, path: &str| {
+        page.evaluate(change).unwrap();
+        page.run_until(Duration::from_secs(5), &mut |page| {
+            page.evaluate("location.pathname + location.hash").as_deref() == Ok(path)
+        });
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(expected), "{change}");
+        page.wait();
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(expected), "later after {change}");
+    };
+    after("0", "/");
+    after("history.pushState(0, '', '/deep/page')", "/deep/page");
+    after("history.replaceState(0, '', '/deeper/still/page')", "/deeper/still/page");
+    after("location.hash = 'part'", "/deeper/still/page#part");
+    after("history.back()", "/deeper/still/page");
+    after("history.back()", "/");
+    after("history.forward()", "/deeper/still/page");
+    after("history.go(1)", "/deeper/still/page#part");
+}
+
+#[test]
+fn sheets_stay_the_same_for_other_media() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<style id=s>p { color: red }</style><p>a</p>", None);
+    let change = "const p = document.querySelector('p'), sheet = s.sheet;
+        sheet.insertRule('p { color: rgb(1, 1, 1) }', 1);
+        look = () => getComputedStyle(p).color.slice(4, -1) + ' ' + (s.sheet === sheet); look()";
+    assert_eq!(page.evaluate(change).as_deref(), Ok("1, 1, 1 true"));
+    let mut after = |change: &str| page.evaluate(&format!("{change}; look()")).unwrap();
+    assert_eq!(after("s.media = 'all'"), "1, 1, 1 true");
+    assert_eq!(after("s.media = 'print'"), "0, 0, 0 true");
+    assert_eq!(after("s.media = ''"), "1, 1, 1 true");
+    assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
+}
+
 #[test]
 fn scripts_change_style_sheets() {
     let mut page = Page::new(200.0, 100.0);
