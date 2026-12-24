@@ -40,6 +40,12 @@ use std::time::{Duration, Instant};
 use store::Store;
 use winit::event_loop::EventLoop;
 
+/// The one of the system keeps most of what a closed page had. This one is also
+/// faster, and gives memory back by itself, from a thread of its own.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// How long to try to give addresses to a browser that has the profile.
 const PATIENCE: Duration = Duration::from_secs(15);
 

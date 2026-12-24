@@ -1,0 +1,4 @@
+[env]
+# How long the allocator of our programs on Linux keeps memory that is not used,
+# in milliseconds, before the system gets it back.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,muzzy_decay_ms:0"
