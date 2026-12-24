@@ -29,7 +29,7 @@ impl Session {
         for (key, area) in self.storage.borrow().iter() {
             areas.insert(key.clone(), area.bytes() as u64);
         }
-        for (key, bytes) in self.databases.sizes() {
+        for (key, bytes) in self.stores.sizes() {
             *areas.entry(key).or_default() += bytes;
         }
         for (key, bytes) in areas.into_iter().filter(|(_, bytes)| *bytes > 0) {
@@ -64,9 +64,9 @@ impl Session {
                 profile.forget(key);
             }
         }
-        for key in self.databases.sizes().keys().filter(|key| is_unwanted(key)) {
+        for key in self.stores.sizes().keys().filter(|key| is_unwanted(key)) {
             // Whatever comes later waits for this.
-            drop(self.databases.origin(key).clear());
+            self.stores.clear(key);
         }
         // Pages may still have the objects, so these are emptied and not dropped.
         for (key, area) in self.storage.borrow().iter() {

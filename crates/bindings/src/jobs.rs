@@ -1,4 +1,4 @@
-//! Work that takes too long for the thread of a page.
+//! Work that takes too long for the thread of a page, or that others do.
 
 use crate::post::Post;
 use crate::webidl::Cx;
@@ -59,7 +59,7 @@ impl Crew {
         let most = std::thread::available_parallelism().map_or(1, usize::from).min(4);
         if state.idle < state.work.len() && state.threads < most {
             let crew = self.clone();
-            let thread = std::thread::Builder::new().name("crypto".to_owned());
+            let thread = std::thread::Builder::new().name("jobs".to_owned());
             if thread.spawn(move || crew.run()).is_ok() {
                 state.threads += 1;
             } else if state.threads == 0 {
@@ -124,6 +124,30 @@ impl Jobs {
     }
 }
 
+/// Lets `done` run in a task here once what this returns is called, in any
+/// thread. The values are kept until then.
+pub fn expect<T: Send + 'static>(
+    cx: &Cx,
+    values: Vec<Value>,
+    done: impl FnOnce(&mut Cx, &[Value], T) + 'static,
+) -> impl FnOnce(T) + Send + 'static {
+    let jobs = &cx.world.jobs;
+    let id = jobs.last.get() + 1;
+    jobs.last.set(id);
+    let done: Done = Box::new(move |cx, values, result| {
+        if let Ok(result) = result.downcast::<T>() {
+            done(cx, values, *result);
+        }
+    });
+    let waiting = Waiting { done, values, window: Rc::downgrade(&cx.window()) };
+    jobs.waiting.borrow_mut().insert(id, waiting);
+    let post: Arc<Post> = cx.world.post.clone();
+    move |result| {
+        let result: Box<T> = Box::new(result);
+        post.send(move |world, _| finish(world, id, result));
+    }
+}
+
 /// Does `work` in another thread, then `done` in a task here. That gets the
 /// values, and nothing if the work panicked.
 pub fn start<T: Send + 'static>(
@@ -132,18 +156,9 @@ pub fn start<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(&mut Cx, &[Value], Option<T>) + 'static,
 ) {
-    let jobs = &cx.world.jobs;
-    let id = jobs.last.get() + 1;
-    jobs.last.set(id);
-    let done: Done = Box::new(move |cx, values, result| {
-        done(cx, values, result.downcast::<Option<T>>().ok().and_then(|result| *result));
-    });
-    let waiting = Waiting { done, values, window: Rc::downgrade(&cx.window()) };
-    jobs.waiting.borrow_mut().insert(id, waiting);
-    let post: Arc<Post> = cx.world.post.clone();
-    jobs.crew.add(Box::new(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
-        post.send(move |world, _| finish(world, id, Box::new(result)));
+    let tell = expect(cx, values, done);
+    cx.world.jobs.crew.add(Box::new(move || {
+        tell(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok());
     }));
 }
 

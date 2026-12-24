@@ -205,7 +205,7 @@ fn profiles_outlive_the_browser() {
     };
     let mut files = everything(&directory);
     files.extend(everything(&directory.join("storage")));
-    assert_eq!(files.len(), 5);
+    assert_eq!(files.len(), 6);
     #[cfg(unix)]
     for file in files {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
@@ -264,6 +264,35 @@ fn databases_outlive_the_browser() {
     second.remove_site_data(&site);
     drop(second);
     assert_eq!(run(read).0.as_deref(), Ok(r#""nothing""#));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn caches_outlive_the_browser() {
+    let url = serve(&[("/", HTML, "page"), ("/data", "text/plain", "kept")]);
+    let directory = std::env::temp_dir().join(format!("spook-caches-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let run = |script: &str| {
+        let mut page = Page::with_profile(200.0, 100.0, &directory).unwrap();
+        page.navigate(url.clone());
+        page.wait();
+        page.evaluate(&format!("var result; (async () => {{ {script} }})().then(text => result = text)"))
+            .unwrap();
+        page.wait();
+        (page.evaluate("result").unwrap(), page)
+    };
+    let (result, first) =
+        run("await (await caches.open('v1')).add('/data'); return (await caches.keys()).join()");
+    assert_eq!(result, "v1");
+    drop(first);
+    let read = "const found = await caches.match('/data'); return found ? await found.text() : 'nothing'";
+    let (result, second) = run(read);
+    assert_eq!((result.as_str(), second.site_data().len()), ("kept", 1));
+    let site = second.site_data()[0].site.clone();
+    second.remove_site_data(&site);
+    assert!(second.site_data().is_empty());
+    drop(second);
+    assert_eq!(run(read).0, "nothing");
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

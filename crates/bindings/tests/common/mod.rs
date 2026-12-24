@@ -4,10 +4,10 @@ use spook_bindings::{
     Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, SessionAreas,
     StorageArea, World, open,
 };
-use spook_databases::Databases;
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
 use spook_net::{Cookies, Place};
+use spook_storage::Stores;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -44,7 +44,7 @@ pub struct Host {
     local: SessionAreas,
     session: Rc<SessionAreas>,
     cookies: Arc<Cookies>,
-    databases: Arc<Databases>,
+    stores: Arc<Stores>,
 }
 
 impl Embedder for Host {
@@ -146,8 +146,8 @@ impl Embedder for Host {
     fn cookies(&self) -> Arc<Cookies> {
         self.cookies.clone()
     }
-    fn databases(&self) -> Arc<Databases> {
-        self.databases.clone()
+    fn stores(&self) -> Arc<Stores> {
+        self.stores.clone()
     }
     fn local_storage(&self, key: &str) -> Rc<StorageArea> {
         self.local.get(key)
@@ -171,6 +171,8 @@ impl Resources {
         let known = self.0.lock().unwrap().get(address.as_str()).cloned();
         let status = if known.is_some() { 200 } else { 404 };
         let (kind, body) = known.unwrap_or_default();
+        let is_foreign = !address.as_str().starts_with("https://example.org/");
+        let hides = is_foreign && request.mode == spook_net::Mode::NoCors;
         Response {
             url: request.url.clone(),
             redirected: false,
@@ -178,7 +180,7 @@ impl Resources {
             status_text: String::new(),
             headers: vec![("Content-Type".to_owned(), kind), ("X-Own".to_owned(), "1".to_owned())],
             body: body.into_bytes(),
-            kind: ResponseKind::Basic,
+            kind: if hides { ResponseKind::Opaque } else { ResponseKind::Basic },
             referrer: request.referrer.clone(),
         }
     }

@@ -7,6 +7,7 @@ use crate::embedder::{Response, ResponseKind};
 use crate::webidl::Member::{Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
+use spook_storage::Answer;
 use std::rc::Rc;
 
 pub struct ResponseState {
@@ -18,12 +19,18 @@ pub struct ResponseState {
     status_text: String,
     pub headers: Value,
     pub body: Rc<Body>,
+    /// What there is if none of the above says it. Scripts must not learn any of
+    /// this, but can store it, and answer others with it.
+    /// <https://fetch.spec.whatwg.org/#concept-internal-response>
+    hidden: Option<Rc<Answer>>,
 }
 
 impl State for ResponseState {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.headers);
         self.body.trace(tracer);
+        let hidden = self.hidden.as_ref().and_then(|answer| answer.body.as_ref());
+        tracer.add_bytes(hidden.map_or(0, |body| body.len()));
     }
 }
 
@@ -34,45 +41,70 @@ impl ResponseState {
     }
 }
 
-/// The object for what the network answered to a request with this method.
-pub fn object(cx: &mut Cx, response: Response, method: &str) -> JsResult {
+const KINDS: [&str; 6] = ["basic", "cors", "default", "error", "opaque", "opaqueredirect"];
+
+/// What the network answered to a request with this method, as far as scripts may
+/// have it.
+pub fn answer(response: Response, method: &str) -> Answer {
     let mut url = response.url;
     url.set_fragment(None);
-    let hidden = |kind: &'static str| {
-        move |headers| ResponseState {
-            kind,
-            url: String::new(),
-            redirected: false,
-            status: 0,
-            status_text: String::new(),
-            headers,
-            body: Body::new(None),
-        }
+    let kind = match response.kind {
+        ResponseKind::Basic => "basic",
+        ResponseKind::Cors => "cors",
+        ResponseKind::Opaque => "opaque",
+        ResponseKind::OpaqueRedirect => "opaqueredirect",
     };
-    let state = match response.kind {
-        ResponseKind::Opaque => hidden("opaque")(headers::object(cx, Vec::new(), Guard::Immutable)?),
-        ResponseKind::OpaqueRedirect => {
-            hidden("opaqueredirect")(headers::object(cx, Vec::new(), Guard::Immutable)?)
-        }
-        kind => {
-            // Cookies are none of a script's business.
-            let is_shown = |(name, _): &(String, String)| {
-                !matches!(name.to_ascii_lowercase().as_str(), "set-cookie" | "set-cookie2")
-            };
-            let list = response.headers.into_iter().filter(is_shown).collect();
-            let has_body = method != "HEAD" && !matches!(response.status, 101 | 103 | 204 | 205 | 304);
-            ResponseState {
-                kind: if kind == ResponseKind::Cors { "cors" } else { "basic" },
-                url: url.into(),
-                redirected: response.redirected,
-                status: response.status,
-                status_text: response.status_text,
-                headers: headers::object(cx, list, Guard::Immutable)?,
-                body: Body::new(has_body.then_some(response.body)),
-            }
-        }
+    // Cookies are none of a script's business.
+    let is_shown = |(name, _): &(String, String)| {
+        !matches!(name.to_ascii_lowercase().as_str(), "set-cookie" | "set-cookie2")
+    };
+    let has_body = method != "HEAD" && !matches!(response.status, 101 | 103 | 204 | 205 | 304);
+    Answer {
+        kind: kind.to_owned(),
+        url: url.into(),
+        redirected: response.redirected,
+        status: response.status,
+        status_text: response.status_text,
+        headers: response.headers.into_iter().filter(is_shown).collect(),
+        body: has_body.then(|| response.body.into()),
+    }
+}
+
+/// The object for an answer, which tells no more than that there is one if it is
+/// hidden.
+pub fn object(cx: &mut Cx, answer: Answer) -> JsResult {
+    let kind = KINDS.into_iter().find(|kind| *kind == answer.kind).unwrap_or("error");
+    let (hidden, shown) =
+        if answer.is_hidden() { (Some(Rc::new(answer)), Answer::default()) } else { (None, answer) };
+    let state = ResponseState {
+        kind,
+        url: shown.url,
+        redirected: shown.redirected,
+        status: shown.status,
+        status_text: shown.status_text,
+        headers: headers::object(cx, shown.headers, Guard::Immutable)?,
+        body: Body::of_bytes(shown.body),
+        hidden,
     };
     cx.create("Response", state)
+}
+
+impl ResponseState {
+    /// All of a response, with a body only if it is [hidden](Answer::is_hidden).
+    pub fn answer(&self, cx: &Cx) -> Answer {
+        match &self.hidden {
+            Some(answer) => (**answer).clone(),
+            None => Answer {
+                kind: self.kind.to_owned(),
+                url: self.url.clone(),
+                redirected: self.redirected,
+                status: self.status,
+                status_text: self.status_text.clone(),
+                headers: headers::list(cx, self.headers),
+                body: None,
+            },
+        }
+    }
 }
 
 /// A response that a script makes: <https://fetch.spec.whatwg.org/#initialize-a-response>
@@ -111,6 +143,7 @@ fn from_script(cx: &mut Cx, body: Option<(Rc<Body>, Option<String>)>) -> JsResul
         status_text,
         headers,
         body: content,
+        hidden: None,
     })
 }
 
@@ -135,6 +168,7 @@ pub const RESPONSE: Interface = interface("Response")
                     status_text: String::new(),
                     headers,
                     body: Body::new(None),
+                    hidden: None,
                 },
             )
         }),
@@ -160,6 +194,7 @@ pub const RESPONSE: Interface = interface("Response")
                     status_text: String::new(),
                     headers,
                     body: Body::new(None),
+                    hidden: None,
                 },
             )
         }),
@@ -197,7 +232,8 @@ pub const RESPONSE: Interface = interface("Response")
             let headers = headers::object(cx, list, guard)?;
             let body = state.body.copy(cx)?;
             let (url, status_text) = (state.url.clone(), state.status_text.clone());
-            cx.create("Response", ResponseState { url, status_text, headers, body, ..*state })
+            let hidden = state.hidden.clone();
+            cx.create("Response", ResponseState { url, status_text, headers, body, hidden, ..*state })
         }),
     ])
     .mixins(&[BODY]);

@@ -6,6 +6,7 @@ use crate::embedder::{Credentials, Mode, Redirect, ReferrerPolicy};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
+use spook_storage::Asked;
 use std::rc::Rc;
 use url::Url;
 
@@ -70,21 +71,24 @@ fn normal_method(method: String) -> String {
     }
 }
 
+/// The address that a script gave for a request.
+pub fn address(cx: &mut Cx, input: Value) -> JsResult<Url> {
+    let address = cx.text(input)?;
+    let document = cx.window().document.get();
+    let url = cx.world.resolve_utf8(document, &address);
+    match url.filter(|u| u.username().is_empty() && u.password().is_none()) {
+        Some(url) => Ok(url),
+        None => cx.type_error("The address is not valid"),
+    }
+}
+
 /// The request for `new Request(input, init)` and `fetch(input, init)`.
-pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
-    let (input, init) = (cx.arg(0), cx.dict(1)?);
+pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestState> {
+    let init = cx.to_dict(init)?;
     let from = cx.state_of::<RequestState>(input);
     let url = match &from {
         Some(request) => request.url.clone(),
-        None => {
-            let address = cx.string(0)?;
-            let document = cx.window().document.get();
-            let url = cx.world.resolve_utf8(document, &address);
-            match url.filter(|u| u.username().is_empty() && u.password().is_none()) {
-                Some(url) => url,
-                None => return cx.type_error("The address is not valid"),
-            }
-        }
+        None => address(cx, input)?,
     };
     let given = cx.member_string(init, "mode")?;
     let mode = choice(cx, given, MODES)?;
@@ -141,10 +145,7 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
         Some(_) => return cx.type_error("The signal is not an AbortSignal"),
         None => known.map(|r| r.signal),
     };
-    // A signal of its own that follows the given one.
-    let any = cx.vm.builtin("AbortSignal.any")?;
-    let sources = cx.vm.new_array(signal.into_iter().collect()).into();
-    let signal = cx.vm.call(any, Value::Undefined, &[sources])?;
+    let signal = following(cx, signal)?;
     let guard = if mode == Mode::NoCors { Guard::RequestNoCors } else { Guard::Request };
     let list = headers::object(cx, Vec::new(), guard)?;
     match cx.member(init, "headers")? {
@@ -200,6 +201,63 @@ pub fn from_arguments(cx: &mut Cx) -> JsResult<RequestState> {
     })
 }
 
+/// A signal of its own for a request, which follows the given one.
+fn following(cx: &mut Cx, signal: Option<Value>) -> JsResult {
+    let any = cx.vm.builtin("AbortSignal.any")?;
+    let sources = cx.vm.new_array(signal.into_iter().collect()).into();
+    cx.vm.call(any, Value::Undefined, &[sources])
+}
+
+impl RequestState {
+    /// What a cache keeps of this.
+    pub fn asked(&self, cx: &Cx) -> Asked {
+        let others = [
+            ("mode", name_of(MODES, &self.mode)),
+            ("credentials", name_of(CREDENTIALS, &self.credentials)),
+            ("redirect", name_of(REDIRECTS, &self.redirect)),
+            ("referrer", &self.referrer),
+            ("referrerPolicy", self.referrer_policy.name()),
+            ("cache", &self.cache),
+            ("integrity", &self.integrity),
+            ("keepalive", if self.keepalive { "true" } else { "" }),
+        ];
+        Asked {
+            method: self.method.clone(),
+            url: self.url.to_string(),
+            headers: headers::list(cx, self.headers),
+            others: others.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
+        }
+    }
+}
+
+/// The object for a request that a cache kept.
+pub fn object(cx: &mut Cx, asked: Asked) -> JsResult {
+    let Ok(url) = Url::parse(&asked.url) else { return cx.type_error("The address is not valid") };
+    let other = |name: &str| {
+        let found = asked.others.iter().find(|(known, _)| known == name);
+        found.map(|(_, value)| value.as_str()).unwrap_or_default()
+    };
+    fn known<T: Copy>(known: &[(&str, T)], name: &str, default: T) -> T {
+        known.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value)
+    }
+    let state = RequestState {
+        url,
+        mode: known(MODES, other("mode"), Mode::Cors),
+        credentials: known(CREDENTIALS, other("credentials"), Credentials::SameOrigin),
+        redirect: known(REDIRECTS, other("redirect"), Redirect::Follow),
+        referrer: other("referrer").to_owned(),
+        referrer_policy: ReferrerPolicy::from_name(other("referrerPolicy")).unwrap_or_default(),
+        cache: other("cache").to_owned(),
+        integrity: other("integrity").to_owned(),
+        keepalive: !other("keepalive").is_empty(),
+        method: asked.method,
+        headers: headers::object(cx, asked.headers, Guard::Immutable)?,
+        body: Body::new(None),
+        signal: following(cx, None)?,
+    };
+    cx.create("Request", state)
+}
+
 /// The type that a body has by itself counts if no other is given.
 pub fn add_type(cx: &mut Cx, list: Value, kind: Option<String>) -> JsResult<()> {
     if let (Some(state), Some(kind)) = (cx.state_of::<Headers>(list), kind) {
@@ -214,7 +272,7 @@ pub fn add_type(cx: &mut Cx, list: Value, kind: Option<String>) -> JsResult<()> 
 pub const REQUEST: Interface = interface("Request")
     .everywhere()
     .constructor(1, |cx| {
-        let state = from_arguments(cx)?;
+        let state = from_input(cx, cx.arg(0), cx.arg(1))?;
         cx.construct(state)
     })
     .members(&[

@@ -2,15 +2,16 @@
 
 use super::cursor::{self, Step};
 use super::database::Connection;
+use super::names;
 use super::request::{self, Request};
 use super::store;
-use super::{QUOTA, names};
 use crate::dom::events;
 use crate::html::structured_clone::{Found, Stored};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_databases::{Entry, Key, KeyPath, Name, Range, Schema, Source, Transaction};
 use spook_js::{JsResult, Tracer, Value};
+use spook_storage::QUOTA;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -207,8 +208,12 @@ pub fn start(cx: &mut Cx, tx: &Rc<Tx>) {
         Some((_, old)) => old.clone(),
         None => tx.connection.schema.borrow().clone(),
     };
+    // Everything that a site stores has the same limit.
+    let window = cx.world.window_of(tx.realm);
+    let others = window.storage_key().map_or(0, |key| window.view.stores().caches.origin(&key).charged());
     let result = held.origin.transaction(&held.name, schema).and_then(|data| {
-        let size = if tx.mode == Mode::ReadOnly { 0 } else { data.size().map_err(|e| e.to_string())? };
+        let size =
+            if tx.mode == Mode::ReadOnly { 0 } else { others + data.size().map_err(|e| e.to_string())? };
         Ok((data, size))
     });
     match result {

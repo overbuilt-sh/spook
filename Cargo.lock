@@ -2820,6 +2820,7 @@ dependencies = [
  "spook-html",
  "spook-js",
  "spook-net",
+ "spook-storage",
  "spook-svg",
  "spook-text",
  "spook-wasm",
@@ -2907,6 +2908,7 @@ dependencies = [
  "spook-js",
  "spook-layout",
  "spook-net",
+ "spook-storage",
  "spook-svg",
  "spook-text",
 ]
@@ -2997,6 +2999,15 @@ name = "spook-policy"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "url",
+]
+
+[[package]]
+name = "spook-storage"
+version = "0.1.0"
+dependencies = [
+ "redb",
+ "spook-databases",
  "url",
 ]
 

@@ -144,7 +144,7 @@ pub struct World {
     pub reactions: Reactions,
     pub databases: crate::indexed_db::Live,
     pub sockets: crate::html::websocket::Sockets,
-    pub jobs: crate::crypto::Jobs,
+    pub jobs: crate::jobs::Jobs,
     /// Objects that have to stay although no script can reach them.
     pub kept: RefCell<Vec<ObjectId>>,
 
@@ -270,7 +270,7 @@ impl World {
             reactions: Reactions::default(),
             databases: crate::indexed_db::Live::default(),
             sockets: crate::html::websocket::Sockets::default(),
-            jobs: crate::crypto::Jobs::default(),
+            jobs: crate::jobs::Jobs::default(),
             kept: RefCell::default(),
             post,
             commons,

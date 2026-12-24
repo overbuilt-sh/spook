@@ -100,7 +100,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **JavaScript:** modules, workers, promises, generators, decorators, `Temporal`, `Intl` in 531 locales
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
-  WebSockets, Web Crypto
+  caches, WebSockets, Web Crypto
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
   restart
 

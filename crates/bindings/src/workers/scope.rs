@@ -76,8 +76,8 @@ pub fn run(mut plan: Plan) {
     let (post, parent) = (plan.post.clone(), plan.parent.clone());
     let _ending = Ending { post: post.clone(), parent: parent.clone(), commons: plan.commons.clone() };
     let ends = [post.clone(), parent.clone()];
-    let (region, place, databases) = (plan.region.clone(), plan.place.clone(), plan.databases.clone());
-    let host = Rc::new(Host::new(plan.loader.clone(), ends, region, place, databases));
+    let (region, place, stores) = (plan.region.clone(), plan.place.clone(), plan.stores.clone());
+    let host = Rc::new(Host::new(plan.loader.clone(), ends, region, place, stores));
     let scope = if plan.is_shared { "SharedWorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
     let commons = plan.commons.clone();
     let (mut vm, world) = World::for_worker(host, plan.limits, scope, post.clone(), commons);

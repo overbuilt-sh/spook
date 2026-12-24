@@ -4,6 +4,7 @@
 //! that [`webidl`] installs. How objects and nodes keep each other alive is
 //! described in docs/decisions/0005-script-objects.md.
 
+mod caches;
 mod crypto;
 mod cssom;
 mod dom;
@@ -11,6 +12,7 @@ mod embedder;
 mod fetch;
 mod html;
 mod indexed_db;
+mod jobs;
 mod post;
 mod region;
 mod streams;
@@ -236,6 +238,8 @@ const MAIN: &[&Interface] = &[
     &html::history::HISTORY,
     &html::navigator::NAVIGATOR,
     &html::navigator::SCREEN,
+    &caches::CACHE,
+    &caches::CACHE_STORAGE,
     &crypto::CRYPTO,
     &crypto::CRYPTO_KEY,
     &crypto::SUBTLE_CRYPTO,

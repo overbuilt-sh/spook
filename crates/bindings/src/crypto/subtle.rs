@@ -1,8 +1,9 @@
 //! <https://w3c.github.io/webcrypto/#subtlecrypto-interface>
 
 use super::key::CryptoKey;
-use super::{jobs, request};
+use super::request;
 use crate::html::structured_clone::new_buffer;
+use crate::jobs;
 use crate::webidl::Member::Async;
 use crate::webidl::{Cx, Interface, interface};
 use spook_crypto::{self as crypto, Fault, Generated, Jwk, Key, KeyData, KeyFormat, Operation};

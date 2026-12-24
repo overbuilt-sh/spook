@@ -19,7 +19,7 @@ use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
     timers,
 };
-use crate::webidl::Member::{self, Attr, Get, Method};
+use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
 use crate::world::World;
 use spook_dom::{Namespace, NodeId};
@@ -539,6 +539,7 @@ pub const SHARED: &[Member] = &[
     replaceable!("performance", |cx| cx.cached("performance", |cx| cx.create("Performance", ()))),
     Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
     Get("indexedDB", crate::indexed_db::factory),
+    Secure(&Get("caches", crate::caches::storage)),
     replaceable!("origin", |cx| {
         let origin = cx.window().origin.ascii_serialization();
         cx.new_string(&origin)

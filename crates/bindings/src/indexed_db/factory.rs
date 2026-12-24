@@ -18,7 +18,7 @@ pub fn factory(cx: &mut Cx) -> JsResult {
 fn origin(cx: &mut Cx) -> JsResult<Arc<Origin>> {
     let window = cx.window();
     match window.storage_key() {
-        Some(key) => Ok(window.view.databases().origin(&key)),
+        Some(key) => Ok(window.view.stores().databases.origin(&key)),
         None => cx.throw("SecurityError", "This document has no origin to store anything for"),
     }
 }

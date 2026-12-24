@@ -22,13 +22,13 @@ use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
     StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
 };
-use spook_databases::Databases;
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Surface, surface};
 use spook_layout::{FragmentContent, LayoutTree, Picture, layout};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Place, Url};
+use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -1270,8 +1270,8 @@ impl Embedder for View {
         self.session.cookies.clone()
     }
 
-    fn databases(&self) -> Arc<Databases> {
-        self.session.databases.clone()
+    fn stores(&self) -> Arc<Stores> {
+        self.session.stores.clone()
     }
 
     fn local_storage(&self, key: &str) -> Rc<StorageArea> {

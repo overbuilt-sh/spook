@@ -6,10 +6,10 @@ use crate::embedder::{
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
 use crate::region::Region;
-use spook_databases::Databases;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
 use spook_net::{Cookies, Place};
+use spook_storage::Stores;
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ pub struct Host {
     parent: Arc<Post>,
     region: Region,
     place: Place,
-    databases: Arc<Databases>,
+    stores: Arc<Stores>,
     fonts: OnceCell<Rc<spook_text::Fonts>>,
     /// Whether the parent knows that something was drawn, and did not look yet.
     has_drawn: Arc<AtomicBool>,
@@ -40,7 +40,7 @@ impl Host {
         [post, parent]: [Arc<Post>; 2],
         region: Region,
         place: Place,
-        databases: Arc<Databases>,
+        stores: Arc<Stores>,
     ) -> Self {
         Self {
             loader,
@@ -48,7 +48,7 @@ impl Host {
             parent,
             region,
             place,
-            databases,
+            stores,
             fonts: OnceCell::new(),
             has_drawn: Arc::default(),
         }
@@ -200,8 +200,8 @@ impl Embedder for Host {
         Arc::default()
     }
 
-    fn databases(&self) -> Arc<Databases> {
-        self.databases.clone()
+    fn stores(&self) -> Arc<Stores> {
+        self.stores.clone()
     }
 
     fn local_storage(&self, _: &str) -> Rc<StorageArea> {

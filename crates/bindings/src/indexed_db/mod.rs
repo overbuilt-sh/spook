@@ -9,7 +9,7 @@ mod factory;
 mod index;
 mod keys;
 mod live;
-mod names;
+pub mod names;
 mod range;
 mod request;
 mod store;
@@ -25,6 +25,3 @@ pub use range::KEY_RANGE;
 pub use request::{OPEN_REQUEST, REQUEST};
 pub use store::OBJECT_STORE;
 pub use transaction::{TRANSACTION, deactivate};
-
-/// How much one origin may store, in bytes.
-pub const QUOTA: u64 = 10 << 30;

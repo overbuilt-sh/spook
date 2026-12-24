@@ -19,7 +19,7 @@ use std::rc::Rc;
 use url::Url;
 
 pub fn fetch(cx: &mut Cx) -> JsResult {
-    let state = request::from_arguments(cx)?;
+    let state = request::from_input(cx, cx.arg(0), cx.arg(1))?;
     let promise = cx.vm.new_host_promise();
     let signal = state.signal;
     if let Some(reason) = abort::reason(cx, signal) {
@@ -63,7 +63,7 @@ fn send(cx: &mut Cx, request: Request, promise: Value) -> u64 {
     let method = request.method.clone();
     cx.request(request, vec![promise], false, move |cx, values, result| {
         let made = match result {
-            Ok(response) => response::object(cx, response, &method),
+            Ok(response) => response::object(cx, response::answer(response, &method)),
             Err(reason) => cx.type_error(&format!("Failed to fetch: {reason}")),
         };
         body::settle(cx, values[0], made);
@@ -71,7 +71,7 @@ fn send(cx: &mut Cx, request: Request, promise: Value) -> u64 {
 }
 
 /// The request without its body.
-fn to_request(cx: &Cx, state: &RequestState) -> Request {
+pub fn to_request(cx: &Cx, state: &RequestState) -> Request {
     let document = cx.window().document.get();
     let client = cx.world.info(document).client();
     let mut request = Request::get(state.url.clone(), client);

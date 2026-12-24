@@ -4,8 +4,9 @@
 
 use crate::network::Session;
 use spook_bindings::StorageArea;
-use spook_databases::{Databases, file_name, key_of};
+use spook_databases::{file_name, key_of};
 use spook_net::Cookies;
+use spook_storage::{DIRECTORIES, Stores};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -54,7 +55,9 @@ impl Profile {
     pub fn open(directory: &Path) -> io::Result<Self> {
         make_directory(directory)?;
         make_directory(&directory.join("storage"))?;
-        make_directory(&directory.join("databases"))?;
+        for name in DIRECTORIES {
+            make_directory(&directory.join(name))?;
+        }
         let lock = private(OpenOptions::new().write(true).create(true).truncate(false))
             .open(directory.join("lock"))?;
         let writer = match lock.try_lock() {
@@ -111,10 +114,9 @@ impl Profile {
         file_name(origin).map(|name| self.directory.join("storage").join(name))
     }
 
-    /// Where databases are kept, if this process may write there.
-    pub fn databases(&self) -> Databases {
-        let directory = self.directory.join("databases");
-        Databases::new(self.writer.as_ref().map(|_| &*directory))
+    /// Where databases and caches are kept, if this process may write there.
+    pub fn stores(&self) -> Stores {
+        Stores::new(self.writer.as_ref().map(|_| &*self.directory))
     }
 
     /// How large the files of all storage keys are.
@@ -265,7 +267,7 @@ impl Session {
         let cookies = Arc::new(profile.cookies());
         let mut session = Self::default();
         session.cookies = cookies;
-        session.databases = Arc::new(profile.databases());
+        session.stores = Arc::new(profile.stores());
         session.profile = Some(profile);
         session
     }
@@ -286,6 +288,6 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.save(true);
-        self.databases.finish();
+        self.stores.finish();
     }
 }

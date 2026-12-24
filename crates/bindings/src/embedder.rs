@@ -5,12 +5,12 @@ use crate::html::tabs::Tab;
 use crate::post::Post;
 pub use crate::svg::Side;
 use spook_css::font::FontFace;
-use spook_databases::Databases;
 use spook_dom::{Element, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Place};
 pub use spook_net::{Credentials, Mode, Redirect, Request, Response, ResponseKind};
+use spook_storage::Stores;
 use spook_text::OutlineCommand;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -415,8 +415,8 @@ pub trait Embedder {
     /// What `localStorage` has, by the key of [`Place::storage_key`].
     fn local_storage(&self, key: &str) -> Rc<StorageArea>;
 
-    /// What `indexedDB` has, for all origins.
-    fn databases(&self) -> Arc<Databases>;
+    /// What `indexedDB` and `caches` have, for all origins.
+    fn stores(&self) -> Arc<Stores>;
 
     /// What the page itself has as `sessionStorage`.
     fn session_storage(&self) -> Rc<SessionAreas>;

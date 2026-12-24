@@ -33,7 +33,11 @@ pub struct Body {
 
 impl Body {
     pub fn new(bytes: Option<Vec<u8>>) -> Rc<Self> {
-        Rc::new(Self { bytes: RefCell::new(bytes.map(Arc::from)), ..Self::default() })
+        Self::of_bytes(bytes.map(Arc::from))
+    }
+
+    pub fn of_bytes(bytes: Option<Arc<[u8]>>) -> Rc<Self> {
+        Rc::new(Self { bytes: RefCell::new(bytes), ..Self::default() })
     }
 
     fn of_stream(stream: Value, is_from_script: bool) -> Rc<Self> {

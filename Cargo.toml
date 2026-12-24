@@ -20,6 +20,7 @@ spook-svg = { path = "crates/svg" }
 spook-policy = { path = "crates/policy" }
 spook-crypto = { path = "crates/crypto" }
 spook-databases = { path = "crates/databases" }
+spook-storage = { path = "crates/storage" }
 spook-net = { path = "crates/net" }
 spook-js = { path = "crates/js" }
 spook-wasm = { path = "crates/wasm" }

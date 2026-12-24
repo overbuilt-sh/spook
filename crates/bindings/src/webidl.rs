@@ -799,7 +799,11 @@ impl<'a> Cx<'a> {
 
     /// The object of a dictionary argument, if there is one.
     pub fn dict(&mut self, index: usize) -> JsResult<Option<ObjectId>> {
-        match self.arg(index) {
+        self.to_dict(self.arg(index))
+    }
+
+    pub fn to_dict(&mut self, value: Value) -> JsResult<Option<ObjectId>> {
+        match value {
             Value::Object(object) => Ok(Some(object)),
             Value::Undefined | Value::Null => Ok(None),
             _ => self.type_error("The options are not an object"),

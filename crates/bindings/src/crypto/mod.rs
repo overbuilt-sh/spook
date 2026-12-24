@@ -1,11 +1,9 @@
 //! Web Crypto: <https://w3c.github.io/webcrypto/>
 
-mod jobs;
 mod key;
 mod request;
 mod subtle;
 
-pub use jobs::Jobs;
 pub use key::{CRYPTO_KEY, CryptoKey};
 pub use subtle::SUBTLE_CRYPTO;
 

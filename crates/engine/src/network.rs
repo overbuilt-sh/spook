@@ -3,10 +3,10 @@
 use crate::page::Waker;
 use crate::profile::Profile;
 use spook_bindings::{BlobLoader, Post, Region, SessionAreas, StorageArea};
-use spook_databases::Databases;
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Credentials, Error, Mode, Place, Request, Response, Url, fetch};
+use spook_storage::Stores;
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::rc::{self, Rc};
@@ -27,8 +27,8 @@ pub struct Session {
     pub region: RefCell<Region>,
     /// `localStorage` by storage key.
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
-    /// What `indexedDB` has.
-    pub databases: Arc<Databases>,
+    /// What `indexedDB` and `caches` have.
+    pub stores: Arc<Stores>,
     /// What the host lets its own pages show, by name.
     pub pictures: GivenPictures,
     /// The `sessionStorage` of every page.
