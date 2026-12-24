@@ -240,22 +240,29 @@ impl Page {
         Self { vm, world, host }
     }
 
+    /// Runs what is due. Returns when to come back, and whether something came
+    /// that may have led to more.
+    pub fn step(&mut self) -> (Option<Duration>, bool) {
+        let requests = self.host.requests.take();
+        let answered = !requests.is_empty();
+        for (id, request) in requests {
+            let answer = self.host.resources.answer(&request);
+            self.world.respond(&mut self.vm, id, Ok(answer));
+        }
+        let next = self.world.run(&mut self.vm, Duration::from_millis(50));
+        let had_frame = self.world.wants_frame();
+        self.world.run_frame(&mut self.vm);
+        (next, answered || had_frame)
+    }
+
     /// Runs until nothing is left to do but timers that are far away.
     pub fn settle(&mut self) {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(Instant::now() < end, "the page does not settle: {:?}", self.host.log.borrow());
-            let requests = self.host.requests.take();
-            let answered = !requests.is_empty();
-            for (id, request) in requests {
-                let answer = self.host.resources.answer(&request);
-                self.world.respond(&mut self.vm, id, Ok(answer));
-            }
-            let next = self.world.run(&mut self.vm, Duration::from_millis(50));
-            let had_frame = self.world.wants_frame();
-            self.world.run_frame(&mut self.vm);
+            let (next, is_new) = self.step();
             match next {
-                _ if answered || had_frame => {}
+                _ if is_new => {}
                 Some(wait) if wait < Duration::from_millis(100) => std::thread::sleep(wait),
                 _ if self.world.rest() < Rest::Until(Instant::now() + Duration::from_millis(100)) => {
                     std::thread::sleep(Duration::from_millis(1));

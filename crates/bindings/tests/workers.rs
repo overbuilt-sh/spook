@@ -3,6 +3,9 @@
 mod common;
 
 use common::{Page, STRESS, output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Runs a script in a page, where `inside` makes a worker from the text of a function.
 fn run(source: &str) -> String {
@@ -193,4 +196,32 @@ fn workers_survive_collection() {
             c.port1.onmessage = m => postMessage(m.data); c.port2.postMessage({ x: [e.data] }) } });
         w.onmessage = e => console.log(e.data.x[0]); w.postMessage('kept')";
     assert_eq!(run(source), "kept");
+}
+
+/// A worker that goes to rest while others talk still says that it rests.
+#[test]
+fn workers_rest_while_others_talk() {
+    let is_over = Arc::new(AtomicBool::new(false));
+    let talk = {
+        let is_over = is_over.clone();
+        std::thread::spawn(move || {
+            let post = spook_bindings::Post::new(None);
+            while !is_over.load(Ordering::Relaxed) {
+                post.send(|_, _| {});
+                drop(post.take());
+            }
+        })
+    };
+    let worker = "onmessage = e => postMessage(e.data + 1)";
+    let page = "<script>const w = new Worker('w.js'); w.onmessage = e => console.log(e.data); w.postMessage(1)</script>";
+    let mut page = Page::start(page, &[("w.js", worker)]);
+    // Long enough for the worker to be done.
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        page.step();
+    }
+    is_over.store(true, Ordering::Relaxed);
+    talk.join().unwrap();
+    page.settle();
+    assert_eq!(page.log(), "2");
 }

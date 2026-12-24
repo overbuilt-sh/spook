@@ -396,6 +396,8 @@ fn scripts_load_fonts() {
     page.load_html(html, None);
     page.run_until(std::time::Duration::from_secs(5), &mut |page| !page.title().is_empty());
     assert_eq!(page.title(), "1,false,true,2,bold,error,NetworkError,true,loaded");
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
+    assert!(page.is_at_rest());
 }
 
 #[test]

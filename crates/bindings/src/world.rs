@@ -891,7 +891,7 @@ impl World {
             if window.timeline.has_news(&window) {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::collect);
             }
-            if window.scripts.has_work(self, &window) {
+            if window.scripts.has_work(self, &window) || window.watches_fonts.get() {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::script::progress);
             }
         }
@@ -938,7 +938,14 @@ impl World {
 
     /// What this and its workers wait for, except for the timers here.
     pub fn rest(&self) -> Rest {
+        self.look_at_rest().unwrap_or(Rest::Never)
+    }
+
+    /// The same, or `None` if it changed while this looked. Whoever goes to
+    /// sleep has to look again then, as nothing may ever wake it.
+    pub fn look_at_rest(&self) -> Option<Rest> {
         let sent = post::sent();
+        let has_workers = !self.workers.borrow().is_empty();
         // These may send something and rest right after, so they come first.
         let rest = self.workers.borrow().iter().map(Running::state).min().unwrap_or(Rest::Forever);
         let is_busy = !self.tasks.borrow().is_empty()
@@ -947,7 +954,11 @@ impl World {
             || self.databases.is_busy()
             || self.jobs.is_busy()
             || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
-        if is_busy || post::sent() != sent { Rest::Never } else { rest.min(self.sockets.rest()) }
+        if is_busy {
+            return Some(Rest::Never);
+        }
+        // Without workers there is only one post box, which tells by itself.
+        (!has_workers || post::sent() == sent).then(|| rest.min(self.sockets.rest()))
     }
 }
 

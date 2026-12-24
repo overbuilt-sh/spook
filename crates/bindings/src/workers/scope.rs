@@ -102,7 +102,8 @@ pub fn run(mut plan: Plan) {
             Some(Duration::ZERO) => {}
             next => {
                 let timer = next.map_or(Rest::Forever, |next| Rest::Until(Instant::now() + next));
-                let rest = world.rest().min(timer);
+                let Some(rest) = world.look_at_rest() else { continue };
+                let rest = rest.min(timer);
                 if post.rest(rest) && rest != Rest::Never {
                     // It may have waited for this to have nothing to do.
                     parent.call();

@@ -282,7 +282,6 @@ impl Scripts {
             || !self.ordered.borrow().is_empty()
             || !self.unordered.borrow().is_empty()
             || !window.loads.is_empty()
-            || window.watches_fonts.get()
             || !self.is_done(world, window)
     }
 
