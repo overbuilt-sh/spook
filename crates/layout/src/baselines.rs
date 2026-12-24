@@ -1,6 +1,7 @@
 //! The baselines that items share, and those of the containers they are in:
 //! <https://drafts.csswg.org/css-align/#baseline-export>
 
+use spook_css::ComputedStyle;
 use spook_css::align::{Alignment, Place};
 
 /// Which baseline items share, as an index.
@@ -18,6 +19,12 @@ impl Shared {
             _ => None,
         }
     }
+}
+
+/// Where the baseline of a box without any is, from its top. Vertical text is
+/// lined up by its middle.
+pub fn synthesized(style: &ComputedStyle, height: f32) -> f32 {
+    if style.font().vertical.is_some() { height / 2.0 } else { height }
 }
 
 /// Finds the baseline of a container from the items at one end of it.

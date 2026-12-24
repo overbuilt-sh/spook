@@ -5,7 +5,7 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
-use crate::baselines::{Export, Shared};
+use crate::baselines::{Export, Shared, synthesized};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -74,9 +74,10 @@ struct Item<'a> {
 
 impl Item<'_> {
     /// How far a baseline is from the top of the margin box. Without one, the
-    /// bottom of the box stands in.
+    /// box itself has to do.
     fn above(&self, which: Shared) -> f32 {
-        self.cross.margin[0] + self.baselines[which as usize].unwrap_or(self.cross.size)
+        self.cross.margin[0]
+            + self.baselines[which as usize].unwrap_or_else(|| synthesized(&self.node.style, self.cross.size))
     }
 }
 
@@ -286,7 +287,9 @@ impl Layout<'_> {
                 fragment.rect = Rect { x, y, ..fragment.rect };
                 fragment.relate(relative_offset(&item.node.style, width, height, style.rtl));
                 let order = if is_back { count - 1 - order } else { order };
-                let at = |baseline: Option<f32>| y + baseline.unwrap_or(fragment.rect.height);
+                let at = |baseline: Option<f32>| {
+                    y + baseline.unwrap_or(synthesized(&item.node.style, fragment.rect.height))
+                };
                 if index == ends[0] {
                     first.add(item.shared, order, at(laid.first_baseline));
                 }
