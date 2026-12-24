@@ -88,6 +88,9 @@ pub struct Media {
     file: RefCell<Option<File>>,
     /// The `MediaSource` that gives it what it plays, instead of a file.
     source: RefCell<Option<(Value, Rc<Source>)>>,
+    /// What the address in `src` stood for when that was set. It may be gone
+    /// before it is time to load.
+    found: Cell<Option<Value>>,
     /// What `srcObject` is.
     pub given: Cell<Option<Value>>,
     is_clean: Cell<bool>,
@@ -218,8 +221,9 @@ impl Media {
 
     pub fn seekable(&self) -> Vec<[f64; 2]> {
         let duration = self.duration.get();
+        let has_live = self.source.borrow().as_ref().is_some_and(|(_, source)| source.live().is_some());
         match self.ready.get() {
-            Ready::Nothing => Vec::new(),
+            Ready::Nothing if !(has_live && duration == f64::INFINITY) => Vec::new(),
             _ if duration.is_finite() => vec![[0.0, duration]],
             _ => {
                 let there = self.buffered();
@@ -334,6 +338,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         player: RefCell::default(),
         file: RefCell::default(),
         source: RefCell::default(),
+        found: Cell::new(None),
         given: Cell::new(None),
         is_clean: Cell::new(true),
         is_seen: Cell::new(false),
@@ -556,6 +561,12 @@ fn select(cx: &mut Cx, media: &Rc<Media>) {
     media.shows_poster.set(true);
     media.is_near.set(false);
     media.delays_load.set(!may_wait(cx, media));
+    let address = attribute(cx, media.node, "src").and_then(|address| cx.world.resolve(media.node, &address));
+    let found = address.and_then(|address| cx.world.players.named(&address));
+    if let Some(source) = found {
+        cx.set_cached_in(media.object.into(), "mediaSource", source);
+    }
+    media.found.set(found);
     let run = media.run.get();
     queue_microtask(cx, vec![media.object.into()], move |cx, values| {
         let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
@@ -675,7 +686,7 @@ fn source_failed(cx: &mut Cx, media: &Rc<Media>, source: NodeId) {
 /// Starts to play the file at an address.
 fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     url.as_str().clone_into(&mut media.address.borrow_mut());
-    if let Some(source) = cx.world.players.named(&url) {
+    if let Some(source) = media.found.take().or_else(|| cx.world.players.named(&url)) {
         return attach(cx, media, source);
     }
     if !start_player(cx, media, true) {
@@ -738,6 +749,10 @@ fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
 /// How much to load: <https://html.spec.whatwg.org/multipage/media.html#attr-media-preload>
 fn wants_more(cx: &Cx, media: &Media) -> bool {
     if !media.is_paused.get() || has_attribute(cx, media.node, "autoplay") {
+        return true;
+    }
+    // Those are here already, or nowhere.
+    if media.file.borrow().as_ref().is_some_and(|file| file.url.scheme() == "blob") {
         return true;
     }
     match mutation::attr(cx, media.node, "preload").unwrap_or_default().to_ascii_lowercase().as_str() {
@@ -933,6 +948,11 @@ fn fail(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
 /// <https://w3c.github.io/media-source/#end-of-stream-algorithm>
 pub fn source_broke(cx: &mut Cx, media: &Rc<Media>, is_broken: bool, why: &'static str) {
     if media.ready.get() == Ready::Nothing {
+        media.player.take();
+        media.run.set(media.run.get() + 1);
+        if let Some((source, _)) = media.source.take() {
+            source::closed(cx, source);
+        }
         fail_now(cx, media, NOT_SUPPORTED, why);
     } else {
         fail(cx, media, if is_broken { DECODE } else { NETWORK }, why);
@@ -1000,6 +1020,11 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
                 seek(cx, media, start);
             }
             hear_it(cx, media);
+        }
+        News::Size(size) => {
+            media.size.set(Some(size));
+            show(cx, media);
+            fire(cx, media, "resize");
         }
         News::Ready(ready) => set_ready(cx, media, ready),
         News::Picture => cx.view_of(media.node).surface_changed(),

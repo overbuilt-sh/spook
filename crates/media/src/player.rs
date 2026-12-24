@@ -27,6 +27,8 @@ const ENOUGH_PIECES: Nanos = SECOND;
 /// them go. Players are made for these numbers of Chromium.
 const MAX_PICTURES: usize = 150 << 20;
 const MAX_SOUND: usize = 12 << 20;
+/// How long to wait for the first picture before it is told that data is there.
+const FIRST: Duration = Duration::from_millis(500);
 /// Sound that is off by less stays where it is.
 const TOLERANCE: Nanos = SECOND / 20;
 /// How long pictures that come too late are left out before one is shown.
@@ -84,6 +86,8 @@ pub enum News {
     Ready(Ready),
     /// What a source was asked for is done.
     Done(Done),
+    /// The pictures have another size from now on.
+    Size([u32; 2]),
     /// There is something else to show, or it began or stopped to play.
     Picture,
     Seeked,
@@ -157,6 +161,12 @@ struct Lane {
 }
 
 impl Lane {
+    /// What plays from the start on, even if it begins later. What scripts add
+    /// is not from the start if it begins much later.
+    fn first(&self, is_file: bool) -> Option<Range> {
+        self.buffer.ranges().first().copied().filter(|[start, _]| is_file || *start <= SECOND)
+    }
+
     /// Until when it can play from some time on.
     fn until(&self, time: Nanos, is_complete: bool, is_file: bool) -> Option<Nanos> {
         let ranges = self.buffer.ranges();
@@ -164,8 +174,8 @@ impl Lane {
         if is_complete && time >= end && !ranges.is_empty() {
             return Some(Nanos::MAX);
         }
-        let first = ranges.first().filter(|[start, _]| is_file && time < *start);
-        let [_, until] = self.buffer.range_at(time).or(first.copied())?;
+        let first = self.first(is_file).filter(|[start, _]| time < *start);
+        let [_, until] = self.buffer.range_at(time).or(first)?;
         Some(if is_complete && until == end { Nanos::MAX } else { until })
     }
 }
@@ -200,6 +210,8 @@ struct State {
     is_running: bool,
     has_ended: bool,
     has_failed: bool,
+    /// The size of the pictures, as it was told.
+    size: Option<[u32; 2]>,
 }
 
 impl State {
@@ -312,7 +324,9 @@ struct Shared {
 #[derive(Default)]
 struct Shown {
     now: Option<Arc<Picture>>,
-    later: VecDeque<(Nanos, Arc<Picture>)>,
+    /// How large it is shown.
+    size: Option<[u32; 2]>,
+    later: VecDeque<(Nanos, [u32; 2], Arc<Picture>)>,
     total: u64,
     dropped: u64,
 }
@@ -321,8 +335,10 @@ impl Shown {
     /// Shows what is due. Returns whether something was.
     fn advance(&mut self, time: Nanos) -> bool {
         let mut due = 0;
-        while self.later.front().is_some_and(|(at, _)| *at <= time) {
-            self.now = self.later.pop_front().map(|(_, picture)| picture);
+        while self.later.front().is_some_and(|(at, ..)| *at <= time) {
+            if let Some((_, size, picture)) = self.later.pop_front() {
+                (self.now, self.size) = (Some(picture), Some(size));
+            }
             due += 1;
         }
         self.dropped += u64::saturating_sub(due, 1);
@@ -391,6 +407,7 @@ impl Player {
         let main = Main {
             shared: shared.clone(),
             readers: HashMap::new(),
+            done: Vec::new(),
             decoder: None,
             told_time: Instant::now(),
         };
@@ -613,7 +630,7 @@ impl Screen {
 
     /// When there will be another picture, if it plays.
     pub fn next(&self, now: Instant) -> Option<Instant> {
-        let next = lock(&self.0.shown).later.front().map(|(time, _)| *time);
+        let next = lock(&self.0.shown).later.front().map(|(time, ..)| *time);
         match next {
             Some(time) => self.0.clock.when(time, now),
             None => self.0.clock.when(self.0.clock.now(now), now).map(|now| now + Duration::from_millis(10)),
@@ -648,6 +665,8 @@ impl PartialEq for Screen {
 struct Main {
     shared: Arc<Shared>,
     readers: HashMap<usize, Reader>,
+    /// What to tell once it can be seen, and since when that waits.
+    done: Vec<(Done, Instant)>,
     decoder: Option<Hearing>,
     told_time: Instant,
 }
@@ -696,10 +715,10 @@ impl Main {
             Input::Bytes(source, bytes, append) => (source, bytes, append),
             Input::Reset(source, forgets) => {
                 let mut events = Vec::new();
-                let reader = self.readers.entry(source).or_default();
+                let reader = self.readers.entry(source).or_insert_with(Reader::strict);
                 reader.finish(&mut |event| events.push(event));
                 if forgets {
-                    *reader = Reader::default();
+                    *reader = Reader::strict();
                 }
                 self.shared.change(|state| state.restart(source));
                 return;
@@ -722,7 +741,7 @@ impl Main {
                     is_inside: false,
                     has_started,
                 };
-                return (self.shared.tell)(News::Done(done));
+                return self.done.push((done, Instant::now()));
             }
             Input::End => {
                 let sources: Vec<_> = self.readers.keys().copied().collect();
@@ -741,19 +760,18 @@ impl Main {
                 return;
             }
         };
-        let reader = self.readers.entry(source).or_default();
+        let is_file = lock(&self.shared.state).is_file;
+        let new = || if is_file { Reader::default() } else { Reader::strict() };
+        let reader = self.readers.entry(source).or_insert_with(new);
         let mut events = Vec::new();
         let result = guard(|| reader.push(&bytes, &mut |event| events.push(event)));
         let is_inside = reader.is_inside();
-        let (had_started, is_file) = {
-            let state = lock(&self.shared.state);
-            (state.has_started, state.is_file)
-        };
+        let had_started = lock(&self.shared.state).has_started;
         let result = self.apply(source, events, &mut append).and(result);
         let has_started = lock(&self.shared.state).sources.get(&source).copied().unwrap_or(false);
         let Append { ticket, offset, start, end, .. } = append;
         let done = Done { source, ticket, result, offset, start, end, is_inside, has_started };
-        (self.shared.tell)(News::Done(done));
+        self.done.push((done, Instant::now()));
         // Scripts hear of it, and the film ends if it is theirs.
         if let Err(error) = result
             && is_file
@@ -790,6 +808,7 @@ impl Main {
                             Use::Pictures(Look { shown, .. }) => shown,
                             _ => [0; 2],
                         });
+                        state.size = size;
                         needs_pictures = size.is_some();
                         news.push(News::Started { size, has_sound: state.sound.is_some() });
                     }
@@ -817,6 +836,8 @@ impl Main {
         let mut state = lock(&self.shared.state);
         let clock = &self.shared.clock;
         if state.has_failed || !state.has_started {
+            drop(state);
+            self.done.drain(..).for_each(|(done, _)| (self.shared.tell)(News::Done(done)));
             return IDLE;
         }
         let at = clock.now(now);
@@ -850,6 +871,18 @@ impl Main {
         if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
             news.push(News::Seeked);
         }
+        let size = lock(&self.shared.shown).size;
+        if let Some(size) = size.filter(|_| size != state.size) {
+            state.size = Some(size);
+            news.push(News::Size(size));
+        }
+        // Scripts find the first picture there once what they added is done. That
+        // takes a moment, but never long.
+        let is_first = until.is_some() && !has_picture && !state.had_picture;
+        let is_waiting = |since: Instant| is_first && now.saturating_duration_since(since) < FIRST;
+        news.extend(
+            self.done.extract_if(.., |(_, since)| !is_waiting(*since)).map(|(done, _)| News::Done(done)),
+        );
         if is_over && state.is_playing && state.seeking.is_none() && !state.has_ended {
             state.has_ended = true;
             news.push(News::Ended);
@@ -871,7 +904,9 @@ impl Main {
             self.told_time = now;
             news.push(News::Time);
         }
-        let longest = if !is_running {
+        let longest = if !self.done.is_empty() {
+            FIRST
+        } else if !is_running {
             IDLE
         } else if state.is_audible && state.sound.is_some() {
             REFILL
@@ -923,13 +958,13 @@ impl Main {
                     early.filter(|early| early.time >= start).or(first)
                 }
             };
-            let first = lane.buffer.ranges().first().map(|[start, _]| *start);
+            let first = lane.first(state.is_file).map(|[start, _]| start);
             let next = next.cloned();
             let end =
                 [&state.pictures, &state.sound].into_iter().flatten().map(|lane| lane.buffer.end()).max();
             // Films can go on after their sound, and begin before it.
             let silence = match (first, end) {
-                (Some(first), _) if state.is_file && hearing.until < first && next.is_none() => first,
+                (Some(first), _) if hearing.until < first && next.is_none() => first,
                 (_, Some(end)) if state.is_complete && hearing.until >= lane.buffer.end() - TOLERANCE => end,
                 _ => 0,
             };
@@ -1017,10 +1052,10 @@ impl Seeing {
         let (mut after, mut noticed) = (Nanos::MIN, None);
         let mut target = 0;
         // The last picture, in case nothing comes after it.
-        let mut newest: Option<Arc<Picture>> = None;
+        let mut newest: Option<([u32; 2], Arc<Picture>)> = None;
         let mut shown_at = 0;
         loop {
-            let state = lock(&self.shared.state);
+            let mut state = lock(&self.shared.state);
             if state.is_gone || state.has_failed {
                 return;
             }
@@ -1028,6 +1063,16 @@ impl Seeing {
             // while nobody else can jump.
             let now = Instant::now();
             let time = self.shared.clock.now(now);
+            let size = {
+                let mut shown = lock(&self.shared.shown);
+                shown.advance(time);
+                shown.size
+            };
+            if size.is_some() && size != state.size && state.has_picture {
+                // The other thread tells that.
+                state.version += 1;
+                self.shared.changed.notify_all();
+            }
             let version = state.version;
             let Some(lane) = state.pictures.as_ref().filter(|_| state.is_watched) else {
                 // Where it goes on is not known yet.
@@ -1044,10 +1089,9 @@ impl Seeing {
                 shown_at = time;
                 lock(&self.shared.shown).later.clear();
             }
-            let mut shown = lock(&self.shared.shown);
-            shown.advance(time);
+            let shown = lock(&self.shared.shown);
             let is_full = shown.later.len() >= PICTURES;
-            let due = shown.later.front().map(|(time, _)| *time);
+            let due = shown.later.front().map(|(time, ..)| *time);
             drop(shown);
             if is_full {
                 drop(state);
@@ -1065,16 +1109,16 @@ impl Seeing {
                 None => {
                     let end = lane.buffer.end();
                     let is_after = state.is_complete && target >= end;
-                    let first = lane.buffer.ranges().first().map_or(0, |[start, _]| *start);
+                    let first = lane.first(state.is_file).map_or(Nanos::MIN, |[start, _]| start);
                     let at = if is_after { end - 1 } else { target };
-                    lane.buffer.key_before(if state.is_file { at.max(first) } else { at })
+                    lane.buffer.key_before(at.max(first))
                 }
             };
             let Some(frame) = next.cloned() else {
                 let is_last = state.is_complete && !state.has_picture;
                 drop(state);
-                if let Some(picture) = newest.take().filter(|_| is_last) {
-                    self.show(picture, jumps);
+                if let Some((size, picture)) = newest.take().filter(|_| is_last) {
+                    self.show(picture, size, jumps);
                     continue;
                 }
                 self.shared.wait(version, IDLE);
@@ -1098,6 +1142,10 @@ impl Seeing {
                 Err(error) => return self.shared.fail(Failure::Decode(error)),
             };
             let end = frame.time.saturating_add(frame.duration.max(1));
+            let size = match frame.track.kind {
+                Use::Pictures(look) => look.shown,
+                _ => [0; 2],
+            };
             for picture in pictures {
                 if frame.time <= after {
                     continue;
@@ -1106,9 +1154,9 @@ impl Seeing {
                 if !has_picture {
                     // The first one is there from the start, even if it begins later.
                     if end > target || is_file && target <= 0 {
-                        self.show(picture, jumps);
+                        self.show(picture, size, jumps);
                     } else {
-                        newest = Some(picture);
+                        newest = Some((size, picture));
                     }
                     continue;
                 }
@@ -1123,18 +1171,19 @@ impl Seeing {
                     continue;
                 }
                 shown_at = frame.time.max(now);
-                shown.later.push_back((frame.time, picture));
+                shown.later.push_back((frame.time, size, picture));
             }
         }
     }
 
     /// Shows the picture for where it is.
-    fn show(&self, picture: Arc<Picture>, jumps: Option<u64>) {
+    fn show(&self, picture: Arc<Picture>, size: [u32; 2], jumps: Option<u64>) {
         let is_right = self.shared.change(|state| {
             let is_right = jumps == Some(state.jumps);
             if is_right {
                 (state.has_picture, state.had_picture) = (true, true);
-                lock(&self.shared.shown).now = Some(picture);
+                let mut shown = lock(&self.shared.shown);
+                (shown.now, shown.size) = (Some(picture), Some(size));
             }
             is_right
         });

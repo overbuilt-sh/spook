@@ -582,7 +582,15 @@ pub const BUFFER: Interface = interface("SourceBuffer").extends("EventTarget").m
         let media = source.media(cx);
         let ranges = media.and_then(|media| media.with(|player| player.buffered_in(feed.id)));
         let ranges = ranges.unwrap_or_default().into_iter().map(|range| range.map(playing::seconds));
-        cx.create("TimeRanges", Ranges(ranges.collect()))
+        let ranges: Vec<_> = ranges.collect();
+        // The same object as before, if nothing changed.
+        let old = cx.cached("buffered", |_| Ok(Value::Undefined))?;
+        if cx.state_of::<Ranges>(old).is_some_and(|old| old.0 == ranges) {
+            return Ok(old);
+        }
+        let new = cx.create("TimeRanges", Ranges(ranges))?;
+        cx.set_cached("buffered", new);
+        Ok(new)
     }),
     Attr(
         "timestampOffset",
