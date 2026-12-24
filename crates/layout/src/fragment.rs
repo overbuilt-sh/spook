@@ -6,7 +6,7 @@ use spook_css::decoration::LineStyle;
 use spook_css::svg::SvgProperty;
 use spook_css::{Color, ComputedStyle, Display, Edges, Float, Overflow, Position, WritingMode};
 use spook_dom::NodeId;
-use spook_text::{FontMetrics, ShapedText};
+use spook_text::ShapedText;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -68,7 +68,8 @@ pub enum FragmentContent {
         /// After white space was collapsed.
         text: Rc<str>,
         shaped: Arc<ShapedText>,
-        metrics: FontMetrics,
+        /// How far the baseline is below the top.
+        ascent: f32,
         lines: Option<Rc<TextLines>>,
         /// Whether it runs from right to left.
         rtl: bool,
@@ -92,7 +93,7 @@ pub struct OutOfFlow {
     pub(crate) align: [f32; 2],
     /// The edges of a grid area that is the containing block, each as start and
     /// end from the rectangle's origin. A missing one is that of the grid.
-    pub(crate) area: Option<[[Option<f32>; 2]; 2]>,
+    pub(crate) area: Option<Box<[[Option<f32>; 2]; 2]>>,
 }
 
 impl std::fmt::Debug for OutOfFlow {
@@ -124,10 +125,20 @@ pub enum Painted {
     Layer,
 }
 
-/// The fragments in another one. Copies share them until one is changed.
+/// The fragments in another one. Copies share them until one is changed. Most
+/// fragments are text and have none, which takes no memory.
+#[derive(Clone, Debug, Default)]
+pub struct Fragments(Option<Rc<Inside>>);
+
 #[derive(Clone, Debug)]
-pub struct Fragments {
-    list: Rc<Vec<Fragment>>,
+struct Inside {
+    list: Vec<Fragment>,
+    summary: Summary,
+}
+
+/// What is known about fragments without looking at each.
+#[derive(Clone, Debug)]
+pub struct Summary {
     /// Whether there are placeholders anywhere inside.
     pub(crate) is_open: bool,
     /// Whether everything inside is where it seems, without any clips,
@@ -141,64 +152,85 @@ pub struct Fragments {
     pub has_floats: bool,
     /// The same for what is positioned, or painted as a unit.
     pub has_layers: bool,
+    /// Whether any box inside has lines that are not horizontal.
+    pub(crate) has_turned: bool,
 }
 
-/// Edges around nothing.
-const NOTHING: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-
-impl Default for Fragments {
-    fn default() -> Self {
-        Self {
-            list: Rc::default(),
-            is_open: false,
-            is_simple: true,
-            reach: NOTHING,
-            has_blocks: false,
-            has_floats: false,
-            has_layers: false,
-        }
-    }
-}
+static NOTHING: Summary = Summary {
+    is_open: false,
+    is_simple: true,
+    // Edges around nothing.
+    reach: [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+    has_blocks: false,
+    has_floats: false,
+    has_layers: false,
+    has_turned: false,
+};
 
 impl Fragments {
+    pub fn summary(&self) -> &Summary {
+        self.0.as_ref().map_or(&NOTHING, |inside| &inside.summary)
+    }
+
     /// Changes them. All of them get copied if they are shared.
     pub(crate) fn edit<T>(&mut self, edit: impl FnOnce(&mut Vec<Fragment>) -> T) -> T {
-        let result = edit(Rc::make_mut(&mut self.list));
-        self.sum_up();
+        let Some(inside) = &mut self.0 else {
+            let mut list = Vec::new();
+            let result = edit(&mut list);
+            *self = list.into();
+            return result;
+        };
+        let inside = Rc::make_mut(inside);
+        let result = edit(&mut inside.list);
+        if inside.list.is_empty() {
+            self.0 = None;
+        } else {
+            inside.list.shrink_to_fit();
+            inside.summary = Summary::of(&inside.list);
+        }
         result
     }
 
     pub(crate) fn into_vec(self) -> Vec<Fragment> {
-        Rc::try_unwrap(self.list).unwrap_or_else(|list| list.to_vec())
+        let Some(inside) = self.0 else { return Vec::new() };
+        Rc::try_unwrap(inside).map_or_else(|inside| inside.list.clone(), |inside| inside.list)
     }
+}
 
-    fn sum_up(&mut self) {
-        (self.is_open, self.is_simple, self.reach) = (false, true, NOTHING);
-        (self.has_blocks, self.has_floats, self.has_layers) = (false, false, false);
-        for child in &*self.list {
-            let (rect, inside) = (child.rect, &child.children);
-            self.is_open |= inside.is_open || matches!(child.content, FragmentContent::OutOfFlow(_));
-            self.is_simple &= inside.is_simple && child.is_simple();
+impl Summary {
+    fn of(list: &[Fragment]) -> Self {
+        let mut all = NOTHING.clone();
+        for child in list {
+            let (rect, inside) = (child.rect, child.children.summary());
+            all.is_open |= inside.is_open || matches!(child.content, FragmentContent::OutOfFlow(_));
+            all.is_simple &= inside.is_simple && child.is_simple();
             let painted = child.painted();
-            self.has_blocks |= painted == Painted::Block;
-            self.has_floats |= inside.has_floats || painted == Painted::Float;
-            self.has_layers |= inside.has_layers || painted == Painted::Layer;
+            all.has_blocks |= painted == Painted::Block;
+            all.has_floats |= inside.has_floats || painted == Painted::Float;
+            all.has_layers |= inside.has_layers || painted == Painted::Layer;
+            all.has_turned |= inside.has_turned || child.is_turned();
             let [left, top, right, bottom] = inside.reach;
-            self.reach = [
-                self.reach[0].min(rect.x + left.min(0.0)),
-                self.reach[1].min(rect.y + top.min(0.0)),
-                self.reach[2].max(rect.x + rect.width.max(right)),
-                self.reach[3].max(rect.y + rect.height.max(bottom)),
+            all.reach = [
+                all.reach[0].min(rect.x + left.min(0.0)),
+                all.reach[1].min(rect.y + top.min(0.0)),
+                all.reach[2].max(rect.x + rect.width.max(right)),
+                all.reach[3].max(rect.y + rect.height.max(bottom)),
             ];
         }
+        all
     }
 }
 
 impl From<Vec<Fragment>> for Fragments {
-    fn from(list: Vec<Fragment>) -> Self {
-        let mut own = Self { list: list.into(), ..Self::default() };
-        own.sum_up();
-        own
+    fn from(mut list: Vec<Fragment>) -> Self {
+        if list.is_empty() {
+            return Self::default();
+        }
+        // These stay for as long as the page, and most are alone in a list that
+        // has room for four.
+        list.shrink_to_fit();
+        let summary = Summary::of(&list);
+        Self(Some(Rc::new(Inside { list, summary })))
     }
 }
 
@@ -206,7 +238,7 @@ impl std::ops::Deref for Fragments {
     type Target = [Fragment];
 
     fn deref(&self) -> &[Fragment] {
-        &self.list
+        self.0.as_ref().map_or(&[], |inside| &inside.list)
     }
 }
 
@@ -215,7 +247,7 @@ impl<'a> IntoIterator for &'a Fragments {
     type IntoIter = std::slice::Iter<'a, Fragment>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.list.iter()
+        self.iter()
     }
 }
 
@@ -236,7 +268,7 @@ pub struct Fragment {
     pub content: FragmentContent,
     pub children: Fragments,
     /// Set if this is just a piece of a box, or the box goes on elsewhere.
-    pub cut: Option<Cut>,
+    pub cut: Option<Box<Cut>>,
     pub(crate) breaking: Option<Box<Breaking>>,
     /// Set for boxes that scroll, and for some of those that stick.
     pub scrolling: Option<Box<Scrolling>>,
@@ -289,6 +321,11 @@ impl Fragment {
             Some(breaking) => breaking.moved = by,
             None => self.shift(by),
         }
+    }
+
+    /// Whether what is right inside sees the page turned.
+    pub(crate) fn is_turned(&self) -> bool {
+        self.style.writing.is_vertical() || self.style.upright.is_some()
     }
 
     /// Whether its content is where it seems, and it goes along with what is
@@ -371,7 +408,7 @@ impl Fragment {
         if self.style.writing.is_vertical() {
             sides = turn(sides, self.style.writing, WritingMode::HorizontalTb);
         }
-        if let Some(Cut { whole, at: [x, y] }) = &self.cut {
+        if let Some(Cut { whole, at: [x, y] }) = self.cut.as_deref() {
             sides.left &= *x <= 0.0;
             sides.top &= *y <= 0.0;
             sides.right &= x + self.rect.width >= whole.rect.width - 0.01;

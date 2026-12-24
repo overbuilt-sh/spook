@@ -1350,10 +1350,10 @@ fn floats_move_to_another_column_alone() {
 fn plain_content_is_simple() {
     let (_, tree) = run("", "<p>one <b>two</b></p><p>three<p><p></p>");
     let root = tree.root.unwrap();
-    assert!(root.children.is_simple);
-    assert_eq!(root.children.reach[3], 40.0);
+    assert!(root.children.summary().is_simple);
+    assert_eq!(root.children.summary().reach[3], 40.0);
     let (_, tree) = run("", "<p>one <i style='display: inline-block; transform: scale(2)'>two</i></p>");
-    assert!(!tree.root.unwrap().children.is_simple);
+    assert!(!tree.root.unwrap().children.summary().is_simple);
 }
 
 #[test]
@@ -1555,4 +1555,10 @@ fn floats_after_a_line_go_to_the_next_page() {
         let html = format!("<br><div id=t></div><div id=t class={class}></div><div id=t></div>");
         assert_eq!(paged(css, &html, "t"), expected, "{class}");
     }
+}
+
+/// Long pages have many of these. One more field should be worth it.
+#[test]
+fn fragments_are_small() {
+    assert!(size_of::<Fragment>() <= 144, "{}", size_of::<Fragment>());
 }

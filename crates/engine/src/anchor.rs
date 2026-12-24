@@ -125,9 +125,9 @@ fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path
             left < seen[2] && right > seen[0] && top < seen[3] && bottom > seen[1]
         };
         // What sticks out of a box can be seen without it.
-        let inside = child.children.reach;
+        let inside = child.children.summary().reach;
         let reaches = !child.children.is_empty()
-            && (!child.children.is_simple
+            && (!child.children.summary().is_simple
                 || is_seen([rect.x + inside[0], rect.y + inside[1], rect.x + inside[2], rect.y + inside[3]]));
         let is_shown = is_seen([left, top, right, bottom]);
         if !is_shown && !reaches {

@@ -322,9 +322,9 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        let is_simple = fragment.children.is_simple;
+        let is_simple = fragment.children.summary().is_simple;
         if is_simple {
-            let [left, top, right, bottom] = fragment.children.reach;
+            let [left, top, right, bottom] = fragment.children.summary().reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
         }
         for child in fragment.children.iter().filter(|_| !is_simple) {
