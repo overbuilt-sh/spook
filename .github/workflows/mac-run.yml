@@ -1,0 +1,70 @@
+name: Mac run
+
+# Started by hand, to run one of the scripts in benchmarks/mac on a Mac:
+#
+#   gh workflow run mac-run.yml --ref <branch> -f script=scrolling.sh
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: The name of a file in benchmarks/mac
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Named, so that a script that fails is not hidden by `tee`.
+    shell: bash
+
+concurrency:
+  group: mac-run-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Has the name of the job in mac-app.yml, as that is part of the cache's key.
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Find the script
+        id: find
+        env:
+          SCRIPT: ${{ inputs.script }}
+        run: |
+          # What was typed is only compared, and never run or used as a path.
+          for file in benchmarks/mac/*.sh; do
+            if [ "${file##*/}" = "$SCRIPT" ]; then
+              echo "file=$file" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No such script. There are:"
+          ls benchmarks/mac
+          exit 1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      # Apart, as in mac-app.yml, so that both use the same parts of the cache.
+      - run: cargo build --release --locked -p spook-browser
+      - run: cargo build --release --locked -p spook-headless
+      - name: Run it
+        env:
+          FILE: ${{ steps.find.outputs.file }}
+        run: |
+          mkdir out
+          git rev-parse HEAD > out/commit.txt
+          { sw_vers; sysctl hw.model hw.ncpu hw.memsize; system_profiler SPDisplaysDataType; } > out/mac.txt
+          OUT="$PWD/out" bash "$FILE" 2>&1 | tee out/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.find.outcome == 'success'
+        with:
+          name: mac-run-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+          retention-days: 7

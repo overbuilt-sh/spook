@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scrolling</title>
+<!-- A long page that scrolls itself, a step for each frame. `scrolling.py` measures it. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; background: linear-gradient(#fdf4ff, #eef6ff); }
+  header { position: sticky; top: 0; padding: 14px 24px; background: #ffffffb0; backdrop-filter: blur(16px); }
+  article { margin: 24px auto; max-width: 760px; padding: 20px 24px; background: #fff; border-radius: 14px;
+    box-shadow: 0 8px 28px #0003; }
+</style>
+<header>Scrolling</header>
+<script>
+  const words = "a page that is long enough to scroll for a while and has text shadows and round corners".split(" ");
+  let html = "";
+  for (let index = 0; index < 400; index++) {
+    const text = Array.from({ length: 70 }, (_, at) => words[(index * 7 + at * 5) % words.length]).join(" ");
+    html += `<article><h2>Part ${index}</h2><p>${text}.</p></article>`;
+  }
+  document.body.insertAdjacentHTML("beforeend", html);
+  let step = 24;
+  const scroll = () => {
+    const before = scrollY;
+    scrollBy(0, step);
+    if (scrollY === before) step = -step;
+    requestAnimationFrame(scroll);
+  };
+  requestAnimationFrame(scroll);
+</script>

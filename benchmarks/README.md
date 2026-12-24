@@ -43,6 +43,21 @@ compare those with Helium first, as **a suite that does not do its work must not
 benchmark while it runs, and `WATCHED=1` tells about errors in the pages of the suites. `--suites`, `--iterations` and
 `--browsers` make it shorter; `helium-interpreter` is Helium without machine code.
 
+## Scrolling
+
+    python3 benchmarks/scrolling.py target/release/spook-browser
+
+compares frames with and without the graphics card, in a window with a long page
+that scrolls itself.
+
+## On a Mac
+
+`gh workflow run mac-run.yml --ref <branch> -f script=scrolling.sh` builds the
+branch on one of GitHub's Macs and runs that script from [mac/](mac). Scripts
+start at the top of the repository, and what they write to `$OUT` can be
+downloaded for a week. These Macs are virtual, so their times are only good for
+comparisons with each other.
+
 ## How it works
 
 - `replay/` is a server that answers for every host, with a certificate authority that only the browsers on that machine
