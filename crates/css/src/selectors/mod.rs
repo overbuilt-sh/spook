@@ -172,7 +172,16 @@ pub enum Reach {
     /// What is in a slot: <https://drafts.csswg.org/css-scoping/#slotted-pseudo>
     Slotted(SelectorList),
     /// <https://drafts.csswg.org/css-shadow-parts/#part>
-    Part { names: Vec<String>, state: Vec<PseudoClass> },
+    Part {
+        names: Vec<String>,
+        state: Vec<PseudoClass>,
+    },
+    ViewTransition {
+        kind: String,
+        name: Option<String>,
+        classes: Vec<String>,
+        only_child: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +236,10 @@ impl Compound {
         let (inside, state) = match self.reach.as_deref() {
             Some(Reach::Slotted(list)) => (list.max_specificity().plus(Specificity(0, 0, 1)), [].as_slice()),
             Some(Reach::Part { state, .. }) => (Specificity(0, 0, 1), state.as_slice()),
+            Some(Reach::ViewTransition { kind, name, classes, only_child }) => {
+                let named = kind == "view-transition" || name.is_some() || !classes.is_empty();
+                (Specificity(0, u32::from(*only_child), u32::from(named)), [].as_slice())
+            }
             None => (Specificity::default(), [].as_slice()),
         };
         self.pseudo_classes.iter().chain(state).fold(simple.plus(inside), |sum, pseudo| {

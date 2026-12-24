@@ -205,7 +205,9 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
                         return None;
                     }
                 } else if let Some(element) = parse_pseudo_element(cursor)? {
-                    if compound.pseudo_element.replace(element).is_some() {
+                    if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. }))
+                        || compound.pseudo_element.replace(element).is_some()
+                    {
                         return None;
                     }
                 } else {
@@ -213,6 +215,11 @@ fn parse_compound(cursor: &mut Cursor, place: Place) -> Option<Compound> {
                     let reach = compound.reach.as_deref_mut().filter(|_| compound.pseudo_element.is_none());
                     match reach {
                         Some(Reach::Part { state, .. }) if is_about_itself(&pseudo) => state.push(pseudo),
+                        Some(Reach::ViewTransition { only_child, .. })
+                            if matches!(pseudo, PseudoClass::OnlyChild) =>
+                        {
+                            *only_child = true;
+                        }
                         Some(_) => return None,
                         None => compound.pseudo_classes.push(pseudo),
                     }
@@ -287,10 +294,25 @@ fn parse_reach(cursor: &mut Cursor, place: Place) -> Option<Option<Reach>> {
     if !ahead.eat(&Token::Colon) {
         return Some(None);
     }
-    let Some(Token::Function(name)) = ahead.next() else { return Some(None) };
+    let token = ahead.next();
+    if matches!(token, Some(Token::Ident(name)) if name.eq_ignore_ascii_case("view-transition")) {
+        *cursor = ahead;
+        return Some(Some(Reach::ViewTransition {
+            kind: "view-transition".into(),
+            name: None,
+            classes: Vec::new(),
+            only_child: false,
+        }));
+    }
+    let Some(Token::Function(name)) = token else { return Some(None) };
     let mut body = ahead.block(&Token::CloseParen);
     let reach = match name.to_ascii_lowercase().as_str() {
         "slotted" => Reach::Slotted(parse_one_compound(body, place.inside()?)?),
+        "view-transition-group"
+        | "view-transition-group-children"
+        | "view-transition-image-pair"
+        | "view-transition-old"
+        | "view-transition-new" => transition_selector(name.to_ascii_lowercase(), body)?,
         "part" => {
             let mut names = Vec::new();
             body.trim();
@@ -335,7 +357,6 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             | "spelling-error"
             | "grammar-error"
             | "details-content"
-            | "view-transition"
                 if double =>
             {
                 PseudoElement::Other
@@ -344,17 +365,9 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             _ => return if double { None } else { Some(None) },
         },
         Token::Function(name) if double => {
-            let body = ahead.block(&Token::CloseParen);
+            ahead.block(&Token::CloseParen);
             match name.to_ascii_lowercase().as_str() {
                 "highlight" | "cue" => PseudoElement::Other,
-                "view-transition-group"
-                | "view-transition-group-children"
-                | "view-transition-image-pair"
-                | "view-transition-old"
-                | "view-transition-new" => {
-                    transition_selector(body)?;
-                    PseudoElement::Other
-                }
                 _ => return None,
             }
         }
@@ -364,28 +377,35 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
     Some(Some(element))
 }
 
-fn transition_selector(mut body: Cursor) -> Option<()> {
-    fn ident(cursor: &mut Cursor) -> Option<()> {
+fn transition_selector(kind: String, mut body: Cursor) -> Option<Reach> {
+    fn ident(cursor: &mut Cursor) -> Option<String> {
         let Token::Ident(name) = cursor.next()? else { return None };
         (!matches!(
             name.to_ascii_lowercase().as_str(),
             "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
         ))
-        .then_some(())
+        .then(|| name.clone())
     }
 
     body.trim();
-    if !body.eat(&Token::Delim('*')) && !matches!(body.peek(), Some(Token::Delim('.'))) {
-        ident(&mut body)?;
-    }
+    let name = if body.eat(&Token::Delim('*')) || matches!(body.peek(), Some(Token::Delim('.'))) {
+        None
+    } else {
+        Some(ident(&mut body)?)
+    };
+    let mut classes = Vec::new();
     while body.eat(&Token::Delim('.')) {
-        ident(&mut body)?;
+        classes.push(ident(&mut body)?);
     }
-    body.is_empty().then_some(())
+    body.is_empty().then_some(Reach::ViewTransition { kind, name, classes, only_child: false })
 }
 
 #[test]
 fn view_transition_selectors() {
+    let specificity = |css| parse_selector_list(css).unwrap().0[0].specificity;
+    assert_eq!(specificity("::view-transition-old(*)"), specificity("*"));
+    assert_eq!(specificity("::view-transition-new(.card)"), specificity("p"));
+    assert_eq!(specificity("::view-transition-old(hero):only-child"), specificity("p:only-child"));
     for arg in ["*", " root ", ".card", "*.card.large", "name.card"] {
         assert!(parse_selector_list(&format!("::view-transition-old({arg})")).is_some());
     }

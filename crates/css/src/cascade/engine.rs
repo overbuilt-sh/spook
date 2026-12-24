@@ -263,6 +263,7 @@ impl Scope {
         match subject.reach.as_deref() {
             Some(Reach::Slotted(_)) => return self.slotted.push(index),
             Some(Reach::Part { .. }) => return self.parts.push(index),
+            Some(Reach::ViewTransition { .. }) => return,
             None => {}
         }
         if subject.names_host() {
