@@ -11,6 +11,7 @@ mod mathml;
 mod mix;
 mod pages;
 mod presentation;
+mod rollback;
 mod styles;
 mod zoom;
 
