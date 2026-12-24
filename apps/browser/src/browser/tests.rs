@@ -1,4 +1,5 @@
 use super::*;
+use crate::pages::services;
 use crate::powers::Power;
 use crate::search::Engine;
 use crate::session::{SavedWindow, Session};
@@ -14,7 +15,7 @@ const BAR: TitleBar = TitleBar { height: 46.0, inset: 90.0 };
 const LIMIT: Duration = Duration::from_secs(20);
 
 fn shared() -> Rc<Shared> {
-    Shared::new(Pages::start(Arc::new(|| {}), None, None).unwrap(), Store::default())
+    Shared::new(Pages::start(Arc::new(|| {}), services(None), None).unwrap(), Store::default())
 }
 
 fn browser_of(shared: &Rc<Shared>, is_private: bool) -> Browser {
@@ -1284,7 +1285,7 @@ fn private_windows_leave_nothing_on_disk() {
         };
     </script>";
     let directory = std::path::PathBuf::from(page("profile/file", "")).parent().unwrap().to_owned();
-    let pages = Pages::start(Arc::new(|| {}), Some(directory.clone()), None).unwrap();
+    let pages = Pages::start(Arc::new(|| {}), services(Some(&directory)), None).unwrap();
     let shared = Shared::new(pages, Store::default());
     let url = server(|_| answer("200 OK", TEXT));
     let mut usual = browser_with(shared.clone());
@@ -1863,8 +1864,17 @@ fn what_a_page_opens_stays_in_its_space() {
 
 /// A profile that was made up, with what is in it.
 fn start_with(directory: &std::path::Path) -> Rc<Shared> {
-    let pages = Pages::start(Arc::new(|| {}), Some(directory.to_owned()), None).unwrap();
-    assert!(pages.keeps_data);
+    // Other tests start processes, which have all open files for a moment.
+    let end = Instant::now() + LIMIT;
+    let services = loop {
+        let services = services(Some(directory));
+        if services.browser.keeps_data() {
+            break services;
+        }
+        assert!(Instant::now() < end, "something still uses it");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let pages = Pages::start(Arc::new(|| {}), services, None).unwrap();
     Shared::new(pages, Store::new(Some(directory.to_owned())))
 }
 

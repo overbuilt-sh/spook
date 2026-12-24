@@ -85,8 +85,12 @@ reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cm
 | `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |
 | `compositor` | Windows put together from pictures, with the graphics card or without | |
 | `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` and `compositor` |
+| `ipc` | Messages, open files and memory between processes | |
+| `remote` | The network, cookies and stored data for pages in another process | `ipc`, `engine` |
+| `sandbox` | Takes a process everything that it does not need | |
 
-`apps/` may only use `engine`, `pdf` and `compositor`. Each crate lists what it does not support yet at the top of its `lib.rs`.
+`apps/` may only use `engine`, `pdf`, `compositor` and those below it. Pages run in a process of their own, see
+[why and how](docs/decisions/0015-process-isolation.md). Each crate lists what it does not support yet at the top of its `lib.rs`.
 
 The browser keeps cookies and site data in the system's directory for application data, such as
 `~/Library/Application Support/Spook` on macOS. `SPOOK_PROFILE` names another directory.

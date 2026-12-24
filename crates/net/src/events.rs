@@ -4,9 +4,10 @@
 
 use crate::client::Content;
 use crate::{CacheMode, Client, Error, Load, Loading, Request, Response};
+use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 /// How long to wait before asking again, unless the server says otherwise.
 const PAUSE: Duration = Duration::from_secs(3);
@@ -37,7 +38,17 @@ pub struct StreamMessage {
     pub id: String,
     /// Where it came from, after redirects.
     pub origin: String,
-    _room: Option<OwnedSemaphorePermit>,
+    _room: Room,
+}
+
+/// What makes room for more once it is dropped.
+type Room = Option<Box<dyn Any + Send>>;
+
+impl StreamMessage {
+    /// One from elsewhere, where they hear of it when `room` is dropped.
+    pub fn new([kind, data, id, origin]: [String; 4], room: impl Any + Send) -> Self {
+        Self { kind, data, id, origin, _room: Some(Box::new(room)) }
+    }
 }
 
 /// An open stream. Dropping this closes it.
@@ -114,7 +125,7 @@ async fn read(
         for Parsed { kind, data, id } in messages {
             let size = (data.len() / 1024 + 1).min(MAX_WAITING) as u32;
             let room = room.clone().acquire_many_owned(size).await.ok();
-            let message = StreamMessage { kind, data, id, origin: origin.to_owned(), _room: room };
+            let message = StreamMessage::new([kind, data, id, origin.to_owned()], room);
             tell(StreamNews::Message(message));
         }
         if !is_fine {

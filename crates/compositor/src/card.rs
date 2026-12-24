@@ -303,8 +303,9 @@ impl Canvas for Recording {
         let Some(held) = self.held.get_mut(&picture.id) else { return };
         held.is_used = true;
         if held.version != picture.version {
-            held.version = picture.version;
             let length = size.0 as usize * size.1 as usize * 4;
+            let Some(pixels) = picture.pixels.first(length) else { return };
+            held.version = picture.version;
             self.uploaded += length;
             let layout = wgpu::TexelCopyBufferLayout {
                 offset: 0,
@@ -312,8 +313,7 @@ impl Canvas for Recording {
                 rows_per_image: None,
             };
             let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
-            let pixels = &picture.pixels[..length];
-            card.queue.write_texture(held.texture.as_image_copy(), pixels, layout, extent);
+            card.queue.write_texture(held.texture.as_image_copy(), &pixels, layout, extent);
         }
         let group = held.group.clone();
         let (left, top) = (x.round().max(0.0), y.round().max(0.0));

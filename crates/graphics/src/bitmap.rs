@@ -49,8 +49,23 @@ impl Bitmap {
         let mut picture = DynamicImage::from_decoder(decoder).ok()?;
         picture.apply_orientation(orientation);
         let picture = picture.into_rgba8();
-        let size = IntSize::from_wh(picture.width(), picture.height())?;
-        let mut pixels = picture.into_raw();
+        let (width, height) = (picture.width(), picture.height());
+        let back = match orientation {
+            Orientation::Rotate90 => Orientation::Rotate270,
+            Orientation::Rotate270 => Orientation::Rotate90,
+            // The others undo themselves.
+            other => other,
+        };
+        Some(Self { back, ..Self::with_pixels(width, height, picture.into_raw())? })
+    }
+
+    /// The reverse of [`Bitmap::pixels`]. There is nothing if the size is wrong.
+    pub fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<Self> {
+        Self::with_pixels(width, height, pixels.to_vec()).filter(|_| width.max(height) <= MAX_SIDE)
+    }
+
+    fn with_pixels(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Self> {
+        let size = IntSize::from_wh(width, height)?;
         for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
             if alpha < 255 {
@@ -59,13 +74,12 @@ impl Bitmap {
                 }
             }
         }
-        let back = match orientation {
-            Orientation::Rotate90 => Orientation::Rotate270,
-            Orientation::Rotate270 => Orientation::Rotate90,
-            // The others undo themselves.
-            other => other,
-        };
-        Some(Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) })
+        Some(Self::of(Pixmap::from_vec(pixels, size)?))
+    }
+
+    /// Whether another one looks the same.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.full.width() == other.full.width() && self.full.data() == other.full.data()
     }
 
     pub(crate) fn of(picture: Pixmap) -> Self {

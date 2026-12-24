@@ -5,7 +5,7 @@ use spook_dom::{Document, Element};
 use spook_engine::accessibility::{Id, Mark};
 use spook_engine::{
     Clip, Cookie, Key, Modifiers, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit, Place, Scene,
-    Seeker, Sheet, TellPermit, Url, trust_only,
+    Seeker, Services, Sheet, TellPermit, Url, trust_only,
 };
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -30,6 +30,34 @@ pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
         println!("{}", test(&first, origin, &path?).unwrap_or_else(|| "error\t0\t0".into()));
     }
     Ok(())
+}
+
+/// A page that knows nothing of those before it.
+fn fresh(first: &Page) -> Page {
+    match std::env::var_os("SPOOK_APART") {
+        Some(_) => first.sibling_with(apart().expect("a channel")),
+        None => first.private_sibling(),
+    }
+}
+
+/// The network and stored data as pages in another process have them.
+#[cfg(unix)]
+fn apart() -> Result<Services, Box<dyn Error>> {
+    let services = Services::default();
+    // Tests look at cookies as only users can.
+    let browser = services.browser.clone();
+    let (own, other) = spook_ipc::Channel::pair()?;
+    std::thread::spawn(move || match spook_remote::serve(own, services, spook_remote::Rules::default()) {
+        spook_ipc::Error::Closed => {}
+        error => eprintln!("{error}"),
+    });
+    let far = spook_remote::connect(spook_ipc::Channel::from_handle(other)?, |_| ())?;
+    Ok(Services { browser, ..far })
+}
+
+#[cfg(not(unix))]
+fn apart() -> Result<Services, Box<dyn Error>> {
+    Err("there are no channels here yet".into())
 }
 
 fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
@@ -248,7 +276,7 @@ fn describe(cookie: &Cookie) -> String {
 fn harness(first: &Page, url: Url, document: &Document) -> Option<String> {
     let is_long = elements(document, "meta")
         .any(|meta| meta.attr("name") == Some("timeout") && meta.attr("content") == Some("long"));
-    let mut page = first.private_sibling();
+    let mut page = fresh(first);
     page.set_opens_windows(true);
     let mut around = Surroundings::new(&mut page);
     page.navigate(url);
@@ -346,7 +374,7 @@ fn draw(first: &Page, url: &Url, waits: bool, is_print: bool) -> Option<Option<V
     /// <https://web-platform-tests.org/writing-tests/reftests.html#controlling-when-comparison-occurs>
     const IS_WAITING: &str =
         "/(^|\\s)(reftest|test)-wait(\\s|$)/.test(document.documentElement?.getAttribute('class'))";
-    let mut page = first.private_sibling();
+    let mut page = fresh(first);
     page.navigate(url.clone());
     page.wait();
     if waits {

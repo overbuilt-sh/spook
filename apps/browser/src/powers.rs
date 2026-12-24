@@ -1,9 +1,11 @@
 //! What sites may only do if the user agrees, and what waits for that.
 
+use crate::pages::Whose;
+use serde::{Deserialize, Serialize};
 use spook_engine::{Permission, Permit, Tell, TellPermit, Url};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Power {
     Clipboard,
     Location,
@@ -54,6 +56,42 @@ impl From<Permission> for Power {
         match permission {
             Permission::Location => Self::Location,
             Permission::Notifications => Self::Notifications,
+        }
+    }
+}
+
+/// What pages of a process may do. The browser goes by its own, as a page may
+/// have changed the other one.
+#[derive(Default)]
+pub struct Agreed {
+    /// What the system can do for a page.
+    can: Vec<Permission>,
+    said: HashMap<Whose, Said>,
+}
+
+impl Agreed {
+    pub fn new(can: Vec<Permission>) -> Self {
+        Self { can, said: HashMap::new() }
+    }
+
+    pub fn note(&mut self, whose: Whose, said: Said) {
+        self.said.insert(whose, said);
+    }
+
+    /// What the system cannot do is not asked about.
+    pub fn permit(&self, whose: Whose, permission: Permission, url: &Url) -> Permit {
+        let power = Power::from(permission);
+        // The answer is only kept for sites that can be told apart.
+        let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
+        // The system would write down what notifications of private windows say.
+        let is_kept = whose == Whose::Private && permission == Permission::Notifications;
+        if !self.can.contains(&permission) || !is_known || is_kept {
+            return Permit::Denied;
+        }
+        match self.said.get(&whose).and_then(|said| power.of(said, url)) {
+            Some(true) => Permit::Granted,
+            Some(false) => Permit::Denied,
+            None => Permit::Ask,
         }
     }
 }

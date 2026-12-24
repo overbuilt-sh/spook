@@ -247,6 +247,27 @@ fn workers_hear_nothing_of_what_was_before_they_asked() {
     assert_eq!(log, "50 false");
 }
 
+/// Nothing else goes on in between, so the page would seem to be done.
+#[test]
+fn pages_are_not_done_while_workers_ask_for_cookies() {
+    let worker = "onmessage = async e => {
+            await registration.cookies.subscribe([{}]);
+            for (let n = 0; n < 20; n++) {
+                const heard = new Promise(done => oncookiechange = done);
+                await cookieStore.set('cookie', n);
+                await heard;
+            }
+            e.source.postMessage('all');
+        }";
+    let mut page = page(&[("sw.js", worker)]);
+    let log = run(
+        &mut page,
+        "const own = await sw.register('sw.js'); await until(own.installing, 'activated');
+         const answer = heard(); own.active.postMessage(0); console.log((await answer).data)",
+    );
+    assert_eq!(log, "all");
+}
+
 #[test]
 fn workers_hear_of_cookies_but_not_of_secret_ones() {
     let worker = "const seen = [];

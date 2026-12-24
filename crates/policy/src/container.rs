@@ -421,6 +421,20 @@ impl Policies {
         std::mem::take(&mut *lock(&self.reports))
     }
 
+    /// What was not allowed since the last time, to tell whoever has the original
+    /// of this copy with [`Policies::note`].
+    pub fn noted(&self) -> Option<(Vec<Violation>, Vec<Report>)> {
+        let all = (self.violations(), self.reports());
+        (!all.0.is_empty() || !all.1.is_empty()).then_some(all)
+    }
+
+    /// Notes what a copy did not allow.
+    pub fn note(&self, (violations, reports): (Vec<Violation>, Vec<Report>)) {
+        let now = Instant::now();
+        lock(&self.violations).extend(violations.into_iter().map(|violation| (now, violation)));
+        self.report(reports);
+    }
+
     /// Whether something may be loaded even if it is not what it should be:
     /// <https://w3c.github.io/webappsec-subresource-integrity/#should-request-be-blocked-by-integrity-policy>
     pub fn allows_unchecked(&self, url: &Url, destination: Destination) -> bool {

@@ -12,7 +12,7 @@ use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value,
 use std::rc::Rc;
 
 /// A control wants files, which the host answers with [`give`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileRequest {
     pub node: NodeId,
     /// Extensions with a dot, and MIME types, in lower case.
@@ -21,10 +21,11 @@ pub struct FileRequest {
 }
 
 /// A file from the user's disk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChosenFile {
     pub name: String,
     pub kind: String,
+    #[serde(with = "spook_net::wire::vec")]
     pub bytes: Vec<u8>,
     /// In milliseconds since 1970.
     pub modified: f64,

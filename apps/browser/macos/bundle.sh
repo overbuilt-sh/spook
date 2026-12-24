@@ -22,7 +22,8 @@ plutil -insert SpookCommit -string "$(git rev-parse HEAD)" "$app/Contents/Info.p
 iconutil -c icns -o "$app/Contents/Resources/Spook.icns" "$icons"
 rm -r "$icons"
 plutil -lint -s "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+# With the hardened runtime, pages cannot make new code.
+codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
 
 echo "$app"

@@ -54,21 +54,21 @@ impl Canvas for Software {
         if count == 0 || !picture.is_whole() {
             return;
         }
-        for (row, from) in from.as_chunks::<4>().0.chunks_exact(stride).take(height).enumerate() {
-            if top + row >= self.height {
-                break;
-            }
+        let mut line = vec![[0; 4]; width];
+        for row in 0..height.min(self.height.saturating_sub(top)) {
             let to = &mut self.row(top + row)[left..left + count];
-            let from = &from[..width];
             let from_edge = (row as f32 + 0.5, (height - row) as f32 - 0.5);
             let is_round = from_edge.0 < corners.top || from_edge.1 < corners.bottom;
             if !is_round {
-                to.copy_from_slice(&from[..count]);
+                from.read(row * stride * 4, to.as_flattened_mut());
                 continue;
+            }
+            if !from.read(row * stride * 4, line.as_flattened_mut()) {
+                return;
             }
             let radius = if from_edge.0 < corners.top { corners.top } else { corners.bottom };
             let rise = radius - from_edge.0.min(from_edge.1);
-            for (column, (to, from)) in to.iter_mut().zip(from).enumerate() {
+            for (column, (to, from)) in to.iter_mut().zip(&line).enumerate() {
                 let side = (column as f32 + 0.5).min(width as f32 - column as f32 - 0.5);
                 let out = if side < radius { (radius - side).hypot(rise) - radius } else { -1.0 };
                 blend(to, *from, (0.5 - out).clamp(0.0, 1.0));
@@ -159,7 +159,7 @@ mod tests {
     fn pictures_are_cut_to_the_canvas_and_rounded() {
         let mut canvas = Software::default();
         canvas.start((8, 8));
-        let picture = Picture { id: 1, version: 1, size: (6, 6), pixels: &[255; 6 * 6 * 4] };
+        let picture = Picture { id: 1, version: 1, size: (6, 6), pixels: &vec![255; 6 * 6 * 4] };
         canvas.put(picture, [4.0, 4.0], (6, 6), Corners::all(3.0));
         let at = |x: usize, y: usize| canvas.pixels()[(y * 8 + x) * 4];
         assert_eq!((at(3, 3), at(7, 7)), (0, 255));

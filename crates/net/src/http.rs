@@ -201,7 +201,12 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             response.redirected |= count > 0;
             response.before = before;
             response.referrer.clone_from(&request.referrer);
-            response.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
+            // Cookies are kept by now, and nobody else has to know them.
+            for headers in
+                response.before.iter_mut().map(|(_, headers)| headers).chain([&mut response.headers])
+            {
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
+            }
             if is_made {
                 if is_redirect && request.redirect == Redirect::Manual {
                     response.kind = ResponseKind::OpaqueRedirect;

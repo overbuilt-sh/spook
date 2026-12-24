@@ -18,6 +18,7 @@ mod painter;
 mod platform;
 mod powers;
 mod printing;
+mod process;
 mod search;
 mod session;
 mod settings;
@@ -32,6 +33,7 @@ use app::{App, Wake};
 use browser::Shared;
 use instance::Offer;
 use pages::{Pages, Waker};
+use spook_engine::Services;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -49,32 +51,33 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// How long to try to give addresses to a browser that has the profile.
 const PATIENCE: Duration = Duration::from_secs(15);
 
-/// Starts the engine, or returns nothing if another browser has the profile and
+/// Opens the profile, or returns nothing if another browser has the profile and
 /// took the addresses.
-fn start(
-    wake: &Waker,
-    profile: Option<&Path>,
-    addresses: &[String],
-) -> Result<Option<Pages>, Box<dyn Error>> {
+fn open(profile: Option<&Path>, addresses: &[String]) -> Result<Option<Services>, Box<dyn Error>> {
     let end = Instant::now() + PATIENCE;
     let offer = profile.map(|profile| Offer::new(profile, addresses)).transpose()?;
     loop {
-        let pages = Pages::start(wake.clone(), profile.map(Path::to_owned), Some(sound::speakers()))?;
-        let Some(offer) = offer.as_ref().filter(|_| !pages.keeps_data) else { return Ok(Some(pages)) };
+        let services = pages::services(profile);
+        let keeps_data = services.browser.keeps_data();
+        let Some(offer) = offer.as_ref().filter(|_| !keeps_data) else { return Ok(Some(services)) };
         if offer.make() {
             return Ok(None);
         }
         if Instant::now() > end {
             eprintln!("the profile is in use, so this window will be forgotten");
-            return Ok(Some(pages));
+            return Ok(Some(services));
         }
         // The other one may be about to start, or to end and leave the profile.
-        drop(pages);
+        drop(services);
         std::thread::sleep(Duration::from_millis(200));
     }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // The browser starts this program again for its pages.
+    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
+        return process::main();
+    }
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
@@ -95,7 +98,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-'));
     let addresses: Vec<String> = addresses.map(instance::complete).collect();
-    let Some(pages) = start(&wake, profile.as_deref(), &addresses)? else { return Ok(()) };
+    let Some(services) = open(profile.as_deref(), &addresses)? else { return Ok(()) };
+    let pages = Pages::start(wake, services, Some(sound::speakers()))?;
     if let Some(profile) = profile.as_deref().filter(|_| pages.keeps_data) {
         let proxy = event_loop.create_proxy();
         // If the event loop is gone, whoever waits for an answer notices.

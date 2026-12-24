@@ -35,7 +35,7 @@ mod types;
 pub mod wire;
 
 pub use client::{Client, Event, Loading};
-pub use control::{Control, Controller, Reply, Writer};
+pub use control::{Control, Controller, Reply, Said, Writer, relay};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
 pub use data::{base64 as from_base64, fetch as read_data};

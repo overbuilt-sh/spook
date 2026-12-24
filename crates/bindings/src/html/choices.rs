@@ -11,7 +11,7 @@ use spook_js::Vm;
 use std::rc::Rc;
 
 /// An entry in the list of a `<select>`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Choice {
     /// The name of the options that follow.
     Group(String),
@@ -25,7 +25,7 @@ pub enum Choice {
 
 /// A `<select>` wants its options to be shown, and the host answers with
 /// [`pick`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChoiceRequest {
     pub node: NodeId,
     /// Where it is in the window: left, top, width and height.

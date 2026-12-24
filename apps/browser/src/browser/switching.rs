@@ -166,7 +166,7 @@ impl Browser {
             News::Wants(_, power, site, reply) => {
                 let known = power.of(&space.sites.borrow().permissions, &site);
                 match reply {
-                    Reply::Permit(tell) if known == Some(true) => self.send(Order::Grant(tell)),
+                    Reply::Permit(tell) if known == Some(true) => tell(spook_engine::Permit::Granted),
                     // Nobody would know who asks, or who reads the clipboard.
                     reply => reply.refuse(power, known == Some(false)),
                 }

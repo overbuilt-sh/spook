@@ -268,6 +268,13 @@ impl Tree {
         self.nodes.retain(|id, _| seen.contains(id));
     }
 
+    /// Leaves out documents in this one that something else says are elsewhere.
+    pub fn keep_documents(&mut self, mut keep: impl FnMut(Id) -> bool) {
+        for details in self.nodes.values_mut().filter_map(|node| node.details.as_mut()) {
+            details.document = details.document.filter(|document| keep(*document));
+        }
+    }
+
     /// The tree as text, for tests and those who look for mistakes.
     pub fn describe(&self) -> String {
         let mut text = String::new();

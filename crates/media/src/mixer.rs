@@ -16,6 +16,11 @@ pub trait Source: Send + Sync {
     /// The thread of the sound card calls this and must never wait: do not
     /// allocate, make the sound elsewhere, and hold locks only for a moment.
     fn mix_into(&self, out: &mut [Moment], heard: Instant);
+
+    /// Whether nothing comes any more.
+    fn is_over(&self) -> bool {
+        false
+    }
 }
 
 /// A sound for whoever has a sound card, such as that of a player.
@@ -67,7 +72,7 @@ impl Mixer {
     /// Whether nothing plays.
     pub fn is_silent(&self) -> bool {
         let mut sounds = lock(&self.sounds);
-        sounds.retain(|sound| sound.strong_count() > 0);
+        sounds.retain(|sound| sound.upgrade().is_some_and(|sound| !sound.is_over()));
         sounds.is_empty()
     }
 

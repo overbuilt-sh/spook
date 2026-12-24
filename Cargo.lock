@@ -1061,6 +1061,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2049,6 +2069,17 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -3618,6 +3649,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3959,6 +3999,7 @@ dependencies = [
  "getrandom 0.4.4",
  "indexmap",
  "rustix 1.1.7",
+ "serde",
  "sha1",
  "spook-animation",
  "spook-crypto",
@@ -4003,8 +4044,12 @@ dependencies = [
  "softbuffer",
  "spook-compositor",
  "spook-engine",
+ "spook-ipc",
  "spook-pdf",
+ "spook-remote",
+ "spook-sandbox",
  "sys-locale",
+ "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "winit",
  "zbus",
@@ -4048,6 +4093,7 @@ dependencies = [
 name = "spook-css"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "spook-dom",
  "spook-html",
 ]
@@ -4064,6 +4110,7 @@ name = "spook-dom"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "serde",
 ]
 
 [[package]]
@@ -4080,6 +4127,7 @@ dependencies = [
  "png 0.18.1",
  "rcgen",
  "rustls",
+ "serde",
  "serde_json",
  "socket2",
  "spook-accessibility",
@@ -4091,10 +4139,12 @@ dependencies = [
  "spook-encoding",
  "spook-graphics",
  "spook-html",
+ "spook-ipc",
  "spook-js",
  "spook-layout",
  "spook-media",
  "spook-net",
+ "spook-remote",
  "spook-storage",
  "spook-svg",
  "spook-text",
@@ -4240,6 +4290,28 @@ dependencies = [
  "serde",
  "sha2",
  "url",
+]
+
+[[package]]
+name = "spook-remote"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spook-engine",
+ "spook-ipc",
+ "spook-net",
+ "spook-storage",
+]
+
+[[package]]
+name = "spook-sandbox"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "memmap2",
+ "rustix 1.1.7",
+ "seccompiler",
 ]
 
 [[package]]
@@ -4428,6 +4500,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tikv-jemalloc-ctl"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5b50d3cfa5fa92c25ad5eb648d3a05163042e2289c7119b866e729aa3926bc4"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

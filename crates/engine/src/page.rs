@@ -1,4 +1,5 @@
 mod asks;
+mod borders;
 mod find;
 mod host;
 mod kept;
@@ -8,6 +9,8 @@ mod tabs;
 
 pub use accessible::ReadFrom;
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
+use borders::Way;
+pub use borders::{Borders, Departure, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 use kept::{Remains, Shelf};
@@ -105,6 +108,9 @@ pub struct Page {
     next_id: u64,
     current: usize,
     loading: Option<Navigation>,
+    borders: Borders,
+    /// Where the page wants to go beyond these.
+    departure: Option<Departure>,
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
     printing: Option<Printing>,
@@ -201,7 +207,7 @@ struct Navigation {
     result: Receiver<Found>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NavigationKind {
     New,
     Replace,
@@ -251,6 +257,7 @@ impl Page {
     /// happens on its own, a second after a change at most.
     pub fn save(&self) {
         self.session.save(true);
+        self.session.stores.finish();
         self.session.services.browser.finish();
     }
 
@@ -311,6 +318,8 @@ impl Page {
             next_id: 1,
             current: 0,
             loading: None,
+            borders: Borders::default(),
+            departure: None,
             pointed: None,
             printing: None,
             printed: None,
@@ -332,16 +341,17 @@ impl Page {
 
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
-        self.apart(Services::default())
+        self.sibling_with(Services::default())
     }
 
     /// Like [`Page::sibling`], but with the cookies and stored data of another
     /// directory, see [`Page::with_profile`]. The directory must not be open yet.
     pub fn profile_sibling(&self, directory: &Path) -> std::io::Result<Self> {
-        Ok(self.apart(Services::with_profile(directory)?))
+        Ok(self.sibling_with(Services::with_profile(directory)?))
     }
 
-    fn apart(&self, services: Services) -> Self {
+    /// Like [`Page::sibling`], but with cookies and stored data from somewhere else.
+    pub fn sibling_with(&self, services: Services) -> Self {
         let Viewport { width, height, .. } = self.viewport;
         let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
@@ -358,6 +368,7 @@ impl Page {
         self.set_shows_scrollbars(other.shows_bars);
         self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
+        self.borders = other.borders;
         self.is_awaited = other.is_awaited.clone();
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
@@ -551,8 +562,15 @@ impl Page {
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
-        if !self.may_leave() {
+        let way = self.borders.at(&request, kind);
+        if way == Way::Closed || !self.may_leave() {
             return;
+        }
+        if way == Way::Out {
+            // Nobody waits for where it went before.
+            self.loading = None;
+            self.departure = Some(Departure { request: Box::new(request), kind });
+            return self.signal.wake();
         }
         request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.

@@ -11,6 +11,7 @@ pub use card::{Card, Recording};
 pub use screen::{Report, Screen};
 pub use software::Software;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// `[x, y, width, height]` in device pixels.
@@ -29,6 +30,36 @@ impl Corners {
     }
 }
 
+/// Bytes of pixels, wherever they are. Somebody else may still change them.
+pub trait Pixels {
+    /// How many there are.
+    fn count(&self) -> usize;
+
+    /// Copies those from one on. Returns whether they are there.
+    fn read(&self, at: usize, to: &mut [u8]) -> bool;
+
+    /// The first ones, if they are there.
+    fn first(&self, count: usize) -> Option<Cow<'_, [u8]>> {
+        let mut all = vec![0; count];
+        self.read(0, &mut all).then_some(all.into())
+    }
+}
+
+impl Pixels for Vec<u8> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn read(&self, at: usize, to: &mut [u8]) -> bool {
+        let from = at.checked_add(to.len()).and_then(|end| self.get(at..end));
+        from.map(|from| to.copy_from_slice(from)).is_some()
+    }
+
+    fn first(&self, count: usize) -> Option<Cow<'_, [u8]>> {
+        self.get(..count).map(Cow::Borrowed)
+    }
+}
+
 /// Pixels that somebody drew, as tightly packed RGBA without transparency.
 #[derive(Clone, Copy)]
 pub struct Picture<'a> {
@@ -37,14 +68,14 @@ pub struct Picture<'a> {
     /// Another number for each time that it was drawn again.
     pub version: u64,
     pub size: (u32, u32),
-    pub pixels: &'a [u8],
+    pub pixels: &'a dyn Pixels,
 }
 
 impl Picture<'_> {
     fn is_whole(&self) -> bool {
         let [width, height] = [self.size.0, self.size.1].map(|side| side as usize);
         let length = width.checked_mul(height).and_then(|count| count.checked_mul(4));
-        width > 0 && height > 0 && length.is_some_and(|length| length <= self.pixels.len())
+        width > 0 && height > 0 && length.is_some_and(|length| length <= self.pixels.count())
     }
 }
 

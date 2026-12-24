@@ -1,8 +1,10 @@
 # 15. A process for each site
 
-All pages run in one process today, and the pages of one tab with everything in them, whatever their origin, share one
+All pages run in one process, and the pages of one tab with everything in them, whatever their origin, share one
 JavaScript runtime. What keeps them apart are checks in our own code and safe Rust. This says how each site gets a
-process of its own that can do next to nothing by itself, and what has to change first. Nothing of it is built yet.
+process of its own that can do next to nothing by itself, and what has to change first. The first three of the
+steps below are done for macOS and Linux: pages are no longer in the browser's process, and have neither files nor
+connections of their own. Sites still share a process with each other.
 
 ## Why checks are not enough
 
@@ -50,17 +52,24 @@ the most important rule here, as a sandbox without it only protects files.
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| Main means | a Seatbelt profile that denies by default, applied by the process to itself | user, network and process namespaces with an empty root, and `seccomp` filters | AppContainer with the least privileges, a restricted token and a job object |
-| No generated code | hardened runtime without the JIT entitlement | `seccomp` on `mmap` and `mprotect` | arbitrary code guard |
+| Main means | a Seatbelt profile that denies by default | Landlock without any folder but those of fonts, and a `seccomp` filter that only knows some calls | AppContainer with the least privileges, a restricted token and a job object |
+| No generated code | the profile, and the hardened runtime without entitlements for it | `seccomp` on `mmap` and `mprotect` | arbitrary code guard |
 | No windows or drivers | no access to the window server and IOKit | no sockets to the display server | no `win32k` system calls |
-| If it is missing | does not happen | some distributions forbid namespaces: then Landlock and `seccomp` alone | does not happen |
+| If it is missing | does not happen | Linux before 5.13 does not have Landlock: pages do not open there | does not happen |
 
-- `sandbox_init` on macOS is marked as deprecated, but it is what other browsers use. App Sandbox is for whole
-  applications, and too coarse for this.
-- If the sandbox cannot be set up, the process has to stop. A page without one is only allowed with a flag for
-  developers, which the window shows all the time.
-- Processes apply the sandbox before they get any content. What they need from outside, such as fonts, is handed to
-  them as open files or shared memory.
+- On macOS, the browser starts the process with `sandbox-exec`, which comes with the system. Like the function
+  `sandbox_init` that other browsers call, it is marked as deprecated, but that one is C and would need `unsafe`. App
+  Sandbox is for whole applications, and too coarse for this.
+- `bundle.sh` signs the application for the hardened runtime. It must not have the entitlements `allow-jit`,
+  `allow-unsigned-executable-memory` or `disable-executable-page-protection`, as each would allow new code in the
+  processes of pages.
+- Namespaces on Linux would also hide that a file exists and how large it is, which Landlock does not. Some
+  distributions forbid them, and Rust has no safe way to enter one in a process that is running.
+- If the sandbox cannot be set up, the process has to stop. A page without one is only allowed with
+  `--no-sandbox`, for developers, which the window shows all the time.
+- Processes apply the sandbox before they get any content, and get nothing of the environment but where the home folder
+  is. They can read the folders of fonts, as handing over each font would make text wait. Everything else from outside
+  is given to them as open files or shared memory.
 
 ## What must change first
 
@@ -84,8 +93,8 @@ the most important rule here, as a sandbox without it only protects files.
    Response Blocking](https://github.com/annevk/orb), with pictures decoded somewhere else or at least recognized.
 6. **What crosses a border must not be trusted.** Messages need a format with limits and versions, and readers that
    are fuzzed. We have none.
-7. **`unsafe_code` is denied everywhere.** Sandboxes need system calls. They go into one small crate, `spook-sandbox`,
-   with an exception and comments for each use, like the one for macOS in the browser.
+7. **`unsafe_code` is denied everywhere.** Sandboxes need system calls. They are all in one small crate,
+   `spook-sandbox`, which gets by without an exception so far, thanks to `landlock` and `seccompiler`.
 
 ## Steps
 
@@ -113,6 +122,50 @@ files and the system of the user, is worth the most.
 
 A process for each tab is not a step. Tabs share `localStorage`, channels, shared workers and windows that know each
 other, so nearly all of the work would be that of step 5, and two tabs of one site would have to be together anyway.
+
+## How the process of the pages works
+
+The browser starts its own program again, with one end of a socket pair as its input. `apps/browser/src/process.rs` has
+both ends.
+
+- **`spook-ipc`** sends messages with limits and open files over such a pair, and has memory that both sides see and
+  neither can resize. Everything in it is safe Rust, with the system calls in `rustix` and `vm-memory`.
+- **`spook-remote`** is `Services` for pages in another process, with a channel of its own. The browser never waits for
+  a process that does not read, and whoever reads files and streams has to say so before more comes.
+- **What the user allowed is checked by the browser**, for each place that a page wants to know and each notification
+  that it wants to show. A page only hears of it to tell its scripts.
+- **What only the user may do cannot be said there**: cookies that scripts do not see, data of sites, and signing in.
+  Names and passwords go from the window to the network, and pages only hear that they can try again.
+- **The browser makes the memory for frames** and gives it away along with the size of a pane. The painter draws into
+  memory of its own and copies the result, as a slice that others may write to would not be safe. The window reads
+  from the shared memory directly.
+- **Whoever breaks the rules is ended.** That goes for messages that make no sense, numbers of others, sizes that do
+  not fit, or files that come too fast. Tabs then say that their page broke. A new process only starts when the user
+  loads one of them again, so a page that breaks each time does not do so forever.
+- **Times** are counted from the same moment in both processes.
+- **The browser plays the sound.** A process cannot reach the sound card. The browser asks it for the next moments
+  whenever the card needs more, 80 ms ahead, and says when they will be heard, as films go by that. More than it asked
+  for is against the rules.
+- **A process writes everything before it ends**, for which it has two seconds.
+
+Until there is a process per site, a page process can still act as any site with the same logins, and the part of the
+sandbox against new code is not verified on macOS 26 yet.
+
+A process never serves two logins, and never both files of the user and the web:
+
+- Every [space](0019-spaces.md) has a process of its own, and private windows have another, each with their own cookies
+  and stored data. Windows that a page opens stay with it. What the user allowed counts by the space that a tab was
+  opened in, also for private tabs, and a process only hears of the spaces that its tabs are from.
+- The files of a space are only deleted once its processes have ended.
+- **Files are only given to the process that shows files.** When a tab goes from a file to the web or back, the browser
+  takes it to the other process, along with its history and what a form sends. A process of the web that says it shows
+  a file is ended, unless that file was in the history that the browser gave it. Links from the web to files lead
+  nowhere.
+- What a file shows of the web in frames and scripts is in the process for files, so a page that somebody saved and
+  opens can get to other files if it breaks the engine. Stored data of such frames is apart from that of the web.
+
+`SPOOK_APART=1 sh tests/wpt/run.sh` runs Web Platform Tests with the network and stored data at the other end of such a
+channel.
 
 ## What it costs
 

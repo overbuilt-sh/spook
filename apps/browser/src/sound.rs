@@ -2,18 +2,91 @@
 //!
 //! The card is only open while something is to be heard, as an open one keeps
 //! computers and headphones awake.
+//!
+//! Pages are in processes of their own, which cannot reach the card. The browser
+//! asks them for what comes next whenever the card needs more, and says when that
+//! will be heard, as films go by it.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig};
-use spook_engine::media::{Mixer, Output, RATE};
+use spook_engine::media::{Mixer, Moment, Output, RATE, Source};
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// How long the card stays open without any sound.
 const REST: Duration = Duration::from_secs(5);
 /// How long to go on without a card before looking for one again.
 const RETRY: Duration = Duration::from_secs(3);
+
+/// How much sound a process is asked for before it is needed, in moments. This
+/// has to be enough for asking it and for whatever else the system does.
+pub const AHEAD: usize = RATE as usize * 8 / 100;
+
+/// What the pages of another process play.
+pub struct Remote {
+    inner: Mutex<Inner>,
+    /// Asks for this many moments, the first of which will be heard then.
+    ask: Box<dyn Fn(usize, Instant) + Send + Sync>,
+}
+
+#[derive(Default)]
+struct Inner {
+    waiting: VecDeque<Moment>,
+    /// How many were asked for and did not come yet.
+    asked: usize,
+    is_over: bool,
+}
+
+impl Remote {
+    pub fn new(ask: impl Fn(usize, Instant) + Send + Sync + 'static) -> Self {
+        Self { inner: Mutex::default(), ask: Box::new(ask) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something plays from now on.
+    pub fn begin(&self) {
+        self.lock().is_over = false;
+    }
+
+    /// Takes in what was asked for, and whether it was the last. Returns whether
+    /// it was asked for at all.
+    pub fn take(&self, moments: Vec<Moment>, is_over: bool) -> bool {
+        let mut inner = self.lock();
+        let Some(asked) = inner.asked.checked_sub(moments.len()) else { return false };
+        (inner.asked, inner.is_over) = (asked, is_over);
+        let is_number = |side: f32| if side.is_finite() { side } else { 0.0 };
+        inner.waiting.extend(moments.into_iter().map(|moment| moment.map(is_number)));
+        true
+    }
+}
+
+impl Source for Remote {
+    fn mix_into(&self, out: &mut [Moment], heard: Instant) {
+        let mut inner = self.lock();
+        let count = out.len().min(inner.waiting.len());
+        for (out, moment) in out.iter_mut().zip(inner.waiting.drain(..count)) {
+            out[0] += moment[0];
+            out[1] += moment[1];
+        }
+        let there = inner.waiting.len() + inner.asked;
+        if !inner.is_over && there < AHEAD {
+            inner.asked = AHEAD - inner.waiting.len();
+            drop(inner);
+            let until = (out.len() + there) as f64 / f64::from(RATE);
+            (self.ask)(AHEAD - there, heard + Duration::from_secs_f64(until));
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        let inner = self.lock();
+        inner.is_over && inner.waiting.is_empty()
+    }
+}
 
 /// What wakes the thread that has the card.
 enum Call {
@@ -137,4 +210,37 @@ fn build<T: SizedSample + FromSample<f32>>(
         }
     };
     device.build_output_stream(config, fill, fail, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_of_others_is_asked_for_in_time() {
+        let (sender, asked) = channel();
+        let remote = Remote::new(move |count, heard| sender.send((count, heard)).unwrap());
+        let start = Instant::now();
+        let mix = |at: usize| {
+            let mut out = [[0.5; 2]; 480];
+            remote.mix_into(&mut out, start + Duration::from_millis(at as u64));
+            out[0][0]
+        };
+        // Nothing is there at first, and it is asked for once.
+        assert_eq!((mix(0), mix(10)), (0.5, 0.5));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [(AHEAD, start + Duration::from_millis(10))]);
+        assert!(remote.take(vec![[0.25; 2]; AHEAD], false));
+        assert_eq!(mix(20), 0.75);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [(480, start + Duration::from_millis(100))]);
+        // More than that is a lie, and so is what is no number.
+        assert!(!remote.take(vec![[0.0; 2]; 481], false));
+        assert!(remote.take(vec![[f32::NAN; 2]; 480], true));
+        assert!(!remote.is_over());
+        let heard: Vec<f32> = (3..12).map(|at| mix(at * 10)).collect();
+        assert_eq!(heard, [0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.5, 0.5]);
+        assert!(remote.is_over() && asked.try_recv().is_err());
+        remote.begin();
+        mix(120);
+        assert!(!remote.is_over() && asked.try_recv().is_ok());
+    }
 }

@@ -57,6 +57,8 @@ pub struct Rasterizer {
     frame: u64,
     /// How many pixels of the last frame were drawn, and not kept.
     drawn: u64,
+    /// Nothing if the last frame was drawn or moved as a whole.
+    changed: Option<Vec<[u32; 4]>>,
     /// Those for other threads.
     helpers: Vec<Self>,
     source: Glyphs,
@@ -133,9 +135,16 @@ impl Rasterizer {
         self.drawn
     }
 
+    /// The parts of the last frame that [`Self::redraw`] changed, as `[left, top,
+    /// width, height]`. Nothing if it may be everything.
+    pub fn changed(&self) -> Option<&[[u32; 4]]> {
+        self.changed.as_deref()
+    }
+
     /// `pixels` is tightly packed RGBA, and `scale` is device pixels per CSS
     /// pixel. Returns false if the buffer has the wrong size.
     pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
+        self.changed = None;
         if !self.helpers.is_empty() && pixels.len() == width as usize * height as usize * 4 {
             let all = Damage { by: [0; 2], parts: vec![[0, 0, width, height]] };
             self.parts(scene, &all, pixels, width, scale);
@@ -167,6 +176,8 @@ impl Rasterizer {
             return self.draw(scene, pixels, width, height, scale);
         };
         self.parts(scene, &damage, pixels, width, scale);
+        let is_finished = !self.was_stopped && damage.by == [0; 2];
+        self.changed = is_finished.then_some(damage.parts);
         true
     }
 

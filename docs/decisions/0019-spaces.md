@@ -23,8 +23,7 @@ know the user as someone else in each.
 - Private windows are in no space. They share data among themselves only, until the last one closes, and see the
   bookmarks and history of the space that they were opened from. Sites do not learn there what a space allows them, and
   cannot show notifications, which the system would write down. Links from other applications open in other windows.
-- No process of a page may ever serve two spaces, or a space and private windows. Today all pages share one, see
-  [15](0015-process-isolation.md).
+- No process of a page ever serves two spaces, or a space and private windows, see [15](0015-process-isolation.md).
 
 An earlier version can open the profile at any time. It shows the first space with all that it has, writes to it as it
 always did, and neither shows nor touches the others, which are there again in a later version. This was tried with

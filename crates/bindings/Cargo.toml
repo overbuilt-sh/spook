@@ -13,6 +13,7 @@ workspace = true
 webgl = ["dep:spook-webgl"]
 
 [dependencies]
+serde.workspace = true
 spook-animation.workspace = true
 brotli.workspace = true
 brotli-decompressor.workspace = true

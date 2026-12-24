@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 /// A generational handle to a node in one [`Document`](crate::Document).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct NodeId {
     pub(crate) index: u32,
     pub(crate) generation: u32,

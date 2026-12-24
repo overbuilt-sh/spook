@@ -42,6 +42,13 @@ impl Download {
     }
 }
 
+impl Download {
+    /// One that another process tells of, which may say anything.
+    pub fn arriving(url: Url, name: &str, size: Option<u64>, body: impl Read + Send + 'static) -> Self {
+        Self { url, name: safe_name(name, ""), size, body: Box::new(body) }
+    }
+}
+
 /// The file name in a header: <https://www.rfc-editor.org/rfc/rfc6266>
 fn named(disposition: &str) -> Option<String> {
     let mut is_quoted = false;

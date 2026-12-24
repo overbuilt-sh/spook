@@ -12,6 +12,7 @@ use crate::pages::{
 use crate::platform::title_bar::TitleBar;
 use crate::powers::Said;
 use crate::printing::{self, Purpose};
+use crate::process;
 use crate::settings::{self, Settings};
 use crate::spaces::{self, Color, FIRST, Look, Space};
 use crate::store::Store;
@@ -21,7 +22,7 @@ use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
-use spook_compositor::{Canvas, Corners, Picture};
+use spook_compositor::{Canvas, Corners, Picture, Pixels};
 use spook_engine::{
     Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
     Visit, source_of,
@@ -182,7 +183,7 @@ impl Shared {
         let store = self.store.borrow();
         if space.open(&store) {
             let directory = store.directory().map(|profile| spaces::directory(profile, space.id));
-            self.pages.send(Order::Space(space.id, directory));
+            self.pages.open_space(space.id, directory.as_deref());
             self.pages.send(Order::Zooms(Whose::Space(space.id), space.sites.borrow().zooms.clone()));
             self.tell_permits(&space);
             space.read_downloads(&store, &mut self.downloads.borrow_mut());
@@ -208,7 +209,7 @@ impl Shared {
         spaces::condemn(&self.store.borrow(), id)?;
         self.spaces.borrow_mut().retain(|space| space.id != id);
         self.downloads.borrow_mut().forget(Whose::Space(id));
-        self.pages.send(Order::CloseSpace(id));
+        self.pages.close_space(id);
         Ok(())
     }
 
@@ -321,6 +322,19 @@ enum Held {
     Text,
 }
 
+/// A frame of a page, which the process of the pages can still change.
+struct Drawn<'a>(&'a spook_ipc::Memory);
+
+impl Pixels for Drawn<'_> {
+    fn count(&self) -> usize {
+        self.0.size()
+    }
+
+    fn read(&self, at: usize, to: &mut [u8]) -> bool {
+        self.0.read(at, to).is_ok()
+    }
+}
+
 /// Parts that are over the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
@@ -369,7 +383,7 @@ pub struct Browser {
     frames: u64,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
-    spent: Vec<Vec<u8>>,
+    spent: Vec<u64>,
     /// What is behind it all, and what it was drawn for.
     basis: (u64, Option<Basis>),
 
@@ -744,7 +758,7 @@ impl Browser {
                 match file {
                     Ok(file) => {
                         let name = printing::file_name(self.tabs.get(id).map_or("", |tab| &tab.state.title));
-                        self.effects.push(Effect::Paper(purpose, file, name));
+                        self.effects.push(Effect::Paper(purpose, file.0, name));
                     }
                     Err(error) => self.say(format!("The page could not be printed: {error}")),
                 }
@@ -786,7 +800,7 @@ impl Browser {
         if let Some(old) = self.frame.take() {
             // One that never showed answered nothing.
             frame.asked = old.asked.or(frame.asked);
-            self.spent.push(old.pixels);
+            self.spent.push(old.id);
         }
         self.frames += 1;
         (self.frame, self.is_stale) = (Some(frame), true);
@@ -798,8 +812,8 @@ impl Browser {
     }
 
     fn return_spent(&mut self) {
-        for buffer in std::mem::take(&mut self.spent) {
-            self.shared.pages.give_back(self.id, buffer);
+        for id in std::mem::take(&mut self.spent) {
+            self.shared.pages.give_back(self.id, id);
         }
     }
 
@@ -1694,7 +1708,10 @@ impl Browser {
                 [(left + (width - wide) / 2.0).round(), top + 10.0, wide, height - 20.0],
             ));
         }
-        if let Some((text, _)) = &self.notice {
+        let notice = self.notice.as_ref().map(|(text, _)| text.as_str());
+        // This one stays, as nobody should get used to it.
+        let unsafe_pages = (!process::has_sandbox()).then_some("Pages run without a sandbox");
+        if let Some(text) = notice.or(unsafe_pages) {
             let wide = (self.shared.text_width(text) + 36.0).min(width - 24.0).ceil();
             let mut html = Html::default();
             html.add(&self.theme.head(NOTICE_STYLE)).add("<div class=cut>").say(text).end();
@@ -1926,7 +1943,7 @@ impl Browser {
         {
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            let picture = Picture { id: self.id, version: self.frames, size, pixels: &frame.pixels };
+            let picture = Picture { id: self.id, version: self.frames, size, pixels: &Drawn(&frame.pixels) };
             canvas.put(picture, [rect[0] * scale, rect[1] * scale], part, corners);
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
