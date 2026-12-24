@@ -117,7 +117,7 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
 /// Whether an element that has the focus is still there for the user. One that
 /// was disabled meanwhile is.
 fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
-    let around: Vec<NodeId> = {
+    {
         let document = cx.world.document.borrow();
         // Dialogs can have it, but only if a script says so.
         let is_dialog =
@@ -128,6 +128,14 @@ fn can_keep_focus(cx: &Cx, node: NodeId) -> bool {
         {
             return false;
         }
+    }
+    is_visible(cx, node)
+}
+
+/// Whether the user can see an element, if it is not too far down.
+pub fn is_visible(cx: &Cx, node: NodeId) -> bool {
+    let around: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
         document.flat_ancestors(node).filter(|n| document.element(*n).is_some()).collect()
     };
     super::is_shown(cx, node)
@@ -287,6 +295,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
         }
         return;
     }
+    cx.world.input.start.set(new);
     cx.world.document.borrow_mut().set_interaction(Interaction {
         focused: new,
         focus_visible: visible,
@@ -334,8 +343,15 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     if backwards {
         found.reverse();
     }
-    let focused = cx.world.document.borrow().interaction().focused;
-    let at = focused.and_then(|f| found.iter().position(|n| *n == f)).map_or(0, |at| at + 1);
+    let from: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let now = document.interaction();
+        let from = now.focused.or(cx.world.input.start.get()).or(now.target);
+        let from = from.filter(|from| document.is_connected(*from));
+        from.into_iter().flat_map(|from| document.flat_ancestors(from)).collect()
+    };
+    let places = from.iter().filter_map(|from| found.iter().position(|node| node == from));
+    let at = places.into_iter().next().map_or(0, |at| at + 1);
     let (before, after) = found.split_at(at);
     after.iter().chain(before).copied().find(|n| is_stop(cx, *n))
 }

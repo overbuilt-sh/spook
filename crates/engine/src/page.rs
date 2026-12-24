@@ -1431,7 +1431,15 @@ impl Page {
     pub fn key_pressed(&mut self, key: &Key) -> bool {
         let is_command = key.modifiers.control || key.modifiers.meta;
         let selects_all = is_command && key.key.eq_ignore_ascii_case("a");
-        let needs_scripts = selects_all || (key.key == "Tab" && !is_command);
+        let has_access_key = || {
+            key.modifiers.alt
+                && spook_bindings::access_keys::is_one(
+                    &self.shown.view.document.borrow(),
+                    self.shown.view.root,
+                    key,
+                )
+        };
+        let needs_scripts = selects_all || (key.key == "Tab" && !is_command) || has_access_key();
         if self.shown.scripts.is_none() && !needs_scripts {
             return true;
         }
