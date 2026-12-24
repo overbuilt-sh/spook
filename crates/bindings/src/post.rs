@@ -64,7 +64,8 @@ pub fn sent() -> u64 {
 
 #[derive(Default)]
 struct Inside {
-    letters: VecDeque<Letter>,
+    /// With when they were sent.
+    letters: VecDeque<(Instant, Letter)>,
     /// Whether to look around although no letter came.
     is_called: bool,
     rest: Rest,
@@ -93,7 +94,7 @@ impl Post {
         if self.is_stopped() {
             return;
         }
-        state.letters.push_back(Box::new(letter));
+        state.letters.push_back((Instant::now(), Box::new(letter)));
         drop(state);
         self.call();
     }
@@ -126,7 +127,7 @@ impl Post {
         }
     }
 
-    pub fn take(&self) -> VecDeque<Letter> {
+    pub fn take(&self) -> VecDeque<(Instant, Letter)> {
         std::mem::take(&mut lock(&self.state).letters)
     }
 

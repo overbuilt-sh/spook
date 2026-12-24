@@ -130,6 +130,17 @@ fn tasks_and_microtasks_take_turns() {
 }
 
 #[test]
+fn what_came_first_is_heard_first() {
+    let mut page = Page::new("<p>", &[("a.txt", "a")]);
+    // The answer is there at once, but nobody looks before the script ends.
+    let ask =
+        "const x = new XMLHttpRequest(); x.open('GET', 'a.txt'); x.onload = () => console.log('answer');";
+    page.run(&format!("onmessage = () => console.log('message'); {ask}"));
+    assert_eq!(page.run("x.send(); postMessage(1)"), "answer\nmessage");
+    assert_eq!(page.run("postMessage(1); x.open('GET', 'a.txt'); x.send()"), "message\nanswer");
+}
+
+#[test]
 fn endless_scripts_are_stopped() {
     let mut page = Page::start("<p>", &[]);
     page.settle();

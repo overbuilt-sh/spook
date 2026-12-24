@@ -141,6 +141,8 @@ pub struct World {
     pub depth: Cell<u32>,
     /// The time of the thread at which the running task is stopped.
     deadline: Cell<Option<Duration>>,
+    /// When the letter that is read now was sent.
+    sent: Cell<Option<Instant>>,
     /// How long this task may still wait for the network.
     patience: Cell<Duration>,
     stops: Cell<u32>,
@@ -285,6 +287,7 @@ impl World {
             started: Instant::now(),
             depth: Cell::new(0),
             deadline: Cell::new(None),
+            sent: Cell::new(None),
             patience: Cell::default(),
             stops: Cell::new(0),
             blocks_wheel: Cell::new(false),
@@ -771,6 +774,8 @@ impl World {
 
     /// Runs something as one task, with everything that follows from it.
     pub fn task<T>(self: &Rc<Self>, vm: &mut Vm, f: impl FnOnce(&mut Cx) -> T) -> T {
+        // What a script does, it does now.
+        self.sent.set(None);
         let outermost = self.deadline.get().is_none();
         if outermost {
             let budget = match self.stops.get() {
@@ -807,9 +812,19 @@ impl World {
         values: Vec<Value>,
         run: impl FnOnce(&mut Cx, &[Value]) + 'static,
     ) {
-        let task =
-            Task { run: Box::new(run), values, window: window.map(Rc::downgrade), since: self.precise_now() };
-        self.tasks.borrow_mut().push_back(task);
+        let window = window.map(Rc::downgrade);
+        // Letters are only read between tasks, but what they tell may have
+        // happened before a script queued something.
+        let since = self.sent.get().map_or_else(|| self.precise_now(), |at| self.precise(at));
+        self.add_task(Task { run: Box::new(run), values, window, since });
+    }
+
+    /// Puts a task before those of what happened later.
+    fn add_task(&self, task: Task) {
+        let mut tasks = self.tasks.borrow_mut();
+        let place = tasks.iter().rposition(|known| known.since <= task.since).map_or(0, |last| last + 1);
+        tasks.insert(place, task);
+        drop(tasks);
         self.embedder.wake_after(Duration::ZERO);
     }
 
@@ -821,13 +836,8 @@ impl World {
         window: &Rc<Window>,
         run: impl FnOnce(&mut Cx, &[Value]) + 'static,
     ) {
-        let since = at.saturating_duration_since(self.started).as_secs_f64() * 1000.0;
-        let window = Some(Rc::downgrade(window));
-        let mut tasks = self.tasks.borrow_mut();
-        let place = tasks.iter().rposition(|task| task.since <= since).map_or(0, |last| last + 1);
-        tasks.insert(place, Task { run: Box::new(run), values: Vec::new(), window, since });
-        drop(tasks);
-        self.embedder.wake_after(Duration::ZERO);
+        let (window, since) = (Some(Rc::downgrade(window)), self.precise(at));
+        self.add_task(Task { run: Box::new(run), values: Vec::new(), window, since });
     }
 
     /// Whether a window's load event waits for a request.
@@ -967,9 +977,11 @@ impl World {
     pub fn run(self: &Rc<Self>, vm: &mut Vm, budget: Duration) -> Option<Duration> {
         let end = Instant::now() + budget;
         loop {
-            for letter in self.post.take() {
+            for (at, letter) in self.post.take() {
+                self.sent.set(Some(at));
                 letter(self, vm);
             }
+            self.sent.set(None);
             if self.is_stopped() || self.is_closing() {
                 return None;
             }
@@ -1007,7 +1019,11 @@ impl World {
     }
 
     pub fn precise_now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.precise(Instant::now())
+    }
+
+    fn precise(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.started).as_secs_f64() * 1000.0
     }
 
     /// Lets the parser and waiting scripts go on.
