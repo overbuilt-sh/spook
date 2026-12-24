@@ -1,7 +1,9 @@
 //! Files that are being saved, each on a thread of its own.
 
+use crate::history::now;
 use crate::pages::{Waker, Whose, next_id};
 use crate::platform;
+use serde_json::{Value, json};
 use spook_engine::{Download, Url};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -10,6 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub type DownloadId = u64;
+
+pub const FILE: &str = "downloads.json";
+/// How many of each space are kept once they ended.
+const MOST: usize = 200;
 
 /// Files that are not complete have this at the end of their name.
 const PART: &str = "part";
@@ -29,6 +35,12 @@ pub struct Item {
     pub size: Option<u64>,
     /// Those of private windows are forgotten along with them.
     pub whose: Whose,
+    /// When it was started, in seconds since 1970.
+    time: u64,
+    /// Whether it is from before the browser was started.
+    pub is_old: bool,
+    /// Whether the file with the list has it as it ended.
+    is_kept: bool,
     shared: Arc<Progress>,
     /// Whether the user was told that it ended.
     is_told: bool,
@@ -70,12 +82,63 @@ impl Item {
     pub fn is_running(&self) -> bool {
         self.status() == Status::Running
     }
+
+    /// How the list is written. Paths that are no text are left out.
+    fn to_value(&self) -> Option<Value> {
+        let (kind, detail) = match self.status() {
+            Status::Running => return None,
+            Status::Done(path) => ("done", path.to_str()?.to_owned()),
+            Status::Failed(error) => ("failed", error),
+            Status::Stopped => ("stopped", String::new()),
+        };
+        let mut url = self.url.clone();
+        if matches!(url.scheme(), "http" | "https" | "file") {
+            // Nothing keeps passwords. This fails if there cannot be any.
+            let _ = (url.set_username(""), url.set_password(None));
+        } else if let Ok(short) = Url::parse(&format!("{}:", url.scheme())) {
+            // The others can have the whole file in them.
+            url = short;
+        }
+        Some(json!({
+            "name": self.name, "url": url.as_str(), "size": self.size, "received": self.received(),
+            "time": self.time, "end": kind, "detail": detail,
+        }))
+    }
+
+    fn from_value(value: &Value, whose: Whose) -> Option<Self> {
+        let text = |name: &str| value[name].as_str().map(str::to_owned);
+        let detail = text("detail").unwrap_or_default();
+        let end = match value["end"].as_str()? {
+            "done" => Ok(PathBuf::from(detail)),
+            _ => Err(detail),
+        };
+        let shared = Progress {
+            received: value["received"].as_u64().unwrap_or(0).into(),
+            is_stopped: (value["end"] == "stopped").into(),
+            end: Mutex::new(Some(end)),
+            ..Progress::default()
+        };
+        Some(Self {
+            id: next_id(),
+            name: text("name")?,
+            url: Url::parse(value["url"].as_str()?).ok()?,
+            size: value["size"].as_u64(),
+            whose,
+            time: value["time"].as_u64().unwrap_or(0),
+            is_old: true,
+            is_kept: true,
+            shared: Arc::new(shared),
+            is_told: true,
+        })
+    }
 }
 
 /// The newest is last.
 #[derive(Default)]
 pub struct Downloads {
     pub list: Vec<Item>,
+    /// Whose list lost something since it was written.
+    shorter: Vec<Whose>,
 }
 
 impl Downloads {
@@ -85,7 +148,18 @@ impl Downloads {
         let shared = Arc::<Progress>::default();
         let progress = shared.clone();
         let Download { url, name, size, body } = download;
-        let item = Item { id: next_id(), name: name.clone(), url, size, whose, shared, is_told: false };
+        let item = Item {
+            id: next_id(),
+            name: name.clone(),
+            url,
+            size,
+            whose,
+            time: now(),
+            is_old: false,
+            is_kept: false,
+            shared,
+            is_told: false,
+        };
         let run = move || {
             let result = save(body, &directory, &name, size, &progress).map_err(|error| error.to_string());
             if let Some(part) = lock(&progress.part).take() {
@@ -139,9 +213,49 @@ impl Downloads {
         self.list.iter().for_each(|item| self.stop(item.id));
     }
 
-    /// Forgets those that ended. The files stay.
-    pub fn clear(&mut self, whose: Whose) {
-        self.list.retain(|item| item.is_running() || item.whose != whose);
+    /// Forgets those that ended and were started since a time. The files stay.
+    pub fn clear_since(&mut self, whose: Whose, time: u64) {
+        let before = self.list.len();
+        self.list.retain(|item| item.is_running() || item.whose != whose || item.time < time);
+        if self.list.len() < before {
+            self.shorter.push(whose);
+        }
+    }
+
+    /// Adds those that an earlier browser wrote, before all others.
+    pub fn restore(&mut self, whose: Whose, text: &str) -> Option<()> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let all = value.get("downloads")?.as_array()?;
+        let known = all.iter().filter_map(|value| Item::from_value(value, whose));
+        self.list.splice(..0, known);
+        Some(())
+    }
+
+    /// What to write about those that ended, if that is not what is written.
+    /// The oldest are forgotten if there are too many.
+    pub fn changed(&mut self, whose: Whose) -> Option<String> {
+        let is_shorter = self.shorter.contains(&whose);
+        self.shorter.retain(|other| *other != whose);
+        let is_new = |item: &Item| item.whose == whose && !item.is_kept && !item.is_running();
+        if !is_shorter && !self.list.iter().any(is_new) {
+            return None;
+        }
+        let ended = self.seen(whose).filter(|item| !item.is_running()).count();
+        let mut extra = ended.saturating_sub(MOST);
+        self.list.retain(|item| {
+            let goes = extra > 0 && item.whose == whose && !item.is_running();
+            extra -= usize::from(goes);
+            !goes
+        });
+        let mut all = Vec::new();
+        for item in self.list.iter_mut().filter(|item| item.whose == whose) {
+            // It may end just now, and is written the next time then.
+            if !item.is_running() {
+                item.is_kept = true;
+                all.extend(item.to_value());
+            }
+        }
+        Some(json!({ "version": 1, "downloads": all }).to_string())
     }
 
     /// Stops and forgets those of private windows once there are none, or those
@@ -149,6 +263,7 @@ impl Downloads {
     pub fn forget(&mut self, whose: Whose) {
         self.seen(whose).for_each(|item| self.stop(item.id));
         self.list.retain(|item| item.whose != whose);
+        self.shorter.retain(|other| *other != whose);
     }
 }
 
@@ -351,6 +466,58 @@ mod tests {
             assert!(names(&directory).is_empty(), "{is_forgotten}");
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn lists_survive() {
+        let directory = directory("kept");
+        let mut downloads = Downloads::default();
+        let (space, other) = (Whose::Space(1), Whose::Space(2));
+        let mut start = |name: &str, url: &str, size, whose| {
+            let file = Download { url: Url::parse(url).unwrap(), ..download(name, size, &b"text"[..]) };
+            downloads.start(file, directory.clone(), whose, Arc::new(|| {}));
+            wait(&downloads);
+        };
+        start("a", "https://me:secret@a.example/a?b", Some(4), space);
+        start("cut", "https://a.example/cut", Some(9), space);
+        start("b", "data:text/plain,text", None, space);
+        start("private", "https://a.example/private", None, Whose::Private);
+        let text = downloads.changed(space).unwrap();
+        assert!(!["secret", "me:", "plain", "private"].iter().any(|word| text.contains(word)), "{text}");
+        assert_eq!((downloads.changed(space), downloads.changed(other)), (None, None));
+
+        let mut back = Downloads::default();
+        back.restore(space, &text).unwrap();
+        let all: Vec<_> =
+            back.seen(space).map(|item| (&*item.name, item.received(), item.status())).collect();
+        let lost = Status::Failed("the connection was lost".into());
+        let done = |name: &str| Status::Done(directory.join(name));
+        assert_eq!(all, [("a", 4, done("a")), ("cut", 4, lost), ("b", 4, done("b"))]);
+        assert_eq!((back.seen(other).count(), back.changed(space), back.ended().len()), (0, None, 0));
+        // What cannot be understood does not take the rest along.
+        let odd =
+            r#"{"downloads":[1,{"end":"done"},{"name":"c","url":"https://a.example/","end":"stopped"}]}"#;
+        back.restore(other, odd).unwrap();
+        assert_eq!(back.seen(other).map(Item::status).collect::<Vec<_>>(), [Status::Stopped]);
+        assert!(back.restore(other, "nothing").is_none());
+
+        back.clear_since(space, now() + 1000);
+        assert_eq!(back.changed(space), None);
+        back.clear_since(space, 0);
+        assert_eq!((back.seen(space).count(), back.seen(other).count()), (0, 1));
+        assert_eq!(back.changed(space).as_deref(), Some(r#"{"downloads":[],"version":1}"#));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_are_forgotten() {
+        let one = |n: usize| json!({ "name": n.to_string(), "url": "https://a.example/", "end": "stopped" });
+        let all: Vec<_> = (0..MOST + 5).map(one).collect();
+        let mut downloads = Downloads::default();
+        downloads.restore(Whose::Space(0), &json!({ "downloads": all }).to_string()).unwrap();
+        downloads.list.last_mut().unwrap().is_kept = false;
+        downloads.changed(Whose::Space(0)).unwrap();
+        assert_eq!((downloads.list.len(), &*downloads.list[0].name), (MOST, "5"));
     }
 
     #[test]

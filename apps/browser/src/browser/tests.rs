@@ -1010,6 +1010,64 @@ fn files_are_downloaded_and_shown() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+#[test]
+fn downloads_are_there_after_a_restart() {
+    let directory = made_up("downloads-kept");
+    let files = directory.join("files");
+    let shared = start_with(&directory);
+    let mut browser = browser_with(shared.clone());
+    let work = shared.new_space(Look::new("Work", Color::Green)).unwrap().id;
+    let keep = |name: &str, whose| {
+        let url = Url::parse("https://a.example/x").unwrap();
+        let download = Download { url, name: name.into(), size: None, body: Box::new(&b"text"[..]) };
+        shared.downloads.borrow_mut().start(download, files.clone(), whose, Arc::new(|| {}));
+        until_ended(&shared);
+    };
+    fn until_ended(shared: &Shared) {
+        while shared.downloads.borrow().running() > 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    keep("one.txt", Whose::Space(FIRST));
+    keep("work.txt", Whose::Space(work));
+    keep("private.txt", Whose::Private);
+    browser.run(Command::Screen(Screen::Downloads));
+    draw(&mut browser);
+    stop(shared, Some(browser));
+
+    let shared = start_with(&directory);
+    let mut browser = browser_with(shared.clone());
+    let names = |whose| -> Vec<String> {
+        shared.downloads.borrow().seen(whose).map(|item| item.name.clone()).collect()
+    };
+    // Others are only read once their space is used.
+    assert_eq!((names(Whose::Space(FIRST)), names(Whose::Space(work))), (vec!["one.txt".into()], vec![]));
+    assert!(names(Whose::Private).is_empty());
+    // The button is only for new ones.
+    assert_eq!(browser.downloads_progress(), None);
+    browser.run(Command::Screen(Screen::Downloads));
+    let id = shared.downloads.borrow().list[0].id;
+    choose(&mut browser, &Command::OpenDownload(id));
+    assert_eq!(browser.effects.pop(), Some(Effect::OpenFile(files.join("one.txt"))));
+    std::fs::remove_file(files.join("one.txt")).unwrap();
+    choose(&mut browser, &Command::ShowDownload(id));
+    assert!(!browser.effects.iter().any(|effect| matches!(effect, Effect::ShowFile(_))));
+    // The history has more than pages, and only that of this space goes.
+    browser.run(Command::ClearHistory(0));
+    assert!(names(Whose::Space(FIRST)).is_empty());
+    browser.switch_to(work);
+    assert_eq!(names(Whose::Space(work)), ["work.txt"]);
+    stop(shared, Some(browser));
+
+    let shared = start_with(&directory);
+    let browser = browser_with(shared.clone());
+    assert!(shared.downloads.borrow().seen(Whose::Space(FIRST)).next().is_none());
+    shared.space(work);
+    assert_eq!(shared.downloads.borrow().seen(Whose::Space(work)).count(), 1);
+    stop(shared, Some(browser));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 /// A server with a page.
 fn server(page: impl Fn(&[String]) -> String + Send + 'static) -> Url {
     use std::io::{BufRead, BufReader, Write};
@@ -1819,6 +1877,7 @@ fn stop(shared: Rc<Shared>, browser: Option<Browser>) {
             let shown = SavedWindow { tabs, active, ..SavedWindow::default() };
             let shown = is_shown.then_some(shown).into_iter();
             space.save(&shared.store.borrow(), shown.chain(browser.away_in(space.id)).collect(), None);
+            space.write_downloads(&shared.store.borrow(), &mut shared.downloads.borrow_mut());
         }
         shared.note_current(browser.space.id);
         shared.store.borrow().write(crate::settings::FILE, shared.settings_text());

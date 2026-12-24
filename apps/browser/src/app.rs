@@ -576,6 +576,7 @@ impl App {
             let away = self.windows.iter().filter_map(|window| window.browser.away_in(space.id));
             let windows = shown.chain(away).collect();
             space.save(&store, windows, is_running.then_some(crashes));
+            space.write_downloads(&store, &mut self.shared.downloads.borrow_mut());
         }
         if let Some(front) =
             self.windows.iter().find(|window| window.is_focused && !window.browser.is_private)
@@ -611,6 +612,7 @@ impl App {
     fn take_downloads(&mut self) {
         let mut downloads = self.shared.downloads.borrow_mut();
         for item in downloads.ended() {
+            self.save_at.get_or_insert_with(|| Instant::now() + SAVE_INTERVAL);
             let text = match item.status() {
                 Status::Done(path) => {
                     format!("“{}” is downloaded", path.file_name().unwrap_or_default().to_string_lossy())
