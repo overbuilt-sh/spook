@@ -1,10 +1,11 @@
 //! The time in a film. The sound card tells it if there is one that plays the
 //! sound, as people notice at once if sound waits for something else.
 
+use crate::mixer::Source;
 use crate::resample::Moment;
 use crate::{Nanos, SECOND, lock};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How many moments a second of sound has.
@@ -164,7 +165,9 @@ impl Clock {
         let count = lock(&self.0).sound.as_ref().map_or(0, |sound| sound.moments.len());
         Duration::from_secs_f64(count as f64 / f64::from(RATE))
     }
+}
 
+impl Source for Clock {
     fn mix_into(&self, out: &mut [Moment], heard: Instant) {
         let mut inner = lock(&self.0);
         if !inner.is_running {
@@ -202,18 +205,6 @@ impl Clock {
             inner.floor = inner.floor.max(inner.now(Instant::now()));
         }
         (inner.at, inner.since, inner.limit) = (at, Some(heard), end);
-    }
-}
-
-/// The sound of a player, for whoever has a sound card.
-#[derive(Clone)]
-pub struct Sound(pub(crate) Arc<Clock>);
-
-impl Sound {
-    /// Adds what comes next to `out`, which has [`RATE`] moments a second. The
-    /// first of them is heard at `heard`.
-    pub fn mix_into(&self, out: &mut [Moment], heard: Instant) {
-        self.0.mix_into(out, heard);
     }
 }
 
