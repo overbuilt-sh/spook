@@ -685,7 +685,7 @@ fn rects(cx: &mut Cx) -> JsResult<Vec<Rect>> {
     let (start, end) = (range.start.get(), range.end.get());
     let nodes: Vec<(NodeId, Option<NodeId>)> = {
         let document = cx.world.document.borrow();
-        let edge = |(node, _): Point| Some((node, None)).filter(|_| is_text(&document, node));
+        let edge = |(node, _): Point| is_text(&document, node).then_some((node, None));
         let mut nodes: Vec<_> = edge(start).into_iter().collect();
         nodes.extend(contained(&document, &range).map(|node| (node, document.parent(node))));
         nodes.extend(edge(end).filter(|_| start.0 != end.0));

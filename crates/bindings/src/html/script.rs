@@ -881,9 +881,12 @@ fn parse(cx: &mut Cx) {
                 let document = cx.world.info_document(node);
                 find_new(cx, document);
                 cx.checkpoint_if_done();
-                enter(cx, true);
-                prepare(cx, node);
-                enter(cx, false);
+                // Scripts may have moved it to another document before it ended.
+                if cx.world.window_for(node).is_some_and(|own| Rc::ptr_eq(&own, &window)) {
+                    enter(cx, true);
+                    prepare(cx, node);
+                    enter(cx, false);
+                }
             }
             Some(Step::Starved) => {
                 if !read_more(cx) {

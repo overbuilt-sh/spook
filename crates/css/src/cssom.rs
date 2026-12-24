@@ -776,6 +776,8 @@ impl ComputedStyle {
                     (own.over, "overline"),
                     (own.through, "line-through"),
                     (own.blink, "blink"),
+                    (own.spelling, "spelling-error"),
+                    (own.grammar, "grammar-error"),
                 ];
                 let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }

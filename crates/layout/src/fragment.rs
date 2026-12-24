@@ -3,6 +3,7 @@ use crate::breaks::Breaking;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
+use spook_css::svg::SvgProperty;
 use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
@@ -286,7 +287,26 @@ impl Fragment {
     pub fn transform(&self) -> Option<[f32; 6]> {
         let transform = self.style.transform.as_ref()?;
         let is_box = self.is_box() && self.style.display != Display::Inline;
-        (is_box || self.is_replaced()).then(|| transform.matrix(self.rect.width, self.rect.height))
+        if !is_box && !self.is_replaced() {
+            return None;
+        }
+        let Rect { width, height, .. } = self.rect;
+        Some(match self.style.svg.word(SvgProperty::TransformBox) {
+            "content-box" | "fill-box" => transform.matrix_in(self.content_area()),
+            _ => transform.matrix(width, height),
+        })
+    }
+
+    /// The content box, `[x, y, width, height]`, from the corner of this one.
+    // Known gap: percentages in the padding are of this box, not of the one around it.
+    pub fn content_area(&self) -> [f32; 4] {
+        let Rect { width, height, .. } = self.rect;
+        let (border, padding) = (self.border, &self.style.padding);
+        let left = border.left + padding.left.resolve(width);
+        let top = border.top + padding.top.resolve(width);
+        let right = border.right + padding.right.resolve(width);
+        let bottom = border.bottom + padding.bottom.resolve(width);
+        [left, top, (width - left - right).max(0.0), (height - top - bottom).max(0.0)]
     }
 
     /// The sides of the box that this has, and not another piece of it.

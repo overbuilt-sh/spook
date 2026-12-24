@@ -38,6 +38,7 @@ use spook_bindings::{
 use spook_css::font::FontFace;
 use spook_css::link;
 use spook_css::scroll::Overscroll;
+use spook_css::svg::SvgProperty;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, Size,
     StyleInput, StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
@@ -1734,14 +1735,17 @@ impl View {
     /// Where transforms start from, in pixels if there is a box.
     fn origin(&self, node: NodeId, style: &ComputedStyle) -> String {
         let origin = style.transform.as_ref().and_then(|transform| transform.origin.clone());
-        let is_svg = self
-            .document
-            .borrow()
-            .element(node)
-            .is_some_and(|element| element.namespace == Namespace::Svg && element.name != "svg");
-        let size = if is_svg {
-            use spook_css::svg::SvgProperty::TransformBox;
-            let part = style.svg.word(TransformBox);
+        let (is_svg, is_movable) = {
+            let document = self.document.borrow();
+            let element = document.element(node);
+            let is_svg = element.is_some_and(|e| e.namespace == Namespace::Svg && e.name != "svg");
+            let is_movable = element.is_some_and(|e| spook_svg::is_transformable(&e.name));
+            (is_svg, is_movable || !is_svg)
+        };
+        let size = if !is_movable {
+            Some([0.0; 2])
+        } else if is_svg {
+            let part = style.svg.word(SvgProperty::TransformBox);
             let sides = |area: [f32; 4]| [area[2], area[3]];
             self.ask(node, |scene, placed| match part {
                 "fill-box" | "content-box" => sides(scene.script_bounds(node, placed.view, false)),
@@ -1749,7 +1753,20 @@ impl View {
                 _ => placed.view.viewport,
             })
         } else {
-            self.laid().place(&self.document.borrow(), node).map(|placed| placed.size)
+            let laid = self.laid();
+            let document = self.document.borrow();
+            match style.svg.word(SvgProperty::TransformBox) {
+                "content-box" | "fill-box" => laid.find(&document, node).map(|fragment| {
+                    let [.., width, height] = fragment.content_area();
+                    [width, height]
+                }),
+                // Transforms have no effect on parts of lines.
+                _ if style.display == Display::Inline => {
+                    let replaced = laid.find(&document, node).filter(|fragment| fragment.is_replaced());
+                    Some(replaced.map_or([0.0; 2], |fragment| [fragment.rect.width, fragment.rect.height]))
+                }
+                _ => laid.place(&document, node).map(|placed| placed.size),
+            }
         };
         let usual = || {
             let share = if is_svg { 0.0 } else { 0.5 };

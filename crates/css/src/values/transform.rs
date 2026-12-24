@@ -269,13 +269,19 @@ impl TransformStyle {
     /// Nothing is left of a box that only shows from the front, if it is seen
     /// from behind.
     pub fn matrix(&self, width: f32, height: f32) -> [f32; 6] {
-        self.around([width / 2.0, height / 2.0], [0.0, 0.0, width, height])
+        self.matrix_in([0.0, 0.0, width, height])
+    }
+
+    /// The same with an area of the box, `[x, y, width, height]`, that
+    /// percentages and the origin go by.
+    pub fn matrix_in(&self, area: [f32; 4]) -> [f32; 6] {
+        self.around([area[2] / 2.0, area[3] / 2.0], area)
     }
 
     /// The transform of a shape in SVG. Its reference box, `[x, y, width,
     /// height]`, is what percentages and the origin go by.
     pub fn shape_matrix(&self, area: [f32; 4]) -> [f32; 6] {
-        self.around([-area[0], -area[1]], area)
+        self.around([0.0; 2], area)
     }
 
     /// What the list comes to in a box of this size, for scripts.

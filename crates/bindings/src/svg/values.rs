@@ -328,8 +328,9 @@ pub const ANGLE: Interface = interface("SVGAngle").members(&[
         let new = unit(cx, 4)?;
         check(cx)?;
         known_unit(cx, new)?;
-        let degrees = degrees(this_angle(cx)?);
-        change(cx, Data::Angle(clamped(f64::from(degrees) / ANGLE_UNITS[new].1), new))
+        let (number, unit) = this_angle(cx)?;
+        let degrees = f64::from(number) * ANGLE_UNITS[unit].1;
+        change(cx, Data::Angle(clamped(degrees / ANGLE_UNITS[new].1), new))
     }),
 ]);
 

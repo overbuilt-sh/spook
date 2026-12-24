@@ -440,3 +440,22 @@ fn units_of_clips_and_shorthands_for_filters() {
     assert_eq!([10, 30, 50, 70].map(|x| drawing.at(x, 20)), [white, black, black, white]);
     assert_eq!(drawing.at(150, 10), [0, 255, 0]);
 }
+
+#[test]
+fn transforms_go_by_the_box_that_is_chosen() {
+    let drawing = draw(
+        "div { position:absolute; width:20px; height:20px; border-left:20px solid lime; transform-box:content-box;\
+         transform-origin:0 0; transform:scale(.5); background:blue }",
+        "<g transform-box=fill-box><rect x=60 y=20 width=20 height=20 style='rotate:90deg'/></g>\
+         <g transform-box=fill-box><rect transform-box=fill-box x=100 y=20 width=20 height=20 style='rotate:90deg'/></g>\
+         <rect transform-box=stroke-box x=160 y=20 width=20 height=20 stroke=lime stroke-width=10 \
+          style='translate:0 100%' fill=blue />\
+         <foreignObject width=60 height=60 y=60><div></div></foreignObject>",
+    );
+    let (black, white, lime, blue) = ([0; 3], [255; 3], [0, 255, 0], [0, 0, 255]);
+    // About the corner of the picture, and about its own.
+    assert_eq!(drawing.at(70, 30), white);
+    assert_eq!([drawing.at(90, 30), drawing.at(110, 30)], [black, white]);
+    assert_eq!([drawing.at(170, 30), drawing.at(170, 47), drawing.at(170, 60)], [white, lime, blue]);
+    assert_eq!([5, 15, 25, 35].map(|x| drawing.at(x, 65)), [white, lime, blue, white]);
+}

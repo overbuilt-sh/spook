@@ -11,8 +11,10 @@ pub struct Lines {
     pub under: bool,
     pub over: bool,
     pub through: bool,
-    /// Which is not drawn.
+    /// Which are not drawn.
     pub blink: bool,
+    pub spelling: bool,
+    pub grammar: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,9 +72,10 @@ pub struct AppliedDecoration {
 }
 
 pub fn lines(cursor: &mut Cursor) -> Option<Value> {
-    let words = [("none", ()), ("spelling-error", ()), ("grammar-error", ())];
-    if keyword(cursor, &words).is_some() {
-        return Some(Value::DecorationLines(Lines::default()));
+    let words =
+        [("none", (false, false)), ("spelling-error", (true, false)), ("grammar-error", (false, true))];
+    if let Some((spelling, grammar)) = keyword(cursor, &words) {
+        return Some(Value::DecorationLines(Lines { spelling, grammar, ..Lines::default() }));
     }
     let mut lines = Lines::default();
     let mut any = false;

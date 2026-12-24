@@ -378,7 +378,7 @@ pub const TIME_EVENT: Interface = Interface {
         &[
             Field("view", Object),
             Field("detail", Long(0)),
-            Method("initTimeEvent", 3, |cx| {
+            Method("initTimeEvent", 1, |cx| {
                 let event = cx.state::<events::Event>()?;
                 let kind = cx.string(0)?;
                 if !event.dispatching.get() {

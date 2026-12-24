@@ -27,7 +27,7 @@ pub use fragment::Fragment;
 pub use hits::hit;
 pub use matrix::{IDENTITY, Matrix, invert, multiply, place};
 pub use measure::{Area, Track, bounds, bounds_of, transform_area, union};
-pub use paint::draw;
+pub use paint::{draw, is_transformable};
 pub use path::{normalized, parse_path, segment_at};
 pub use queries::{Letter, Placed, outermost};
 pub use scene::{Highlights, Host, Scene, Side, View, fit, href, view_box};

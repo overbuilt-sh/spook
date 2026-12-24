@@ -115,7 +115,15 @@ impl<'a> Scene<'a> {
         let [width, height] = view.viewport;
         let area = match style.svg.word(P::TransformBox) {
             "fill-box" | "content-box" => self.bounds(node, view, false).unwrap_or_default(),
-            "stroke-box" | "border-box" => self.bounds(node, view, true).unwrap_or_default(),
+            // Strokes that go by the page would depend on the transform.
+            "stroke-box" | "border-box" => {
+                let mut inside = std::iter::once(node).chain(self.document.descendants(node));
+                let is_scaled = !inside.any(|node| {
+                    let word = self.styles.get(&node).map(|style| style.svg.word(P::VectorEffect));
+                    word == Some("non-scaling-stroke")
+                });
+                self.bounds(node, view, is_scaled).unwrap_or_default()
+            }
             _ => [0.0, 0.0, width, height],
         };
         Some(transform.shape_matrix(area))
@@ -127,6 +135,11 @@ impl<'a> Scene<'a> {
             .children(node)
             .find(|child| self.svg(*child).is_some_and(|e| is_drawn(&e.name) && is_wanted(e)))
     }
+}
+
+/// Whether an element with this name can have a transform.
+pub fn is_transformable(name: &str) -> bool {
+    is_drawn(name) || matches!(name, "clipPath" | "linearGradient" | "radialGradient" | "pattern")
 }
 
 pub fn is_drawn(name: &str) -> bool {
