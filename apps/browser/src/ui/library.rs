@@ -93,12 +93,12 @@ pub fn history(out: &mut Html, theme: Theme, look: &HistoryLook) {
             out.add("<h2>").say(&name_of_day(day, today)).add("</h2>");
         }
         let time = format!("{:02}:{:02}", second / 3600, second / 60 % 60);
-        out.start("row item", "", Command::Go(seen.url.clone()));
+        out.start("row item", "role=link", Command::Go(seen.url.clone()));
         out.add(&format!("<div class=time>{time}</div>{}", tile(None, Some(&seen.url), &seen.title)));
         let title = if seen.title.is_empty() { short(&seen.url) } else { &seen.title };
         out.add("<div class='title cut'>").add(&marked(title, words));
         out.add("</div><div class='site cut'>").add(&marked(short(&seen.url), words)).end();
-        out.icon(icons::CROSS, Command::Forget(seen.url.to_string())).end();
+        out.icon(icons::CROSS, "Remove", Command::Forget(seen.url.to_string())).end();
     }
     if found.is_empty() {
         let text = if query.is_empty() { "Pages that you visit show up here." } else { "Nothing was found." };
@@ -133,7 +133,7 @@ pub fn bookmarks(out: &mut Html, theme: Theme, all: &Bookmarks, query: &str, wor
         let indent = format!("style='margin-left:{}px'", *depth as f32 * 24.0 - 10.0);
         match one.url() {
             Some(url) => {
-                out.start("row item", &indent, Command::Go(url.clone())).add(&tile(
+                out.start("row item", &format!("role=link {indent}"), Command::Go(url.clone())).add(&tile(
                     None,
                     Some(url),
                     &one.title,
@@ -147,7 +147,7 @@ pub fn bookmarks(out: &mut Html, theme: Theme, all: &Bookmarks, query: &str, wor
                 out.add("<div class='title cut'>").say(one.name()).add("</div><div class=site></div>");
             }
         }
-        out.icon(icons::DOTS, Command::BookmarkMenu(one.id)).end();
+        out.icon(icons::DOTS, "More", Command::BookmarkMenu(one.id)).end();
     }
     if found.is_empty() {
         let text = if words.is_empty() {

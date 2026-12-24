@@ -48,12 +48,13 @@ fn row(out: &mut Html, item: &Item) {
     };
     out.add(&format!("<div class='state cut{class}'>{}</div>", escape(&text)));
     if let (Status::Running, Some(part)) = (&status, item.progress()) {
-        out.add(&format!("<div class=track><div class=part style='width:{:.1}%'></div></div>", part * 100.0));
+        out.add(&format!("<div class=track role=progressbar aria-valuenow={0:.0}><div class=part style='width:{0:.1}%'></div></div>",
+            part * 100.0));
     }
     out.end();
     match status {
-        Status::Running => out.icon(icons::CROSS, Command::StopDownload(item.id)),
-        Status::Done(_) => out.icon(icons::FOLDER, Command::ShowDownload(item.id)),
+        Status::Running => out.icon(icons::CROSS, "Stop", Command::StopDownload(item.id)),
+        Status::Done(_) => out.icon(icons::FOLDER, "Show in its folder", Command::ShowDownload(item.id)),
         _ => out,
     };
     out.end();

@@ -20,18 +20,20 @@ const STYLE: &str = "\
 pub fn html(out: &mut Html, theme: Theme, query: &str, finding: Option<Finding>) {
     let count = match finding.filter(|_| !query.is_empty()) {
         None => String::new(),
-        Some(Finding { count: 0, .. }) => "<div class='count none'>None</div>".to_owned(),
-        Some(Finding { place, count }) => format!("<div class=count>{place} of {count}</div>"),
+        Some(Finding { count: 0, .. }) => "<div class='count none' role=status>None</div>".to_owned(),
+        Some(Finding { place, count }) => format!("<div class=count role=status>{place} of {count}</div>"),
     };
     let can_step = finding.is_some_and(|finding| finding.count > 0);
     out.add(&theme.head(STYLE)).add("<div class='row find'>");
     out.field_with(Field::Find, query, "Find in page", &count);
-    for (icon, command) in [(icons::UP, Command::FindPrevious), (icons::DOWN, Command::FindNext)] {
+    let steps = [(icons::UP, "Previous", Command::FindPrevious), (icons::DOWN, "Next", Command::FindNext)];
+    for (icon, label, command) in steps {
         if can_step {
-            out.icon(icon, command);
+            out.icon(icon, label, command);
         } else {
-            out.add("<div class='icon off'>").add(&super::icon(icon)).end();
+            out.add(&format!("<div class='icon off' role=button aria-label={label} aria-disabled=true>"));
+            out.add(&super::icon(icon)).end();
         }
     }
-    out.icon(icons::CROSS, Command::CloseFind).end();
+    out.icon(icons::CROSS, "Close", Command::CloseFind).end();
 }

@@ -37,7 +37,10 @@ const STYLE: &str = "\
     .button.quiet:hover{border-color:var(--field)}";
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
-    out.add(&theme.head(STYLE)).add("<div class=sheet><h1 class=cut>").say(&look.title).add("</h1>");
+    out.add(&theme.head(STYLE))
+        .add("<div class=sheet role=dialog aria-modal=true aria-labelledby=title><h1 class=cut id=title>")
+        .say(&look.title)
+        .add("</h1>");
     if !look.text.is_empty() {
         out.add("<p>");
         let text = shortened(look.text);

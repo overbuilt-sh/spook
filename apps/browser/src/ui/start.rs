@@ -40,7 +40,7 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     if !look.sites.is_empty() {
         out.add("<div class=sites>");
         for url in look.sites {
-            out.start("site", "", Command::Go(url.clone())).add(&tile(None, Some(url), ""));
+            out.start("site", "role=link", Command::Go(url.clone())).add(&tile(None, Some(url), ""));
             out.add("<div class=cut>").say(name_of(url)).end().end();
         }
         out.end();

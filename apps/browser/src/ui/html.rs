@@ -74,10 +74,11 @@ impl Html {
     }
 
     /// Starts an element that does something when it is clicked. `class` and
-    /// `more` are for its tag.
+    /// `more` are for its tag. It is a button, unless `more` has another role.
     pub fn start(&mut self, class: &str, more: &str, command: Command) -> &mut Self {
         let down = if self.down.as_ref() == Some(&command) { " down" } else { "" };
-        let _ = write!(self.text, "<div class='{class}{down}' id=do-{} {more}>", self.actions.len());
+        let role = if more.contains("role=") { "" } else { "role=button " };
+        let _ = write!(self.text, "<div class='{class}{down}' id=do-{} {role}{more}>", self.actions.len());
         self.actions.push(command);
         self
     }
@@ -91,8 +92,9 @@ impl Html {
         self.start(&format!("button {class}"), "", command).say(label).end()
     }
 
-    pub fn icon(&mut self, lines: &str, command: Command) -> &mut Self {
-        self.start("icon", "", command).add(&super::icon(lines)).end()
+    /// `label` is the name of the button, for those who cannot see the icon.
+    pub fn icon(&mut self, lines: &str, label: &str, command: Command) -> &mut Self {
+        self.start("icon", &format!("aria-label='{}'", escape(label)), command).add(&super::icon(lines)).end()
     }
 
     /// A field for text, which shows `value` until someone types.
@@ -104,7 +106,11 @@ impl Html {
     pub fn field_with(&mut self, field: Field, value: &str, hint: &str, end: &str) -> &mut Self {
         let typed = self.typing.take_if(|(typing, _)| *typing == field);
         let focused = if typed.is_some() { " focused" } else { "" };
-        let _ = write!(self.text, "<div class='input{focused}' id={}>", field.id());
+        let _ = write!(
+            self.text,
+            "<div class='input{focused}' id={} role=textbox aria-label='{hint}'>",
+            field.id()
+        );
         match typed {
             Some((_, typed)) => typed.write(&mut self.text, hint),
             None if value.is_empty() => {

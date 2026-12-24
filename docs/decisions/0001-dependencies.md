@@ -12,6 +12,10 @@ Not allowed:
 General-purpose libraries are fine even if a browser also uses them. Two worth knowing about are `tiny-skia`,
 a Rust port of part of Skia, and `url`, which the Servo project maintains.
 
+AccessKit, which connects programs to screen readers, is one we do without: its schema and the adapters for macOS and
+Linux are derived from Chromium's, as their own headers say. It also lacks what VoiceOver moves through
+web pages with: searches by kind of element, and text markers. We write these connections ourselves.
+
 `deny.toml` enforces this in CI.
 
 ## Learning from other browsers
