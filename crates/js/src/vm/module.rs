@@ -507,16 +507,17 @@ impl Vm {
         }
     }
 
-    /// Whether everything reachable has loaded, or the first error.
+    /// Whether everything reachable has loaded, or the first error in the order
+    /// of the imports, which is only known in the end.
     fn graph_state(&self, root: ModuleId, phase: Phase) -> Result<bool, Value> {
         let mut seen = vec![false; self.modules.list.len()];
         let mut pending = vec![(root, phase)];
-        let mut complete = true;
+        let (mut complete, mut failure) = (true, None);
         while let Some((id, phase)) = pending.pop() {
             let module = &self.modules[id];
             match module.status {
                 Status::Loading => complete = false,
-                Status::Failed => return Err(module.error.unwrap_or_default()),
+                Status::Failed => _ = failure.get_or_insert(module.error.unwrap_or_default()),
                 Status::Unlinked if phase != Phase::Source && !seen[id.0 as usize] => {
                     seen[id.0 as usize] = true;
                     let requests = module.requests.iter().rev();
@@ -525,7 +526,7 @@ impl Vm {
                 _ => {}
             }
         }
-        Ok(complete)
+        failure.filter(|_| complete).map_or(Ok(complete), Err)
     }
 
     /// `ContinueDynamicImport`
