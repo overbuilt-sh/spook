@@ -18,6 +18,12 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// The one of the system keeps most of what a closed page had. This one is also
+/// faster, and gives memory back by itself, from a thread of its own.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// Pages with deep trees need more than the main thread has.
 const STACK: usize = 256 << 20;
 
