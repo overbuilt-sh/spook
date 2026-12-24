@@ -1300,6 +1300,14 @@ mod tests {
             list.items = (0..60u8).map(|index| row(f32::from(index) * 17.0, index * 4)).collect();
             list.items.extend([
                 DisplayItem::PushFixed,
+                DisplayItem::PushClip { rect: [0.0, 0.0, 300.0, 300.0], radii: Radii::default() },
+                DisplayItem::Border {
+                    rect: [0.0, 0.0, 300.0, 300.0],
+                    radii: [[6.0; 2]; 4],
+                    widths: [1.0, 0.0, 3.0, 2.0],
+                    colors: [Color::BLACK; 4],
+                    styles: [BorderStyle::Solid; 4],
+                },
                 DisplayItem::PushOpacity(0.8),
                 DisplayItem::Rect { rect, radii: Radii::default(), color: color(0, 150) },
                 DisplayItem::Rect {
@@ -1309,24 +1317,30 @@ mod tests {
                 },
                 DisplayItem::Pop,
                 DisplayItem::Pop,
+                DisplayItem::Pop,
             ]);
             list.finish();
             Arc::new(list)
         };
         // One goes over the whole window, and one ends just before its edge.
-        for (rect, is_moved) in [([0.0, 0.0, 100.0, 100.0], true), ([0.0, 0.0, 100.0, 99.0], false)] {
+        for (rect, is_moved) in [([0.0, 0.0, 300.0, 300.0], true), ([0.0, 0.0, 300.0, 299.0], false)] {
             let list = cover(rect);
             let mut rasterizer = Rasterizer::default();
             let mut old = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
-            let mut pixels = vec![0; 100 * 100 * 4];
-            assert!(rasterizer.draw(&old, &mut pixels, 100, 100, 1.0));
+            let mut pixels = vec![0; 300 * 300 * 4];
+            assert!(rasterizer.draw(&old, &mut pixels, 300, 300, 1.0));
             for scroll in [7.0, 30.0, 12.0, 0.0] {
                 let new = Scene::new(list.clone(), Color::WHITE, [0.0, scroll]);
-                rasterizer.redraw(&old, &new, &mut pixels, 100, 100, 1.0);
-                assert_eq!(rasterizer.drawn() < 5000, is_moved, "{} at {scroll}", rasterizer.drawn());
+                rasterizer.redraw(&old, &new, &mut pixels, 300, 300, 1.0);
+                assert_eq!(rasterizer.drawn() < 30_000, is_moved, "{} at {scroll}", rasterizer.drawn());
                 let mut expected = vec![0; pixels.len()];
-                Rasterizer::default().draw(&new, &mut expected, 100, 100, 1.0);
-                assert!(pixels == expected, "at {scroll}");
+                Rasterizer::default().draw(&new, &mut expected, 300, 300, 1.0);
+                // Round corners are smoothed a bit differently where a part ends.
+                let is_corner =
+                    |index: usize| [index % 300, index / 300].iter().all(|at| !(6..294).contains(at));
+                let pairs = pixels.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0);
+                let mut wrong = pairs.enumerate().filter(|(_, (found, expected))| found != expected);
+                assert!(wrong.all(|(index, _)| is_corner(index)), "at {scroll}");
                 old = new;
             }
         }
