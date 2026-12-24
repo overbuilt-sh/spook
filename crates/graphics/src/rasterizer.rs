@@ -39,6 +39,8 @@ const MAX_DEPTH: usize = 16;
 const MAX_COPIES: usize = 100_000;
 /// The longest side of a repeated drawing, in device pixels.
 const MAX_DRAWING: f32 = 2048.0;
+/// Wide blurs are done on a smaller picture, by about this many of its pixels.
+const FINEST: f32 = 8.0;
 /// The most that shadows are blurred, in device pixels.
 const MAX_DEVIATION: f32 = 500.0;
 
@@ -475,6 +477,9 @@ impl Rasterizer {
         let transform = canvas.transform;
         let reach = filter::reach(filters, device_scale(canvas));
         let Some([left, top, right, bottom]) = canvas.group_region(items, reach) else { return };
+        if self.filtered_small(canvas, items, filters, [left, top, right, bottom]) {
+            return;
+        }
         let Some(mut picture) = Pixmap::new((right - left) as u32, (bottom - top) as u32) else { return };
         let mut inner = canvas.apart(picture.as_mut(), [left, top]);
         let mut items = items;
@@ -491,6 +496,43 @@ impl Rasterizer {
         self.items(&mut inner, items, &[]);
         let picture = filter::apply(picture, filters, transform, Edge::Nothing);
         canvas.draw_pixmap(&picture, [left as i32, top as i32]);
+    }
+
+    /// The same for wide blurs, which leave nothing fine. So the group is drawn
+    /// much smaller, and only what shows is brought back to full size. Returns
+    /// false if this is something else.
+    fn filtered_small(
+        &mut self,
+        canvas: &mut Canvas,
+        items: &[DisplayItem],
+        filters: &[Filter<f32>],
+        [left, top, right, bottom]: Bounds,
+    ) -> bool {
+        let [Filter::Blur(deviation)] = filters else { return false };
+        let deviation = filter::device(*deviation, device_scale(canvas));
+        let step = (deviation / FINEST).floor();
+        if step < 2.0 || matches!(items.first(), Some(DisplayItem::Backdrop { .. })) {
+            return false;
+        }
+        // The larger pixels stay where they are on what is drawn, whichever part
+        // of it this is, so that parts fit together and nothing trembles.
+        let t = canvas.transform;
+        let line_up = |at: f32, zero: f32| zero.floor() + ((at - zero.floor()) / step).floor() * step;
+        let corner = [line_up(left, t.tx), line_up(top, t.ty)];
+        let size = [right - corner[0], bottom - corner[1]].map(|side| (side / step).ceil() as u32 + 1);
+        let Some(mut small) = Pixmap::new(size[0], size[1]) else { return false };
+        let mut inner = canvas.apart(small.as_mut(), corner);
+        inner.shrink(1.0 / step);
+        self.items(&mut inner, items, &[]);
+        filter::blur(&mut small, deviation / step, Edge::Nothing);
+        let [x, y, right, bottom] = intersect([left, top, right, bottom], canvas.visible());
+        let (x, y) = (x.floor(), y.floor());
+        let Some(mut large) = Pixmap::new((right.ceil() - x) as u32, (bottom.ceil() - y) as u32) else {
+            return true;
+        };
+        filter::enlarge(&small, &mut large, [(x - corner[0]) / step, (y - corner[1]) / step], step);
+        canvas.draw_pixmap(&large, [x as i32, y as i32]);
+        true
     }
 
     /// The same for filters of several steps. These only work on pictures that
@@ -806,7 +848,7 @@ impl Rasterizer {
             let reach = 2.0 * size * device_scale(canvas) + 3.0 * deviation;
             let area = [area[0] - reach, area[1] - reach, area[2] + reach, area[3] + reach];
             let Some(region) = canvas.region(area) else { return };
-            if let Some(mask) = blurred(&soft, deviation, region) {
+            if let Some(mask) = blurred(&soft, deviation, region, None) {
                 canvas.fill_mask(&mask, [region[0], region[1]], color);
             }
         }
@@ -1067,14 +1109,13 @@ fn draw_shadow(
     let Some(region) = canvas.region(area) else { return };
     let [left, top, width, height] = region;
     let shape: Vec<_> = shape.map(|path| (path, identity)).into_iter().collect();
-    let (Some(mut mask), Some(mut cover)) = (blurred(&shape, deviation, region), Mask::new(width, height))
-    else {
-        return;
-    };
+    let Some(mut cover) = Mask::new(width, height) else { return };
     if let Some(edge) = &edge {
         let shift = Transform::from_translate(-(left as f32), -(top as f32));
         cover.fill_path(edge, FillRule::Winding, true, shift);
     }
+    // Nothing shows behind the box, which is often most of it.
+    let Some(mut mask) = blurred(&shape, deviation, region, (!inset).then_some(&cover)) else { return };
     for (value, inside) in mask.data_mut().iter_mut().zip(cover.data()) {
         let (shadow, shown) = if inset { (255 - *value, *inside) } else { (*value, 255 - inside) };
         *value = ((u16::from(shadow) * u16::from(shown) + 127) / 255) as u8;
@@ -1149,6 +1190,42 @@ mod tests {
         let most = first.data().iter().zip(second.data()).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(most <= Some(2), "{most:?}");
         assert!(first.data().iter().any(|value| *value > 100));
+    }
+
+    #[test]
+    fn wide_blurs_look_as_if_drawn_large() {
+        let rect = |rect, color| DisplayItem::Rect { rect, radii: Radii::default(), color };
+        let things = [
+            rect([140.0, 100.0, 90.0, 70.0], Color { r: 255, g: 0, b: 0, a: 255 }),
+            // Lines stay as thin as they are.
+            rect([100.0, 60.0, 0.5, 200.0], Color::BLACK),
+            rect([200.0, 130.0, 80.0, 90.0], Color { r: 0, g: 0, b: 255, a: 128 }),
+        ];
+        let filters = [Filter::Blur(12.5)];
+        let mut items = things.to_vec();
+        items.insert(0, DisplayItem::PushFilters(filters.clone().into()));
+        items.push(DisplayItem::Pop);
+        let draw = |items: &[DisplayItem], [left, top, width, height]: [u32; 4]| {
+            let mut picture = Pixmap::new(width, height).unwrap();
+            let mut canvas = Canvas::part(picture.as_mut(), 2.0, [0.0, 3.0], Arc::default(), [left, top]);
+            Rasterizer::default().items(&mut canvas, items, &[]);
+            picture
+        };
+        let whole = [0, 0, 800, 600];
+        let expected =
+            filter::apply(draw(&things, whole), &filters, Transform::from_scale(2.0, 2.0), Edge::Nothing);
+        let found = draw(&items, whole);
+        let most = expected.data().iter().zip(found.data()).map(|(a, b)| a.abs_diff(*b)).max();
+        // Nobody sees that much, as it changes slowly from pixel to pixel.
+        assert!(most <= Some(6), "{most:?}");
+        assert!(expected.data().iter().any(|value| *value > 100));
+        // Parts fit together.
+        let part = draw(&items, [150, 170, 300, 130]);
+        for (row, line) in part.data().as_chunks::<{ 300 * 4 }>().0.iter().enumerate() {
+            let start = ((170 + row) * 800 + 150) * 4;
+            let most = line.iter().zip(&found.data()[start..]).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{most:?} in row {row}");
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub fn reach(filters: &[Filter<f32>], scale: f32) -> f32 {
     filters.iter().map(one).sum()
 }
 
-fn device(deviation: f32, scale: f32) -> f32 {
+pub fn device(deviation: f32, scale: f32) -> f32 {
     (deviation * scale).clamp(0.0, MAX_DEVIATION)
 }
 
@@ -100,7 +100,7 @@ fn shadow(picture: &mut Pixmap, [x, y]: [f32; 2], deviation: f32, color: Color, 
 }
 
 /// Blurs all channels, first along rows and then along columns.
-fn blur(picture: &mut Pixmap, deviation: f32, edge: Edge) {
+pub fn blur(picture: &mut Pixmap, deviation: f32, edge: Edge) {
     if deviation < 0.05 {
         return;
     }
@@ -165,6 +165,36 @@ fn blur_small(picture: &mut Pixmap, deviation: f32, step: f32) {
     for (out, (first, second, share)) in data.chunks_exact_mut(width * 4).zip(between(height, down)) {
         for ((out, first), second) in out.iter_mut().zip(rows[first]).zip(rows[second]) {
             *out = (first + (second - first) * share + 0.5) as u8;
+        }
+    }
+}
+
+/// Fills a picture with one whose pixels are `step` times as large. The corner is
+/// a place in the small one.
+pub fn enlarge(small: &Pixmap, large: &mut Pixmap, corner: [f32; 2], step: f32) {
+    let (across, down) = (small.width() as usize, small.height() as usize);
+    let between = |index: usize, corner: f32, last: usize| {
+        let at = (corner + (index as f32 + 0.5) / step - 0.5).max(0.0);
+        ((at as usize).min(last), (at as usize + 1).min(last), at.fract())
+    };
+    let width = large.width() as usize;
+    let columns: Vec<_> = (0..width).map(|x| between(x, corner[0], across - 1)).collect();
+    let mut line = vec![[0.0; 4]; across];
+    let small = small.data().as_chunks::<4>().0;
+    for (y, out) in large.data_mut().chunks_exact_mut(width * 4).enumerate() {
+        let (upper, lower, share) = between(y, corner[1], down - 1);
+        let rows = small[upper * across..][..across].iter().zip(&small[lower * across..][..across]);
+        for (value, (upper, lower)) in line.iter_mut().zip(rows) {
+            *value = std::array::from_fn(|channel| {
+                let (upper, lower) = (f32::from(upper[channel]), f32::from(lower[channel]));
+                upper + (lower - upper) * share
+            });
+        }
+        for (out, (first, second, share)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+            let (first, second) = (line[*first], line[*second]);
+            *out = std::array::from_fn(|channel| {
+                (first[channel] + (second[channel] - first[channel]) * share + 0.5) as u8
+            });
         }
     }
 }

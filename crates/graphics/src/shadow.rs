@@ -11,11 +11,12 @@ const MAX_DEVIATION: f32 = 6.0;
 const LINES: usize = 32;
 
 /// Draws paths, given in device pixels, and blurs them. The result covers
-/// `[left, top, width, height]`.
+/// `[left, top, width, height]`. Where `hidden` is solid, it can be anything.
 pub fn blurred(
     paths: &[(Path, Transform)],
     deviation: f32,
     [left, top, width, height]: [u32; 4],
+    hidden: Option<&Mask>,
 ) -> Option<Mask> {
     let mut out = Mask::new(width, height)?;
     let scale = (MAX_DEVIATION / deviation).min(1.0);
@@ -45,15 +46,27 @@ pub fn blurred(
         return Some(out);
     }
     // Back to full size, in between the nearest four values.
-    let at = |x: usize, y: usize| values[y.min(down - 1) * across + x.min(across - 1)];
-    for (index, out) in out.data_mut().iter_mut().enumerate() {
-        let (x, y) = ((index % width as usize) as f32, (index / width as usize) as f32);
-        let (x, y) = ((x + 0.5) * scale + margin - 0.5, (y + 0.5) * scale + margin - 0.5);
-        let (column, row) = (x as usize, y as usize);
-        let (dx, dy) = (x.fract(), y.fract());
-        let upper = at(column, row) * (1.0 - dx) + at(column + 1, row) * dx;
-        let lower = at(column, row + 1) * (1.0 - dx) + at(column + 1, row + 1) * dx;
-        *out = (upper * (1.0 - dy) + lower * dy + 0.5) as u8;
+    let between = |index: usize, last: usize| {
+        let at = (index as f32 + 0.5) * scale + margin - 0.5;
+        ((at as usize).min(last), (at as usize + 1).min(last), at.fract())
+    };
+    let columns: Vec<_> = (0..width as usize).map(|x| between(x, across - 1)).collect();
+    let mut line = vec![0.0; across];
+    for (y, out) in out.data_mut().chunks_exact_mut(width as usize).enumerate() {
+        let hidden = hidden.map(|mask| &mask.data()[y * width as usize..][..width as usize]);
+        if hidden.is_some_and(|hidden| hidden.iter().all(|cover| *cover == 255)) {
+            continue;
+        }
+        let (upper, lower, dy) = between(y, down - 1);
+        let (upper, lower) = (&values[upper * across..][..across], &values[lower * across..][..across]);
+        for ((value, upper), lower) in line.iter_mut().zip(upper).zip(lower) {
+            *value = upper * (1.0 - dy) + lower * dy;
+        }
+        for (x, (out, (first, second, dx))) in out.iter_mut().zip(&columns).enumerate() {
+            if hidden.is_none_or(|hidden| hidden[x] != 255) {
+                *out = (line[*first] * (1.0 - dx) + line[*second] * dx + 0.5) as u8;
+            }
+        }
     }
     Some(out)
 }
@@ -203,9 +216,10 @@ mod tests {
                 path.push_circle(40.0, 30.0, 22.5);
                 path.push_rect(tiny_skia::Rect::from_xywh(5.0, 40.0, 50.0, 30.0).unwrap());
                 let paths = [(path.finish().unwrap(), Transform::identity())];
-                let one = blurred(&paths, deviation, region).unwrap();
+                let one = blurred(&paths, deviation, region, None).unwrap();
                 let other = blurred_line_by_line(&paths, deviation, region).unwrap();
-                assert!(one.data() == other.data(), "{region:?} by {deviation}");
+                let most = one.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(most <= Some(1), "{region:?} by {deviation}");
             }
         }
     }

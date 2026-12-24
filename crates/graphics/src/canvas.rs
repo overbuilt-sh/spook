@@ -115,6 +115,8 @@ pub struct Canvas<'a> {
     moment: Arc<Moment>,
     /// How many other canvases this one is for.
     pub depth: usize,
+    /// Whether its pixels are too large to line things up with them.
+    is_coarse: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -143,6 +145,7 @@ impl<'a> Canvas<'a> {
             unscrolled: place([0.0; 2]),
             alpha: 1.0,
             depth: 0,
+            is_coarse: false,
         }
     }
 
@@ -178,7 +181,7 @@ impl<'a> Canvas<'a> {
     /// be lined up with pixels.
     pub fn is_upright(&self) -> bool {
         let t = &self.transform;
-        t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0
+        t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0 && !self.is_coarse
     }
 
     pub fn device(&self, x: f32, y: f32) -> [f32; 2] {
@@ -419,7 +422,16 @@ impl<'a> Canvas<'a> {
         canvas.transform = self.transform.post_translate(-left, -top);
         canvas.unscrolled = self.unscrolled.post_translate(-left, -top);
         canvas.depth = self.depth + 1;
+        canvas.is_coarse = self.is_coarse;
         canvas
+    }
+
+    /// Draws everything this much smaller from now on, without any lining up with
+    /// the pixels, which are too large for that.
+    pub fn shrink(&mut self, scale: f32) {
+        self.transform = self.transform.post_scale(scale, scale);
+        self.unscrolled = self.unscrolled.post_scale(scale, scale);
+        self.is_coarse = true;
     }
 
     /// Shows what follows only as much as a mask says. `draw` makes the mask
