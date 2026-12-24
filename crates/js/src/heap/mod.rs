@@ -130,10 +130,10 @@ const LAYOUTS: usize = Layout::StrictArguments as usize + 1;
 pub struct Heap {
     pub objects: Arena<Object>,
     pub shapes: Arena<Shape>,
-    strings: Arena<StringCell>,
-    atoms: Arena<AtomData>,
+    pub strings: Arena<StringCell>,
+    pub atoms: Arena<AtomData>,
     pub environments: Arena<Environment>,
-    bigints: Arena<num_bigint::BigInt>,
+    pub bigints: Arena<num_bigint::BigInt>,
     atom_table: FastMap<JsString, Atom>,
     /// `Symbol.for` symbols.
     pub registry: FastMap<JsString, Atom>,

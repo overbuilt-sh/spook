@@ -208,6 +208,16 @@ impl<T: Default> Arena<T> {
         Handle::new(handle.index() as u32, slot.generation)
     }
 
+    pub fn report(&self, name: &str) {
+        let size = size_of::<Slot<T>>();
+        let live = self.slots.iter().filter(|s| s.live).count();
+        let tail = self.slots.iter().rev().take_while(|s| !s.live).count();
+        let per = (4096 / size).max(1);
+        let empty = self.slots.chunks(per).filter(|c| c.iter().all(|s| !s.live)).count() * per;
+        let mb = |n: usize| (n * size) as f64 / 1048576.0;
+        eprintln!("ARENA {name} size {size} cap {:.1} len {:.1} live {:.1} tail {:.1} emptypages {:.1} MB, live {live}, old {}, young list {}, free list {:.1} MB", mb(self.slots.capacity()), mb(self.slots.len()), mb(live), mb(tail), mb(empty), self.slots.iter().filter(|s| s.live && s.old).count(), self.young.len(), (self.free.capacity() * 4) as f64 / 1048576.0);
+    }
+
     /// Drops everything unmarked. What is left is old from now on.
     pub fn sweep(&mut self, marks: &Marks) {
         for index in 0..self.slots.len() {

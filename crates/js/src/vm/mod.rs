@@ -426,12 +426,24 @@ impl Vm {
         self.heap.since_full + self.heap.allocated >= MIN_QUIET_COLLECT.max(self.heap.live / 8)
     }
 
+    fn report_tables(&self, kind: &str) {
+        eprintln!("ARENA {kind} collection {}, realms {}", self.collections, self.realms.len());
+        self.heap.objects.report("objects");
+        self.heap.shapes.report("shapes");
+        self.heap.strings.report("strings");
+        self.heap.atoms.report("atoms");
+        self.heap.environments.report("environments");
+        self.heap.bigints.report("bigints");
+    }
+
     /// Frees all unreachable memory.
     pub fn collect_garbage(&mut self) {
         if self.entries == 0 {
             self.heap.recent.clear();
         }
+        self.report_tables("before full");
         self.collect();
+        self.report_tables("after full");
     }
 
     /// Like [`Self::collect_garbage`], for when nothing is going to happen soon:
