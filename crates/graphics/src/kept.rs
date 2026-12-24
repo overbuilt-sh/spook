@@ -7,6 +7,7 @@
 use crate::DisplayItem;
 use crate::canvas::{Bounds, Canvas};
 use crate::contents::within;
+use crate::scene::Moment;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -81,7 +82,21 @@ impl Kept {
 
     /// The picture of some items, or of a part of them, if they were there often
     /// enough. Whoever gets it first has to draw it.
-    pub fn find(&self, canvas: &Canvas, items: &[DisplayItem], part: Option<Bounds>) -> Option<Place> {
+    pub fn find(
+        &self,
+        canvas: &Canvas,
+        moment: &Moment,
+        items: &[DisplayItem],
+        part: Option<Bounds>,
+    ) -> Option<Place> {
+        // What can move by itself often rests, and looks the same while it does.
+        let now: Vec<DisplayItem>;
+        let items = if items.iter().any(|item| matches!(item, DisplayItem::PushLive(..))) {
+            now = items.iter().map(|item| moment.item(item).into_owned()).collect();
+            &now
+        } else {
+            items
+        };
         if !items.iter().all(is_steady) {
             return None;
         }
