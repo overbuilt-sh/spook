@@ -1614,10 +1614,12 @@ mod tests {
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
         // The link goes away once the mouse was over it for a while. What is there
-        // then only turns green if it knows of the mouse, which never moves.
-        let url = "data:text/html,<style>*{margin:0;display:block;height:90px}a{background:red}\
+        // then only turns green if it knows of the mouse, which never moves. It
+        // is red once its script ran, as it may be drawn before.
+        let url = "data:text/html,<style>*{margin:0;display:block;height:90px}\
             p:hover{background:lime}head{display:none}</style><a href=x:y></a><p></p><script>let a=document.links[0];\
-            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m'</script>";
+            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m';\
+            a.style.background='red'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let end = Instant::now() + Duration::from_secs(30);
         let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
