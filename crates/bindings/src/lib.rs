@@ -30,6 +30,7 @@ mod webidl;
 mod window;
 mod workers;
 mod world;
+mod wrappers;
 
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;

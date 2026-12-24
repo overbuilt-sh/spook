@@ -734,17 +734,24 @@ fn each(world: &World, change: impl Fn(Point) -> Point) {
     }
 }
 
-pub fn inserted(world: &World, parent: NodeId, index: u32, count: u32) {
+/// `count` nodes are about to come before one.
+pub fn inserting(world: &World, parent: NodeId, before: NodeId, count: u32) {
+    // Counting siblings takes time.
+    if world.ranges.borrow().is_empty() {
+        return;
+    }
+    let index = world.document.borrow().index_of(before);
     each(world, |(node, offset)| {
         (node, if node == parent && offset > index { offset + count } else { offset })
     });
 }
 
-pub fn removing(world: &World, node: NodeId, parent: NodeId, index: u32) {
+pub fn removing(world: &World, node: NodeId, parent: NodeId) {
     if world.ranges.borrow().is_empty() {
         return;
     }
     let document = world.document.borrow();
+    let index = document.index_of(node);
     each(world, |(container, offset)| {
         if document.is_inclusive_descendant(container, node) {
             (parent, index)

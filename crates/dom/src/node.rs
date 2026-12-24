@@ -239,7 +239,9 @@ impl Element {
     }
 
     pub fn has_class(&self, class: &str) -> bool {
-        self.classes().any(|c| c == class)
+        let text = self.shown_attr("class").unwrap_or("");
+        // Most have none or another one, which their length often tells.
+        text.len() >= class.len() && text.split_ascii_whitespace().any(|c| c == class)
     }
 
     pub fn classes(&self) -> impl Iterator<Item = &str> {

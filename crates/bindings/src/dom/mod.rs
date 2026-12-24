@@ -15,6 +15,7 @@ pub mod names;
 pub mod node;
 pub mod observer;
 pub mod parent_node;
+pub mod queries;
 pub mod range;
 pub mod shadow;
 pub mod text;

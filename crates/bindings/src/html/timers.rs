@@ -2,9 +2,54 @@
 
 use super::trusted_types::{self, Kind};
 use crate::webidl::Cx;
-use crate::world::{Timer, World};
-use spook_js::{JsResult, Value, Vm};
+use crate::world::World;
+use spook_js::{FastMap, JsResult, Value, Vm};
+use std::collections::BTreeMap;
 use std::rc::Rc;
+
+pub struct Timer {
+    pub callback: Value,
+    pub arguments: Vec<Value>,
+    interval: Option<f64>,
+    nesting: u32,
+    realm: u32,
+}
+
+/// All that were started and did not run yet.
+#[derive(Default)]
+pub struct Timers {
+    /// By when they are due, in milliseconds since the start, and their id.
+    waiting: BTreeMap<(u64, u32), Timer>,
+    /// When each is due, as scripts stop them by their id.
+    due: FastMap<u32, u64>,
+}
+
+impl Timers {
+    /// When the next is due, and its id.
+    pub fn next(&self) -> Option<(u64, u32)> {
+        self.waiting.keys().next().copied()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Timer> {
+        self.waiting.values()
+    }
+
+    fn insert(&mut self, due: u64, id: u32, timer: Timer) {
+        self.due.insert(id, due);
+        self.waiting.insert((due, id), timer);
+    }
+
+    pub fn remove(&mut self, id: u32) -> Option<Timer> {
+        let due = self.due.remove(&id)?;
+        self.waiting.remove(&(due, id))
+    }
+
+    /// Forgets those of a realm.
+    pub fn close(&mut self, realm: u32) {
+        self.waiting.retain(|_, timer| timer.realm != realm);
+        self.due.retain(|id, due| self.waiting.contains_key(&(*due, *id)));
+    }
+}
 
 pub fn set_timeout(cx: &mut Cx) -> JsResult {
     set(cx, false)
@@ -53,13 +98,13 @@ fn schedule(world: &World, id: u32, timer: Timer, delay: f64) {
     // Timers that keep starting others are slowed down.
     let delay = if timer.nesting > 5 { delay.max(4.0) } else { delay };
     let due = (world.precise_now() + delay).ceil() as u64;
-    world.timers.borrow_mut().insert((due, id), timer);
+    world.timers.borrow_mut().insert(due, id, timer);
     world.embedder.wake_after(std::time::Duration::from_secs_f64(delay.min(1e9) / 1000.0));
 }
 
 pub fn clear(cx: &mut Cx) -> JsResult {
     let id = cx.long(0)? as u32;
-    cx.world.timers.borrow_mut().retain(|(_, known), _| *known != id);
+    cx.world.timers.borrow_mut().remove(id);
     // One that is running must not start again.
     if cx.world.running_timer.get() == id {
         cx.world.running_timer.set(0);
@@ -71,9 +116,9 @@ pub fn clear(cx: &mut Cx) -> JsResult {
 /// whether there was one.
 pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let now = before.unwrap_or(f64::INFINITY).min(world.precise_now());
-    let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
-    let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
-    let id = first.map_or(0, |(_, id)| id);
+    let first = world.timers.borrow().next().filter(|(due, _)| *due as f64 <= now);
+    let Some((_, id)) = first else { return false };
+    let Some(timer) = world.timers.borrow_mut().remove(id) else { return false };
     if world.window_of(timer.realm).is_stopped() {
         return true;
     }
