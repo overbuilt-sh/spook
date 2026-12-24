@@ -112,6 +112,8 @@ const TICKS: u32 = 10_000;
 const MIN_COLLECT: usize = 16 << 20;
 /// Collects what is new after this many bytes. That takes a few milliseconds.
 const YOUNG: usize = 8 << 20;
+/// After this many bytes, or as many as there were, everything is looked at again.
+const MOST_YOUNG: usize = 128 << 20;
 
 /// An exception handler of a running function.
 #[derive(Clone, Copy, Debug)]
@@ -359,12 +361,15 @@ impl Vm {
         let is_full = if self.limits.stress_gc > 0 {
             (self.stress / self.limits.stress_gc).is_multiple_of(4)
         } else {
+            let since_full = self.heap.since_full + self.heap.allocated;
             self.heap.live + self.heap.allocated >= self.collect_fully_at
+                || since_full >= MOST_YOUNG.max(self.heap.live)
+                || self.heap.live + since_full > self.limits.heap_bytes
         };
         if !is_full {
             self.collect_young();
         }
-        if is_full || self.heap.live > self.limits.heap_bytes {
+        if is_full {
             self.collect();
         }
         if self.heap.live > self.limits.heap_bytes {
@@ -402,7 +407,7 @@ impl Vm {
             ..
         } = self;
         frames.trim();
-        heap.collect_young(self.collections, |m| {
+        let looked_at = heap.collect_young(self.collections, |m| {
             m.packed(stack);
             frames.iter().for_each(|f| f.trace(m));
             for (index, realm) in realms.iter().enumerate().filter(|(_, r)| r.status != RealmStatus::Gone) {
@@ -419,7 +424,8 @@ impl Vm {
         new_code.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
-        self.collect_at = YOUNG;
+        // Large things that change all the time must not be looked at too often.
+        self.collect_at = YOUNG.max(looked_at / 2);
     }
 
     fn collect(&mut self) {

@@ -264,7 +264,7 @@ impl<'h> Marker<'h> {
     }
 
     /// What is old and may refer to something new.
-    fn changed(&mut self) {
+    fn changed(&mut self) -> usize {
         let heap = self.heap;
         heap.objects.changed().for_each(|id| self.contents_of_object(id));
         heap.environments.changed().for_each(|id| self.contents_of_environment(id));
@@ -279,7 +279,7 @@ impl<'h> Marker<'h> {
             heap.objects[*id].kind.trace(self);
         }
         // These were counted when they were new.
-        self.live = 0;
+        std::mem::take(&mut self.live)
     }
 
     /// Follows everything that was marked.
@@ -314,10 +314,11 @@ impl<'h> Marker<'h> {
 }
 
 impl Heap {
-    /// Frees what is new and cannot be reached from what `roots` marks.
-    pub fn collect_young(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) {
+    /// Frees what is new and cannot be reached from what `roots` marks. Returns
+    /// how many bytes of older things had to be looked at.
+    pub fn collect_young(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) -> usize {
         let mut marker = Marker::new(self, cycle, true);
-        marker.changed();
+        let looked_at = marker.changed();
         self.units.iter().for_each(|id| marker.string(*id));
         marker.packed(&self.recent);
         roots(&mut marker);
@@ -335,7 +336,9 @@ impl Heap {
         self.shapes.settle();
         self.atoms.settle();
         self.live += live;
+        self.since_full += self.allocated;
         self.allocated = 0;
+        looked_at
     }
 
     /// Frees everything that cannot be reached from what `roots` marks.
@@ -396,6 +399,7 @@ impl Heap {
         let is_host = |id: &ObjectId| matches!(self.objects[*id].kind, Kind::Host(_));
         self.hosts = self.objects.handles().filter(is_host).collect();
         self.live = live;
+        self.since_full = 0;
         self.allocated = 0;
         if finalize { self.registries_to_run() } else { Vec::new() }
     }

@@ -156,6 +156,9 @@ pub struct Heap {
     pub allocated: usize,
     /// Approximate bytes that survived the last collection.
     pub live: usize,
+    /// Bytes allocated between the last full collection and the last one. Older
+    /// things may have grown by that much, which `live` does not know.
+    pub since_full: usize,
     /// Objects like `document.all`, which pass for `undefined` in conditions. Hardly any page has one.
     pub undetectable: Vec<ObjectId>,
     /// Old objects of the host.
