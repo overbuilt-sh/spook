@@ -1505,7 +1505,10 @@ impl Styles {
                         }
                     }
                 };
-                if let Some(before) = before.as_ref().filter(|before| !Rc::ptr_eq(&before.matches, &matches))
+                // What is from before a new engine has numbers of other rules, and all
+                // elements count as changed then anyway.
+                if let Some(before) =
+                    before.as_ref().filter(|before| !is_new && !Rc::ptr_eq(&before.matches, &matches))
                     && (engine.selects(&before.matches) || engine.selects(&matches))
                 {
                     // Styles do not say how selected text looks.

@@ -153,6 +153,39 @@ pub fn cuts_words(style: &ComputedStyle) -> bool {
     style.white_space.wraps && (*overflow_wrap != OverflowWrap::Normal || *word_break == WordBreak::BreakWord)
 }
 
+/// For each text and each box in the line, whether the innermost element around
+/// both that and what follows lets lines end between them. Only set if one of
+/// the two is a box: <https://drafts.csswg.org/css-text/#line-break-details>
+pub fn joints(events: &[Event], block: &ComputedStyle) -> Vec<Option<bool>> {
+    let mut around = vec![block.white_space.wraps];
+    let mut joints = Vec::new();
+    // How many elements are around both, and whether the first is a box.
+    let mut last: Option<(usize, bool)> = None;
+    for event in events {
+        let is_box = match event {
+            Event::Open { style, .. } => {
+                around.push(style.white_space.wraps);
+                continue;
+            }
+            Event::Close { .. } => {
+                if around.len() > 1 {
+                    around.pop();
+                }
+                last = last.map(|(both, is_box)| (both.min(around.len()), is_box));
+                continue;
+            }
+            Event::Text { .. } => false,
+            Event::Atomic { .. } => true,
+            _ => continue,
+        };
+        if let Some((both, was_box)) = last {
+            joints.push((is_box || was_box).then(|| around[both - 1]));
+        }
+        last = Some((around.len(), is_box));
+    }
+    joints
+}
+
 /// What the line breaking rules of Unicode do not know about a text.
 struct Rules {
     /// Letters count as this one.
