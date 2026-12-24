@@ -53,6 +53,10 @@ pub enum Request {
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
     /// The user may have asked the system for something else.
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "windows ask for them there once they are used again")
+    )]
     Needs,
 }
 
