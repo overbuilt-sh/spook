@@ -1257,6 +1257,51 @@ mod tests {
     use crate::{GradientLine, Live, Look, LookPart};
 
     #[test]
+    fn pages_scroll_under_a_dialog_without_being_drawn_again() {
+        let color = |r, a| Color { r, g: 40, b: 90, a };
+        let row = |y: f32, r| DisplayItem::Rect {
+            rect: [10.0, y, 50.0, 9.0],
+            radii: Radii::default(),
+            color: color(r, 255),
+        };
+        let cover = |rect: [f32; 4]| {
+            let mut list = DisplayList::default();
+            list.items = (0..60u8).map(|index| row(f32::from(index) * 17.0, index * 4)).collect();
+            list.items.extend([
+                DisplayItem::PushFixed,
+                DisplayItem::PushOpacity(0.8),
+                DisplayItem::Rect { rect, radii: Radii::default(), color: color(0, 150) },
+                DisplayItem::Rect {
+                    rect: [40.0, 30.0, 20.0, 20.0],
+                    radii: [[3.0; 2]; 4],
+                    color: Color::WHITE,
+                },
+                DisplayItem::Pop,
+                DisplayItem::Pop,
+            ]);
+            list.finish();
+            Arc::new(list)
+        };
+        // One goes over the whole window, and one ends just before its edge.
+        for (rect, is_moved) in [([0.0, 0.0, 100.0, 100.0], true), ([0.0, 0.0, 100.0, 99.0], false)] {
+            let list = cover(rect);
+            let mut rasterizer = Rasterizer::default();
+            let mut old = Scene::new(list.clone(), Color::WHITE, [0.0; 2]);
+            let mut pixels = vec![0; 100 * 100 * 4];
+            assert!(rasterizer.draw(&old, &mut pixels, 100, 100, 1.0));
+            for scroll in [7.0, 30.0, 12.0, 0.0] {
+                let new = Scene::new(list.clone(), Color::WHITE, [0.0, scroll]);
+                rasterizer.redraw(&old, &new, &mut pixels, 100, 100, 1.0);
+                assert_eq!(rasterizer.drawn() < 5000, is_moved, "{} at {scroll}", rasterizer.drawn());
+                let mut expected = vec![0; pixels.len()];
+                Rasterizer::default().draw(&new, &mut expected, 100, 100, 1.0);
+                assert!(pixels == expected, "at {scroll}");
+                old = new;
+            }
+        }
+    }
+
+    #[test]
     fn what_may_move_is_kept_while_it_rests() {
         let live = Arc::new(Live::new(Look { transform: [1.0, 0.0, 0.0, 1.0, 5.0, 0.0], ..Look::default() }));
         let mut list = DisplayList::default();
