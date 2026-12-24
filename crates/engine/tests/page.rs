@@ -401,6 +401,25 @@ fn draws_gradients() {
 }
 
 #[test]
+fn draws_pictures_as_borders() {
+    let image =
+        "border:20px solid lime;box-sizing:border-box;border-image:linear-gradient(to right,red 50%,blue 0)";
+    // The left third is red, the right one blue, and nothing is in the middle.
+    let mut page = styled(&format!("{image} 30"));
+    assert_eq!(pixel(&mut page, 22, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 118, 60), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    let mut page = styled(&format!("{image} 30 fill / 10px / 5px"));
+    assert_eq!(pixel(&mut page, 16, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 60, 60), [255, 0, 0, 255]);
+    // Without a picture the usual border is there, and `border` sets it back.
+    let mut page = styled("border:20px solid lime;border-image:url(nothing) 30");
+    assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
+    let mut page = styled(&format!("{image} 30;border:20px solid lime"));
+    assert_eq!(pixel(&mut page, 22, 60), [0, 255, 0, 255]);
+}
+
+#[test]
 fn draws_shadows() {
     let mut page = styled("box-shadow:10px 10px red,inset 0 0 0 5px blue");
     assert_eq!(pixel(&mut page, 125, 90), [255, 0, 0, 255]);
@@ -442,6 +461,8 @@ fn absurd_values_do_no_harm() {
         "background:repeating-linear-gradient(red 0,blue 1e-30px) 0 0/1e-20px 1e-20px",
         "background:repeating-radial-gradient(red,blue 0) space 0 0/.001px .001px",
         "background:conic-gradient(at 1e30px,red,blue) 1e30px 0/1e30px",
+        "border:9px solid;border-image:linear-gradient(red,blue) 1e-30 / 1e30px / 1e30px round space",
+        "border:9px solid;border-image:linear-gradient(red,blue) 1e-9 fill / 1e-9px repeat",
         "text-shadow:0 0 1e9px red;outline:1e9px solid;outline-offset:-1e9px",
     ] {
         let mut page = styled(css);

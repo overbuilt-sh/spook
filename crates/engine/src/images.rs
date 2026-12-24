@@ -170,6 +170,15 @@ impl Image {
         }
     }
 
+    /// The pixels, if it has any that stay the same.
+    pub fn bitmap(&self) -> Option<&Arc<Bitmap>> {
+        match self {
+            Self::Bitmap(bitmap) => Some(bitmap),
+            Self::Dense(image, _) => image.bitmap(),
+            _ => None,
+        }
+    }
+
     /// How large it is where nothing else is said, in 300 by 150 pixels:
     /// <https://drafts.csswg.org/css-images/#default-sizing>
     pub fn default_size(&self) -> [f32; 2] {

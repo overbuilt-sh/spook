@@ -64,9 +64,6 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
 
 /// What a computed declaration lists.
 const COMPUTED: &[&str] = &[
-    "-webkit-text-fill-color",
-    "-webkit-text-stroke-color",
-    "-webkit-text-stroke-width",
     "align-content",
     "align-items",
     "align-self",
@@ -94,6 +91,11 @@ const COMPUTED: &[&str] = &[
     "border-bottom-style",
     "border-bottom-width",
     "border-collapse",
+    "border-image-outset",
+    "border-image-repeat",
+    "border-image-slice",
+    "border-image-source",
+    "border-image-width",
     "border-left-color",
     "border-left-style",
     "border-left-width",
@@ -242,6 +244,9 @@ const COMPUTED: &[&str] = &[
     "word-spacing",
     "writing-mode",
     "z-index",
+    "-webkit-text-fill-color",
+    "-webkit-text-stroke-color",
+    "-webkit-text-stroke-width",
 ];
 
 /// The property that an attribute such as `backgroundColor` is for.
