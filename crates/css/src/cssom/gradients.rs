@@ -2,10 +2,11 @@
 //! <https://drafts.csswg.org/css-images-4/#serialization>
 
 use super::layers::positive;
-use super::{color_text, length, number};
+use super::{color_text, length, number, write_tokens};
+use crate::syntax::{Token, tokenize};
 use crate::values::LengthPercentage;
-use crate::values::color_space::{HueMethod, Space};
-use crate::values::image::{Extent, Gradient, Shape, Stop, StopColor};
+use crate::values::color_space::HueMethod;
+use crate::values::image::{Extent, Gradient, Shape, Stop, StopColor, specified_gradient, usual_space};
 
 type Length = LengthPercentage;
 
@@ -55,8 +56,7 @@ pub fn text(gradient: &Gradient<Length>) -> String {
         }
     };
     // Without a word, old kinds of colors mix in the space that they are from.
-    let is_old = |stop: &Stop<Length>| !matches!(stop.color, StopColor::Color(color) if !color.legacy);
-    let usual = if gradient.stops.iter().all(is_old) { Space::Srgb } else { Space::Oklab };
+    let usual = usual_space(&gradient.stops);
     if let Some((space, method)) = gradient.mixing.filter(|(space, _)| *space != usual) {
         first.push(format!("in {}{}", space.name(), way(method)));
     }
@@ -73,6 +73,55 @@ pub fn text(gradient: &Gradient<Length>) -> String {
     }
     let repeating = if gradient.repeating { "repeating-" } else { "" };
     format!("{repeating}{kind}-gradient({})", parts.join(", "))
+}
+
+/// A list of pictures with its gradients in the order scripts expect, or `None`
+/// if nothing in it is a gradient.
+pub fn specified(tokens: &[Token]) -> Option<String> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut changed = false;
+    let mut at = 0;
+    while at < tokens.len() {
+        if let Token::Function(name) = &tokens[at]
+            && is_gradient(name)
+        {
+            let mut depth = 1usize;
+            let mut end = at + 1;
+            while end < tokens.len() {
+                match &tokens[end] {
+                    Token::Function(_) | Token::OpenParen => depth += 1,
+                    Token::CloseParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            if end < tokens.len() {
+                match specified_gradient(name, &tokens[at + 1..end]) {
+                    Some(text) => {
+                        out.extend(tokenize(&text));
+                        changed = true;
+                    }
+                    None => out.extend_from_slice(&tokens[at..=end]),
+                }
+                at = end + 1;
+                continue;
+            }
+        }
+        out.push(tokens[at].clone());
+        at += 1;
+    }
+    changed.then(|| write_tokens(&out))
+}
+
+fn is_gradient(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let kind = name.strip_prefix("repeating-").unwrap_or(&name);
+    matches!(kind, "linear-gradient" | "radial-gradient" | "conic-gradient")
 }
 
 fn center(at: &[Length; 2]) -> Option<String> {

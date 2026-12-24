@@ -296,6 +296,69 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
     Some(Gradient { shape, repeating, mixing, stops })
 }
 
+/// The space that colors mix in when a gradient does not say.
+pub fn usual_space<L>(stops: &[Stop<L>]) -> Space {
+    let is_old = |stop: &Stop<L>| !matches!(stop.color, StopColor::Color(color) if !color.legacy);
+    if stops.iter().all(is_old) { Space::Srgb } else { Space::Oklab }
+}
+
+/// A gradient as a script wrote it, without what is the same as saying nothing:
+/// <https://drafts.csswg.org/css-images-4/#serialization>
+pub fn specified_gradient(name: &str, body: &[Token]) -> Option<String> {
+    let parsed = gradient(name, Cursor::new(body))?;
+    let kind = name.strip_prefix("repeating-").unwrap_or(name);
+    let mut parts = Cursor::new(body).split_commas();
+    parts.iter_mut().for_each(Cursor::trim);
+    let first = *parts.first()?;
+    // The mixing method can come before or after the shape.
+    let mut start = first;
+    let leading = interpolation(&mut start)?;
+    let mut shape_cursor = start;
+    let tokens = shape_cursor.tokens();
+    let (shape, given) = match kind {
+        "linear-gradient" => linear(&mut shape_cursor)?,
+        "radial-gradient" => radial(&mut shape_cursor)?,
+        "conic-gradient" => conic(&mut shape_cursor)?,
+        _ => return None,
+    };
+    let used = &tokens[..tokens.len() - shape_cursor.tokens().len()];
+    shape_cursor.skip_whitespace();
+    let trailing = if leading.is_none() { interpolation(&mut shape_cursor)? } else { None };
+    let mut head = if given { crate::cssom::write_tokens(used) } else { String::new() };
+    // Two radii say that the shape is an ellipse.
+    if matches!(shape, Shape::Radial { size: Extent::Radii(_), .. })
+        && let Some(rest) = head.strip_prefix("ellipse ")
+    {
+        head = rest.to_owned();
+    }
+    let usual = usual_space(&parsed.stops);
+    if let Some((space, method)) = parsed.mixing.filter(|pair| *pair != (usual, HueMethod::Shorter)) {
+        if !head.is_empty() {
+            head.push(' ');
+        }
+        head += &format!("in {}{}", space.name(), way(method));
+    }
+    let mut written: Vec<String> = Vec::new();
+    if !head.is_empty() {
+        written.push(head);
+    }
+    let drops_first = leading.is_some() || trailing.is_some() || given || parsed.mixing.is_some();
+    for part in parts.iter().skip(usize::from(drops_first)) {
+        written.push(crate::cssom::write_tokens(part.tokens()));
+    }
+    let name = name.to_ascii_lowercase();
+    Some(format!("{name}({})", written.join(", ")))
+}
+
+fn way(method: HueMethod) -> &'static str {
+    match method {
+        HueMethod::Shorter => "",
+        HueMethod::Longer => " longer hue",
+        HueMethod::Increasing => " increasing hue",
+        HueMethod::Decreasing => " decreasing hue",
+    }
+}
+
 fn is_percentage(length: &Length) -> bool {
     matches!(length, Length::Percent(_) | Length::Calc(_))
 }
