@@ -1255,7 +1255,6 @@ mod tests {
     use super::*;
     use crate::GradientLine;
 
-    /// Pages and windows are on different threads.
     #[test]
     fn what_floats_is_drawn_when_it_reaches_the_next_pixel() {
         let (rect, radii) = ([20.0, 20.0, 60.0, 40.0], [[9.0; 2]; 4]);
@@ -1337,6 +1336,7 @@ mod tests {
         assert!(!rasterizer.was_stopped() && pixels[..4] == [0, 255, 0, 255]);
     }
 
+    /// Pages and windows are on different threads.
     #[test]
     fn drawing_works_on_any_thread() {
         fn check<T: Send>() {}
