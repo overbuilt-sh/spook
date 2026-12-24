@@ -12,6 +12,8 @@ pub enum Room {
     Min,
     /// As much as the content likes.
     Max,
+    /// The same for rows, whose items may ask for less than their content.
+    Open,
 }
 
 /// How much space an item asks for.
@@ -146,7 +148,7 @@ impl Tracks<'_> {
     /// What an item needs in tracks whose least size is `auto`.
     fn least(&self, item: usize) -> f32 {
         let least = (self.demand)(item, Demand::Least);
-        if matches!(self.room, Room::Exactly(_)) {
+        if matches!(self.room, Room::Exactly(_) | Room::Open) {
             return least;
         }
         // The whole grid should have room for the content, if tracks allow it.
@@ -311,7 +313,7 @@ impl Tracks<'_> {
     fn maximize(&mut self) {
         match self.room {
             Room::Min => {}
-            Room::Max => self.sizes.iter_mut().for_each(|track| track.base = track.growth),
+            Room::Max | Room::Open => self.sizes.iter_mut().for_each(|track| track.base = track.growth),
             Room::Exactly(_) => {
                 let free = self.free().unwrap_or(0.0);
                 let mut given = vec![0.0; self.sizes.len()];
@@ -333,7 +335,7 @@ impl Tracks<'_> {
             Room::Min => 0.0,
             Room::Exactly(_) if self.free().is_none_or(|free| free <= 0.0) => 0.0,
             Room::Exactly(size) => self.fraction(all, size),
-            Room::Max => {
+            Room::Max | Room::Open => {
                 let tracks = self.sizes.iter().filter_map(|t| Some(t.base / t.fraction?.max(1.0)));
                 let items = (0..self.items.len())
                     .filter(|item| self.is_flexible(*item))
