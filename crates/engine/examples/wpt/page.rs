@@ -25,7 +25,8 @@ pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
 }
 
 fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
-    let is_secure = [".https.", ".h2.", "wpt_flags=https"].iter().any(|part| path.contains(part));
+    let is_secure =
+        [".https.", ".h2.", ".any.serviceworker", "wpt_flags=https"].iter().any(|part| path.contains(part));
     let url = if is_secure { &origin.https } else { &origin.http }.join(path).ok()?;
     let source = fetch(&url)?;
     let document = spook_html::parse(&source);

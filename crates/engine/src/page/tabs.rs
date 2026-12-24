@@ -68,6 +68,11 @@ impl Tabs {
         let old = self.last.replace(Some(new.clone()));
         let is_initial = !self.is_used.replace(true);
         let Some(old) = old else { return };
+        // Sites could tell each other who the user is with it:
+        // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#resetBCName>
+        if old.1 != new.1 && self.opener.borrow().is_none() {
+            self.own.borrow().set_name("");
+        }
         if !separates((old.0, &old.1), (new.0, &new.1), is_initial) {
             return;
         }

@@ -805,3 +805,23 @@ fn frames_that_go_elsewhere_once_they_are_loaded_have_loaded() {
     });
     assert_eq!(page.evaluate("log.join()").unwrap(), "/first,/second");
 }
+
+#[test]
+fn names_of_windows_do_not_go_to_other_sites() {
+    let routes: &[(&str, &str, &str)] = &[
+        ("/", HTML, "<script>name = 'secret'; document.title = 'first'</script>"),
+        ("/next", HTML, "<script>document.title = `next ${name}`</script>"),
+    ];
+    let address = serve(routes);
+    let mut far = address.join("/next").unwrap();
+    far.set_host(Some("far.localhost")).unwrap();
+    for (next, title) in [(address.join("/next").unwrap(), "next secret"), (far, "next ")] {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_opens_tabs(true);
+        page.navigate(address.clone());
+        page.run_until(std::time::Duration::from_secs(10), &mut |page| page.title() == "first");
+        page.evaluate(&format!("location = '{next}'")).unwrap();
+        page.run_until(std::time::Duration::from_secs(10), &mut |page| page.title().starts_with("next"));
+        assert_eq!(page.title().trim_end(), title.trim_end());
+    }
+}
