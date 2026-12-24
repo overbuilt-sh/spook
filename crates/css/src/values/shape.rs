@@ -1,11 +1,9 @@
 //! Basic shapes and `clip-path`: <https://drafts.csswg.org/css-shapes/>,
 //! <https://drafts.fxtf.org/css-masking/#the-clip-path>
-//!
-//! Known gap: the control points of `shape()` cannot say what they are
-//! relative to.
 
 use super::calc::Calc;
-use super::image::{from_end, position};
+use super::image::{from_end, offset, position};
+use super::path::{Pen, Segment};
 use super::property::{corner_radii, keyword, length, non_negative_length};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
@@ -21,6 +19,21 @@ pub struct ClipPath<L> {
     pub area: ShapeBox,
     /// The address of a `<clipPath>` element to use instead.
     pub url: Option<Rc<str>>,
+}
+
+/// What text flows around, for a floating box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowShape {
+    pub shape: Option<ClipPath<LengthPercentage>>,
+    pub margin: LengthPercentage,
+    /// How opaque the parts of a picture are that count.
+    pub threshold: f32,
+}
+
+impl Default for FlowShape {
+    fn default() -> Self {
+        Self { shape: None, margin: LengthPercentage::ZERO, threshold: 0.0 }
+    }
 }
 
 /// The box that a shape is placed in.
@@ -40,10 +53,7 @@ pub enum ShapeBox {
 pub enum BasicShape<L> {
     /// Distances from the top, right, bottom and left, and the radii of the
     /// corners.
-    Inset {
-        edges: [L; 4],
-        radii: [[L; 2]; 4],
-    },
+    Inset { edges: [L; 4], radii: [[L; 2]; 4] },
     /// Horizontal and vertical radii, which are the same in a circle.
     Ellipse {
         circle: bool,
@@ -53,18 +63,14 @@ pub enum BasicShape<L> {
     },
     Polygon {
         even_odd: bool,
+        /// The radius of the corners.
+        round: L,
         points: Vec<[L; 2]>,
     },
     /// Written like the `d` attribute in SVG.
-    Path {
-        even_odd: bool,
-        data: Rc<str>,
-    },
+    Path { even_odd: bool, data: Rc<str> },
     /// The same with units. Each item is written as a letter and what follows.
-    Shape {
-        even_odd: bool,
-        commands: Vec<(char, Vec<Argument<L>>)>,
-    },
+    Shape { even_odd: bool, commands: Vec<(char, Vec<Argument<L>>)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +89,27 @@ pub enum Argument<L> {
     Down(L),
     Radius(L),
     Number(f32),
+    /// What the control point before this is relative to, if that is not what
+    /// the command is relative to.
+    From(Anchor),
+}
+
+/// What a control point can be relative to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    Start,
+    End,
+    Origin,
+}
+
+impl Anchor {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Origin => "origin",
+        }
+    }
 }
 
 fn pair<L, M>([a, b]: &[L; 2], length: impl Fn(&L) -> M) -> [M; 2] {
@@ -118,8 +145,9 @@ impl BasicShape<Length> {
                 }),
                 at: at.as_ref().map(|at| pair(at, length)),
             },
-            Self::Polygon { even_odd, points } => BasicShape::Polygon {
+            Self::Polygon { even_odd, round, points } => BasicShape::Polygon {
                 even_odd: *even_odd,
+                round: length(round),
                 points: points.iter().map(|point| pair(point, length)).collect(),
             },
             Self::Path { even_odd, data } => BasicShape::Path { even_odd: *even_odd, data: data.clone() },
@@ -129,6 +157,7 @@ impl BasicShape<Length> {
                     Argument::Down(y) => Argument::Down(length(y)),
                     Argument::Radius(radius) => Argument::Radius(length(radius)),
                     Argument::Number(n) => Argument::Number(*n),
+                    Argument::From(anchor) => Argument::From(*anchor),
                 };
                 let commands = commands
                     .iter()
@@ -199,20 +228,78 @@ fn ellipse(radii: &[Radius<LengthPercentage>; 2], circle: bool, at: [f32; 2], si
 pub fn path_data(commands: &[(char, Vec<Argument<LengthPercentage>>)], [width, height]: [f32; 2]) -> String {
     let diagonal = width.hypot(height) / std::f32::consts::SQRT_2;
     let mut out = String::new();
+    let mut pen = Pen::default();
     for (letter, arguments) in commands {
-        out.push(*letter);
+        let mut numbers: Vec<f32> = Vec::new();
+        let mut moved = Vec::new();
         for argument in arguments {
-            let number = match argument {
+            numbers.push(match argument {
                 Argument::Across(x) => x.resolve(width),
                 Argument::Down(y) => y.resolve(height),
                 Argument::Radius(radius) => radius.resolve(diagonal),
                 Argument::Number(n) => *n,
-            };
-            // Writing to a string cannot fail.
-            let _ = write!(out, "{number} ");
+                Argument::From(anchor) => {
+                    moved.push((numbers.len().saturating_sub(2), *anchor));
+                    continue;
+                }
+            });
         }
+        // Where control points are measured from, as the command sees it.
+        let is_relative = letter.is_ascii_lowercase();
+        let own = if is_relative { pen.at } else { [0.0; 2] };
+        let end = numbers.last_chunk::<2>().copied().unwrap_or_default();
+        for (index, anchor) in moved {
+            for axis in [0, 1] {
+                numbers[index + axis] += match anchor {
+                    Anchor::Start => pen.at[axis] - own[axis],
+                    Anchor::End => end[axis],
+                    Anchor::Origin => -own[axis],
+                };
+            }
+        }
+        if let Some(segment) = u8::try_from(*letter).ok().and_then(|letter| Segment::new(letter, &numbers)) {
+            pen.absolute(segment);
+        }
+        out.push(*letter);
+        // Writing to a string cannot fail.
+        numbers.iter().for_each(|number| _ = write!(out, "{number} "));
     }
     out
+}
+
+/// The corners of a polygon with a radius, each as a cubic curve. Smaller
+/// ones where the lines between them are too short.
+pub fn round_corners(points: &[[f32; 2]], radius: f32) -> Vec<[[f32; 2]; 4]> {
+    let count = points.len();
+    let corner = |index: usize| {
+        let at = points[index];
+        // The nearest corners that are somewhere else.
+        let towards = |step: usize| {
+            let others = (1..count).map(|n| points[(index + n * step) % count]);
+            let mut lines = others.map(|to| [to[0] - at[0], to[1] - at[1]]);
+            let line = lines.find(|[x, y]| *x != 0.0 || *y != 0.0)?;
+            let length = line[0].hypot(line[1]);
+            Some(([line[0] / length, line[1] / length], length))
+        };
+        let (Some((back, before)), Some((ahead, after))) = (towards(count - 1), towards(1)) else {
+            return [at; 4];
+        };
+        let angle = (back[0] * ahead[0] + back[1] * ahead[1]).clamp(-1.0, 1.0).acos();
+        let slope = (angle / 2.0).tan();
+        let distance = (radius / slope).min(before.min(after) / 2.0);
+        if !(distance.is_finite() && distance > 0.0) {
+            return [at; 4];
+        }
+        let handle = 4.0 / 3.0 * ((std::f32::consts::PI - angle) / 4.0).tan() * distance * slope;
+        let place = |way: [f32; 2], far: f32| [at[0] + way[0] * far, at[1] + way[1] * far];
+        [
+            place(back, distance),
+            place(back, distance - handle),
+            place(ahead, distance - handle),
+            place(ahead, distance),
+        ]
+    };
+    (0..count).map(corner).collect()
 }
 
 /// Reads `clip-path`. `None` inside is for `none`.
@@ -239,7 +326,7 @@ pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
 
 /// Reads `shape-outside`: <https://drafts.csswg.org/css-shapes/#shape-outside-property>
 ///
-/// Known gap: `path()`, `shape()` and pictures. The place of text would tell a page what is in them.
+/// Known gap: pictures. The place of text would tell a page what is in them.
 pub fn shape_outside(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
     if keyword(&mut cursor, &[("none", ())]).is_some() {
         return cursor.is_empty().then_some(None);
@@ -251,9 +338,7 @@ pub fn shape_outside(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
         ("padding-box", ShapeBox::Padding),
         ("content-box", ShapeBox::Content),
     ];
-    let shape = shape_in_box(cursor, &boxes, ShapeBox::Margin)?;
-    let is_path = matches!(shape.shape, Some(BasicShape::Path { .. } | BasicShape::Shape { .. }));
-    (!is_path).then_some(Some(shape))
+    shape_in_box(cursor, &boxes, ShapeBox::Margin).map(Some)
 }
 
 /// Reads a shape and the box it is in, in any order. Either can be missing.
@@ -278,17 +363,20 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
     body.trim();
     let shape = match name.to_ascii_lowercase().as_str() {
         "inset" => {
-            let edges = lengths(&mut body, false)?;
-            let edges = super::property::four_sides(&edges)?.try_into().ok()?;
+            let edges: Option<Vec<_>> = lengths(&mut body, false)?.into_iter().collect();
+            let edges = super::property::four_sides(&edges?)?.try_into().ok()?;
             BasicShape::Inset { edges, radii: rounding(&mut body)? }
         }
         "rect" => {
             let [top, right, bottom, left] = <[_; 4]>::try_from(lengths(&mut body, true)?).ok()?;
-            let far = |edge: Length| if edge == AUTO { AUTO } else { from_end(edge) };
-            BasicShape::Inset { edges: [top, far(right), far(bottom), left], radii: rounding(&mut body)? }
+            let near = |edge: Option<Length>| edge.unwrap_or(Length::Percent(0.0));
+            let far = |edge: Option<Length>| near(edge.map(from_end));
+            let edges = [near(top), far(right), far(bottom), near(left)];
+            BasicShape::Inset { edges, radii: rounding(&mut body)? }
         }
         "xywh" => {
-            let [x, y, width, height] = <[_; 4]>::try_from(lengths(&mut body, false)?).ok()?;
+            let sides: Option<Vec<_>> = lengths(&mut body, false)?.into_iter().collect();
+            let [x, y, width, height] = <[_; 4]>::try_from(sides?).ok()?;
             if [&width, &height].into_iter().any(is_negative) {
                 return None;
             }
@@ -310,6 +398,8 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 [] => [Radius::ClosestSide, Radius::ClosestSide],
                 [radius] if circle => [radius.clone(), radius.clone()],
                 [x, y] if !circle => [x.clone(), y.clone()],
+                // The same way in both directions.
+                [both] => [both.clone(), both.clone()],
                 _ => return None,
             };
             let mut at = None;
@@ -324,11 +414,27 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
             let mut first = *parts.first()?;
             first.trim();
             let even_odd = rule(&mut first);
-            if even_odd.is_some() {
+            first.skip_whitespace();
+            let mut round = None;
+            if keyword(&mut first, &[("round", ())]).is_some() {
+                first.skip_whitespace();
+                let radius = non_negative_length(&mut first)?;
+                let is_share = match &radius {
+                    Length::Percent(_) => true,
+                    Length::Calc(calc) => calc.has_percentage(),
+                    _ => false,
+                };
+                round = (!is_share).then_some(radius);
+                round.as_ref()?;
+            }
+            if even_odd.is_some() || round.is_some() {
                 if !first.is_empty() {
                     return None;
                 }
                 parts.remove(0);
+            }
+            if parts.is_empty() {
+                return None;
             }
             let point = |mut part: Cursor| {
                 part.trim();
@@ -336,7 +442,8 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 part.is_empty().then_some(point)
             };
             let points = parts.into_iter().map(point).collect::<Option<Vec<_>>>()?;
-            return Some(BasicShape::Polygon { even_odd: even_odd.unwrap_or(false), points });
+            let round = round.unwrap_or(Length::Px(0.0));
+            return Some(BasicShape::Polygon { even_odd: even_odd.unwrap_or(false), round, points });
         }
         "path" => {
             let even_odd = rule(&mut body);
@@ -345,7 +452,9 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 comma(&mut body)?;
             }
             let Token::String(data) = body.next()? else { return None };
-            super::path::checked(data)?;
+            if super::path::checked(data)?.is_empty() {
+                return None;
+            }
             BasicShape::Path { even_odd: even_odd.unwrap_or(false), data: data.as_str().into() }
         }
         "shape" => return shape(body),
@@ -355,17 +464,12 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
     body.is_empty().then_some(shape)
 }
 
-/// The edge of the box itself, written as `auto`.
-const AUTO: Length = Length::Px(0.0);
-
-/// Up to four lengths.
-fn lengths(cursor: &mut Cursor, auto: bool) -> Option<Vec<Length>> {
+/// Up to four lengths. `None` is for `auto`, the edge of the box itself.
+fn lengths(cursor: &mut Cursor, auto: bool) -> Option<Vec<Option<Length>>> {
     let mut out = Vec::new();
     while out.len() < 4 {
-        let word = if auto { keyword(cursor, &[("auto", AUTO)]) } else { None };
-        // Zero from the far side is not the same as `auto`.
-        let zero = |length| if auto && length == AUTO { Length::Percent(0.0) } else { length };
-        let Some(length) = word.or_else(|| length(cursor).map(zero)) else { break };
+        let word = if auto { keyword(cursor, &[("auto", None)]) } else { None };
+        let Some(length) = word.or_else(|| length(cursor).map(Some)) else { break };
         out.push(length);
         cursor.skip_whitespace();
     }
@@ -380,7 +484,7 @@ fn is_negative(length: &Length) -> bool {
 fn rounding(cursor: &mut Cursor) -> Option<[[Length; 2]; 4]> {
     cursor.skip_whitespace();
     if keyword(cursor, &[("round", ())]).is_none() {
-        return Some([const { [AUTO, AUTO] }; 4]);
+        return Some([const { [Length::Px(0.0), Length::Px(0.0)] }; 4]);
     }
     corner_radii(cursor.take_until(|_| false))
 }
@@ -447,15 +551,30 @@ fn shape(body: Cursor) -> Option<BasicShape<Length>> {
             cursor.skip_whitespace();
             place.map(point)
         };
-        let axis = |cursor: &mut Cursor, near: &str, far: &str| match relative {
+        let axis = |cursor: &mut Cursor, [near, far]: [&str; 2], [start, end]: [&str; 2]| match relative {
             true => length(cursor),
-            false => super::image::offset(cursor, near, far),
+            false => offset(cursor, near, far).or_else(|| offset(cursor, start, end)),
+        };
+        // Leaves out what goes without saying.
+        let usual = if relative { Anchor::Start } else { Anchor::Origin };
+        let control = |cursor: &mut Cursor| {
+            let mut point = place(cursor)?.to_vec();
+            if keyword(cursor, &[("from", ())]).is_some() {
+                cursor.skip_whitespace();
+                let anchors = [Anchor::Start, Anchor::End, Anchor::Origin].map(|a| (a.name(), a));
+                let anchor = keyword(cursor, &anchors)?;
+                point.extend((anchor != usual).then_some(Argument::From(anchor)));
+                cursor.skip_whitespace();
+            }
+            Some(point)
         };
         let (letter, arguments) = match name {
             "move" => ('M', place(&mut part)?.to_vec()),
             "line" => ('L', place(&mut part)?.to_vec()),
-            "hline" => ('H', vec![Argument::Across(axis(&mut part, "left", "right")?)]),
-            "vline" => ('V', vec![Argument::Down(axis(&mut part, "top", "bottom")?)]),
+            "hline" => {
+                ('H', vec![Argument::Across(axis(&mut part, ["left", "right"], ["x-start", "x-end"])?)])
+            }
+            "vline" => ('V', vec![Argument::Down(axis(&mut part, ["top", "bottom"], ["y-start", "y-end"])?)]),
             "arc" => {
                 let end = place(&mut part)?;
                 arc(&mut part, end)?
@@ -465,11 +584,11 @@ fn shape(body: Cursor) -> Option<BasicShape<Length>> {
                 let mut controls = Vec::new();
                 if keyword(&mut part, &[("with", ())]).is_some() {
                     part.skip_whitespace();
-                    controls.push(place(&mut part)?);
+                    controls.push(control(&mut part)?);
                     if part.peek() == Some(&Token::Delim('/')) {
                         part.next();
                         part.skip_whitespace();
-                        controls.push(place(&mut part)?);
+                        controls.push(control(&mut part)?);
                     }
                 }
                 let letter = match (name, controls.len()) {
@@ -479,7 +598,7 @@ fn shape(body: Cursor) -> Option<BasicShape<Length>> {
                     ("smooth", 1) => 'S',
                     _ => return None,
                 };
-                controls.push(end);
+                controls.push(end.to_vec());
                 (letter, controls.into_iter().flatten().collect())
             }
         };
@@ -488,6 +607,9 @@ fn shape(body: Cursor) -> Option<BasicShape<Length>> {
             return None;
         }
         commands.push((if relative { letter.to_ascii_lowercase() } else { letter }, arguments));
+    }
+    if commands.len() < 2 {
+        return None;
     }
     Some(BasicShape::Shape { even_odd, commands })
 }

@@ -241,9 +241,6 @@ fn property_for(key: &str) -> Option<String> {
 
 /// The value of a property, also if only its shorthand was given.
 fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
-    if let Some(known) = list.iter().find(|d| d.name == name) {
-        return Some(known.clone());
-    }
     let parts = |value: &str| -> Option<Vec<String>> {
         let is_simple = !value.contains(['(', '"', ',']);
         is_simple.then(|| value.split(' ').map(str::to_owned).collect())

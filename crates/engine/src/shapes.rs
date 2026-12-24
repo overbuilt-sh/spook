@@ -6,10 +6,11 @@
 use crate::backgrounds::Areas;
 use crate::hits::Region;
 use spook_css::background::BoxArea;
-use spook_css::shape::{BasicShape, ClipPath, ShapeBox, path_data};
+use spook_css::shape::{BasicShape, ClipPath, ShapeBox};
 use spook_css::{Edges, LengthPercentage};
 use spook_graphics::{DisplayItem, Radii};
 use spook_layout::Rect;
+use spook_layout::outlines::{flatten, of_shape};
 use spook_svg::Scene;
 use spook_text::OutlineCommand;
 
@@ -28,7 +29,6 @@ pub fn clip(
         clip.push(spook_svg::IDENTITY, &mut items);
         return Some((items, Region::Element(clip)));
     }
-    let place = |at: &[LengthPercentage; 2]| [at[0].resolve(width), at[1].resolve(height)];
     let rounded = |rect: [f32; 4], radii: Radii| DisplayItem::PushClip { rect, radii };
     let (item, region) = match &clip.shape {
         None => {
@@ -41,19 +41,9 @@ pub fn clip(
             let is_ellipse = matches!(shape, BasicShape::Ellipse { .. });
             (rounded(rect, radii), if is_ellipse { Region::Ellipse(rect) } else { Region::Rect(rect) })
         }
-        Some(BasicShape::Polygon { even_odd, points }) => {
-            let points = points.iter().map(place);
-            let mut path: Vec<OutlineCommand> = points.map(OutlineCommand::Line).collect();
-            if let Some(OutlineCommand::Line(first)) = path.first().copied() {
-                path[0] = OutlineCommand::Move(first);
-            }
-            path.push(OutlineCommand::Close);
-            by_path(path, [x, y], *even_odd)
-        }
-        Some(BasicShape::Path { even_odd, data }) => by_path(spook_svg::parse_path(data), [x, y], *even_odd),
-        Some(BasicShape::Shape { even_odd, commands }) => {
-            let data = path_data(commands, [width, height]);
-            by_path(spook_svg::parse_path(&data), [x, y], *even_odd)
+        Some(shape) => {
+            let (path, even_odd) = of_shape(shape, [width, height])?;
+            by_path(path, [x, y], even_odd)
         }
     };
     Some((vec![item], region))
@@ -71,44 +61,6 @@ fn by_path(mut path: Vec<OutlineCommand>, [x, y]: [f32; 2], even_odd: bool) -> (
     }
     let region = Region::Lines { lines: flatten(&path), even_odd };
     (DisplayItem::PushClipPath { path: path.into(), even_odd }, region)
-}
-
-/// How many lines stand in for a curve under the mouse.
-const STEPS: u8 = 8;
-
-/// Turns an outline into straight lines from one point to another.
-fn flatten(path: &[OutlineCommand]) -> Vec<[[f32; 2]; 2]> {
-    let mut lines = Vec::new();
-    let (mut start, mut at) = ([0.0; 2], [0.0; 2]);
-    for command in path {
-        let from = at;
-        let mut curve = |points: [[f32; 2]; 4]| {
-            for step in 1..=STEPS {
-                let t = f32::from(step) / f32::from(STEPS);
-                let u = 1.0 - t;
-                let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                let to = [0, 1].map(|axis| (0..4).map(|i| points[i][axis] * weights[i]).sum());
-                lines.push([std::mem::replace(&mut at, to), to]);
-            }
-        };
-        match *command {
-            OutlineCommand::Quad(control, to) => {
-                let near = |end: [f32; 2]| [0, 1].map(|axis| end[axis] + (control[axis] - end[axis]) / 1.5);
-                curve([from, near(from), near(to), to]);
-            }
-            OutlineCommand::Cubic(a, b, to) => {
-                curve([from, a, b, to]);
-            }
-            OutlineCommand::Line(to) => lines.push([std::mem::replace(&mut at, to), to]),
-            OutlineCommand::Close => lines.push([std::mem::replace(&mut at, start), start]),
-            OutlineCommand::Move(to) => {
-                lines.push([at, start]);
-                (start, at) = (to, to);
-            }
-        }
-    }
-    lines.push([at, start]);
-    lines
 }
 
 /// The box that a shape is placed in, and its own corners.

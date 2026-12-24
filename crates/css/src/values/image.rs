@@ -31,7 +31,7 @@ pub struct Gradient<L> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape<L> {
     Linear(f32),
-    /// Towards a corner, given as -1 or 1 for each axis.
+    /// Towards a side or corner, given as -1, 0 or 1 for each axis.
     Corner([f32; 2]),
     Radial {
         circle: bool,
@@ -59,6 +59,8 @@ pub struct Stop<L> {
     pub color: StopColor,
     /// Percentages are of the whole gradient, or of a full turn.
     pub at: Option<L>,
+    /// Whether it was written as an angle.
+    pub turned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +114,7 @@ impl Image<Length> {
                 stop.color
             },
             at: stop.at.as_ref().map(length),
+            turned: stop.turned,
         };
         let stops = gradient.stops.iter().map(stop).collect();
         Image::Gradient(
@@ -139,7 +142,7 @@ pub fn image(cursor: &mut Cursor) -> Option<Image<Length>> {
                         Some(color) => StopColor::Color(color),
                         None => keyword(&mut body, &[("currentcolor", ())]).map(|()| StopColor::Current)?,
                     };
-                    let stops = vec![Stop { color, at: None }];
+                    let stops = vec![Stop { color, at: None, turned: false }];
                     let shape = Shape::Linear(0.0);
                     let gradient = Gradient { shape, repeating: false, mixing: None, stops };
                     body.is_empty().then(|| Image::Gradient(gradient.into()))?
@@ -252,18 +255,20 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
     let conic = kind == "conic-gradient";
     let mut stops = Vec::new();
     for mut part in parts {
-        let position = |cursor: &mut Cursor| {
+        let mut has_angle = false;
+        let mut position = |cursor: &mut Cursor| {
             cursor.skip_whitespace();
             let mut ahead = *cursor;
             let turned = if conic { angle(&mut ahead) } else { None };
             let Some(angle) = turned else { return length(cursor).filter(|l| !conic || is_percentage(l)) };
             *cursor = ahead;
+            has_angle = true;
             Some(Length::Percent(angle.to_degrees() / 3.6))
         };
         let mut at = position(&mut part);
         part.skip_whitespace();
         if at.is_some() && part.is_empty() {
-            stops.push(Stop { color: StopColor::Hint, at });
+            stops.push(Stop { color: StopColor::Hint, at, turned: has_angle });
             continue;
         }
         let color = match parse_any(&mut part, None, 0) {
@@ -278,9 +283,9 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
         if !part.is_empty() {
             return None;
         }
-        stops.push(Stop { color, at });
+        stops.push(Stop { color, at, turned: has_angle });
         if second.is_some() {
-            stops.push(Stop { color, at: second });
+            stops.push(Stop { color, at: second, turned: has_angle });
         }
     }
     let hint = |stop: &Stop<Length>| stop.color == StopColor::Hint;
@@ -304,7 +309,7 @@ fn linear(cursor: &mut Cursor) -> Described {
         return Some((Shape::Linear(angle), true));
     }
     if !word(cursor, "to") {
-        return Some((Shape::Linear(std::f32::consts::PI), false));
+        return Some((Shape::Corner([0.0, 1.0]), false));
     }
     let mut corner = [0.0f32; 2];
     while let Some((axis, side)) =
@@ -316,14 +321,7 @@ fn linear(cursor: &mut Cursor) -> Described {
         corner[axis] = side;
         cursor.skip_whitespace();
     }
-    let quarter = std::f32::consts::FRAC_PI_2;
-    let shape = match corner {
-        [0.0, 0.0] => return None,
-        [0.0, y] => Shape::Linear(if y < 0.0 { 0.0 } else { 2.0 * quarter }),
-        [x, 0.0] => Shape::Linear(if x < 0.0 { 3.0 * quarter } else { quarter }),
-        _ => Shape::Corner(corner),
-    };
-    Some((shape, true))
+    (corner != [0.0, 0.0]).then_some((Shape::Corner(corner), true))
 }
 
 const CENTER: [Length; 2] = [Length::Percent(50.0), Length::Percent(50.0)];

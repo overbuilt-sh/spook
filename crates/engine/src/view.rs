@@ -25,8 +25,8 @@ use spook_bindings::{
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
 use spook_css::{
-    ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
-    StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
+    ComputedStyle, CounterStyles, Display, Edges, LengthPercentage, MouseCursor, PointerEvents, Size,
+    StyleInput, StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -1207,9 +1207,60 @@ impl View {
             "margin-left" => margin.left.resolve(place.around)?,
             _ => return None,
         };
-        let text = format!("{value:.4}");
-        Some(format!("{}px", text.trim_end_matches('0').trim_end_matches('.')))
+        Some(used_pixels(value))
     }
+}
+
+impl View {
+    /// The used size of an SVG element that `width` and `height` have an effect
+    /// on: <https://svgwg.org/svg2-draft/geometry.html#Sizing>
+    fn svg_size(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
+        let size = match property {
+            "width" => &style.width,
+            "height" => &style.height,
+            _ => return None,
+        };
+        let is_sized = self.document.borrow().element(node).is_some_and(|element| {
+            element.namespace == Namespace::Svg
+                && matches!(&*element.name, "rect" | "image" | "foreignObject")
+        });
+        if !is_sized || style.display == Display::None {
+            return None;
+        }
+        // Only what is drawn has a box for other content.
+        let is_box = self.document.borrow().element(node).is_some_and(|e| e.name == "foreignObject");
+        if is_box && !self.ask(node, |scene, _| scene.is_rendered(node))? {
+            return None;
+        }
+        let axis = usize::from(property == "height");
+        let size = match size {
+            Size::Fixed(LengthPercentage::Px(n)) => *n,
+            Size::Fixed(size) => size.resolve(self.ask(node, |_, placed| placed.viewport[axis])?),
+            _ => 0.0,
+        };
+        Some(used_pixels(size.max(0.0)))
+    }
+
+    /// The same value with addresses that make sense everywhere. Those that are
+    /// only a fragment always mean the page itself.
+    fn with_whole_addresses(&self, value: &str) -> String {
+        let base = loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref());
+        let mut out = String::new();
+        let mut rest = value;
+        while let Some((before, after)) = rest.split_once("url(\"") {
+            let Some((address, after)) = after.split_once("\")") else { break };
+            let whole = if address.starts_with('#') { None } else { loader::resolve(base.as_ref(), address) };
+            let whole = whole.map_or_else(|| address.to_owned(), |url| url.to_string());
+            out += &format!("{before}url(\"{whole}\")");
+            rest = after;
+        }
+        out + rest
+    }
+}
+
+fn used_pixels(value: f32) -> String {
+    let text = format!("{value:.4}");
+    format!("{}px", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// Whether to compare all that is kept between changes to what comes out from
@@ -1655,7 +1706,9 @@ impl Embedder for View {
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
             return part.value_text(property);
         }
-        self.used_value(node, style, property).or_else(|| style.value_text(property))
+        let used = self.used_value(node, style, property).or_else(|| self.svg_size(node, style, property));
+        let value = used.or_else(|| style.value_text(property))?;
+        Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
     }
 
     fn unanimated_value(&self, node: NodeId, property: &str, value: Option<&str>) -> Option<String> {

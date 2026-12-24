@@ -2,7 +2,7 @@
 //! masks: <https://drafts.fxtf.org/css-masking/#masks>
 
 use super::filter::{BlendMode, blend_mode};
-use super::image::{Image, background_position, image, offset};
+use super::image::{Image, background_position, image, offset, position};
 use super::property::{Longhand, Value, color, keyword, length, non_negative_length};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
@@ -22,6 +22,11 @@ pub enum BoxArea {
     Border,
     Padding,
     Content,
+    /// The names that SVG has for these. In boxes they are the content box, the
+    /// border box and, for lack of another, the border box again.
+    Fill,
+    Stroke,
+    View,
     /// The shapes of its letters.
     Text,
     /// Everything, in and around the box.
@@ -306,8 +311,7 @@ fn clip(cursor: &mut Cursor) -> Option<BoxArea> {
 
 /// The boxes of masks, which also have names from SVG.
 fn mask_area(cursor: &mut Cursor) -> Option<BoxArea> {
-    let svg =
-        [("fill-box", BoxArea::Content), ("stroke-box", BoxArea::Border), ("view-box", BoxArea::Border)];
+    let svg = [("fill-box", BoxArea::Fill), ("stroke-box", BoxArea::Stroke), ("view-box", BoxArea::View)];
     area(cursor).or_else(|| keyword(cursor, &svg))
 }
 
@@ -330,26 +334,34 @@ fn composite(cursor: &mut Cursor) -> Option<Composite> {
         ("subtract", Composite::Subtract),
         ("intersect", Composite::Intersect),
         ("exclude", Composite::Exclude),
-        // The names that go with the old prefix.
+    ];
+    keyword(cursor, &words)
+}
+
+/// `-webkit-mask-composite`, which has names of its own.
+pub fn old_composite(cursor: Cursor) -> Option<Value> {
+    let words = [
         ("source-over", Composite::Add),
         ("source-out", Composite::Subtract),
         ("source-in", Composite::Intersect),
         ("xor", Composite::Exclude),
     ];
-    keyword(cursor, &words)
+    let read = |cursor: &mut Cursor| keyword(cursor, &words).or_else(|| composite(cursor));
+    list(cursor, read).map(|all| Value::Layers(LayerValues::Composites(all).into()))
+}
+
+fn list<T>(cursor: Cursor, parse: impl Fn(&mut Cursor) -> Option<T>) -> Option<Vec<T>> {
+    let parts = cursor.split_commas().into_iter();
+    parts
+        .map(|mut part| {
+            part.trim();
+            parse(&mut part).filter(|_| part.is_empty())
+        })
+        .collect()
 }
 
 /// The value of a property other than the shorthand.
 pub fn longhand(cursor: Cursor, part: LayerPart, is_mask: bool) -> Option<Value> {
-    fn list<T>(cursor: Cursor, parse: impl Fn(&mut Cursor) -> Option<T>) -> Option<Vec<T>> {
-        let parts = cursor.split_commas().into_iter();
-        parts
-            .map(|mut part| {
-                part.trim();
-                parse(&mut part).filter(|_| part.is_empty())
-            })
-            .collect()
-    }
     let values = match part {
         LayerPart::Image => LayerValues::Images(list(cursor, image)?),
         LayerPart::X => LayerValues::Offsets(list(cursor, |c| offset(c, "left", "right"))?),
@@ -371,10 +383,13 @@ type Parsed = Option<Vec<(Longhand, Value)>>;
 /// `background-position` or `mask-position`, for both axes. `property` makes
 /// either of them.
 pub fn positions(cursor: Cursor, property: fn(LayerPart) -> Longhand) -> Parsed {
+    // Three parts are only for backgrounds.
+    let is_mask = property(LayerPart::X) == Longhand::Mask(LayerPart::X);
+    let place = if is_mask { position } else { background_position };
     let (mut x, mut y) = (Vec::new(), Vec::new());
     for mut part in cursor.split_commas() {
         part.trim();
-        let [across, down] = background_position(&mut part).filter(|_| part.is_empty())?;
+        let [across, down] = place(&mut part).filter(|_| part.is_empty())?;
         x.push(across);
         y.push(down);
     }
@@ -483,7 +498,7 @@ pub fn mask(cursor: Cursor) -> Parsed {
             {
                 picture = Some(value);
             } else if place.is_none()
-                && let Some(value) = background_position(&mut part)
+                && let Some(value) = position(&mut part)
             {
                 place = Some(value);
                 part.skip_whitespace();

@@ -182,6 +182,7 @@ pub enum Longhand {
     ClipPath,
     ShapeOutside,
     ShapeMargin,
+    ShapeImageThreshold,
     Contain,
     ContentVisibility,
     ContainIntrinsicWidth,
@@ -447,6 +448,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         return;
     }
     let name = &*physical(&name.to_ascii_lowercase()).into_owned();
+    let is_old = name == "-webkit-mask-composite";
     let name = name.strip_prefix("-webkit-").filter(|name| name.starts_with("mask")).unwrap_or(name);
     let Some(targets) = longhands(name) else { return };
     if has_references(cursor.tokens()) {
@@ -505,6 +507,9 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "background" => background::shorthand(cursor),
         "background-position" => background::positions(cursor, Longhand::Background),
         "mask-position" => background::positions(cursor, Longhand::Mask),
+        "mask-composite" if is_old => {
+            background::old_composite(cursor).map(|value| vec![(targets[0], value)])
+        }
         "mask" => background::mask(cursor),
         "outline" | "column-rule" => border(cursor, &targets),
         "columns" | "-webkit-columns" => {
@@ -857,6 +862,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "-webkit-box-orient" => vec![Longhand::BoxOrient],
         "clip-path" | "-webkit-clip-path" => vec![Longhand::ClipPath],
         "shape-outside" | "-webkit-shape-outside" => vec![Longhand::ShapeOutside],
+        "shape-image-threshold" | "-webkit-shape-image-threshold" => vec![Longhand::ShapeImageThreshold],
         "shape-margin" | "-webkit-shape-margin" => vec![Longhand::ShapeMargin],
         "contain" => vec![Longhand::Contain],
         "content-visibility" => vec![Longhand::ContentVisibility],
@@ -1007,6 +1013,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ShapeOutside => {
             return shape::shape_outside(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new)));
         }
+        Longhand::ShapeImageThreshold => Value::Number(calc::share(&mut cursor)?),
         Longhand::ShapeMargin => non_negative_length(&mut cursor).map(Value::Length)?,
         Longhand::Contain => return contain::contain(cursor),
         Longhand::Filter | Longhand::BackdropFilter => {
@@ -1041,7 +1048,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| integer(&mut cursor))?
         }
         Longhand::Clip => keyword(&mut cursor, &[("auto", Value::Auto)]).or_else(|| clip(&mut cursor))?,
-        Longhand::Opacity => Value::Number(svg::opacity(&mut cursor)?),
+        Longhand::Opacity => Value::Number(calc::share(&mut cursor)?),
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         // Only whether controls look like the system's.
         Longhand::Appearance => {

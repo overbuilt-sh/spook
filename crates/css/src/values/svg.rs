@@ -5,7 +5,7 @@
 //! from what they are at first.
 
 use super::property::{Value, color, keyword, length, non_negative_length, number};
-use super::{Color, Length, LengthPercentage, path};
+use super::{Color, Length, LengthPercentage, calc, path};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -285,27 +285,25 @@ fn word(cursor: &mut Cursor, words: &[&'static str]) -> Option<SvgValue<Length>>
     Some(SvgValue::Word(word))
 }
 
-fn plain_number(cursor: &mut Cursor) -> Option<Length> {
-    number(cursor).map(Length::Px)
-}
-
-/// A number or a percentage.
-pub(super) fn opacity(cursor: &mut Cursor) -> Option<f32> {
-    if let Some(Token::Percentage(percent)) = cursor.peek() {
-        cursor.next();
-        return Some(percent / 100.0);
+/// A length or, if `plain`, a number of pixels.
+fn any_length(cursor: &mut Cursor, negative: bool, plain: bool) -> Option<Length> {
+    // What math functions make less than nothing is nothing.
+    let is_math = matches!(cursor.peek(), Some(Token::Function(_)));
+    let mut ahead = *cursor;
+    let read = if negative || is_math { length } else { non_negative_length };
+    let found = read(&mut ahead);
+    if found.is_some() {
+        *cursor = ahead;
+        return found;
     }
-    number(cursor)
-}
-
-fn is_positive(length: &Length) -> bool {
-    !matches!(length, Length::Px(n) if *n < 0.0)
+    let number = if plain { number(cursor)? } else { return None };
+    (negative || is_math || number >= 0.0).then_some(Length::Px(number))
 }
 
 pub(super) fn value(mut cursor: Cursor, property: SvgProperty) -> Option<SvgValue<Length>> {
     let value = match property.grammar() {
         Grammar::Words(words) => word(&mut cursor, words)?,
-        Grammar::Opacity => SvgValue::Number(opacity(&mut cursor)?),
+        Grammar::Opacity => SvgValue::Number(calc::share(&mut cursor)?),
         Grammar::Number => SvgValue::Number(number(&mut cursor).filter(|n| *n >= 0.0)?),
         Grammar::Color => SvgValue::Color(plain_color(&mut cursor)?),
         Grammar::Paint => match super::content::url(&mut cursor) {
@@ -323,9 +321,7 @@ pub(super) fn value(mut cursor: Cursor, property: SvgProperty) -> Option<SvgValu
             if let Some(word) = word(&mut cursor, words) {
                 word
             } else {
-                let length = if *negative { length } else { non_negative_length }(&mut cursor);
-                let length = length.or_else(|| plain_number(&mut cursor).filter(|_| *plain));
-                let length = length.filter(|length| *negative || is_positive(length))?;
+                let length = any_length(&mut cursor, *negative, *plain)?;
                 let is_fixed = !matches!(&length, Length::Percent(_))
                     && !matches!(&length, Length::Calc(calc) if calc.has_percentage());
                 if property == P::PathLength && !is_fixed {
@@ -353,8 +349,7 @@ fn dashes(mut cursor: Cursor) -> Option<SvgValue<Length>> {
             cursor.eat(&Token::Comma);
             cursor.skip_whitespace();
         }
-        let length = non_negative_length(&mut cursor).or_else(|| plain_number(&mut cursor));
-        lengths.push(length.filter(is_positive)?);
+        lengths.push(any_length(&mut cursor, false, true)?);
         cursor.skip_whitespace();
     }
     (!lengths.is_empty()).then(|| SvgValue::Lengths(lengths.into()))
@@ -376,7 +371,7 @@ fn order(cursor: &mut Cursor) -> Option<&'static str> {
     Some(match parts.as_slice() {
         [] => return None,
         ["fill", "markers", ..] => "fill markers",
-        ["fill", ..] => "normal",
+        ["fill", ..] => "fill",
         ["stroke", "markers", ..] => "stroke markers",
         ["stroke", ..] => "stroke",
         ["markers", "stroke", ..] => "markers stroke",
@@ -527,7 +522,6 @@ impl SvgStyle {
         };
         match self.get(property) {
             None => property.initial().to_owned(),
-            Some(SvgValue::Word("normal")) if property == P::PaintOrder => "normal".to_owned(),
             Some(SvgValue::Word(word)) => (*word).to_owned(),
             Some(SvgValue::Number(n)) => (write.number)(*n),
             Some(SvgValue::Length(length)) => (write.length)(length),

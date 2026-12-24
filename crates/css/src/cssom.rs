@@ -1,9 +1,13 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod filters;
+mod gradients;
+mod layers;
 mod parts;
 mod rules;
 mod shapes;
+mod sums;
 
 pub use parts::{find_sided, join_sides, part_names, side_names};
 pub use rules::{
@@ -13,8 +17,9 @@ pub use rules::{
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
-use crate::values::background::{BackgroundSize, BoxArea, Repeat, Shadow};
+use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
+use crate::values::decoration::LineStyle;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::write as inline;
@@ -149,6 +154,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
+    if !has_references {
+        tokens = sums::simplify(&tokens);
+    }
     simplify_alignment(name, &mut tokens);
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
@@ -163,7 +171,27 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if has_references {
         return Some(text);
     }
-    let text = order_sums(&text);
+    let own = name.strip_prefix("-webkit-").unwrap_or(name);
+    match own {
+        "clip-path" | "shape-outside" => {
+            shapes::with_units(&mut tokens);
+            let usual = if own == "clip-path" { "border-box" } else { "margin-box" };
+            return Some(shapes::specified(&tokens, usual));
+        }
+        "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
+        "stroke-dasharray" => {
+            let mut words = layers::pieces(&text);
+            words.retain(|word| word != ",");
+            return Some(words.join(", "));
+        }
+        "d" => {
+            if let Some(Value::Svg(SvgValue::Path { data, .. })) = declarations.first().map(|d| &d.value) {
+                return Some(format!("path({})", quoted(data)));
+            }
+        }
+        _ => {}
+    }
+    let text = layers::longhand(name, &text).unwrap_or(text);
     match declarations.iter().map(|declaration| &declaration.value).collect::<Vec<_>>()[..] {
         [Value::TextBoxTrim(trims), Value::TextBoxEdge(edges)] => {
             return Some(inline::text_box(*trims, *edges));
@@ -194,57 +222,6 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     Some(text)
 }
 
-/// Puts the terms of every simple `calc()` in the order they are written in:
-/// <https://drafts.csswg.org/css-values-4/#sort-a-calculations-children>
-fn order_sums(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once("calc(") {
-        out.push_str(before);
-        out.push_str("calc(");
-        rest = after;
-        if let Some((sum, after)) = after.split_once(')')
-            && let Some(sum) = ordered_sum(sum)
-        {
-            out.push_str(&sum);
-            out.push(')');
-            rest = after;
-        }
-    }
-    out + rest
-}
-
-fn ordered_sum(sum: &str) -> Option<String> {
-    let words: Vec<&str> = sum.split(' ').collect();
-    let mut terms = Vec::new();
-    for (index, pair) in words.chunks(2).enumerate() {
-        let term = pair[0];
-        let split = term.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+'))?;
-        let (value, unit) = (term[..split].parse::<f32>().ok()?, &term[split..]);
-        let is_less = index > 0 && words[2 * index - 1] == "-";
-        let is_known = pair.get(1).is_none_or(|sign| matches!(*sign, "+" | "-"));
-        if !is_known || terms.iter().any(|(_, other)| *other == unit) {
-            return None;
-        }
-        terms.push((if is_less { -value } else { value }, unit));
-    }
-    if terms.len() < 2 || words.len().is_multiple_of(2) {
-        return None;
-    }
-    terms.sort_by_key(|(_, unit)| (*unit != "%", *unit));
-    let mut out = String::new();
-    for (index, (value, unit)) in terms.into_iter().enumerate() {
-        let sign = match (index, value < 0.0) {
-            (0, _) => "",
-            (_, true) => " - ",
-            _ => " + ",
-        };
-        let value = if index > 0 { value.abs() } else { value };
-        out += &format!("{sign}{}{unit}", number(value));
-    }
-    Some(out)
-}
-
 /// `first baseline` is the same as `baseline`, and one value does for both
 /// directions if they are the same.
 fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
@@ -271,7 +248,6 @@ fn takes_length(name: &str) -> bool {
             name,
             "flex"
                 | "order"
-                | "opacity"
                 | "z-index"
                 | "line-height"
                 | "scale"
@@ -280,7 +256,10 @@ fn takes_length(name: &str) -> bool {
                 | "widows"
                 | "column-count"
                 | "math-depth"
-        );
+                | "shape-image-threshold"
+        )
+        || name.ends_with("opacity")
+        || matches!(name, "stroke-width" | "stroke-dasharray" | "stroke-dashoffset" | "stroke-miterlimit");
     !is_number
 }
 
@@ -512,23 +491,11 @@ fn family(family: &FontFamily) -> String {
     }
 }
 
-fn area(area: BoxArea) -> String {
-    match area {
-        BoxArea::Border => "border-box",
-        BoxArea::Padding => "padding-box",
-        BoxArea::Content => "content-box",
-        BoxArea::Text => "text",
-        BoxArea::All => "no-clip",
-    }
-    .to_owned()
-}
-
 fn image(image: &Image<LengthPercentage>) -> String {
     match image {
         Image::None => "none".to_owned(),
         Image::Url(address) => format!("url({})", quoted(address)),
-        // Gradients are not written out yet.
-        Image::Gradient(_) => "linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0))".to_owned(),
+        Image::Gradient(gradient) => gradients::text(gradient),
     }
 }
 
@@ -633,7 +600,6 @@ impl ComputedStyle {
         let word = str::to_owned;
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
         let (text, flex, grid, table) = (&self.text, &self.flex, &self.grid, &self.table);
-        let background = &self.background;
         Some(match name {
             "display" => word(display(self.display)),
             "clip-path" => self
@@ -641,43 +607,38 @@ impl ComputedStyle {
                 .as_ref()
                 .map_or_else(|| word("none"), |clip| shapes::text(clip, ShapeBox::Border)),
             "shape-outside" => {
-                let shape = self.shape.as_ref().and_then(|shape| shape.0.as_ref());
+                let shape = self.shape.as_ref().and_then(|shape| shape.shape.as_ref());
                 shape.map_or_else(|| word("none"), |shape| shapes::text(shape, ShapeBox::Margin))
             }
-            "shape-margin" => self.shape.as_ref().map_or_else(|| px(0.0), |shape| length(&shape.1)),
+            "shape-margin" => {
+                self.shape.as_ref().map_or_else(|| px(0.0), |shape| layers::positive(&shape.margin))
+            }
+            "shape-image-threshold" => number(self.shape.as_ref().map_or(0.0, |shape| shape.threshold)),
+            "filter" | "-webkit-filter" => filters::computed(self.filters.as_deref()),
+            "backdrop-filter" | "-webkit-backdrop-filter" => {
+                filters::computed(self.backdrop_filters.as_deref())
+            }
             "color" => color_text(self.color),
             "background-color" => color_text(self.background_color),
-            "background-image" => list(&background.images, image),
-            "background-position-x" => list(&background.x, length),
-            "background-position-y" => list(&background.y, length),
-            "background-position" => {
-                list(background.x.iter().zip(&background.y), |(x, y)| format!("{} {}", length(x), length(y)))
+            _ if let Some(part) = name.strip_prefix("background-") => {
+                return layers::computed(&self.background, part);
             }
-            "background-size" => list(&background.sizes, |size| match size {
-                BackgroundSize::Cover => word("cover"),
-                BackgroundSize::Contain => word("contain"),
-                BackgroundSize::Sizes([None, None]) => word("auto"),
-                BackgroundSize::Sizes(sizes) => {
-                    let [x, y] = sizes.each_ref().map(|s| s.as_ref().map_or_else(|| word("auto"), length));
-                    if y == "auto" { x } else { format!("{x} {y}") }
-                }
-            }),
-            "background-repeat" => list(&background.repeats, |repeat| match repeat {
-                [Repeat::Repeat, Repeat::No] => word("repeat-x"),
-                [Repeat::No, Repeat::Repeat] => word("repeat-y"),
-                both => {
-                    let [x, y] = both.map(|r| match r {
-                        Repeat::Repeat => word("repeat"),
-                        Repeat::No => word("no-repeat"),
-                        Repeat::Space => word("space"),
-                        Repeat::Round => word("round"),
-                    });
-                    two(x, y)
-                }
-            }),
-            "background-attachment" => list(&background.fixed, |fixed| on(*fixed, "fixed", "scroll")),
-            "background-origin" => list(&background.origins, |a| area(*a)),
-            "background-clip" => list(&background.clips, |a| area(*a)),
+            _ if let Some(mask) = name.trim_start_matches("-webkit-").strip_prefix("mask")
+                && mask != "-type" =>
+            {
+                let initial;
+                let style = match &self.mask {
+                    Some(mask) => mask,
+                    None => {
+                        initial = BackgroundStyle::mask();
+                        &initial
+                    }
+                };
+                return match mask.strip_prefix('-') {
+                    Some(part) => layers::computed(style, part),
+                    None => layers::computed_mask(style),
+                };
+            }
             "object-fit" => word(match self.object_fit {
                 ObjectFit::Fill => "fill",
                 ObjectFit::Contain => "contain",
@@ -731,6 +692,16 @@ impl ComputedStyle {
                 let lines = [(own.under, "underline"), (own.over, "overline"), (own.through, "line-through")];
                 let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }
+            }
+            "text-decoration-style" => word(match self.decoration.as_ref().map(|own| own.style) {
+                None | Some(LineStyle::Solid) => "solid",
+                Some(LineStyle::Double) => "double",
+                Some(LineStyle::Dotted) => "dotted",
+                Some(LineStyle::Dashed) => "dashed",
+                Some(LineStyle::Wavy) => "wavy",
+            }),
+            "text-decoration-color" => {
+                color_text(self.decoration.as_ref().and_then(|own| own.color).unwrap_or(self.color))
             }
             "vertical-align" => {
                 let align = &self.vertical_align;
@@ -1031,9 +1002,6 @@ impl ComputedStyle {
         Some(
             match name {
                 "animation-name"
-                | "filter"
-                | "backdrop-filter"
-                | "mask-image"
                 | "perspective"
                 | "resize"
                 | "translate"

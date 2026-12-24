@@ -26,11 +26,11 @@ impl Areas<'_> {
     fn inset(&self, area: BoxArea) -> Edges<f32> {
         let border = self.fragment.border;
         match area {
-            BoxArea::Border => Edges::all(0.0),
+            BoxArea::Border | BoxArea::Stroke | BoxArea::View => Edges::all(0.0),
             // Larger than anything that shows.
             BoxArea::All => Edges::all(-1e5),
             BoxArea::Padding | BoxArea::Text => border,
-            BoxArea::Content => {
+            BoxArea::Content | BoxArea::Fill => {
                 let padding = self.fragment.style.padding.map(|p| p.resolve(self.border_box.width).max(0.0));
                 Edges {
                     top: border.top + padding.top,
@@ -206,6 +206,8 @@ fn resolve(gradient: &image::Gradient<LengthPercentage>, [width, height]: [f32; 
         Shape::Linear(_) | Shape::Corner(_) => {
             let (sin, cos) = match gradient.shape {
                 Shape::Linear(angle) => angle.sin_cos(),
+                Shape::Corner([x, 0.0]) => (x, 0.0),
+                Shape::Corner([0.0, y]) => (0.0, -y),
                 // The line through the other two corners has an even color.
                 Shape::Corner([x, y]) => {
                     let diagonal = width.hypot(height);

@@ -1,7 +1,7 @@
 //! Shorthands for sides and the properties they stand for, as text:
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
-use super::{DeclarationText, SIDES, four, two, value_text};
+use super::{DeclarationText, SIDES, four, layers, two, value_text};
 use crate::values::inline::write as inline;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
@@ -34,6 +34,8 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
     let names: &[&str] = match shorthand {
         "text-box" => &["text-box-trim", "text-box-edge"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
+        "marker" => &["marker-start", "marker-mid", "marker-end"],
+        "mask" => &layers::MASK_PARTS,
         _ => return side_names(shorthand),
     };
     Some(names.iter().map(|name| (*name).to_owned()).collect())
@@ -168,10 +170,15 @@ impl DeclarationText {
         {
             return Some(self.clone());
         }
-        if matches!(self.name.as_str(), "text-box" | "vertical-align") {
+        if matches!(self.name.as_str(), "text-box" | "vertical-align" | "marker" | "mask") {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
             if !self.is_plain() {
                 return Some(self.undivided());
+            }
+            match self.name.as_str() {
+                "marker" => return Some(self.clone()),
+                "mask" => return Some(self.with(&layers::mask_part(&self.value, at)?)),
+                _ => {}
             }
             let words = words(&self.value);
             if self.name == "vertical-align" {
@@ -202,17 +209,25 @@ impl DeclarationText {
 /// all that it stands for is there.
 pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
     let direct = |name: &str| {
-        list.iter().rev().find_map(|d| if d.name == name { Some(d.clone()) } else { d.value_of(name) })
+        let set = |d: &DeclarationText| if d.name == name { Some(d.clone()) } else { d.value_of(name) };
+        list.iter().enumerate().rev().find_map(|(at, d)| Some((at, set(d)?)))
     };
-    if let Some(found) = direct(name) {
-        return Some(found);
+    let whole = direct(name);
+    let Some(names) = part_names(name) else { return whole.map(|(_, whole)| whole) };
+    // Parts that are set later change what the whole is.
+    let is_changed = |at: usize| list[at + 1..].iter().any(|d| names.contains(&d.name));
+    if let Some((_, whole)) = whole.as_ref().filter(|(at, _)| !is_changed(*at)) {
+        return Some(whole.clone());
     }
-    let sides: Option<Vec<_>> = part_names(name)?.iter().map(|side| direct(side)).collect();
-    let sides = sides?;
+    // There may be no way to write that.
+    let nothing = whole.map(|(_, whole)| DeclarationText { important: false, ..whole.with("") });
+    let sides: Option<Vec<_>> = names.iter().map(|side| direct(side).map(|(_, side)| side)).collect();
+    let Some(sides) = sides else { return nothing };
     let first = sides.first()?.clone();
     let agree = sides.iter().all(|side| side.important == first.important && side.is_plain());
     if !agree {
-        return sides.iter().all(|side| *side.value == first.value).then_some(first);
+        let same = sides.iter().all(|side| side.value == first.value && side.important == first.important);
+        return same.then_some(first).or(nothing);
     }
     let values = sides.into_iter().map(|side| side.value);
     let value = match name {
@@ -221,6 +236,17 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             let values: Vec<_> = values.collect();
             inline::vertical_align(&values[0], &values[1], &values[2])
         }
+        "marker" => {
+            let values: Vec<_> = values.collect();
+            if values.iter().any(|value| *value != values[0]) {
+                return nothing;
+            }
+            values[0].clone()
+        }
+        "mask" => match layers::mask(&values.collect::<Vec<_>>()) {
+            Some(mask) => mask,
+            None => return nothing,
+        },
         _ => join_sides(values.collect()),
     };
     Some(DeclarationText { name: name.to_owned(), value, ..first })

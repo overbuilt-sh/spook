@@ -1,7 +1,7 @@
 //! Filters: <https://drafts.fxtf.org/filter-effects/>, and blend modes:
 //! <https://drafts.fxtf.org/compositing/>
 
-use super::property::{Value, color, keyword, length, non_negative_length, number};
+use super::property::{Value, color, keyword, length, non_negative_length};
 use super::{Color, Length, calc};
 use crate::syntax::{Cursor, Token};
 use std::sync::Arc;
@@ -10,9 +10,16 @@ use std::sync::Arc;
 /// alpha, and a constant.
 pub type ColorMatrix = [[f32; 5]; 4];
 
+/// How a filter that changes colors was written. Angles are in degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Effect {
+    pub name: &'static str,
+    pub amount: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Filter<L> {
-    Color(ColorMatrix),
+    Color(ColorMatrix, Effect),
     /// The standard deviation.
     Blur(L),
     Shadow {
@@ -28,7 +35,7 @@ pub enum Filter<L> {
 impl Filter<Length> {
     pub fn map(&self, current: Color, pixels: impl Fn(&Length) -> f32) -> Filter<f32> {
         match self {
-            Self::Color(matrix) => Filter::Color(*matrix),
+            Self::Color(matrix, effect) => Filter::Color(*matrix, *effect),
             Self::Blur(deviation) => Filter::Blur(pixels(deviation)),
             Self::Shadow { offset, deviation, color } => Filter::Shadow {
                 offset: offset.each_ref().map(&pixels),
@@ -69,10 +76,19 @@ fn function(name: &str, mut body: Cursor) -> Option<Filter<Length>> {
         "blur" if body.is_empty() => Filter::Blur(Length::Px(0.0)),
         "blur" => Filter::Blur(absolute(non_negative_length(&mut body)?)?),
         "drop-shadow" => return shadow(body),
-        "hue-rotate" => Filter::Color(hue_rotation(angle(&mut body)?)),
+        "hue-rotate" => {
+            let angle = if body.is_empty() { 0.0 } else { super::image::angle(&mut body)? };
+            // Degrees that were written as such stay round.
+            let amount = (angle.to_degrees() * 1e4).round() / 1e4;
+            Filter::Color(hue_rotation(angle), Effect { name: "hue-rotate", amount })
+        }
         _ => {
-            let amount = if body.is_empty() { 1.0 } else { amount(&mut body)? };
-            Filter::Color(color_matrix(name, amount)?)
+            let name = COLOR_EFFECTS.into_iter().find(|known| *known == name)?;
+            let mut amount = if body.is_empty() { 1.0 } else { amount(&mut body)? };
+            if !matches!(name, "brightness" | "contrast" | "saturate") {
+                amount = amount.min(1.0);
+            }
+            Filter::Color(color_matrix(name, amount)?, Effect { name, amount })
         }
     };
     body.is_empty().then_some(filter)
@@ -107,21 +123,14 @@ fn shadow(mut body: Cursor) -> Option<Filter<Length>> {
     Some(Filter::Shadow { offset, deviation, color })
 }
 
-fn amount(cursor: &mut Cursor) -> Option<f32> {
-    if let Some(Token::Percentage(n)) = cursor.peek() {
-        cursor.next();
-        return (*n >= 0.0).then_some(n / 100.0);
-    }
-    number(cursor).filter(|n| *n >= 0.0)
-}
+const COLOR_EFFECTS: [&str; 7] =
+    ["brightness", "contrast", "grayscale", "invert", "opacity", "saturate", "sepia"];
 
-fn angle(cursor: &mut Cursor) -> Option<f32> {
-    match cursor.next() {
-        None => Some(0.0),
-        Some(Token::Dimension(n, unit)) => calc::angle(*n, unit),
-        Some(Token::Number(n)) if *n == 0.0 => Some(0.0),
-        _ => None,
-    }
+/// What `calc()` makes less than nothing is nothing.
+fn amount(cursor: &mut Cursor) -> Option<f32> {
+    let is_math = matches!(cursor.peek(), Some(Token::Function(_)));
+    let amount = calc::share(cursor)?;
+    (is_math || amount >= 0.0).then_some(amount.max(0.0))
 }
 
 /// How bright each channel looks.
@@ -228,25 +237,32 @@ pub enum BlendMode {
     PlusLighter,
 }
 
+const BLEND_MODES: [(&str, BlendMode); 17] = [
+    ("normal", BlendMode::Normal),
+    ("multiply", BlendMode::Multiply),
+    ("screen", BlendMode::Screen),
+    ("overlay", BlendMode::Overlay),
+    ("darken", BlendMode::Darken),
+    ("lighten", BlendMode::Lighten),
+    ("color-dodge", BlendMode::ColorDodge),
+    ("color-burn", BlendMode::ColorBurn),
+    ("hard-light", BlendMode::HardLight),
+    ("soft-light", BlendMode::SoftLight),
+    ("difference", BlendMode::Difference),
+    ("exclusion", BlendMode::Exclusion),
+    ("hue", BlendMode::Hue),
+    ("saturation", BlendMode::Saturation),
+    ("color", BlendMode::Color),
+    ("luminosity", BlendMode::Luminosity),
+    ("plus-lighter", BlendMode::PlusLighter),
+];
+
+impl BlendMode {
+    pub(crate) fn name(self) -> &'static str {
+        BLEND_MODES.iter().find(|(_, mode)| *mode == self).map_or("normal", |(name, _)| name)
+    }
+}
+
 pub fn blend_mode(cursor: &mut Cursor) -> Option<BlendMode> {
-    let words = [
-        ("normal", BlendMode::Normal),
-        ("multiply", BlendMode::Multiply),
-        ("screen", BlendMode::Screen),
-        ("overlay", BlendMode::Overlay),
-        ("darken", BlendMode::Darken),
-        ("lighten", BlendMode::Lighten),
-        ("color-dodge", BlendMode::ColorDodge),
-        ("color-burn", BlendMode::ColorBurn),
-        ("hard-light", BlendMode::HardLight),
-        ("soft-light", BlendMode::SoftLight),
-        ("difference", BlendMode::Difference),
-        ("exclusion", BlendMode::Exclusion),
-        ("hue", BlendMode::Hue),
-        ("saturation", BlendMode::Saturation),
-        ("color", BlendMode::Color),
-        ("luminosity", BlendMode::Luminosity),
-        ("plus-lighter", BlendMode::PlusLighter),
-    ];
-    keyword(cursor, &words)
+    keyword(cursor, &BLEND_MODES)
 }

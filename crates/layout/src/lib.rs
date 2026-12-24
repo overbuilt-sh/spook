@@ -21,6 +21,7 @@ mod generated;
 mod grid;
 mod inline;
 mod math;
+pub mod outlines;
 mod position;
 mod replaced;
 mod shapes;

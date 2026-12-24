@@ -3,10 +3,10 @@
 use crate::matrix::{IDENTITY, Matrix, invert, multiply, place, transform_path, translation};
 use crate::measure::{Area, contains};
 use crate::paint::Painter;
-use crate::path::{ellipse, parse_path, rounded};
+use crate::path::{ellipse, rounded};
 use crate::scene::{Scene, View, by_box, of_box};
 use crate::shapes;
-use spook_css::shape::{BasicShape, ClipPath, ShapeBox, path_data};
+use spook_css::shape::{BasicShape, ClipPath, ShapeBox};
 use spook_css::svg::SvgProperty as P;
 use spook_css::{Color, ComputedStyle, Display, LengthPercentage};
 use spook_dom::{Element, NodeId};
@@ -98,22 +98,8 @@ pub fn shape_outline(
         };
         return (moved(&path), false);
     }
-    match shape {
-        BasicShape::Polygon { even_odd, points } => {
-            let points = points.iter().map(|at| [at[0].resolve(width), at[1].resolve(height)]);
-            let mut path: Vec<OutlineCommand> = points.map(OutlineCommand::Line).collect();
-            if let Some(OutlineCommand::Line(first)) = path.first().copied() {
-                path[0] = OutlineCommand::Move(first);
-            }
-            path.push(OutlineCommand::Close);
-            (moved(&path), *even_odd)
-        }
-        BasicShape::Path { even_odd, data } => (moved(&parse_path(data)), *even_odd),
-        BasicShape::Shape { even_odd, commands } => {
-            (moved(&parse_path(&path_data(commands, [width, height]))), *even_odd)
-        }
-        BasicShape::Inset { .. } | BasicShape::Ellipse { .. } => (Vec::new(), false),
-    }
+    let (path, even_odd) = spook_layout::outlines::of_shape(shape, [width, height]).unwrap_or_default();
+    (moved(&path), even_odd)
 }
 
 /// What `clip-path` leaves of an element, in the element's units. `None` if it

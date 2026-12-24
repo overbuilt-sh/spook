@@ -1,7 +1,8 @@
 //! What text flows around: <https://drafts.csswg.org/css-shapes/>
 
 use crate::fragment::Fragment;
-use spook_css::shape::{BasicShape, ShapeBox};
+use crate::outlines::{flatten, of_shape};
+use spook_css::shape::ShapeBox;
 use spook_css::{ComputedStyle, Edges};
 use std::f32::consts::FRAC_PI_2;
 
@@ -20,8 +21,8 @@ impl Outline {
     /// `None` if this is only the margin box. `margin` is that of the box, and
     /// `width` that of its containing block.
     pub fn new(style: &ComputedStyle, fragment: &Fragment, margin: Edges<f32>, width: f32) -> Option<Self> {
-        let (shape, distance) = style.shape.as_deref()?;
-        let shape = shape.as_ref()?;
+        let flow = style.shape.as_deref()?;
+        let shape = flow.shape.as_ref()?;
         let border = fragment.border;
         let padding = style.padding.each_ref().map(|padding| padding.resolve(width));
         let mut radii = fragment.corner_radii();
@@ -52,20 +53,24 @@ impl Outline {
             (fragment.rect.width - inset.left - inset.right).max(0.0),
             (fragment.rect.height - inset.top - inset.bottom).max(0.0),
         ];
+        let shift = |[x, y]: &mut [f32; 2]| (*x, *y) = (*x + origin[0], *y + origin[1]);
+        let margin = flow.margin.resolve(width).max(0.0);
         let mut points = match &shape.shape {
             None => corners([0.0, 0.0, size[0], size[1]], radii),
-            Some(BasicShape::Polygon { points, .. }) => {
-                points.iter().map(|[x, y]| [x.resolve(size[0]), y.resolve(size[1])]).collect()
-            }
-            Some(shape) => {
-                let (rect, radii) = shape.rounded(size)?;
-                corners(rect, radii)
-            }
+            Some(shape) => match shape.rounded(size) {
+                Some((rect, radii)) => corners(rect, radii),
+                None => {
+                    let mut lines = flatten(&of_shape(shape, size)?.0);
+                    lines.iter_mut().flatten().for_each(shift);
+                    lines.retain(|[from, to]| from != to);
+                    return Some(Self { lines, margin });
+                }
+            },
         };
-        points.iter_mut().for_each(|[x, y]| (*x, *y) = (*x + origin[0], *y + origin[1]));
+        points.iter_mut().for_each(shift);
         let ends = points.iter().skip(1).chain(points.first());
         let lines = points.iter().zip(ends).map(|(start, end)| [*start, *end]).collect();
-        Some(Self { lines, margin: distance.resolve(width).max(0.0) })
+        Some(Self { lines, margin })
     }
 
     /// How far left and right this reaches between two heights, if it does.

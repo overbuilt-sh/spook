@@ -15,7 +15,7 @@ use crate::values::image::ObjectFit;
 use crate::values::inline::Shift;
 use crate::values::math::{self, MathStyle};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
-use crate::values::shape::ClipPath;
+use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::SvgStyle;
 use crate::values::text::TabSize;
 use crate::values::transform::TransformStyle;
@@ -165,7 +165,7 @@ pub struct ComputedStyle {
     pub clip_path: Option<Rc<ClipPath<LengthPercentage>>>,
     /// What text flows around if this floats, if not the margin box, and how
     /// far away it stays.
-    pub shape: Option<Rc<(Option<ClipPath<LengthPercentage>>, LengthPercentage)>>,
+    pub shape: Option<Rc<FlowShape>>,
     pub mask: Option<Rc<BackgroundStyle>>,
     pub(crate) decoration: Option<Rc<TextDecoration>>,
     pub filters: Option<Arc<[Filter<f32>]>>,
@@ -755,8 +755,8 @@ impl ComputedStyle {
         self.border_radius.each_ref().map(|[x, y]| [x.resolve(width).max(0.0), y.resolve(height).max(0.0)])
     }
 
-    fn shape_mut(&mut self) -> &mut (Option<ClipPath<LengthPercentage>>, LengthPercentage) {
-        Rc::make_mut(self.shape.get_or_insert_with(|| Rc::new((None, LengthPercentage::ZERO))))
+    fn shape_mut(&mut self) -> &mut FlowShape {
+        Rc::make_mut(self.shape.get_or_insert_default())
     }
 
     fn outline(&self) -> Outline {
@@ -1250,10 +1250,13 @@ impl ComputedStyle {
             (Longhand::Isolation, Value::Flag(on)) => self.isolated = *on,
             (Longhand::ShapeOutside, Value::ClipPath(shape)) => {
                 let shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
-                self.shape_mut().0 = shape;
+                self.shape_mut().shape = shape;
             }
             (Longhand::ShapeMargin, Value::Length(margin)) => {
-                self.shape_mut().1 = context.length(margin, font_size);
+                self.shape_mut().margin = context.length(margin, font_size);
+            }
+            (Longhand::ShapeImageThreshold, Value::Number(n)) => {
+                self.shape_mut().threshold = n.clamp(0.0, 1.0);
             }
             (Longhand::ClipPath, Value::ClipPath(clip)) => {
                 self.clip_path = clip.as_ref().map(|clip| clip.map(&|l| context.length(l, font_size)).into());
@@ -1618,11 +1621,14 @@ impl ComputedStyle {
             Longhand::Isolation => self.isolated = from.isolated,
             Longhand::ClipPath => self.clip_path.clone_from(&from.clip_path),
             Longhand::ShapeOutside => {
-                self.shape_mut().0 = from.shape.as_ref().and_then(|shape| shape.0.clone());
+                self.shape_mut().shape = from.shape.as_ref().and_then(|shape| shape.shape.clone());
             }
             Longhand::ShapeMargin => {
-                self.shape_mut().1 =
-                    from.shape.as_ref().map_or(LengthPercentage::ZERO, |shape| shape.1.clone());
+                self.shape_mut().margin =
+                    from.shape.as_ref().map_or(LengthPercentage::ZERO, |shape| shape.margin.clone());
+            }
+            Longhand::ShapeImageThreshold => {
+                self.shape_mut().threshold = from.shape.as_ref().map_or(0.0, |shape| shape.threshold);
             }
             Longhand::Contain => self.contain = from.contain,
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,

@@ -49,12 +49,17 @@ impl Calc {
     }
 
     pub fn has_percentage(&self) -> bool {
-        let any = |list: &[Self]| list.iter().any(Self::has_percentage);
+        !self.all(&|length| !matches!(length, Length::Percent(_)))
+    }
+
+    /// Whether something is true for every leaf.
+    fn all(&self, is_so: &impl Fn(&Length) -> bool) -> bool {
+        let all = |list: &[Self]| list.iter().all(|calc| calc.all(is_so));
         match self {
-            Self::Length(length) => matches!(length, Length::Percent(_)),
-            Self::Sum(list) | Self::Min(list) | Self::Max(list) => any(list),
-            Self::Scale(_, inner) | Self::Abs(inner) => inner.has_percentage(),
-            Self::Round(_, pair) => any(&pair[..]),
+            Self::Length(length) => is_so(length),
+            Self::Sum(list) | Self::Min(list) | Self::Max(list) => all(list),
+            Self::Scale(_, inner) | Self::Abs(inner) => inner.all(is_so),
+            Self::Round(_, pair) => all(&pair[..]),
         }
     }
 
@@ -125,6 +130,30 @@ pub fn parse_number(cursor: &mut Cursor) -> Option<f32> {
         Term::Number(n) => Some(finite(n)),
         Term::Length(_) => None,
     }
+}
+
+/// Reads a number, or a percentage as a part of one. Either can be a math
+/// function.
+pub fn share(cursor: &mut Cursor) -> Option<f32> {
+    let share = match cursor.peek()? {
+        Token::Number(n) => *n,
+        Token::Percentage(percent) => percent / 100.0,
+        _ => {
+            return match parse(cursor)? {
+                Term::Number(n) => Some(finite(n)),
+                Term::Length(calc) => {
+                    let is_share = |length: &Length| matches!(length, Length::Percent(_));
+                    let part = |length: &Length| match length {
+                        Length::Percent(percent) => percent / 100.0,
+                        _ => 0.0,
+                    };
+                    calc.all(&is_share).then(|| calc.evaluate(&part))
+                }
+            };
+        }
+    };
+    cursor.next();
+    Some(share)
 }
 
 /// Reads a math function, or leaves the cursor where it was.

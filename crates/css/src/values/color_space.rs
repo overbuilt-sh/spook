@@ -243,6 +243,26 @@ impl From<Color> for AnyColor {
 }
 
 impl Space {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Srgb => "srgb",
+            Self::SrgbLinear => "srgb-linear",
+            Self::DisplayP3 => "display-p3",
+            Self::DisplayP3Linear => "display-p3-linear",
+            Self::A98 => "a98-rgb",
+            Self::ProPhoto => "prophoto-rgb",
+            Self::Rec2020 => "rec2020",
+            Self::XyzD50 => "xyz-d50",
+            Self::XyzD65 => "xyz-d65",
+            Self::Lab => "lab",
+            Self::Oklab => "oklab",
+            Self::Lch => "lch",
+            Self::Oklch => "oklch",
+            Self::Hsl => "hsl",
+            Self::Hwb => "hwb",
+        }
+    }
+
     fn hue_index(self) -> Option<usize> {
         match self {
             Self::Lch | Self::Oklch => Some(2),

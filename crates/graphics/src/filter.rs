@@ -23,7 +23,7 @@ pub fn reach(filters: &[Filter<f32>], scale: f32) -> f32 {
         Filter::Shadow { offset: [x, y], deviation, .. } => {
             3.0 * device(*deviation, scale) + x.hypot(*y) * scale + 1.0
         }
-        Filter::Color(_) | Filter::Reference(_) => 0.0,
+        Filter::Color(..) | Filter::Reference(_) => 0.0,
     };
     filters.iter().map(one).sum()
 }
@@ -37,7 +37,7 @@ pub fn apply(mut picture: Pixmap, filters: &[Filter<f32>], transform: Transform,
     let scale = transform.sx.hypot(transform.ky);
     for filter in filters {
         match filter {
-            Filter::Color(matrix) => recolor(&mut picture, matrix),
+            Filter::Color(matrix, _) => recolor(&mut picture, matrix),
             Filter::Blur(deviation) => blur(&mut picture, device(*deviation, scale), edge),
             Filter::Shadow { offset: [x, y], deviation, color } => {
                 let offset = [transform.sx * x + transform.kx * y, transform.ky * x + transform.sy * y];
