@@ -432,6 +432,7 @@ fn titles_cannot_add_controls() {
         down: None,
         turn: 0,
         space: Some(&space),
+        tint: None,
     };
     let html = strip::html(&look);
     assert!(html.contains("&lt;b id=new-tab&gt;&quot;&#39;x"));
@@ -2310,6 +2311,12 @@ fn picture_spaces() {
     // The mouse is somewhere over the page.
     browser.mouse_moved(230.0, 300.0, Modifiers::default());
     save(&mut browser, "space-closed");
+    let look = browser.space.look.borrow().clone();
+    for color in Color::ALL {
+        browser.space.look.borrow_mut().color = color;
+        save(&mut browser, &format!("space-{}", color.name()));
+    }
+    browser.space.look.replace(look);
     let (x, y) = find(&mut browser, "spaces");
     browser.mouse_moved(x + 8.0, y + 8.0, Modifiers::default());
     save(&mut browser, "space-hover");
