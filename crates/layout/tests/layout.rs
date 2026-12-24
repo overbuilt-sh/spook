@@ -1101,3 +1101,33 @@ fn boxes_in_svg() {
     assert_eq!(boxes(css, body, "a"), [[0.0, 20.0, 50.0, 20.0]]);
     assert_eq!(boxes(css, body, "b"), [[40.0, 50.0, 10.0, 10.0]]);
 }
+
+const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn breaks_are_avoided_around_nested_boxes() {
+    let css = format!("{COLUMNS}b{{display:block;height:40px;contain:size}}.a{{break-before:avoid}}");
+    // The last box in the first one goes along with what follows it.
+    let html = "<div id=m><div><b></b><b id=t></b></div><div><b class=a></b></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 40.0]]);
+    let html = "<div id=m><div><b></b><b id=t></b></div><div><b></b></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 40.0, 100.0, 40.0]]);
+    // It could be cut anywhere, but would only begin where the column ends.
+    let html = "<div id=m><b></b><b id=t style='height:60px'></b><p class=a style='height:9px'></p></div>";
+    assert_eq!(boxes(&css, html, "t")[0], [100.0, 0.0, 100.0, 60.0]);
+}
+
+#[test]
+fn what_cannot_be_cut_stretches_its_column() {
+    let css = format!("{COLUMNS}i{{display:block;contain:size;height:130px}}#t{{height:200px}}");
+    let html = "<div id=m><div id=t><i></i><i id=n style='height:10px'></i></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 0.0, 100.0, 130.0], [100.0, 0.0, 100.0, 70.0]]);
+    assert_eq!(boxes(&css, html, "n"), [[100.0, 0.0, 100.0, 10.0]]);
+}
+
+#[test]
+fn boxes_below_floats_follow_them_to_other_columns() {
+    let css = format!("{COLUMNS}p{{height:70px}}b{{float:left;width:100%;height:50px;break-inside:avoid}}");
+    let html = "<div id=m><p></p><div><b></b></div><div id=t style='clear:both;height:20px'></div></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 50.0, 100.0, 20.0]]);
+}

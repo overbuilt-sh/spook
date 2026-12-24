@@ -121,10 +121,13 @@ impl Cutter {
                 (span.top, span.bottom) = (span.top - y, span.bottom - y);
             }
             let above = (from + y - start - kept).max(0.0);
+            let past = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
+            let past = past.filter(|[end, _]| self.index(end - 3.0 * SLACK) == index);
+            let over = past.map(|[_, by]| *by).fold(0.0, f32::max);
             let mut piece = Fragment {
                 rect: Rect {
                     y,
-                    height: if is_outside { 0.0 } else { (until - y).max(0.0) },
+                    height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
                     ..fragment.rect
                 },
                 children,
