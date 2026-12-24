@@ -150,13 +150,17 @@ struct Margins {
     floats: [f32; 2],
 }
 
+/// A measurement, and all that it depends on: the space, how often grids in
+/// each other were tried twice, and the tracks that a subgrid was given.
+type Tried = (Space, u32, Option<Rc<Passed>>, Measured);
+
 /// Measurements of a box. Flex containers measure their items before they
 /// place them, so without this the work would double with each nested one.
 #[derive(Default)]
 pub struct Cache {
     intrinsic: [Cell<Option<Known>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
-    pub measured: RefCell<Vec<(Space, u32, Option<Rc<Passed>>, Measured)>>,
+    pub measured: RefCell<Vec<Tried>>,
     laid: RefCell<Vec<Kept>>,
 }
 
