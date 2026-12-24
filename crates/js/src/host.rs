@@ -173,6 +173,13 @@ pub trait HostClass {
         false
     }
 
+    /// Whether the host only answers for names that neither the object nor its
+    /// prototypes have. All others are then found as fast as those of other
+    /// objects.
+    fn only_missing(&self) -> bool {
+        false
+    }
+
     /// The value and flags of a property the host provides, or `None` for all others.
     fn get(&self, _vm: &mut Vm, _object: ObjectId, _key: PropertyKey) -> JsResult<Option<(Value, Flags)>> {
         Ok(None)
