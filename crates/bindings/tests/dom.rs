@@ -271,7 +271,7 @@ fn slots_hear_about_their_content() {
     let mut page = page("<div id=h><i>a</i><b slot=x>b</b></div>");
     let mut told = |script: &str| {
         page.run(&format!("log = []; {script}"));
-        page.run("log.sort().join(' ')")
+        page.eval("log.sort().join(' ')")
     };
     // The content was there before the slots.
     let start = "var log, root = h.attachShadow({ mode: 'open' });
