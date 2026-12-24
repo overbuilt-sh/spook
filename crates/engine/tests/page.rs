@@ -2311,3 +2311,23 @@ fn moving_pages_are_not_tidied_up() {
     page.set_hidden(true);
     assert!(page.tidies_at().is_some(), "nobody sees it move");
 }
+
+#[test]
+fn the_same_address_again_is_not_another_place_to_go_back_to() {
+    let mut page = Page::new(100.0, 100.0);
+    for name in ["one", "two", "two", "two"] {
+        page.navigate(
+            Url::parse(&format!("data:text/html,<title>{name}</title><script>1</script>")).unwrap(),
+        );
+        page.wait();
+    }
+    assert_eq!(page.evaluate("history.length").as_deref(), Ok("2"));
+    page.go_back();
+    page.wait();
+    assert_eq!(page.title(), "one");
+    assert!(!page.can_go_back());
+    page.go_forward();
+    page.wait();
+    assert_eq!(page.title(), "two");
+    assert!(!page.can_go_forward());
+}

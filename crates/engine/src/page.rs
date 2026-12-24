@@ -460,7 +460,11 @@ impl Page {
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
     pub fn navigate(&mut self, url: Url) {
-        self.start(navigation_to(url), NavigationKind::New);
+        // The same address again takes the place of what is there, so that the way
+        // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
+        let is_same = self.history.get(self.current).is_some_and(|entry| entry.url == url);
+        let kind = if is_same { NavigationKind::Replace } else { NavigationKind::New };
+        self.start(navigation_to(url), kind);
     }
 
     pub fn reload(&mut self) {
