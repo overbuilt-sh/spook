@@ -4049,6 +4049,7 @@ dependencies = [
  "spook-remote",
  "spook-sandbox",
  "sys-locale",
+ "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "winit",
  "zbus",
@@ -4499,6 +4500,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tikv-jemalloc-ctl"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5b50d3cfa5fa92c25ad5eb648d3a05163042e2289c7119b866e729aa3926bc4"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]
