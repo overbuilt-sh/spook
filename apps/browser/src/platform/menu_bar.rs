@@ -79,6 +79,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 command("Zoom In", C::ZoomIn),
                 command("Zoom Out", C::ZoomOut),
                 Line,
+                command("View Source", C::ViewSource),
                 command("Full Screen", C::FullScreen),
             ],
         ),

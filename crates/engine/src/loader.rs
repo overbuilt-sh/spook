@@ -6,6 +6,7 @@ use crate::network::Network;
 use crate::page::{Failure, realm};
 use crate::prefetch::Arriving;
 use crate::sheets::{self, LoadedSheet};
+use crate::source::{self, page_of};
 use spook_bindings::{Feed, Markup, encoding_so_far, escape, read_markup};
 use spook_dom::{Document, NodeId};
 use spook_encoding::{Decoder, Encoding};
@@ -68,6 +69,27 @@ pub fn load(
     let url = &request.url;
     if url.scheme() == "about" {
         show(parse(String::new(), Some(url.clone()), Encoding::Utf8, network));
+        return;
+    }
+    if let Some(page) = page_of(url) {
+        let request = Request { url: page.clone(), is_file: None, ..request.clone() };
+        let arriving = Arriving::start(&request, &network);
+        let result = match arriving.events.recv() {
+            Ok(Event::Start(response)) => complete(*response, &arriving.events),
+            Ok(Event::End(Err(error))) => Err(error),
+            _ => Err(Error::Network("loading failed".to_owned())),
+        };
+        show(match result {
+            Ok(response) => {
+                let is_markup = is_html(&response) || response.mime_type().ends_with("html");
+                let text = match is_markup {
+                    true => read_markup(&response).text,
+                    false => String::from_utf8_lossy(&response.body).into_owned(),
+                };
+                parse(source::html(&page, &text), Some(url.clone()), Encoding::Utf8, network)
+            }
+            Err(error) => failed(&page, &error, network),
+        });
         return;
     }
     // What did not work out ahead has its chance now.

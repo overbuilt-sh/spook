@@ -92,6 +92,8 @@ impl Browser {
             Item::new("Back", Command::Back).enabled(state.can_go(-1)),
             Item::new("Forward", Command::Forward).enabled(state.can_go(1)),
             Item::new("Reload", Command::Reload),
+            Item::Line,
+            Item::new("View Source", Command::ViewSource).enabled(self.source().is_some()),
         ]);
         let [left, top, ..] = self.page_rect();
         self.show_menu(Menu::new((left + at.0, top + at.1), items));

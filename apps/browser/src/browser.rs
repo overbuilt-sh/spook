@@ -17,7 +17,7 @@ use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
-use spook_engine::{Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url};
+use spook_engine::{Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url, source_of};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -624,6 +624,11 @@ impl Browser {
             | Command::SelectAll => {
                 self.edit(command);
             }
+            Command::ViewSource => {
+                if let Some(url) = self.source() {
+                    self.open(url, Some(active), true);
+                }
+            }
             Command::Open(url, is_in_front) => self.open(url, Some(active), is_in_front),
             Command::CopyText(text) => self.effects.push(Effect::Copy(text)),
             Command::ShowBlocked => self.open_blocked_menu(),
@@ -632,6 +637,11 @@ impl Browser {
             Command::Done => (self.typing, self.editing, self.shows_downloads) = (None, None, false),
             command => self.run_library(command),
         }
+    }
+
+    /// The address that shows how the page is written.
+    fn source(&self) -> Option<Url> {
+        self.tabs.active().url().filter(|_| self.shows_page()).and_then(source_of)
     }
 
     /// Makes a new page for a tab whose old one broke.

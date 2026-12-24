@@ -1593,3 +1593,24 @@ fn pages_are_dark_if_they_and_the_user_like_that() {
     page.wait();
     assert_eq!(corner(&mut page), 0x12);
 }
+
+#[test]
+fn pages_do_not_go_to_their_source() {
+    let file = std::env::temp_dir().join(format!("spook-source-{}.html", std::process::id()));
+    std::fs::write(&file, "<title>Page</title><p>One\n<b>two").unwrap();
+    let url = Url::from_file_path(&file).unwrap();
+    let source = spook_engine::source_of(&url).unwrap();
+    let mut page = Page::new(300.0, 200.0);
+    page.navigate(source.clone());
+    page.wait();
+    assert_eq!(
+        page.evaluate("document.body.textContent").unwrap_or_default(),
+        "<title>Page</title><p>One<b>two"
+    );
+    page.navigate(url);
+    page.wait();
+    page.evaluate(&format!("location = '{source}'")).unwrap();
+    page.wait();
+    assert_eq!(page.title(), "Page");
+    _ = std::fs::remove_file(file);
+}

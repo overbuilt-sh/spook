@@ -99,6 +99,8 @@ pub enum Command {
     BlockDialogs,
     /// Chooses an option of a page.
     Pick(TabId, NodeId),
+    /// Shows how the page is written, in another tab.
+    ViewSource,
     /// Saves what is at an address.
     Download(Url),
     /// Shows or hides the newest ones.
@@ -214,6 +216,7 @@ fn table() -> Vec<(Shortcut, Command)> {
             (primary("y"), Command::Screen(Screen::History)),
             (Shortcut { alt: true, ..primary("l") }, Command::Screen(Screen::Downloads)),
             (Shortcut { alt: true, ..primary("b") }, Command::Screen(Screen::Bookmarks)),
+            (Shortcut { alt: true, ..primary("u") }, Command::ViewSource),
         ]);
     } else {
         table.extend([
@@ -222,6 +225,7 @@ fn table() -> Vec<(Shortcut, Command)> {
             (primary("pagedown"), Command::NextTab),
             (primary("pageup"), Command::PreviousTab),
             (primary("h"), Command::Screen(Screen::History)),
+            (primary("u"), Command::ViewSource),
             (primary("j"), Command::Screen(Screen::Downloads)),
             (shifted("o"), Command::Screen(Screen::Bookmarks)),
             (plain("f3"), Command::FindNext),

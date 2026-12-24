@@ -1161,3 +1161,19 @@ fn pages_hear_whether_the_user_likes_them_dark() {
     browser.set_system_theme(Theme::Light);
     until(&mut browser, |b| b.tabs.active().title() == "Light");
 }
+
+#[test]
+fn how_a_page_is_written_shows_in_a_tab() {
+    let mut browser = browser();
+    let html = "<title>Written</title><p onclick='x'>Text<script>document.title = 'Ran'</script>";
+    go(&mut browser, &page("written.html", html), "Ran");
+    let url = browser.tabs.active().url().unwrap().clone();
+    browser.run(Command::ViewSource);
+    until(&mut browser, |b| b.tabs.active().title().starts_with("Source of file://"));
+    assert_eq!(browser.tabs.len(), 2);
+    assert_eq!(browser.tabs.active().url().unwrap().as_str(), format!("view-source:{url}"));
+    // There is nothing to see of this one, and it is not in the history.
+    browser.run(Command::ViewSource);
+    assert_eq!(browser.tabs.len(), 2);
+    assert!(!browser.shared.history.borrow().to_text().contains("view-source"));
+}
