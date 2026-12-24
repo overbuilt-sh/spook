@@ -18,9 +18,10 @@ pub use locks::{LockInfo, Locks, News, Otherwise};
 pub use record::{Answer, Asked, List};
 pub use workers::{Installed, Registered, Workers};
 
+pub use spook_databases::{Archive, Folder};
+
 use spook_databases::Databases;
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// How many bytes a storage key may have in everything together.
@@ -49,13 +50,13 @@ pub struct Stores {
 }
 
 impl Stores {
-    /// Keeps everything in a directory that has [`DIRECTORIES`], or without one
-    /// in memory.
-    pub fn new(directory: Option<&Path>) -> Self {
+    /// Keeps everything in archives, one for each of [`DIRECTORIES`], or without
+    /// them in memory.
+    pub fn new(archives: Option<[Arc<dyn Archive>; 4]>) -> Self {
         let [databases, caches, files, workers] =
-            DIRECTORIES.map(|name| directory.map(|directory| directory.join(name)));
+            archives.map_or([None, None, None, None], |all| all.map(Some));
         Self {
-            databases: Databases::new(databases.as_deref()),
+            databases: Databases::new(databases),
             caches: Caches::new(caches),
             files: Files::new(files),
             workers: Workers::new(workers),

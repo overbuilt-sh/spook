@@ -3,7 +3,6 @@
 use crate::lock;
 use std::fs::File;
 use std::io;
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
@@ -67,12 +66,11 @@ fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<usize> {
 }
 
 impl Content {
-    /// What a file has, which is made if there is none, or something in memory.
-    pub fn open(path: Option<&Path>, charged: Arc<AtomicU64>) -> io::Result<Self> {
-        let (bytes, size) = match path {
+    /// What a file has, or something in memory.
+    pub fn new(file: Option<File>, charged: Arc<AtomicU64>) -> io::Result<Self> {
+        let (bytes, size) = match file {
             None => (Bytes::Memory(Vec::new(), SystemTime::now()), 0),
-            Some(path) => {
-                let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+            Some(file) => {
                 let size = file.metadata()?.len();
                 (Bytes::File(file), size)
             }
@@ -242,13 +240,5 @@ pub fn forget(charged: &AtomicU64, less: u64) {
         charged.compare_exchange_weak(size, size.saturating_sub(less), Ordering::AcqRel, Ordering::Acquire)
     {
         size = other;
-    }
-}
-
-pub fn remove_file(path: &Path) {
-    if let Err(error) = std::fs::remove_file(path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        eprintln!("could not remove {}: {error}", path.display());
     }
 }

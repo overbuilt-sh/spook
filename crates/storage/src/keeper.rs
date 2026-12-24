@@ -5,10 +5,9 @@
 
 use crate::lock;
 use redb::Error;
-use spook_databases::{file_name, key_of};
+use spook_databases::{Archive, Drawer};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::RandomState;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -38,7 +37,7 @@ pub trait Kept: Send + 'static {
 #[derive(Clone)]
 pub struct Place {
     /// None if there is only memory.
-    pub path: Option<PathBuf>,
+    pub drawer: Option<Drawer>,
     /// How many bytes everything counts for.
     pub charged: Arc<AtomicU64>,
     /// Nobody can guess what this makes of anything.
@@ -48,7 +47,7 @@ pub struct Place {
 impl Place {
     /// Whether nothing was ever stored, or it was all removed.
     pub fn is_missing(&self) -> bool {
-        self.path.as_ref().is_none_or(|path| !path.exists())
+        self.drawer.as_ref().is_none_or(|drawer| drawer.size().is_none())
     }
 }
 
@@ -56,14 +55,14 @@ type Work<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// Something of everyone, by storage key.
 pub struct Keeper<S> {
-    directory: Option<PathBuf>,
+    archive: Option<Arc<dyn Archive>>,
     origins: Mutex<HashMap<String, Arc<Origin<S>>>>,
     secret: Arc<RandomState>,
 }
 
 impl<S> Default for Keeper<S> {
     fn default() -> Self {
-        Self { directory: None, origins: Mutex::default(), secret: Arc::default() }
+        Self { archive: None, origins: Mutex::default(), secret: Arc::default() }
     }
 }
 
@@ -83,23 +82,15 @@ struct Queue<S> {
     is_urgent: bool,
 }
 
-/// How many bytes a file has, or all files in a directory.
-fn size_of(path: &Path) -> u64 {
-    match std::fs::read_dir(path) {
-        Ok(files) => files.flatten().map(|file| file.metadata().map_or(0, |data| data.len())).sum(),
-        Err(_) => path.metadata().map_or(0, |data| data.len()),
-    }
-}
-
 impl<S: Kept> Keeper<S> {
-    /// Keeps things in a directory, or without one in memory.
-    pub fn new(directory: Option<PathBuf>) -> Self {
-        Self { directory, ..Self::default() }
+    /// Keeps things in an archive, or without one in memory.
+    pub fn new(archive: Option<Arc<dyn Archive>>) -> Self {
+        Self { archive, ..Self::default() }
     }
 
     /// Whether anything is there after the browser was closed.
     pub fn is_lasting(&self) -> bool {
-        self.directory.is_some()
+        self.archive.is_some()
     }
 
     pub fn origin(&self, key: &str) -> Arc<Origin<S>> {
@@ -107,8 +98,8 @@ impl<S: Kept> Keeper<S> {
         if let Some(origin) = origins.get(key) {
             return origin.clone();
         }
-        let path = self.directory.as_ref().zip(file_name(key)).map(|(directory, file)| directory.join(file));
-        let place = Place { path, charged: Arc::default(), secret: self.secret.clone() };
+        let drawer = Drawer::new(self.archive.as_ref(), key);
+        let place = Place { drawer, charged: Arc::default(), secret: self.secret.clone() };
         let origin = Arc::new(Origin {
             store: Mutex::new(S::new(place.clone())),
             place,
@@ -130,15 +121,11 @@ impl<S: Kept> Keeper<S> {
     /// How many bytes of the disk or memory every storage key takes, about. This
     /// is for people: scripts must not learn it.
     pub fn sizes(&self) -> BTreeMap<String, u64> {
-        let files = self.directory.as_ref().and_then(|directory| std::fs::read_dir(directory).ok());
-        let known =
-            |file: std::fs::DirEntry| Some((key_of(file.file_name().to_str()?)?, size_of(&file.path())));
-        let mut sizes: BTreeMap<String, u64> =
-            files.into_iter().flatten().flatten().filter_map(known).collect();
+        let mut sizes = self.archive.as_ref().map(|archive| archive.sizes()).unwrap_or_default();
         for (key, origin) in lock(&self.origins).iter() {
             if origin.is_clearing.load(Ordering::Acquire) {
                 sizes.remove(key);
-            } else if origin.place.path.is_none() {
+            } else if origin.place.drawer.is_none() {
                 sizes.insert(key.clone(), origin.charged());
             }
         }

@@ -16,7 +16,7 @@ mod transaction;
 
 pub use coordinator::{Databases, Failure, Held, Listener, Mode, Notice, Origin, Told};
 pub use disk::open_file;
-pub use files::{file_name, key_of};
+pub use files::{Archive, Drawer, Folder, file_name, key_of};
 pub use key::Key;
 pub use range::{Direction, Range};
 pub use redb::Error;

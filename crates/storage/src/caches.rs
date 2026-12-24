@@ -183,7 +183,7 @@ impl Store {
         if let Some(disk) = &self.disk {
             return Ok(disk.clone());
         }
-        let disk = Arc::new(spook_databases::open_file(self.place.path.as_deref())?);
+        let disk = Arc::new(spook_databases::open_file(self.place.drawer.as_ref(), None)?);
         let writes = disk.begin_write()?;
         let doomed: Vec<u64> = {
             // Nobody can read a table before it is there.
@@ -447,11 +447,8 @@ impl Store {
     }
 
     fn remove_file(&self) {
-        if let Some(path) = &self.place.path
-            && let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", path.display());
+        if let Some(drawer) = &self.place.drawer {
+            drawer.remove(None);
         }
     }
 }
@@ -476,7 +473,7 @@ impl Kept for Store {
     /// The file goes away if it has nothing.
     fn close(&mut self) {
         self.save();
-        if self.place.path.is_none() {
+        if self.place.drawer.is_none() {
             return;
         }
         let Some(disk) = self.disk.take() else { return };
@@ -582,7 +579,7 @@ mod tests {
     fn what_is_stored_survives() {
         let directory = std::env::temp_dir().join(format!("spook-caches-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let caches = Caches::new(Some(directory.clone()));
+        let caches = Caches::new(Some(Arc::new(crate::Folder::new(&directory))));
         let cache = open(&caches.origin("https://a.example"), "a");
         let long = (asked("https://a.example/long?1#x"), answer("basic", 200_000));
         put(&cache, vec![long.clone(), (asked("https://a.example/"), answer("basic", 0))], u64::MAX).unwrap();
@@ -590,7 +587,7 @@ mod tests {
         caches.finish();
         drop((cache, caches));
 
-        let caches = Caches::new(Some(directory.clone()));
+        let caches = Caches::new(Some(Arc::new(crate::Folder::new(&directory))));
         let origin = caches.origin("https://a.example");
         let cache = open(&origin, "a");
         assert_eq!((all(&cache)[0].clone(), origin.charged()), (long, size));

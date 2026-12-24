@@ -7,9 +7,6 @@
 use crate::keeper::{Keeper, Kept, Place};
 use crate::record::{Answer, List, Reader, Writer};
 use redb::Error;
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
 
 /// Changes whenever the format does.
 const VERSION: &[u8] = b"spook workers 2\n";
@@ -55,9 +52,9 @@ pub struct Store {
 impl Store {
     /// What was there the last time.
     pub fn read(&mut self) -> Vec<Registered> {
-        match (&self.next, &self.place.path) {
+        match (&self.next, &self.place.drawer) {
             (Some(next), _) => next.clone(),
-            (None, Some(path)) => fs::read(path).ok().and_then(|bytes| read(&bytes)).unwrap_or_default(),
+            (None, Some(drawer)) => drawer.read().ok().and_then(|bytes| read(&bytes)).unwrap_or_default(),
             (None, None) => Vec::new(),
         }
     }
@@ -65,19 +62,17 @@ impl Store {
     /// Replaces everything, soon.
     pub fn write(&mut self, all: Vec<Registered>) {
         // In memory, whoever has them keeps them.
-        if self.place.path.is_some() {
+        if self.place.drawer.is_some() {
             self.next = Some(all);
         }
     }
 
     fn flush(&mut self) {
-        let (Some(next), Some(path)) = (self.next.take(), &self.place.path) else { return };
+        let (Some(next), Some(drawer)) = (self.next.take(), &self.place.drawer) else { return };
         let size: usize = next.iter().flat_map(|own| &own.workers).map(Installed::size).sum();
-        let result = match next.is_empty() || size > MOST {
-            true => remove(path),
-            false => replace(path, &write(&next)),
-        };
-        if let Err(error) = result {
+        if next.is_empty() || size > MOST {
+            drawer.remove(None);
+        } else if let Err(error) = drawer.write(&write(&next)) {
             eprintln!("could not store the service workers of a site: {error}");
         }
     }
@@ -87,27 +82,6 @@ impl Installed {
     fn size(&self) -> usize {
         self.resources.iter().map(|(_, answer)| answer.body.as_ref().map_or(0, |body| body.len())).sum()
     }
-}
-
-fn remove(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-/// Either all of it is there afterwards, or what was there before.
-fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
-    }
-    // This is no name of a storage key.
-    let mut next = path.as_os_str().to_owned();
-    next.push("%next");
-    let mut file = File::create(&next)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(next, path)
 }
 
 impl Kept for Store {
@@ -196,6 +170,8 @@ fn read(bytes: &[u8]) -> Option<Vec<Registered>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::sync::Arc;
 
     fn some() -> Vec<Registered> {
         let script = |body: Option<&[u8]>| Answer {
@@ -238,17 +214,18 @@ mod tests {
     #[test]
     fn workers_outlive_the_browser() {
         let directory = std::env::temp_dir().join(format!("spook-workers-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
         let found = |all: &Workers| {
             let (sender, receiver) = std::sync::mpsc::channel();
             all.origin("https://a.example").run(move |store| _ = sender.send(store.read()));
             receiver.recv().unwrap()
         };
-        let all = Workers::new(Some(directory.clone()));
+        let all = Workers::new(Some(Arc::new(crate::Folder::new(&directory))));
         assert_eq!(found(&all), []);
         all.origin("https://a.example").run(|store| store.write(some()));
         assert_eq!(found(&all), some());
         all.finish();
-        let all = Workers::new(Some(directory.clone()));
+        let all = Workers::new(Some(Arc::new(crate::Folder::new(&directory))));
         assert_eq!(found(&all), some());
         assert!(all.sizes()["https://a.example"] > 0);
         all.origin("https://a.example").clear();

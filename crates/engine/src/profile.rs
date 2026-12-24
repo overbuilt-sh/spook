@@ -7,7 +7,7 @@ use spook_bindings::{ServiceWorkers, StorageArea};
 use spook_databases::{file_name, key_of};
 use spook_net::private::{self, make_directory};
 use spook_net::{Client, Cookies};
-use spook_storage::{DIRECTORIES, Stores};
+use spook_storage::{Archive, DIRECTORIES, Folder, Stores};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -132,7 +132,8 @@ impl Profile {
 
     /// Where databases and caches are kept, if this process may write there.
     pub fn stores(&self) -> Stores {
-        Stores::new(self.writer.as_ref().map(|_| &*self.directory))
+        let folder = |name| Arc::new(Folder::new(self.directory.join(name))) as Arc<dyn Archive>;
+        Stores::new(self.is_kept().then(|| DIRECTORIES.map(folder)))
     }
 
     /// How large the files of all storage keys are.

@@ -1,14 +1,14 @@
 //! The file of a storage key.
 
+use crate::files::Drawer;
 use crate::range::Bounds;
 use crate::schema::{Name, Schema};
-use redb::backends::InMemoryBackend;
+use redb::backends::{FileBackend, InMemoryBackend};
 use redb::{
     Builder, Database, DatabaseError, Durability, Error, ReadOnlyTable, ReadableDatabase, ReadableTable,
     StorageError, TableDefinition,
 };
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Everything there is: see [`place`] for the records, and below for the rest.
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("data");
@@ -34,16 +34,20 @@ pub fn place(database: u32, store: u32, index: u32) -> Vec<u8> {
 }
 
 /// Opens a file, or something in memory. A damaged file is put aside.
-pub fn open_file(path: Option<&Path>) -> Result<Database, Error> {
+pub fn open_file(drawer: Option<&Drawer>, part: Option<&str>) -> Result<Database, Error> {
     let mut builder = Builder::new();
     builder.set_cache_size(CACHE);
-    let Some(path) = path else { return Ok(builder.create_with_backend(InMemoryBackend::new())?) };
-    match builder.create(path) {
+    let Some(drawer) = drawer else { return Ok(builder.create_with_backend(InMemoryBackend::new())?) };
+    let open = || {
+        let file = drawer.open(part).map_err(StorageError::Io)?;
+        builder.create_with_backend(FileBackend::new(file))
+    };
+    match open() {
         Err(DatabaseError::Storage(StorageError::Corrupted(problem))) => {
-            eprintln!("what is stored in {} is damaged: {problem}", path.display());
+            eprintln!("what {drawer} stored is damaged: {problem}");
             // Without this, the site would not work any more.
-            std::fs::rename(path, path.with_extension("damaged")).map_err(Error::Io)?;
-            Ok(builder.create(path)?)
+            drawer.put_aside(part).map_err(Error::Io)?;
+            Ok(open()?)
         }
         result => Ok(result?),
     }
@@ -64,8 +68,8 @@ pub struct Known {
 
 impl Disk {
     /// Opens a file, or something in memory.
-    pub fn open(path: Option<&Path>) -> Result<Self, Error> {
-        let data = open_file(path)?;
+    pub fn open(drawer: Option<&Drawer>) -> Result<Self, Error> {
+        let data = open_file(drawer, None)?;
         // Nobody can read a table before it is there.
         let writes = data.begin_write()?;
         writes.open_table(TABLE)?;

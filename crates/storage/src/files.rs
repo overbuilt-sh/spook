@@ -4,7 +4,7 @@
 //! What is in files is in files, but with numbers for names. The names and
 //! directories that a site makes up are in an index.
 
-use crate::content::{Content, forget, remove_file};
+use crate::content::{Content, forget};
 use crate::keeper::{Keeper, Kept, Origin, Place};
 use redb::{Database, Durability, Error, ReadableDatabase, ReadableTable, TableDefinition};
 use std::collections::{HashMap, HashSet};
@@ -187,11 +187,7 @@ impl Tree {
         if let Some(index) = &self.index {
             return Ok(index.clone());
         }
-        if let Some(path) = &self.place.path {
-            std::fs::create_dir_all(path).map_err(io_error)?;
-        }
-        let path = self.place.path.as_ref().map(|path| path.join(INDEX));
-        let index = Arc::new(spook_databases::open_file(path.as_deref())?);
+        let index = Arc::new(spook_databases::open_file(self.place.drawer.as_ref(), Some(INDEX))?);
         let writes = index.begin_write()?;
         let mut known = HashSet::new();
         let mut size = 0;
@@ -214,16 +210,13 @@ impl Tree {
         }
         writes.commit()?;
         if !std::mem::replace(&mut self.is_measured, true) {
-            if let Some(path) = &self.place.path {
-                for file in std::fs::read_dir(path).map_err(io_error)?.flatten() {
-                    let name = file.file_name();
-                    let number = name.to_str().filter(|name| name.bytes().all(|b| b.is_ascii_digit()));
-                    let Some(number) = number else { continue };
-                    if known.contains(number) {
-                        size += file.metadata().map_or(0, |data| data.len());
-                    } else {
+            if let Some(drawer) = &self.place.drawer {
+                for (number, length) in drawer.parts().map_err(io_error)? {
+                    if known.contains(&number) {
+                        size += length;
+                    } else if number.bytes().all(|b| b.is_ascii_digit()) {
                         // It was not done, or not removed yet, when the browser ended.
-                        remove_file(&file.path());
+                        drawer.remove(Some(&number));
                     }
                 }
             }
@@ -350,12 +343,12 @@ impl Tree {
     }
 
     fn open_content(&self, number: u64) -> Result<Content, Error> {
-        let path = self.place.path.as_ref().map(|path| path.join(number.to_string()));
-        Content::open(path.as_deref(), self.place.charged.clone()).map_err(io_error)
+        let file = self.place.drawer.as_ref().map(|drawer| drawer.open(Some(&number.to_string())));
+        Content::new(file.transpose().map_err(io_error)?, self.place.charged.clone()).map_err(io_error)
     }
 
     fn remember(&mut self, number: u64, content: &Arc<Content>) {
-        if self.place.path.is_none() {
+        if self.place.drawer.is_none() {
             self.memory.insert(number, content.clone());
         } else {
             self.contents.retain(|_, content| content.strong_count() > 0);
@@ -385,11 +378,10 @@ impl Tree {
     /// Forgets what was in a file.
     fn discard(&mut self, number: u64) {
         let known = self.contents.remove(&number).and_then(|content| content.upgrade());
-        if let Some(content) = self.memory.remove(&number).or(known) {
+        let content = self.memory.remove(&number).or(known);
+        // One that nobody has open counts for what is in its file.
+        if let Some(content) = content.or_else(|| self.open_content(number).ok().map(Arc::new)) {
             content.discard();
-        } else if let Some(path) = &self.place.path {
-            let file = path.join(number.to_string());
-            forget(&self.place.charged, file.metadata().map_or(0, |data| data.len()));
         }
         self.gone.push(number);
     }
@@ -596,14 +588,14 @@ impl Kept for Tree {
             self.is_dirty = false;
         }
         let gone = std::mem::take(&mut self.gone);
-        if let Some(path) = &self.place.path {
-            gone.iter().for_each(|number| remove_file(&path.join(number.to_string())));
+        if let Some(drawer) = &self.place.drawer {
+            gone.iter().for_each(|number| drawer.remove(Some(&number.to_string())));
         }
     }
 
     fn close(&mut self) {
         self.save();
-        let Some(path) = self.place.path.clone() else { return };
+        let Some(drawer) = self.place.drawer.clone() else { return };
         let Some(index) = self.index.take() else { return };
         let is_empty = |index: &Database| {
             let entries = index.begin_read()?.open_table(ENTRIES)?;
@@ -612,7 +604,7 @@ impl Kept for Tree {
         let is_empty = self.copies.is_empty() && is_empty(&index).unwrap_or(false);
         drop(index);
         if is_empty {
-            remove_directory(&path);
+            drawer.remove(None);
         }
     }
 
@@ -626,17 +618,9 @@ impl Kept for Tree {
         self.memory.drain().for_each(|(_, content)| content.discard());
         self.gone.clear();
         self.place.charged.store(0, Ordering::Release);
-        if let Some(path) = &self.place.path {
-            remove_directory(path);
+        if let Some(drawer) = &self.place.drawer {
+            drawer.remove(None);
         }
-    }
-}
-
-fn remove_directory(path: &std::path::Path) {
-    if let Err(error) = std::fs::remove_dir_all(path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("could not remove {}: {error}", path.display());
     }
 }
 
@@ -764,7 +748,7 @@ mod tests {
         check(&Files::default(), "a");
         let directory = std::env::temp_dir().join(format!("spook-files-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let files = Files::new(Some(directory.clone()));
+        let files = Files::new(Some(Arc::new(crate::Folder::new(&directory))));
         check(&files, "a");
         let size = files.origin("a").charged();
         files.finish();
@@ -774,7 +758,7 @@ mod tests {
         assert_eq!(inside(), 2);
         std::fs::write(directory.join("a/999"), "left from a crash").unwrap();
 
-        let files = Files::new(Some(directory.clone()));
+        let files = Files::new(Some(Arc::new(crate::Folder::new(&directory))));
         let origin = files.origin("a");
         assert_eq!(
             (read(&origin, "new/B").unwrap(), origin.charged(), inside()),
@@ -805,7 +789,7 @@ mod tests {
     fn files_are_replaced_safely() {
         let directory = std::env::temp_dir().join(format!("spook-files-crash-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let files = Files::new(Some(directory.clone()));
+        let files = Files::new(Some(Arc::new(crate::Folder::new(&directory))));
         let origin = files.origin("a");
         make(&origin, "a", false).unwrap();
         write(&origin, "a", "old").unwrap();

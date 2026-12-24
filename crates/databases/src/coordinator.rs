@@ -2,12 +2,11 @@
 //! each other, whatever thread they are on.
 
 use crate::disk::{Disk, Writes, schema_entry};
-use crate::files::{file_name, key_of};
+use crate::files::{Archive, Drawer};
 use crate::lock;
 use crate::schema::{Name, Schema};
 use crate::transaction::{Changes, Transaction};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
@@ -195,14 +194,16 @@ struct State {
 
 impl std::fmt::Debug for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Origin").field("path", &self.path).finish_non_exhaustive()
+        f.debug_struct("Origin")
+            .field("key", &self.drawer.as_ref().map(ToString::to_string))
+            .finish_non_exhaustive()
     }
 }
 
 /// The databases of one storage key.
 pub struct Origin {
     /// None if they are only in memory.
-    path: Option<PathBuf>,
+    drawer: Option<Drawer>,
     disk: Mutex<Option<Arc<Disk>>>,
     state: Mutex<State>,
     jobs: Sender<Job>,
@@ -231,7 +232,7 @@ struct Commit {
 /// The databases of everyone, by storage key.
 #[derive(Default)]
 pub struct Databases {
-    directory: Option<PathBuf>,
+    archive: Option<Arc<dyn Archive>>,
     origins: Mutex<HashMap<String, Arc<Origin>>>,
     worker: OnceLock<Worker>,
 }
@@ -242,32 +243,25 @@ struct Worker {
 }
 
 impl Databases {
-    /// Keeps databases in a directory, or without one in memory.
-    pub fn new(directory: Option<&Path>) -> Self {
-        let directory = directory.map(Path::to_owned);
-        Self { directory, origins: Mutex::default(), worker: OnceLock::new() }
+    /// Keeps databases in an archive, or without one in memory.
+    pub fn new(archive: Option<Arc<dyn Archive>>) -> Self {
+        Self { archive, origins: Mutex::default(), worker: OnceLock::new() }
     }
 
     /// The databases of a storage key.
     pub fn origin(&self, key: &str) -> Arc<Origin> {
         let mut origins = lock(&self.origins);
         let origin = origins.entry(key.to_owned()).or_insert_with(|| {
-            let path =
-                self.directory.as_ref().zip(file_name(key)).map(|(directory, file)| directory.join(file));
+            let drawer = Drawer::new(self.archive.as_ref(), key);
             let (disk, state) = (Mutex::default(), Mutex::default());
-            Arc::new(Origin { path, disk, state, jobs: self.jobs() })
+            Arc::new(Origin { drawer, disk, state, jobs: self.jobs() })
         });
         origin.clone()
     }
 
     /// How many bytes every storage key has, about.
     pub fn sizes(&self) -> BTreeMap<String, u64> {
-        let files = self.directory.as_ref().and_then(|directory| std::fs::read_dir(directory).ok());
-        let known = |file: std::fs::DirEntry| {
-            Some((key_of(file.file_name().to_str()?)?, file.metadata().ok()?.len()))
-        };
-        let mut sizes: BTreeMap<String, u64> =
-            files.into_iter().flatten().flatten().filter_map(known).collect();
+        let mut sizes = self.archive.as_ref().map(|archive| archive.sizes()).unwrap_or_default();
         for (key, origin) in lock(&self.origins).iter() {
             sizes.insert(key.clone(), origin.size());
         }
@@ -362,7 +356,7 @@ fn work(todo: &Receiver<Job>) {
                 return;
             }
         };
-        if let Some(origin) = used.filter(|origin| origin.path.is_some()) {
+        if let Some(origin) = used.filter(|origin| origin.drawer.is_some()) {
             let origin = Arc::downgrade(&origin);
             if !dirty.iter().any(|(_, known)| known.ptr_eq(&origin)) {
                 dirty.push((Instant::now() + FLUSH_AFTER, origin));
@@ -550,7 +544,7 @@ impl Origin {
         if let Some(disk) = &*disk {
             return Ok(disk.clone());
         }
-        let new = Arc::new(Disk::open(self.path.as_deref()).map_err(|error| error.to_string())?);
+        let new = Arc::new(Disk::open(self.drawer.as_ref()).map_err(|error| error.to_string())?);
         *disk = Some(new.clone());
         Ok(new)
     }
@@ -675,11 +669,8 @@ impl Origin {
 
     fn remove_file(&self) {
         *lock(&self.disk) = None;
-        if let Some(path) = &self.path
-            && let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", path.display());
+        if let Some(drawer) = &self.drawer {
+            drawer.remove(None);
         }
         lock(&self.state).is_clearing = false;
     }
@@ -836,8 +827,7 @@ impl Origin {
         if state.is_loaded || state.is_clearing {
             return state.size;
         }
-        let file = self.path.as_ref().and_then(|path| std::fs::metadata(path).ok());
-        file.map_or(state.size, |file| file.len())
+        self.drawer.as_ref().and_then(Drawer::size).unwrap_or(state.size)
     }
 }
 
@@ -967,7 +957,7 @@ mod tests {
     fn files_outlive_everything() {
         let directory = std::env::temp_dir().join(format!("spook-databases-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let open = || Databases::new(Some(&directory));
+        let open = || Databases::new(Some(Arc::new(crate::Folder::new(&directory))));
         let databases = open();
         let origin = databases.origin("a");
         let (connection, schema, _notices) = make(&origin, "db");
