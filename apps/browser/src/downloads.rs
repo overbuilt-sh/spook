@@ -1,6 +1,6 @@
 //! Files that are being saved, each on a thread of its own.
 
-use crate::pages::{Waker, next_id};
+use crate::pages::{Waker, Whose, next_id};
 use crate::platform;
 use spook_engine::{Download, Url};
 use std::fs::{File, OpenOptions};
@@ -28,7 +28,7 @@ pub struct Item {
     pub url: Url,
     pub size: Option<u64>,
     /// Those of private windows are forgotten along with them.
-    pub is_private: bool,
+    pub whose: Whose,
     shared: Arc<Progress>,
     /// Whether the user was told that it ended.
     is_told: bool,
@@ -81,11 +81,11 @@ pub struct Downloads {
 impl Downloads {
     /// Saves a file in a directory, under a name that is still free there.
     /// `wake` is called once that is over.
-    pub fn start(&mut self, download: Download, directory: PathBuf, is_private: bool, wake: Waker) {
+    pub fn start(&mut self, download: Download, directory: PathBuf, whose: Whose, wake: Waker) {
         let shared = Arc::<Progress>::default();
         let progress = shared.clone();
         let Download { url, name, size, body } = download;
-        let item = Item { id: next_id(), name: name.clone(), url, size, is_private, shared, is_told: false };
+        let item = Item { id: next_id(), name: name.clone(), url, size, whose, shared, is_told: false };
         let run = move || {
             let result = save(body, &directory, &name, size, &progress).map_err(|error| error.to_string());
             if let Some(part) = lock(&progress.part).take() {
@@ -106,8 +106,8 @@ impl Downloads {
     }
 
     /// Those that a window shows.
-    pub fn seen(&self, is_private: bool) -> impl DoubleEndedIterator<Item = &Item> {
-        self.list.iter().filter(move |item| item.is_private == is_private)
+    pub fn seen(&self, whose: Whose) -> impl DoubleEndedIterator<Item = &Item> {
+        self.list.iter().filter(move |item| item.whose == whose)
     }
 
     pub fn running(&self) -> usize {
@@ -140,14 +140,15 @@ impl Downloads {
     }
 
     /// Forgets those that ended. The files stay.
-    pub fn clear(&mut self, is_private: bool) {
-        self.list.retain(|item| item.is_running() || item.is_private != is_private);
+    pub fn clear(&mut self, whose: Whose) {
+        self.list.retain(|item| item.is_running() || item.whose != whose);
     }
 
-    /// Stops and forgets those of private windows, once there are none.
-    pub fn forget_private(&mut self) {
-        self.list.iter().filter(|item| item.is_private).for_each(|item| self.stop(item.id));
-        self.list.retain(|item| !item.is_private);
+    /// Stops and forgets those of private windows once there are none, or those
+    /// of a space that is gone.
+    pub fn forget(&mut self, whose: Whose) {
+        self.seen(whose).for_each(|item| self.stop(item.id));
+        self.list.retain(|item| item.whose != whose);
     }
 }
 
@@ -267,7 +268,7 @@ mod tests {
         let mut downloads = Downloads::default();
         for text in ["one", "two", "three"] {
             let body = download("a.tar.gz", Some(text.len() as u64), text.as_bytes());
-            downloads.start(body, directory.clone(), false, Arc::new(|| {}));
+            downloads.start(body, directory.clone(), Whose::Space(0), Arc::new(|| {}));
             wait(&downloads);
         }
         assert_eq!(names(&directory), ["a (2).tar.gz", "a (3).tar.gz", "a.tar.gz"]);
@@ -289,10 +290,15 @@ mod tests {
         }
         let directory = directory("failed");
         let mut downloads = Downloads::default();
-        downloads.start(download("cut", Some(9), &b"short"[..]), directory.clone(), false, Arc::new(|| {}));
+        downloads.start(
+            download("cut", Some(9), &b"short"[..]),
+            directory.clone(),
+            Whose::Space(0),
+            Arc::new(|| {}),
+        );
         wait(&downloads);
         assert_eq!(downloads.list[0].status(), Status::Failed("the connection was lost".into()));
-        downloads.start(download("long", None, Endless), directory.clone(), true, Arc::new(|| {}));
+        downloads.start(download("long", None, Endless), directory.clone(), Whose::Private, Arc::new(|| {}));
         while downloads.list[1].received() == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -300,7 +306,7 @@ mod tests {
         downloads.stop_all();
         assert_eq!(downloads.list[1].status(), Status::Stopped);
         assert!(names(&directory).is_empty());
-        downloads.forget_private();
+        downloads.forget(Whose::Private);
         assert_eq!(downloads.list.len(), 1);
         std::fs::remove_dir_all(directory).unwrap();
     }

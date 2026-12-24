@@ -1,0 +1,4 @@
+2	http://localhost 1 http://localhost:21783/answer	http://localhost:21783/answer	200	OK	1798110780279	1798110780279	6	1665658827	2	6
+server	BaseHTTP/0.6 Python/3.12.3	date	Thu, 24 Dec 2026 11:13:00 GMT	content-type	text/plain	content-length	6	cache-control	max-age=999999999
+
+for-me

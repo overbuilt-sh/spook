@@ -215,10 +215,14 @@ fn servers_can_ask_for_a_password() {
     let ask = page.sign_in().unwrap().clone();
     assert_eq!((ask.realm.as_str(), ask.is_again), ("The door", false));
     assert_eq!(text(&mut page), "who?");
-    page.sign_in_as("me", "wrong");
+    page.sign_in_as(&ask, "me", "wrong");
     page.wait();
-    assert!(page.sign_in().unwrap().is_again);
-    page.sign_in_as("me", "right");
+    let again = page.sign_in().unwrap().clone();
+    assert!(again.is_again);
+    // An answer to something else goes nowhere.
+    page.sign_in_as(&ask, "me", "right");
+    assert_eq!(page.sign_in(), Some(&again));
+    page.sign_in_as(&again, "me", "right");
     page.wait();
     assert_eq!(text(&mut page), "welcome");
     assert!(page.sign_in().is_none() && !page.can_go_back());

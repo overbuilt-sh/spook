@@ -11,8 +11,7 @@ use crate::transport::{Group, Wire};
 use crate::{Access, Client, Error, Place, Request, http, policy};
 use frame::{Frame, Reader, Writer};
 use handshake::Accepted;
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -193,7 +192,6 @@ async fn run(
 type Opened = (Wire, Vec<u8>, Accepted);
 
 /// Waits until nobody else is connecting to the same server.
-/// <https://www.rfc-editor.org/rfc/rfc6455#section-4.1>
 async fn open_in_turn(
     request: Request,
     origin: &str,
@@ -202,21 +200,7 @@ async fn open_in_turn(
     space: Option<Space>,
     tell: &(impl Fn(News) + Sync),
 ) -> Result<Opened, Error> {
-    type Turns = Mutex<HashMap<(String, u16), Weak<tokio::sync::Mutex<()>>>>;
-    static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
-    let server = (
-        request.url.host_str().unwrap_or_default().to_owned(),
-        request.url.port_or_known_default().unwrap_or_default(),
-    );
-    let turn = {
-        let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.retain(|_, turn| turn.strong_count() > 0);
-        turns.get(&server).and_then(Weak::upgrade).unwrap_or_else(|| {
-            let turn = Arc::default();
-            turns.insert(server, Arc::downgrade(&turn));
-            turn
-        })
-    };
+    let turn = client.transport.turn(&request.url);
     let _turn = turn.lock().await;
     let late = |_| Error::Network("the server took too long".to_owned());
     timeout(PATIENCE, open(request, origin, protocols, client, space, tell)).await.map_err(late)?

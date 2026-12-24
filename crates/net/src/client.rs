@@ -5,7 +5,7 @@ use crate::control::Pieces;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
     Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Url, cors, data, file, http, policy,
-    prepare, types,
+    prepare, trace, types,
 };
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 use tokio::task::JoinHandle;
 
 /// What a browser session loads with. Everything in here is shared by those
@@ -37,6 +38,15 @@ pub enum Event {
     Data(#[serde(with = "crate::wire::bytes")] Bytes),
     /// Nothing more comes, as that was all or as something went wrong.
     End(Result<(), Error>),
+}
+
+/// Tells tools what was loaded, and how long the first and all of it took.
+fn note(request: &Request, start: Instant, answered: Instant, length: usize) {
+    if trace::is_on() {
+        let first = answered.duration_since(start).as_secs_f64() * 1000.0;
+        let all = start.elapsed().as_secs_f64() * 1000.0;
+        trace::note(format_args!("load {all:.0} first {first:.0} bytes {length} {}", request.url));
+    }
 }
 
 /// Something that loads. Dropping this stops it.
@@ -217,7 +227,14 @@ impl Client {
         done: impl FnOnce(Result<Response, Error>) + Send + 'static,
     ) -> Loading {
         let client = self.clone();
-        runtime().spawn(async move { done(client.complete(&request).await) }).into()
+        runtime()
+            .spawn(async move {
+                let start = Instant::now();
+                let result = client.complete(&request).await;
+                note(&request, start, start, result.as_ref().map_or(0, |response| response.body.len()));
+                done(result);
+            })
+            .into()
     }
 
     async fn complete(&self, request: &Request) -> Result<Response, Error> {
@@ -232,15 +249,20 @@ impl Client {
     pub fn start(&self, request: Request, mut tell: impl FnMut(Event) + Send + 'static) -> Loading {
         let client = self.clone();
         let task = runtime().spawn(async move {
+            let start = Instant::now();
+            let (mut answered, mut length) = (start, 0);
             let load = async {
                 let (response, mut content) = client.open(&request).await?;
+                answered = Instant::now();
                 tell(Event::Start(Box::new(response)));
                 while let Some(bytes) = content.next().await? {
+                    length += bytes.len();
                     tell(Event::Data(bytes));
                 }
                 Ok(())
             };
             let result = load.await;
+            note(&request, start, answered, length);
             tell(Event::End(result));
         });
         task.into()

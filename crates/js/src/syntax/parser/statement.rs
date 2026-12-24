@@ -355,9 +355,10 @@ impl Parser<'_> {
 
     fn loop_body(&mut self) -> Result<StmtId> {
         self.state.loops += 1;
-        let body = self.sub_statement();
+        // After an error, the state can be that of a function inside.
+        let body = self.sub_statement()?;
         self.state.loops -= 1;
-        body
+        Ok(body)
     }
 
     fn condition(&mut self) -> Result<ExprId> {

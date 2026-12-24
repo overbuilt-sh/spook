@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<title>wait</title>
+<script>
+// Signs in as whoever the address names, and keeps that in every way there is.
+// Then the title tells what is known, also at /read, which keeps nothing.
+const name = location.pathname.slice(1);
+const open = () => new Promise((done, failed) => {
+    const request = indexedDB.open('db');
+    request.onupgradeneeded = () => request.result.createObjectStore('all');
+    request.onsuccess = () => done(request.result);
+    request.onerror = failed;
+});
+const ended = request => new Promise((done, failed) => {
+    request.onsuccess = () => done(request.result);
+    request.onerror = failed;
+});
+
+async function keep() {
+    localStorage.name = name;
+    const all = (await open()).transaction('all', 'readwrite').objectStore('all');
+    await ended(all.put(name, 1));
+    await (await caches.open('some')).put('/name', new Response(name));
+    const files = await navigator.storage.getDirectory();
+    const file = await (await files.getFileHandle('name', { create: true })).createWritable();
+    await file.write(name);
+    await file.close();
+    await navigator.serviceWorker.register('/worker.js?' + name);
+    await navigator.serviceWorker.ready;
+}
+
+async function read() {
+    const known = { signed: await (await fetch('/who', { cache: 'no-store' })).text() };
+    known.local = localStorage.name;
+    const all = (await open()).transaction('all').objectStore('all');
+    known.database = await ended(all.get(1));
+    known.cache = await (await caches.match('/name'))?.text();
+    const files = await navigator.storage.getDirectory();
+    const file = await files.getFileHandle('name').catch(() => null);
+    known.file = file ? await (await file.getFile()).text() : undefined;
+    const worker = await navigator.serviceWorker.getRegistration();
+    known.worker = worker?.active?.scriptURL.split('?')[1];
+    known.answer = await (await fetch('/answer')).text();
+    known.place = (await navigator.permissions.query({ name: 'geolocation' })).state;
+    return Object.entries(known).map(([what, value]) => what + '=' + (value ?? 'none')).join(' ');
+}
+
+(name == 'read' ? Promise.resolve() : keep()).then(read).catch(error => 'failed: ' + error).then(text => {
+    document.title = text;
+    fetch('/report?' + encodeURIComponent(name + ' ' + text), { cache: 'no-store' });
+});
+</script>

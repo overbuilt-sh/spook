@@ -1,26 +1,28 @@
 //! A window of the browser, independent of the system's window that shows it.
 
-use crate::bookmarks::{BookmarkId, Bookmarks};
+use crate::bookmarks::BookmarkId;
 use crate::commands::{Command, Shortcut};
 use crate::downloads::{Downloads, Status};
 use crate::draw::{Canvas, Corners};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
-    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, Wheel, next_id, site_key,
-    system_region,
+    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, SpaceId, State, TabId, Wheel, Whose, next_id,
+    site_key, system_region,
 };
 use crate::platform::title_bar::TitleBar;
 use crate::powers::Said;
 use crate::printing::{self, Purpose};
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
+use crate::spaces::{self, FIRST, Look, Space};
+use crate::store::Store;
 use crate::tabs::{Saved, Tab, Tabs, name_of};
 use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
 use spook_engine::{
-    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, NoticeOrder, Noticed, Page, Seeker, Url,
+    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, NoticeOrder, Noticed, Page, Seeker, Url, Visit,
     source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
@@ -35,12 +37,15 @@ mod choices;
 mod finding;
 mod library;
 mod menus;
+mod switching;
 mod typing;
 
 pub use asking::Exit;
 use asking::{Closing, Sheet};
 use finding::Find;
 use library::Library;
+pub use switching::Naming;
+use switching::{Away, remember_closed};
 pub use typing::Field;
 use typing::Typing;
 
@@ -51,8 +56,6 @@ const BORDER: f32 = 1.0;
 const BAR_HEIGHT: f32 = 32.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
-/// Pop-ups of a page that can be opened after all.
-const MAX_BLOCKED: usize = 10;
 /// How far the mouse has to go before a tab follows it.
 const DRAG: f32 = 5.0;
 /// How long the window waits for a page before it is drawn without.
@@ -67,9 +70,15 @@ pub struct Shared {
     pub pages: Pages,
     /// The parent of all pages of the interface, which are no web pages.
     interface: Page,
+    pub store: RefCell<Store>,
     pub settings: RefCell<Settings>,
-    pub history: RefCell<History>,
-    pub bookmarks: RefCell<Bookmarks>,
+    /// The oldest first. There is at least one.
+    spaces: RefCell<Vec<Rc<Space>>>,
+    next_space: Cell<SpaceId>,
+    current: Cell<SpaceId>,
+    /// Whether the browser stopped unexpectedly, and how often in a row it did
+    /// soon after it started.
+    pub ended: (bool, u64),
     pub downloads: RefCell<Downloads>,
     /// What the user said in private windows that sites may do.
     private_permits: RefCell<Said>,
@@ -78,43 +87,144 @@ pub struct Shared {
     /// Whether the user wants to quit although files are not complete.
     pub may_lose_downloads: Cell<bool>,
     offset: OnceCell<i64>,
-    /// Closed tabs, the last one at the end, with where they were.
-    closed: RefCell<Vec<(Saved, usize)>>,
     /// News that came while waiting for something else.
     early: RefCell<VecDeque<News>>,
 }
 
 impl Shared {
-    pub fn new(pages: Pages, settings: Settings, history: History, bookmarks: Bookmarks) -> Rc<Self> {
-        pages.send(Order::Zooms(false, settings.zooms.clone()));
-        pages.send(Order::Permits(false, settings.permissions.clone()));
+    /// Reads what the store has.
+    pub fn new(pages: Pages, store: Store) -> Rc<Self> {
+        let (settings, sites) = store.load(settings::FILE, Settings::from_text);
+        let (spaces, session, next) = spaces::load(&store);
+        if let Some(first) = spaces.iter().find(|space| space.id == FIRST) {
+            first.sites.replace(sites);
+        }
         Rc::new(Self {
             pages,
+            current: Cell::new(spaces::current(&store).unwrap_or(FIRST)),
+            store: RefCell::new(store),
+            spaces: RefCell::new(spaces.into_iter().map(Rc::new).collect()),
+            next_space: Cell::new(next),
+            ended: (session.is_running, session.crashes),
             interface: Page::new(800.0, 600.0),
             settings: RefCell::new(settings),
-            history: RefCell::new(history),
-            bookmarks: RefCell::new(bookmarks),
             downloads: RefCell::default(),
             private_permits: RefCell::default(),
             may_quit: RefCell::default(),
             may_lose_downloads: Cell::default(),
             offset: OnceCell::new(),
-            closed: RefCell::default(),
             early: RefCell::default(),
         })
     }
 
+    /// The settings as they are written, along with what the user chose for the
+    /// sites of the first space.
+    pub fn settings_text(&self) -> String {
+        let spaces = self.spaces.borrow();
+        let first = spaces.iter().find(|space| space.id == FIRST);
+        let sites = first.map(|space| space.sites.borrow().clone()).unwrap_or_default();
+        self.settings.borrow().to_text(&sites)
+    }
+
+    /// Takes in what a page says about itself. Returns whether it now wants to
+    /// know who the user is.
+    fn take_state(&self, tab: &mut Tab, state: State) -> bool {
+        if state.icon != tab.state.icon {
+            let name = state.icon.as_ref().map(|_| format!("icon-{}", next_id()));
+            if let Some(old) = &tab.icon_name {
+                self.interface.set_picture(old, None);
+            }
+            if let Some(name) = &name {
+                self.interface.set_picture(name, state.icon.clone());
+            }
+            tab.icon_name = name;
+        }
+        if state.url != tab.state.url {
+            tab.blocked.clear();
+            tab.declined.clear();
+            // An address can change while the page stays.
+            std::mem::take(&mut tab.wants).into_iter().for_each(|want| want.refuse(false));
+        }
+        let wants_name = state.sign_in.is_some() && state.sign_in != tab.state.sign_in;
+        tab.refuses_sign_in &= !wants_name;
+        let since = tab.loading_since.or_else(|| Some(Instant::now()));
+        tab.loading_since = since.filter(|_| state.is_loading);
+        tab.update(state);
+        wants_name
+    }
+
+    /// The space for new windows and links from elsewhere, if none is in front.
+    pub fn current(&self) -> SpaceId {
+        self.current.get()
+    }
+
+    /// Notes which space is in front, for the next launch as well.
+    pub fn note_current(&self, id: SpaceId) {
+        if self.current.replace(id) != id {
+            spaces::write_current(&self.store.borrow(), id);
+        }
+    }
+
+    pub fn spaces(&self) -> Vec<Rc<Space>> {
+        self.spaces.borrow().clone()
+    }
+
+    /// The space with this id, or the oldest one, ready to be used.
+    pub fn space(&self, id: SpaceId) -> Rc<Space> {
+        let spaces = self.spaces.borrow();
+        let space = spaces.iter().find(|space| space.id == id).unwrap_or(&spaces[0]).clone();
+        let store = self.store.borrow();
+        if space.open(&store) {
+            let directory = store.directory().map(|profile| spaces::directory(profile, space.id));
+            self.pages.send(Order::Space(space.id, directory));
+            self.pages.send(Order::Zooms(Whose::Space(space.id), space.sites.borrow().zooms.clone()));
+            self.tell_permits(&space);
+        }
+        space
+    }
+
+    pub fn new_space(&self, look: Look) -> std::io::Result<Rc<Space>> {
+        let id = self.next_space.get();
+        let space = Rc::new(spaces::create(&self.store.borrow(), id, look)?);
+        self.next_space.set(id + 1);
+        self.spaces.borrow_mut().push(space);
+        Ok(self.space(id))
+    }
+
+    /// Deletes a space and all that it has, unless it is the last one. No window
+    /// may show it anymore. This cannot be undone.
+    pub fn delete_space(&self, id: SpaceId) -> std::io::Result<()> {
+        if self.spaces.borrow().iter().all(|space| space.id == id) {
+            return Ok(());
+        }
+        // From here on, it is gone after a restart at the latest.
+        spaces::condemn(&self.store.borrow(), id)?;
+        self.spaces.borrow_mut().retain(|space| space.id != id);
+        self.downloads.borrow_mut().forget(Whose::Space(id));
+        self.pages.send(Order::CloseSpace(id));
+        Ok(())
+    }
+
     /// Lets the pages know what the user said that sites may do.
-    fn tell_permits(&self) {
-        self.pages.send(Order::Permits(false, self.settings.borrow().permissions.clone()));
-        self.pages.send(Order::Permits(true, self.private_permits.borrow().clone()));
+    fn tell_permits(&self, space: &Space) {
+        self.pages.send(Order::Permits(Whose::Space(space.id), space.sites.borrow().permissions.clone()));
+        self.pages.send(Order::Permits(Whose::Private, self.private_permits.borrow().clone()));
     }
 
     /// Forgets what only counted in private windows, once there are none.
     pub fn forget_private(&self) {
-        self.downloads.borrow_mut().forget_private();
+        self.downloads.borrow_mut().forget(Whose::Private);
         self.private_permits.take();
-        self.tell_permits();
+        self.pages.send(Order::Permits(Whose::Private, Said::default()));
+    }
+
+    /// Takes in news that are about no window. Gives others back.
+    pub fn receive(&self, news: News) -> Option<News> {
+        match news {
+            News::SpaceClosed(id) => spaces::bury(&self.store.borrow(), id),
+            news => return Some(news),
+        }
+        None
     }
 
     pub fn next_news(&self) -> Option<News> {
@@ -157,6 +267,10 @@ pub enum Effect {
     CaretAt([f32; 4]),
     /// The input method has to forget the text that it was changing.
     StopComposing,
+    /// Opens the menu of all spaces, see [`Browser::open_spaces_menu`].
+    SpacesMenu,
+    /// Lets go of a space in all windows, and then of all that it has.
+    DeleteSpace(SpaceId),
     /// Tells the page in a tab what is in the clipboard.
     GiveClipboard(TabId),
     /// The window follows the mouse, or fills the screen after a double click.
@@ -204,6 +318,7 @@ enum Held {
 enum Overlay {
     Notice,
     Bookmark,
+    Space,
     Downloads,
     Find,
     Sheet(Sheet),
@@ -212,6 +327,14 @@ enum Overlay {
 
 pub struct Browser {
     shared: Rc<Shared>,
+    /// Where its tabs are. Private windows only see what the user has there.
+    pub space: Rc<Space>,
+    /// The tabs of other spaces.
+    away: Vec<Away>,
+    /// The space that the user is naming.
+    naming: Option<Naming>,
+    /// The space to delete if the user is sure, and since when that is asked.
+    condemned: Option<(SpaceId, Instant)>,
     pub id: PaneId,
     pub is_private: bool,
     pub tabs: Tabs,
@@ -276,13 +399,15 @@ pub struct Browser {
     /// Whether the user asked for less movement.
     reduces_motion: bool,
     is_stale: bool,
+    /// Its tabs were put aside, and are not closed.
+    pub is_resting: bool,
     /// Pages that want to know where the user is, and may.
     pub seekers: Vec<Seeker>,
     pub effects: Vec<Effect>,
 }
 
 impl Browser {
-    pub fn new(shared: Rc<Shared>, is_private: bool) -> Self {
+    pub fn new(shared: Rc<Shared>, space: Rc<Space>, is_private: bool) -> Self {
         let panel = || Panel::new(shared.interface.sibling());
         Self {
             id: next_id(),
@@ -328,9 +453,14 @@ impl Browser {
             notice: None,
             reduces_motion: false,
             is_stale: true,
+            is_resting: false,
             seekers: Vec::new(),
             effects: Vec::new(),
             shared,
+            space,
+            away: Vec::new(),
+            naming: None,
+            condemned: None,
         }
     }
 
@@ -338,6 +468,11 @@ impl Browser {
 
     fn send(&self, order: Order) {
         self.shared.pages.send(order);
+    }
+
+    /// Whose data the pages have.
+    pub fn whose(&self) -> Whose {
+        if self.is_private { Whose::Private } else { Whose::Space(self.space.id) }
     }
 
     /// Opens an empty tab, and starts typing its address.
@@ -362,10 +497,14 @@ impl Browser {
 
     fn add_tab(&mut self, screen: Option<Screen>, opener: Option<TabId>) -> TabId {
         let id = next_id();
-        self.send(Order::Open { tab: id, is_private: self.is_private, history: None });
+        self.open_page(id, None);
         self.tabs.add(Tab { opener, ..Tab::new(id, screen) });
         self.is_stale = true;
         id
+    }
+
+    fn open_page(&self, tab: TabId, history: Option<(Vec<Visit>, usize)>) {
+        self.send(Order::Open { tab, space: self.space.id, is_private: self.is_private, history });
     }
 
     /// Opens a tab as it was. It loads once it is looked at.
@@ -373,7 +512,7 @@ impl Browser {
         let id = next_id();
         let Saved { visits, current, is_pinned, screen } = saved;
         let history = Some((visits.clone(), current));
-        self.send(Order::Open { tab: id, is_private: self.is_private, history });
+        self.open_page(id, history);
         let screen = screen.as_deref().and_then(Screen::from_name);
         let screen = screen.or(visits.is_empty().then_some(Screen::Start));
         let is_loaded = visits.is_empty();
@@ -391,6 +530,7 @@ impl Browser {
         self.close_find();
         (self.typing, self.editing, self.menu, self.closing) = (None, None, None, None);
         (self.shows_downloads, self.login) = (false, Default::default());
+        (self.naming, self.condemned) = (None, None);
         self.tabs.select(id);
         self.show();
     }
@@ -442,26 +582,15 @@ impl Browser {
     }
 
     fn let_go(&mut self, tab: Tab, place: usize) {
-        self.send(Order::Close(tab.id));
-        // Nobody would hear of a click.
-        for notice in &tab.notices {
-            self.effects.push(Effect::Notice(tab.id, String::new(), NoticeOrder::Close(*notice)));
-        }
-        if let Some(name) = &tab.icon_name {
-            self.shared.interface.set_picture(name, None);
-        }
-        let saved = tab.saved();
-        if !self.is_private && !saved.visits.is_empty() {
-            let mut closed = self.shared.closed.borrow_mut();
-            if closed.len() == MAX_CLOSED {
-                closed.remove(0);
-            }
-            closed.push((saved, place));
+        self.close_page(&tab);
+        if !self.is_private && !self.is_resting {
+            remember_closed(&self.space, &tab, place);
         }
     }
 
     /// Lets go of all tabs, as the window closes.
     pub fn close(&mut self) {
+        self.rest_away();
         for (place, tab) in std::mem::take(&mut self.tabs).into_list().into_iter().enumerate() {
             self.let_go(tab, place);
         }
@@ -477,7 +606,7 @@ impl Browser {
     /// Takes in what a page told, if it is about this window. Gives it back if
     /// it is not.
     pub fn receive(&mut self, news: News) -> Option<News> {
-        match news {
+        match self.receive_away(news)? {
             News::State(id, state) => {
                 if self.tabs.get(id).is_none() {
                     return Some(News::State(id, state));
@@ -486,29 +615,9 @@ impl Browser {
                 let shown = self.shows_page();
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
-                    if state.icon != tab.state.icon {
-                        let name = state.icon.as_ref().map(|_| format!("icon-{}", next_id()));
-                        if let Some(old) = &tab.icon_name {
-                            self.shared.interface.set_picture(old, None);
-                        }
-                        if let Some(name) = &name {
-                            self.shared.interface.set_picture(name, state.icon.clone());
-                        }
-                        tab.icon_name = name;
-                    }
-                    if state.url != tab.state.url {
-                        tab.blocked.clear();
-                        tab.declined.clear();
-                        // An address can change while the page stays.
-                        std::mem::take(&mut tab.wants).into_iter().for_each(|want| want.refuse(false));
-                    }
-                    wants_name = state.sign_in.is_some() && state.sign_in != tab.state.sign_in;
-                    tab.refuses_sign_in &= !wants_name;
-                    let since = tab.loading_since.or_else(|| Some(Instant::now()));
-                    tab.loading_since = since.filter(|_| state.is_loading);
-                    tab.update(*state);
+                    wants_name = self.shared.take_state(tab, *state);
                     if !self.is_private {
-                        note(tab, &mut self.shared.history.borrow_mut());
+                        note(tab, &mut self.space.history.borrow_mut());
                     }
                 }
                 if is_active && shown != self.shows_page() {
@@ -521,15 +630,14 @@ impl Browser {
             }
             News::Broken(id) => {
                 let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Broken(id)) };
-                (tab.is_broken, tab.loading_since, tab.state.is_loading) = (true, None, false);
-                // It can still be tried again.
-                let saved = tab.saved();
-                (tab.state.visits, tab.state.current) = (saved.visits, saved.current);
-                (tab.state.target, tab.sent) = (None, None);
+                tab.broke();
                 if self.tabs.active().id == id {
                     self.close_find();
                 }
                 self.show();
+            }
+            News::SpaceForgets(id, why) if self.whose() == Whose::Space(id) => {
+                self.say(format!("This space will forget what sites store: {why}"));
             }
             News::Frame(pane, frame) if pane == self.id => self.take_frame(frame),
             News::Cursor(pane, cursor) if pane == self.id => self.page_cursor = cursor,
@@ -553,9 +661,7 @@ impl Browser {
             }
             News::Blocked(id, url) => {
                 let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Blocked(id, url)) };
-                if tab.blocked.len() < MAX_BLOCKED && !tab.blocked.contains(&url) {
-                    tab.blocked.push(url);
-                }
+                tab.block(url);
                 self.is_stale = true;
             }
             News::Closes(id) if self.tabs.get(id).is_some() => self.close_tab_now(id),
@@ -616,18 +722,18 @@ impl Browser {
 
     /// What the pages of this window still show outside of the browser.
     pub fn notices(&self) -> impl Iterator<Item = (TabId, u64)> {
-        self.tabs.iter().flat_map(|tab| tab.notices.iter().map(|notice| (tab.id, *notice)))
+        self.all_tabs().flat_map(|tab| tab.notices.iter().map(|notice| (tab.id, *notice)))
     }
 
     /// Something became of what a page has shown outside of the browser. A click
     /// leads to its tab. Returns whether that is here.
     pub fn noticed(&mut self, id: TabId, notice: u64, what: Noticed) -> bool {
-        let Some(tab) = self.tabs.get_mut(id) else { return false };
+        let Some(tab) = self.any_tab_mut(id) else { return false };
         if matches!(what, Noticed::Closed | Noticed::Failed) {
             tab.notices.retain(|known| *known != notice);
         }
         if what == Noticed::Clicked {
-            self.select(id);
+            self.reveal(id);
         }
         self.send(Order::Noticed(id, notice, what));
         true
@@ -664,7 +770,7 @@ impl Browser {
             }
             Command::CloseWindow => self.close_all(Exit::Window),
             Command::ReopenTab => {
-                let closed = self.shared.closed.borrow_mut().pop();
+                let closed = self.space.closed.borrow_mut().pop();
                 if let Some((saved, place)) = closed {
                     let id = self.restore(saved, Some(place));
                     self.select(id);
@@ -735,7 +841,10 @@ impl Browser {
             Command::ShowBlocked => self.open_blocked_menu(),
             Command::Menu => self.open_menu(),
             Command::Quit => self.effects.push(Effect::Quit),
-            Command::Done => (self.typing, self.editing, self.shows_downloads) = (None, None, false),
+            Command::Done => {
+                (self.typing, self.editing, self.naming) = (None, None, None);
+                self.shows_downloads = false;
+            }
             command => self.run_library(command),
         }
     }
@@ -755,13 +864,12 @@ impl Browser {
 
     /// Makes a new page for a tab whose old one broke.
     fn revive(&mut self, id: TabId) {
-        let is_private = self.is_private;
         let Some(tab) = self.tabs.get_mut(id) else { return };
         let was_loaded = std::mem::replace(&mut tab.is_loaded, true);
         tab.is_suspect = false;
         if std::mem::take(&mut tab.is_broken) {
             let history = Some((tab.state.visits.clone(), tab.state.current));
-            self.send(Order::Open { tab: id, is_private, history });
+            self.open_page(id, history);
             self.show();
         } else if !was_loaded {
             self.show();
@@ -804,22 +912,23 @@ impl Browser {
         };
         let (Some(new), Some(url)) = (new, self.tabs.active().url()) else { return };
         let key = site_key(url).to_owned();
-        let mut settings = self.shared.settings.borrow_mut();
-        let zooms = if self.is_private { &mut self.zooms } else { &mut settings.zooms };
+        let mut sites = self.space.sites.borrow_mut();
+        let zooms = if self.is_private { &mut self.zooms } else { &mut sites.zooms };
         if new == 1.0 {
             zooms.remove(&key);
         } else {
             zooms.insert(key, new);
         }
         let zooms = zooms.clone();
-        self.shared.pages.send(Order::Zooms(self.is_private, zooms));
+        drop(sites);
+        self.send(Order::Zooms(self.whose(), zooms));
         self.effects.push(Effect::SettingsChanged);
     }
 
     /// How large the page of the active tab is shown.
     fn zoom(&self) -> f32 {
-        let settings = self.shared.settings.borrow();
-        let zooms = if self.is_private { &self.zooms } else { &settings.zooms };
+        let sites = self.space.sites.borrow();
+        let zooms = if self.is_private { &self.zooms } else { &sites.zooms };
         self.tabs.active().url().and_then(|url| zooms.get(site_key(url))).copied().unwrap_or(1.0)
     }
 
@@ -1133,6 +1242,9 @@ impl Browser {
         if self.editing.take().is_some() {
             self.typing = None;
         }
+        if self.naming.take().is_some() {
+            self.typing = None;
+        }
         if self.shows_downloads && self.control_at(x, y).as_deref() != Some("downloads") {
             self.shows_downloads = false;
         }
@@ -1175,6 +1287,7 @@ impl Browser {
                 self.press_field(Field::Address, x, count, modifiers.shift);
             }
             (0, Some(id), _) if id == "menu" => self.run(Command::Menu),
+            (0, Some(id), _) if id == "spaces" => self.run(Command::SpacesMenu),
             (0, Some(id), _) if id == "blocked" => self.run(Command::ShowBlocked),
             (0, Some(id), _) => self.held = Some(Held::Control(id)),
             (0, None, _) if y < self.title_bar.height => {
@@ -1256,6 +1369,7 @@ impl Browser {
     fn control(&mut self, id: &str) {
         let command = match id {
             "new-tab" => Command::NewTab,
+            "spaces" => Command::SpacesMenu,
             "back" => Command::Back,
             "forward" => Command::Forward,
             "stop" => Command::Stop,
@@ -1362,7 +1476,7 @@ impl Browser {
         let turning = !self.reduces_motion && self.tabs.iter().any(Tab::is_loading);
         let notice = self.notice.as_ref().map(|(_, end)| end.saturating_duration_since(Instant::now()));
         let left = |time: Instant| time.saturating_duration_since(Instant::now());
-        let progress = self.shared.downloads.borrow().seen(self.is_private).any(|item| item.is_running());
+        let progress = self.shared.downloads.borrow().seen(self.whose()).any(|item| item.is_running());
         let progress = progress.then_some(Duration::from_millis(250));
         let turning = turning.then_some(Duration::from_millis(80));
         [turning, notice, progress, self.closing_until().map(left)].into_iter().flatten().min()
@@ -1480,9 +1594,16 @@ impl Browser {
                 [left + x + field - wide, self.header.rect[1] + 40.0, wide, 400.0],
             ));
         }
+        if let Some(naming) = &self.naming {
+            let mut html = self.new_html();
+            self.naming_html(&mut html, naming);
+            let wide = 300.0_f32.min(width - 16.0);
+            let x = self.title_bar.inset.max(left + 8.0) - 6.0;
+            wanted.push((Overlay::Space, html, [x, self.title_bar.height - 3.0, wide, 400.0]));
+        }
         if self.shows_downloads {
             let mut html = self.new_html();
-            downloads::few(&mut html, self.theme, &self.shared.downloads.borrow(), self.is_private);
+            downloads::few(&mut html, self.theme, &self.shared.downloads.borrow(), self.whose());
             let wide = 340.0_f32.min(width - 16.0);
             wanted.push((
                 Overlay::Downloads,
@@ -1532,7 +1653,7 @@ impl Browser {
             .in:hover,.in.down{background:var(--hover)}\
             .in .cut{flex:1}\
             .end{gap:8px;justify-content:flex-end}";
-        let bookmarks = self.shared.bookmarks.borrow();
+        let bookmarks = self.space.bookmarks.borrow();
         let Some(one) = bookmarks.get(id) else { return };
         let title = match one.url() {
             None => "Folder",
@@ -1577,6 +1698,7 @@ impl Browser {
         }
         let turning = self.tabs.iter().filter(|_| !self.reduces_motion);
         let loading = turning.filter_map(|tab| tab.loading_since).min();
+        let space = self.space.look.borrow();
         let look = strip::Look {
             theme: self.theme,
             tabs: &self.tabs,
@@ -1587,7 +1709,7 @@ impl Browser {
             dragged,
             down: self.down(),
             turn: loading.map_or(0, |since| (since.elapsed().as_millis() / 80 * 30 % 360) as u32),
-            is_private: self.is_private,
+            space: (!self.is_private).then_some(&space),
         };
         let html = strip::html(&look);
         self.strip.set(html, [0.0, 0.0, self.size.0, self.title_bar.height], self.scale);
@@ -1604,7 +1726,7 @@ impl Browser {
     fn draw_header(&mut self, canvas: &mut Canvas) {
         let width = self.pane_width();
         let is_kept =
-            self.tabs.active().url().is_some_and(|url| self.shared.bookmarks.borrow().of(url).is_some());
+            self.tabs.active().url().is_some_and(|url| self.space.bookmarks.borrow().of(url).is_some());
         let typing = self.typed().filter(|(field, _)| *field == Field::Address).map(|(_, typed)| typed);
         let look = header::Look {
             theme: self.theme,
@@ -1626,8 +1748,8 @@ impl Browser {
     /// Whether there are downloads, and how far they are if any goes on.
     fn downloads_progress(&self) -> Option<Option<f32>> {
         let downloads = self.shared.downloads.borrow();
-        downloads.seen(self.is_private).next()?;
-        let running: Vec<_> = downloads.seen(self.is_private).filter(|item| item.is_running()).collect();
+        downloads.seen(self.whose()).next()?;
+        let running: Vec<_> = downloads.seen(self.whose()).filter(|item| item.is_running()).collect();
         // Without a size, there is only something to see.
         let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
         Some((!running.is_empty()).then(|| progress / running.len() as f32))
@@ -1635,10 +1757,13 @@ impl Browser {
 
     fn save_file(&mut self, id: TabId, download: Result<Download, String>) {
         // A tab that was only opened for a file has nothing else to show.
-        let is_empty = |tab: &Tab| tab.opener.is_some() && tab.state.visits.is_empty();
-        if self.tabs.get(id).is_some_and(is_empty) {
+        if self.tabs.get(id).is_some_and(Tab::is_for_file) {
             self.close_tab_now(id);
         }
+        self.keep_file(download, self.whose());
+    }
+
+    fn keep_file(&mut self, download: Result<Download, String>, whose: Whose) {
         let download = match download {
             Ok(download) => download,
             Err(error) => return self.say(format!("The download failed: {error}")),
@@ -1649,7 +1774,7 @@ impl Browser {
         };
         self.say(format!("Downloading “{}”", download.name));
         let wake = self.shared.pages.wake.clone();
-        self.shared.downloads.borrow_mut().start(download, directory, self.is_private, wake);
+        self.shared.downloads.borrow_mut().start(download, directory, whose, wake);
     }
 
     fn run_downloads(&mut self, command: Command) {
@@ -1668,7 +1793,7 @@ impl Browser {
             Command::ShowDownload(id) => self.effects.extend(done(id).map(Effect::ShowFile)),
             Command::StopDownload(id) => self.shared.downloads.borrow().stop(id),
             Command::ClearDownloads => {
-                self.shared.downloads.borrow_mut().clear(self.is_private);
+                self.shared.downloads.borrow_mut().clear(self.whose());
                 self.shows_downloads = false;
             }
             command => self.run_choices(command),
@@ -1678,7 +1803,7 @@ impl Browser {
     fn draw_bar(&mut self, canvas: &mut Canvas) {
         if self.has_bar() {
             let mut html = self.new_html();
-            crate::ui::library::bar(&mut html, self.theme, &self.shared.bookmarks.borrow());
+            crate::ui::library::bar(&mut html, self.theme, &self.space.bookmarks.borrow());
             let [left, top, width, _] = self.page_rect();
             self.bar.show(html, [left, top - BAR_HEIGHT, width, BAR_HEIGHT], self.scale);
             self.bar.draw(canvas, Corners::default());

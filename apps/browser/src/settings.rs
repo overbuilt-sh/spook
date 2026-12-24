@@ -49,23 +49,25 @@ pub struct Settings {
     pub downloads: Option<PathBuf>,
     /// Whether the user knows that this is an experiment.
     pub knows_risks: bool,
-    /// How large sites are shown, by host.
+    /// What a later version wrote, to give it back.
+    rest: Map<String, Value>,
+}
+
+/// What the user chose for sites, which is not the same in all spaces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sites {
+    /// How large they are shown, by host.
     pub zooms: BTreeMap<String, f32>,
-    /// What sites may do, by origin and then by name.
+    /// What they may do, by origin and then by name.
     pub permissions: Said,
     /// What a later version wrote, to give it back.
     rest: Map<String, Value>,
 }
 
-impl Settings {
-    /// What is missing or wrong is as if it was never chosen.
-    pub fn from_text(text: &str) -> Option<Self> {
-        let Value::Object(mut all) = serde_json::from_str(text).ok()? else { return None };
+impl Sites {
+    /// Takes out what is known.
+    fn take(all: &mut Map<String, Value>) -> Self {
         let mut take = |name: &str| all.remove(name).unwrap_or_default();
-        let text = |value: Value| value.as_str().map(str::to_owned).filter(|text| !text.is_empty());
-        let engine = text(take("engine")).and_then(|name| Engine::from_name(&name)).unwrap_or_default();
-        let name = text(take("appearance")).unwrap_or_default();
-        let appearance = Appearance::ALL.into_iter().find(|a| a.name() == name).unwrap_or_default();
         let zooms = match take("zooms") {
             Value::Object(zooms) => {
                 let zoom = |(host, zoom): (String, Value)| Some((host, zoom.as_f64()? as f32));
@@ -77,20 +79,51 @@ impl Settings {
             Value::Object(sites) => sites.into_iter().map(|(site, given)| (site, answers(given))).collect(),
             _ => BTreeMap::new(),
         };
-        Some(Self {
+        Self { zooms, permissions, rest: Map::new() }
+    }
+
+    fn put(&self, all: &mut Map<String, Value>) {
+        all.insert("zooms".into(), json!(self.zooms));
+        all.insert("permissions".into(), json!(self.permissions));
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let Value::Object(mut all) = serde_json::from_str(text).ok()? else { return None };
+        let known = Self::take(&mut all);
+        Some(Self { rest: all, ..known })
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut all = self.rest.clone();
+        self.put(&mut all);
+        Value::Object(all).to_string()
+    }
+}
+
+impl Settings {
+    /// What is missing or wrong is as if it was never chosen. The file also has
+    /// what was chosen for the sites of the first space, as it always did.
+    pub fn from_text(text: &str) -> Option<(Self, Sites)> {
+        let Value::Object(mut all) = serde_json::from_str(text).ok()? else { return None };
+        let sites = Sites::take(&mut all);
+        let mut take = |name: &str| all.remove(name).unwrap_or_default();
+        let text = |value: Value| value.as_str().map(str::to_owned).filter(|text| !text.is_empty());
+        let engine = text(take("engine")).and_then(|name| Engine::from_name(&name)).unwrap_or_default();
+        let name = text(take("appearance")).unwrap_or_default();
+        let appearance = Appearance::ALL.into_iter().find(|a| a.name() == name).unwrap_or_default();
+        let settings = Self {
             engine,
             appearance,
             shows_bookmarks: take("bookmarks_bar").as_bool().unwrap_or(false),
             home: text(take("home")),
             downloads: text(take("downloads")).map(PathBuf::from),
             knows_risks: take("knows_risks").as_bool().unwrap_or(false),
-            zooms,
-            permissions,
             rest: all,
-        })
+        };
+        Some((settings, sites))
     }
 
-    pub fn to_text(&self) -> String {
+    pub fn to_text(&self, sites: &Sites) -> String {
         let mut all = self.rest.clone();
         let own = json!({
             "engine": self.engine.name(),
@@ -99,12 +132,11 @@ impl Settings {
             "home": self.home,
             "downloads": self.downloads,
             "knows_risks": self.knows_risks,
-            "zooms": self.zooms,
-            "permissions": self.permissions,
         });
         if let Value::Object(own) = own {
             all.extend(own);
         }
+        sites.put(&mut all);
         Value::Object(all).to_string()
     }
 }
@@ -127,17 +159,22 @@ mod tests {
             home: Some("https://example.org/".into()),
             downloads: Some("/tmp/somewhere".into()),
             knows_risks: true,
-            zooms: [("example.org".to_owned(), 1.5)].into(),
-            permissions: [("https://example.org".to_owned(), [("camera".to_owned(), false)].into())].into(),
             rest: [("later".to_owned(), json!([1]))].into_iter().collect(),
         };
-        assert_eq!(Settings::from_text(&settings.to_text()), Some(settings));
+        let mut sites = Sites {
+            zooms: [("example.org".to_owned(), 1.5)].into(),
+            permissions: [("https://example.org".to_owned(), [("camera".to_owned(), false)].into())].into(),
+            rest: Map::new(),
+        };
+        assert_eq!(Settings::from_text(&settings.to_text(&sites)), Some((settings, sites.clone())));
+        sites.rest.insert("later".to_owned(), json!([1]));
+        assert_eq!(Sites::from_text(&sites.to_text()), Some(sites));
     }
 
     #[test]
     fn wrong_values_are_as_if_nothing_was_chosen() {
         let odd = r#"{"engine":7,"appearance":"pink","zooms":{"a":"b","c":99},"home":""}"#;
-        assert_eq!(Settings::from_text(odd), Some(Settings::default()));
+        assert_eq!(Settings::from_text(odd), Some(Default::default()));
         assert_eq!(Settings::from_text("[]"), None);
     }
 }

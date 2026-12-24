@@ -195,9 +195,7 @@ pub fn autofocus_delegate(cx: &Cx, node: NodeId) -> Option<NodeId> {
 pub fn run(cx: &mut Cx, node: NodeId) {
     if let Some(node) = delegate(cx, node) {
         let is_text = cx.world.document.borrow().element(node).is_some_and(|e| e.is_text_control());
-        let before = cx.world.document.borrow().interaction();
-        let visible = is_text || before.focused.is_none() || before.focus_visible;
-        set(cx, Some(node), visible);
+        set(cx, Some(node), is_text || !cx.world.input.focused_by_mouse.get());
     }
 }
 

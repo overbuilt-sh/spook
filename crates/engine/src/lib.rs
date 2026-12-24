@@ -64,6 +64,7 @@ pub use page::{
     Asker, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture, SignIn, Visit, Waker,
     Wish,
 };
+pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};
 pub use site_data::SiteData;
 pub use source::source_of;
@@ -81,7 +82,7 @@ pub use spook_graphics::{Rasterizer, Scene};
 pub mod media {
     pub use spook_media::{Mixer, Output, RATE};
 }
-pub use spook_net::{Cookie, SameSite, Url, is_local, trust_only};
+pub use spook_net::{Cookie, SameSite, Url, is_local, trace, trust_only};
 pub use view::{Message, Sheet};
 
 /// Turns what someone typed into an address: a URL, a path to an existing

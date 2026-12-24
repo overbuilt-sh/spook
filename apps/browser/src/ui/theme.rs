@@ -86,4 +86,6 @@ const SHARED: &str = "\
     .button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}\
     .button.main:hover{opacity:.9}\
     .button.main.down{opacity:.75}\
+    .badge{width:18px;height:18px;flex:none;border-radius:6px;color:white;font-size:11px;line-height:18px;\
+           font-weight:700;text-align:center;overflow:hidden}\
     .cut{overflow:hidden;text-overflow:ellipsis;min-width:0}";

@@ -7,6 +7,9 @@ use spook_engine::{Tell, Url, Visit};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+/// How many addresses are kept that a page wanted to open.
+const MAX_BLOCKED: usize = 10;
+
 pub struct Tab {
     pub id: TabId,
     pub is_pinned: bool,
@@ -71,6 +74,26 @@ impl Tab {
             pastes: Vec::new(),
             refuses_sign_in: false,
         }
+    }
+
+    /// Takes in that the page broke the engine. It can still be tried again.
+    pub fn broke(&mut self) {
+        (self.is_broken, self.loading_since, self.state.is_loading) = (true, None, false);
+        let saved = self.saved();
+        (self.state.visits, self.state.current) = (saved.visits, saved.current);
+        (self.state.target, self.sent) = (None, None);
+    }
+
+    /// Takes in what the page wanted to open without being asked.
+    pub fn block(&mut self, url: Url) {
+        if self.blocked.len() < MAX_BLOCKED && !self.blocked.contains(&url) {
+            self.blocked.push(url);
+        }
+    }
+
+    /// Whether it was only opened for a file, so that it has nothing else to show.
+    pub fn is_for_file(&self) -> bool {
+        self.opener.is_some() && self.state.visits.is_empty()
     }
 
     /// Whether its page does not know yet where it was sent.

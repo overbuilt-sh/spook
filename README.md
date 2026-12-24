@@ -64,7 +64,8 @@ On macOS, `sh apps/browser/macos/bundle.sh` makes an application of it, at `targ
 Mac only. Move it to Applications to choose it as the default browser in System Settings.
 
 Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, Shift and `T` to reopen a tab, `R` to
-reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs.
+reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cmd, Option and an arrow (Ctrl, Alt and
+`PageUp` or `PageDown` elsewhere) go to the next space or the one before.
 
 ## How it fits together
 
@@ -107,12 +108,12 @@ The browser keeps cookies and site data in the system's directory for applicatio
   compression, service workers, URL patterns
 - **Policies:** CSP with reports, sandboxes, Trusted Types, referrers, mixed content, HSTS, subresource integrity,
   cross-origin isolation, and private networks out of reach of public sites
-- **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
-  restart; search from the address field and in pages, history, bookmarks, downloads, uploads, zoom, the source of
-  pages, printing and saving as PDF, and settings; light and dark, for pages too; pages have to ask before they read
-  the clipboard, and on macOS before they see where the user is or show notifications;
-  text is selected with the mouse or the keyboard, to copy it or search for it; and input methods work, as for
-  Japanese, Chinese and accents
+- **Browser:** windows, private windows, spaces that each have their own tabs, logins, history and bookmarks, tabs that
+  can be moved, pinned and reopened, and tabs and logins that survive a restart; search from the address field and in
+  pages, history, bookmarks, downloads, uploads, zoom, the source of pages, printing and saving as PDF, and settings;
+  light and dark, for pages too; pages have to ask before they read the clipboard, and on macOS before they see where
+  the user is or show notifications; text is selected with the mouse or the keyboard, to copy it or search for it; and
+  input methods work, as for Japanese, Chinese and accents
 
 ## Not yet
 

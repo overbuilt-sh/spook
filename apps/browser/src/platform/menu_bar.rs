@@ -106,6 +106,17 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
             ],
         ),
         (
+            "Spaces",
+            vec![
+                command("Show Spaces…", C::SpacesMenu),
+                command("Next Space", C::NextSpace),
+                command("Previous Space", C::PreviousSpace),
+                Line,
+                command("New Space…", C::NewSpace),
+                command("Edit This Space…", C::EditSpace),
+            ],
+        ),
+        (
             "Window",
             vec![
                 command("Downloads", C::Screen(Screen::Downloads)),

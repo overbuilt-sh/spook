@@ -253,8 +253,11 @@ impl Page {
 
     /// Tells the server who the user is, and loads the page again. It is told
     /// so with every request, until the last page with the same cookies is gone.
-    pub fn sign_in_as(&mut self, name: &str, password: &str) {
-        if let Some(SignIn { url, .. }) = self.shown.sign_in.take() {
+    ///
+    /// `asked` is what the user saw. If another server asks by now, it must not
+    /// get what was meant for that one.
+    pub fn sign_in_as(&mut self, asked: &SignIn, name: &str, password: &str) {
+        if let Some(SignIn { url, .. }) = self.shown.sign_in.take_if(|now| now == asked) {
             self.session.services.browser.sign_in(&url, name, password);
             if self.history.is_empty() {
                 self.start(navigation_to(url), NavigationKind::New);

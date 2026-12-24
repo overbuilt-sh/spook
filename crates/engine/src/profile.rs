@@ -17,6 +17,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// What there is in the directory. The rest of it belongs to the host.
+pub const FILES: [&str; 8] = [
+    "cookies",
+    "strict-hosts",
+    "storage",
+    "cache",
+    DIRECTORIES[0],
+    DIRECTORIES[1],
+    DIRECTORIES[2],
+    DIRECTORIES[3],
+];
+
 /// Changes are written at most this often.
 pub const INTERVAL: Duration = Duration::from_secs(1);
 /// Larger files are not ours.
@@ -37,7 +49,7 @@ struct Writer {
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
     /// Held for as long as this writes, so that others do not.
-    _lock: File,
+    lock: File,
 }
 
 enum Job {
@@ -72,6 +84,11 @@ impl Profile {
 
     pub fn is_kept(&self) -> bool {
         self.writer.is_some()
+    }
+
+    /// See [`crate::Browser::lock`].
+    pub fn lock(&self) -> Option<File> {
+        self.writer.as_ref()?.lock.try_clone().ok()
     }
 
     /// Answers of servers that can be used again. Without them, everything
@@ -200,7 +217,7 @@ impl Writer {
             }
         };
         let thread = std::thread::Builder::new().name("profile".into()).spawn(work)?;
-        Ok(Self { jobs: Some(jobs), thread: Some(thread), _lock: lock })
+        Ok(Self { jobs: Some(jobs), thread: Some(thread), lock })
     }
 
     fn write(&self, path: PathBuf, text: String) {

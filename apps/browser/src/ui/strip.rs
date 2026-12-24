@@ -3,6 +3,7 @@
 use super::{Button, LOGO, Theme, escape, icon, icons, tile};
 use crate::pages::TabId;
 use crate::platform::title_bar::TitleBar;
+use crate::spaces;
 use crate::tabs::{Tab, Tabs};
 use std::fmt::Write;
 
@@ -31,7 +32,7 @@ pub struct Places {
 
 impl Places {
     pub fn new(tabs: &Tabs, width: f32, bar: TitleBar) -> Self {
-        let left = bar.inset + if has_label(width) { 118.0 } else { 34.0 };
+        let left = bar.inset + if has_label(width) { 140.0 } else { 34.0 };
         let room = (width - left - BUTTON - 18.0).max(NARROWEST);
         let pinned = tabs.pinned() as f32;
         let free = tabs.len() as f32 - pinned;
@@ -64,7 +65,7 @@ impl Places {
     }
 }
 
-/// Whether there is room for the name of the browser next to its logo.
+/// Whether there is room for a name next to what stands for the space.
 fn has_label(width: f32) -> bool {
     width >= 760.0
 }
@@ -83,7 +84,8 @@ pub struct Look<'a> {
     pub down: Option<&'a str>,
     /// How far what shows that something loads is turned, in degrees.
     pub turn: u32,
-    pub is_private: bool,
+    /// Nothing for private windows.
+    pub space: Option<&'a spaces::Look>,
 }
 
 const STYLE: &str = "\
@@ -91,8 +93,15 @@ const STYLE: &str = "\
     .bar{position:relative;overflow:hidden}\
     .brand{position:absolute;top:0;height:100%}\
     .brand>svg{width:22px;height:22px;flex:none}\
+    .space{height:34px;margin:0 0 0 -6px;padding:0 6px;border-radius:10px}\
+    .space:hover{background:var(--hover)}\
+    .space.down{background:var(--down)}\
+    .space .badge{width:22px;height:22px;border-radius:7px;font-size:12px;line-height:22px}\
+    .space .label{max-width:72px}\
+    .space>svg{width:12px;height:12px;margin-left:5px;color:var(--dim);flex:none}\
     .label{margin-left:9px;font-size:12px;line-height:13px;font-weight:600;color:var(--soft)}\
     .label div{font-size:10.5px;line-height:12px;font-weight:400;color:var(--dim)}\
+    .label .name{font-size:12px;line-height:14px;font-weight:600;color:var(--soft)}\
     .track{position:absolute;height:32px;border-radius:16px;background:var(--track);overflow:hidden}\
     .tab{position:absolute;top:0;height:32px;box-sizing:border-box;padding:0 11px;border-radius:16px;\
          border:1px solid transparent;color:var(--soft)}\
@@ -115,12 +124,29 @@ pub fn html(look: &Look) -> String {
     let Look { theme, tabs, places, width, bar, scroll, .. } = look;
     let mut html = theme.head(STYLE);
     let _ = write!(html, "<div class=bar style='width:{width}px;height:{}px'>", bar.height);
-    let _ = write!(html, "<div class='row brand' style='left:{}px'>{LOGO}", bar.inset);
-    if has_label(*width) {
-        let name = if look.is_private { "Private" } else { "Spook" };
-        let count = tabs.len();
-        let noun = if count == 1 { "tab" } else { "tabs" };
-        let _ = write!(html, "<div class=label>{name}<div>{count} {noun}</div></div>");
+    let _ = write!(html, "<div class='row brand' style='left:{}px'>", bar.inset);
+    let count = super::spaces::count(tabs.len());
+    let label = |name: &str| match has_label(*width) {
+        true => {
+            format!("<div class=label><div class='name cut'>{}</div><div>{count}</div></div>", escape(name))
+        }
+        false => String::new(),
+    };
+    match look.space {
+        None => html += &(LOGO.to_owned() + &label("Private")),
+        Some(spaces::Look { name, color, .. }) => {
+            let is_down = look.down == Some("spaces");
+            let _ = write!(
+                html,
+                "<div class='row space{}' id=spaces role=button aria-haspopup=menu aria-expanded={is_down} \
+                 aria-label='Space: {}, {count}'>{}{}{}</div>",
+                if is_down { " down" } else { "" },
+                escape(name),
+                super::spaces::badge(*color, &super::spaces::initial(name)),
+                label(name),
+                if has_label(*width) { icon(icons::DOWN) } else { String::new() },
+            );
+        }
     }
     let top = ((bar.height - TAB_HEIGHT) / 2.0).round();
     let room = places.room.min(places.width);

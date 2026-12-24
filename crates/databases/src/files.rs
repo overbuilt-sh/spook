@@ -151,7 +151,12 @@ impl Archive for Folder {
     fn open(&self, key: &str, part: Option<&str>) -> io::Result<File> {
         let path = self.path(key, part, "")?;
         if part.is_some() {
-            fs::create_dir_all(self.path(key, None, "")?)?;
+            // Whoever is late must not bring a directory back that was removed
+            // along with all that is around it.
+            match fs::create_dir(self.path(key, None, "")?) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
         }
         File::options().read(true).write(true).create(true).truncate(false).open(path)
     }

@@ -21,7 +21,7 @@ fn shortened(text: &str, most: usize) -> String {
 impl Browser {
     pub(super) fn open_menu(&mut self) {
         let has_page = self.tabs.active().screen.is_none();
-        let can_reopen = !self.shared.closed.borrow().is_empty();
+        let can_reopen = !self.space.closed.borrow().is_empty();
         let has_bar = self.shared.settings.borrow().shows_bookmarks;
         let bar = if has_bar { "Hide Bookmarks Bar" } else { "Show Bookmarks Bar" };
         let items = vec![
@@ -29,6 +29,7 @@ impl Browser {
             Item::new("New Window", Command::NewWindow { is_private: false }),
             Item::new("New Private Window", Command::NewWindow { is_private: true }),
             Item::new("Reopen Closed Tab", Command::ReopenTab).enabled(can_reopen),
+            Item::new("Spaces…", Command::SpacesMenu).enabled(!self.is_private),
             Item::Line,
             Item::new("Find in Page…", Command::Find).enabled(self.shows_page()),
             Item::new("Print…", Command::Print).enabled(self.shows_page()),
@@ -65,7 +66,7 @@ impl Browser {
             Item::new("Close Tab", Command::CloseTab(Some(id))),
             Item::new("Close Other Tabs", Command::CloseOtherTabs(id)).enabled(has_others),
             Item::new("Reopen Closed Tab", Command::ReopenTab)
-                .enabled(!self.shared.closed.borrow().is_empty()),
+                .enabled(!self.space.closed.borrow().is_empty()),
         ];
         self.show_menu(Menu::new(at, items));
     }

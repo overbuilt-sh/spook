@@ -304,3 +304,10 @@ fn large_switches_find_the_first_equal_case() {
          a,b,c,d,e,f,none,none,none 1,1,2,3,4,5,,,, 12,2,34,4,56v,6v,v 5,5,5,7 in,in,4,0,end 1,2,3,6,7";
     check(&[(source, expected)]);
 }
+
+#[test]
+fn errors_in_functions_end_the_loops_around() {
+    for source in ["for (;;) (function () { ) })", "while (1) x => { ) }", "do ({ m() { ) } }); while (1)"] {
+        assert!(common::run(source).starts_with("throws SyntaxError"), "{source}");
+    }
+}

@@ -7,6 +7,7 @@ use crate::site_data::{is_of_site, site};
 use spook_net::{Access, Client, Cookie, Loads, ScriptCookies, Url, registrable};
 use spook_storage::Archive;
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -70,6 +71,12 @@ pub trait Browser: Send + Sync {
 
     /// Waits until everything is written.
     fn finish(&self);
+
+    /// What keeps other processes from writing in the directory, for as long as
+    /// anyone has it. That is nothing if there is none, or if another has it.
+    fn lock(&self) -> Option<File> {
+        None
+    }
 }
 
 /// All of that in this process.
@@ -176,6 +183,10 @@ impl Browser for Local {
             profile.finish();
             self.client.finish();
         }
+    }
+
+    fn lock(&self) -> Option<File> {
+        self.profile.as_ref()?.lock()
     }
 }
 

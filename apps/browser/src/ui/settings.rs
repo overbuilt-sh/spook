@@ -3,7 +3,7 @@
 use super::{Html, Theme, icon, icons, library::LIST};
 use crate::browser::Field;
 use crate::commands::Command;
-use crate::powers::Power;
+use crate::powers::{Power, Said};
 use crate::settings::{Appearance, Settings};
 use spook_engine::SiteData;
 
@@ -15,6 +15,8 @@ const MANY: usize = 10;
 pub struct Look<'a> {
     pub settings: &'a Settings,
     pub is_private: bool,
+    /// What sites may do.
+    pub permissions: &'a Said,
     /// Where downloads go.
     pub directory: &'a str,
     pub query: &'a str,
@@ -82,7 +84,7 @@ fn stored(SiteData { cookies, bytes, .. }: &SiteData) -> String {
 }
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
-    let Look { settings, is_private, directory, query, sites } = look;
+    let Look { settings, permissions, is_private, directory, query, sites } = look;
     out.add(&theme.head(&format!("{}{LIST}{STYLE}", super::PAGE)));
     out.add("<div class=page><h1>Settings</h1><h2>General</h2><div class=group>");
 
@@ -133,18 +135,18 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     if !sites.is_empty() {
         write_sites(out, sites, query);
     }
-    write_permissions(out, settings);
+    write_permissions(out, permissions);
     out.add("<div class=about>Spook ").add(env!("CARGO_PKG_VERSION"));
     out.add(" is an experiment. Please do not trust it with passwords that matter to you yet.</div></div>");
 }
 
 /// What the user said when sites asked for something.
-fn write_permissions(out: &mut Html, settings: &Settings) {
-    if settings.permissions.is_empty() {
+fn write_permissions(out: &mut Html, permissions: &Said) {
+    if permissions.is_empty() {
         return;
     }
     out.add("<h2>Permissions</h2><div class=list>");
-    for (site, given) in &settings.permissions {
+    for (site, given) in permissions {
         let told = |(name, may): (&String, &bool)| {
             let power = Power::ALL.into_iter().find(|power| power.name() == name);
             let what = match power {
