@@ -3,7 +3,8 @@
 On a temporary boat.dev machine, from the repository root:
 
 ```sh
-boat run --no-env --type default --push . 'sh benchmarks/run.sh' > run.log
+tools/sync.sh bx_... spook   # a machine you keep; see AGENTS.md
+boat exec bx_... --detach 'cd ~/spook && sh benchmarks/run.sh > ~/run.log 2>&1'
 ```
 
 Everything after `run.sh` goes to `measure.py`. A full run takes hours; `--pages wikipedia,docs --runs 5` takes minutes.
@@ -16,7 +17,7 @@ Newest results: [scoreboard](results/2026-12-24-scoreboard.md) and [all measurem
 The other browsers are measured each time, so compare *Spook ÷ other* and not milliseconds: sites change and so do machines.
 To see old numbers beside the new ones, put `BENCH_AGAINST=benchmarks/results/<date>.json` before `sh`.
 
-To know what a change does, compare two builds in the same run, on a machine you keep (`boat new`, `boat push`):
+To know what a change does, compare two builds in the same run, on a machine you keep (`tools/sync.sh`):
 
 ```sh
 sh benchmarks/run.sh --browsers spook,spook@/home/user/before/target/release/spook-browser --pages wikipedia
