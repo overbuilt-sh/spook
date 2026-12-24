@@ -2,12 +2,13 @@
 //! <https://drafts.csswg.org/web-animations/#combining-effects>
 
 use super::ComputedStyle;
+use super::custom::{CustomProperties, Fixed};
 use crate::hash::FastMap;
 use crate::selectors::PseudoElement;
 use crate::values::easing::Easing;
 use crate::values::mix::How;
 use crate::values::motion::Composite;
-use crate::values::{Declaration, Longhand, Value};
+use crate::values::{Declaration, Longhand};
 use std::rc::Rc;
 
 /// The style at some point of an animation.
@@ -67,11 +68,8 @@ enum End {
     Frame(Rc<ComputedStyle>, Composite),
 }
 
-/// The property that a layer is about, which for custom ones is a name.
-type Property = (Longhand, Option<Rc<str>>);
-
 struct Layer {
-    property: Property,
+    property: Longhand,
     ends: [End; 2],
     at: f32,
     /// The style at the end of an iteration, and how often to add it.
@@ -81,13 +79,6 @@ struct Layer {
 /// All that effects set, which goes into a style while that is worked out.
 #[derive(Default)]
 pub(crate) struct Overlay(Vec<Layer>);
-
-fn property(declaration: &Declaration) -> Property {
-    match &declaration.value {
-        Value::Custom(name, _) => (Longhand::Custom, Some(name.clone())),
-        _ => (declaration.property, None),
-    }
-}
 
 /// How far it is between two keyframes for a property.
 fn between(places: &[(f64, usize)], at: f64) -> (usize, usize) {
@@ -114,14 +105,14 @@ impl Overlay {
             true => declaration.placed(base.writing, base.rtl),
             false => declaration.clone(),
         };
-        let important: Vec<Property> =
-            declarations.iter().filter(|d| d.important).map(|d| property(&place(d))).collect();
+        let important: Vec<Longhand> =
+            declarations.iter().filter(|d| d.important).map(|d| place(d).property).collect();
         for effect in effects {
             let (frames, usual, composite, progress, iterations, is_before) = match effect {
                 Effect::Transition { property, from, to, at } => {
                     let end = |style: &Rc<ComputedStyle>| End::Frame(style.clone(), Composite::Replace);
                     layers.push(Layer {
-                        property: (*property, None),
+                        property: *property,
                         ends: [end(from), end(to)],
                         at: *at as f32,
                         before: None,
@@ -133,17 +124,15 @@ impl Overlay {
                 }
             };
             // Where each property is set.
-            let mut order: Vec<Property> = Vec::new();
-            let mut places: FastMap<Property, Vec<(f64, usize)>> = FastMap::default();
+            let mut order: Vec<Longhand> = Vec::new();
+            let mut places: FastMap<Longhand, Vec<(f64, usize)>> = FastMap::default();
             for (index, frame) in frames.iter().enumerate() {
                 for declaration in &*frame.declarations {
-                    let property = property(&place(declaration));
-                    if declaration.property.is_fixed() && property.1.is_none()
-                        || important.contains(&property)
-                    {
+                    let property = place(declaration).property;
+                    if property.is_fixed() || important.contains(&property) {
                         continue;
                     }
-                    let known = places.entry(property.clone()).or_insert_with(|| {
+                    let known = places.entry(property).or_insert_with(|| {
                         order.push(property);
                         Vec::new()
                     });
@@ -187,22 +176,26 @@ impl Overlay {
         Self(layers)
     }
 
-    /// Sets custom properties, which others may refer to.
-    pub fn set_custom(&self, style: &mut ComputedStyle) {
-        for layer in &self.0 {
-            let Some(name) = &layer.property.1 else { continue };
-            let end = &layer.ends[usize::from(layer.at >= 0.5)];
-            if let End::Frame(from, _) = end {
-                let own = [(name.clone(), from.custom.get(name).cloned())];
-                style.custom = style.custom.with(own.into_iter().collect());
-            }
+    /// What custom properties become, which others may refer to.
+    pub fn custom(&self, base: &CustomProperties) -> Fixed {
+        let names = self.0.iter().filter_map(|layer| match layer.property {
+            Longhand::Custom(name) => Some(name.as_str()),
+            _ => None,
+        });
+        let mut names = names.peekable();
+        if names.peek().is_none() {
+            return Fixed::default();
         }
+        let mut style = ComputedStyle::default();
+        style.custom = base.clone();
+        self.apply(&mut style, |property| matches!(property, Longhand::Custom(_)));
+        names.map(|name| (name.into(), style.custom.get(name).cloned())).collect()
     }
 
     /// Sets some of the properties.
     pub fn apply(&self, style: &mut ComputedStyle, is_wanted: impl Fn(Longhand) -> bool) {
-        for Layer { property: (property, _), ends, at, before } in &self.0 {
-            if *property == Longhand::Custom || !is_wanted(*property) {
+        for Layer { property, ends, at, before } in &self.0 {
+            if !is_wanted(*property) {
                 continue;
             }
             let adds = |end: &End| !matches!(end, End::Frame(_, Composite::Replace));

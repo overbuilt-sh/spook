@@ -3,6 +3,7 @@ mod blocks;
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::Substitutions;
 use super::hints::hints;
+use super::registered::Registry;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
@@ -17,8 +18,8 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList, PageRule, Stylesheet,
-    parse_declarations, parse_stylesheet,
+    CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList, PageRule, PropertyRule,
+    Stylesheet, parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Color, Declaration, Longhand, Value};
@@ -165,6 +166,8 @@ pub struct StyleEngine {
     pub(super) pages: Vec<(u32, PageRule)>,
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
+    /// Those of shadow trees count everywhere, too.
+    properties: Vec<PropertyRule>,
     /// How many rules no longer apply.
     dead: usize,
     /// Tells it from other engines.
@@ -312,6 +315,7 @@ impl StyleEngine {
             font_palettes: Vec::new(),
             pages: Vec::new(),
             keyframes: Vec::new(),
+            properties: Vec::new(),
             dead: 0,
             id: COUNT.fetch_add(1, Ordering::Relaxed),
             version: 0,
@@ -366,6 +370,11 @@ impl StyleEngine {
     pub(super) fn selects(&self, matches: &Matches) -> bool {
         let part = |rule: &Match| self.rules[rule.0 as usize].selector.subject.pseudo_element;
         matches.parts.iter().any(|rule| part(rule) == Some(PseudoElement::Selection))
+    }
+
+    /// What is known about custom properties in a window of this size.
+    pub(super) fn substitutions(&self, viewport: Viewport) -> Substitutions {
+        Substitutions::new(Registry::new(self.properties.iter(), viewport))
     }
 
     /// The counter styles that apply in a window of this size.

@@ -8,8 +8,9 @@ use crate::{Animations, Fault};
 use spook_css::easing::Easing;
 use spook_css::mix::How;
 use spook_css::motion::{Fill, MotionStyle, cycled};
-use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
+use spook_css::{ComputedStyle, CustomName, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// What the style of an element or pseudo-element asked for.
@@ -42,6 +43,24 @@ fn course(style: &MotionStyle, property: Longhand) -> Option<Course> {
         is_discrete: cycled(&style.discrete, index).unwrap_or(false),
     };
     (course.duration + course.delay > 0.0).then_some(course)
+}
+
+/// The custom properties that may have a transition.
+fn custom_targets(style: &MotionStyle, before: &ComputedStyle, after: &ComputedStyle) -> Vec<Longhand> {
+    let mut names = Vec::new();
+    for target in &style.targets {
+        match target {
+            spook_css::motion::Target::All => names.extend(after.other_customs(before)),
+            spook_css::motion::Target::Named(name) if name.starts_with("--") => {
+                names.push(CustomName::new(name))
+            }
+            spook_css::motion::Target::Named(_) => {}
+        }
+    }
+    let mut all: Vec<Longhand> = names.into_iter().map(Longhand::Custom).collect();
+    let mut seen = HashSet::new();
+    all.retain(|name| seen.insert(*name));
+    all
 }
 
 /// Compares styles by their properties.
@@ -333,8 +352,9 @@ impl Animations {
         }
         let Some(before) = before.filter(|before| has_any && before.display != Display::None) else { return };
         let covered = self.covered(target);
+        let customs = custom_targets(motion, before, after);
         Longhand::with_all(|all| {
-            for property in all {
+            for property in all.iter().chain(&customs) {
                 if property.is_fixed() || known.contains(property) || covered.contains(property) {
                     continue;
                 }

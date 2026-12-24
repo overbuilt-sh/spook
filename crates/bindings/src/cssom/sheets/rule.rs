@@ -38,6 +38,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::CounterStyle => "CSSCounterStyleRule",
         RuleKind::FontPaletteValues => "CSSFontPaletteValuesRule",
         RuleKind::Keyframes => "CSSKeyframesRule",
+        RuleKind::Property => "CSSPropertyRule",
         RuleKind::Keyframe => "CSSKeyframeRule",
         RuleKind::NestedDeclarations => "CSSNestedDeclarations",
         RuleKind::Page => "CSSPageRule",
@@ -88,10 +89,15 @@ fn set_prelude(cx: &mut Cx, text: String) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// The value of a descriptor.
-fn descriptor(cx: &mut Cx, name: &str) -> JsResult {
+/// The value of a descriptor, if it is there.
+fn found(cx: &mut Cx, name: &str) -> JsResult<Option<String>> {
     let state = cx.state::<RuleObject>()?;
     let value = state.rule.declarations.borrow().iter().find(|d| d.name == name).map(|d| d.value.clone());
+    Ok(value)
+}
+
+fn descriptor(cx: &mut Cx, name: &str) -> JsResult {
+    let value = found(cx, name)?;
     cx.new_string(&value.unwrap_or_default())
 }
 
@@ -286,6 +292,20 @@ pub const FONT_PALETTE_RULE: Interface = interface("CSSFontPaletteValuesRule").e
     Get("fontFamily", |cx| descriptor(cx, "font-family")),
     Get("basePalette", |cx| descriptor(cx, "base-palette")),
     Get("overrideColors", |cx| descriptor(cx, "override-colors")),
+]);
+
+/// <https://drafts.css-houdini.org/css-properties-values-api/#the-css-property-rule-interface>
+pub const PROPERTY_RULE: Interface = interface("CSSPropertyRule").extends("CSSRule").members(&[
+    Get("name", prelude),
+    Get("syntax", |cx| {
+        let text = found(cx, "syntax")?.and_then(|value| spook_css::string_text(&value));
+        cx.new_string(&text.unwrap_or_default())
+    }),
+    Get("inherits", |cx| Ok((found(cx, "inherits")?.as_deref() == Some("true")).into())),
+    Get("initialValue", |cx| {
+        let value = found(cx, "initial-value")?;
+        cx.nullable(value.as_deref())
+    }),
 ]);
 
 pub const KEYFRAME_RULE: Interface = interface("CSSKeyframeRule").extends("CSSRule").members(&[

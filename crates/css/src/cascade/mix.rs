@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/css-values/#combining-values>
 
 use super::computed::{ComputedStyle, grid_edge};
+use super::typed;
 use crate::values::background::{BackgroundStyle, LayerPart};
 use crate::values::columns::ColumnStyle;
 use crate::values::contain::ContentVisibility;
@@ -15,7 +16,7 @@ use crate::values::scroll::ScrollPart;
 use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::text::TabSize;
 use crate::values::transform::{self, TransformStyle};
-use crate::values::{AspectRatio, Display, LengthPercentage, LineHeight, Longhand, Size};
+use crate::values::{AspectRatio, CustomName, Display, LengthPercentage, LineHeight, Longhand, Size};
 use std::rc::Rc;
 
 /// What came of mixing a property.
@@ -80,7 +81,6 @@ impl Longhand {
                 | Self::UnicodeBidi
                 | Self::Contain
                 | Self::WillChange
-                | Self::Custom
         )
     }
 }
@@ -88,9 +88,32 @@ impl Longhand {
 impl ComputedStyle {
     /// Whether two styles have the same value for a property.
     pub fn agrees(&self, other: &Self, property: Longhand) -> bool {
+        if let Longhand::Custom(name) = property {
+            return self.custom.get(name.as_str()) == other.custom.get(name.as_str());
+        }
         let mut copy = self.clone();
         copy.copy(property, other);
         copy == *self
+    }
+
+    fn mix_custom(&mut self, name: CustomName, a: &Self, b: &Self, how: How) -> Mixed {
+        let name = name.as_str();
+        let values = [a, b].map(|style| style.custom.get(name).cloned());
+        let definition = b.custom.definition(name);
+        // What a value means changes nothing about the value.
+        let is_other = a.custom.definition(name) != definition;
+        let mut value = None;
+        let mixed = if is_other && matches!(how, How::Between(_)) {
+            value.clone_from(&values[1]);
+            Mixed::Same
+        } else {
+            put(&mut value, &values[0], &values[1], how, |first, second| {
+                let (first, second) = (first.as_ref()?, second.as_ref()?);
+                typed::mix(&definition?.syntax, first, second, how, [a.color, b.color]).map(Some)
+            })
+        };
+        self.custom = self.custom.with([(name.into(), value)].into_iter().collect());
+        mixed
     }
 
     /// Sets a property to what is between two styles, or to what they come to
@@ -110,6 +133,7 @@ impl ComputedStyle {
         let color = |a: &_, b: &_| Some(how.color(*a, *b));
         let currents = [a.color, b.color];
         match property {
+            L::Custom(name) => self.mix_custom(name, a, b, how),
             L::Color => put(&mut self.color, &a.color, &b.color, how, color),
             L::BackgroundColor => {
                 put(&mut self.background_color, &a.background_color, &b.background_color, how, color)

@@ -272,3 +272,15 @@ fn motion_is_written_out() {
     assert_eq!(page.text("p", "animation"), "1s a");
     assert_eq!(page.text("i", "animation"), "none");
 }
+
+#[test]
+fn registered_properties_are_mixed() {
+    let css = "@property --x { syntax: '<length>'; inherits: false; initial-value: 0px }
+        p { font-size: 10px; width: var(--x); --more: var(--x) }
+        @keyframes a { to { --x: 2em; --plain: a } }";
+    let mut page = Page::new(css, "<p>");
+    page.animate("p", 0.25);
+    for (property, expected) in [("--x", "5px"), ("width", "5px"), ("--more", "5px")] {
+        assert_eq!(page.text("p", property), expected, "{property}");
+    }
+}

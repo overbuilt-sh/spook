@@ -5,7 +5,9 @@ use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
 use spook_css::font::FontFace;
-use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
+use spook_css::{
+    Owned, Registration, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet,
+};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
@@ -289,6 +291,8 @@ pub struct Sheets {
     sheets: Vec<Sheet>,
     /// Those that scripts gave to a document or a shadow root.
     adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
+    /// The custom properties that scripts registered, and all as a sheet.
+    registered: (Vec<Registration>, Option<Rc<Stylesheet>>),
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -321,6 +325,7 @@ impl Sheets {
         Self {
             sheets,
             adopted: Vec::new(),
+            registered: (Vec::new(), None),
             loading: Loading { network, encoding, is_lax: false, budget: budget() },
             signal,
             parsed,
@@ -402,6 +407,18 @@ impl Sheets {
     fn changed(&mut self) {
         self.is_current = false;
         self.generation += 1;
+    }
+
+    /// Takes in a custom property, unless there is one with that name.
+    pub fn register(&mut self, property: Registration) -> bool {
+        let (all, sheet) = &mut self.registered;
+        if all.iter().any(|known| known.name == property.name) {
+            return false;
+        }
+        all.push(property);
+        *sheet = Some(Registration::sheet(all).into());
+        self.changed();
+        true
     }
 
     /// Takes in what has loaded.
@@ -533,6 +550,8 @@ impl Sheets {
             };
             sheets.extend(rules.iter().map(|rules| (rules.clone(), owner)));
         }
+        // What scripts say comes last, as it is stronger.
+        page.extend(self.registered.1.iter().map(|sheet| (sheet.clone(), None)));
         self.is_current = true;
         if let Some(own) = &mut self.engine
             && let Some(engine) = Rc::get_mut(own).filter(|engine| !engine.is_worn())

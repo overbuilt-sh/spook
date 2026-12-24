@@ -774,6 +774,12 @@ pub trait Embedder {
         None
     }
 
+    /// Takes in what a script says about a custom property. `false` if one has
+    /// done that before.
+    fn register_property(&self, _property: spook_css::Registration) -> bool {
+        false
+    }
+
     /// The names of the custom properties an element has.
     fn custom_properties(&self, node: NodeId) -> Vec<String>;
 

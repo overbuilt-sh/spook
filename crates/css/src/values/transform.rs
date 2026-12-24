@@ -95,6 +95,11 @@ impl<L> Transform<L> {
 const Z: [f32; 3] = [0.0, 0.0, 1.0];
 
 impl Transform<LengthPercentage> {
+    /// What it does if nothing depends on the size of the box.
+    pub fn fixed_matrix(&self) -> Matrix {
+        self.matrix([0.0; 2])
+    }
+
     fn matrix(&self, [width, height]: [f32; 2]) -> Matrix {
         match self {
             Self::Translate([x, y, z]) => translation([x.resolve(width), y.resolve(height), z.resolve(0.0)]),

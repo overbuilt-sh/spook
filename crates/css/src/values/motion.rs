@@ -4,7 +4,8 @@
 
 use super::calc::{self, Calc};
 use super::easing::Easing;
-use super::property::{Longhand, Value, keyword, number, wide_keyword};
+use super::property::{Longhand, Value, keyword, number};
+use super::syntax::is_reserved;
 use super::{Length, longhands};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -331,11 +332,6 @@ fn name(cursor: &mut Cursor) -> Option<Option<Rc<str>>> {
 }
 
 /// Whether a word means the same everywhere, so that nothing is called that.
-fn is_reserved(word: &str) -> bool {
-    word.eq_ignore_ascii_case("default")
-        || wide_keyword(Cursor::new(&[Token::Ident(word.to_owned())])).is_some()
-}
-
 fn target(cursor: &mut Cursor) -> Option<Target> {
     let Token::Ident(word) = cursor.peek()? else { return None };
     if is_reserved(word) || word.eq_ignore_ascii_case("none") {
@@ -498,6 +494,7 @@ impl Target {
     pub fn covers(&self, property: Longhand) -> bool {
         match self {
             Self::All => true,
+            Self::Named(name) if name.starts_with("--") => property.name() == Some(&**name),
             Self::Named(name) => {
                 longhands(&name.to_ascii_lowercase()).is_some_and(|all| all.contains(&property))
             }

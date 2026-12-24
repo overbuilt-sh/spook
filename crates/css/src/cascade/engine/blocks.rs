@@ -4,7 +4,7 @@
 use super::{IndexedRule, Matches, Origin, Owned, Scope, StyleEngine, UNLAYERED, owner, rank};
 use crate::hash::{FastMap, FastSet};
 use crate::selectors::PseudoElement;
-use crate::syntax::{PageRule, Stylesheet};
+use crate::syntax::{PageRule, PropertyRule, Stylesheet};
 use spook_dom::NodeId;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -55,6 +55,8 @@ pub struct News {
     /// Whether selectors ask for names that they did not ask for.
     pub has_names: bool,
     pub has_keyframes: bool,
+    /// Whether something else is known about custom properties.
+    pub has_properties: bool,
     /// The shadow roots with other style sheets than before.
     pub trees: Vec<NodeId>,
 }
@@ -205,6 +207,11 @@ impl StyleEngine {
             let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
             self.keyframes.extend(keyframes.map(|rule| (Some(*root), rule.clone())));
         }
+        let sheets = shadows.iter().flat_map(|(_, sheets)| sheets).chain(author);
+        let rules = sheets.flat_map(|(sheet, _)| sheet.properties.iter().cloned()).collect();
+        let old_rules: Vec<PropertyRule> = std::mem::replace(&mut self.properties, rules);
+        news.has_properties = old_rules.len() != self.properties.len()
+            || old_rules.iter().zip(&self.properties).any(|(a, b)| !Rc::ptr_eq(&a.definition, &b.definition));
         news.has_keyframes = old.len() != self.keyframes.len()
             || old.iter().zip(&self.keyframes).any(|((from, a), (to, b))| {
                 from != to || a.name != b.name || !Rc::ptr_eq(&a.frames, &b.frames)

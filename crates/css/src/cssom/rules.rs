@@ -2,6 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#css-rules>
 
 use super::{DeclarationText, checked, declarations_in, media_text, write_string, write_tokens};
+use crate::cascade::property_rule;
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
@@ -26,6 +27,7 @@ pub enum RuleKind {
     FontFace,
     CounterStyle,
     FontPaletteValues,
+    Property,
     Keyframes,
     Keyframe,
     Page,
@@ -210,6 +212,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             | "counter-style"
             | "font-palette-values"
             | "page"
+            | "property"
             | "keyframes"
             | "-webkit-keyframes"
                 if is_nested =>
@@ -220,6 +223,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "counter-style" => (RuleKind::CounterStyle, text),
             "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
+            "property" => {
+                let (name, _, declarations) = property_rule(prelude, block)?;
+                return Some(RuleText { declarations, ..rule(RuleKind::Property, name) });
+            }
             "keyframes" | "-webkit-keyframes" => match prelude.tokens() {
                 [Token::Ident(name) | Token::String(name)] => (RuleKind::Keyframes, name.clone()),
                 _ => return None,
@@ -632,6 +639,7 @@ pub fn write_rule(
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
         RuleKind::Keyframes => "@keyframes",
+        RuleKind::Property => "@property",
         RuleKind::Page => "@page",
         RuleKind::Margin => "@",
     };
@@ -640,7 +648,9 @@ pub fn write_rule(
         let space = if matches!(name, "" | "@") { "" } else { " " };
         out.push_str(space);
         match kind {
-            RuleKind::Keyframes => out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())])),
+            RuleKind::Keyframes | RuleKind::Property => {
+                out.push_str(&write_tokens(&[Token::Ident(prelude.to_owned())]))
+            }
             _ => out.push_str(prelude),
         }
     }

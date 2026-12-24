@@ -343,9 +343,10 @@ impl Styles {
         let has_news = seen == Some((now.0, now.1.wrapping_sub(1)));
         let is_new = seen != Some(now) && !has_news;
         let is_moved = self.viewport != Some(viewport) || self.margins != margins;
-        let is_other = self.fonts != fonts || has_news && engine.news.is_reordered;
+        let is_other =
+            self.fonts != fonts || has_news && (engine.news.is_reordered || engine.news.has_properties);
         if is_new || is_moved || is_other {
-            (self.shared, self.substitutions) = Default::default();
+            (self.shared, self.substitutions) = (Shared::default(), engine.substitutions(viewport));
         }
         self.shared.trim();
         self.substitutions.trim();
@@ -415,6 +416,7 @@ impl Styles {
         fresh.effects.clone_from(&self.effects);
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
+        fresh.substitutions = input.engine.substitutions(input.viewport);
         fresh.learn(input.engine, document, root);
         fresh.ask_all(document, root, Task::Rules);
         fresh.restyle(input, &mut StyleMap::default(), &mut Changes::default());
@@ -460,6 +462,9 @@ impl Styles {
         let Some(engine) = &self.engine else { return StyleMap::default() };
         let mut own = Self { engine: Some(engine.clone()), ..Self::default() };
         (own.viewport, own.active) = (self.viewport, self.active.clone());
+        if let Some(viewport) = self.viewport {
+            own.substitutions = engine.substitutions(viewport);
+        }
         own.learn(engine, document, document.root_of(top));
         let styles = own.instance(document, top, &Rc::default(), units);
         // Nobody waits for changes to these.

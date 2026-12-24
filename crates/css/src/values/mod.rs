@@ -29,15 +29,19 @@ pub mod scheme;
 pub mod scroll;
 pub mod shape;
 pub mod svg;
+pub mod syntax;
 pub mod text;
 pub mod transform;
 pub mod writing;
 
 pub use color::Color;
+pub(crate) use color::parse_any;
 pub use inline::VerticalAlign;
 pub use property::{
-    Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
+    CustomName, Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name,
+    wide_keyword,
 };
+pub(crate) use property::{custom_value, length, number};
 pub use text::{TextStyle, WhiteSpace};
 pub use writing::WritingMode;
 
