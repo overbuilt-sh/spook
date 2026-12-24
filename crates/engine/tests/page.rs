@@ -1487,21 +1487,35 @@ fn pictures_scroll_ahead_just_like_their_page() {
 }
 
 #[test]
-fn pages_that_may_stop_the_wheel_are_not_scrolled_ahead() {
+fn what_may_stop_the_wheel_is_not_scrolled_ahead() {
     let mut page = Page::new(200.0, 200.0);
     let mut can_scroll = |html: &str| {
         page.load_html(html, None);
         page.wait();
-        page.ahead().is_some()
+        let turn = |mut ahead: spook_engine::Ahead, x| {
+            ahead.wheel_turned(x, 50.0, [0.0, 20.0], std::time::Instant::now())
+        };
+        [50.0, 150.0].map(|x| page.ahead().is_some_and(|ahead| turn(ahead, x)))
     };
+    // Something as high as the page on its left side.
+    let tall = "<body style='margin: 0; height: 900px'>
+        <div id=box style='width: 100px; height: 900px'><p style='height: 500px'></p></div>";
     let listens = |options: &str| {
-        format!("{TALL}<script>box.addEventListener('wheel', e => e.preventDefault(){options})</script>")
+        format!("{tall}<script>box.addEventListener('wheel', e => e.preventDefault(){options})</script>")
     };
-    assert!(can_scroll(&listens(", { passive: true }")));
-    assert!(!can_scroll(&listens("")));
+    assert_eq!(can_scroll(&listens(", { passive: true }")), [true, true]);
+    // Only what is in the box has to wait.
+    assert_eq!(can_scroll(&listens("")), [false, true]);
     // Listeners of the whole page are passive unless they say otherwise.
-    assert!(can_scroll(&format!("{TALL}<script>addEventListener('wheel', () => 1)</script>")));
-    assert!(!can_scroll(&format!("{TALL}<script>box.onwheel = () => false</script>")));
+    let script = |script: &str| format!("{tall}<script>{script}</script>");
+    assert_eq!(can_scroll(&script("addEventListener('wheel', () => 1)")), [true, true]);
+    assert_eq!(can_scroll(&script("addEventListener('wheel', () => 1, { passive: false })")), [false, false]);
+    assert_eq!(can_scroll(&script("box.onwheel = () => false")), [false, true]);
+    // Those that are gone stop nothing.
+    assert_eq!(can_scroll(&script("box.onwheel = () => false; box.onwheel = null")), [true, true]);
+    let removed = "const no = e => e.preventDefault();
+        box.addEventListener('wheel', no); box.removeEventListener('wheel', no)";
+    assert_eq!(can_scroll(&script(removed)), [true, true]);
 }
 
 #[test]

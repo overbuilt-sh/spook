@@ -100,6 +100,11 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     Tables { ids, parents }
 });
 
+/// Whether nobody removed a listener yet.
+fn is_there(listener: &Weak<Listener>) -> bool {
+    listener.upgrade().is_some_and(|listener| !listener.removed.get())
+}
+
 pub struct World {
     pub document: Rc<RefCell<Document>>,
     pub embedder: Rc<dyn Embedder>,
@@ -150,8 +155,9 @@ pub struct World {
     pub observers: Observers,
     /// Whether a script changes single properties of a `style` attribute.
     pub is_styling: Cell<bool>,
-    /// Whether any listener so far can keep the wheel from scrolling.
-    blocks_wheel: Cell<bool>,
+    /// Listeners that can keep the wheel from scrolling, and the nodes that they
+    /// are on.
+    wheel_blockers: RefCell<Vec<(Option<NodeId>, Weak<Listener>)>>,
     /// Whether anything listens for events of animations from styles.
     pub hears_styles: Cell<bool>,
     /// The time of the last frame, which all in it agree on.
@@ -291,7 +297,7 @@ impl World {
             deadline: Cell::new(None),
             sent: Cell::new(None),
             patience: Cell::default(),
-            blocks_wheel: Cell::new(false),
+            wheel_blockers: RefCell::default(),
             hears_styles: Cell::new(false),
             frame_time: Cell::new(Instant::now()),
             observers: Observers::default(),
@@ -1147,20 +1153,25 @@ impl World {
         blocked.filter_map(|window| window.rendering.end()).min()
     }
 
-    /// Notes a listener for an event that may be one of the wheel.
-    pub fn note_listener(&self, kind: &str, passive: Option<bool>) {
-        if matches!(kind, "wheel" | "mousewheel") && passive != Some(true) {
-            self.blocks_wheel.set(true);
+    /// Notes a listener for an event that may be one of the wheel, and the node
+    /// that it is on.
+    pub fn note_listener(&self, listener: &Rc<Listener>, node: Option<NodeId>) {
+        let kind = &*listener.kind;
+        if matches!(kind, "wheel" | "mousewheel") && listener.passive != Some(true) {
+            let mut blockers = self.wheel_blockers.borrow_mut();
+            blockers.retain(|(_, listener)| is_there(listener));
+            blockers.push((node, Rc::downgrade(listener)));
         }
         if crate::animations::is_about_styles(kind) {
             self.hears_styles.set(true);
         }
     }
 
-    /// Whether scripts may keep the wheel from scrolling, so that it has to
-    /// wait for them.
-    pub fn may_block_wheel(&self) -> bool {
-        self.blocks_wheel.get()
+    /// The nodes where scripts may keep the wheel from scrolling, so that it has
+    /// to wait for them. `None` stands for a whole window.
+    pub fn wheel_blockers(&self) -> Vec<Option<NodeId>> {
+        let blockers = self.wheel_blockers.borrow();
+        blockers.iter().filter(|(_, listener)| is_there(listener)).map(|(node, _)| *node).collect()
     }
 
     /// Whether windows have to hear that they were resized or scrolled.

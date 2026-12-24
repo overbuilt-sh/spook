@@ -1406,20 +1406,21 @@ impl Page {
     }
 
     /// What scrolls the last [`Self::scene`] while this page is busy. There is
-    /// none if scripts may want to keep the page from scrolling.
+    /// none if scripts may want to keep all of the page from scrolling.
     pub fn ahead(&self) -> Option<Ahead> {
-        let blocks = |scripts: &Scripts| scripts.world.may_block_wheel();
-        if self.previous.is_some() || self.shown.scripts.as_ref().is_some_and(blocks) {
+        if self.previous.is_some() {
             return None;
         }
         let view = &self.shown.view;
+        let blockers = self.shown.scripts.as_ref().map(|scripts| scripts.world.wheel_blockers());
+        let blocked = view.inside(&blockers.unwrap_or_default())?;
         let current = self.gesture.as_ref().filter(|gesture| !gesture.is_over(Instant::now()));
         let own = |(inside, node): &Target| Rc::ptr_eq(inside, view).then_some(*node);
         let gesture = match current {
             Some(gesture) => Some(gesture.map(own)?),
             None => None,
         };
-        Some(view.ahead(gesture))
+        Some(view.ahead(gesture, blocked))
     }
 
     /// Scrolls for a key: what is around the element with the focus, or around

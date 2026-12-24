@@ -10,6 +10,8 @@ use crate::trace::Asked;
 use spook_engine::{Ahead, Rasterizer, Scene};
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,8 @@ const FRAMES: usize = 2;
 /// How long pages may take to scroll. That is a little more than a frame, so
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
+/// The same while they did not even begin, as a script runs.
+const SHORT_PATIENCE: Duration = Duration::from_millis(4);
 const MAX_THREADS: usize = 6;
 /// How often things move that go on without their page.
 const STEP: Duration = Duration::from_micros(16_667);
@@ -140,8 +144,8 @@ impl Easel {
     }
 
     /// When the page has taken too long for something.
-    fn due(&self) -> Option<Instant> {
-        self.next_turn().into_iter().chain(self.next_picture()).chain(self.next_look).min()
+    fn due(&self, is_busy: bool) -> Option<Instant> {
+        self.next_turn(is_busy).into_iter().chain(self.next_picture()).chain(self.next_look).min()
     }
 
     /// When a film shows something else.
@@ -149,12 +153,15 @@ impl Easel {
         self.shot.as_ref()?.scene.moment.next_picture(Instant::now())
     }
 
-    fn next_turn(&self) -> Option<Instant> {
+    /// When to follow the wheel without the page, which is busy if it did not
+    /// begin to look at what the user did.
+    fn next_turn(&self, is_busy: bool) -> Option<Instant> {
         let known = self.guess.as_ref().map_or(0, |guess| guess.until);
         self.shot.as_ref()?.ahead.as_ref()?;
         let next = self.turns.iter().find(|turn| turn.id > known)?;
         // Once it is late, there is no use in waiting for it again.
-        Some(if self.guess.is_some() { next.at } else { next.at + PATIENCE })
+        let patience = if is_busy { SHORT_PATIENCE } else { PATIENCE };
+        Some(if self.guess.is_some() { next.at } else { next.at + patience })
     }
 
     fn has_room(&self) -> bool {
@@ -168,6 +175,8 @@ struct Painter {
     pages: Sender<Order>,
     window: Sender<News>,
     wake: Waker,
+    /// Whether the user did something that the pages did not look at yet.
+    is_awaited: Arc<AtomicBool>,
 }
 
 /// How many threads draw at once. Pages and the system need some room as well.
@@ -181,9 +190,10 @@ pub fn start(
     pages: Sender<Order>,
     window: Sender<News>,
     wake: Waker,
+    is_awaited: Arc<AtomicBool>,
 ) -> std::io::Result<Sender<Job>> {
     let (jobs, inbox) = channel();
-    let painter = Painter { rasterizer, easels: HashMap::new(), pages, window, wake };
+    let painter = Painter { rasterizer, easels: HashMap::new(), pages, window, wake, is_awaited };
     std::thread::Builder::new()
         .name("painter".into())
         .stack_size(STACK)
@@ -196,7 +206,9 @@ impl Painter {
         // Ends when both the window and the pages are gone.
         loop {
             // Without memory for it, a frame waits for the window.
-            let due = self.easels.values().filter(|easel| easel.has_room()).filter_map(Easel::due).min();
+            let is_busy = self.is_awaited.load(Ordering::Relaxed);
+            let ready = self.easels.values().filter(|easel| easel.has_room());
+            let due = ready.filter_map(|easel| easel.due(is_busy)).min();
             let first = match due {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -246,7 +258,8 @@ impl Painter {
             return;
         }
         let now = Instant::now();
-        if easel.next_turn().is_some_and(|due| due <= now) {
+        let is_busy = self.is_awaited.load(Ordering::Relaxed);
+        if easel.next_turn(is_busy).is_some_and(|due| due <= now) {
             easel.guess();
         }
         let is_due = easel.next_look.is_some_and(|next| next <= now);
@@ -336,7 +349,6 @@ impl Painter {
 mod tests {
     use super::*;
     use spook_engine::{Modifiers, Page};
-    use std::sync::Arc;
 
     const AREA: Area = Area { width: 40.0, height: 40.0, scale: 1.0 };
 
@@ -368,7 +380,7 @@ mod tests {
         );
         let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
         let ((orders, _inbox), (window, news)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {})).unwrap();
+        let jobs = start(page.rasterizer(), orders, window, Arc::new(|| {}), Arc::default()).unwrap();
         let wheel = |id, by| {
             let what = Wheel::Turned(20.0, 20.0, [0.0, by]);
             let turn = Turn { id, at: Instant::now(), what };
@@ -412,7 +424,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let ((orders, _inbox), (window, news)) = (channel(), channel());
-        let jobs = super::start(page.rasterizer(), orders, window, Arc::new(|| {})).unwrap();
+        let jobs = super::start(page.rasterizer(), orders, window, Arc::new(|| {}), Arc::default()).unwrap();
         jobs.send(Job::Show(7, shot)).unwrap();
         let first = next(&jobs, &news);
         let others = [next(&jobs, &news), next(&jobs, &news), next(&jobs, &news)];
@@ -431,8 +443,9 @@ mod tests {
         easel.show(*shot(&mut page, None));
         let at = Instant::now();
         easel.turns.push_back(Turn { id: 1, at, what: Wheel::Turned(9.0, 9.0, [0.0, 9.0]) });
-        assert_eq!(easel.due(), Some(at + PATIENCE));
+        assert_eq!(easel.due(false), Some(at + PATIENCE));
+        assert_eq!(easel.due(true), Some(at + SHORT_PATIENCE));
         easel.show(*shot(&mut page, Some(1)));
-        assert!(easel.due().is_none() && easel.guess.is_none());
+        assert!(easel.due(false).is_none() && easel.guess.is_none());
     }
 }
