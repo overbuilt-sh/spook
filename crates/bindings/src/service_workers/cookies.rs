@@ -43,33 +43,35 @@ impl Watch {
 }
 
 impl ServiceWorkers {
-    /// Listens to changes of cookies from now on, if someone wants that.
+    /// Listens to changes of cookies from now on, if someone wants that. Only
+    /// this turns it on, and `inside` is locked meanwhile.
     pub(super) fn watch_cookies(self: &Arc<Self>, inside: &Inside) {
         let wanted = inside.life.registrations.values().filter(|own| !own.cookies.is_empty());
         let Some(setting) = wanted.filter_map(|own| inside.settings.get(&own.key)).next() else { return };
-        if self.cookies.is_on.swap(true, Ordering::Relaxed) {
+        if self.cookies.is_on.load(Ordering::Acquire) {
             return;
         }
         let cookies = setting.home.loader.cookies();
         cookies.changes(&[], &mut lock(&self.cookies.seen));
+        // Others wait for `inside` while they hold the number, but only from now on.
+        self.cookies.is_on.store(true, Ordering::Release);
         let (all, own) = (Arc::downgrade(self), Arc::downgrade(&cookies));
         cookies.watch(Box::new(move || {
             let (Some(all), Some(cookies)) = (all.upgrade(), own.upgrade()) else { return false };
             // Whoever changed it holds locks, and has better things to do.
             if !all.cookies.has_news.swap(true, Ordering::AcqRel) {
-                std::thread::spawn(move || all.cookies_changed(&*cookies));
+                std::thread::spawn(move || all.cookies_changed(&*cookies, &mut lock(&all.cookies.seen)));
             }
             true
         }));
     }
 
     /// <https://cookiestore.spec.whatwg.org/#process-cookie-changes>
-    fn cookies_changed(self: &Arc<Self>, cookies: &dyn ScriptCookies) {
-        let mut seen = lock(&self.cookies.seen);
+    fn cookies_changed(self: &Arc<Self>, cookies: &dyn ScriptCookies, seen: &mut u64) {
         self.cookies.has_news.store(false, Ordering::Release);
         let wanted = self.inside().wanted_cookies();
         let whose: Vec<_> = wanted.iter().map(|wanted| wanted.whose.clone()).collect();
-        let changes = cookies.changes(&whose, &mut seen);
+        let changes = cookies.changes(&whose, seen);
         self.change(|inside| {
             for change in changes {
                 for worker in inside.listeners(&wanted, &change) {
@@ -94,6 +96,17 @@ impl ServiceWorkers {
         registration: u64,
         look: impl FnOnce(&mut Vec<Subscription>) -> T,
     ) -> Option<T> {
+        // What happened so far is for those who wanted to hear of it by now, and
+        // nobody looks at what comes next before this is done.
+        let mut seen = self.cookies.is_on.load(Ordering::Acquire).then(|| lock(&self.cookies.seen));
+        if let Some(seen) = &mut seen {
+            let cookies = {
+                let inside = self.inside();
+                let own = inside.life.registrations.get(&registration)?;
+                inside.settings.get(&own.key)?.home.loader.cookies()
+            };
+            self.cookies_changed(&*cookies, seen);
+        }
         self.change(|inside| {
             let own = inside.life.registrations.get_mut(&registration)?;
             let before = own.cookies.clone();

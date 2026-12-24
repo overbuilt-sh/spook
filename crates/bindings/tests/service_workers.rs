@@ -221,6 +221,32 @@ fn the_console_shows_what_workers_write() {
 }
 
 #[test]
+fn workers_hear_nothing_of_what_was_before_they_asked() {
+    let worker = "let seen = [];
+        oncookiechange = e => seen.push(...e.changed.map(c => c.name), ...e.deleted.map(c => '-' + c.name));
+        const all = [{}], { cookies } = registration;
+        onmessage = async e => {
+            for (let n = 0; n < 50; n++) {
+                await cookies.subscribe(all);
+                await cookieStore.set('during', n);
+                await cookies.unsubscribe(all);
+                await cookieStore.delete('during');
+            }
+            await cookies.subscribe(all);
+            await cookieStore.set('last', 1);
+            while (!seen.includes('last')) await new Promise(done => setTimeout(done, 5));
+            e.source.postMessage([seen.filter(n => n === 'during').length, seen.includes('-during')].join(' '));
+        }";
+    let mut page = page(&[("sw.js", worker)]);
+    let log = run(
+        &mut page,
+        "const own = await sw.register('sw.js'); await until(own.installing, 'activated');
+         const answer = heard(); own.active.postMessage(0); console.log((await answer).data)",
+    );
+    assert_eq!(log, "50 false");
+}
+
+#[test]
 fn workers_hear_of_cookies_but_not_of_secret_ones() {
     let worker = "const seen = [];
         oncookiechange = async e => {
