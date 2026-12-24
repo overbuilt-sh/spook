@@ -1,0 +1,127 @@
+# What the tests that fail belong to, for missing.py: how much sites use it (many, few, none;
+# a judgement, not a measurement), a name, and expressions for paths and for messages.
+# The first line that fits a test counts.
+many	Navigation API	^navigation-api|css-navigation	navigation is not defined
+none	WebNN	^webnn	-
+none	WebXR	^webxr	-
+none	Prerender/prefetch rules	^speculation-rules	-
+none	WebGPU/WebUSB/Bluetooth/other devices	^(webusb|bluetooth|webhid|serial|webnfc|compute-pressure|digital-cred|fedcm|webmcp|ai/|storage/buckets|device-bound|payment|secure-payment)	-
+many	WebAudio	^webaudio	AudioContext is not defined
+many	WebRTC, getUserMedia, screen capture	^(webrtc|mediacapture|screen-capture)	RTCPeerConnection
+few	WebCodecs	^webcodecs	-
+none	WebTransport	^webtransport	-
+many	MSE and EME	^(media-source|encrypted-media)	MediaSource is not
+many	WebVTT	^webvtt|track-element	VTTCue is not
+many	Media elements	embedded-content/(media-elements|the-video|the-audio)	-
+many	View transitions	css-view-transitions	-
+many	Anchor positioning	css-anchor-position	-
+many	Container queries	css-conditional/container-queries|css-contain/container	size container queries
+many	Scroll-driven animations	^scroll-animations	ScrollTimeline|ViewTimeline
+few	Grid lanes (masonry)	css-grid/grid-lanes	-
+many	Subgrid	css-grid/subgrid	-
+many	Grid	css-grid	-
+none	Gap decorations	css-gaps	-
+many	Flexbox	css-flexbox	-
+many	Alignment	css-align	-
+few	Typed OM	css-typed-om	CSS(Keyword|Unit)Value is not
+many	`@property`	css-properties-values-api	-
+many	Motion path	css/motion	-
+few	Corner-shape/border-shape	corner-shape|border-shape	-
+many	Borders and backgrounds	css-borders|css-backgrounds	-
+few	Scroll markers/buttons	scroll-markers|scroll-buttons	-
+many	Overflow and `line-clamp`	css-overflow	-
+many	Scroll snap	css-scroll-snap	-
+many	CSS colors	css-color	-
+none	Text-spacing-trim	text-spacing-trim	-
+many	White space, line breaks and other CSS text	css/css-text/	-
+many	Text decor	css-text-decor	-
+many	Fonts in CSS and `FontFace`	css/css-fonts	FontFace is not
+many	Writing modes	css-writing-modes	-
+many	Transforms, also in 3D	css-transforms	-
+many	Sizing	css-sizing	-
+many	CSS values and `calc()`	css-values	-
+many	Positioning and sticky	css-position	-
+many	Multicol	css-multicol	-
+many	Page and column breaks	css-break|css-page	-
+many	Inline layout	css-inline	-
+few	Ruby	css-ruby	-
+many	Pseudo-elements and highlights	css-pseudo|css-highlight	-
+many	Selectors	css/selectors	-
+many	Masks, filters, blending	css-masking|filter-effects|compositing	-
+many	CSS images and gradients	css-images	-
+many	Content/counters/lists	css-content|css-counter|css-lists	-
+none	Houdini paint/layout	css-paint-api|css-layout-api|animation-worklet	addModule
+many	CSS2 and tables	css/CSS2|css-tables	-
+many	CSS for controls	css/css-ui|css-forms	-
+many	CSSOM	css/cssom	-
+many	Animations and transitions	css/(css-animations|css-transitions|css-will-change)|^web-animations	-
+many	Media queries	css/mediaqueries	-
+many	`content-visibility` and containment	css/css-contain	-
+many	`zoom` and viewport	css/css-viewport	-
+many	Cascade, layers, `@scope`, variables, nesting	css/(css-cascade|css-variables|css-nesting)	-
+few	Mixins and functions in CSS	css/css-mixins	-
+many	`display`, shadows, shapes, margins	css/(css-display|css-shadow|css-shapes|css-box|css-logical)	-
+many	Scroll bars, scroll anchoring, overscroll	css/(css-scrollbars|css-scroll-anchoring|css-overscroll)	-
+many	Other CSS	css/	-
+many	Canvas fonts and text	canvas/.*/text|canvas/.*(font|text)	letterSpacing
+none	Canvas layers/filters	canvas/.*(layers|filters)	-
+none	Drawing elements into canvas	-	requestPaint
+many	WebGL (its own large suite is not here)	^webgl	webgl
+many	Canvas	canvas	-
+few	Select element styling	the-select-element	-
+many	Forms	html/semantics/forms	-
+many	Scripts/modules	the-script-element	-
+many	Popover/dialog/interestfor/menu	popover|dialog|interestfor|menu|interactive-elements	-
+many	Default look of HTML	html/rendering	-
+many	History and navigation	html/browsers/(history|browsing)	-
+few	Focusgroup	focusgroup	-
+many	COOP/COEP/origin	html/(cross|browsers/origin)	-
+many	Rich text editing	^editing|html/editing/(?!dnd)	-
+many	Drag and drop	html/editing/dnd	-
+few	Sanitizer (setHTML)	^sanitizer|setHTML	-
+few	XPath	^domxpath|xslt	XPathResult
+few	Observable	dom/observable	Observable is not
+none	XHTML entities	the-xhtml-syntax	-
+many	Parsing and serializing (`DOMParser`, `innerHTML`)	^domparsing	-
+few	Paint/LCP/event/layout timing	^(event-timing|largest|paint-timing|layout-inst|element-timing|container-timing|long-anim|soft-nav)	-
+many	Scheduler	^scheduler	scheduler is not|TaskController
+many	Fullscreen	^fullscreen	requestFullscreen
+many	Clipboard	^clipboard	-
+many	Pointer and touch events	^(pointer|touch)	touch here
+few	Scoped custom elements	custom-elements/registries|scoped	-
+many	Shadow focus, reference target	^shadow-dom	-
+many	Mixed content, upgrade	^(mixed|upgrade)	-
+many	CSP	^content-sec	-
+many	Fetch	^fetch	-
+few	Accessibility tree	^(accname|wai-aria|html-aam|core-aam)	-
+many	Intersection/resize observer	^(intersection|resize)-	-
+many	Render blocking	render-blocking	-
+many	Webauthn	^webauthn	-
+many	`innerText` and other HTML DOM	html/dom	-
+many	HTML parser	html/syntax	-
+many	DOM	^dom/	-
+few	Wasm	^wasm	-
+none	`<geolocation>`, `<install>` and other permission elements	permission-element	-
+few	Templates that stream (`<template for>`)	the-template-element	-
+many	Images, `<object>`, `<embed>`, image maps	embedded-content/(the-img|the-object|the-embed|the-area|image-maps)|^(png|jpeg|webp)/	-
+none	JPEG XL	^jpegxl	-
+many	Frames	embedded-content/the-iframe|html/anonymous-iframe	-
+many	Events, scripts and `document.open`	html/webappapis	-
+many	Windows and `window.open`	html/browsers	-
+many	Custom elements	^custom-elements	-
+many	Text selection	^selection|^scroll-to-text	-
+many	Notifications and push	^(notifications|push-api|background-)	Notification is not
+few	Picture in picture	picture-in-picture	-
+many	`visualViewport`	^visual-viewport	-
+few	Sensors, battery, idle and similar	^(orientation|gyroscope|accelerometer|ambient|battery|idle-det|geolocation|screen-wake|generic-sensor|magnetometer)	-
+none	Signed exchanges, web bundles, allow lists	^(signed-exchange|web-bundle|connection-allowlist|network-error|client-hints)	-
+many	Resource timing, preload, early hints	^(resource-timing|preload|loading|navigation-timing|server-timing|longtask)	-
+many	XMLHttpRequest	^xhr	-
+many	Service workers	^service-workers	-
+many	SVG and MathML	^(svg|mathml)	-
+many	Encodings	^encoding	-
+few	Integrity, trusted types, policies	^(subresource-integrity|trusted-types|permissions-policy|document-policy|storage-access)|isolation-policy	-
+many	Mouse and keyboard events, `inert`, input events	^(uievents|inert|input-events)|html/user-activation|html/interaction	-
+many	Quirks and compatibility	^(compat|quirks)|html/obsolete	-
+few	Speech, credentials, casting, media capabilities	^(speech|credential|presentation|remote-play|media-cap)	-
+many	Other HTML	^html/	-

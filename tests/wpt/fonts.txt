@@ -1,0 +1,12 @@
+# The fonts that the saved results were made with: packages of Ubuntu 24.04, with their SHA-256.
+40049660c194f3b8a2541fc7369efebb10e9f94bdac836a2f38fafedd10fa73a pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
+5502e5ccc416683e5251dc105b37be31158bc2e02133221e56524ea2a8e426fe pool/main/f/fonts-dejavu/fonts-dejavu-extra_2.37-8_all.deb
+8a599d6553307db7ecb795d2f0e5a301e03234afc75c7358b0ba43466454c89a pool/main/f/fonts-dejavu/fonts-dejavu-mono_2.37-8_all.deb
+353e093dd32677e48edbdc9c94c4e92db0e80763fc326ddec1ba8281d8553a5e pool/main/f/fonts-android/fonts-droid-fallback_6.0.1r16-1.1build1_all.deb
+4821463b1ff075717b89477cb67edaa25a6533b71f0bcaf5e7bdbd80b011b53c pool/main/f/fonts-font-awesome/fonts-font-awesome_5.0.10+really4.7.0~dfsg-4.1_all.deb
+f99ebf69230ee90e032a662a6cebddbc3905f038ee80f6577d56ebed3fc5c2be pool/main/f/fonts-lato/fonts-lato_2.015-1_all.deb
+065c2ab1abc9108b17d401016dc594b79750904390f095845c93bb06e1153acc pool/main/f/fonts-liberation/fonts-liberation_2.1.5-3_all.deb
+9c64f03daaa4b0eee8b36ba53e4ce8ac22ec12437951c699197344989c7dc2dc pool/main/f/fonts-liberation-sans-narrow/fonts-liberation-sans-narrow_1.07.6-4_all.deb
+ce277a6e2fbbe7562206171e20e0493ac42c9c405758505cb42aaa01c982036c pool/main/f/fonts-noto/fonts-noto-mono_20201225-2_all.deb
+56fc22a81a4f2c3edd29fd16d41932d3de82645208a61a54c8f99b6221365ae4 pool/main/f/fonts-ubuntu/fonts-ubuntu-console_0.869+git20240321-0ubuntu1_all.deb
+46e75490faa7fd6fddbc8df234d14e0f7b60ea5e98563227a24d6bf5e5008647 pool/main/f/fonts-urw-base35/fonts-urw-base35_20200910-8_all.deb
