@@ -796,7 +796,12 @@ impl Vm {
     pub(crate) fn cached_get(&self, value: Packed, site: &Site) -> Option<Packed> {
         let start = match value.as_object() {
             Some(id) => id,
-            None => self.lookup_start(value.get())?,
+            None => match value.get() {
+                Value::String(string) if site.key == self.names.length => {
+                    return Some(Packed::number(self.heap.string_len(string) as f64));
+                }
+                value => self.lookup_start(value)?,
+            },
         };
         let object = &self.heap.objects[start];
         let mut cache = site.cache.get();
@@ -808,6 +813,7 @@ impl Vm {
                 return Some(Packed::number(length.into()));
             }
             cache = self.loads.find(object.shape, site.key)?;
+            site.cache.set(cache);
         }
         let found = match cache.holder {
             _ if cache.slot >= Cache::ACCESSOR && cache.slot != Cache::MISSING => return None,
@@ -885,6 +891,7 @@ impl Vm {
         let mut cache = site.cache.get();
         if object.shape != cache.shape {
             cache = shared(self).find(object.shape, site.key)?;
+            site.cache.set(cache);
         }
         if cache.slot < Cache::ACCESSOR || cache.slot == Cache::MISSING {
             return None;
@@ -933,7 +940,10 @@ impl Vm {
         let object = &mut self.heap.objects[id];
         if object.shape != cache.shape {
             match self.stores.find(object.shape, site.key) {
-                Some(found) => cache = found,
+                Some(found) => {
+                    cache = found;
+                    site.cache.set(found);
+                }
                 None => return false,
             }
         }
