@@ -1,3 +1,6 @@
+/* https://drafts.csswg.org/css-view-transitions-1/#ua-styles */
+:root { view-transition-name: root }
+
 /* https://html.spec.whatwg.org/multipage/rendering.html */
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
