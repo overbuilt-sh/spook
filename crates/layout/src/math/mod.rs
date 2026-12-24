@@ -388,7 +388,7 @@ impl Layout<'_> {
             width: margin.left + fragment.rect.width + margin.right,
             above: margin.top + baseline,
             below: size - baseline + margin.bottom,
-            ink: [over, under],
+            ink: [over + margin.top, under + margin.bottom],
             lean,
             margin,
             fragment,

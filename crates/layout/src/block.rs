@@ -252,6 +252,7 @@ impl Layout<'_> {
         let is_formula = node.formula().is_some()
             && sizing == Sizing::ShrinkToFit
             && space.exact_width.is_none()
+            && !style.containment(false).width
             && [&style.width, &style.min_width, &style.max_width].iter().all(|size| **size == Size::Auto);
         let width = match space.exact_width {
             Some(exact) => (exact - horizontal).max(self.least_width(node)),

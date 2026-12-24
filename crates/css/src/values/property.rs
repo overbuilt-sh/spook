@@ -1467,6 +1467,8 @@ pub(super) fn simple_length(cursor: &mut Cursor) -> Option<Length> {
             "rlh" => Length::RootFont(*n, FontUnit::Line),
             "vw" | "svw" | "lvw" | "dvw" => Length::Vw(*n),
             "vh" | "svh" | "lvh" | "dvh" => Length::Vh(*n),
+            "vi" | "svi" | "lvi" | "dvi" => Length::Vi(*n),
+            "vb" | "svb" | "lvb" | "dvb" => Length::Vb(*n),
             "vmin" => Length::Vmin(*n),
             "vmax" => Length::Vmax(*n),
             "in" => Length::Px(n * 96.0),
@@ -1500,6 +1502,8 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     | Length::Vh(n)
     | Length::Vmin(n)
     | Length::Vmax(n)
+    | Length::Vi(n)
+    | Length::Vb(n)
     | Length::Percent(n) = length
         && n < 0.0
     {

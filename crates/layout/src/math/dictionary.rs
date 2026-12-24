@@ -386,6 +386,7 @@ pub fn find(sign: &str, form: Form) -> Option<Entry> {
     };
     match (form, code) {
         (Form::Infix, 0x7c | 0x223c) => return Some(DEFAULT),
+        (Form::Infix, 0x2f) => return Some(Entry { space: [MEDIUM; 2], ..plain }),
         (Form::Infix, 0x2c | 0x3a | 0x3b) => return Some(Entry { space: [0.0, THIN], ..plain }),
         (Form::Prefix, 0x2145 | 0x2146 | 0x2202 | 0x221a..=0x221c) => {
             return Some(Entry { space: [THIN, 0.0], ..plain });

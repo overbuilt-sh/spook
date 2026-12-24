@@ -53,6 +53,10 @@ pub enum Length {
     Vh(f32),
     Vmin(f32),
     Vmax(f32),
+    /// Along the lines of the element.
+    Vi(f32),
+    /// Across them.
+    Vb(f32),
     Percent(f32),
     Calc(Rc<Calc>),
 }

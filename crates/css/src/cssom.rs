@@ -279,6 +279,7 @@ fn takes_length(name: &str) -> bool {
                 | "orphans"
                 | "widows"
                 | "column-count"
+                | "math-depth"
         );
     !is_number
 }

@@ -312,7 +312,8 @@ impl Builder<'_> {
         let id = source.node();
         let mut items = Vec::new();
         let mut flex = holds_items(style.display);
-        let own_letter = style.parts.as_ref().and_then(|parts| parts.first_letter.clone()).filter(|_| !flex);
+        let own_letter = style.parts.as_ref().and_then(|parts| parts.first_letter.clone());
+        let own_letter = own_letter.filter(|_| !flex && !style.display.is_math());
         let own_letter = own_letter.map(|letter| letter.turned(self.writing));
         let has_letter = own_letter.is_some();
         if flex || has_letter {

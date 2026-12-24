@@ -439,6 +439,7 @@ struct Context<'a> {
     /// `None` for the root element itself.
     root: Option<&'a ComputedStyle>,
     viewport: Viewport,
+    is_vertical: bool,
 }
 
 impl Context<'_> {
@@ -467,6 +468,8 @@ impl Context<'_> {
             },
             Length::Vw(n) => n * width / 100.0,
             Length::Vh(n) => n * height / 100.0,
+            Length::Vi(n) => n * if self.is_vertical { height } else { width } / 100.0,
+            Length::Vb(n) => n * if self.is_vertical { width } else { height } / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
             Length::Vmax(n) => n * width.max(height) / 100.0,
             Length::Percent(n) => return LengthPercentage::Percent(n),
@@ -562,6 +565,7 @@ impl ComputedStyle {
             root_font_size: root.map_or(16.0, |root| root.font_size),
             root,
             viewport,
+            is_vertical: false,
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
@@ -571,6 +575,7 @@ impl ComputedStyle {
             }
         }
         let (writing, rtl) = (style.writing, style.rtl);
+        context.is_vertical = writing.is_vertical();
         if (rtl || writing.is_vertical()) && declarations.iter().any(|d| d.logical) {
             let mirror = declarations.iter().map(|d| match d.logical {
                 true => Cow::Owned(d.placed(writing, rtl)),
@@ -641,7 +646,7 @@ impl ComputedStyle {
         }
         style.settle_clamp();
         style.is_item = parent.blockifies;
-        if style.is_item || style.position.leaves_flow() {
+        if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
         }
         if style.is_item || style.position.leaves_flow() || style.float != Float::None || root.is_none() {
@@ -723,6 +728,7 @@ impl ComputedStyle {
             root_font_size,
             root: None,
             viewport,
+            is_vertical: self.writing.is_vertical(),
         };
         Some(context.length(length, self.font_size))
     }

@@ -35,7 +35,7 @@ pub fn formula(
         token(document, element, style, items)
     } else {
         let items = table::wrap_parts(document, items, style, false);
-        let (children, asides) = split(items);
+        let (children, asides) = split(document, items, style);
         let is_grouping = !matches!(
             name,
             "mfrac"
@@ -59,9 +59,27 @@ pub fn formula(
 
 /// The boxes in a formula, and those that are positioned absolutely. Text that
 /// is not in an element for it does not show.
-fn split(items: Vec<Item>) -> (Vec<Rc<BoxNode>>, Vec<Rc<BoxNode>>) {
+fn split(
+    document: &Document,
+    items: Vec<Item>,
+    style: &Rc<ComputedStyle>,
+) -> (Vec<Rc<BoxNode>>, Vec<Rc<BoxNode>>) {
     let (mut children, mut asides) = (Vec::new(), Vec::new());
+    // An inline element is a box with everything in it.
+    let (mut inside, mut depth) = (Vec::new(), 0);
     for item in items {
+        depth += usize::from(matches!(item, Item::Inline(InlineItem::Open { .. })));
+        if depth > 0 {
+            let closes = matches!(item, Item::Inline(InlineItem::Close { .. }));
+            inside.push(item);
+            depth -= usize::from(closes);
+            if depth == 0 {
+                let own = anonymous(style, Display::Block);
+                let content = contents(document, std::mem::take(&mut inside), &own);
+                children.push(BoxNode::new(None, own, content).into());
+            }
+            continue;
+        }
         match item {
             Item::Block(node) | Item::Part(node) => children.push(node),
             Item::Inline(InlineItem::Atomic(node) | InlineItem::Float(node)) => children.push(node),
@@ -128,7 +146,7 @@ fn cell(document: &Document, style: &Rc<ComputedStyle>, items: Vec<Item>) -> Box
     if !has_boxes {
         return contents(document, items, style);
     }
-    let (children, asides) = split(items);
+    let (children, asides) = split(document, items, style);
     let mut blocks = vec![wrapped(style, children, true)];
     blocks.extend(asides);
     BoxContent::Blocks(blocks)

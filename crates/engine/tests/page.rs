@@ -1174,3 +1174,14 @@ fn frames_hear_that_scrolling_ended() {
     page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
     assert_eq!(page.evaluate("ended.join()").unwrap(), "40");
 }
+
+#[test]
+fn formulas_show_in_inline_elements() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<body style='margin:0;font-size:10px'><em><math><mspace width='30px' height='30px' \
+         style='background:red'></mspace></math></em>",
+        None,
+    );
+    assert_eq!(pixel(&mut page, 15, 15), [255, 0, 0, 255]);
+}
