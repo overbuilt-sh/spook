@@ -57,9 +57,10 @@ pub fn block_space(
 ) -> Space {
     let mut space = Space::new(width, height, Sizing::Stretch, isolated);
     space.rtl = parent.rtl;
-    let how = parent.flex.justify_of(&block.style.flex);
-    // Nobody asked for an anonymous box.
-    if matches!(how.place, Place::Auto | Place::Normal) || block.node.is_none() {
+    let own = &block.style.flex;
+    // What an inline box says about its items does not count.
+    let how = if block.is_in_inline { own.justify_self } else { parent.flex.justify_of(own) };
+    if matches!(how.place, Place::Auto | Place::Normal) || block.is_anonymous() || block.node.is_none() {
         space.align = parent.text_align.of_blocks().map(|part| [part, 0.0]);
         return space;
     }

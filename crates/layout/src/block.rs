@@ -69,6 +69,8 @@ pub struct Space {
     pub width: f32,
     /// `None` if it depends on the content.
     pub height: Option<f32>,
+    /// Whether that is from further out, for percentages in quirks mode only.
+    pub is_borrowed: bool,
     pub sizing: Sizing,
     /// Whether the box establishes a new formatting context, which keeps its
     /// children's margins inside it.
@@ -95,6 +97,7 @@ impl Space {
         Self {
             width,
             height,
+            is_borrowed: false,
             sizing,
             isolated,
             exact_width: None,
@@ -220,8 +223,10 @@ pub struct Layout<'a> {
     /// if it is known, and whether anything asked for it.
     pub basis: Cell<Option<f32>>,
     pub relied: Cell<bool>,
-    /// Whether percentages look for a height beyond blocks without one.
+    /// Whether percentages look for a height beyond blocks without one, and
+    /// whether that is what the blocks to be laid out next get.
     pub quirks: bool,
+    pub borrows: Cell<bool>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -390,6 +395,7 @@ impl Layout<'_> {
 
         let vertical = inset.top + inset.bottom;
         let specified = |size: &Size| match (size, containing_height) {
+            (Size::Stretch, _) if space.is_borrowed => None,
             (Size::Stretch, Some(height)) => Some(stretched(style, containing_width, height, &inset)),
             _ => content_size(size, containing_height, vertical, style),
         };
@@ -446,7 +452,9 @@ impl Layout<'_> {
             }
         };
         let mut bottom = MarginStrut::new(margin.bottom);
-        let height_basis = if self.is_open(node) { containing_height } else { fixed_height };
+        let is_open = self.is_open(node);
+        let height_basis = if is_open { containing_height } else { fixed_height };
+        self.borrows.set(is_open && (space.is_borrowed || !node.is_anonymous()));
         let columns = columns_of(node);
         let room = self.room.get();
         self.room.set(
@@ -889,6 +897,7 @@ impl Layout<'_> {
         outer_bottom: Option<&mut MarginStrut>,
         flow: &mut Flow,
     ) -> Contents {
+        let is_borrowed = self.borrows.take();
         let trims = self.trims.take();
         let trimmed = [
             trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
@@ -956,10 +965,11 @@ impl Layout<'_> {
                     breaking.spans = Some([laid.margin.top, laid.margin.bottom]);
                 }
             } else if establishes_context(block) {
-                laid = self.beside_floats(block, parent, &mut top, (width, height), flow);
+                laid = self.beside_floats(block, parent, &mut top, (width, height, is_borrowed), flow);
             } else {
                 let before = flow.enter(0.0, top);
-                let space = block_space(block, parent, (width, height), false);
+                let mut space = block_space(block, parent, (width, height), false);
+                space.is_borrowed = is_borrowed;
                 laid = self.block_in(block, space, Some(flow));
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
@@ -975,6 +985,7 @@ impl Layout<'_> {
                 pending = laid.bottom;
                 flow.block(y, progress);
             }
+            let height = height.filter(|_| !is_borrowed);
             laid.fragment.relate(relative_offset(style, width, height, parent.rtl));
             contents.fragments.push(laid.fragment);
         }
@@ -995,10 +1006,11 @@ impl Layout<'_> {
         block: &BoxNode,
         parent: &ComputedStyle,
         top: &mut f32,
-        (width, height): (f32, Option<f32>),
+        (width, height, is_borrowed): (f32, Option<f32>, bool),
         flow: &Flow,
     ) -> LaidOut {
         let mut space = block_space(block, parent, (width, height), true);
+        space.is_borrowed = is_borrowed;
         let (rtl, align) = (space.rtl, space.align);
         let style = &block.style;
         if flow.ends(*top).iter().all(|end| *end <= 0.0) {
@@ -1216,11 +1228,12 @@ impl Layout<'_> {
             && !style.is_item
             && !style.position.leaves_flow()
             && style.height == Size::Auto
+            && style.aspect_ratio.ratio.is_none()
             && matches!(
                 style.display,
                 Display::Block | Display::ListItem | Display::FlowRoot | Display::InlineBlock
             );
-        is_skipped || node.node.is_none() && style.display == Display::Block
+        is_skipped || node.is_anonymous()
     }
 
     /// The height of a box's content area if it is known before the content is
