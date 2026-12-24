@@ -1,7 +1,7 @@
 //! <https://drafts.csswg.org/css-color/>
 
-use super::color_space::{AnyColor, HueMethod, Space};
 use super::calc;
+use super::color_space::{AnyColor, HueMethod, Space};
 use crate::syntax::{Cursor, Token, tokenize};
 
 /// A non-premultiplied sRGB color.

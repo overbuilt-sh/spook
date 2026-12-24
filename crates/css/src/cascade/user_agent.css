@@ -119,7 +119,9 @@ table[rules="rows" i] > tfoot > tr { border-block: 1px solid }
 
 fieldset, input, select, textarea { line-clamp: none !important }
 
-details:not([open]) > :not(summary:first-of-type), dialog:not([open]) { display: none }
+/* Pages that style the contents do not open it. */
+details:not([open]) > :not(summary:first-of-type) { display: none !important }
+dialog:not([open]) { display: none }
 
 dialog {
     position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;

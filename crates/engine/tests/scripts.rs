@@ -1083,3 +1083,17 @@ fn pages_can_have_many_style_sheets() {
     });
     assert_eq!(page.evaluate("[loaded, failed].join(' ')").as_deref(), Ok("100 0"));
 }
+
+#[test]
+fn styled_contents_of_closed_details_stay_hidden() {
+    let url = serve(&[(
+        "/",
+        HTML,
+        "<style>section { display: flex; height: 50px }</style><details><summary>a</summary><section>b",
+    )]);
+    let mut page = load(url);
+    let height = "document.querySelector('section').getBoundingClientRect().height";
+    assert_eq!(page.evaluate(height).as_deref(), Ok("0"));
+    page.evaluate("document.querySelector('details').open = true").unwrap();
+    assert_eq!(page.evaluate(height).as_deref(), Ok("50"));
+}
