@@ -13,3 +13,14 @@ General-purpose libraries are fine even if a browser also uses them. Two worth k
 a Rust port of part of Skia, and `url`, which the Servo project maintains.
 
 `deny.toml` enforces this in CI.
+
+## Learning from other browsers
+
+Ladybird, Chromium, Firefox and WebKit are open source, and we look at how they solve a problem whenever we are stuck,
+slower or unsure: their code, design documents, bug trackers and commit messages. It is often the quickest way to learn
+why something is fast, or what sites really depend on.
+
+We take ideas and facts from them, never code. Nothing is copied, translated or closely paraphrased into Spook: read,
+write down the idea in your own words, then build it our own way from the standard. Where a browser differs from the
+standard, the standard wins unless real sites need otherwise. A decision that rests on what another browser does links
+to it.
