@@ -1494,6 +1494,15 @@ impl Page {
         measure(Stage::Draw, || rasterizer.draw(&scene, pixels, width, height, scale))
     }
 
+    /// Gives back the memory of where everything is on the page, while nobody
+    /// sees it. Drawing the page or asking for places in it brings all of that
+    /// back, which takes as long as laying it out for the first time. Without
+    /// anything to give back this costs nothing.
+    pub fn drop_boxes(&mut self) {
+        (self.previous, self.drawn) = (None, None);
+        self.shown.view.drop_boxes();
+    }
+
     /// The visible part of the page as it is now, for drawing it elsewhere with
     /// a [`Self::rasterizer`]. Counts as drawing it.
     pub fn scene(&mut self, scale: f32) -> Scene {
