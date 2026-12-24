@@ -406,7 +406,8 @@ impl Builder<'_, '_> {
             let is_live = element.attr("aria-live").is_some();
             // An icon that nobody named tells nothing.
             let is_icon = element.namespace == Namespace::Svg && element.attr("role").is_none();
-            let is_plain = role.is_plain() || is_icon && name.is_empty() && &*element.name == "svg";
+            let is_plain =
+                role.is_plain() && name.is_empty() || is_icon && name.is_empty() && &*element.name == "svg";
             is_there = !is_plain || is_focusable || is_live || states.has(State::Editable);
         }
         let is_leaf = if is_there { role.is_leaf() } else { around.is_leaf };

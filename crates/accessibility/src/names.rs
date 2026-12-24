@@ -27,6 +27,8 @@ pub(crate) struct Walk {
     /// Whether this is in something hidden that an attribute asks for.
     sees_hidden: bool,
     depth: usize,
+    /// The buttons that something has for itself, which have their own names.
+    actions: HashSet<NodeId>,
 }
 
 /// The text with single spaces only, and none around it.
@@ -47,10 +49,13 @@ impl Reader<'_> {
             let around = self.source.document.flat_parent(node);
             return around.map(|around| flat(&self.written(node, around))).unwrap_or_default();
         }
-        if self.role(node).naming() == Naming::Never {
+        if self.role(node) == Role::None {
             return String::new();
         }
-        flat(&self.read(node, Way::Start, &mut Walk::default()))
+        // ARIA forbids authors to name some things, but who does so wants it
+        // heard, and tests expect that.
+        let actions = self.linked(node, "aria-actions").into_iter().collect();
+        flat(&self.read(node, Way::Start, &mut Walk { actions, ..Walk::default() }))
     }
 
     /// What the elements say that an attribute names.
@@ -79,7 +84,8 @@ impl Reader<'_> {
     pub(crate) fn read(&self, node: NodeId, way: Way, walk: &mut Walk) -> String {
         let Some(element) = self.element(node) else { return String::new() };
         let is_code = ["script", "style", "template"].iter().any(|name| element.name == *name);
-        if is_code || walk.depth > MAX_DEPTH || (way != Way::Start && !walk.seen.insert(node)) {
+        let is_action = way != Way::Start && walk.actions.contains(&node);
+        if is_code || is_action || walk.depth > MAX_DEPTH || (way != Way::Start && !walk.seen.insert(node)) {
             return String::new();
         }
         walk.depth += 1;
@@ -117,10 +123,19 @@ impl Reader<'_> {
             return value;
         }
         let native = self.native_name(node, element, walk);
-        if let Some(text) = native.filter(|text| !is_blank(text) || role == Role::None) {
+        // Authors say with an empty text that there is nothing to tell.
+        let is_silent = role == Role::None
+            || element.attr("alt").is_some_and(str::is_empty)
+                && (element.is_html("area") || element.is_html("input") && element.input_type() == "image");
+        if let Some(text) = native.filter(|text| !is_blank(text) || is_silent) {
             return text;
         }
+        // What is in the cells of a table is read anyway.
+        let is_cell = ["td", "th", "tr"].iter().any(|name| element.is_html(name));
         let text = match role.naming() {
+            Naming::Content if way == Way::Start && is_cell && element.attr("role").is_none() => {
+                String::new()
+            }
             Naming::Content => self.content(node, true, walk),
             _ if way != Way::Start => self.content(node, true, walk),
             Naming::Heading => self.heading(node, walk).unwrap_or_default(),
@@ -161,7 +176,6 @@ impl Reader<'_> {
             }
             "fieldset" => part("legend"),
             "table" => part("caption"),
-            "details" => part("summary"),
             "optgroup" => {
                 let first = self.source.document.children(node).find(|child| self.element(*child).is_some());
                 let legend =
@@ -319,7 +333,10 @@ impl Reader<'_> {
             Part::Before => parts.before.as_deref(),
             Part::After => parts.after.as_deref(),
         });
-        let is_apart = own.is_some_and(|own| part != Part::Marker && !is_inline(own.display));
+        // Words that are only for the ear have nothing to do with those beside
+        // them.
+        let is_other = own.and_then(|own| own.generated.content.as_deref()?.alternative.as_ref()).is_some();
+        let is_apart = is_other || own.is_some_and(|own| part != Part::Marker && !is_inline(own.display));
         if own.is_some_and(|own| !own.visible) {
             return;
         }

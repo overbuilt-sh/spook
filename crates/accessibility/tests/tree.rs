@@ -211,3 +211,21 @@ fn what_is_live_is_there_although_it_is_plain() {
         tree.children(root).filter_map(|node| Some(node.details.as_ref()?.live.clone())).collect();
     assert_eq!(live, ["polite"]);
 }
+
+#[test]
+fn names_leave_out_what_has_its_own() {
+    let actions =
+        "<div role=menuitem id=t aria-actions=a>Save <span><button id=a>Edit</button> now</span></div>";
+    assert_eq!(name(actions), "Save now");
+    assert_eq!(name("<details id=t><summary>a</summary></details>"), "");
+    assert_eq!(name("<table><tr><td id=t title=a>b</table>"), "a");
+    assert_eq!(name("<div hidden><i id=o>b</i></div><button id=t aria-owns=o>a</button>"), "a");
+}
+
+#[test]
+fn authors_can_name_anything() {
+    assert_eq!(name("<b id=t aria-label=a>b</b>"), "a");
+    assert_eq!(name("<b id=t>b</b>"), "");
+    assert_eq!(name("<input type=image id=t alt='' title=a>"), "");
+    assert_eq!(about("#t::before { content: 'x' / 'one' }", "<button id=t>two</button>").1, "one two");
+}

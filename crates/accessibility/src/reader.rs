@@ -225,7 +225,10 @@ impl<'a> Reader<'a> {
                         found.owners.get(node).copied().or_else(|| document.flat_parent(*node))
                     };
                     let is_around = std::iter::successors(Some(owner), around).any(|around| around == node);
-                    if !is_around && !found.owners.contains_key(&node) && !self.has_no_box(node) {
+                    // Something stays hidden wherever it is said to be.
+                    let mut before = document.flat_ancestors(node).filter(|n| self.element(*n).is_some());
+                    let is_hidden = before.any(|around| self.has_no_box(around));
+                    if !is_around && !found.owners.contains_key(&node) && !is_hidden {
                         found.owners.insert(node, owner);
                         found.owned.entry(owner).or_default().push(node);
                     }
