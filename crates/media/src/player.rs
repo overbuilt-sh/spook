@@ -1095,19 +1095,38 @@ struct Seeing {
     decoder: Option<(Arc<Track>, Box<dyn Pictures>)>,
 }
 
+/// A picture that is decoded, but may have to wait for others that are shown
+/// before it.
+struct Decoded {
+    time: Nanos,
+    end: Nanos,
+    size: [u32; 2],
+    picture: Arc<Picture>,
+}
+
+/// Where pictures are to be shown from.
+struct Aim {
+    jumps: Option<u64>,
+    target: Nanos,
+    /// Until when there were pictures before others came in place of them.
+    after: Nanos,
+    shown_at: Nanos,
+    waiting: Vec<Decoded>,
+    /// The last picture, in case nothing comes after it.
+    newest: Option<([u32; 2], Arc<Picture>)>,
+}
+
 impl Seeing {
     fn run(mut self) {
-        let mut jumps = None;
+        let mut aim =
+            Aim { jumps: None, target: 0, after: Nanos::MIN, shown_at: 0, waiting: Vec::new(), newest: None };
         // What was decoded last: its place in the order, and its time.
         let mut last: Option<(Nanos, Nanos)> = None;
         let mut run = 0;
-        // Until when there were pictures before others came in place of them, and
-        // the frame at which that was noticed.
-        let (mut after, mut noticed) = (Nanos::MIN, None);
-        let mut target = 0;
-        // The last picture, in case nothing comes after it.
-        let mut newest: Option<([u32; 2], Arc<Picture>)> = None;
-        let mut shown_at = 0;
+        // The frame at which others were noticed that came in place of them.
+        let mut noticed = None;
+        // When the frame is that decoding started with.
+        let mut start = Nanos::MIN;
         loop {
             let mut state = lock(&self.shared.state);
             if state.is_gone || state.has_failed {
@@ -1130,17 +1149,21 @@ impl Seeing {
             let version = state.version;
             let Some(lane) = state.pictures.as_ref().filter(|_| state.is_watched) else {
                 // Where it goes on is not known yet.
-                jumps = None;
+                aim.jumps = None;
                 drop(state);
                 self.shared.wait(version, IDLE);
                 continue;
             };
-            if jumps != Some(state.jumps) {
-                jumps = Some(state.jumps);
-                (last, newest) = (None, None);
-                (after, noticed) = (Nanos::MIN, None);
-                target = time;
-                shown_at = time;
+            if aim.jumps != Some(state.jumps) {
+                (last, noticed) = (None, None);
+                aim = Aim {
+                    jumps: Some(state.jumps),
+                    target: time,
+                    after: Nanos::MIN,
+                    shown_at: time,
+                    waiting: Vec::new(),
+                    newest: None,
+                };
                 lock(&self.shared.shown).later.clear();
             }
             let shown = lock(&self.shared.shown);
@@ -1162,17 +1185,22 @@ impl Seeing {
                 }
                 None => {
                     let end = lane.buffer.end();
-                    let is_after = state.is_complete && target >= end;
+                    let is_after = state.is_complete && aim.target >= end;
                     let first = lane.first(state.is_file).map_or(Nanos::MIN, |[start, _]| start);
-                    let at = if is_after { end - 1 } else { target };
+                    let at = if is_after { end - 1 } else { aim.target };
                     lane.buffer.key_before(at.max(first))
                 }
             };
             let Some(frame) = next.cloned() else {
                 let is_last = state.is_complete && !state.has_picture;
+                let is_file = state.is_file;
                 drop(state);
-                if let Some((size, picture)) = newest.take().filter(|_| is_last) {
-                    self.show(picture, size, jumps);
+                if !aim.waiting.is_empty() {
+                    self.release(&mut aim, Nanos::MAX, is_file);
+                    continue;
+                }
+                if let Some((size, picture)) = aim.newest.take().filter(|_| is_last) {
+                    self.show(picture, size, aim.jumps);
                     continue;
                 }
                 self.shared.wait(version, IDLE);
@@ -1184,49 +1212,71 @@ impl Seeing {
                 && noticed.replace(frame.order) != Some(frame.order)
             {
                 // Decoding has to start with the new ones.
-                (last, after, target) = (None, after.max(time), frame.time);
+                (last, aim.after, aim.target) = (None, aim.after.max(time), frame.time);
                 continue;
             }
+            let goes_on = last.is_some_and(|(order, at)| {
+                frame.run == run && lane.buffer.after(order, at).is_some_and(|next| next.order == frame.order)
+            });
+            if !goes_on {
+                start = frame.time;
+            }
             run = frame.run;
-            let (has_picture, is_file) = (state.has_picture, state.is_file);
+            let is_file = state.is_file;
             drop(state);
             last = Some((frame.order, frame.time));
+            if frame.time < start {
+                // It needs frames from before the one that decoding started with.
+                continue;
+            }
             let pictures = match self.decode(&frame) {
                 Ok(pictures) => pictures,
                 Err(error) => return self.shared.fail(Failure::Decode(error)),
             };
-            let end = frame.time.saturating_add(frame.duration.max(1));
             let size = match frame.track.kind {
                 Use::Pictures(look) => look.shown,
                 _ => [0; 2],
             };
-            for picture in pictures {
-                if frame.time <= after {
-                    continue;
-                }
-                lock(&self.shared.shown).total += 1;
-                if !has_picture {
-                    // The first one is there from the start, even if it begins later.
-                    if end > target || is_file && target <= 0 {
-                        self.show(picture, size, jumps);
-                    } else {
-                        newest = Some((size, picture));
-                    }
-                    continue;
-                }
-                let state = lock(&self.shared.state);
-                if jumps != Some(state.jumps) {
-                    break;
-                }
-                let now = self.shared.clock.now(Instant::now());
-                let mut shown = lock(&self.shared.shown);
-                if end < now && now - shown_at < PATIENCE {
-                    shown.dropped += 1;
-                    continue;
-                }
-                shown_at = frame.time.max(now);
-                shown.later.push_back((frame.time, size, picture));
+            let (time, end) = (frame.time, frame.time.saturating_add(frame.duration.max(1)));
+            aim.waiting.extend(pictures.into_iter().map(|picture| Decoded { time, end, size, picture }));
+            aim.waiting.sort_by_key(|decoded| decoded.time);
+            let state = lock(&self.shared.state);
+            let next = state.pictures.as_ref().and_then(|lane| lane.buffer.earliest_after(frame.order));
+            drop(state);
+            self.release(&mut aim, next.unwrap_or(Nanos::MAX), is_file);
+        }
+    }
+
+    /// Hands on the pictures from before some time, as no other comes before them.
+    fn release(&self, aim: &mut Aim, until: Nanos, is_file: bool) {
+        let count = aim.waiting.partition_point(|decoded| decoded.time < until || until == Nanos::MAX);
+        for Decoded { time, end, size, picture } in aim.waiting.drain(..count) {
+            if time <= aim.after {
+                continue;
             }
+            lock(&self.shared.shown).total += 1;
+            let state = lock(&self.shared.state);
+            if aim.jumps != Some(state.jumps) {
+                break;
+            }
+            if !state.has_picture {
+                drop(state);
+                // The first one is there from the start, even if it begins later.
+                if end > aim.target || is_file && aim.target <= 0 {
+                    self.show(picture, size, aim.jumps);
+                } else {
+                    aim.newest = Some((size, picture));
+                }
+                continue;
+            }
+            let now = self.shared.clock.now(Instant::now());
+            let mut shown = lock(&self.shared.shown);
+            if end < now && now - aim.shown_at < PATIENCE {
+                shown.dropped += 1;
+                continue;
+            }
+            aim.shown_at = time.max(now);
+            shown.later.push_back((time, size, picture));
         }
     }
 
@@ -1248,7 +1298,10 @@ impl Seeing {
     }
 
     fn decode(&mut self, frame: &Coded) -> Result<Vec<Arc<Picture>>, Broken> {
-        let is_same = |old: &Track| old.codec == frame.track.codec && old.kind == frame.track.kind;
+        let is_same = |old: &Track| {
+            (old.codec, &old.kind, &old.private)
+                == (frame.track.codec, &frame.track.kind, &frame.track.private)
+        };
         let decoder = match self.decoder.take() {
             Some((track, decoder)) if Arc::ptr_eq(&track, &frame.track) || is_same(&track) => decoder,
             _ => guard(|| pictures(&frame.track))?,
@@ -1268,6 +1321,13 @@ mod tests {
     /// See `tests/README.md`.
     const VP9: &[u8] = include_bytes!("../tests/flash-vp9-opus.webm");
     const VP8: &[u8] = include_bytes!("../tests/flash-vp8-vorbis.webm");
+
+    /// The same, for the decoders of macOS.
+    const H264: &[u8] = include_bytes!("../tests/flash-h264-aac.mp4");
+
+    fn films() -> impl Iterator<Item = &'static [u8]> {
+        [VP9, VP8].into_iter().chain(cfg!(target_os = "macos").then_some(H264))
+    }
 
     fn player(bytes: &[u8]) -> (Player, Receiver<News>) {
         let (tell, news) = channel();
@@ -1291,7 +1351,7 @@ mod tests {
 
     #[test]
     fn sound_and_pictures_are_there_at_the_same_time() {
-        for bytes in [VP9, VP8] {
+        for bytes in films() {
             let (player, news) = player(bytes);
             let all = wait_for(&news, &News::Ready(Ready::Enough));
             assert!(all.contains(&News::Started { size: Some([64, 48]), has_sound: true }), "{all:?}");
@@ -1527,6 +1587,56 @@ mod tests {
             wait_for(&news, &News::Ended);
             assert!(lock(&player.shared.shown).total >= 18);
         }
+    }
+
+    /// The brightness of each picture tells which one it is. Many are decoded
+    /// after others that are shown later.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pictures_come_in_the_order_of_time() {
+        let (player, news) = player(include_bytes!("../tests/brighter-h264.mp4"));
+        wait_for(&news, &News::Ready(Ready::Enough));
+        let number = || {
+            let light = player.screen().picture(Instant::now()).unwrap().rgba()[0];
+            (f64::from(light) * 219.0 / 255.0 / 8.0).round() as i64
+        };
+        for at in (0..25).map(|at| at * 7 % 25) {
+            player.seek((at * 40 + 20) * SECOND / 1000);
+            wait_for(&news, &News::Seeked);
+            assert_eq!(number(), at);
+        }
+        player.seek(0);
+        wait_for(&news, &News::Seeked);
+        player.play();
+        let (mut seen, start) = (vec![0], Instant::now());
+        while start.elapsed() < Duration::from_millis(900) {
+            let now = number();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(seen.is_sorted() && seen.len() > 12, "{seen:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn speakers_are_not_mixed_up() {
+        let mut out = Vec::new();
+        let mut decoder = None;
+        crate::Reader::default()
+            .push(include_bytes!("../tests/left-of-six-aac.mp4"), &mut |event| {
+                if let Event::Frame(frame) = event {
+                    let decoder = decoder.get_or_insert_with(|| sounds(&frame.track).unwrap());
+                    decoder.decode(&frame.data, &mut out).unwrap();
+                    assert_eq!(decoder.shape(), (48_000, 6));
+                }
+            })
+            .unwrap();
+        // Half a second, and what the encoder adds.
+        assert!((24_000..28_000).contains(&(out.len() / 6)), "{}", out.len());
+        let power = |at: usize| out.iter().skip(at).step_by(6).map(|value| value * value).sum::<f32>();
+        assert!((1..6).all(|at| power(0) > 100.0 * power(at)), "{:?}", [0, 1, 2, 3, 4, 5].map(power));
     }
 
     #[test]

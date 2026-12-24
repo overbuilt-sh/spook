@@ -1,6 +1,10 @@
 //! The decoders, each behind the same few functions, so that they can be
 //! replaced.
 
+#[cfg(target_os = "macos")]
+use crate::mpeg::{Splitter, aac};
+#[cfg(target_os = "macos")]
+use crate::system::{Film, Lost, Voice};
 use crate::{Broken, Codec, Colors, Look, Picture, Plane, Track, Use};
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
 use lewton::header::{IdentHeader, SetupHeader, read_header_ident, read_header_setup};
@@ -32,6 +36,8 @@ pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
     match track.codec {
         Codec::Vp8 => Ok(Box::new(Vp8 { decoder: Default::default(), look })),
         Codec::Vp9 => Ok(Box::new(Vp9 { look, ..Vp9::default() })),
+        #[cfg(target_os = "macos")]
+        Codec::H264 => Ok(Box::new(H264::new(&track.private)?)),
         _ => Err(Broken("no decoder knows these pictures")),
     }
 }
@@ -41,7 +47,96 @@ pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
     match track.codec {
         Codec::Opus => Ok(Box::new(Opus::new(&track.private, channels)?)),
         Codec::Vorbis => Ok(Box::new(Vorbis::new(&track.private)?)),
+        #[cfg(target_os = "macos")]
+        Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
         _ => Err(Broken("no decoder knows this sound")),
+    }
+}
+
+/// H.264, which macOS decodes.
+#[cfg(target_os = "macos")]
+struct H264 {
+    splitter: Splitter,
+    /// The decoder and what it was made for, from the first frame on.
+    film: Option<(crate::mpeg::Parameters, Film)>,
+    /// How many frames in a row had no picture.
+    lost: usize,
+}
+
+/// How many frames can be lost until a film is broken. After sleep, all are up to
+/// the next one that decoding can start with.
+#[cfg(target_os = "macos")]
+const MAX_LOST: usize = 600;
+
+#[cfg(target_os = "macos")]
+impl H264 {
+    fn new(config: &[u8]) -> Result<Self, Broken> {
+        Ok(Self { splitter: Splitter::new(config)?, film: None, lost: 0 })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Pictures for H264 {
+    fn decode(&mut self, data: &[u8]) -> Result<Vec<Arc<Picture>>, Broken> {
+        const WRONG: Broken = Broken("a frame of H.264 is broken");
+        let slices = self.splitter.split(data)?;
+        let parameters = &self.splitter.parameters;
+        let sequence = parameters.sequence()?;
+        self.film.take_if(|(known, _)| known != parameters);
+        if slices.data.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Twice, as the decoder can be gone at the frame that brings it back.
+        for _ in 0..2 {
+            let film = match &mut self.film {
+                Some((_, film)) => film,
+                // It was lost, and only goes on where decoding can start.
+                None if self.lost > 0 && !slices.is_key => break,
+                None => &mut self.film.insert((parameters.clone(), Film::new(parameters)?)).1,
+            };
+            match film.decode(&slices.data) {
+                Ok(picture) => {
+                    self.lost = 0;
+                    return Ok(vec![Picture { colors: sequence.colors, ..picture }.into()]);
+                }
+                Err(Lost::Frame) => return Err(WRONG),
+                Err(Lost::Decoder) => (self.film, self.lost) = (None, self.lost.max(1)),
+            }
+        }
+        self.lost += 1;
+        if self.lost > MAX_LOST { Err(WRONG) } else { Ok(Vec::new()) }
+    }
+}
+
+/// AAC, which macOS decodes.
+#[cfg(target_os = "macos")]
+struct Aac {
+    voice: Voice,
+    shape: (u32, usize),
+}
+
+#[cfg(target_os = "macos")]
+impl Aac {
+    fn new(config: &[u8]) -> Result<Self, Broken> {
+        let aac = aac(config)?;
+        Ok(Self { voice: Voice::new(&aac, config)?, shape: (aac.rate, aac.channels as usize) })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Sounds for Aac {
+    fn shape(&self) -> (u32, usize) {
+        self.shape
+    }
+
+    fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<(), Broken> {
+        let start = out.len();
+        self.voice.decode(data, out)?;
+        if self.shape.1 > 2 {
+            // AAC has the speaker in the middle first, and we the left one.
+            out[start..].chunks_exact_mut(self.shape.1).for_each(|moment| moment.swap(0, 1));
+        }
+        Ok(())
     }
 }
 

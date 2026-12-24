@@ -892,7 +892,7 @@ fn read_descriptor(bytes: &[u8]) -> Result<(Codec, &[u8]), Broken> {
     let kind = config.byte()?;
     config.take(12)?;
     match kind {
-        0x40 => Ok((Codec::Aac, part(&mut config, 5)?.0)),
+        0x40 | 0x67 => Ok((Codec::Aac, part(&mut config, 5)?.0)),
         _ => Ok((Codec::Unknown, &[])),
     }
 }
