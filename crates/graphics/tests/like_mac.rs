@@ -23,9 +23,9 @@ const SAMPLES: [(&str, f32, f32, &str); 21] = [
     ("system", 30.0, 1.0, WORDS),
     ("system", 34.0, 0.0, WORDS),
     ("system", 80.0, 0.0, WORDS),
-    ("system", 16.0, 0.0, "🍪"),
-    ("system", 20.0, 0.0, "🍪"),
-    ("system", 32.0, 0.0, "🍪"),
+    ("Helvetica", 16.0, 0.0, "🍪"),
+    ("Helvetica", 20.0, 0.0, "🍪"),
+    ("Helvetica", 32.0, 0.0, "🍪"),
     ("system", 32.0, 0.0, "مرحبا بكم في المتصفح"),
     ("system", 32.0, 0.0, "שלום לכולם"),
     ("Helvetica", 24.0, 0.0, WORDS),
@@ -101,8 +101,8 @@ fn text_looks_as_the_system_draws_it() {
         let [width, covered] = drawn(&fonts, &usual, light, text);
         let [_, plain] = drawn(&fonts, &thin, light, text);
         write!(table, "{family} {size} {light} {text}:").unwrap();
-        // Pictures are made smaller in different ways.
-        let most = if text == "🍪" { 0.08 } else { 0.04 };
+        // Pictures are made smaller in different ways, and the letters differ a little between versions of macOS.
+        let most = if text == "🍪" { 0.08 } else { 0.06 };
         for (ours, theirs, most) in
             [(width, theirs[0], 0.01), (covered, theirs[1], most), (plain, theirs[2], most)]
         {

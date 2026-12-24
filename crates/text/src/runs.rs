@@ -339,7 +339,13 @@ mod tests {
             let is_seen = |glyph: &Glyph| !text[glyph.start as usize..].starts_with(' ');
             let runs = shaped.runs.iter().filter(|run| run.glyphs.iter().any(is_seen));
             let found: Vec<_> = runs.map(|run| family(&fonts, run.face)).collect();
-            let is_wanted = wanted.is_empty() || found.iter().all(|name| name == wanted);
+            // What macOS 15 has instead.
+            let older = match wanted {
+                "Kefa III" => "Kefa",
+                "Zapf Dingbats" => "Hiragino Sans",
+                _ => wanted,
+            };
+            let is_wanted = wanted.is_empty() || found.iter().all(|name| name == wanted || name == older);
             // Some of the letters of these join into one.
             let joins = !matches!(tag, "hi" | "bn" | "te" | "ml") || glyphs().count() < text.chars().count();
             // Few fonts are sure to be there on Linux.

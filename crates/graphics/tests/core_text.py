@@ -56,19 +56,23 @@ def string(value):
     return new_string(None, value.encode(), UTF8)
 
 
-def covered(line, width, size, light, is_smooth):
-    """The color is as far from the background as it can be."""
+def covered(line, width, size, light, is_smooth, has_colors):
+    """The color of letters is as far from the background as it can be. Pictures have colors of their own, so there is
+    no background for them."""
     behind = 0.0 if light > 0.5 else 1.0
     columns, rows = int(width) + 20, int(size * 2) + 20
     pixels = (ctypes.c_ubyte * (columns * rows * 4))()
     # Blue comes first and then the rest, as on screens.
     context = new_bitmap(pixels, columns, rows, 8, columns * 4, new_colors(), 2 | 2 << 12)
-    set_fill(context, behind, behind, behind, 1.0)
-    fill(context, Rect(0, 0, columns, rows))
+    if not has_colors:
+        set_fill(context, behind, behind, behind, 1.0)
+        fill(context, Rect(0, 0, columns, rows))
     smooth(context, is_smooth)
     set_fill(context, light, light, light, 1.0)
     place(context, 10, 10 + int(size / 2))
     draw(line, context)
+    if has_colors:
+        return sum(pixels[3::4]) / 255
     return sum(value / 255 - behind for value in pixels[1::4]) / (light - behind)
 
 
@@ -85,4 +89,4 @@ for request in sys.stdin.read().splitlines():
     style = new_map(None, (c_void_p * count)(*keys), (c_void_p * count)(*values), count, *callbacks)
     line = new_line(new_styled(None, string(words), style))
     width = width_of(line, None, None, None)
-    print(width, *(covered(line, width, size, light, is_smooth) for is_smooth in (True, False)))
+    print(width, *(covered(line, width, size, light, is_smooth, words == "🍪") for is_smooth in (True, False)))
