@@ -464,13 +464,25 @@ impl Styles {
     }
 
     /// How selected text in an element looks if the page says so: the color
-    /// behind it and its own.
-    pub fn selection(&self, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
+    /// behind it and its own. What an element does not say is as around it.
+    pub fn selection(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[Color; 2]> {
         let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
-        let entry = self.map.entry(node)?;
         let top = self.top.and_then(|top| self.map.get(&top));
-        let how = (viewport, &self.substitutions, units);
-        engine.selection(&entry.matches, &entry.style, top.map(|top| &**top), how)
+        let mut found = [None; 2];
+        for node in document.flat_ancestors(node) {
+            let Some(entry) = self.map.entry(node) else { continue };
+            let how = (viewport, &self.substitutions, units);
+            let own = engine.selection(&entry.matches, &entry.style, top.map(|top| &**top), how);
+            found = [found[0].or(own[0]), found[1].or(own[1])];
+            if found.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        if found == [None; 2] {
+            return None;
+        }
+        let own = self.map.get(&node)?.color;
+        Some([found[0].unwrap_or(Color::TRANSPARENT), found[1].unwrap_or(own)])
     }
 
     /// Sets what animates an element. The next update takes that in.

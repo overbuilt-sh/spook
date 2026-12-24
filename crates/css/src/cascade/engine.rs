@@ -720,14 +720,14 @@ impl StyleEngine {
     }
 
     /// What `::selection` says about an element with this style: the color
-    /// behind text and that of text. Nothing if no rule sets any.
+    /// behind text and that of text, if rules set them.
     pub(super) fn selection(
         &self,
         matches: &Matches,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
         (viewport, substitutions, units): (Viewport, &Substitutions, FontUnits),
-    ) -> Option<[Color; 2]> {
+    ) -> [Option<Color>; 2] {
         let mut matched = Vec::new();
         for rule in &matches.parts {
             let subject = &self.rules[rule.0 as usize].selector.subject;
@@ -740,12 +740,13 @@ impl StyleEngine {
             let last = declarations.iter().rev().find(|d| d.property == property);
             last.is_some_and(|d| d.value != Value::Revert)
         };
-        if !is_set(Longhand::Color) && !is_set(Longhand::BackgroundColor) {
-            return None;
+        let (has_ink, has_background) = (is_set(Longhand::Color), is_set(Longhand::BackgroundColor));
+        if !has_ink && !has_background {
+            return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
         let own = ComputedStyle::compute(&declarations, style, root, viewport, substitutions, units, None);
-        Some([own.background_color, own.color])
+        [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }
 
     fn declarations<'a>(&'a self, (index, depth, near): Match, out: &mut Vec<(Key, &'a Declaration)>) {

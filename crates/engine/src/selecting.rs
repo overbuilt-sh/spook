@@ -301,11 +301,44 @@ enum Visit {
     Text(NodeId, Range<usize>),
 }
 
+/// The first node in an element: that of its shadow tree, if it has one.
+fn first_inside(document: &Document, node: NodeId) -> Option<NodeId> {
+    let shadow = document.shadow_root(node).and_then(|root| document.first_child(root));
+    shadow.or_else(|| document.first_child(node))
+}
+
+/// The next node that is not in this one. Says which elements end before it.
+fn next_after(document: &Document, mut node: NodeId, leave: &mut dyn FnMut(NodeId)) -> Option<NodeId> {
+    loop {
+        if let Some(next) = document.next_sibling(node) {
+            return Some(next);
+        }
+        let parent = document.parent(node).unwrap_or(node);
+        node = match document.host(parent) {
+            // What is in the host itself comes after its shadow tree.
+            Some(host) => match document.first_child(host) {
+                Some(first) => return Some(first),
+                None => host,
+            },
+            None if parent == node => return None,
+            None => parent,
+        };
+        leave(node);
+    }
+}
+
 /// Goes through everything between two places, in the order of the tree.
 /// Shadow trees come before what else is in their hosts.
 fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(Visit)) {
     let after = |(node, offset): Point| {
-        document.children(node).nth(offset as usize).or_else(|| document.next_outside(node))
+        if offset == 0 {
+            return first_inside(document, node).or_else(|| next_after(document, node, &mut |_| {}));
+        }
+        let child = document.children(node).nth(offset as usize);
+        child.or_else(|| match document.host(node) {
+            Some(host) => document.first_child(host).or_else(|| next_after(document, host, &mut |_| {})),
+            None => next_after(document, node, &mut |_| {}),
+        })
     };
     let length = |node: NodeId| document.text(node).map(str::len);
     let place = |(node, offset): Point| document.text(node).map(|text| byte(text, offset));
@@ -328,20 +361,11 @@ fn visit(document: &Document, start: Point, end: Point, visitor: &mut dyn FnMut(
         if last == Some(node) {
             return;
         }
-        if let Some(root) = document.shadow_root(node) {
-            let count = document.children(root).count() as u32;
-            visit(document, (root, 0), (root, count), visitor);
-        }
-        let next = document.first_child(node).or_else(|| {
-            loop {
-                if length(node).is_none() {
-                    visitor(Visit::Leave(node));
-                }
-                match document.next_sibling(node) {
-                    Some(next) => return Some(next),
-                    None => node = document.parent(node)?,
-                }
+        let next = first_inside(document, node).or_else(|| {
+            if length(node).is_none() {
+                visitor(Visit::Leave(node));
             }
+            next_after(document, node, &mut |node| visitor(Visit::Leave(node)))
         });
         match next.filter(|next| Some(*next) != stop) {
             Some(next) => node = next,
@@ -688,7 +712,7 @@ impl View {
                 }
                 let (background, ink) = *colors.entry(run.element).or_insert_with(|| {
                     let units = |font: &_, unit| self.fonts.unit(font, unit);
-                    let own = run.element.and_then(|node| styles.selection(node, &units));
+                    let own = run.element.and_then(|node| styles.selection(document, node, &units));
                     own.map_or((SELECTION, None), |[behind, ink]| (behind, Some(ink)))
                 });
                 let ink = ink.filter(|ink| *ink != run.style.color);

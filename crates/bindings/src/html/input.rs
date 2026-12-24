@@ -527,11 +527,17 @@ fn select_with_key(cx: &mut Cx, key: &Key) -> bool {
         _ => return false,
     };
     let Some((anchor, focus)) = range::ends_of(cx, document) else { return false };
-    if anchor == focus && !may_select(cx, anchor.0) {
-        return true;
-    }
     // Known gap: left is the way back also where text runs the other way.
-    if let Some(to) = window.view.text_step(focus, step, forward) {
+    let to = window.view.text_step(focus, step, forward).filter(|to| {
+        // Text that can be changed is not left.
+        let tree = cx.world.document.borrow();
+        *to != focus
+            && (!super::elements::is_editable(&tree, focus.0) || super::elements::is_editable(&tree, to.0))
+    });
+    if let Some(to) = to {
+        if anchor == focus && !may_select(cx, anchor.0) {
+            return true;
+        }
         select_text(cx, document, anchor, to);
         window.view.reveal_text(to);
     }

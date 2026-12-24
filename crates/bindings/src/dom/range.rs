@@ -381,6 +381,41 @@ pub fn compare(document: &Document, a: Point, b: Point) -> Ordering {
     document.compare(a.0, b.0)
 }
 
+/// The same for points that can be in different shadow trees. A shadow tree is
+/// after the start of its host, and before what else is in that.
+pub fn compare_composed(document: &Document, a: Point, b: Point) -> Ordering {
+    let hosts = |(node, _): Point| {
+        std::iter::successors(Some(node), |node| document.host(document.root_of(*node))).collect::<Vec<_>>()
+    };
+    let (above_a, above_b) = (hosts(a), hosts(b));
+    for (i, x) in above_a.iter().enumerate() {
+        let root = document.root_of(*x);
+        let Some(k) = above_b.iter().position(|y| document.root_of(*y) == root) else { continue };
+        let y = above_b[k];
+        return match (i, k) {
+            (0, 0) => compare(document, a, b),
+            (0, _) if a.0 == y => {
+                if a.1 == 0 {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            (_, 0) if b.0 == *x => {
+                if b.1 == 0 {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (0, _) => compare(document, a, (y, 0)),
+            (_, 0) => compare(document, (*x, 0), b),
+            _ => compare(document, (*x, 0), (y, 0)),
+        };
+    }
+    document.compare(a.0, b.0)
+}
+
 fn set_start(cx: &mut Cx, point: Point) -> JsResult {
     let range = this(cx)?;
     let document = cx.world.document.borrow();
@@ -787,8 +822,7 @@ pub fn select(cx: &mut Cx, anchor: Point, focus: Point) -> JsResult {
         let document = cx.world.document.borrow();
         (
             document.shadow_including_root(focus.0) == selection.document,
-            document.root_of(anchor.0) == document.root_of(focus.0)
-                && compare(&document, focus, anchor) == Ordering::Less,
+            compare_composed(&document, focus, anchor) == Ordering::Less,
         )
     };
     if inside {
@@ -853,6 +887,17 @@ fn modify(cx: &mut Cx) -> JsResult {
     let (Some(anchor), Some(focus)) = (end_point(cx, false)?, end_point(cx, true)?) else {
         return Ok(Value::Undefined);
     };
+    {
+        // While text is changed, only that counts.
+        let document = cx.world.document.borrow();
+        let focused = document
+            .interaction()
+            .focused
+            .filter(|node| crate::html::elements::is_editable(&document, *node));
+        if focused.is_some_and(|host| !document.is_inclusive_descendant(focus.0, host)) {
+            return Ok(Value::Undefined);
+        }
+    }
     let Some(to) = cx.view_of(focus.0).text_step(focus, step, forward) else { return Ok(Value::Undefined) };
     match how.as_str() {
         "extend" => select(cx, anchor, to),

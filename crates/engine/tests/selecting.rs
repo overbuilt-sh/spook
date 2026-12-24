@@ -300,6 +300,38 @@ fn the_mouse_shows_where_text_is() {
     assert_eq!(page.cursor_at(20.0, 75.0), MouseCursor::Help);
 }
 
+#[test]
+fn scripts_select_across_shadow_trees() {
+    let page = |ends: &str| {
+        let mut page = load(
+            "<p>one</p><div id=a></div><p id=m>two</p><div id=b><i>unseen</i></div><p>three</p><script>\
+             ra = a.attachShadow({mode: 'open'}); ra.innerHTML = '<p>inner</p>';\
+             rb = b.attachShadow({mode: 'open'}); rb.innerHTML = '<p>other</p>'</script>",
+        );
+        page.evaluate(&format!("getSelection().setBaseAndExtent({ends})")).unwrap();
+        drawn(&mut page);
+        selected(&page).split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let inner = "ra.firstChild.firstChild, 2";
+    let other = "rb.firstChild.firstChild, 2";
+    assert_eq!(page(&format!("{inner}, {other}")), "ner two ot");
+    assert_eq!(page(&format!("{other}, {inner}")), "ner two ot");
+    assert_eq!(page(&format!("document, 0, {inner}")), "one in");
+    assert_eq!(page(&format!("{other}, m.firstChild, 1")), "wo ot");
+    assert_eq!(page(&format!("a, 0, {inner}")), "in");
+    assert_eq!(page("m, 0, rb, 1"), "two other");
+}
+
+#[test]
+fn colors_of_selected_text_come_from_around_it() {
+    let mut page = load(
+        "<style>div::selection{background:#0f0} b::selection{color:#f00}</style><div><p>&nbsp;<b>███</b></p></div>",
+    );
+    page.evaluate("getSelection().selectAllChildren(document.body)").unwrap();
+    assert_eq!(pixel(&mut page, 6, 15), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut page, 30, 15), [255, 0, 0, 255]);
+}
+
 /// Says how long it takes to draw another selection in a long page.
 #[test]
 #[ignore = "only measures"]

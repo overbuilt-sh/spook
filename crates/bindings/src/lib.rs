@@ -29,7 +29,7 @@ mod world;
 
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
-pub use dom::range::{LiveRange, Point, compare as compare_points};
+pub use dom::range::{LiveRange, Point, compare_composed as compare_points};
 pub use embedder::FontState;
 pub use embedder::{
     Alignment, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource,
