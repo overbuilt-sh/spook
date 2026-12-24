@@ -39,6 +39,11 @@ fn number(names: &mut FastMap<Box<str>, Name>, count: &mut Name, name: &str) -> 
 }
 
 impl Names {
+    /// How many there are.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
     pub fn attribute(&self, name: &str) -> Option<Name> {
         self.attributes.get(&*lower(name)).copied()
     }

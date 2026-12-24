@@ -4,6 +4,7 @@ use crate::loader::resolve;
 use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
+use spook_css::font::FontFace;
 use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
@@ -198,7 +199,7 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
 }
 
 /// The style sheets that are part of a document itself.
-pub fn inline(document: &Document) -> Vec<Stylesheet> {
+pub fn inline(document: &Document) -> Vec<Rc<Stylesheet>> {
     let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
         let Content::Inline(css) = source.content else { return None };
         Some(wrap(
@@ -206,7 +207,7 @@ pub fn inline(document: &Document) -> Vec<Stylesheet> {
             &[media_rule(&source.media)],
         ))
     });
-    texts.flatten().map(|text| parse_stylesheet(&text.css)).collect()
+    texts.flatten().map(|text| parse_stylesheet(&text.css).into()).collect()
 }
 
 /// Loads all style sheets of a document at once.
@@ -249,7 +250,7 @@ pub fn is_external(element: &spook_dom::Element) -> bool {
 
 enum State {
     Loading(Receiver<Option<Loaded>>),
-    Ready(Rc<[Stylesheet]>, Option<Main>),
+    Ready(Rc<[Rc<Stylesheet>]>, Option<Main>),
     Failed,
 }
 
@@ -266,7 +267,7 @@ struct Sheet {
 
 impl Sheet {
     /// What applies, if it is there.
-    fn rules(&self) -> Option<Rc<[Stylesheet]>> {
+    fn rules(&self) -> Option<Rc<[Rc<Stylesheet>]>> {
         let State::Ready(rules, _) = &self.state else { return None };
         match &self.script {
             Some(script) if script.is_changed() => Some(script.parsed()),
@@ -276,7 +277,7 @@ impl Sheet {
 }
 
 /// The shadow root that a sheet is in, the element that it is in, and its rules.
-type Placed = (Option<NodeId>, Option<NodeId>, Rc<[Stylesheet]>);
+type Placed = (Option<NodeId>, Option<NodeId>, Rc<[Rc<Stylesheet>]>);
 
 /// The element that one is in.
 fn around(document: &Document, node: NodeId) -> Option<NodeId> {
@@ -292,6 +293,8 @@ pub struct Sheets {
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
     engine: Option<Rc<StyleEngine>>,
+    /// Whether that has all the sheets as they are now.
+    is_current: bool,
     /// Counts changes to what applies.
     pub generation: u64,
 }
@@ -322,6 +325,7 @@ impl Sheets {
             signal,
             parsed,
             engine: None,
+            is_current: false,
             generation: 0,
         }
     }
@@ -396,7 +400,7 @@ impl Sheets {
     }
 
     fn changed(&mut self) {
-        self.engine = None;
+        self.is_current = false;
         self.generation += 1;
     }
 
@@ -488,30 +492,53 @@ impl Sheets {
         self.changed();
     }
 
-    /// `root` is the document.
-    pub fn engine(&mut self, root: NodeId) -> Rc<StyleEngine> {
-        if let Some(engine) = &self.engine {
-            return engine.clone();
-        }
+    /// All sheets with their trees, in order. `root` is the document.
+    fn placed(&self, root: NodeId) -> Vec<Placed> {
         let own = self.sheets.iter().filter_map(|sheet| Some((sheet.shadow, sheet.around, sheet.rules()?)));
         // Those come after the ones of elements, in each tree.
         let adopted = self.adopted.iter().flat_map(|(tree, sheets)| {
             let shadow = Some(*tree).filter(|tree| *tree != root);
             sheets.iter().map(move |sheet| (shadow, None, sheet.parsed()))
         });
-        let all: Vec<Placed> = own.chain(adopted).collect();
-        let page = all.iter().filter(|(shadow, ..)| shadow.is_none());
-        let page = page.flat_map(|(_, owner, rules)| rules.iter().map(|rules| (rules, *owner)));
+        own.chain(adopted).collect()
+    }
+
+    /// The web fonts of the document's own sheets.
+    pub fn font_faces(&self, root: NodeId, viewport: Viewport) -> Vec<Rc<FontFace>> {
+        let page = self.placed(root).into_iter().filter(|(shadow, ..)| shadow.is_none());
+        page.flat_map(|(.., rules)| rules.to_vec())
+            .flat_map(|sheet| sheet.font_faces(viewport).cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// What matches the rules. This is cheap if nobody else has what it was
+    /// the last time.
+    pub fn engine(&mut self, root: NodeId) -> Rc<StyleEngine> {
+        if let Some(engine) = self.engine.as_ref().filter(|_| self.is_current) {
+            return engine.clone();
+        }
+        let mut page: Vec<Owned> = Vec::new();
         let mut shadows: Vec<(NodeId, Vec<Owned>)> = Vec::new();
         let mut places: HashMap<NodeId, usize> = HashMap::new();
-        for (shadow, owner, rules) in
-            all.iter().filter_map(|(shadow, own, rules)| Some(((*shadow)?, own, rules)))
+        for (shadow, owner, rules) in self.placed(root) {
+            let sheets = match shadow {
+                None => &mut page,
+                Some(shadow) => {
+                    let place = *places.entry(shadow).or_insert_with(|| {
+                        shadows.push((shadow, Vec::new()));
+                        shadows.len() - 1
+                    });
+                    &mut shadows[place].1
+                }
+            };
+            sheets.extend(rules.iter().map(|rules| (rules.clone(), owner)));
+        }
+        self.is_current = true;
+        if let Some(own) = &mut self.engine
+            && let Some(engine) = Rc::get_mut(own).filter(|engine| !engine.is_worn())
         {
-            let place = *places.entry(shadow).or_insert_with(|| {
-                shadows.push((shadow, Vec::new()));
-                shadows.len() - 1
-            });
-            shadows[place].1.extend(rules.iter().map(|rules| (rules, *owner)));
+            engine.update(page, shadows);
+            return own.clone();
         }
         let engine = Rc::new(StyleEngine::with_shadows(page, shadows));
         self.engine = Some(engine.clone());

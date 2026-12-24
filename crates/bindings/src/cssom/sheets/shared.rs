@@ -18,7 +18,7 @@ pub struct Rule {
     parent: RefCell<Weak<Rule>>,
     /// Those of a sheet are parsed one by one, so that adding one does not
     /// take longer the more there are.
-    parsed: RefCell<Option<Stylesheet>>,
+    parsed: RefCell<Option<Rc<Stylesheet>>>,
     /// The text it had, until a script changes it.
     source: RefCell<Option<String>>,
 }
@@ -100,8 +100,8 @@ pub struct ScriptSheet {
     text: RefCell<Rc<str>>,
     rules: RefCell<Option<Vec<Rc<Rule>>>>,
     /// What it imports.
-    imported: Rc<[Stylesheet]>,
-    parsed: RefCell<Option<Rc<[Stylesheet]>>>,
+    imported: Rc<[Rc<Stylesheet>]>,
+    parsed: RefCell<Option<Rc<[Rc<Stylesheet>]>>>,
     is_changed: Cell<bool>,
 }
 
@@ -113,7 +113,7 @@ impl ScriptSheet {
         base: Option<Url>,
         address: Option<Url>,
         is_readable: bool,
-        imported: Rc<[Stylesheet]>,
+        imported: Rc<[Rc<Stylesheet>]>,
     ) -> Rc<Self> {
         Rc::new(Self {
             constructor: None,
@@ -152,7 +152,7 @@ impl ScriptSheet {
     }
 
     /// The rules that apply. The same object as before if none changed.
-    pub fn parsed(&self) -> Rc<[Stylesheet]> {
+    pub fn parsed(&self) -> Rc<[Rc<Stylesheet>]> {
         let known = self.parsed.borrow().clone();
         known.unwrap_or_else(|| {
             let parsed = self.parse();
@@ -161,7 +161,7 @@ impl ScriptSheet {
         })
     }
 
-    fn parse(&self) -> Rc<[Stylesheet]> {
+    fn parse(&self) -> Rc<[Rc<Stylesheet>]> {
         if self.disabled.get() {
             return Rc::new([]);
         }
@@ -169,8 +169,8 @@ impl ScriptSheet {
         let media = media.trim();
         let absolute = |address: &str| Some(self.base.as_ref()?.join(address).ok()?.to_string());
         let parse = |text: &str| match media {
-            "" => parse_stylesheet_at(text, &absolute),
-            media => parse_stylesheet_at(&format!("@media {media} {{\n{text}\n}}"), &absolute),
+            "" => Rc::new(parse_stylesheet_at(text, &absolute)),
+            media => Rc::new(parse_stylesheet_at(&format!("@media {media} {{\n{text}\n}}"), &absolute)),
         };
         let imported = self.imported.iter().cloned();
         let rules = self.rules.borrow();

@@ -1,0 +1,293 @@
+//! Style sheets that come and go. Rules keep their numbers for as long as an
+//! engine exists, so that what is known about elements stays true.
+
+use super::{IndexedRule, Matches, Origin, Owned, Scope, StyleEngine, UNLAYERED, owner, rank};
+use crate::hash::{FastMap, FastSet};
+use crate::selectors::PseudoElement;
+use crate::syntax::Stylesheet;
+use spook_dom::NodeId;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+/// The rules of a style sheet in a tree.
+#[derive(Debug)]
+pub struct Block {
+    sheet: Rc<Stylesheet>,
+    /// The element that it is in, if that matters.
+    owner: Option<NodeId>,
+    rules: Range<usize>,
+}
+
+/// What tells a style sheet from others.
+type Mark = (*const Stylesheet, Option<NodeId>);
+
+fn mark(own: &Owned) -> Mark {
+    (Rc::as_ptr(&own.0), owner(own))
+}
+
+impl Block {
+    fn mark(&self) -> Mark {
+        (Rc::as_ptr(&self.sheet), self.owner)
+    }
+
+    fn owned(&self) -> Owned {
+        (self.sheet.clone(), self.owner)
+    }
+}
+
+/// The style sheets of one or more shadow trees.
+#[derive(Default)]
+pub struct Shadow {
+    pub scope: Scope,
+    blocks: Vec<Block>,
+}
+
+/// What came and went with the last update.
+#[derive(Default)]
+pub struct News {
+    /// The new rules of the document's own tree.
+    pub fresh: Scope,
+    /// Whether some rules no longer apply.
+    pub has_dead: bool,
+    /// Whether rules that were there have another order.
+    pub is_reordered: bool,
+    /// Whether selectors ask for names that they did not ask for.
+    pub has_names: bool,
+    pub has_keyframes: bool,
+    /// The shadow roots with other style sheets than before.
+    pub trees: Vec<NodeId>,
+}
+
+/// More rules than this that no longer apply are not worth their memory, if
+/// they are most of them.
+const MAX_DEAD: usize = 1000;
+
+impl StyleEngine {
+    /// Replaces all style sheets. Those that were there cost next to nothing.
+    pub fn update(&mut self, author: Vec<Owned>, shadows: Vec<(NodeId, Vec<Owned>)>) {
+        let known = self.rules.len();
+        let names = (self.names.count(), self.dependencies.sought.len());
+        let mut news = News::default();
+        let (blocks, gone) = self.replace(&author, &mut news.fresh);
+        news.is_reordered = self.settle(&blocks, known);
+        self.blocks = blocks;
+        news.has_dead = !gone.is_empty();
+        gone.iter().for_each(|block| self.bury(block));
+        self.shadow_trees(&shadows, &mut news);
+        self.collect(&author, &shadows, &mut news);
+        // From here on all names are known.
+        for index in known..self.rules.len() {
+            let rule = &self.rules[index];
+            self.dependencies.add(&self.names, &rule.selector);
+            let mut scope = rule.scope.as_ref();
+            while let Some(rule) = scope.filter(|rule| self.seen_scopes.insert(Rc::as_ptr(rule))) {
+                self.dependencies.scope(&self.names, rule);
+                scope = rule.outer.as_ref();
+            }
+        }
+        news.has_names = names != (self.names.count(), self.dependencies.sought.len());
+        self.news = news;
+        self.version += 1;
+    }
+
+    /// Whether it is time to start over, as most rules no longer apply.
+    pub fn is_worn(&self) -> bool {
+        self.dead > MAX_DEAD && self.dead * 2 > self.rules.len()
+    }
+
+    /// The same, made from nothing.
+    pub(in crate::cascade) fn anew(&self) -> Self {
+        let owned = |blocks: &[Block]| -> Vec<Owned> { blocks.iter().map(Block::owned).collect() };
+        let trees = self.trees.iter().map(|(root, index)| (*root, owned(&self.shadows[*index].blocks)));
+        Self::with_shadows(owned(&self.blocks), trees)
+    }
+
+    /// The blocks for these style sheets, and those that are left over.
+    fn replace(&mut self, sheets: &[Owned], fresh: &mut Scope) -> (Vec<Block>, Vec<Block>) {
+        let mut old: Vec<Option<Block>> = std::mem::take(&mut self.blocks).into_iter().map(Some).collect();
+        let mut places: Option<FastMap<Mark, Vec<usize>>> = None;
+        let mut scope = std::mem::take(&mut self.page);
+        let mut blocks = Vec::with_capacity(sheets.len());
+        let mut next = 0;
+        for own in sheets {
+            let wanted = mark(own);
+            let is_next = old.get(next).and_then(Option::as_ref).is_some_and(|block| block.mark() == wanted);
+            // Those that stay keep their order.
+            let place = if is_next {
+                Some(next)
+            } else {
+                let places = places.get_or_insert_with(|| {
+                    let mut places: FastMap<Mark, Vec<usize>> = FastMap::default();
+                    for (index, block) in old.iter().enumerate().skip(next) {
+                        if let Some(block) = block {
+                            places.entry(block.mark()).or_default().push(index);
+                        }
+                    }
+                    places
+                });
+                places.get(&wanted).and_then(|all| all.iter().find(|index| **index >= next)).copied()
+            };
+            blocks.push(match place.and_then(|place| old[place].take()) {
+                Some(block) => {
+                    next = place.map_or(next, |place| place + 1);
+                    block
+                }
+                None => {
+                    let block = self.block(own, Origin::Author, &mut scope);
+                    for index in block.rules.clone() {
+                        fresh.add(&self.names, &self.rules[index].selector.subject, index as u32);
+                    }
+                    block
+                }
+            });
+        }
+        self.page = scope;
+        (blocks, old.into_iter().flatten().collect())
+    }
+
+    /// Finds the rules for each shadow tree. Those with the same style sheets
+    /// share them.
+    fn shadow_trees(&mut self, shadows: &[(NodeId, Vec<Owned>)], news: &mut News) {
+        let mut forms = std::mem::take(&mut self.forms);
+        let (mut trees, mut used) = (FastMap::default(), FastSet::default());
+        for (root, sheets) in shadows {
+            let form: Vec<Mark> = sheets.iter().map(mark).collect();
+            let index = *forms.entry(form).or_insert_with(|| {
+                let known = self.rules.len();
+                let mut scope = Scope::default();
+                let blocks: Vec<Block> =
+                    sheets.iter().map(|own| self.block(own, Origin::Author, &mut scope)).collect();
+                self.settle(&blocks, known);
+                self.shadows.push(Shadow { scope, blocks });
+                self.shadows.len() - 1
+            });
+            used.insert(index);
+            if self.trees.remove(root) != Some(index) {
+                news.trees.push(*root);
+            }
+            trees.insert(*root, index);
+        }
+        news.trees.extend(std::mem::replace(&mut self.trees, trees).into_keys());
+        forms.retain(|_, index| {
+            let is_used = used.contains(index);
+            if !is_used {
+                let gone = std::mem::take(&mut self.shadows[*index]);
+                gone.blocks.iter().for_each(|block| self.bury(block));
+            }
+            is_used
+        });
+        self.forms = forms;
+    }
+
+    /// Gathers what is not about elements.
+    fn collect(&mut self, author: &[Owned], shadows: &[(NodeId, Vec<Owned>)], news: &mut News) {
+        self.counter_styles.clear();
+        self.font_faces.clear();
+        self.font_palettes.clear();
+        self.pages.clear();
+        let old = std::mem::take(&mut self.keyframes);
+        for (sheet, _) in author {
+            self.counter_styles.extend(sheet.counter_styles.iter().cloned());
+            self.font_faces.extend(sheet.font_faces.iter().cloned());
+            self.font_palettes.extend(sheet.font_palettes.iter().cloned());
+            self.pages.extend(sheet.pages.iter().cloned());
+            self.keyframes.extend(sheet.keyframes.iter().map(|rule| (None, rule.clone())));
+        }
+        for (root, sheets) in shadows {
+            let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
+            self.keyframes.extend(keyframes.map(|rule| (Some(*root), rule.clone())));
+        }
+        news.has_keyframes = old.len() != self.keyframes.len()
+            || old.iter().zip(&self.keyframes).any(|((from, a), (to, b))| {
+                from != to || a.name != b.name || !Rc::ptr_eq(&a.frames, &b.frames)
+            });
+    }
+
+    /// Takes in the rules of a style sheet.
+    pub(super) fn block(&mut self, own: &Owned, origin: Origin, scope: &mut Scope) -> Block {
+        let (sheet, owner) = (&own.0, owner(own));
+        let first = self.rules.len();
+        for rule in &sheet.rules {
+            let mut around = rule.scope.as_ref();
+            while let Some(rule) = around.filter(|rule| self.scopes.insert(Rc::as_ptr(rule))) {
+                self.names.scope(rule);
+                around = rule.outer.as_ref();
+            }
+            for selector in &rule.selectors.0 {
+                if selector.subject.pseudo_element == Some(PseudoElement::Other) {
+                    continue;
+                }
+                let index = self.rules.len();
+                let mut selector = selector.clone();
+                self.names.number(&mut selector);
+                scope.add(&self.names, &selector.subject, index as u32);
+                self.rules.push(IndexedRule {
+                    around: self.names.around(&selector),
+                    selector,
+                    declarations: rule.declarations.clone(),
+                    media: rule.media.clone(),
+                    scope: rule.scope.clone(),
+                    owner: owner.filter(|_| rule.scope.is_some()),
+                    origin,
+                    named_layer: rule.layer,
+                    layer: UNLAYERED,
+                    order: index,
+                    is_dead: false,
+                });
+            }
+        }
+        Block { sheet: sheet.clone(), owner, rules: first..self.rules.len() }
+    }
+
+    /// Puts the rules of a tree in order. Returns whether the first `known`
+    /// ones have another order among them than before.
+    pub(super) fn settle(&mut self, blocks: &[Block], known: usize) -> bool {
+        let has_layers = blocks.iter().any(|block| !block.sheet.layers.is_empty());
+        let mut names = Vec::new();
+        let mut own: Vec<Vec<usize>> = Vec::new();
+        for (index, block) in blocks.iter().enumerate().filter(|_| has_layers) {
+            let layers = block.sheet.layers.iter().map(|path| {
+                let is_anonymous = path.iter().any(|name| name.starts_with('('));
+                let layer = (path.clone(), if is_anonymous { index + 1 } else { 0 });
+                names.iter().position(|known| *known == layer).unwrap_or_else(|| {
+                    names.push(layer);
+                    names.len() - 1
+                })
+            });
+            own.push(layers.collect());
+        }
+        let ranks = rank(&names);
+        let mut moves = Vec::new();
+        let mut order = 0;
+        for (index, block) in blocks.iter().enumerate() {
+            for (rule, number) in self.rules[block.rules.clone()].iter_mut().zip(block.rules.clone()) {
+                rule.order = order;
+                order += 1;
+                if let Some(layer) = rule.named_layer {
+                    let layer = ranks[own[index][layer]];
+                    let before = std::mem::replace(&mut rule.layer, layer);
+                    if number < known {
+                        moves.push((before, layer));
+                    }
+                }
+            }
+        }
+        moves.sort_unstable();
+        moves.dedup();
+        !moves.windows(2).all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1)
+    }
+
+    fn bury(&mut self, block: &Block) {
+        self.dead += block.rules.len();
+        self.rules[block.rules.clone()].iter_mut().for_each(|rule| rule.is_dead = true);
+    }
+
+    /// Whether any of these rules no longer applies.
+    pub(in crate::cascade) fn has_dead(&self, matches: &Matches) -> bool {
+        matches.own.iter().chain(&matches.parts).any(|(index, ..)| self.rules[*index as usize].is_dead)
+    }
+}
+
+/// Shadow trees by their style sheets.
+pub type Forms = HashMap<Vec<Mark>, usize>;

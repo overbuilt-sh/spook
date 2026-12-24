@@ -108,7 +108,7 @@ fn run(seed: u64, cuts: bool) -> Result<(), (usize, String)> {
     let mut random = Random::new(seed);
     let rule = |index| if cuts && index < 5 { random.pick(&CUTTING) } else { random.pick(&RULES) };
     let css: String = (0..10).map(rule).collect::<Vec<_>>().join("\n");
-    let engine = Rc::new(StyleEngine::new([&parse_stylesheet(&css)]));
+    let engine = Rc::new(StyleEngine::new([parse_stylesheet(&css).into()]));
     let mut document = Document::new();
     let top = document.create_element("html", Vec::new());
     document.append(document.root(), top);

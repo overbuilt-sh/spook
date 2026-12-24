@@ -14,8 +14,8 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
 
 fn lay_out(doc: Document, css: &str) -> (Document, LayoutTree) {
     let viewport = Viewport::screen(200.0, 100.0);
-    let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
-    let styles = StyleEngine::new(&sheets)
+    let sheets = [parse_stylesheet(RESET).into(), parse_stylesheet(css).into()];
+    let styles = StyleEngine::new(sheets)
         .style(&doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));
     // Every image is 40 by 20.
     let picture = |picture: Picture| match picture {

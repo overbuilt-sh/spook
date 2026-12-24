@@ -17,7 +17,7 @@ fn style_of(css: &str, html: &str) -> Rc<ComputedStyle> {
 
 fn style_in(css: &str, html: &str, viewport: Viewport) -> Rc<ComputedStyle> {
     let doc = spook_html::parse(html);
-    StyleEngine::new([&parse_stylesheet(css)])
+    StyleEngine::new([parse_stylesheet(css).into()])
         .style(&doc, (doc.root(), None), viewport, &|font, _| font.size / 2.0)[&find(&doc, "t")]
         .clone()
 }
@@ -456,7 +456,9 @@ fn imports_come_first() {
 fn addresses_are_relative_to_their_style_sheet() {
     let sheet = parse_stylesheet_at("#t{list-style:url(a.png)}", &|address| Some(format!("x/{address}")));
     let doc = spook_html::parse("<p id=t>");
-    let styles = StyleEngine::new([&sheet]).style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size);
+    let styles =
+        StyleEngine::new([sheet.clone().into()])
+            .style(&doc, (doc.root(), None), VIEWPORT, &|font, _| font.size);
     assert_eq!(styles[&find(&doc, "t")].list_image.as_deref(), Some("x/a.png"));
 }
 
@@ -466,7 +468,7 @@ fn counter_styles() {
                @counter-style loop{system:extends loop;prefix:'<'}\
                @counter-style pad{system:numeric;symbols:'0' '1';pad:4 '0';range:0 infinite}\
                @counter-style stars{system:symbolic;symbols:'*'}";
-    let styles = StyleEngine::new([&parse_stylesheet(css)]).counter_styles(VIEWPORT);
+    let styles = StyleEngine::new([parse_stylesheet(css).into()]).counter_styles(VIEWPORT);
     let write = |name: &str, value| styles.write(&ListStyle::Named(name.into()), value);
     assert_eq!([write("dice", 12), write("dice", 7), write("dice", -1)], ["FF", "FA", "-1"]);
     assert_eq!([write("pad", 5), write("pad", -5), write("stars", 1_000_000)], ["0101", "-5", "1000000"]);
@@ -569,7 +571,7 @@ fn font_faces_read_their_descriptors() {
          @font-face { font-family: missing-source }
          @media (min-width: 5000px) { @font-face { font-family: b; src: url(b) } }",
     );
-    let engine = StyleEngine::new([&sheet]);
+    let engine = StyleEngine::new([sheet.clone().into()]);
     let faces: Vec<_> = engine.font_faces(Viewport::screen(800.0, 600.0)).collect();
     let [face] = faces[..] else { panic!("{faces:?}") };
     assert_eq!(face.family, "my font");
@@ -644,7 +646,8 @@ fn shadow_trees_have_their_own_rules() {
          .on { left: 9px } :host > p { top: 6px } ::slotted(p) { top: 8px; left: 9px } :host p::slotted(p) { width: 9px }
          p[part=one] { left: 9px } :host-context(body) i { width: 9px }",
     );
-    let engine = StyleEngine::with_shadows([(&page, None)], [(outer_root, vec![(&shadow, None)])]);
+    let engine =
+        StyleEngine::with_shadows([(page.into(), None)], [(outer_root, vec![(shadow.into(), None)])]);
     let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size);
     let of =
         |id: NodeId| ["width", "height", "left", "top"].map(|name| styles[&id].value_text(name).unwrap());
@@ -704,7 +707,7 @@ fn pages_have_styles() {
         @page :first{margin-top:0} @page a{size:4in;width:1in!important} @page{width:2in;@top-left{color:green}}
         @page a:left{page-orientation:rotate-left}";
     let doc = spook_html::parse("<p id=t style='page:a'><b id=b>");
-    let engine = StyleEngine::new([&parse_stylesheet(css)]);
+    let engine = StyleEngine::new([parse_stylesheet(css).into()]);
     let viewport = Viewport { is_print: true, ..VIEWPORT };
     let page = |index: usize, name: Option<&str>| {
         let page = page::PageFacts { index, name, ..Default::default() };

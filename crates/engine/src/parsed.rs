@@ -6,6 +6,7 @@ use spook_css::{Stylesheet, parse_stylesheet_at};
 use spook_net::Place;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// Smaller ones are parsed faster than found.
 const MIN_LENGTH: usize = 4 << 10;
@@ -16,7 +17,7 @@ struct Known {
     /// Sites could find out what others have loaded, so each has its own.
     place: Place,
     text: StyleText,
-    sheet: Stylesheet,
+    sheet: Rc<Stylesheet>,
     /// The addresses in there.
     mentions: Vec<String>,
 }
@@ -31,7 +32,7 @@ impl ParsedSheets {
     }
 
     /// Parses a style sheet, unless it is known.
-    pub fn parse(&self, text: &StyleText, network: &Network) -> Stylesheet {
+    pub fn parse(&self, text: &StyleText, network: &Network) -> Rc<Stylesheet> {
         let length = text.css.len();
         let is_kept = network.place.top.is_some() && (MIN_LENGTH..=MAX_LENGTH).contains(&length);
         let mut all = self.0.borrow_mut();
@@ -64,7 +65,7 @@ fn parse(text: &StyleText, network: &Network) -> Known {
         }
         Some(address)
     };
-    let sheet = parse_stylesheet_at(&text.css, &absolute);
+    let sheet = Rc::new(parse_stylesheet_at(&text.css, &absolute));
     Known { place: network.place.clone(), text: text.clone(), sheet, mentions: mentions.take() }
 }
 

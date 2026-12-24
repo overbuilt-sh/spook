@@ -2,7 +2,7 @@
 
 use super::condition::Condition;
 use super::{Cursor, MediaQueryList, Token, tokenize};
-use crate::cascade::Keyframe;
+use crate::cascade::{Keyframe, Viewport};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, supports_selector,
@@ -98,6 +98,12 @@ pub fn parse_font_face(css: &str, absolute: &dyn Fn(&str) -> Option<String>) -> 
 impl Stylesheet {
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    /// Its web fonts for a window of this size.
+    pub fn font_faces(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontFace>> {
+        let applies = move |rule: &&FontFaceRule| rule.media.iter().all(|media| media.matches(viewport));
+        self.font_faces.iter().filter(applies).map(|rule| &rule.face)
     }
 }
 

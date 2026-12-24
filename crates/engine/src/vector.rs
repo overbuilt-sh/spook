@@ -255,7 +255,7 @@ impl Vector {
                 set("viewBox", view.clone());
             }
         }
-        let engine = Rc::new(StyleEngine::new(&sheets::inline(&document)));
+        let engine = Rc::new(StyleEngine::new(sheets::inline(&document)));
         let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), Instant::now()));
         let styled = RefCell::default();
         let is_shown = Cell::new(false);

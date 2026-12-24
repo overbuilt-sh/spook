@@ -1,3 +1,6 @@
+mod blocks;
+
+use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::Substitutions;
 use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
@@ -21,8 +24,8 @@ use crate::values::font::{FontFace, FontPalette};
 use crate::values::{Color, Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The size of the initial containing block, in CSS pixels, and what else
 /// everything in it depends on.
@@ -120,9 +123,14 @@ struct IndexedRule {
     /// The element that its style sheet is in, if that has scopes.
     owner: Option<NodeId>,
     origin: Origin,
+    /// Its layer in the list of its style sheet.
+    named_layer: Option<usize>,
     /// How strong its layer is.
     layer: u32,
+    /// Its place among those of its tree.
     order: usize,
+    /// Whether its style sheet is gone.
+    is_dead: bool,
 }
 
 /// Matches rules against a document.
@@ -134,13 +142,17 @@ pub struct StyleEngine {
     /// More of them for HTML in quirks mode.
     quirks: Scope,
     page: Scope,
-    /// Shadow trees with the same style sheets share a scope.
-    shadows: Vec<Scope>,
-    /// The scope of each shadow root.
+    /// The style sheets of the document's own tree.
+    blocks: Vec<Block>,
+    shadows: Vec<Shadow>,
+    forms: Forms,
+    /// Which of `shadows` each shadow root has.
     trees: FastMap<NodeId, usize>,
     pub(super) names: Names,
     /// The `@scope` rules whose names are known.
     scopes: FastSet<*const ScopeRule>,
+    /// Those whose dependencies are known.
+    seen_scopes: FastSet<*const ScopeRule>,
     pub(super) dependencies: Dependencies,
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
@@ -148,13 +160,20 @@ pub struct StyleEngine {
     pub(super) pages: Vec<PageRule>,
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
+    /// How many rules no longer apply.
+    dead: usize,
+    /// Tells it from other engines.
+    pub(super) id: u64,
+    /// How often its style sheets were replaced.
+    pub(super) version: u64,
+    pub(super) news: News,
 }
 
 /// The rules of the style sheets of one tree. They are bucketed by the most
 /// selective part of their subject, so each element only tests rules that
 /// could apply.
 #[derive(Default)]
-struct Scope {
+pub struct Scope {
     elements: Buckets,
     /// Rules for pseudo-elements, by the element they are part of.
     pseudo_elements: Buckets,
@@ -179,7 +198,7 @@ type LayerName = (Vec<String>, usize);
 
 /// Indexes of rules, by a name that elements must have.
 #[derive(Default)]
-struct Buckets {
+pub struct Buckets {
     named: FastMap<Name, Vec<u32>>,
     universal: Vec<u32>,
 }
@@ -244,7 +263,7 @@ impl Scope {
 }
 
 /// A style sheet, and the element that it is in, if it is in one.
-pub type Owned<'a> = (&'a Stylesheet, Option<NodeId>);
+pub type Owned = (Rc<Stylesheet>, Option<NodeId>);
 
 /// That element, if it matters for the rules.
 fn owner((sheet, owner): &Owned) -> Option<NodeId> {
@@ -258,138 +277,87 @@ impl Viewport {
 }
 
 impl StyleEngine {
-    pub fn new<'a>(author: impl IntoIterator<Item = &'a Stylesheet>) -> Self {
+    pub fn new(author: impl IntoIterator<Item = Rc<Stylesheet>>) -> Self {
         Self::with_shadows(author.into_iter().map(|sheet| (sheet, None)), std::iter::empty())
     }
 
     /// For a document in which some shadow roots have style sheets of their own.
-    pub fn with_shadows<'a>(
-        author: impl IntoIterator<Item = Owned<'a>>,
-        shadows: impl IntoIterator<Item = (NodeId, Vec<Owned<'a>>)>,
+    pub fn with_shadows(
+        author: impl IntoIterator<Item = Owned>,
+        shadows: impl IntoIterator<Item = (NodeId, Vec<Owned>)>,
     ) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut engine = Self {
             rules: Vec::new(),
             user_agent: Scope::default(),
             mathml: Scope::default(),
             quirks: Scope::default(),
             page: Scope::default(),
+            blocks: Vec::new(),
             shadows: Vec::new(),
+            forms: Forms::default(),
             trees: FastMap::default(),
             names: Names::default(),
             scopes: FastSet::default(),
+            seen_scopes: FastSet::default(),
             dependencies: Dependencies::default(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
             pages: Vec::new(),
             keyframes: Vec::new(),
+            dead: 0,
+            id: COUNT.fetch_add(1, Ordering::Relaxed),
+            version: 0,
+            news: News::default(),
         };
         thread_local! {
-            static OWN: Stylesheet = parse_stylesheet(include_str!("user_agent.css"));
-            static MATHML: Stylesheet = parse_stylesheet(include_str!("mathml.css"));
-            static QUIRKS: Stylesheet = parse_stylesheet(include_str!("quirks.css"));
+            static OWN: Rc<Stylesheet> = parse_stylesheet(include_str!("user_agent.css")).into();
+            static MATHML: Rc<Stylesheet> = parse_stylesheet(include_str!("mathml.css")).into();
+            static QUIRKS: Rc<Stylesheet> = parse_stylesheet(include_str!("quirks.css")).into();
         }
-        engine.user_agent = OWN.with(|own| engine.scope([(own, None)], Origin::UserAgent));
-        engine.mathml = MATHML.with(|own| engine.scope([(own, None)], Origin::UserAgent));
-        engine.quirks = QUIRKS.with(|own| engine.scope([(own, None)], Origin::UserAgent));
-        let author: Vec<Owned> = author.into_iter().collect();
-        for (sheet, _) in &author {
-            engine.counter_styles.extend(sheet.counter_styles.iter().cloned());
-            engine.font_faces.extend(sheet.font_faces.iter().cloned());
-            engine.font_palettes.extend(sheet.font_palettes.iter().cloned());
-            engine.pages.extend(sheet.pages.iter().cloned());
-            engine.keyframes.extend(sheet.keyframes.iter().map(|rule| (None, rule.clone())));
-        }
-        engine.page = engine.scope(author, Origin::Author);
-        let mut known: HashMap<Vec<(*const Stylesheet, Option<NodeId>)>, usize> = HashMap::new();
-        for (root, sheets) in shadows {
-            let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
-            engine.keyframes.extend(keyframes.map(|rule| (Some(root), rule.clone())));
-            let key = sheets.iter().map(|sheet| (std::ptr::from_ref(sheet.0), owner(sheet))).collect();
-            let index = *known.entry(key).or_insert_with(|| {
-                let scope = engine.scope(sheets, Origin::Author);
-                engine.shadows.push(scope);
-                engine.shadows.len() - 1
-            });
-            engine.trees.insert(root, index);
-        }
-        let mut scopes = FastSet::default();
-        // From here on the rules stay where they are.
+        engine.user_agent = engine.own(OWN.with(Rc::clone));
+        engine.mathml = engine.own(MATHML.with(Rc::clone));
+        engine.quirks = engine.own(QUIRKS.with(Rc::clone));
         for rule in &engine.rules {
             engine.dependencies.add(&engine.names, &rule.selector);
-            let mut scope = rule.scope.as_ref();
-            while let Some(rule) = scope.filter(|rule| scopes.insert(Rc::as_ptr(rule))) {
-                engine.dependencies.scope(&engine.names, rule);
-                scope = rule.outer.as_ref();
-            }
         }
+        engine.update(author.into_iter().collect(), shadows.into_iter().collect());
         engine
     }
 
-    /// Takes in the style sheets of one tree.
-    fn scope<'a>(&mut self, sheets: impl IntoIterator<Item = Owned<'a>>, origin: Origin) -> Scope {
-        let (mut scope, mut names) = (Scope::default(), Vec::new());
-        let first = self.rules.len();
-        let mut layers = Vec::new();
-        for sheet in sheets {
-            self.add(sheet, origin, &mut scope, &mut names, &mut layers);
-        }
-        let ranks = rank(&names);
-        for (rule, layer) in self.rules[first..].iter_mut().zip(layers) {
-            rule.layer = layer.map_or(UNLAYERED, |layer: usize| ranks[layer]);
-        }
+    /// Takes in one of our own style sheets, which have no layers.
+    fn own(&mut self, sheet: Rc<Stylesheet>) -> Scope {
+        let mut scope = Scope::default();
+        self.block(&(sheet, None), Origin::UserAgent, &mut scope);
         scope
     }
 
-    fn add(
-        &mut self,
-        own: Owned,
-        origin: Origin,
-        scope: &mut Scope,
-        names: &mut Vec<LayerName>,
-        layers: &mut Vec<Option<usize>>,
-    ) {
-        let (sheet, owner) = (own.0, owner(&own));
-        let own: Vec<usize> = sheet
-            .layers
-            .iter()
-            .map(|path| {
-                let anonymous = path.iter().any(|name| name.starts_with('('));
-                let layer = (path.clone(), if anonymous { self.rules.len() + 1 } else { 0 });
-                names.iter().position(|known| *known == layer).unwrap_or_else(|| {
-                    names.push(layer);
-                    names.len() - 1
-                })
-            })
-            .collect();
-        for rule in &sheet.rules {
-            let mut around = rule.scope.as_ref();
-            while let Some(rule) = around.filter(|rule| self.scopes.insert(Rc::as_ptr(rule))) {
-                self.names.scope(rule);
-                around = rule.outer.as_ref();
-            }
-            for selector in &rule.selectors.0 {
-                if selector.subject.pseudo_element == Some(PseudoElement::Other) {
-                    continue;
-                }
-                let index = self.rules.len();
-                let mut selector = selector.clone();
-                self.names.number(&mut selector);
-                scope.add(&self.names, &selector.subject, index as u32);
-                layers.push(rule.layer.map(|layer| own[layer]));
-                self.rules.push(IndexedRule {
-                    around: self.names.around(&selector),
-                    selector,
-                    declarations: rule.declarations.clone(),
-                    media: rule.media.clone(),
-                    scope: rule.scope.clone(),
-                    owner: owner.filter(|_| rule.scope.is_some()),
-                    origin,
-                    layer: UNLAYERED,
-                    order: index,
-                });
-            }
+    /// Whether a new rule matches an element, or may do so.
+    pub(super) fn is_new_for(&self, context: &Context, id: NodeId, element: &Element, facts: &Facts) -> bool {
+        let Context { document, active, .. } = *context;
+        let fresh = &self.news.fresh;
+        let is_match = |index: u32| {
+            let rule = &self.rules[index as usize];
+            active[index as usize]
+                && facts.around.may_contain(&rule.around)
+                && rule.proximity(document, id, || matches(&rule.selector, document, id)).is_some()
+        };
+        let is_inner = || document.has_shadow_roots() && document.host(document.root_of(id)).is_some();
+        if !fresh.parts.is_empty() && element.attr("part").is_some() && is_inner() {
+            return true;
         }
+        let found = document.seen_from(None, || {
+            let mut buckets = [&fresh.elements, &fresh.pseudo_elements].into_iter();
+            buckets.any(|buckets| buckets.candidates(&facts.names).any(is_match))
+        });
+        found && !is_inner()
+    }
+
+    /// Whether any of these rules is about selected text.
+    pub(super) fn selects(&self, matches: &Matches) -> bool {
+        let part = |rule: &Match| self.rules[rule.0 as usize].selector.subject.pseudo_element;
+        matches.parts.iter().any(|rule| part(rule) == Some(PseudoElement::Selection))
     }
 
     /// The counter styles that apply in a window of this size.
@@ -470,7 +438,7 @@ impl StyleEngine {
 
     /// Whether the media queries of each rule match.
     pub(super) fn active(&self, viewport: Viewport) -> Vec<bool> {
-        self.rules.iter().map(|r| r.media.iter().all(|m| m.matches(viewport))).collect()
+        self.rules.iter().map(|r| !r.is_dead && r.media.iter().all(|m| m.matches(viewport))).collect()
     }
 
     /// The rules that match an element, and those for its pseudo-elements.
@@ -515,7 +483,7 @@ impl StyleEngine {
         }
         let is_active = |index: &&u32| active[**index as usize];
         if let Some(root) = document.shadow_root(id)
-            && let Some(scope) = self.trees.get(&root).map(|index| &self.shadows[*index])
+            && let Some(scope) = self.trees.get(&root).map(|index| &self.shadows[*index].scope)
         {
             let depth = depth(document, root);
             document.seen_from(Some(id), || {
@@ -579,14 +547,22 @@ impl StyleEngine {
         found
     }
 
-    /// The selectors that are only in one of two lists, to find mistakes.
-    pub(super) fn difference(&self, own: &Matches, right: &Matches) -> String {
-        let all =
-            |matches: &Matches| -> Vec<Match> { matches.own.iter().chain(&matches.parts).copied().collect() };
-        let (own, right) = (all(own), all(right));
-        let only = |a: &[Match], b: &[Match]| -> Vec<&Selector> {
-            let missing = a.iter().filter(|rule| !b.contains(rule));
-            missing.map(|rule| &self.rules[rule.0 as usize].selector).collect()
+    /// The selectors that match only here or in another engine, to find
+    /// mistakes.
+    pub(super) fn difference(&self, own: &Matches, other: &Self, right: &Matches) -> String {
+        fn all<'a>(engine: &'a StyleEngine, matches: &Matches) -> Vec<&'a Selector> {
+            let rules = matches.own.iter().chain(&matches.parts);
+            rules.map(|rule| &engine.rules[rule.0 as usize].selector).collect()
+        }
+        let (own, right) = (all(self, own), all(other, right));
+        // Names may have other numbers.
+        let texts = |all: &[&Selector]| -> Vec<String> {
+            let text = |selector: &&Selector| format!("{:?}", (&selector.subject, &selector.ancestry));
+            all.iter().map(text).collect()
+        };
+        let (own, right) = (texts(&own), texts(&right));
+        let only = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|rule| !b.contains(rule)).cloned().collect()
         };
         format!("too many {:#?}, too few {:#?}", only(&own, &right), only(&right, &own))
     }
@@ -601,7 +577,7 @@ impl StyleEngine {
     }
 
     fn looks_in(&self, document: &Tree, root: NodeId) -> Option<Looks<'_>> {
-        let scope = &self.shadows[*self.trees.get(&root)?];
+        let scope = &self.shadows[*self.trees.get(&root)?].scope;
         Some(Looks { scope, host: document.host(root), depth: depth(document, root) })
     }
 

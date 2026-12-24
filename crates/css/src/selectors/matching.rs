@@ -648,7 +648,7 @@ mod tests {
     /// How many steps it takes to find the styles of a document.
     fn steps(css: &str, html: &str) -> u64 {
         let document = spook_html::parse(html);
-        let engine = StyleEngine::new([&parse_stylesheet(css)]);
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
         STEPS.set(0);
         engine
             .style(&document, (document.root(), None), Viewport::screen(800.0, 600.0), &|font, _| font.size);

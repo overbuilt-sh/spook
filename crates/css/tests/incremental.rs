@@ -4,7 +4,7 @@
 mod changes;
 
 use changes::{Random, change, element};
-use spook_css::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
+use spook_css::{Owned, StyleEngine, StyleInput, Styles, Stylesheet, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
 
@@ -45,6 +45,21 @@ const SHADOW: &str = "
     @scope (.a) to (.b) { p { min-width: 7px } } @scope (:host(.c)) { .a { min-width: 8px } }
     :host:has(.d) { top: 2px } ::slotted(p:first-child) { top: 3px }
 ";
+/// Style sheets that come and go.
+const SHEETS: [&str; 12] = [
+    ".a { color: orange } .new { top: 1px } .b > p { left: 9px } .a::selection { color: red }",
+    "* { word-spacing: 1px } .c:hover { left: 8px } p:nth-child(2) { left: 7px } ::slotted(p) { left: 5px }",
+    "@layer one, two; @layer two { .a { left: 3px } } @layer one { .a { left: 4px } .b { left: 1px !important } }",
+    "@layer two { .b { left: 5px } p { bottom: 5px } } @layer { .b { left: 6px } }",
+    "@layer three.inner, one { p { left: 1px } } @layer three { .c { bottom: 6px } } @layer one { .c { bottom: 7px } }",
+    "div:has(.e) { right: 9px } .e:not(:has(p)) { right: 8px } [lang] .e { right: 7px } #y ~ * { right: 6px }",
+    "@scope (.a) to (.c) { p { right: 5px } :scope { right: 4px } } p:empty { bottom: 9px }",
+    "@media (width > 1px) { .d { right: 3px } } @media (width < 1px) { .d { right: 2px } } html { font-size: 20px }",
+    ".d { --a: 9px } :root { --b: green } .d::after { content: 'new' } [slot] { bottom: 8px }",
+    "x-a::part(p) { bottom: 4px } input:checked { bottom: 3px } .e + .d ~ .a { bottom: 2px } :lang(ar) { bottom: 1px }",
+    ".a { .b & { min-height: 5px } &:has(+ .c) { min-height: 6px } } .b:first-child { min-height: 7px }",
+    "",
+];
 const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
 
 fn run(seed: u64) -> Result<(), (usize, String)> {
@@ -56,24 +71,44 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
         let child = element(&mut document, &mut random);
         document.append(top, child);
     }
-    let (sheet, shadow) = (parse_stylesheet(CSS), parse_stylesheet(SHADOW));
     let mut styles = Styles::default();
-    let mut engine = Rc::new(StyleEngine::new([&sheet]));
+    let shadow: Rc<Stylesheet> = parse_stylesheet(SHADOW).into();
+    let loose_sheets: Vec<Rc<Stylesheet>> = SHEETS.map(|css| parse_stylesheet(css).into()).into();
+    let mut sheets: Vec<Owned> = vec![(parse_stylesheet(CSS).into(), None)];
+    let mut engine = Rc::new(StyleEngine::new([sheets[0].0.clone()]));
     let (mut roots, mut loose, mut log) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..60 {
-        for _ in 0..=random.below(3) {
+        for _ in 0..random.below(4) {
             log.push(change(&mut document, &mut random, top, &mut loose));
         }
         let now: Vec<NodeId> = document.shadow_including_descendants(top);
         let now: Vec<NodeId> = now.into_iter().filter(|id| document.host(*id).is_some()).collect();
         // Trees that come and go bring their style sheets, sometimes.
-        if now != roots && random.below(3) == 0 {
-            engine = StyleEngine::with_shadows(
-                [(&sheet, None)],
-                now.iter().map(|root| (*root, vec![(&shadow, None)])),
-            )
-            .into();
+        let is_other = now != roots && random.below(3) == 0;
+        let step = random.below(12);
+        if step < 6 && sheets.len() < 9 {
+            let own = (random.below(loose_sheets.len()), random.below(3));
+            let owner = document.descendants(top).nth(random.below(5)).filter(|_| own.1 == 0);
+            sheets.insert(random.below(sheets.len() + 1), (loose_sheets[own.0].clone(), owner));
+            log.push(format!("sheet {} comes", own.0));
+        } else if step < 8 && sheets.len() > 1 {
+            sheets.remove(random.below(sheets.len()));
+            log.push("a sheet goes".into());
+        } else if step == 8 {
+            let (from, to) = (random.below(sheets.len()), random.below(sheets.len()));
+            sheets.swap(from, to);
+            log.push(format!("sheets {from} and {to} change places"));
+        }
+        if is_other || step < 9 {
             roots = now;
+            let own = |index: usize| match index % 3 {
+                0 => vec![(shadow.clone(), None)],
+                1 => vec![(loose_sheets[0].clone(), None), (shadow.clone(), None)],
+                _ => vec![(shadow.clone(), None), (loose_sheets[step % 3].clone(), None)],
+            };
+            let trees = roots.iter().map(|root| (*root, own(root.index()))).collect();
+            styles.release();
+            Rc::get_mut(&mut engine).unwrap().update(sheets.clone(), trees);
         }
         let input = StyleInput {
             engine: &engine,

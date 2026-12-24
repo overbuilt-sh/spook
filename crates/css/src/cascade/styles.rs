@@ -238,6 +238,8 @@ const USER_STATES: [State; 6] =
 #[derive(Default)]
 pub struct Styles {
     engine: Option<Rc<StyleEngine>>,
+    /// Which engine it was the last time, and which version of it.
+    seen: Option<(u64, u64)>,
     pub(super) map: StyleMap,
     /// By the index of the node.
     facts: Vec<Option<Facts>>,
@@ -297,15 +299,21 @@ impl Styles {
         let changes = document.take_changes(root);
         let margins = ["marginheight", "marginwidth"]
             .map(|name| Some(document.element(container?)?.attr(name)?.to_owned()));
-        let is_new = self.engine.as_ref().is_none_or(|known| !Rc::ptr_eq(known, engine));
-        let is_moved = self.viewport != Some(viewport) || self.fonts != fonts || self.margins != margins;
-        if is_new || is_moved {
+        let now = (engine.id, engine.version);
+        let seen = self.seen.replace(now);
+        self.engine = Some(engine.clone());
+        // Whether it has other style sheets than the last time.
+        let has_news = seen == Some((now.0, now.1.wrapping_sub(1)));
+        let is_new = seen != Some(now) && !has_news;
+        let is_moved = self.viewport != Some(viewport) || self.margins != margins;
+        let is_other = self.fonts != fonts || has_news && engine.news.is_reordered;
+        if is_new || is_moved || is_other {
             (self.shared, self.substitutions) = Default::default();
         }
         self.shared.trim();
         self.substitutions.trim();
         (self.viewport, self.fonts, self.margins) = (Some(viewport), fonts, margins);
-        if is_new || is_moved {
+        if is_new || is_moved || has_news {
             self.active = engine.active(viewport);
         }
         let mut result = Changes::default();
@@ -314,17 +322,26 @@ impl Styles {
                 let features = self.update_interaction(document);
                 let mut events = self.take_in(engine, document, changes, &mut result);
                 events.features.extend(features);
-                if is_moved {
-                    self.ask_all(document, root);
+                if has_news {
+                    if engine.news.has_names {
+                        self.learn(engine, document, root);
+                    }
+                    let trees = &engine.news.trees;
+                    events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
                 }
-                self.run(input, events, &mut result);
+                if is_moved || is_other {
+                    self.ask_all(document, root, if is_moved { Task::Rules } else { Task::Style });
+                }
+                self.run(input, events, has_news, &mut result);
+                if has_news && engine.news.has_keyframes {
+                    self.move_all(&mut result);
+                }
             }
             _ => {
-                self.engine = Some(engine.clone());
                 self.learn_all(engine, document, root);
                 self.update_interaction(document);
                 let mut old = std::mem::take(&mut self.map);
-                self.ask_all(document, root);
+                self.ask_all(document, root, Task::Rules);
                 self.restyle(input, &mut old, &mut result);
                 result.all = true;
             }
@@ -332,30 +349,51 @@ impl Styles {
         result
     }
 
+    /// Lets go of the style engine, so that it can change before the next
+    /// update.
+    pub fn release(&mut self) {
+        self.engine = None;
+    }
+
+    /// Animations may have other keyframes now.
+    fn move_all(&self, result: &mut Changes) {
+        let known: FastSet<NodeId> = result.moving.iter().map(|moving| moving.node).collect();
+        for entry in self.map.entries.iter().flatten().filter(|entry| !known.contains(&entry.node)) {
+            let style = entry.base.as_ref().unwrap_or(&entry.style);
+            if style.moves() {
+                let (before, after) = (Some(style.clone()), style.clone());
+                result.moving.push(Moving { node: entry.node, before, after });
+            }
+        }
+    }
+
     /// Compares all styles to those worked out from nothing. For finding bugs.
     pub fn check(&self, input: &StyleInput) -> Result<(), String> {
         let StyleInput { document, root, .. } = *input;
+        let engine = Rc::new(input.engine.anew());
+        let own = input.engine;
+        let input = &StyleInput { engine: &engine, ..*input };
         let mut fresh = Self { engine: Some(input.engine.clone()), ..Self::default() };
         fresh.effects.clone_from(&self.effects);
         (fresh.viewport, fresh.fonts, fresh.margins) = (self.viewport, self.fonts, self.margins.clone());
         fresh.active = input.engine.active(input.viewport);
         fresh.learn(input.engine, document, root);
-        fresh.ask_all(document, root);
+        fresh.ask_all(document, root, Task::Rules);
         fresh.restyle(input, &mut StyleMap::default(), &mut Changes::default());
         let count = self.map.entries.len().max(fresh.map.entries.len());
         for index in 0..count {
             let of = |map: &StyleMap| map.entries.get(index).cloned().flatten();
-            let (own, right) = (of(&self.map), of(&fresh.map));
-            let node = own.as_ref().or(right.as_ref()).map(|entry| entry.node);
-            let is_same = match (&own, &right) {
-                (Some(own), Some(right)) => own.node == right.node && own.style.is_equal(&right.style),
+            let (mine, right) = (of(&self.map), of(&fresh.map));
+            let node = mine.as_ref().or(right.as_ref()).map(|entry| entry.node);
+            let is_same = match (&mine, &right) {
+                (Some(mine), Some(right)) => mine.node == right.node && mine.style.is_equal(&right.style),
                 (None, None) => true,
                 _ => false,
             };
             if !is_same {
                 let element = node.and_then(|node| document.element(node));
                 let lines = |entry: &Option<Entry>| Some(format!("{:#?}", entry.as_ref()?.style));
-                let differences = lines(&own).zip(lines(&right)).map(|(own, right)| {
+                let differences = lines(&mine).zip(lines(&right)).map(|(own, right)| {
                     let mut property = "";
                     let mut out = String::new();
                     for (own, right) in own.lines().zip(right.lines()) {
@@ -368,10 +406,10 @@ impl Styles {
                     }
                     out
                 });
-                let [own, right] = [&own, &right].map(|entry| entry.as_ref().map(|entry| &*entry.matches));
-                let what = match (own, right) {
-                    (Some(own), Some(right)) => input.engine.difference(own, right),
-                    (own, _) => format!("has a style: {}", own.is_some()),
+                let [mine, right] = [&mine, &right].map(|entry| entry.as_ref().map(|entry| &*entry.matches));
+                let what = match (mine, right) {
+                    (Some(mine), Some(right)) => own.difference(mine, input.engine, right),
+                    (mine, _) => format!("has a style: {}", mine.is_some()),
                 };
                 return Err(format!("{node:?} {element:?}: {what} {}", differences.unwrap_or_default()));
             }
@@ -1020,11 +1058,11 @@ impl Styles {
 
     // Finding the elements that changes affect.
 
-    fn ask_all(&mut self, document: &Document, root: NodeId) {
+    fn ask_all(&mut self, document: &Document, root: NodeId, task: Task) {
         let mut open = vec![(root, 0)];
         while let Some((id, depth)) = open.pop() {
             for child in document.flat_children(id).filter(|child| document.element(*child).is_some()) {
-                self.queue.add(child, depth, Task::Rules);
+                self.queue.add(child, depth, task);
                 open.push((child, depth + 1));
             }
         }
@@ -1089,7 +1127,7 @@ impl Styles {
         }
     }
 
-    fn run(&mut self, input: &StyleInput, mut events: Events, result: &mut Changes) {
+    fn run(&mut self, input: &StyleInput, mut events: Events, has_news: bool, result: &mut Changes) {
         let StyleInput { engine, document, root, .. } = *input;
         for id in std::mem::take(&mut events.widened) {
             self.widen(document, id);
@@ -1127,7 +1165,41 @@ impl Styles {
             self.ask(document, root, id, Task::Style);
         }
         self.fire(engine, document, root, events.features, events.places);
+        if has_news {
+            self.ask_matching(input);
+        }
         self.restyle(input, &mut StyleMap::default(), result);
+    }
+
+    /// Asks for all elements with a rule that came or went.
+    fn ask_matching(&mut self, input: &StyleInput) {
+        let StyleInput { engine, document, root, container, viewport, units, .. } = *input;
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: container.and_then(|container| document.element(container)),
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+            effects: &self.effects,
+            instead: None,
+        };
+        let is_affected = |facts: &&Facts| {
+            let id = facts.node;
+            let entry = self.map.entry(id).filter(|_| engine.news.has_dead);
+            entry.is_some_and(|entry| engine.has_dead(&entry.matches)) || {
+                self.marks.subject.set(Subject::One(id));
+                document.element(id).is_some_and(|element| engine.is_new_for(&context, id, element, facts))
+            }
+        };
+        let affected: Vec<NodeId> =
+            self.facts.iter().flatten().filter(is_affected).map(|facts| facts.node).collect();
+        self.marks.subject.set(Subject::Nobody);
+        for id in affected {
+            self.ask(document, root, id, Task::Rules);
+        }
     }
 
     /// Asks for all elements that features of others matter to.
@@ -1301,6 +1373,12 @@ impl Styles {
                         }
                     }
                 };
+                if let Some(before) = before.as_ref().filter(|before| !Rc::ptr_eq(&before.matches, &matches))
+                    && (engine.selects(&before.matches) || engine.selects(&matches))
+                {
+                    // Styles do not say how selected text looks.
+                    result.elements.push(id);
+                }
                 let (mut style, base) = engine.compute(&context, id, &matches, parent, top.as_deref());
                 let before =
                     before.map(|before| (before.base.unwrap_or_else(|| before.style.clone()), before.style));

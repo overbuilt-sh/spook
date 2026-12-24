@@ -617,9 +617,15 @@ impl View {
         if before == Some(basis) {
             return;
         }
+        let mut styles = self.styles.borrow_mut();
+        if before.is_none_or(|before| before.sheets != basis.sheets) {
+            styles.release();
+        }
         let engine = sheets.engine(self.root);
         if before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport)) {
-            web_fonts.select(&engine, viewport);
+            if web_fonts.select(&engine, viewport) {
+                self.pending.borrow_mut().all = true;
+            }
             let counter_styles = engine.counter_styles(viewport);
             if self.counter_styles.replace(counter_styles.clone()) != counter_styles {
                 self.pending.borrow_mut().all = true;
@@ -633,9 +639,8 @@ impl View {
             container: self.container(),
             viewport,
             units: &|font, unit| self.fonts.unit(font, unit),
-            fonts: basis.fonts,
+            fonts: basis.fonts + web_fonts.selections,
         };
-        let mut styles = self.styles.borrow_mut();
         let changes = measure(Stage::Style, || styles.update(&input));
         if is_checking()
             && let Err(difference) = styles.check(&input)
@@ -1789,8 +1794,7 @@ impl Embedder for View {
 
     fn font_faces(&self) -> Vec<Rc<FontFace>> {
         self.update_sheets();
-        let engine = self.sheets.borrow_mut().engine(self.root);
-        engine.font_faces(self.current_viewport()).cloned().collect()
+        self.sheets.borrow().font_faces(self.root, self.current_viewport())
     }
 
     fn add_fonts(&self, faces: Vec<Rc<FontFace>>) {

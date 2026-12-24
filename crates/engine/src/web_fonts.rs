@@ -34,6 +34,8 @@ pub struct WebFonts {
     finished: Receiver<(usize, Option<FontData>)>,
     /// Counts fonts that can be used.
     pub generation: u64,
+    /// Counts how often text got other ones to choose from.
+    pub selections: u64,
 }
 
 impl WebFonts {
@@ -53,16 +55,25 @@ impl WebFonts {
             sender,
             finished,
             generation: 0,
+            selections: 0,
         }
     }
 
     /// Makes those of a style sheet the only web fonts that text can use.
-    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) {
+    /// Returns whether that changes anything.
+    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) -> bool {
         let rules: Vec<Rc<FontFace>> =
             styles.font_faces(viewport).chain(self.added.iter()).cloned().collect();
-        self.current = rules.iter().filter_map(|rule| self.face(rule)).collect();
-        self.palettes = styles.font_palettes(viewport).cloned().collect();
+        let faces: Vec<Rc<WebFace>> = rules.iter().filter_map(|rule| self.face(rule)).collect();
+        let palettes: Vec<Rc<FontPalette>> = styles.font_palettes(viewport).cloned().collect();
+        let is_same = faces.len() == self.current.len()
+            && palettes.len() == self.palettes.len()
+            && faces.iter().zip(&self.current).all(|(new, old)| Rc::ptr_eq(new, old))
+            && palettes.iter().zip(&self.palettes).all(|(new, old)| Rc::ptr_eq(new, old));
+        (self.current, self.palettes) = (faces, palettes);
+        self.selections += u64::from(!is_same);
         self.activate();
+        !is_same
     }
 
     fn face(&mut self, rule: &Rc<FontFace>) -> Option<Rc<WebFace>> {

@@ -19,7 +19,7 @@ struct Page {
 
 impl Page {
     fn new(css: &str, html: &str) -> Self {
-        let engine = Rc::new(StyleEngine::new([&parse_stylesheet(css)]));
+        let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
         let mut page = Self { document: spook_html::parse(html), engine, styles: Styles::default() };
         page.update();
         page
