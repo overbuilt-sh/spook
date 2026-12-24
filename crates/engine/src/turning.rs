@@ -163,6 +163,19 @@ mod tests {
         + (document.elementFromPoint(52, 25)?.id ?? '')";
 
     #[test]
+    fn printing_forgets_no_turned_box() {
+        let wide = |page: &mut Page| page.evaluate("document.scrollingElement.scrollWidth + ''").unwrap();
+        let mut page = open("transform: translate(1px)");
+        draw(&mut page);
+        set(&mut page, "transform: translate(140px)");
+        page.scene(1.0);
+        assert!(!page.print([400.0, 200.0]).is_empty());
+        assert_eq!(wide(&mut page), "180");
+        set(&mut page, "transform: translate(20px)");
+        assert!(draw(&mut page) == draw(&mut open("transform: translate(20px)")));
+    }
+
+    #[test]
     fn turned_boxes_look_as_if_drawn_anew() {
         let steps: [&[&str]; 4] = [
             &[
