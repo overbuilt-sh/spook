@@ -31,6 +31,11 @@ def memory() -> dict[str, float]:
     return {"memory": (int(stat["anon"]) + int(stat["shmem"]) + swapped) / MB, "swapped": swapped / MB}
 
 
+def whole(screen: Screen, path: pathlib.Path):
+    height, width = screen.pixels.shape
+    picture(screen, (0, 0, width, height), path)
+
+
 def look(browser: Browser, settings) -> dict[str, float]:
     """The state of a browser that is left alone."""
     browser.settle(3.0, settings.rest)
@@ -83,11 +88,14 @@ def main():
                 picture(screen, area, work / "pictures" / f"tab-{at + 1}-{name.replace('/', '_')}.png")
                 if at + 1 in steps:
                     write(out, name, at + 1, look(browser, settings))
+                    # Shows how many there really are.
+                    whole(screen, work / "pictures" / f"tabs-{at + 1}-{name.replace('/', '_')}.png")
             # Closes all but the first.
             for _ in range(steps[-1] - 1):
                 screen.press("w", "Control_L")
                 time.sleep(0.4)
             write(out, name, "closed", look(browser, settings))
+            whole(screen, work / "pictures" / f"tabs-closed-{name.replace('/', '_')}.png")
         finally:
             browser.close()
 
