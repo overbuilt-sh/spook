@@ -199,6 +199,7 @@ pub const ELEMENT: Interface = interface("Element")
         parent_node::SIBLINGS,
         crate::html::parsing::ELEMENT_MARKUP,
         crate::cssom::view::ELEMENT_GEOMETRY,
+        crate::html::capture::ELEMENT_CAPTURE,
         crate::animations::ANIMATABLE,
     ])
     .unscopable(parent_node::ELEMENT_UNSCOPABLE);

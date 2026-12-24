@@ -5,6 +5,7 @@ pub mod assist;
 pub mod autofocus;
 pub mod broadcast;
 pub mod canvas;
+pub mod capture;
 pub mod choices;
 pub mod clipboard;
 pub mod console;
