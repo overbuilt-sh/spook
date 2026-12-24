@@ -235,7 +235,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 13] = [
+const OWN_STATES: [State; 14] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -248,6 +248,7 @@ const OWN_STATES: [State; 13] = [
     State::Defined,
     State::PopoverOpen,
     State::Modal,
+    State::Fullscreen,
     State::Open,
 ];
 

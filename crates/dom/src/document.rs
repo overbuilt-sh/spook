@@ -199,12 +199,30 @@ impl Document {
         &self.top_layer
     }
 
+    /// The last fullscreen element can have a dialog or popover above it.
+    pub fn fullscreen_element(&self, document: NodeId) -> Option<NodeId> {
+        self.top_layer.iter().rev().copied().find(|&id| {
+            self.owner(id) == document
+                && self.element(id).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
+        })
+    }
+
+    pub fn enter_fullscreen(&mut self, id: NodeId) {
+        self.add_to_top_layer(id);
+        if let Some(element) = self.element_mut(id) {
+            element.extra_mut().fullscreen = true;
+        }
+    }
+
     pub fn add_to_top_layer(&mut self, id: NodeId) {
         self.remove_from_top_layer(id);
         self.top_layer.push(id);
     }
 
     pub fn remove_from_top_layer(&mut self, id: NodeId) {
+        if let Some(extra) = self.element_mut(id).and_then(|e| e.extra.as_mut()) {
+            extra.fullscreen = false;
+        }
         self.version += 1;
         self.note_top_layer(id);
         self.top_layer.retain(|n| *n != id);

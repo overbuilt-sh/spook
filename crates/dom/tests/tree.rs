@@ -1,6 +1,25 @@
 use spook_dom::{Attribute, Document};
 
 #[test]
+fn fullscreen_below_a_dialog() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let [a, b, dialog] = ["div", "video", "dialog"].map(|n| doc.create_element(n, vec![]));
+    doc.append(root, a);
+    doc.append(a, b);
+    doc.append(a, dialog);
+    doc.enter_fullscreen(a);
+    doc.enter_fullscreen(b);
+    doc.add_to_top_layer(dialog);
+    assert_eq!(doc.fullscreen_element(root), Some(b));
+    doc.remove_from_top_layer(b);
+    assert_eq!(doc.fullscreen_element(root), Some(a));
+    doc.remove_from_top_layer(a);
+    assert_eq!(doc.fullscreen_element(root), None);
+    assert_eq!(doc.top_layer(), &[dialog]);
+}
+
+#[test]
 fn stale_handles_do_not_resolve_after_slot_reuse() {
     let mut doc = Document::new();
     let old = doc.create_element("p", vec![]);

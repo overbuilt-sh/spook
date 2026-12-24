@@ -192,6 +192,7 @@ pub struct Extra {
     pub popover_open: bool,
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
+    pub fullscreen: bool,
 }
 
 impl Element {

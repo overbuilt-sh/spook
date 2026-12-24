@@ -392,6 +392,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "optional" => PseudoClass::State(State::Optional),
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "modal" => PseudoClass::State(State::Modal),
+                "fullscreen" => PseudoClass::State(State::Fullscreen),
                 "open" => PseudoClass::State(State::Open),
                 "defined" => PseudoClass::State(State::Defined),
                 "scope" => PseudoClass::State(State::Scope),
