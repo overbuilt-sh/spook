@@ -145,7 +145,27 @@ pub enum Language {
 
 impl Language {
     pub fn from_tag(tag: &str) -> Self {
-        let primary = tag.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+        let mut subtags = tag.split(['-', '_']);
+        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
+        // A script subtag says which writing system a language is written
+        // in: <https://drafts.csswg.org/css-text/#script-tagging>
+        let script = subtags
+            .find(|part| part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()))
+            .map(str::to_ascii_lowercase);
+        if let Some(script) = &script {
+            match script.as_str() {
+                "hrkt" | "hira" | "kana" | "jpan" => return Self::Japanese,
+                "hang" | "kore" => return Self::Korean,
+                "hani" | "hanb" | "hans" | "hant" | "bopo" => {
+                    return match primary.as_str() {
+                        "ja" => Self::Japanese,
+                        "zh" => Self::Chinese,
+                        _ => Self::Other,
+                    };
+                }
+                _ => return Self::Other,
+            }
+        }
         match primary.as_str() {
             "" => Self::Unknown,
             "ja" => Self::Japanese,

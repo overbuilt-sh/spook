@@ -180,6 +180,20 @@ fn line_break_modes() {
 }
 
 #[test]
+fn segment_breaks_ignore_ignorables_and_cjk_punctuation() {
+    let width = |css: &str, lang: &str, text: &str| {
+        let body = format!("<span id=t lang={lang}>{text}</span>");
+        boxes(&format!("#t{{display:inline-block;{css}}}"), &body, "t")[0][2]
+    };
+    assert_eq!(width("", "zh", "社\u{fe00}\n \u{fe00}福"), 40.0);
+    assert_eq!(width("", "zh", "葛\u{200e}\n葛"), 30.0);
+    assert_eq!(width("", "zh", "葛\n\u{200e}葛"), 30.0);
+    assert_eq!(width("", "zh", "葛\u{ad}\n葛"), 20.0);
+    assert_eq!(width("", "ain-Kana", "“\nア"), 20.0);
+    assert_eq!(width("", "en", "“\nア"), 30.0);
+}
+
+#[test]
 fn white_space_collapses_across_elements() {
     let words = texts("", "<p>  a <b> b </b> c  ");
     assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
