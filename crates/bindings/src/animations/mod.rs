@@ -212,10 +212,10 @@ fn send_styled(cx: &mut Cx, event: &Event) {
 
 const PARTS: [(&str, PseudoElement); 10] = [
     ("::view-transition", PseudoElement::ViewTransition),
-    ("::view-transition-group(root)", PseudoElement::ViewGroup),
-    ("::view-transition-image-pair(root)", PseudoElement::ViewPair),
-    ("::view-transition-old(root)", PseudoElement::ViewOld),
-    ("::view-transition-new(root)", PseudoElement::ViewNew),
+    ("::view-transition-group(root)", PseudoElement::ViewGroup(0)),
+    ("::view-transition-image-pair(root)", PseudoElement::ViewPair(0)),
+    ("::view-transition-old(root)", PseudoElement::ViewOld(0)),
+    ("::view-transition-new(root)", PseudoElement::ViewNew(0)),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
     ("::marker", PseudoElement::Marker),
