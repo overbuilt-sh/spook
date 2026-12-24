@@ -13,11 +13,11 @@ use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
 
-struct Declaration {
+pub(crate) struct Declaration {
     /// The object of the element or the rule.
-    element: Value,
+    pub(crate) element: Value,
     /// For computed values: which pseudo-element they are of, if any.
-    computed: Option<Option<String>>,
+    pub(crate) computed: Option<Option<String>>,
 }
 
 impl State for Declaration {
@@ -282,7 +282,7 @@ impl Declaration {
         cx.node_of(self.element)
     }
 
-    fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
+    pub(crate) fn list(&self, cx: &Cx) -> Vec<DeclarationText> {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
             return state.rule.declarations.borrow().clone();
         }
@@ -293,7 +293,7 @@ impl Declaration {
         text.map(|text| declaration_texts(&text)).unwrap_or_default()
     }
 
-    fn names(&self, cx: &Cx) -> Vec<String> {
+    pub(crate) fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
             let names = self.list(cx).into_iter().flat_map(|d| match part_names(&d.name) {
                 Some(sides) => sides,
@@ -309,7 +309,7 @@ impl Declaration {
         COMPUTED.iter().map(|name| (*name).to_owned()).chain(custom).collect()
     }
 
-    fn value(&self, cx: &Cx, name: &str) -> String {
+    pub(crate) fn value(&self, cx: &Cx, name: &str) -> String {
         match &self.computed {
             None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
             Some(pseudo) => {
@@ -322,7 +322,7 @@ impl Declaration {
 
     /// Sets a property, or removes it if the value is empty. Values that are
     /// not valid change nothing.
-    fn set(&self, cx: &mut Cx, name: &str, value: &str, important: bool) -> JsResult<()> {
+    pub(crate) fn set(&self, cx: &mut Cx, name: &str, value: &str, important: bool) -> JsResult<()> {
         if self.computed.is_some() {
             return cx.throw("NoModificationAllowedError", "Computed styles cannot be changed");
         }
@@ -345,7 +345,7 @@ impl Declaration {
         Ok(())
     }
 
-    fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
+    pub(crate) fn write(&self, cx: &mut Cx, list: &[DeclarationText]) {
         if let Some(state) = cx.state_of::<RuleObject>(self.element) {
             *state.rule.declarations.borrow_mut() = list.to_vec();
             state.changed(cx);

@@ -23,6 +23,7 @@ pub fn install(vm: &mut Vm) {
         vm.define_value(object, key, function.into(), Flags::ALL);
     }
     let (global, key) = (vm.global(), vm.key("CSS"));
+    super::typed::install_factories(vm, object);
     vm.define_value(global, key, object.into(), Flags::HIDDEN);
 }
 
@@ -42,7 +43,7 @@ fn escape(cx: &mut Cx) -> JsResult {
 }
 
 /// <https://drafts.csswg.org/cssom/#serialize-an-identifier>
-fn escaped(name: &str) -> String {
+pub(crate) fn escaped(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for (index, c) in name.chars().enumerate() {
         let starts = index == 0 || (index == 1 && name.starts_with('-'));

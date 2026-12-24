@@ -2823,6 +2823,33 @@ impl Embedder for View {
         Some(if value.contains("url(") { self.with_whole_addresses(&value) } else { value })
     }
 
+    fn computed_style_text(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        let style = &self.style_of(node)?;
+        if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
+            let values: Option<_> =
+                sides.iter().map(|side| self.computed_style_text(node, pseudo, side)).collect();
+            return values.map(join_sides);
+        }
+        let property = &*style.placed_name(property);
+        if let Some(pseudo) = pseudo {
+            let parts = style.parts.as_ref();
+            let part = match pseudo.trim_start_matches(':') {
+                "before" => parts.and_then(|p| p.before.clone()),
+                "after" => parts.and_then(|p| p.after.clone()),
+                "marker" => parts.and_then(|p| p.marker.clone()),
+                "backdrop" => parts.and_then(|p| p.backdrop.clone()),
+                "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                _ => None,
+            };
+            let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
+            return part.without_zoom().value_text(property);
+        }
+        if property == "transform-origin" {
+            return Some(self.origin(node, style));
+        }
+        style.without_zoom().value_text(property)
+    }
+
     fn zoom(&self, node: NodeId) -> f64 {
         self.zoom_of(node).into()
     }

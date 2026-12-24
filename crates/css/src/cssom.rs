@@ -187,7 +187,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         .any(|part| name.contains(part))
         || name == "page";
     let lower = |token: &Token| match token {
-        Token::Ident(word) if !has_names => Token::Ident(word.to_ascii_lowercase()),
+        Token::Ident(word) if !has_names && !word.starts_with("--") => {
+            Token::Ident(word.to_ascii_lowercase())
+        }
         other => other.clone(),
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();

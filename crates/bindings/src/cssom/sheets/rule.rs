@@ -177,6 +177,7 @@ pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").m
         }
     }),
     STYLE,
+    Get("styleMap", crate::cssom::typed::rule_style_map),
     Get("cssRules", rules),
     INSERT,
     DELETE,
