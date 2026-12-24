@@ -107,7 +107,7 @@ const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };
 
 /// By name, with what it is at first.
-const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 45] = [
+const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 46] = [
     (P::Fill, "fill", Grammar::Paint, "rgb(0, 0, 0)"),
     (P::FillOpacity, "fill-opacity", Grammar::Opacity, "1"),
     (P::FillRule, "fill-rule", Grammar::Words(&["nonzero", "evenodd"]), "nonzero"),
