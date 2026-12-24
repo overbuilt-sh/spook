@@ -29,6 +29,7 @@ pub fn resolve(ast: &mut Ast, outer: Option<ScopeId>, stack: StackLimit) -> Resu
         function.is_hoisted = is_hoisted;
         function.eval_vars = eval_vars;
     }
+    ast.finish();
     result
 }
 
@@ -545,9 +546,9 @@ impl Resolver<'_> {
                 | Expr::Regex { .. }
                 | Expr::ImportMeta
                 | Expr::Yield { argument: None, .. } => {}
-                Expr::Template { exprs, .. } => exprs.iter().try_for_each(|e| self.expr(*e))?,
-                Expr::TaggedTemplate { tag, exprs, .. } => {
-                    exprs.iter().try_for_each(|e| self.expr(*e))?;
+                Expr::Template(parts) => parts.exprs.iter().try_for_each(|e| self.expr(*e))?,
+                Expr::TaggedTemplate(tag, parts) => {
+                    parts.exprs.iter().try_for_each(|e| self.expr(*e))?;
                     id = *tag;
                     continue;
                 }

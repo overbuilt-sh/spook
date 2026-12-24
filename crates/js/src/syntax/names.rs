@@ -97,6 +97,13 @@ impl Names {
         self.find(hash, |s| *s == string).unwrap_or_else(|slot| self.insert(slot, hash, string))
     }
 
+    /// Lets go of what finds names. None can be added after this.
+    pub fn finish(&mut self) {
+        self.strings.shrink_to_fit();
+        self.hashes = Vec::new();
+        self.table = Vec::new();
+    }
+
     /// The matching name, or the empty table slot where it belongs.
     fn find(&self, hash: u64, matches: impl Fn(&JsString) -> bool) -> Result<Name, usize> {
         let mask = self.table.len() - 1;

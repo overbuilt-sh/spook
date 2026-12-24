@@ -113,6 +113,13 @@ impl<'h> Marker<'h> {
         }
     }
 
+    /// Counts a syntax tree that functions are yet to be compiled from.
+    pub fn tree(&mut self, marked: &std::cell::Cell<u32>, size: usize) {
+        if marked.replace(self.cycle) != self.cycle {
+            self.live += size;
+        }
+    }
+
     fn realm(&mut self, realm: u32) {
         let realm = realm as usize;
         if self.realms.len() <= realm {
@@ -226,6 +233,7 @@ impl Heap {
     /// Frees everything that cannot be reached from what `roots` marks.
     /// Returns finalization registries that have callbacks to run.
     pub fn collect(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) -> Vec<ObjectId> {
+        self.collections += 1;
         let mut marker = Marker::new(self, cycle);
         for string in &self.units {
             marker.string(*string);
@@ -312,7 +320,7 @@ impl Trace for Kind {
             }
             Kind::Closure(c) => {
                 m.realm(c.realm);
-                m.code(&c.code);
+                c.code.trace(m);
                 c.environment.iter().for_each(|e| m.environment(*e));
                 c.home.iter().chain(&c.instance_init).for_each(|o| m.object(*o));
             }

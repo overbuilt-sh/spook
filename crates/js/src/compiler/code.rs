@@ -1,12 +1,12 @@
-use std::cell::{Cell, OnceCell};
-use std::ops::Range;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 use super::op::Op;
 use crate::heap::{Atom, Marker, ObjectId, ShapeId, Trace};
-use crate::regexp::Program;
+use crate::regexp;
 use crate::string::{JsString, decode_source};
-use crate::syntax::ast::FunctionKind;
+use crate::syntax::ast::{Ast, FunctionId, FunctionKind};
 use crate::syntax::scope::{BindingKind, ScopeKind};
 use crate::value::{Packed, Value};
 
@@ -208,23 +208,9 @@ pub struct GlobalDeclarations {
     pub variables: Vec<Atom>,
 }
 
-/// A compiled function, or the top level of a script or module.
-#[derive(Debug)]
-pub struct Code {
-    pub ops: Vec<Op>,
-    /// The parts of sloppy code that are strict anyway: heads and keys of classes.
-    pub strict_ranges: Vec<(u32, u32)>,
-    pub constants: Vec<Packed>,
-    pub sites: Vec<Site>,
-    pub names: Vec<Atom>,
-    pub functions: Vec<Rc<Code>>,
-    pub environments: Vec<Vec<Packed>>,
-    pub templates: Vec<Template>,
-    pub regexps: Vec<(JsString, JsString, Rc<Program>)>,
-    pub dynamic: Vec<Dynamic>,
-    pub evals: Vec<EvalContext>,
-    /// Instruction index to source offset, ascending.
-    pub positions: Vec<(u32, u32)>,
+/// What is known of a function before it is compiled.
+#[derive(Clone, Debug)]
+pub struct FunctionInfo {
     pub source: Rc<Source>,
     pub start: u32,
     pub end: u32,
@@ -237,33 +223,9 @@ pub struct Code {
     pub length: u32,
     /// Parameters that are passed in locals.
     pub param_count: u32,
-    pub local_count: u32,
-    /// Locals and places for operands.
-    pub frame_size: u32,
-    /// Whether the full argument list has to be kept.
-    pub keeps_arguments: bool,
-    /// For `arguments` that share storage with parameters: their slots.
-    pub mapped_params: Option<Vec<Option<u32>>>,
-    pub globals: GlobalDeclarations,
-    /// How many properties the last object that this constructed had.
-    pub instance_slots: Cell<u32>,
-    /// The last collection that visited this.
-    pub marked: Cell<u32>,
 }
 
-impl Code {
-    /// Whether the instruction before `pc` is strict code.
-    pub fn is_strict_at(&self, pc: usize) -> bool {
-        self.strict
-            || self.strict_ranges.iter().any(|(start, end)| (*start as usize) < pc && pc <= *end as usize)
-    }
-
-    /// The source offset of the instruction at `pc`.
-    pub fn offset_at(&self, pc: usize) -> u32 {
-        let index = self.positions.partition_point(|(p, _)| *p as usize <= pc);
-        index.checked_sub(1).map_or(self.start, |i| self.positions[i].1)
-    }
-
+impl FunctionInfo {
     pub fn is_constructor(&self) -> bool {
         match self.kind {
             FunctionKind::Constructor | FunctionKind::DerivedConstructor => true,
@@ -275,13 +237,6 @@ impl Code {
     /// Whether `caller` and `arguments` of the function can be read.
     pub fn has_legacy_properties(&self) -> bool {
         !self.strict && self.kind == FunctionKind::Normal && self.is_constructor()
-    }
-
-    /// Whether the call before `pc`, whose result goes to a register, is in tail position.
-    pub fn is_tail_call(&self, pc: usize, register: usize) -> bool {
-        let is_program =
-            matches!(self.kind, FunctionKind::Script | FunctionKind::Module | FunctionKind::Eval);
-        self.strict && !is_program && returns_at(&self.ops, pc, Some(register))
     }
 
     /// Whether other functions may see this one as their `caller`.
@@ -298,13 +253,150 @@ impl Code {
     }
 }
 
+/// A program whose functions are compiled when they are first called, as most never are.
+#[derive(Debug)]
+pub struct Program {
+    pub ast: Ast,
+    /// Atoms of the names used so far. Nothing keeps them alive, so they are
+    /// only good until the next collection, whose number this has.
+    pub(super) atoms: RefCell<(u32, Vec<Option<Atom>>)>,
+    /// The last collection that visited this.
+    marked: Cell<u32>,
+}
+
+impl Program {
+    pub(super) fn new(ast: Ast) -> Self {
+        Self { ast, atoms: RefCell::default(), marked: Cell::new(0) }
+    }
+}
+
+/// A function that is compiled when it is first called.
+#[derive(Debug)]
+pub struct LazyCode {
+    pub info: FunctionInfo,
+    code: OnceCell<Rc<Code>>,
+    /// Where to compile it from, until that is done.
+    pub(super) origin: RefCell<Option<Origin>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub program: Rc<Program>,
+    pub id: FunctionId,
+    pub has_fields: bool,
+}
+
+impl LazyCode {
+    pub(super) fn new(info: FunctionInfo, origin: Origin) -> Self {
+        Self { info, code: OnceCell::new(), origin: RefCell::new(Some(origin)) }
+    }
+
+    /// The code, if it is compiled already.
+    #[inline]
+    pub fn get(&self) -> Option<&Rc<Code>> {
+        self.code.get()
+    }
+
+    pub(super) fn set(&self, code: Rc<Code>) {
+        // It was not compiled a moment ago.
+        let _ = self.code.set(code);
+        self.origin.take();
+    }
+}
+
+impl From<Rc<Code>> for LazyCode {
+    fn from(code: Rc<Code>) -> Self {
+        Self { info: code.info.clone(), code: code.into(), origin: RefCell::default() }
+    }
+}
+
+impl Deref for LazyCode {
+    type Target = FunctionInfo;
+
+    fn deref(&self) -> &FunctionInfo {
+        &self.info
+    }
+}
+
+impl Trace for LazyCode {
+    fn trace(&self, m: &mut Marker<'_>) {
+        m.atom(self.name);
+        if let Some(code) = self.get() {
+            m.code(code);
+        } else if let Some(origin) = &*self.origin.borrow() {
+            m.tree(&origin.program.marked, origin.program.ast.size());
+        }
+    }
+}
+
+/// A compiled function, or the top level of a script or module.
+#[derive(Debug)]
+pub struct Code {
+    pub info: FunctionInfo,
+    pub ops: Vec<Op>,
+    /// The parts of sloppy code that are strict anyway: heads and keys of classes.
+    pub strict_ranges: Vec<(u32, u32)>,
+    pub constants: Vec<Packed>,
+    pub sites: Vec<Site>,
+    pub names: Vec<Atom>,
+    pub functions: Vec<Rc<LazyCode>>,
+    pub environments: Vec<Vec<Packed>>,
+    pub templates: Vec<Template>,
+    pub regexps: Vec<(JsString, JsString, Rc<regexp::Program>)>,
+    pub dynamic: Vec<Dynamic>,
+    pub evals: Vec<EvalContext>,
+    /// Instruction index to source offset, ascending.
+    pub positions: Vec<(u32, u32)>,
+    pub local_count: u32,
+    /// Locals and places for operands.
+    pub frame_size: u32,
+    /// Whether the full argument list has to be kept.
+    pub keeps_arguments: bool,
+    /// For `arguments` that share storage with parameters: their slots.
+    pub mapped_params: Option<Vec<Option<u32>>>,
+    pub globals: GlobalDeclarations,
+    /// How many properties the last object that this constructed had.
+    pub instance_slots: Cell<u32>,
+    /// The last collection that visited this.
+    pub marked: Cell<u32>,
+}
+
+impl Deref for Code {
+    type Target = FunctionInfo;
+
+    fn deref(&self) -> &FunctionInfo {
+        &self.info
+    }
+}
+
+impl Code {
+    /// Whether the instruction before `pc` is strict code.
+    pub fn is_strict_at(&self, pc: usize) -> bool {
+        self.strict
+            || self.strict_ranges.iter().any(|(start, end)| (*start as usize) < pc && pc <= *end as usize)
+    }
+
+    /// The source offset of the instruction at `pc`.
+    pub fn offset_at(&self, pc: usize) -> u32 {
+        let index = self.positions.partition_point(|(p, _)| *p as usize <= pc);
+        index.checked_sub(1).map_or(self.start, |i| self.positions[i].1)
+    }
+
+    /// Whether the call before `pc`, whose result goes to a register, is in tail position.
+    pub fn is_tail_call(&self, pc: usize, register: usize) -> bool {
+        let is_program =
+            matches!(self.kind, FunctionKind::Script | FunctionKind::Module | FunctionKind::Eval);
+        self.strict && !is_program && returns_at(&self.ops, pc, Some(register))
+    }
+}
+
 impl Trace for Code {
     fn trace(&self, m: &mut Marker<'_>) {
         m.atom(self.name);
         m.packed(&self.constants);
         self.sites.iter().for_each(|s| m.atom(s.key));
         self.names.iter().for_each(|n| m.atom(*n));
-        self.functions.iter().for_each(|f| m.code(f));
+        self.functions.iter().for_each(|f| f.trace(m));
         self.dynamic.iter().for_each(|d| m.atom(d.name));
         for template in &self.templates {
             m.values(&template.cooked);

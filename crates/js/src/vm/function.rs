@@ -1,17 +1,23 @@
 //! Functions and classes as objects: creation, names, `super` and private members.
 
 use super::*;
+use crate::compiler::LazyCode;
 use crate::heap::{Atom, AtomKind, Closure, Layout, PropertyKey};
 use crate::syntax::ast::{FunctionKind, MethodKind};
 
 impl Vm {
     /// A function object without any properties, to run a program's top level.
     pub(crate) fn bare_closure(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> Value {
+        let code = Rc::new(LazyCode::from(code));
         let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
         self.heap.new_object(None, Kind::Closure(Box::new(closure))).into()
     }
 
-    pub(crate) fn new_function(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> ObjectId {
+    pub(crate) fn new_function(
+        &mut self,
+        code: Rc<LazyCode>,
+        environment: Option<EnvironmentId>,
+    ) -> ObjectId {
         let intrinsics = self.intrinsics();
         let (prototype, layout) = match (code.is_generator, code.is_async) {
             (false, false) if code.is_constructor() => (intrinsics.function_prototype, Layout::Constructor),
@@ -37,7 +43,7 @@ impl Vm {
     /// Creates a class from its constructor. Returns it and its `prototype`.
     pub(crate) fn new_class(
         &mut self,
-        code: Rc<Code>,
+        code: Rc<LazyCode>,
         environment: Option<EnvironmentId>,
         parent: Value,
         prototype_parent: Value,

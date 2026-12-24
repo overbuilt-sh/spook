@@ -39,7 +39,8 @@ impl Compiler<'_> {
                 self.emit(Op::Return);
             }
         }
-        self.finish(None)
+        let name = self.atom(Name::EMPTY);
+        self.finish(name)
     }
 
     /// The environment of a module is made when it is linked, from template 0.
@@ -137,20 +138,44 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// Compiles a nested function. Returns its index in the current one.
+    /// Adds a nested function. Returns its index in the current one.
     pub(super) fn function(&mut self, id: FunctionId, name: Option<Atom>, has_fields: bool) -> Result<u32> {
+        let name = name.unwrap_or_else(|| self.atom(Name::EMPTY));
+        let function = if self.context.is_some() {
+            // The code around an `eval` is only known now.
+            LazyCode::from(self.compiled(id, name, has_fields)?)
+        } else {
+            LazyCode::new(self.info(id, name), Origin { program: Rc::clone(self.program), id, has_fields })
+        };
+        self.unit.functions.push(Rc::new(function));
+        Ok(self.unit.functions.len() as u32 - 1)
+    }
+
+    pub(super) fn compiled(&mut self, id: FunctionId, name: Atom, has_fields: bool) -> Result<Rc<Code>> {
         self.check_depth()?;
         let outer_scope = self.scope;
-        let position = self.unit.position;
         let outer = std::mem::replace(&mut self.unit, Unit { id: Some(id), ..Unit::default() });
-        let result = self.function_body(id, has_fields);
-        let code = self.finish(name)?;
+        let result = self.function_body(id, has_fields).and_then(|()| self.finish(name));
         self.unit = outer;
-        self.unit.position = position;
         self.scope = outer_scope;
-        result?;
-        self.unit.functions.push(code);
-        Ok(self.unit.functions.len() as u32 - 1)
+        result
+    }
+
+    fn info(&self, id: FunctionId, name: Atom) -> FunctionInfo {
+        let function = &self.ast[id];
+        let first_optional = function.params.iter().position(|p| p.default.is_some());
+        FunctionInfo {
+            source: Rc::clone(&self.source),
+            start: function.start,
+            end: function.end,
+            name,
+            kind: function.kind,
+            is_async: function.is_async,
+            is_generator: function.is_generator,
+            strict: function.strict,
+            length: first_optional.unwrap_or(function.params.len()) as u32,
+            param_count: function.params.len() as u32,
+        }
     }
 
     fn function_body(&mut self, id: FunctionId, has_fields: bool) -> Result<()> {
@@ -303,13 +328,11 @@ impl Compiler<'_> {
         names.iter().enumerate().map(slot).collect()
     }
 
-    pub(super) fn finish(&mut self, name: Option<Atom>) -> Result<Rc<Code>> {
+    pub(super) fn finish(&mut self, name: Atom) -> Result<Rc<Code>> {
         let unit = std::mem::take(&mut self.unit);
         let ast = self.ast;
         let id = unit.id.unwrap_or(FunctionId(0));
         let function = &ast[id];
-        let name = name.unwrap_or_else(|| self.atom(Name::EMPTY));
-        let first_optional = function.params.iter().position(|p| p.default.is_some());
         let uses_arguments = unit
             .ops
             .iter()
@@ -328,6 +351,7 @@ impl Compiler<'_> {
             }
         }
         let mut code = Code {
+            info: self.info(id, name),
             ops,
             strict_ranges: unit.strict_ranges,
             constants: unit.constants,
@@ -340,16 +364,6 @@ impl Compiler<'_> {
             dynamic: unit.dynamic,
             evals: unit.evals,
             positions: unit.positions,
-            source: Rc::clone(&self.source),
-            start: function.start,
-            end: function.end,
-            name,
-            kind: function.kind,
-            is_async: function.is_async,
-            is_generator: function.is_generator,
-            strict: function.strict,
-            length: first_optional.unwrap_or(function.params.len()) as u32,
-            param_count: function.params.len() as u32,
             local_count: unit.local_count,
             frame_size: unit.local_count,
             keeps_arguments: uses_arguments || reads_arguments,

@@ -106,19 +106,23 @@ impl Compiler<'_> {
                 let index = self.unit.regexps.len() as u32 - 1;
                 self.emit(Op::RegExp(index));
             }
-            Expr::Template { quasis, exprs } => {
-                self.push_string(quasis[0]);
-                for (e, quasi) in exprs.iter().zip(&quasis[1..]) {
+            Expr::Template(parts) => {
+                let TemplateParts { quasis, exprs } = &**parts;
+                // The parser only lets tagged ones have no cooked text.
+                let mut texts = quasis.iter().map(|(cooked, raw)| cooked.unwrap_or(*raw));
+                texts.next().into_iter().for_each(|text| self.push_string(text));
+                for (e, quasi) in exprs.iter().zip(texts) {
                     self.expr(*e)?;
                     self.emit(Op::ToString);
                     self.emit(Op::Add);
-                    if !self.text(*quasi).is_empty() {
-                        self.push_string(*quasi);
+                    if !self.text(quasi).is_empty() {
+                        self.push_string(quasi);
                         self.emit(Op::Add);
                     }
                 }
             }
-            Expr::TaggedTemplate { tag, quasis, exprs } => {
+            Expr::TaggedTemplate(tag, parts) => {
+                let TemplateParts { quasis, exprs } = &**parts;
                 self.callee(*tag)?;
                 let cooked = quasis.iter().map(|(c, _)| c.map_or(Value::Undefined, |c| self.string_value(c)));
                 let cooked = cooked.collect();

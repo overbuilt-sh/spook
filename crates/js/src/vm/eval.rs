@@ -35,7 +35,9 @@ impl Vm {
         outer: Option<(ScopeId, &EvalContext)>,
     ) -> Result<Rc<Code>, SyntaxError> {
         resolve(&mut ast, outer.map(|(id, _)| id), self.native_stack)?;
-        compile(&ast, Rc::clone(source), &mut self.heap, outer.map(|(_, c)| c), self.native_stack)
+        let context = outer.map(|(_, context)| context);
+        let (_, code) = compile(ast, Rc::clone(source), &mut self.heap, context, self.native_stack)?;
+        Ok(code)
     }
 
     /// Runs a classic script in the current realm and returns its completion value.

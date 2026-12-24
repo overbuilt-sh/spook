@@ -536,8 +536,8 @@ impl Parser<'_> {
                     if in_chain {
                         return self.error(at, "Invalid tagged template on optional chain");
                     }
-                    let (quasis, exprs) = self.template_parts(true)?;
-                    self.expr(Expr::TaggedTemplate { tag: base, quasis, exprs }, at)
+                    let parts = self.template_parts(true)?;
+                    self.expr(Expr::TaggedTemplate(base, parts), at)
                 }
                 _ if optional => return self.unexpected(),
                 _ => break,
@@ -618,9 +618,8 @@ impl Parser<'_> {
             }
             T::LBrace => return self.object_literal(),
             T::Template { .. } => {
-                let (quasis, exprs) = self.template_parts(false)?;
-                let quasis = quasis.into_iter().map(|(cooked, raw)| cooked.unwrap_or(raw)).collect();
-                return Ok(self.expr(Expr::Template { quasis, exprs }, at));
+                let parts = self.template_parts(false)?;
+                return Ok(self.expr(Expr::Template(parts), at));
             }
             T::Slash | T::SlashEq => {
                 self.token = self.lexer.regex(at)?;
@@ -972,7 +971,7 @@ impl Parser<'_> {
     }
 
     #[allow(clippy::type_complexity)]
-    fn template_parts(&mut self, tagged: bool) -> Result<(Vec<(Option<Name>, Name)>, Vec<ExprId>)> {
+    fn template_parts(&mut self, tagged: bool) -> Result<Box<TemplateParts>> {
         let mut quasis = Vec::new();
         let mut exprs = Vec::new();
         loop {
@@ -983,7 +982,7 @@ impl Parser<'_> {
             quasis.push((cooked, raw));
             self.advance()?;
             if tail {
-                return Ok((quasis, exprs));
+                return Ok(Box::new(TemplateParts { quasis, exprs }));
             }
             exprs.push(self.with_in(Self::expression)?);
             if !self.at(T::RBrace) {

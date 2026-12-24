@@ -17,7 +17,11 @@ mod variable;
 
 use std::rc::Rc;
 
-pub use code::{Cache, Code, Dynamic, EvalContext, GlobalDeclarations, Place, Site, Source, Template};
+use code::Origin;
+pub use code::{
+    Cache, Code, Dynamic, EvalContext, FunctionInfo, GlobalDeclarations, LazyCode, Place, Program, Site,
+    Source, Template,
+};
 pub use op::*;
 
 use crate::hash::FastMap;
@@ -31,30 +35,42 @@ use crate::syntax::scope::ScopeId;
 use crate::value::{Packed, Value};
 use control::Control;
 
+/// The error of what could be compiled with more of the stack left.
+pub const NESTED_TOO_DEEPLY: &str = "Program is nested too deeply";
+
 type Result<T> = std::result::Result<T, SyntaxError>;
 
-/// Compiles a resolved program. `context` is what surrounds a direct `eval`.
+/// Compiles the top level of a resolved program, and its functions when they
+/// are called. `context` is what surrounds a direct `eval`.
 pub fn compile(
-    ast: &Ast,
+    ast: Ast,
     source: Rc<Source>,
     heap: &mut Heap,
     context: Option<&EvalContext>,
     stack: StackLimit,
-) -> Result<Rc<Code>> {
-    let mut compiler = Compiler {
-        ast,
-        heap,
-        source,
-        context,
-        atoms: vec![None; ast.names.len()],
-        scope: ast[FunctionId(0)].scope,
-        unit: Unit::default(),
-        stack,
-    };
-    compiler.program()
+) -> Result<(Rc<Program>, Rc<Code>)> {
+    let program = Rc::new(Program::new(ast));
+    let code = Compiler::new(&program, source, heap, context, stack).program()?;
+    Ok((program, code))
+}
+
+/// Compiles a function that is about to be called for the first time.
+pub fn compile_function(function: &LazyCode, heap: &mut Heap, stack: StackLimit) -> Result<Rc<Code>> {
+    if let Some(code) = function.get() {
+        return Ok(Rc::clone(code));
+    }
+    let origin = function.origin.borrow().clone();
+    let Some(Origin { program, id, has_fields }) = origin else { unreachable!("compiled, or yet to be") };
+    let source = Rc::clone(&function.source);
+    let mut compiler = Compiler::new(&program, source, heap, None, stack);
+    let code = compiler.compiled(id, function.name, has_fields)?;
+    drop(compiler);
+    function.set(Rc::clone(&code));
+    Ok(code)
 }
 
 struct Compiler<'a> {
+    program: &'a Rc<Program>,
     ast: &'a Ast,
     heap: &'a mut Heap,
     source: Rc<Source>,
@@ -78,7 +94,7 @@ struct Unit {
     constant_strings: FastMap<Name, u32>,
     sites: Vec<Site>,
     names: Vec<Atom>,
-    functions: Vec<Rc<Code>>,
+    functions: Vec<Rc<LazyCode>>,
     environments: Vec<Vec<Packed>>,
     templates: Vec<Template>,
     regexps: Vec<(JsString, JsString, Rc<crate::regexp::Program>)>,
@@ -114,7 +130,30 @@ enum NameHint {
     Key,
 }
 
+impl Drop for Compiler<'_> {
+    fn drop(&mut self) {
+        *self.program.atoms.borrow_mut() = (self.heap.collections, std::mem::take(&mut self.atoms));
+    }
+}
+
 impl<'a> Compiler<'a> {
+    fn new(
+        program: &'a Rc<Program>,
+        source: Rc<Source>,
+        heap: &'a mut Heap,
+        context: Option<&'a EvalContext>,
+        stack: StackLimit,
+    ) -> Self {
+        let ast = &program.ast;
+        let (collections, mut atoms) = program.atoms.take();
+        if collections != heap.collections || atoms.is_empty() {
+            atoms.clear();
+            atoms.resize(ast.names.len(), None);
+        }
+        let scope = ast[FunctionId(0)].scope;
+        Self { program, ast, heap, source, context, atoms, scope, unit: Unit::default(), stack }
+    }
+
     fn emit(&mut self, op: Op) -> usize {
         let unit = &mut self.unit;
         let at = unit.ops.len();
@@ -153,7 +192,7 @@ impl<'a> Compiler<'a> {
 
     fn check_depth(&self) -> Result<()> {
         if self.stack.is_exceeded() {
-            return Err(SyntaxError::new("Program is nested too deeply", self.unit.position));
+            return Err(SyntaxError::new(NESTED_TOO_DEEPLY, self.unit.position));
         }
         Ok(())
     }

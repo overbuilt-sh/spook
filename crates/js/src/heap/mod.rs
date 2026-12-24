@@ -142,6 +142,8 @@ pub struct Heap {
     layouts: [Option<(ObjectId, ShapeId)>; LAYOUTS],
     /// One-unit Latin-1 strings.
     units: Vec<StringId>,
+    /// How many collections there were.
+    pub collections: u32,
     /// Everything allocated since the last safe point of the running code.
     /// Native code may hold these without rooting them any other way.
     pub recent: Vec<Value>,

@@ -42,6 +42,27 @@ impl Ast {
         PatternId(self.patterns.len() as u32 - 1)
     }
 
+    /// Lets go of what is only needed until names are resolved.
+    pub fn finish(&mut self) {
+        self.names.finish();
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.patterns.shrink_to_fit();
+        self.functions.shrink_to_fit();
+        self.scopes.shrink_to_fit();
+        self.scopes.iter_mut().for_each(|scope| scope.hoisted = Vec::new());
+    }
+
+    /// About how many bytes this takes.
+    pub fn size(&self) -> usize {
+        size_of_val(&*self.exprs)
+            + size_of_val(&*self.stmts)
+            + size_of_val(&*self.patterns)
+            + size_of_val(&*self.functions)
+            + size_of_val(&*self.scopes)
+            + self.names.len() * 48
+    }
+
     /// Source offsets of nodes.
     pub fn expr_at(&self, id: ExprId) -> u32 {
         self.exprs[id.0 as usize].1
@@ -199,6 +220,14 @@ pub enum Property {
     Proto(ExprId),
 }
 
+/// Apart from expressions, which would all have to be larger otherwise.
+#[derive(Clone, Debug)]
+pub struct TemplateParts {
+    /// Cooked, unless it has invalid escapes, and raw.
+    pub quasis: Vec<(Option<Name>, Name)>,
+    pub exprs: Vec<ExprId>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Ident(Name),
@@ -214,15 +243,8 @@ pub enum Expr {
         pattern: Name,
         flags: Name,
     },
-    Template {
-        quasis: Vec<Name>,
-        exprs: Vec<ExprId>,
-    },
-    TaggedTemplate {
-        tag: ExprId,
-        quasis: Vec<(Option<Name>, Name)>,
-        exprs: Vec<ExprId>,
-    },
+    Template(Box<TemplateParts>),
+    TaggedTemplate(ExprId, Box<TemplateParts>),
     Array(Vec<Element>),
     Object(Vec<Property>),
     Function(FunctionId),

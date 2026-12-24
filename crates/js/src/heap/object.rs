@@ -5,7 +5,7 @@ use super::map::MapData;
 use super::memory::Memory;
 use super::shape::{Flags, ShapeId};
 use super::{Atom, BigIntId, EnvironmentId, ObjectId, StringId};
-use crate::compiler::Code;
+use crate::compiler::LazyCode;
 use crate::hash::FastMap;
 use crate::host::{HostClass, HostData};
 use crate::regexp::Program;
@@ -250,7 +250,7 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Closure {
-    pub code: Rc<Code>,
+    pub code: Rc<LazyCode>,
     pub environment: Option<EnvironmentId>,
     pub home: Option<ObjectId>,
     /// Runs on each new instance, for class constructors with fields.

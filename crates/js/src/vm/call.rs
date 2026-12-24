@@ -1,6 +1,7 @@
 //! Calling functions of all kinds.
 
 use super::*;
+use crate::compiler::{NESTED_TOO_DEEPLY, compile_function};
 use crate::heap::{Coroutine, CoroutineKind, CoroutineState, Host, MappedArguments, Native};
 use crate::syntax::ast::FunctionKind;
 use crate::value::unpack;
@@ -234,8 +235,11 @@ impl Vm {
 
     fn push_frame(&mut self, function: ObjectId, count: usize, new_target: Value) -> JsResult<()> {
         let Kind::Closure(closure) = &self.heap[function].kind else { return Ok(()) };
-        let code = Rc::clone(&closure.code);
         let (environment, realm) = (closure.environment, closure.realm);
+        let code = match closure.code.get() {
+            Some(code) => Rc::clone(code),
+            None => self.compile_function(function)?,
+        };
         let base = self.stack.len() - count;
         let is_construct = !new_target.is_undefined();
         if self.frames.len() >= self.limits.frames || self.stack.len() > MAX_STACK {
@@ -295,6 +299,23 @@ impl Vm {
             caller_realm,
         });
         Ok(())
+    }
+
+    #[cold]
+    fn compile_function(&mut self, function: ObjectId) -> JsResult<Rc<Code>> {
+        self.check_native_stack()?;
+        let Kind::Closure(closure) = &self.heap[function].kind else {
+            unreachable!("only closures have code")
+        };
+        let function = Rc::clone(&closure.code);
+        match compile_function(&function, &mut self.heap, self.native_stack) {
+            Ok(code) => Ok(code),
+            // The function itself is fine, it was only called too deep in others.
+            Err(error) if error.message == NESTED_TOO_DEEPLY => {
+                self.throw_range("Maximum call stack size exceeded")
+            }
+            Err(error) => self.throw_syntax(&error, &function.source),
+        }
     }
 
     fn new_async_coroutine(&mut self) -> ObjectId {

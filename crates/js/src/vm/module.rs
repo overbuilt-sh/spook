@@ -431,13 +431,13 @@ impl Vm {
         let stack = self.native_stack;
         let compiled = parse(text, ParseOptions::new(Goal::Module, stack)).and_then(|mut ast| {
             resolve(&mut ast, None, stack)?;
-            let code = compile(&ast, Rc::clone(&source), &mut self.heap, None, stack)?;
-            Ok((ast, code))
+            compile(ast, Rc::clone(&source), &mut self.heap, None, stack)
         });
-        let (ast, code) = match compiled {
+        let (program, code) = match compiled {
             Ok(compiled) => compiled,
             Err(error) => return self.throw_syntax(&error, &source),
         };
+        let ast = &program.ast;
         let scope: ScopeId = ast[FunctionId(0)].scope;
         let slot = |name: Name| ast[scope].get(name).map_or(0, |b| b.slot);
         let mut atom = |name: Name| self.heap.intern(ast.names.get(name));
