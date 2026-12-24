@@ -43,11 +43,17 @@ pub fn downloads() -> Option<PathBuf> {
     Some(named.filter(|path| path.is_absolute()).unwrap_or_else(|| home.join("Downloads")))
 }
 
+enum Job {
+    Write(PathBuf, String),
+    /// Says that everything before this is done.
+    Tell(Sender<()>),
+}
+
 /// Reads and writes files by name. Writing happens on a thread of its own.
 #[derive(Default)]
 pub struct Store {
     directory: Option<PathBuf>,
-    jobs: Option<Sender<(PathBuf, String)>>,
+    jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -56,11 +62,17 @@ impl Store {
     /// browser with the same profile, as the first one has it.
     pub fn new(directory: Option<PathBuf>) -> Self {
         let Some(directory) = directory else { return Self::default() };
-        let (jobs, todo) = channel::<(PathBuf, String)>();
+        let (jobs, todo) = channel::<Job>();
         let work = move || {
-            for (path, text) in todo {
-                if let Err(error) = replace(&path, &text) {
-                    eprintln!("could not save {}: {error}", path.display());
+            for job in todo {
+                match job {
+                    Job::Write(path, text) => {
+                        if let Err(error) = replace(&path, &text) {
+                            eprintln!("could not save {}: {error}", path.display());
+                        }
+                    }
+                    // Nobody has to wait for this.
+                    Job::Tell(who) => _ = who.send(()),
                 }
             }
         };
@@ -94,7 +106,15 @@ impl Store {
     pub fn write(&self, name: &str, text: String) {
         if let (Some(directory), Some(jobs)) = (&self.directory, &self.jobs) {
             // This only fails once the thread is gone.
-            let _ = jobs.send((directory.join(name), text));
+            let _ = jobs.send(Job::Write(directory.join(name), text));
+        }
+    }
+
+    /// Tells someone once everything until now is written.
+    pub fn tell(&self, who: Sender<()>) {
+        if let Some(jobs) = &self.jobs {
+            // This only fails once the thread is gone, and then `who` is too.
+            let _ = jobs.send(Job::Tell(who));
         }
     }
 
@@ -142,6 +162,10 @@ mod tests {
         assert_eq!(store.read("notes"), None);
         store.write("notes", "one".into());
         store.write("notes", "two".into());
+        let (who, told) = channel();
+        store.tell(who);
+        told.recv().unwrap();
+        assert_eq!(store.read("notes").as_deref(), Some("two"));
         drop(store);
         assert_eq!(Store::new(Some(directory.clone())).read("notes").as_deref(), Some("two"));
         fs::remove_dir_all(directory).unwrap();

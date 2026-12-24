@@ -69,7 +69,8 @@ pub enum Order {
         history: Option<(Vec<Visit>, usize)>,
     },
     Close(TabId),
-    Navigate(TabId, Url),
+    /// The number is higher than that of orders before it.
+    Navigate(TabId, Url, u64),
     Reload(TabId),
     Stop(TabId),
     /// This many entries forward, or back if negative.
@@ -245,6 +246,8 @@ pub struct State {
     pub is_loading: bool,
     /// Where it is going.
     pub target: Option<Url>,
+    /// The number of the last order to go somewhere that this comes after.
+    pub followed: u64,
     pub icon: Option<Picture>,
     pub failure: Option<Failure>,
     pub visits: Vec<Visit>,
@@ -431,6 +434,8 @@ struct Tab {
     is_private: bool,
     zoom: f32,
     told: Option<State>,
+    /// The number of the last order to go somewhere.
+    followed: u64,
     /// Whether it may have changed since.
     is_touched: bool,
     /// When it last had its turn, and whether it wants another one.
@@ -472,6 +477,7 @@ impl Tab {
             is_private,
             zoom: 1.0,
             told: None,
+            followed: 0,
             is_touched,
             turn,
             is_waiting,
@@ -581,7 +587,12 @@ impl Host {
         match order {
             Order::Open { tab, is_private, history } => self.open(tab, is_private, history),
             Order::Close(tab) => self.forget(tab),
-            Order::Navigate(tab, url) => _ = self.with(tab, |tab| tab.page.navigate(url)),
+            Order::Navigate(tab, url, order) => {
+                self.with(tab, |tab| {
+                    tab.followed = order;
+                    tab.page.navigate(url);
+                });
+            }
             Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
             Order::Go(tab, by) => {
@@ -950,7 +961,7 @@ impl Host {
         for id in touched {
             let state = self.with(id, |tab| {
                 tab.is_touched = false;
-                state(&mut tab.page, tab.told.as_ref())
+                state(&mut tab.page, tab.followed, tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
@@ -1069,12 +1080,13 @@ fn replaces(next: &Order, order: &Order) -> bool {
 }
 
 /// What to tell about a page, or nothing if that did not change.
-fn state(page: &mut Page, told: Option<&State>) -> Option<State> {
+fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> {
     let may_object = page.may_object();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
     if let Some(told) = told
+        && told.followed == followed
         && told.url.as_ref() == page.url()
         && told.title == page.title()
         && told.is_loading == page.is_loading()
@@ -1093,6 +1105,7 @@ fn state(page: &mut Page, told: Option<&State>) -> Option<State> {
         title: page.title().to_owned(),
         is_loading: page.is_loading(),
         target: target.cloned(),
+        followed,
         icon: page.icon().cloned(),
         failure: page.failure().cloned(),
         visits,
@@ -1141,7 +1154,7 @@ mod tests {
         let url = "data:text/html,<style>*{margin:0}p{height:90px}</style><p style=background:red>\
             <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);}\
             </script>";
-        pages.send(Order::Navigate(tab, Url::parse(url).unwrap()));
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let shows = |color: [u8; 3]| {
             let end = Instant::now() + Duration::from_secs(20);
             while Instant::now() < end {

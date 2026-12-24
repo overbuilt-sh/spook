@@ -325,7 +325,7 @@ impl Browser {
     /// Opens an address in a tab of its own.
     pub fn open(&mut self, url: Url, opener: Option<TabId>, is_in_front: bool) {
         let id = self.add_tab(None, opener);
-        self.send(Order::Navigate(id, url));
+        self.go_to(id, url);
         if is_in_front {
             self.select(id);
         }
@@ -417,12 +417,13 @@ impl Browser {
         if let Some(name) = &tab.icon_name {
             self.shared.interface.set_picture(name, None);
         }
-        if !self.is_private && !tab.state.visits.is_empty() {
+        let saved = tab.saved();
+        if !self.is_private && !saved.visits.is_empty() {
             let mut closed = self.shared.closed.borrow_mut();
             if closed.len() == MAX_CLOSED {
                 closed.remove(0);
             }
-            closed.push((tab.saved(), place));
+            closed.push((saved, place));
         }
     }
 
@@ -470,7 +471,7 @@ impl Browser {
                     tab.refuses_sign_in &= !wants_name;
                     let since = tab.loading_since.or_else(|| Some(Instant::now()));
                     tab.loading_since = since.filter(|_| state.is_loading);
-                    tab.state = *state;
+                    tab.update(*state);
                     if !self.is_private {
                         note(tab, &mut self.shared.history.borrow_mut());
                     }
@@ -486,7 +487,10 @@ impl Browser {
             News::Broken(id) => {
                 let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Broken(id)) };
                 (tab.is_broken, tab.loading_since, tab.state.is_loading) = (true, None, false);
-                tab.state.target = None;
+                // It can still be tried again.
+                let saved = tab.saved();
+                (tab.state.visits, tab.state.current) = (saved.visits, saved.current);
+                (tab.state.target, tab.sent) = (None, None);
                 if self.tabs.active().id == id {
                     self.close_find();
                 }
@@ -685,8 +689,17 @@ impl Browser {
         let id = tab.id;
         tab.screen = None;
         self.revive(id);
-        self.send(Order::Navigate(id, url));
+        self.go_to(id, url);
         self.show();
+    }
+
+    fn go_to(&mut self, id: TabId, url: Url) {
+        let order = next_id();
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.sent = Some((url.clone(), order));
+            tab.loading_since.get_or_insert_with(Instant::now);
+        }
+        self.send(Order::Navigate(id, url, order));
     }
 
     fn change_zoom(&mut self, command: &Command) {

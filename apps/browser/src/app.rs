@@ -4,6 +4,7 @@ use crate::browser::{Browser, Effect, Exit, Shared};
 use crate::commands::Command;
 use crate::downloads::Status;
 use crate::frames::{Frames, Next};
+use crate::instance::HandOver;
 use crate::pages::{LINE, News, Order, TabId};
 use crate::platform::{self, Request, title_bar};
 use crate::session::{Place, SavedWindow, Session};
@@ -41,6 +42,7 @@ pub enum Wake {
     /// too, and systems draw nothing before the last message.
     News,
     Request(Request),
+    HandOver(HandOver),
     /// The user chose a file for something.
     Chosen(Purpose, PathBuf),
     /// The same for a page, which gets what is in them.
@@ -203,11 +205,21 @@ impl App {
         focused.or_else(|| self.windows.len().checked_sub(1))
     }
 
+    /// Opens addresses from outside, and saves that they are open.
+    fn take_addresses(&mut self, addresses: Vec<String>, event_loop: &ActiveEventLoop) {
+        self.waiting.extend(addresses);
+        self.open_waiting();
+        if let Some(front) = self.front() {
+            self.act(front, event_loop);
+            self.save(true);
+        }
+    }
+
     fn open_waiting(&mut self) {
         let Some(front) = self.front() else { return };
         for address in std::mem::take(&mut self.waiting) {
             let Some(url) = parse_address(&address) else {
-                eprintln!("this is not an address or a file: {address}");
+                self.windows[front].browser.say(format!("“{address}” is not an address or a file"));
                 continue;
             };
             let Window { browser, window, .. } = &mut self.windows[front];
@@ -613,8 +625,20 @@ impl ApplicationHandler<Wake> for App {
             Wake::News => {}
             Wake::Chosen(purpose, path) => self.chosen(purpose, &path),
             Wake::Request(Request::Open(addresses)) if !addresses.is_empty() => {
-                self.waiting.extend(addresses);
-                self.open_waiting();
+                self.take_addresses(addresses, event_loop);
+            }
+            Wake::HandOver(HandOver { addresses, taken }) => {
+                match addresses {
+                    Some(addresses) if addresses.is_empty() => {
+                        self.user_event(event_loop, Wake::Request(Request::Open(addresses)));
+                    }
+                    Some(addresses) => self.take_addresses(addresses, event_loop),
+                    None => {}
+                }
+                // Whoever has them must not end before they are safe.
+                if self.waiting.is_empty() && !self.windows.is_empty() {
+                    self.store.tell(taken);
+                }
             }
             Wake::Files(tab, Ok(files)) => self.shared.pages.send(Order::Files(tab, files)),
             Wake::Files(_, Err(error)) => {
@@ -649,9 +673,6 @@ impl ApplicationHandler<Wake> for App {
                 window.browser.go_on();
             }
         }
-        if self.save_at.is_some_and(|time| time <= now) {
-            self.save(true);
-        }
     }
 
     /// Some systems end the process right after this.
@@ -672,6 +693,10 @@ impl ApplicationHandler<Wake> for App {
             for index in (0..self.windows.len()).rev() {
                 self.act(index, event_loop);
             }
+        }
+        // Not when the time was waited for, as there can always be something else.
+        if self.save_at.is_some_and(|time| time <= Instant::now()) {
+            self.save(true);
         }
         let mut next = self.save_at;
         for window in &mut self.windows {

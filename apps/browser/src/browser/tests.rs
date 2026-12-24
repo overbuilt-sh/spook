@@ -359,6 +359,43 @@ fn input_methods_type_in_fields_and_pages() {
 }
 
 #[test]
+fn tabs_are_saved_before_their_pages_have_time() {
+    let busy = "<title>busy</title><script>onclick = () => { const end = Date.now() + 1500; while (Date.now() < end); }</script>";
+    let mut browser = browser();
+    browser.navigate(parse_address(&page("busy.html", busy)).unwrap());
+    until(&mut browser, |b| b.tabs.active().title() == "busy");
+    let [left, top, ..] = browser.page_rect();
+    let none = Modifiers::default();
+    browser.mouse_moved(left + 20.0, top + 20.0, none);
+    browser.mouse_pressed(0, none);
+    browser.mouse_released(0, none);
+    // The address shows and is safe, whatever else there is to do.
+    let quick = parse_address(&page("quick.html", "<title>quick</title>")).unwrap();
+    browser.open(quick.clone(), None, true);
+    let next = parse_address(&page("next.html", "<title>next</title>")).unwrap();
+    let last = |browser: &Browser| {
+        let (tabs, _) = browser.saved();
+        let tab = tabs.last().unwrap();
+        tab.visits.iter().map(|visit| visit.url.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(browser.tabs.active().url(), Some(&quick));
+    assert_eq!(last(&browser), std::slice::from_ref(&quick));
+    until(&mut browser, |b| b.tabs.active().title() == "quick" && b.tabs.active().sent.is_none());
+    assert_eq!(last(&browser), std::slice::from_ref(&quick));
+    // The same for a tab that has a page, which stays in its history.
+    browser.navigate(next.clone());
+    assert_eq!(last(&browser), [quick.clone(), next.clone()]);
+    until(&mut browser, |b| b.tabs.active().title() == "next" && b.tabs.active().sent.is_none());
+    assert_eq!(last(&browser), [quick.clone(), next.clone()]);
+    // One that closes before it has loaded can be opened again.
+    browser.open(quick.clone(), None, true);
+    let id = browser.tabs.active().id;
+    browser.run(Command::CloseTab(Some(id)));
+    browser.run(Command::ReopenTab);
+    assert_eq!(last(&browser), [quick]);
+}
+
+#[test]
 fn titles_cannot_add_controls() {
     let address = page("odd.html", "<title>&lt;b id=new-tab&gt;\"'\u{202E}x</title>");
     let mut browser = browser();
@@ -1229,6 +1266,26 @@ fn sites_read_the_clipboard_only_if_the_user_agrees() {
     click_page(&mut browser);
     until(&mut browser, title("again00"));
     assert!(!is_asked(&browser));
+}
+
+#[test]
+fn pages_do_not_ask_in_the_name_of_others() {
+    let mut browser = browser();
+    let site = pasting_server();
+    browser.navigate(site.clone());
+    until(&mut browser, |b| b.tabs.active().title() == "0");
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    std::thread::sleep(Duration::from_millis(600));
+    // It goes to a server that takes its time.
+    let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = Url::parse(&format!("http://{}/", slow.local_addr().unwrap())).unwrap();
+    let state = State { target: Some(other.clone()), ..browser.tabs.active().state.clone() };
+    browser.tabs.active_mut().update(state);
+    assert_eq!(browser.tabs.active().url(), Some(&other));
+    choose(&mut browser, &Command::Answer(true));
+    let sites: Vec<String> = browser.shared.settings.borrow().permissions.keys().cloned().collect();
+    assert_eq!(sites, [site.origin().ascii_serialization()]);
 }
 
 #[test]

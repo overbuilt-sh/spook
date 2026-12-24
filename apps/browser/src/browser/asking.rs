@@ -112,8 +112,9 @@ impl Browser {
                 sheet::html(out, self.theme, &sheet::Look { other, ..look });
             }
             Sheet::Clipboard => {
+                let site = tab.paste_site.as_ref().map_or("this page", name_of);
                 let look = sheet::Look {
-                    title: format!("Let {} read the clipboard?", tab.url().map_or("this page", name_of)),
+                    title: format!("Let {site} read the clipboard?"),
                     text: "It gets what you copied last, now and whenever you click something there.",
                     no: Some("Not now"),
                     yes: "Allow",
@@ -172,8 +173,8 @@ impl Browser {
 
     /// A script wants to read the clipboard. The user is asked, unless that was
     /// answered before.
-    pub(super) fn take_clipboard_request(&mut self, id: TabId, site: &Url, tell: Tell) {
-        let site = site.origin().ascii_serialization();
+    pub(super) fn take_clipboard_request(&mut self, id: TabId, url: &Url, tell: Tell) {
+        let site = url.origin().ascii_serialization();
         let settings = self.shared.settings.borrow();
         let known = settings.permissions.get(&site).and_then(|given| given.get(CLIPBOARD)).copied();
         // Nothing of private windows is written down, but the rest counts there.
@@ -184,7 +185,10 @@ impl Browser {
             return tell(None);
         };
         if tab.pastes.is_empty() {
-            tab.paste_asked = Some(Instant::now());
+            (tab.paste_asked, tab.paste_site) = (Some(Instant::now()), Some(url.clone()));
+        } else if tab.paste_site.as_ref().map(Url::origin) != Some(url.origin()) {
+            // The question is about another one.
+            return tell(None);
         }
         tab.pastes.push(tell);
         if known == Some(true) {
@@ -210,7 +214,7 @@ impl Browser {
 
     /// Notes what the user said about the site of the active tab.
     fn permit_clipboard(&mut self, may_read: bool) {
-        let Some(origin) = self.tabs.active().url().map(Url::origin) else { return };
+        let Some(origin) = self.tabs.active().paste_site.as_ref().map(Url::origin) else { return };
         // Files and the like cannot be told apart later.
         if !origin.is_tuple() {
             return;

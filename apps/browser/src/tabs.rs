@@ -10,6 +10,9 @@ pub struct Tab {
     pub is_pinned: bool,
     /// What the page said about itself last.
     pub state: State,
+    /// Where it was sent, and the number of that order, until the page is there.
+    /// Pages can be too busy to say so themselves.
+    pub sent: Option<(Url, u64)>,
     /// One of the browser's own screens, instead of the page.
     pub screen: Option<Screen>,
     /// Whether the page is there. Restored tabs load once someone looks.
@@ -32,6 +35,8 @@ pub struct Tab {
     /// the question about that.
     pub pastes: Vec<Tell>,
     pub paste_asked: Option<Instant>,
+    /// The page that waits. Where the tab is going has nothing to do with it.
+    pub paste_site: Option<Url>,
     /// The user does not want to tell the server who they are.
     pub refuses_sign_in: bool,
 }
@@ -42,6 +47,7 @@ impl Tab {
             id,
             is_pinned: false,
             state: State::default(),
+            sent: None,
             screen,
             is_loaded: true,
             is_broken: false,
@@ -54,7 +60,27 @@ impl Tab {
             icon_name: None,
             pastes: Vec::new(),
             paste_asked: None,
+            paste_site: None,
             refuses_sign_in: false,
+        }
+    }
+
+    /// Whether its page does not know yet where it was sent.
+    fn is_sent(&self) -> bool {
+        self.sent.as_ref().is_some_and(|(_, order)| self.state.followed < *order)
+    }
+
+    /// Where it is going, if anywhere.
+    fn target(&self) -> Option<&Url> {
+        let sent = self.sent.as_ref().filter(|_| self.is_sent());
+        sent.map(|(url, _)| url).or(self.state.target.as_ref())
+    }
+
+    /// Takes in what the page says about itself.
+    pub fn update(&mut self, state: State) {
+        self.state = state;
+        if self.state.target.is_none() {
+            self.sent.take_if(|(_, order)| *order <= self.state.followed);
         }
     }
 
@@ -64,7 +90,7 @@ impl Tab {
             return None;
         }
         let known = || self.state.visits.get(self.state.current).map(|visit| &visit.url);
-        self.state.target.as_ref().or(self.state.url.as_ref()).or_else(known)
+        self.target().or(self.state.url.as_ref()).or_else(known)
     }
 
     pub fn title(&self) -> &str {
@@ -86,14 +112,22 @@ impl Tab {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.state.is_loading && self.screen.is_none()
+        (self.state.is_loading || self.is_sent()) && self.screen.is_none()
     }
 
-    /// What is needed to open it again.
+    /// What is needed to open it again, also if it is still on its way.
     pub fn saved(&self) -> Saved {
+        let (mut visits, mut current) = (self.state.visits.clone(), self.state.current);
+        // Where a page itself goes may be a download, and it can go there again.
+        let target = self.target().filter(|_| self.sent.is_some() || visits.is_empty());
+        if let Some(url) = target.filter(|url| visits.get(current).is_none_or(|visit| visit.url != **url)) {
+            visits.truncate(current + 1);
+            visits.push(Visit { url: url.clone(), title: String::new(), scroll: 0.0 });
+            current = visits.len() - 1;
+        }
         Saved {
-            visits: self.state.visits.clone(),
-            current: self.state.current,
+            visits,
+            current,
             is_pinned: self.is_pinned,
             screen: self.screen.as_ref().map(|screen| screen.name().to_owned()),
         }

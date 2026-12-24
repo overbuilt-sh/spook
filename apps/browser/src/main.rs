@@ -26,14 +26,44 @@ use app::{App, Wake};
 use bookmarks::Bookmarks;
 use browser::Shared;
 use history::History;
-use pages::Pages;
-use platform::Request;
+use instance::Offer;
+use pages::{Pages, Waker};
 use settings::Settings;
 use std::error::Error;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use store::Store;
 use winit::event_loop::EventLoop;
+
+/// How long to try to give addresses to a browser that has the profile.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// Starts the engine, or returns nothing if another browser has the profile and
+/// took the addresses.
+fn start(
+    wake: &Waker,
+    profile: Option<&Path>,
+    addresses: &[String],
+) -> Result<Option<Pages>, Box<dyn Error>> {
+    let end = Instant::now() + PATIENCE;
+    let offer = profile.map(|profile| Offer::new(profile, addresses)).transpose()?;
+    loop {
+        let pages = Pages::start(wake.clone(), profile.map(Path::to_owned))?;
+        let Some(offer) = offer.as_ref().filter(|_| !pages.keeps_data) else { return Ok(Some(pages)) };
+        if offer.make() {
+            return Ok(None);
+        }
+        if Instant::now() > end {
+            eprintln!("the profile is in use, so this window will be forgotten");
+            return Ok(Some(pages));
+        }
+        // The other one may be about to start, or to end and leave the profile.
+        drop(pages);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(feature = "replay")]
@@ -47,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let profile = store::profile();
     let has_news = Arc::new(AtomicBool::new(false));
     let is_woken = has_news.clone();
-    let wake = Arc::new(move || {
+    let wake: Waker = Arc::new(move || {
         // One message is enough until someone looks.
         if !is_woken.swap(true, Ordering::AcqRel) {
             // This only fails once the event loop is gone.
@@ -56,17 +86,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-'));
     let addresses: Vec<String> = addresses.map(instance::complete).collect();
-    let pages = Pages::start(wake, profile.clone())?;
-    if let Some(profile) = &profile {
+    let Some(pages) = start(&wake, profile.as_deref(), &addresses)? else { return Ok(()) };
+    if let Some(profile) = profile.as_deref().filter(|_| pages.keeps_data) {
         let proxy = event_loop.create_proxy();
-        // This only fails once the event loop is gone.
-        let open = move |addresses| _ = proxy.send_event(Wake::Request(Request::Open(addresses)));
-        if !pages.keeps_data {
-            if instance::hand_over(profile, &addresses) {
-                return Ok(());
-            }
-            eprintln!("the profile is in use, so this window will be forgotten");
-        } else if let Err(error) = instance::listen(profile, open) {
+        // If the event loop is gone, whoever waits for an answer notices.
+        let open = move |new| _ = proxy.send_event(Wake::HandOver(new));
+        if let Err(error) = instance::listen(profile, open) {
             eprintln!("links will not open in this browser: {error}");
         }
     }
