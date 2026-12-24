@@ -1039,6 +1039,9 @@ impl Browser {
 
     /// `text` is what the key types, if anything.
     pub fn key_pressed(&mut self, key: &Key, text: Option<&str>) {
+        if key.key == "Escape" && self.tabs.active().state.fullscreen {
+            return self.send(Order::ExitFullscreen(self.tabs.active().id));
+        }
         if let Some((menu, _)) = &mut self.menu {
             self.is_stale = true;
             match key.key.as_str() {
