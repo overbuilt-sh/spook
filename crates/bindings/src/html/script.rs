@@ -622,7 +622,6 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     let from_map = || cx.window().scripts.integrity_of(&address);
     request.integrity = options.integrity.unwrap_or_else(from_map);
     request.is_from_parser = options.is_from_parser;
-    request.can_wait = true;
     // The script of a worker may not come from anywhere else, and it is up to
     // whoever starts it.
     let is_worker = cx.world.inside().is_some_and(|inside| {

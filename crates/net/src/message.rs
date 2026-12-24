@@ -130,7 +130,8 @@ pub struct Request {
     pub integrity: String,
     /// Whether the markup asks for this, and not a script.
     pub is_from_parser: bool,
-    /// Whether this is a script that nothing on the page waits for.
+    /// Whether this is a script that nothing on the page waits for. Those that
+    /// are modules may lead to many others, so they should not wait.
     pub can_wait: bool,
     /// Whether this is one of several pictures that an element could show.
     pub is_from_set: bool,
