@@ -37,6 +37,9 @@ pub struct Entry {
 /// What is known of a load, in the time of the page.
 struct Loaded {
     load: Load,
+    /// Those that never happened are 0.
+    redirected: f64,
+    worker: f64,
     fetch: f64,
     asked: f64,
     answered: f64,
@@ -114,8 +117,17 @@ impl Entry {
         let times = load.response.as_ref().map(|response| response.times.clone()).unwrap_or_default();
         let is_open = times.is_open;
         let known = |at: Option<_>| at.filter(|_| is_open).map_or(0.0, time);
-        let fetch = times.redirected.filter(|_| is_open).map_or(start, time);
-        let loaded = Loaded { fetch, asked: known(times.asked), answered: known(times.answered), end, load };
+        // It starts once there is a worker.
+        let fetch = times.worker.or(times.redirected).filter(|_| is_open).map_or(start, time);
+        let loaded = Loaded {
+            redirected: known(times.redirected),
+            worker: known(times.worker),
+            fetch,
+            asked: known(times.asked),
+            answered: known(times.answered),
+            end,
+            load,
+        };
         let name = loaded.load.url.to_string();
         let entry = Self::new(Kind::Resource, name, start, end - start, Value::Null);
         Self { load: Some(Box::new(loaded)), ..entry }
@@ -334,18 +346,13 @@ pub const RESOURCE: Interface =
             let response = load.and_then(|loaded| loaded.load.response.as_ref());
             cx.new_string(response.map_or("", |response| response.times.protocol))
         }),
-        Get("workerStart", NOTHING),
+        Get("workerStart", |cx| of_load(cx, |l| l.worker)),
         Get("redirectStart", |cx| {
             let start = cx.state::<Entry>()?.start;
-            let was_redirected = |l: &Loaded| if l.fetch > 0.0 { l.fetch } else { 0.0 };
-            let fetch = if_open(cx, was_redirected)?;
-            Ok(if fetch.as_number().is_some_and(|fetch| fetch > start) { start } else { 0.0 }.into())
+            let redirected = of_load(cx, |l| l.redirected)?;
+            Ok(if redirected.as_number() > Some(0.0) { start } else { 0.0 }.into())
         }),
-        Get("redirectEnd", |cx| {
-            let start = cx.state::<Entry>()?.start;
-            let fetch = if_open(cx, |l| l.fetch)?;
-            Ok(if fetch.as_number().is_some_and(|fetch| fetch > start) { fetch } else { 0.0.into() })
-        }),
+        Get("redirectEnd", |cx| of_load(cx, |l| l.redirected)),
         Get("fetchStart", FETCH),
         Get("domainLookupStart", CONNECT),
         Get("domainLookupEnd", CONNECT),

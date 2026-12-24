@@ -1,5 +1,6 @@
 //! <https://fetch.spec.whatwg.org/#body-mixin>
 
+use super::arriving::Arriving;
 use super::blob::{self, Blob};
 use super::headers;
 use super::request::RequestState;
@@ -7,7 +8,7 @@ use super::response::ResponseState;
 use crate::html::encoding::{TextDecoder, new_bytes};
 use crate::html::form_data::{Entry, FormData, to_multipart};
 use crate::html::structured_clone::new_buffer;
-use crate::streams::collect::collect;
+use crate::streams::collect::{collect, forward};
 use crate::streams::readable;
 use crate::streams::transform::{self, Transformer};
 use crate::url_api::Params;
@@ -15,6 +16,7 @@ use crate::webidl::Cx;
 use crate::webidl::Member::{self, Async, Get, Method};
 use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, Tracer, Value};
+use spook_net::Writer;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +31,8 @@ pub struct Body {
     used: Cell<bool>,
     /// Whether a script made the stream, so that nobody knows what will come.
     pub is_from_script: bool,
+    /// Where the bytes come from if they are not there yet.
+    arriving: Option<Rc<Arriving>>,
 }
 
 impl Body {
@@ -40,17 +44,22 @@ impl Body {
         Rc::new(Self { bytes: RefCell::new(bytes), ..Self::default() })
     }
 
+    pub fn arriving(body: Rc<Arriving>) -> Rc<Self> {
+        Rc::new(Self { arriving: Some(body), ..Self::default() })
+    }
+
     fn of_stream(stream: Value, is_from_script: bool) -> Rc<Self> {
         Rc::new(Self { stream: Cell::new(stream), is_from_script, ..Self::default() })
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.stream.get());
+        self.arriving.iter().for_each(|arriving| arriving.trace(tracer));
         tracer.add_bytes(self.bytes.borrow().as_ref().map_or(0, |bytes| bytes.len()));
     }
 
     pub fn is_none(&self) -> bool {
-        self.stream.get().is_undefined() && self.bytes.borrow().is_none()
+        self.stream.get().is_undefined() && self.bytes.borrow().is_none() && self.arriving.is_none()
     }
 
     fn is_used(&self, cx: &Cx) -> bool {
@@ -86,11 +95,29 @@ impl Body {
                 readable::use_up(cx, stream)?;
             }
         }
+        if let Some(arriving) = self.arriving.as_ref().filter(|_| self.stream.get().is_undefined()) {
+            // If it was read before, whoever did that gets all of it.
+            let stream = if self.used.get() {
+                let stream = readable::from_bytes(cx, Arc::default())?;
+                readable::use_up(cx, stream)?;
+                stream
+            } else {
+                arriving.stream(cx)?
+            };
+            self.stream.set(stream);
+        }
         Ok(self.stream.get())
     }
 
     /// <https://fetch.spec.whatwg.org/#concept-body-clone>
     pub fn copy(&self, cx: &mut Cx) -> JsResult<Rc<Self>> {
+        let whole = self.arriving.as_ref().and_then(|arriving| arriving.whole());
+        if let Some(whole) = whole.filter(|_| self.stream.get().is_undefined()) {
+            return Ok(Self::new(Some(whole)));
+        }
+        if self.arriving.is_some() {
+            self.stream(cx)?;
+        }
         if self.stream.get().is_undefined() {
             let bytes = self.bytes.borrow().clone();
             return Ok(Rc::new(Self { bytes: RefCell::new(bytes), ..Self::default() }));
@@ -103,6 +130,9 @@ impl Body {
     /// A body with what is in this one, which cannot be used any more.
     /// <https://streams.spec.whatwg.org/#readablestream-create-a-proxy>
     pub fn proxy(&self, cx: &mut Cx) -> JsResult<Rc<Self>> {
+        if self.arriving.is_some() {
+            self.stream(cx)?;
+        }
         let stream = self.stream.get();
         if stream.is_undefined() {
             return Ok(Rc::new(Self { bytes: RefCell::new(self.take()), ..Self::default() }));
@@ -121,12 +151,58 @@ impl Body {
         f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
     ) -> JsResult<()> {
         let stream = self.stream.get();
+        if let Some(arriving) = self.arriving.as_ref().filter(|_| stream.is_undefined()) {
+            self.used.set(true);
+            arriving.read(cx, values, f);
+            return Ok(());
+        }
         if stream.is_undefined() {
             let bytes = self.take().unwrap_or_default();
             f(cx, &values, Ok(bytes.to_vec()));
             return Ok(());
         }
         collect(cx, stream, values, f)
+    }
+}
+
+impl Body {
+    /// Nobody needs the rest any more.
+    pub fn cancel(&self, cx: &mut Cx, reason: Value) {
+        let stream = self.stream.get();
+        if !stream.is_undefined() {
+            readable::cancel(cx, stream, reason);
+        } else if let Some(arriving) = &self.arriving {
+            arriving.stop();
+        }
+    }
+
+    /// Sends everything to `writer`, piece by piece, and calls `done` after that.
+    pub fn write(&self, cx: &mut Cx, writer: Writer, done: impl FnOnce(&mut Cx) + 'static) {
+        let stream = self.stream.get();
+        if let Some(arriving) = self.arriving.as_ref().filter(|_| stream.is_undefined()) {
+            self.used.set(true);
+            return arriving.write(cx, writer, done);
+        }
+        if stream.is_undefined() {
+            if let Some(bytes) = self.take().filter(|bytes| !bytes.is_empty()) {
+                writer.push(bytes.to_vec());
+            }
+            writer.end();
+            return done(cx);
+        }
+        let writer = Rc::new(RefCell::new(Some(writer)));
+        let taker = writer.clone();
+        let take = move |bytes| taker.borrow().as_ref().is_some_and(|writer| writer.push(bytes));
+        let result = forward(cx, stream, Vec::new(), take, move |cx, _, result| {
+            if let Some(writer) = writer.take() {
+                match result {
+                    Ok(_) => writer.end(),
+                    Err(_) => writer.fail("the body of the response failed"),
+                }
+            }
+            done(cx);
+        });
+        cx.check(result.map(|()| Value::Undefined));
     }
 }
 
@@ -181,6 +257,10 @@ fn this_body(cx: &mut Cx) -> JsResult<(Rc<Body>, String)> {
 /// <https://fetch.spec.whatwg.org/#concept-body-consume-body>
 fn consume(cx: &mut Cx, convert: fn(&mut Cx, Vec<u8>, &str) -> JsResult) -> JsResult {
     let (body, kind) = this_body(cx)?;
+    // Why it failed says more than that it was read.
+    if let Some(reason) = body.arriving.as_ref().and_then(|arriving| arriving.failure()) {
+        return Err(Error::Exception(reason));
+    }
     body.check_usable(cx)?;
     let promise = cx.vm.new_host_promise();
     body.read(cx, vec![promise.into()], move |cx, values, result| {

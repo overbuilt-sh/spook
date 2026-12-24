@@ -1,5 +1,6 @@
 //! The inside of a service worker.
 
+use super::fetch::Fetching;
 use super::lifecycle::Event as Stage;
 use super::{ClientInfo, ClientKind, ServiceWorkers, Source, container, scripts};
 use crate::dom::events;
@@ -14,7 +15,7 @@ use crate::webidl::Field::{Any, Object, Str};
 use crate::webidl::Member::{Async, Field, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
-use spook_js::{JsResult, Value, Vm};
+use spook_js::{JsResult, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -36,11 +37,14 @@ pub struct Service {
 }
 
 /// An event that may take longer than its listeners.
-struct Extended {
+pub struct Extended {
     token: u64,
-    pending: Cell<usize>,
+    /// How much it waits for.
+    pub pending: Cell<usize>,
     has_failed: Cell<bool>,
-    is_dispatching: Cell<bool>,
+    pub is_dispatching: Cell<bool>,
+    /// What it has to answer.
+    pub fetching: Option<Rc<Fetching>>,
 }
 
 // It moves to its thread before anything is in there.
@@ -54,6 +58,12 @@ impl Service {
     #[expect(clippy::new_ret_no_self, reason = "it is only whole on its own thread")]
     pub fn new(all: Arc<ServiceWorkers>, id: u64, is_first: bool) -> Made {
         Made { all, id, is_first }
+    }
+
+    pub fn trace(&self, tracer: &mut Tracer) {
+        for event in self.events.borrow().values() {
+            event.fetching.iter().for_each(|own| own.trace(tracer));
+        }
     }
 
     pub fn is_installing(&self) -> bool {
@@ -101,6 +111,12 @@ pub fn rested(world: &World) {
     }
 }
 
+/// A request that is not answered yet, or not completely.
+pub fn fetching(world: &World, token: u64) -> Option<Rc<Fetching>> {
+    let event = service(world)?.events.borrow().get(&token)?.clone();
+    event.fetching.clone()
+}
+
 /// The script ran, or could not.
 pub fn ready(cx: &mut Cx, is_fine: bool) {
     let world = cx.world.clone();
@@ -132,7 +148,14 @@ pub fn when_ready(world: &Rc<World>, vm: &mut Vm, letter: Letter) {
 // Events.
 
 /// Fires an event that can wait for promises, and tells once it is over.
-fn dispatch(world: &Rc<World>, token: u64, make: impl FnOnce(&mut Cx) -> Value + 'static) {
+/// `after` runs once all listeners did.
+pub fn dispatch(
+    world: &Rc<World>,
+    token: u64,
+    fetching: Option<Rc<Fetching>>,
+    make: impl FnOnce(&mut Cx) -> Value + 'static,
+    after: impl FnOnce(&mut Cx, Value, &Extended) + 'static,
+) {
     let window = world.window_of(0);
     world.queue_for(Some(&window), Vec::new(), move |cx, _| {
         let world = cx.world.clone();
@@ -144,17 +167,22 @@ fn dispatch(world: &Rc<World>, token: u64, make: impl FnOnce(&mut Cx) -> Value +
             pending: Cell::new(0),
             has_failed: Cell::new(false),
             is_dispatching: Cell::new(true),
+            fetching,
         });
         own.events.borrow_mut().insert(token, extended.clone());
         cx.set_cached_in(event, "token", (token as f64).into());
         let global = cx.vm.global();
         events::dispatch(cx, global.into(), event);
         extended.is_dispatching.set(false);
-        finish(cx, own, &extended);
+        after(cx, event, &extended);
+        finish(cx, &extended);
     });
 }
 
-fn finish(cx: &Cx, own: &Service, event: &Extended) {
+/// Lets others know that an event is over, if it is.
+pub fn finish(cx: &Cx, event: &Extended) {
+    let world = cx.world.clone();
+    let Some(own) = service(&world) else { return };
     let is_over = event.pending.get() == 0 && !event.is_dispatching.get();
     if is_over && own.events.borrow_mut().remove(&event.token).is_some() {
         let (token, is_fine) = (event.token, !event.has_failed.get());
@@ -170,40 +198,55 @@ fn finish(cx: &Cx, own: &Service, event: &Extended) {
 /// `event.waitUntil(promise)`:
 /// <https://w3c.github.io/ServiceWorker/#dom-extendableevent-waituntil>
 fn wait_until(cx: &mut Cx) -> JsResult {
-    let promise = resolved(cx, cx.arg(0));
-    let token = cx.cached("token", |_| Ok(Value::Undefined))?;
-    let world = cx.world.clone();
-    let event =
-        token.as_number().and_then(|token| service(&world)?.events.borrow().get(&(token as u64)).cloned());
-    let Some(event) = event else {
+    let promise = promise(cx);
+    let Some(event) = extended(cx)? else {
         return cx.throw("InvalidStateError", "The event is over, or was made by a script");
     };
+    extend(cx, &event, promise);
+    Ok(Value::Undefined)
+}
+
+/// An argument that is to be a promise. Other promises for the same would be
+/// settled later.
+pub fn promise(cx: &mut Cx) -> Value {
+    let value = cx.arg(0);
+    if cx.vm.is_promise(value) { value } else { resolved(cx, value) }
+}
+
+/// What is known about the event that a method was called on, unless it is over.
+pub fn extended(cx: &mut Cx) -> JsResult<Option<Rc<Extended>>> {
+    let token = cx.cached("token", |_| Ok(Value::Undefined))?;
+    let world = cx.world.clone();
+    Ok(token.as_number().and_then(|token| service(&world)?.events.borrow().get(&(token as u64)).cloned()))
+}
+
+/// Lets an event wait for a promise.
+pub fn extend(cx: &mut Cx, event: &Rc<Extended>, promise: Value) {
     event.pending.set(event.pending.get() + 1);
+    let event = event.clone();
     react(cx, promise, &[], move |cx, _, result| {
         event.has_failed.set(event.has_failed.get() || result.is_err());
         let event = event.clone();
         // Who reacts to the same promise can still make the event longer.
         queue_microtask(cx, Vec::new(), move |cx, _| {
             event.pending.set(event.pending.get() - 1);
-            if let Some(own) = service(&cx.world) {
-                finish(cx, own, &event);
-            }
+            finish(cx, &event);
         });
         Ok(Value::Undefined)
     });
-    Ok(Value::Undefined)
 }
 
 pub fn fire(world: &Rc<World>, _: &mut Vm, stage: Stage, token: u64) {
-    dispatch(world, token, move |cx| match stage {
+    let make = move |cx: &mut Cx| match stage {
         Stage::Install => events::create(cx, "InstallEvent", "install", [false; 3], &[]),
         Stage::Activate => events::create(cx, "ExtendableEvent", "activate", [false; 3], &[]),
-    });
+    };
+    dispatch(world, token, None, make, |_, _, _| {});
 }
 
 /// A message came from a client or worker.
 pub fn receive(world: &Rc<World>, _: &mut Vm, message: Message, source: Option<Source>, token: u64) {
-    dispatch(world, token, move |cx| {
+    let make = move |cx: &mut Cx| {
         let (origin, source) = match source {
             Some(Source::Client(info)) => (info.url.origin().ascii_serialization(), client(cx, info)),
             Some(Source::Worker(info)) => {
@@ -218,7 +261,8 @@ pub fn receive(world: &Rc<World>, _: &mut Vm, message: Message, source: Option<S
             let fields = [("data", data), ("ports", ports), ("origin", origin), ("source", source)];
             events::create(cx, "ExtendableMessageEvent", kind, [false; 3], &fields)
         })
-    });
+    };
+    dispatch(world, token, None, make, |_, _, _| {});
 }
 
 const fn event(name: &'static str) -> Interface {
@@ -317,6 +361,37 @@ pub const WINDOW_CLIENT: Interface =
     interface("WindowClient").within("ServiceWorkerGlobalScope").extends("Client").members(&[
         Get("visibilityState", |cx| cx.new_string("visible")),
         Get("focused", |cx| Ok(cx.state::<Client>()?.0.is_focused.into())),
+        Async("navigate", 1, |cx| {
+            let address = cx.string(0)?;
+            let state = cx.state::<Client>()?;
+            let url = cx.world.resolve(cx.window().document.get(), &address);
+            let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) else {
+                return cx.type_error("The address is not one that a window can go to");
+            };
+            let world = cx.world.clone();
+            let Some(own) = service(&world) else { return Ok(Value::Undefined) };
+            let promise = cx.vm.new_host_promise().into();
+            let origin = cx.window().origin.clone();
+            let tell = jobs::expect(cx, vec![promise], move |cx, values, found: Option<ClientInfo>| {
+                let found = found.filter(|info| info.url.origin() == origin);
+                let made = found.map_or(Ok(Value::Null), |info| client(cx, info));
+                body::settle(cx, values[0], made);
+            });
+            if own.all.navigate(&state.0.id, url, own.id, tell) {
+                Ok(promise)
+            } else {
+                cx.type_error("The worker does not control this window")
+            }
+        }),
+        Get("ancestorOrigins", |cx| {
+            cx.cached("ancestorOrigins", |cx| {
+                let state = cx.state::<Client>()?;
+                let origins = state.0.ancestors.iter().map(|origin| cx.vm.new_string(origin)).collect();
+                let list = cx.vm.new_array(origins);
+                cx.freeze(list)?;
+                Ok(list.into())
+            })
+        }),
         Async("focus", 0, |cx| cx.throw("InvalidAccessError", "Only the user can move the focus")),
     ]);
 
@@ -348,8 +423,14 @@ pub const CLIENTS: Interface = interface("Clients").within("ServiceWorkerGlobalS
     Async("get", 1, |cx| {
         let id = cx.string(0)?;
         let world = cx.world.clone();
-        let found = service(&world).and_then(|own| own.all.clients_of(own.id, |info, _| info.id == id).pop());
-        found.map_or(Ok(Value::Undefined), |info| client(cx, info))
+        let Some(own) = service(&world) else { return Ok(Value::Undefined) };
+        let promise = cx.vm.new_host_promise().into();
+        let tell = jobs::expect(cx, vec![promise], |cx, values, found: Option<ClientInfo>| {
+            let made = found.map_or(Ok(Value::Undefined), |info| client(cx, info));
+            body::settle(cx, values[0], made);
+        });
+        own.all.client_for(own.id, &id, tell);
+        Ok(promise)
     }),
     Async("matchAll", 0, match_all),
     Async("openWindow", 1, |cx| {
@@ -440,6 +521,7 @@ pub const SCOPE: Interface =
         }),
         Handler("oninstall"),
         Handler("onactivate"),
+        Handler("onfetch"),
         Handler("onmessage"),
         Handler("onmessageerror"),
     ]);

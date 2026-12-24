@@ -12,10 +12,12 @@ use super::{
     callback, data, iterable, object_argument, pipe, range_error, reject, rejected, resolve, resolved,
     set_handled, tee, without_value,
 };
+use crate::fetch::arriving::Arriving;
 use crate::webidl::Member::{Async, AsyncIterable, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Status {
@@ -83,6 +85,35 @@ pub fn from_bytes(cx: &mut Cx, bytes: std::sync::Arc<[u8]>) -> JsResult {
         super::bytes::close(cx, data::<Readable>(cx, stream).controller.get())?;
     }
     Ok(stream)
+}
+
+/// A byte stream over something that is on its way.
+pub fn arriving(cx: &mut Cx, body: Rc<Arriving>) -> JsResult {
+    create_bytes(cx, Source::Arriving(body))
+}
+
+/// Adds bytes to a byte stream of the browser.
+pub fn feed(cx: &mut Cx, stream: Value, bytes: Vec<u8>) -> JsResult<()> {
+    let view = super::bytes::View::of_bytes(cx, bytes);
+    super::bytes::enqueue(cx, data::<Readable>(cx, stream).controller.get(), &view)
+}
+
+/// Ends such a stream, if it is still open.
+pub fn end(cx: &mut Cx, stream: Value) {
+    let state = data::<Readable>(cx, stream);
+    if matches!(state.state.get(), Status::Readable) {
+        let controller = state.controller.get();
+        let mut result = super::bytes::close(cx, controller);
+        if result.is_ok() && super::bytes::has_pull_intos(cx, controller) {
+            result = super::bytes::respond(cx, controller, 0);
+        }
+        cx.check(result.map(|()| Value::Undefined));
+    }
+}
+
+/// Ends such a stream with an error.
+pub fn fail(cx: &mut Cx, stream: Value, reason: Value) {
+    controller::error(cx, data::<Readable>(cx, stream).controller.get(), reason);
 }
 
 /// <https://streams.spec.whatwg.org/#readable-stream-cancel>

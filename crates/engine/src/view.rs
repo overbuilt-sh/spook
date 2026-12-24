@@ -40,7 +40,7 @@ use spook_layout::{
     layout_again,
 };
 use spook_net::policies::{Cause, Policies};
-use spook_net::{Cookies, Load, Loading, Place, Url};
+use spook_net::{Control, Cookies, Event, Load, Loading, Place, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
@@ -1455,16 +1455,16 @@ impl Loader for Background {
         }
     }
 
+    fn stream(&self, request: Request, tell: Box<dyn FnMut(Event) + Send>) -> Option<Loading> {
+        self.network.stream_known(request, tell)
+    }
+
     fn wake(&self) {
         self.signal.wake();
     }
 }
 
 impl View {
-    pub fn clear_as_asked(&self) {
-        self.session.clear_as_asked();
-    }
-
     /// Lets other pages reach the scripts of this one.
     pub fn share_post(&self, post: &Arc<Post>) {
         let mut posts = self.session.posts.borrow_mut();
@@ -1546,7 +1546,9 @@ impl Embedder for View {
             scale: self.scale.get(),
             encoding,
         };
-        let network = self.network.with(policies).at(place);
+        let mut network = self.network.with(policies).at(place);
+        network.reserved = None;
+        network.use_controller(Control::Unknown);
         let shows_bars = self.shows_bars.get();
         let mut view =
             Self::of(setup, self.document.clone(), document, Vec::new(), Some(url.clone()), network);
@@ -1584,6 +1586,14 @@ impl Embedder for View {
 
     fn opens_windows(&self) -> bool {
         self.opens_windows.get()
+    }
+
+    fn clear_as_asked(&self) {
+        self.session.clear_as_asked();
+    }
+
+    fn use_controller(&self, controller: Control) {
+        self.network.use_controller(controller);
     }
 
     fn use_blobs(&self, blobs: BlobLoader) {

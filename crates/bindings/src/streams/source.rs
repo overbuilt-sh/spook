@@ -2,6 +2,7 @@
 //! <https://streams.spec.whatwg.org/#underlying-source-api>
 
 use super::{bytes, invoke, iterable, promise_of, resolved, tee, transform};
+use crate::fetch::arriving::Arriving;
 use crate::webidl::Cx;
 use spook_js::{Tracer, Value};
 use std::cell::Cell;
@@ -23,6 +24,8 @@ pub enum Source {
     Transform(Value),
     /// Bytes that are there already, and how many of them were taken.
     Bytes(Arc<[u8]>, Rc<Cell<usize>>),
+    /// The body of an answer.
+    Arriving(Rc<Arriving>),
 }
 
 impl Source {
@@ -38,6 +41,7 @@ impl Source {
                 tracer.value(*next);
             }
             Self::Bytes(bytes, _) => tracer.add_bytes(bytes.len()),
+            Self::Arriving(arriving) => arriving.trace(tracer),
         }
     }
 
@@ -53,6 +57,10 @@ impl Source {
                 let result = bytes::pull_from(cx, controller, all, taken).map(|()| Value::Undefined);
                 promise_of(cx, result)
             }
+            Self::Arriving(arriving) => {
+                arriving.feed(cx);
+                resolved(cx, Value::Undefined)
+            }
         }
     }
 
@@ -60,6 +68,10 @@ impl Source {
     pub fn cancel(&self, cx: &mut Cx, reason: Value) -> Value {
         match self {
             Self::None | Self::Bytes(..) => resolved(cx, Value::Undefined),
+            Self::Arriving(arriving) => {
+                arriving.stop();
+                resolved(cx, Value::Undefined)
+            }
             Self::Script { object, cancel, .. } => invoke(cx, *cancel, *object, &[reason]),
             Self::Tee(tee, branch) => tee::cancel(cx, *tee, *branch, reason),
             Self::Iterator(iterator, _) => iterable::cancel(cx, *iterator, reason),

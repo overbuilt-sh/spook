@@ -3,11 +3,12 @@
 use crate::cache::{self, Entry, Freshness};
 use crate::clear::clear;
 use crate::client::{Client, Content, Keeping};
+use crate::control;
 use crate::metadata::{self, Distance};
 use crate::transport::{Group, Message, runtime};
 use crate::{
-    Access, CacheMode, Credentials, Error, Mode, Place, Priority, Redirect, Request, Response, ResponseKind,
-    Times, cors, data, is_same_site, policy,
+    Access, CacheMode, Control, Credentials, Error, Mode, Place, Priority, Redirect, Request, Response,
+    ResponseKind, Times, cors, data, is_same_site, policy,
 };
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, header};
@@ -22,16 +23,18 @@ const MAX_REDIRECTS: usize = 20;
 pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Content), Error> {
     let mut request = request.clone();
     let first_url = request.url.clone();
-    let mut origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
+    let hides_origin = request.way.hides_origin;
+    let own_origin =
+        |client: &Url| if hides_origin { "null".to_owned() } else { client.origin().ascii_serialization() };
+    let mut origin = request.client.as_ref().map(own_origin);
     // Whether the response comes from another origin than the page.
     let mut is_foreign = false;
-    // Whether another site redirected this, which it may have made up.
-    let mut was_elsewhere = false;
     // Whether the page may know how long each of them took.
     let mut is_open = true;
     let mut redirected = None;
-    let mut distance = Distance::default();
     let mut before = Vec::new();
+    // Service workers see where scripts and links lead, but not where servers do.
+    let mut asks_worker = true;
     for count in 0.. {
         if count > 0 {
             policy::prepare(&mut request, &first_url, true)?;
@@ -42,14 +45,21 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let is_same = request.client.as_ref().is_none_or(|client| client.origin() == url.origin());
         is_foreign |= !is_same;
         if let Some(client) = &request.client {
-            distance = distance.max(Distance::between(client, url));
+            request.way.distance = request.way.distance.max(Distance::between(client, url));
         }
         if is_foreign && request.mode == Mode::SameOrigin {
             return Err(Error::CrossOrigin("this may only be loaded from the page's own origin"));
         }
+        let asked_worker = Instant::now();
+        let (had_worker, made) = match &request.controller {
+            Control::By(controller) if asks_worker => control::ask(&**controller, &request).await?,
+            _ => (false, None),
+        };
+        let is_made = made.is_some();
+        asks_worker = is_made || request.mode == Mode::Navigate;
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
-        let asks = with_cors && cors::needs_preflight(&request);
+        let asks = !is_made && with_cors && cors::needs_preflight(&request);
         let asked = asks.then(|| cors::Asked::new(partition(&request), &origin_text, &request)).flatten();
         if asks && !asked.as_ref().is_some_and(|asked| client.preflights.allow(asked, &request)) {
             if let Some(asked) = &asked {
@@ -60,7 +70,8 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
                 policies: request.policies.clone(),
                 ..cors::preflight(&request)
             };
-            let (answer, rest) = send(&question, &origin_text, None, true, distance, client).await?;
+            let (answer, rest) =
+                send(&question, &origin_text, None, true, request.way.distance, client).await?;
             rest.skip();
             cors::allows(&request, &origin_text, &answer)?;
             if let Some(asked) = asked.clone() {
@@ -72,11 +83,26 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             Credentials::SameOrigin => !is_foreign,
             Credentials::Include => !is_foreign || !policy::hides_credentials(&request),
         };
-        let access = with_credentials.then(|| Access::request(&request, was_elsewhere));
-        let sent = send(&request, &origin_text, access.as_ref(), with_cors, distance, client).await;
+        let sent = match made {
+            Some((response, mut pieces)) => {
+                policy::check_made(&request, &first_url, &response)?;
+                if response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response)) {
+                    pieces.allow_any_size();
+                }
+                let mut response = response;
+                (response.times.asked, response.times.answered) = (Some(asked_worker), Some(Instant::now()));
+                Ok((response, Content::Made(pieces)))
+            }
+            None => {
+                let access = with_credentials.then(|| Access::request(&request, request.way.was_elsewhere));
+                send(&request, &origin_text, access.as_ref(), with_cors, request.way.distance, client).await
+            }
+        };
         let checked = sent.and_then(|(response, body)| {
-            policy::check_resource(&request, &first_url, &response, is_foreign, with_credentials)?;
-            if with_cors {
+            // What a worker has from others is still theirs.
+            let is_elsewhere = if is_made { response.kind == ResponseKind::Opaque } else { is_foreign };
+            policy::check_resource(&request, &first_url, &response, is_elsewhere, with_credentials)?;
+            if with_cors && !is_made {
                 cors::check(&request, &origin_text, &response)?;
             }
             Ok((response, body))
@@ -85,20 +111,40 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             client.preflights.forget(asked);
         }
         let (mut response, body) = checked?;
-        is_open &= is_same || cors::shows_times(&origin_text, &response);
+        is_open &= match response.kind {
+            ResponseKind::Opaque if is_made => false,
+            kind if is_made && kind != ResponseKind::Cors => true,
+            _ => (is_same && !is_made) || cors::shows_times(&origin_text, &response),
+        };
         response.times.is_open = is_open;
         response.is_anonymous = !with_credentials;
         response.times.redirected = redirected;
+        response.times.worker = had_worker.then_some(asked_worker);
         let target = match response.status {
-            301 | 302 | 303 | 307 | 308 => response.header("location").map(|l| request.url.join(l)),
+            301 | 302 | 303 | 307 | 308 => {
+                // What a script made is nowhere.
+                let is_nowhere = is_made && response.kind == ResponseKind::Made;
+                let resolve = |l| if is_nowhere { Url::parse(l) } else { response.url.join(l) };
+                response.header("location").map(resolve)
+            }
             _ => None,
         };
         let Some(target) = target.filter(|_| request.redirect != Redirect::Manual) else {
             let is_redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
-            response.redirected = count > 0;
+            response.redirected |= count > 0;
             response.before = before;
             response.referrer.clone_from(&request.referrer);
             response.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
+            if is_made {
+                if is_redirect && request.redirect == Redirect::Manual {
+                    response.kind = ResponseKind::OpaqueRedirect;
+                }
+                // A document is what its address says, wherever its content is from.
+                if request.mode == Mode::Navigate {
+                    response.url = request.url.clone();
+                }
+                return Ok((response, body));
+            }
             response.kind = match request.mode {
                 _ if is_redirect && request.redirect == Redirect::Manual => ResponseKind::OpaqueRedirect,
                 Mode::Cors if is_foreign => {
@@ -124,7 +170,8 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         if target.fragment().is_none() {
             target.set_fragment(request.url.fragment());
         }
-        was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, &request.url));
+        request.way.was_elsewhere |=
+            request.client.as_ref().is_some_and(|client| !is_same_site(client, &request.url));
         policy::follow_policy(&mut request, &response);
         before.push((request.url.clone(), std::mem::take(&mut response.headers)));
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
@@ -151,6 +198,7 @@ fn redirect(
     }
     if leaves && is_foreign && origin.is_some() {
         *origin = Some("null".to_owned());
+        request.way.hides_origin = true;
     }
     let becomes_get = (matches!(status, 301 | 302) && request.method == "POST")
         || (status == 303 && !matches!(request.method.as_str(), "GET" | "HEAD"));

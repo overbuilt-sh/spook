@@ -7,6 +7,7 @@ use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{BlobLoader, Dialog, Embedder, Policies, Request, Response};
 use crate::fetch::blob::Owner;
+use crate::fetch::streaming::Streams;
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
@@ -125,6 +126,8 @@ pub struct World {
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
     pub pending: RefCell<HashMap<u64, Pending>>,
+    /// Requests whose answers scripts get in parts.
+    pub streams: Streams,
     next_request: Cell<u64>,
     pub started: Instant,
     /// How many natives are running that a script called.
@@ -259,6 +262,7 @@ impl World {
             frames: RefCell::default(),
             running_frames: RefCell::default(),
             pending: RefCell::default(),
+            streams: Streams::default(),
             next_request: Cell::new(1),
             started: Instant::now(),
             depth: Cell::new(0),
@@ -327,6 +331,7 @@ impl World {
         self.tasks.take();
         self.timers.take();
         self.pending.take();
+        self.streams.close(|_| true);
     }
 
     // Workers.
@@ -448,6 +453,7 @@ impl World {
             }
             !is_gone
         });
+        self.streams.close(|of| of.upgrade().is_none_or(|of| Rc::ptr_eq(&of, window)));
         self.jobs.close(Some(window));
         if let Some(client) = window.services.client.get() {
             window.view.service_workers().leave(client);
@@ -610,6 +616,9 @@ impl World {
         for window in self.windows.borrow().iter().flatten().filter(|w| !w.is_closed.get()) {
             window.trace(tracer);
         }
+        if let Some(service) = self.inside.get().and_then(|inside| inside.service.as_ref()) {
+            service.trace(tracer);
+        }
         self.navigables.borrow().iter().for_each(|n| tracer.object(n.proxy));
         self.tabs.borrow().iter().for_each(|n| tracer.object(n.proxy));
         // Documents stay as long as a window shows them.
@@ -625,6 +634,7 @@ impl World {
         self.frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.pending.borrow().values().flat_map(|p| &p.values).for_each(|v| tracer.value(*v));
+        self.streams.trace(tracer);
         self.kept.borrow().iter().for_each(|o| tracer.object(*o));
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
@@ -820,7 +830,7 @@ impl World {
     }
 
     /// Runs something for a window, unless that is gone.
-    fn run_for(
+    pub fn run_for(
         self: &Rc<Self>,
         vm: &mut Vm,
         window: Option<&Weak<Window>>,
@@ -1031,6 +1041,7 @@ impl World {
         }
         let is_busy = !self.tasks.borrow().is_empty()
             || !self.pending.borrow().is_empty()
+            || self.streams.is_busy()
             || !self.post.is_empty()
             || self.databases.is_busy()
             || self.jobs.is_busy()

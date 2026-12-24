@@ -4,9 +4,9 @@ use super::lifecycle::{Effect, Failure, Loaded, Script, Spot, ViaCache};
 use super::{ServiceWorkers, Setting, policies_of};
 use crate::embedder::{Credentials, Destination, Mode, Request, Response, ResponseKind};
 use crate::fetch::response::answer;
-use spook_net::Redirect;
 use spook_net::is_javascript;
 use spook_net::policies::Destination::ServiceWorker;
+use spook_net::{Control, Redirect};
 use spook_storage::Answer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,7 +29,8 @@ pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
     let mut request = Request::get(script.clone(), from.clone().unwrap_or_else(|| script.clone()));
     request.referrer = from;
     request.mode = Mode::SameOrigin;
-    request.credentials = Credentials::SameOrigin;
+    // Modules do without cookies.
+    request.credentials = if is_module { Credentials::Omit } else { Credentials::SameOrigin };
     request.destination = ServiceWorker;
     request.redirect = Redirect::Manual;
     request.headers.push(("Service-Worker".to_owned(), "script".to_owned()));
@@ -43,13 +44,14 @@ pub fn load(all: Arc<ServiceWorkers>, load: Effect, setting: Setting) {
 pub fn sign(request: &mut Request, setting: &Setting) {
     request.place = Some(setting.place.clone());
     request.policies.get_or_insert_default().set_space(setting.space);
+    request.controller = Control::Nobody;
 }
 
 /// Whether this can be a script, and why not.
 pub fn check(result: Result<Response, String>) -> Result<Answer, Failure> {
     let response = result.map_err(|_| Failure::Broken)?;
     if response.kind == ResponseKind::OpaqueRedirect {
-        return Err(Failure::Security);
+        return Err(Failure::Redirected);
     }
     if !response.is_ok() {
         return Err(Failure::Broken);
@@ -105,6 +107,11 @@ impl Check {
         let Ok(url) = Url::parse(&address) else { return self.compare(script, main, left) };
         let mut request = Request::get(url, script.clone());
         request.destination = Destination::Script;
+        if self.is_module {
+            request.destination = ServiceWorker;
+            request.mode = Mode::Cors;
+            request.credentials = Credentials::Omit;
+        }
         request.policies = Some(policies_of(&main, self.setting.space));
         sign(&mut request, &self.setting);
         let loader = self.setting.loader.clone();

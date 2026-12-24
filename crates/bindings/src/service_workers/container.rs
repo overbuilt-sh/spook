@@ -1,17 +1,18 @@
 //! What pages have: `navigator.serviceWorker`, registrations and workers.
 
 use super::lifecycle::{Failure, News, Snapshot, State as Stage, Task, ViaCache, WorkerInfo};
-use super::{ClientKind, Reach, ServiceWorkers, Setting, Settled, Source};
+use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source};
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
-use crate::html::trusted_types;
+use crate::html::{location, navigable, trusted_types};
 use crate::jobs;
 use crate::webidl::Member::{self, Async, AsyncGet, Attr, Get, Handler, Method, Secure};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use crate::world::World;
 use spook_js::{JsResult, Tracer, Value};
+use spook_net::Control;
 use spook_net::policies::Destination;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -22,6 +23,8 @@ use url::Url;
 /// What a window or worker has of service workers.
 #[derive(Default)]
 pub struct Services {
+    /// Whether this is the inside of a service worker.
+    pub is_inside: Cell<bool>,
     /// Its name as a client.
     pub client: OnceCell<String>,
     /// The objects for registrations and workers, which stay the same.
@@ -65,8 +68,13 @@ struct Registration {
 impl State for Registration {}
 
 /// Makes a window or worker known as a client, if it can have service workers.
-pub fn enter(world: &Rc<World>, window: &Rc<Window>) {
-    let Some(key) = window.storage_key().filter(|_| window.is_secure) else { return };
+///
+/// If it was announced as `reserved`, that decided what controls it.
+pub fn enter(world: &Rc<World>, window: &Rc<Window>, reserved: Option<&Reserved>) {
+    window.services.is_inside.set(world.scope == "ServiceWorkerGlobalScope");
+    let Some(key) = window.storage_key().filter(|_| window.is_secure) else {
+        return window.view.use_controller(Control::Nobody);
+    };
     let kind = match world.scope {
         "Window" => ClientKind::Window {
             is_nested: window.navigable.parent.is_some(),
@@ -76,7 +84,7 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>) {
         "SharedWorkerGlobalScope" => ClientKind::SharedWorker,
         _ => return,
     };
-    let Some(id) = crate::crypto::random_uuid() else { return };
+    let Some(id) = reserved.map(Reserved::id).or_else(crate::crypto::random_uuid) else { return };
     let setting = |commons| Setting {
         loader: window.view.loader(),
         region: window.view.region(),
@@ -88,11 +96,29 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>) {
         commons,
     };
     let url = world.info(window.document.get()).url.borrow().clone();
-    let reach = Reach { post: world.post.clone(), url, is_focused: false, order: (0, 0), kind };
+    let reach = Reach {
+        post: world.post.clone(),
+        url,
+        is_focused: false,
+        order: (0, 0),
+        kind,
+        ancestors: window.ancestors.clone(),
+    };
     let all = window.view.service_workers();
-    let controller = all.enter(&id, (key, window.address.clone()), reach, setting);
+    // What has no address of its own is like whoever made it.
+    let is_local = matches!(reach.url.scheme(), "about" | "blob");
+    let maker = is_local.then(|| {
+        let around = window.navigable.parent.clone().or_else(|| window.navigable.opener.borrow().clone());
+        let around = around.and_then(|around| around.window()?.services.client.get().cloned());
+        reserved.and_then(Reserved::from).or(around)
+    });
+    let place = (key, window.address.clone(), maker.flatten());
+    let controller = all.enter(&id, reserved.and_then(Reserved::replaces), place, reach, setting);
     *window.services.controller.borrow_mut() = controller;
     _ = window.services.client.set(id);
+    if !world.is_worker() {
+        window.view.use_controller(super::control::control(window));
+    }
     focus_moved(world);
 }
 
@@ -118,6 +144,22 @@ pub fn focus_moved(world: &World) {
 fn window_of(world: &World, client: &str) -> Option<Rc<Window>> {
     let is_it = |window: &Rc<Window>| window.services.client.get().is_some_and(|own| own == client);
     world.open_windows().into_iter().find(is_it)
+}
+
+/// A service worker wants a window to go somewhere else:
+/// <https://w3c.github.io/ServiceWorker/#dom-windowclient-navigate>
+pub fn navigate(world: &World, client: &str, url: Url) {
+    let all = world.embedder.service_workers();
+    let Some(window) = window_of(world, client) else { return all.navigated(client, None) };
+    let (own, id) = (window.clone(), client.to_owned());
+    world.queue_for(Some(&window), Vec::new(), move |cx, _| {
+        let current = cx.world.info(own.document.get()).url.borrow().clone();
+        let stays = url.fragment().is_some() && location::is_same_document(&url, &current);
+        navigable::navigate(cx, &own.navigable, url, false);
+        if stays {
+            all.navigated(&id, Some(&id));
+        }
+    });
 }
 
 /// Something happened to a registration or worker.
@@ -292,11 +334,16 @@ fn schedule(cx: &mut Cx, scope: Url, task: Task) -> JsResult {
     let from = cx.world.info(cx.window().document.get()).client();
     let (key, all) = all(cx)?;
     let promise = cx.vm.new_host_promise().into();
-    let tell = jobs::expect(cx, vec![promise], |cx, values, result: Result<Settled, Failure>| {
+    let is_update = matches!(task, Task::Update { .. });
+    let tell = jobs::expect(cx, vec![promise], move |cx, values, result: Result<Settled, Failure>| {
         let made = match result {
             Ok(Settled::Registration(snapshot)) => registration(cx, *snapshot),
             Ok(Settled::Unregistered(was_there)) => Ok(was_there.into()),
-            Err(Failure::Security) => cx.throw("SecurityError", "The script may not control this scope"),
+            // Pages expect different errors for this.
+            Err(Failure::Redirected) if is_update => cx.type_error("The script is somewhere else now"),
+            Err(Failure::Security | Failure::Redirected) => {
+                cx.throw("SecurityError", "The script may not control this scope")
+            }
             Err(Failure::Broken) => cx.type_error("The service worker could not be loaded or run"),
             Err(Failure::Aborted) => cx.throw("AbortError", "The data of the site was cleared"),
         };

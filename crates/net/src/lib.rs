@@ -9,6 +9,7 @@
 mod cache;
 mod clear;
 mod client;
+mod control;
 mod cookies;
 mod cors;
 mod data;
@@ -26,12 +27,14 @@ mod transport;
 mod types;
 
 pub use client::{Client, Event, Loading};
+pub use control::{Control, Controller, Reply, Writer};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
 pub use data::fetch as read_data;
 pub use file::kind_of;
 pub use message::{
-    CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Times,
+    CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
+    Times, Way,
 };
 pub use policy::may_use;
 pub use site::{Place, is_same_site, site, site_of};

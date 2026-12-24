@@ -90,6 +90,26 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     Ok(())
 }
 
+/// Whether the page may use what a service worker has from somewhere else, as it
+/// could not ask there itself:
+/// <https://fetch.spec.whatwg.org/#ref-for-should-response-to-request-be-blocked-by-content-security-policy>
+pub fn check_made(request: &Request, first_url: &Url, response: &Response) -> Result<(), Error> {
+    // Documents have the address that was asked for.
+    let is_elsewhere = request.mode != Mode::Navigate && response.url != request.url;
+    let Some(policies) = request.policies.as_ref().filter(|_| is_elsewhere) else { return Ok(()) };
+    let load = Load { url: &response.url, ..load(request, first_url, true) };
+    policies.report_load(&load);
+    if !policies.allows_load(&load) {
+        return Err(Error::Blocked(
+            "the page does not allow itself to load what the service worker answered",
+        ));
+    }
+    if policies.is_mixed(&response.url) {
+        return Err(Error::Blocked("an encrypted page may not use what came without encryption"));
+    }
+    Ok(())
+}
+
 /// How far into the network a request may reach. The user may go anywhere, and
 /// links too, but what is inside of a page or loaded by it stays where the page
 /// is from, or further out.

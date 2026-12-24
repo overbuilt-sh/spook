@@ -1,6 +1,7 @@
 //! Requests and responses.
 
-use crate::Place;
+use crate::metadata::Distance;
+use crate::{Control, Place};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
 use std::io::Read;
@@ -101,6 +102,14 @@ pub struct Request {
     pub priority: Priority,
     /// Whether this goes on after the page is gone.
     pub keepalive: bool,
+    /// Whether this goes to where the user was already.
+    pub revisit: Revisit,
+    /// Who may answer this instead of a server.
+    pub controller: Control,
+    /// What happened to it before a service worker passed it on.
+    pub way: Way,
+    /// Which client of service workers a new document takes the place of.
+    pub replaces: Option<String>,
     /// The document that asks, or `None` if it is the user.
     pub client: Option<Url>,
     /// Where that document is or, for one that will be inside of others, where
@@ -150,6 +159,10 @@ impl Request {
             cache: CacheMode::Default,
             priority: Priority::Auto,
             keepalive: false,
+            revisit: Revisit::No,
+            controller: Control::Unknown,
+            way: Way::default(),
+            replaces: None,
             referrer: client.clone(),
             referrer_policy: ReferrerPolicy::Unset,
             destination: Destination::Empty,
@@ -169,6 +182,16 @@ impl Request {
     }
 }
 
+/// Whether a navigation goes to a page that was there before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Revisit {
+    #[default]
+    No,
+    Reload,
+    /// Back or forward.
+    History,
+}
+
 /// How much a page may know about a response:
 /// <https://fetch.spec.whatwg.org/#concept-response-type>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +201,21 @@ pub enum ResponseKind {
     Cors,
     Opaque,
     OpaqueRedirect,
+    /// A script made it.
+    Made,
+}
+
+/// What a request has behind it. Servers are told, and it counts for cookies, even
+/// if a service worker passes the request on as if it was its own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Way {
+    /// Whether a service worker passed it on, just as it was.
+    pub is_passed: bool,
+    /// Whether another site redirected it, which that may have made up.
+    pub(crate) was_elsewhere: bool,
+    /// Whether nobody may know anymore who asked.
+    pub(crate) hides_origin: bool,
+    pub(crate) distance: Distance,
 }
 
 /// When a server was asked and began to answer, if one was.
@@ -185,6 +223,8 @@ pub enum ResponseKind {
 pub struct Times {
     /// When the last redirect was over.
     pub redirected: Option<Instant>,
+    /// When a service worker was asked, if there was one.
+    pub worker: Option<Instant>,
     pub asked: Option<Instant>,
     pub answered: Option<Instant>,
     /// Whether the page may know any of this:

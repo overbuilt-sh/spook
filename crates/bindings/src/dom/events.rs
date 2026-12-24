@@ -167,6 +167,12 @@ impl Event {
         }
     }
 
+    /// No other listener hears of it any more.
+    pub fn stop(&self) {
+        self.stopped.set(true);
+        self.stopped_now.set(true);
+    }
+
     pub fn field(&self, name: &str) -> Value {
         self.fields.borrow().iter().find(|(known, _)| *known == name).map_or(Value::Null, |(_, v)| *v)
     }

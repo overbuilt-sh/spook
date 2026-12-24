@@ -9,12 +9,15 @@ use super::tabs::{self, Errand, Tab};
 use super::{location, policy, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response};
+use crate::jobs;
+use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::{self, Origin, Window};
 use crate::world::World;
 use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
+use spook_net::Control;
 use spook_net::Load;
 use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
@@ -473,6 +476,7 @@ impl Source {
             refresh: None,
             state: None,
             policies: Arc::new(policies),
+            client: None,
         };
         Self { origin, markup }
     }
@@ -482,7 +486,7 @@ impl Source {
 /// `creator` gives its origin to those that have none of their own.
 fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<&Rc<Window>>) {
     let Source { mut origin, markup } = source;
-    let is_xml = origin.content_type != "text/html";
+    let is_xml = markup::is_xml(&origin.content_type);
     let old = navigable.window();
     let is_first = old.is_none();
     if let Some(old) = &old {
@@ -664,6 +668,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let own = cx.world.info(source.document.get()).policies();
     request.mode = Mode::Navigate;
     request.is_by_user = source.user.is_active();
+    request.replaces = target.services.client.get().cloned();
     request.cause = policy::cause(cx, None);
     request.policies = Some(own.clone());
     request.around = navigable
@@ -715,15 +720,28 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let around = navigable.parent.as_ref().and_then(|parent| parent.window());
     let asks =
         around.filter(|window| Rc::ptr_eq(window, &source)).map(|window| (window, Load::start(&request)));
-    let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
+    // What is in a sandbox has nobody.
+    let words = navigable.container.and_then(|node| mutation::attr(cx, node, "sandbox"));
+    let sandbox = words.map_or(Sandbox::OPEN, |words| Sandbox::parse(words.split_ascii_whitespace()));
+    let is_apart = !sandbox.and(navigable.sandbox.get()).allows(Sandbox::SAME_ORIGIN);
+    let reserved = (!is_apart).then(|| {
+        let old = target.clone();
+        let is_empty = navigable.is_initial.get() && old.origin == request.url.origin();
+        service_workers::reserve(cx, is_empty.then_some(&*old), request.replaces.clone())
+    });
+    request.controller = reserved.clone().map_or(Control::Nobody, |reserved| Control::By(reserved));
+    let known = Rc::new(Cell::new(None));
+    let expected = known.clone();
+    let arrived = move |cx: &mut Cx, result: Result<Response, String>| {
         let mut navigable = answered;
         if let Some((window, load)) = asks {
             window.timeline.heard(load.end(&result));
         }
-        navigable.navigation.set(None);
-        if navigable.is_closed.get() {
+        // It may have been stopped by now.
+        if navigable.is_closed.get() || navigable.navigation.get() != expected.get() {
             return;
         }
+        navigable.navigation.set(None);
         let mut response = match result {
             // Nothing to show, so what is there stays.
             Ok(response) if matches!(response.status, 204 | 205) => return,
@@ -760,11 +778,20 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         }
         let mut new = Source::from(response.url.clone(), markup::read(&response), policies);
         new.origin.referrer = referrer;
+        new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
         new.origin.refresh = response.header("refresh").map(str::to_owned);
         show(cx, &navigable, new, None);
+    };
+    let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
+        // It takes the way of other news, so that what came before is told before.
+        let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
+            cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result));
+        });
+        tell(result);
     });
-    navigable.navigation.set(Some(id));
+    known.set(Some(id));
+    navigable.navigation.set(known.get());
 }
 
 /// Whether the document around a window takes in one with other policies.

@@ -32,7 +32,10 @@ pub const HISTORY: Interface = interface("History").members(&[
     }),
     Method("go", 0, |cx| {
         let delta = cx.long(0)?;
-        cx.view().navigate(if delta == 0 { Navigation::Reload } else { Navigation::Traverse(delta) });
+        match delta {
+            0 => location::reload(cx),
+            _ => cx.view().navigate(Navigation::Traverse(delta)),
+        }
         Ok(Value::Undefined)
     }),
     Method("back", 0, |cx| {

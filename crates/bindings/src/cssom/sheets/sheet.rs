@@ -75,7 +75,8 @@ pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
     let result = match known.filter(is_it) {
         Some(known) => Ok(cx.vm.keep(known)),
         None => {
-            let object = cx.create("CSSStyleSheet", SheetObject::new(sheet, owner));
+            let realm = cx.world.window_for(node).map_or(0, |window| window.realm);
+            let object = cx.in_realm(realm, |cx| cx.create("CSSStyleSheet", SheetObject::new(sheet, owner)));
             if let Ok(object) = object {
                 cx.set_cached("sheet", object);
             }

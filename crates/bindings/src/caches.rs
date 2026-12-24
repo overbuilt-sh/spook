@@ -203,11 +203,12 @@ fn put(cx: &mut Cx) -> JsResult {
     }
     response.body.check_usable(cx)?;
     let promise = cx.vm.new_host_promise().into();
-    if response.body.is_none() {
+    let content = response.content(cx)?;
+    if content.is_none() {
         store(cx, promise, &own, vec![(asked, answer)]);
         return Ok(promise);
     }
-    response.body.read(cx, vec![promise, given], move |cx, values, bytes| match bytes {
+    content.read(cx, vec![promise, given], move |cx, values, bytes| match bytes {
         Ok(bytes) => {
             answer.body = Some(bytes.into());
             store(cx, values[0], &own, vec![(asked, answer)]);

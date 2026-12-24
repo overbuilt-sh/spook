@@ -40,6 +40,14 @@ impl View {
         };
         Ok(Self { kind, buffer, offset, length, size })
     }
+
+    /// All of a new buffer with these bytes.
+    pub fn of_bytes(cx: &mut Cx, bytes: Vec<u8>) -> Self {
+        let length = bytes.len();
+        cx.vm.add_external_bytes(length);
+        let buffer = cx.vm.new_array_buffer(bytes);
+        Self { kind: "Uint8Array", buffer, offset: 0, length, size: 1 }
+    }
 }
 
 /// A part of a buffer that waits to be read.

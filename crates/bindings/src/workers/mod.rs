@@ -16,13 +16,14 @@ use crate::html::policy;
 use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
 use crate::region::Region;
-use crate::service_workers::{Made, ServiceWorkers, Setting};
+use crate::service_workers::{self, Made, Reserved, ServiceWorkers, Setting};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::{self, Window};
 use crate::world::World;
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Limits, ObjectId, Tracer, Value};
+use spook_net::Control;
 use spook_net::{Place, is_javascript};
 use spook_storage::Stores;
 use std::rc::{Rc, Weak};
@@ -58,6 +59,8 @@ struct Plan {
     services: Arc<ServiceWorkers>,
     /// Set if this is a service worker.
     service: Option<Made>,
+    /// What service workers know it as already.
+    reserved: Option<Arc<Reserved>>,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
     post: Arc<Post>,
@@ -226,6 +229,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         stores: window.view.stores(),
         services: window.view.service_workers(),
         service: None,
+        reserved: None,
         end,
         post: post.clone(),
         parent: world.post.clone(),
@@ -245,6 +249,9 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     request.credentials = kind.credentials;
     request.destination = destination(is_shared);
     request.cause = policy::cause(cx, None);
+    let reserved = service_workers::reserve(cx, None, None);
+    request.controller = Control::By(reserved.clone());
+    let plan = Plan { reserved: Some(reserved), ..plan };
     cx.request(request, Vec::new(), false, move |cx, _, result| {
         let policies = match &result {
             Ok(response) if matches!(response.url.scheme(), "http" | "https") => {
@@ -315,13 +322,14 @@ pub fn launch_service(
     let parent = Post::new(None);
     parent.stop();
     let (all, id) = service.ending();
+    let credentials = if source.is_some() { Credentials::SameOrigin } else { Credentials::Omit };
     let plan = Plan {
         is_shared: true,
         source,
         client: url.clone(),
         creator: url.clone(),
         url,
-        credentials: Credentials::SameOrigin,
+        credentials,
         name: String::new(),
         origin: setting.origin,
         creator_policies: policies.clone(),
@@ -332,6 +340,7 @@ pub fn launch_service(
         stores: setting.stores,
         services: service.all(),
         service: Some(service),
+        reserved: None,
         end: None,
         post: post.clone(),
         parent,

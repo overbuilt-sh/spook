@@ -2,10 +2,11 @@
 
 use super::body::{BODY, Body, from_init};
 use super::headers::{self, Guard, Headers};
-use crate::embedder::{CacheMode, Credentials, Mode, Priority, Redirect, ReferrerPolicy};
+use crate::embedder::{CacheMode, Credentials, Mode, Priority, Redirect, ReferrerPolicy, Request, Revisit};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{JsResult, Tracer, Value};
+use spook_js::{JsResult, ObjectId, Tracer, Value};
+use spook_net::{Place, Way};
 use spook_storage::Asked;
 use std::rc::Rc;
 use url::Url;
@@ -24,8 +25,23 @@ pub struct RequestState {
     pub cache: CacheMode,
     pub integrity: String,
     pub keepalive: bool,
+    /// Only what service workers see has this, and what is kept of that.
+    revisit: Revisit,
     pub priority: Priority,
+    /// Set for a navigation that a service worker sees, and as long as the worker
+    /// changes nothing.
+    pub maker: Option<Rc<Maker>>,
+    /// What it is for, if it is not from a script.
+    pub destination: &'static str,
     pub signal: Value,
+}
+
+/// Who really asks, if a service worker passes a request on.
+pub struct Maker {
+    pub client: Option<Url>,
+    pub place: Option<Place>,
+    pub way: Way,
+    pub is_by_user: bool,
 }
 
 impl State for RequestState {
@@ -55,6 +71,9 @@ const CREDENTIALS: &[(&str, Credentials)] = &[
     ("include", Credentials::Include),
     ("omit", Credentials::Omit),
 ];
+const REVISITS: &[(&str, Revisit)] =
+    &[("", Revisit::No), ("reload", Revisit::Reload), ("history", Revisit::History)];
+
 const CACHE_MODES: &[(&str, CacheMode)] = &[
     ("default", CacheMode::Default),
     ("no-store", CacheMode::NoStore),
@@ -63,6 +82,8 @@ const CACHE_MODES: &[(&str, CacheMode)] = &[
     ("force-cache", CacheMode::ForceCache),
     ("only-if-cached", CacheMode::OnlyIfCached),
 ];
+/// What asking for a page usually says.
+const ACCEPT_PAGES: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const PRIORITIES: &[(&str, Priority)] =
     &[("high", Priority::High), ("low", Priority::Low), ("auto", Priority::Auto)];
 const REDIRECTS: &[(&str, Redirect)] =
@@ -80,6 +101,33 @@ fn normal_method(method: String) -> String {
     } else {
         method
     }
+}
+
+/// Whether a dictionary has anything that a request knows.
+fn has_members(cx: &mut Cx, init: Option<ObjectId>) -> JsResult<bool> {
+    let names = [
+        "method",
+        "headers",
+        "body",
+        "referrer",
+        "referrerPolicy",
+        "mode",
+        "credentials",
+        "cache",
+        "redirect",
+        "integrity",
+        "keepalive",
+        "signal",
+        "duplex",
+        "priority",
+        "window",
+    ];
+    for name in names {
+        if cx.member(init, name)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The address that a script gave for a request.
@@ -106,7 +154,12 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
     if mode == Some(Mode::Navigate) {
         return cx.type_error("Scripts cannot make navigation requests");
     }
-    let mode = mode.or(from.as_ref().map(|r| r.mode)).unwrap_or(Mode::Cors);
+    let is_changed = has_members(cx, init)?;
+    let mut mode = mode.or(from.as_ref().map(|r| r.mode)).unwrap_or(Mode::Cors);
+    // Only the browser goes somewhere, and what a script changed is its own.
+    if mode == Mode::Navigate && is_changed {
+        mode = Mode::SameOrigin;
+    }
     let given = cx.member_string(init, "credentials")?;
     let credentials = choice(cx, given, CREDENTIALS)?.or(from.as_ref().map(|r| r.credentials));
     let given = cx.member_string(init, "priority")?;
@@ -126,20 +179,23 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
     let text = |cx: &mut Cx, name: &str, default: &str| {
         Ok(cx.member_string(init, name)?.unwrap_or_else(|| default.to_owned()))
     };
+    let unchanged = from.as_ref().filter(|_| !is_changed);
     let referrer = match cx.member_string(init, "referrer")? {
         Some(referrer) if referrer.is_empty() => "no-referrer".to_owned(),
         Some(referrer) => {
             let document = cx.window().document.get();
             match cx.world.resolve_utf8(document, &referrer) {
-                Some(url) => url.to_string(),
+                // Only what is of the same origin may stand for the page.
+                Some(url) if url.origin() == cx.window().origin => url.to_string(),
+                Some(_) => "about:client".to_owned(),
                 None => return cx.type_error("The referrer is not valid"),
             }
         }
-        None => from.as_ref().map_or_else(|| "about:client".to_owned(), |r| r.referrer.clone()),
+        None => unchanged.map_or_else(|| "about:client".to_owned(), |r| r.referrer.clone()),
     };
     let known = from.as_ref();
     let referrer_policy = match cx.member_string(init, "referrerPolicy")?.as_deref() {
-        None => known.map_or(ReferrerPolicy::Unset, |r| r.referrer_policy),
+        None => unchanged.map_or(ReferrerPolicy::Unset, |r| r.referrer_policy),
         Some("") => ReferrerPolicy::Unset,
         Some(name) => match ReferrerPolicy::from_name(name).filter(|policy| policy.name() == name) {
             Some(policy) => policy,
@@ -214,9 +270,45 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
         cache,
         integrity,
         keepalive,
+        revisit: Revisit::No,
+        maker: unchanged.and_then(|request| request.maker.clone()),
         priority: priority.or(known.map(|r| r.priority)).unwrap_or_default(),
+        destination: "",
         signal,
     })
+}
+
+/// The object for a request that someone else makes, as a service worker sees it.
+pub fn seen(cx: &mut Cx, request: Request, signal: Value) -> JsResult {
+    let mut headers = request.headers;
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
+        let accept = if request.mode == Mode::Navigate { ACCEPT_PAGES } else { "*/*" };
+        headers.push(("Accept".to_owned(), accept.to_owned()));
+    }
+    let mut way = request.way;
+    way.is_passed = true;
+    let maker = Maker { client: request.client, place: request.place, way, is_by_user: request.is_by_user };
+    let state = RequestState {
+        maker: (request.mode == Mode::Navigate).then(|| Rc::new(maker)),
+        url: request.url,
+        method: request.method,
+        headers: headers::object(cx, headers, Guard::Immutable)?,
+        body: Body::new(request.body),
+        mode: request.mode,
+        credentials: request.credentials,
+        // Whoever goes there follows redirects by itself.
+        redirect: if request.mode == Mode::Navigate { Redirect::Manual } else { request.redirect },
+        referrer: request.referrer.map_or_else(|| "no-referrer".to_owned(), String::from),
+        referrer_policy: request.referrer_policy.or(ReferrerPolicy::StrictOriginWhenCrossOrigin),
+        cache: request.cache,
+        integrity: request.integrity,
+        keepalive: request.keepalive,
+        revisit: request.revisit,
+        priority: request.priority,
+        destination: request.destination.name(),
+        signal,
+    };
+    cx.create("Request", state)
 }
 
 /// A signal of its own for a request, which follows the given one.
@@ -238,6 +330,7 @@ impl RequestState {
             ("cache", name_of(CACHE_MODES, &self.cache)),
             ("integrity", &self.integrity),
             ("keepalive", if self.keepalive { "true" } else { "" }),
+            ("revisit", name_of(REVISITS, &self.revisit)),
         ];
         Asked {
             method: self.method.clone(),
@@ -265,10 +358,13 @@ pub fn object(cx: &mut Cx, asked: Asked) -> JsResult {
         redirect: known(REDIRECTS, other("redirect"), Redirect::Follow),
         referrer: other("referrer").to_owned(),
         referrer_policy: ReferrerPolicy::from_name(other("referrerPolicy")).unwrap_or_default(),
+        maker: None,
         cache: known(CACHE_MODES, other("cache"), CacheMode::Default),
         integrity: other("integrity").to_owned(),
         keepalive: !other("keepalive").is_empty(),
+        revisit: known(REVISITS, other("revisit"), Revisit::No),
         priority: Priority::Auto,
+        destination: "",
         method: asked.method,
         headers: headers::object(cx, asked.headers, Guard::Immutable)?,
         body: Body::new(None),
@@ -304,7 +400,10 @@ pub const REQUEST: Interface = interface("Request")
             cx.new_string(state.url.as_str())
         }),
         Get("headers", |cx| Ok(cx.state::<RequestState>()?.headers)),
-        Get("destination", |cx| cx.new_string("")),
+        Get("destination", |cx| {
+            let state = cx.state::<RequestState>()?;
+            cx.new_string(state.destination)
+        }),
         Get("referrer", |cx| {
             let state = cx.state::<RequestState>()?;
             cx.new_string(if state.referrer == "no-referrer" { "" } else { &state.referrer })
@@ -334,8 +433,8 @@ pub const REQUEST: Interface = interface("Request")
             cx.new_string(&state.integrity)
         }),
         Get("keepalive", |cx| Ok(cx.state::<RequestState>()?.keepalive.into())),
-        Get("isReloadNavigation", |_| Ok(Value::FALSE)),
-        Get("isHistoryNavigation", |_| Ok(Value::FALSE)),
+        Get("isReloadNavigation", |cx| Ok((cx.state::<RequestState>()?.revisit == Revisit::Reload).into())),
+        Get("isHistoryNavigation", |cx| Ok((cx.state::<RequestState>()?.revisit == Revisit::History).into())),
         Get("signal", |cx| Ok(cx.state::<RequestState>()?.signal)),
         Get("duplex", |cx| cx.new_string("half")),
         Method("clone", 0, |cx| {
@@ -353,6 +452,7 @@ pub const REQUEST: Interface = interface("Request")
                     headers,
                     body,
                     referrer: state.referrer.clone(),
+                    maker: state.maker.clone(),
                     integrity: state.integrity.clone(),
                     ..*state
                 },

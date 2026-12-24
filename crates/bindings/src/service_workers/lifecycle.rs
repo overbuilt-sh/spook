@@ -143,6 +143,8 @@ pub enum Outcome {
 pub enum Failure {
     /// The rules do not allow it.
     Security,
+    /// It is somewhere else, where it may not be.
+    Redirected,
     /// It is not there, or no script that runs.
     Broken,
     /// Everything was cleared.
@@ -615,12 +617,27 @@ impl Lifecycle {
 
     /// Adds a client, which is controlled from the start if there is something
     /// for its address or that of its creator. Returns by which worker.
+    ///
+    /// One that was announced keeps what it got then.
     pub fn enter(&mut self, id: String, key: String, url: Url) -> Option<u64> {
+        if let Some(known) = self.clients.get(&id).filter(|known| known.key == key) {
+            return self.registrations.get(&known.controller?)?.active;
+        }
+        self.leave(&id);
         let found = self.find(&key, &url);
         let active = |id: &u64| self.registrations.get(id).and_then(|own| own.active);
         let controller = found.filter(|found| active(found).is_some());
         self.clients.insert(id, Client { key, url, controller });
         controller.as_ref().and_then(active)
+    }
+
+    /// Adds a client that has no address of its own, and is controlled as the one
+    /// that made it.
+    pub fn enter_like(&mut self, id: String, key: String, url: Url, maker: &str) -> Option<u64> {
+        let controller = self.clients.get(maker).filter(|own| own.key == key).and_then(|own| own.controller);
+        self.leave(&id);
+        self.clients.insert(id, Client { key, url, controller });
+        self.registrations.get(&controller?)?.active
     }
 
     /// <https://w3c.github.io/ServiceWorker/#on-client-unload-algorithm>
@@ -630,6 +647,16 @@ impl Lifecycle {
         };
         self.try_clear(controller);
         self.try_activate(controller);
+    }
+
+    pub fn scope_of(&self, worker: Option<u64>) -> Option<Url> {
+        let registration = self.workers.get(&worker?)?.registration;
+        Some(self.registrations.get(&registration)?.scope.clone())
+    }
+
+    /// The worker that answers for a client.
+    pub fn controller(&self, client: &str) -> Option<u64> {
+        self.registrations.get(&self.clients.get(client)?.controller?)?.active
     }
 
     /// `clients.claim()`, or false if the worker is not active.

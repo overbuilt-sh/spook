@@ -219,6 +219,17 @@ pub const XHR: Interface = interface("XMLHttpRequest")
         }),
     ]);
 
+/// How long the body is, as far as the server says.
+fn size_of(response: &Response) -> usize {
+    if response.header("content-encoding").is_some() {
+        return 0;
+    }
+    let mut said = response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+    let mut said = said.by_ref().flat_map(|(_, value)| value.split(',')).map(|value| value.trim().parse());
+    let Some(Ok(size)) = said.next() else { return 0 };
+    if said.all(|other| other == Ok(size)) { size } else { 0 }
+}
+
 fn shown_headers(response: &Response) -> headers::List {
     let is_shown = |n: &str| !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2");
     response.headers.iter().filter(|(n, _)| is_shown(n)).cloned().collect()
@@ -325,7 +336,7 @@ fn send(cx: &mut Cx) -> JsResult {
         xhr.state.set(4);
         let Ok(response) = result else { return cx.throw("NetworkError", "The request failed") };
         let size = response.body.len();
-        let total = response.header("content-length").map_or(0, |_| size);
+        let total = size_of(&response);
         *xhr.response.borrow_mut() = Some(response);
         events::fire(cx, this, "readystatechange", false, false);
         for kind in ["load", "loadend"] {
@@ -379,7 +390,7 @@ fn receive(cx: &mut Cx, this: Value, response: Response, uploaded: usize) {
         }
     }
     let size = response.body.len();
-    let total = response.header("content-length").map_or(0, |_| size);
+    let total = size_of(&response);
     *xhr.response.borrow_mut() = Some(response);
     for state in [2, 3] {
         xhr.state.set(state);
@@ -470,6 +481,10 @@ fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
     cx.cached("responseDocument", |cx| {
         let from = cx.window().document.get();
         let document = parsing::parse_for(cx, &text, &essence, essence == "text/html", from);
+        let url = xhr.response.borrow().as_ref().map(|response| response.url.clone());
+        if let Some(url) = url {
+            *cx.world.info(document).url.borrow_mut() = url;
+        }
         cx.wrap(document)
     })
 }

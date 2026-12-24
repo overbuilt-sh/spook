@@ -9,11 +9,15 @@ use std::cell::{Cell, RefCell};
 
 type Finish = dyn FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>);
 
-/// Gathers all bytes of a stream.
+/// Gets each piece, and returns whether there should be more.
+type Take = dyn Fn(Vec<u8>) -> bool;
+
+/// Gathers all bytes of a stream, or passes them on.
 #[derive(Default)]
 struct Collect {
     reader: Value,
     bytes: RefCell<Vec<u8>>,
+    take: Option<Box<Take>>,
     /// Whether to read on, as a chunk came.
     again: Cell<bool>,
     reading: Cell<bool>,
@@ -37,9 +41,30 @@ pub fn collect(
     values: Vec<Value>,
     f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
 ) -> JsResult<()> {
+    start(cx, stream, None, values, Box::new(f))
+}
+
+/// The same, but passes on each piece as it comes. If `take` returns that nobody
+/// needs more, the stream is canceled. `f` gets no bytes.
+pub fn forward(
+    cx: &mut Cx,
+    stream: Value,
+    values: Vec<Value>,
+    take: impl Fn(Vec<u8>) -> bool + 'static,
+    f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
+) -> JsResult<()> {
+    start(cx, stream, Some(Box::new(take)), values, Box::new(f))
+}
+
+fn start(
+    cx: &mut Cx,
+    stream: Value,
+    take: Option<Box<Take>>,
+    values: Vec<Value>,
+    finish: Box<Finish>,
+) -> JsResult<()> {
     let reader = reader::acquire(cx, stream, false)?;
-    let finish: Box<Finish> = Box::new(f);
-    let collect = Collect { reader, values, finish: RefCell::new(Some(finish)), ..Collect::default() };
+    let collect = Collect { reader, take, values, finish: RefCell::new(Some(finish)), ..Collect::default() };
     let collect = new_hidden(cx, collect);
     read_on(cx, collect);
     Ok(())
@@ -67,6 +92,15 @@ pub fn chunk(cx: &mut Cx, collect: Value, chunk: Value) {
         cancel(cx, stream, reason);
         return finish(cx, collect, Some(reason));
     };
+    if let Some(take) = &hidden::<Collect>(cx, collect).take {
+        if take(bytes) {
+            return read_on(cx, collect);
+        }
+        let reason = new_type_error(cx, "Nobody needs the rest of the stream");
+        let stream = data::<Reader>(cx, hidden::<Collect>(cx, collect).reader).stream.get();
+        cancel(cx, stream, reason);
+        return finish(cx, collect, Some(reason));
+    }
     cx.vm.add_external_bytes(bytes.len());
     hidden::<Collect>(cx, collect).bytes.borrow_mut().extend(bytes);
     read_on(cx, collect);

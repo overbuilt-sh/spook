@@ -12,8 +12,10 @@ use spook_css::font::FontFace;
 use spook_dom::{Element, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
-pub use spook_net::{CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind};
-use spook_net::{Cookies, Load, Place};
+pub use spook_net::{
+    CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind, Revisit,
+};
+use spook_net::{Control, Cookies, Event, Load, Loading, Place};
 use spook_storage::Stores;
 use spook_text::OutlineCommand;
 use std::rc::Rc;
@@ -195,6 +197,24 @@ pub trait Loader: Send + Sync {
     /// Calls `done` with the answer, on any thread.
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>);
 
+    /// Loads something, and calls `tell` with each part as it comes, on any thread.
+    /// Dropping what this returns stops it.
+    fn stream(&self, request: Request, mut tell: Box<dyn FnMut(Event) + Send>) -> Option<Loading> {
+        self.load(
+            request,
+            Box::new(move |result| match result {
+                Ok(mut response) => {
+                    let body = std::mem::take(&mut response.body);
+                    tell(Event::Start(Box::new(response)));
+                    tell(Event::Data(body.into()));
+                    tell(Event::End(Ok(())));
+                }
+                Err(reason) => tell(Event::End(Err(spook_net::Error::Network(reason)))),
+            }),
+        );
+        None
+    }
+
     /// Wakes the thread of the page, for a call to `World::run`.
     fn wake(&self);
 }
@@ -235,6 +255,14 @@ pub trait Embedder {
     fn request(&self, id: u64, request: Request);
 
     fn cancel(&self, id: u64);
+
+    /// Says who may answer what the document asks for by itself, in place of a
+    /// server.
+    fn use_controller(&self, _: Control) {}
+
+    /// Forgets what a server asked to be forgotten with an answer, before scripts
+    /// know of that.
+    fn clear_as_asked(&self) {}
 
     /// Starts to load something that will be asked for in the same way later.
     fn preload(&self, _request: Request) {}

@@ -3,11 +3,13 @@
 use crate::page::Waker;
 use crate::parsed::ParsedSheets;
 use crate::profile::Profile;
-use spook_bindings::{BlobLoader, Connect, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
+use spook_bindings::{
+    BlobLoader, Connect, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
+};
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
 use spook_net::{
-    CacheMode, Client, Credentials, Error, Event, Load, Loading, Mode, Place, Request, Response, Url,
+    CacheMode, Client, Control, Credentials, Error, Event, Load, Loading, Mode, Place, Request, Response, Url,
 };
 use spook_storage::Stores;
 use std::cell::RefCell;
@@ -62,6 +64,10 @@ pub struct Network {
     accept_language: Arc<str>,
     /// The address of the document, which scripts may change.
     url: Arc<Mutex<Option<Url>>>,
+    /// Who may answer in place of a server.
+    controller: Arc<Mutex<Control>>,
+    /// What service workers know the document as before it has a window.
+    pub reserved: Option<Arc<Reserved>>,
     /// Answers for what scripts made.
     blobs: Arc<Mutex<Option<BlobLoader>>>,
     /// Which external style sheet gave an address, and what it says about
@@ -99,7 +105,22 @@ impl Network {
     /// The same for another document.
     pub fn with(&self, policies: Arc<Policies>) -> Self {
         let (client, accept_language) = (self.client.clone(), self.accept_language.clone());
-        Self { client, policies, place: self.place.clone(), accept_language, ..Self::default() }
+        let reserved = self.reserved.clone();
+        // It is known by now who controls the document.
+        let controller = reserved.as_ref().map(|reserved| reserved.control()).unwrap_or_default();
+        let (place, controller) = (self.place.clone(), Arc::new(Mutex::new(controller)));
+        Self { client, policies, place, accept_language, controller, reserved, ..Self::default() }
+    }
+
+    /// Announces the document of a navigation to service workers.
+    pub fn announce(&mut self, session: &Session, request: &mut Request) {
+        let reserved = session.services.reserve(None, None, request.replaces.clone());
+        request.controller = Control::By(reserved.clone());
+        self.reserved = Some(reserved);
+    }
+
+    pub fn use_controller(&self, controller: Control) {
+        *lock(&self.controller) = controller;
     }
 
     /// Whether an address has the origin of the page.
@@ -163,6 +184,9 @@ impl Network {
         if request.mode != Mode::Navigate {
             request.policies.get_or_insert_with(|| self.policies.clone());
             request.place.get_or_insert_with(|| self.place.clone());
+            if request.controller.is_unknown() {
+                request.controller = lock(&self.controller).clone();
+            }
         }
         request
     }
@@ -275,6 +299,33 @@ impl Network {
     /// Loads something, and tells what arrives when it does.
     pub fn stream(&self, request: Request, tell: impl FnMut(Event) + Send + 'static) -> Loading {
         self.client.start(self.complete(request), tell)
+    }
+
+    /// The same for scripts, which may ask for something that started early.
+    pub fn stream_known(
+        &self,
+        request: Request,
+        mut tell: impl FnMut(Event) + Send + 'static,
+    ) -> Option<Loading> {
+        let is_early = lock(&self.early).contains_key(&self.key(&request));
+        if !is_early {
+            let is_kept = request.keepalive;
+            let loading = self.stream(request, tell);
+            if is_kept {
+                loading.detach();
+                return None;
+            }
+            return Some(loading);
+        }
+        self.load(request, move |result| match result {
+            Ok(mut response) => {
+                let body = std::mem::take(&mut response.body);
+                tell(Event::Start(Box::new(response)));
+                tell(Event::Data(body.into()));
+                tell(Event::End(Ok(())));
+            }
+            Err(error) => tell(Event::End(Err(error))),
+        })
     }
 
     /// Starts to load something that the page will ask for soon.

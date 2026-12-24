@@ -9,15 +9,15 @@ const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript";
 const TEXT: &str = "text/plain";
 
-/// Serves canned responses by path, with a header that lets all origins read
-/// those below `/open`. `/echo` returns the request line and the body, and
-/// `/language` the languages that were asked for.
 /// One black pixel.
 const PICTURE: &str = concat!(
     "BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0",
     "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
 );
 
+/// Serves canned responses by path, with a header that lets all origins read
+/// those below `/open`. `/echo` returns the request line and the body,
+/// `/language` the languages that were asked for, and `/cookies` the cookies.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -38,9 +38,13 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
                 let (name, value) = h.split_once(": ")?;
                 name.eq_ignore_ascii_case("accept-language").then_some(value)
             });
+            let cookies =
+                headers.iter().find_map(|h| h.to_lowercase().strip_prefix("cookie: ").map(str::to_owned));
+            let cookies = cookies.unwrap_or_default();
             let (kind, body) = match routes.iter().find(|(route, ..)| *route == path) {
                 Some((_, kind, body)) => (*kind, *body),
                 None if path == "/language" => (TEXT, language.unwrap_or("none")),
+                None if path.starts_with("/cookies") => (HTML, &*cookies),
                 None => (HTML, if path.starts_with("/echo") { &*echo } else { "missing" }),
             };
             // Some take longer than others.
@@ -294,6 +298,106 @@ fn a_service_worker_is_data_of_its_site() {
     assert_eq!(run(&mut page, "(await navigator.serviceWorker.getRegistrations()).length"), "0");
 }
 
+/// Runs the inside of an async function in a page, and returns what it returns.
+fn run_async(page: &mut Page, script: &str) -> String {
+    let script = format!(
+        "var result; (async () => {{ {script} }})().then(text => result = String(text), error => result = String(error))"
+    );
+    page.evaluate(&script).unwrap();
+    page.wait();
+    page.evaluate("result").unwrap()
+}
+
+const REGISTER: &str = "await navigator.serviceWorker.register('/worker.js');
+    const { active } = await navigator.serviceWorker.ready;
+    if (active.state !== 'activated') await new Promise(done => active.onstatechange = done);
+    return navigator.serviceWorker.controller !== null";
+
+#[test]
+fn service_workers_answer_pages() {
+    const WORKER: &str = "onactivate = event => event.waitUntil(clients.claim());
+        onfetch = event => {
+            const { request } = event, { pathname } = new URL(request.url);
+            const made = (body, type) => event.respondWith(new Response(body, { headers: { 'Content-Type': type } }));
+            if (pathname === '/') made(`<title>${request.mode} ${request.destination}</title>
+                <link rel=stylesheet href=/style.css><script src=/script.js></script>`, 'text/html');
+            if (pathname === '/style.css') made('title { color: rgb(1, 2, 3) }', 'text/css');
+            if (pathname === '/script.js') made('var made = 1', 'text/javascript');
+            if (pathname === '/frame') made('<script>parent.said = location.pathname</script>', 'text/html');
+            if (pathname === '/worker') made('postMessage(self.name)', 'text/javascript');
+            if (pathname === '/slow') {
+                const pieces = ['a', 'b', 'c'];
+                made(new ReadableStream({ async pull(control) {
+                    await new Promise(done => setTimeout(done, 5));
+                    pieces.length ? control.enqueue(new TextEncoder().encode(pieces.shift())) : control.close();
+                } }), 'text/plain');
+            }
+            if (pathname === '/posted') event.respondWith(request.text().then(text => new Response(text + request.method)));
+            if (pathname === '/broken') event.respondWith(Promise.reject(1));
+            if (pathname === '/error') event.respondWith(Response.error());
+            if (pathname === '/wrong') event.respondWith('text');
+            if (pathname === '/prevented') event.preventDefault();
+            if (pathname === '/elsewhere') event.respondWith(Response.redirect('/data'));
+        }";
+    let url = serve(&[("/", HTML, "from the server"), ("/worker.js", JS, WORKER), ("/data", TEXT, "data")]);
+    let mut page = load(url.clone());
+    assert_eq!(run_async(&mut page, REGISTER), "true");
+    page.navigate(url);
+    page.wait();
+    let title = "document.title + ' ' + getComputedStyle(document.querySelector('title')).color + ' ' + made";
+    assert_eq!(page.evaluate(title).unwrap(), "navigate document rgb(1, 2, 3) 1");
+    let log = run_async(
+        &mut page,
+        "const log = [], text = async (path, options) => { try {
+             const answer = await fetch(path, options);
+             log.push(`${await answer.text()} ${answer.type} ${answer.redirected} ${new URL(answer.url || 'x:-').pathname}`);
+         } catch (error) { log.push(error.name) } };
+         await text('/data'); await text('/slow'); await text('/posted', { method: 'POST', body: 'sent ' });
+         for (const path of ['/broken', '/error', '/wrong', '/prevented', '/elsewhere']) await text(path);
+         const frame = document.body.appendChild(document.createElement('iframe'));
+         frame.src = '/frame'; await new Promise(done => frame.onload = done);
+         log.push(said, frame.contentWindow.navigator.serviceWorker.controller !== null);
+         const worker = new Worker('/worker', { name: 'made too' });
+         log.push((await new Promise(done => worker.onmessage = done)).data);
+         return log.join('\\n')",
+    );
+    assert_eq!(
+        log,
+        "data basic false /data\nabc default false /slow\nsent POST default false /posted\nTypeError\nTypeError\n\
+         TypeError\nTypeError\ndata basic true /data\n/frame\ntrue\nmade too"
+    );
+}
+
+#[test]
+fn service_workers_do_not_hide_who_asks() {
+    // A server that trusts these cookies must not get them because of another site.
+    let url = serve(&[
+        ("/", HTML, "page"),
+        ("/worker.js", JS, "onfetch = event => event.respondWith(fetch(event.request))"),
+        ("/form", HTML, "<form action='' method=post><input name=a></form>"),
+    ]);
+    let mut page = load(url.clone());
+    assert_eq!(run_async(&mut page, REGISTER), "false");
+    page.evaluate("for (const kind of ['strict', 'lax']) document.cookie = `${kind}=1; SameSite=${kind}`")
+        .unwrap();
+    let mut other = url.join("/form").unwrap();
+    other.set_host(Some("localhost")).unwrap();
+    let target = url.join("/cookies").unwrap();
+    let mut sent = |from: &Url, script: &str| {
+        page.navigate(from.clone());
+        page.wait();
+        page.evaluate(&script.replace("TARGET", target.as_str())).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("location.pathname").unwrap(), "/cookies");
+        page.evaluate("document.body.textContent").unwrap()
+    };
+    let post = "document.forms[0].action = 'TARGET'; document.forms[0].submit()";
+    let own = url.join("/form").unwrap();
+    assert_eq!(sent(&own, post), "strict=1; lax=1");
+    assert_eq!(sent(&other, post), "");
+    assert_eq!(sent(&other, "location.href = 'TARGET'"), "lax=1");
+}
+
 #[test]
 fn caches_outlive_the_browser() {
     let url = serve(&[("/", HTML, "page"), ("/data", "text/plain", "kept")]);
@@ -460,7 +564,7 @@ fn pages_hear_how_long_things_took() {
         performance.mark('a', { startTime: 1 });
         performance.mark('b', { startTime: 5, detail: { of: 'b' } });
         const between = performance.measure('ab', 'a', 'b');
-        fetch('/data').then(() => {
+        fetch('/data').then(answer => answer.text()).then(() => {
             const [load] = performance.getEntriesByName(new URL('/data', location));
             const known = [between.duration, performance.getEntriesByName('b')[0].detail.of, load.initiatorType,
                 load.responseStatus, load.decodedBodySize, load.responseEnd >= load.responseStart];

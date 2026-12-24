@@ -9,6 +9,7 @@ use crate::fetch::blob::Owner;
 use crate::html::canvas;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
+use crate::html::markup;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
@@ -23,7 +24,7 @@ use crate::html::{
 };
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
-use crate::service_workers::{self, Services};
+use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
 use crate::world::World;
@@ -60,6 +61,8 @@ pub struct Window {
     /// The address that the document had at first:
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url>
     pub address: Url,
+    /// The origins of the documents around it that it may know, from the inside out.
+    pub ancestors: Vec<String>,
     pub is_closed: Cell<bool>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
@@ -123,6 +126,11 @@ impl Window {
         if request.mode != Mode::Navigate && request.place.is_none() {
             request.place = Some(self.view.place());
         }
+        // Service workers can pass on navigations, which are not their own.
+        if request.place.is_none() && !request.way.is_passed && self.services.is_inside.get() {
+            request.place = Some(self.view.place());
+        }
+        service_workers::sign(self, request);
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
@@ -253,6 +261,8 @@ pub struct Origin {
     pub refresh: Option<String>,
     pub state: Option<State>,
     pub policies: Arc<Policies>,
+    /// What service workers know it as already.
+    pub client: Option<Arc<Reserved>>,
 }
 
 /// Makes the window for the world's main document. With markup, it is parsed
@@ -260,7 +270,7 @@ pub struct Origin {
 /// complete already.
 pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let document = world.document.borrow().root();
-    let is_xml = origin.content_type != "text/html";
+    let is_xml = markup::is_xml(&origin.content_type);
     vm.task(|vm| {
         let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
         let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
@@ -297,6 +307,8 @@ pub struct Standing {
     pub origin: url::Origin,
     pub is_secure: bool,
     pub is_isolated: bool,
+    /// What service workers know it as already.
+    pub reserved: Option<Arc<Reserved>>,
 }
 
 /// Makes what stands for the window in a worker, with an empty document that
@@ -309,7 +321,7 @@ pub fn open_for_worker(
     policies: Arc<Policies>,
     standing: Standing,
 ) -> Rc<Window> {
-    let Standing { origin, is_secure, is_isolated } = standing;
+    let Standing { origin, is_secure, is_isolated, reserved } = standing;
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
@@ -331,6 +343,8 @@ pub fn open_for_worker(
         is_secure,
         is_isolated,
         address: client,
+        reserved,
+        ancestors: Vec::new(),
     };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
@@ -410,7 +424,19 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         info.policies().trust_all();
     }
     view.use_blobs(world.blob_loader((who.clone(), view.place().storage_key(&who))));
-    let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, is_isolated, address };
+    let ancestors = location::ancestors(cx, navigable, &who);
+    let parts = Parts {
+        navigable,
+        document,
+        view,
+        origin: who,
+        sandbox,
+        is_secure,
+        is_isolated,
+        address,
+        reserved: origin.client,
+        ancestors,
+    };
     // Scripts may have prepared the global object of an empty window for what
     // comes next: <https://html.spec.whatwg.org/multipage/document-lifecycle.html#initialise-the-document-object>
     let kept = old.as_ref().filter(|(old, is_initial)| *is_initial && parts.fits(old)).map(|(old, _)| old);
@@ -443,6 +469,8 @@ struct Parts<'a> {
     is_secure: bool,
     is_isolated: bool,
     address: Url,
+    reserved: Option<Arc<Reserved>>,
+    ancestors: Vec<String>,
 }
 
 impl Parts<'_> {
@@ -532,6 +560,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         is_secure: parts.is_secure,
         is_isolated: parts.is_isolated,
         address: parts.address,
+        ancestors: parts.ancestors,
         is_closed: Cell::new(false),
         close_watchers: Manager::default(),
         types: Types::default(),
@@ -560,7 +589,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
     windows[realm as usize] = Some(window.clone());
     drop(windows);
     vm.set_realm_data(Rc::new(Kept(window.clone())));
-    service_workers::enter(world, &window);
+    service_workers::enter(world, &window, parts.reserved.as_deref());
     window
 }
 

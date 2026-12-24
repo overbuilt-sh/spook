@@ -1,11 +1,13 @@
 //! <https://fetch.spec.whatwg.org/#fetch-method>, <https://w3c.github.io/beacon/>
 
+pub mod arriving;
 pub mod blob;
 pub mod body;
 pub mod file_reader;
 pub mod headers;
 pub mod request;
 pub mod response;
+pub mod streaming;
 pub mod xhr;
 
 use crate::dom::abort;
@@ -34,22 +36,23 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
     let sent = id.clone();
     let stream = state.body.known_stream();
     abort::on_abort(cx, signal, vec![promise.into(), signal, stream], move |cx, values| {
-        if let Some(id) = id.get() {
-            cx.world.cancel(id);
-        }
         let reason = abort::reason(cx, values[1]).unwrap_or_default();
+        if let Some(id) = id.get() {
+            cx.world.clone().cancel_stream(cx, id, reason);
+        }
         body::settle(cx, values[0], Err(Error::Exception(reason)));
         if !values[2].is_undefined() {
             readable::cancel(cx, values[2], reason);
         }
     });
-    let has_body = !state.body.is_none();
+    let (has_body, window) = (!state.body.is_none(), cx.window());
     // The network takes only all of a body at once.
     state.body.read(cx, vec![promise.into(), signal], move |cx, values, bytes| match bytes {
         _ if abort::is_aborted(cx, values[1]) => {}
         Ok(bytes) => {
             request.body = has_body.then_some(bytes);
-            sent.set(Some(send(cx, request, values[0])));
+            // A stream may be of another window.
+            sent.set(Some(cx.in_realm(window.realm, |cx| send(cx, request, values[0]))));
         }
         Err(_) => {
             let error = cx.type_error("Failed to fetch: the body of the request failed");
@@ -61,9 +64,9 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
 
 fn send(cx: &mut Cx, request: Request, promise: Value) -> u64 {
     let method = request.method.clone();
-    cx.request(request, vec![promise], false, move |cx, values, result| {
+    cx.stream(request, vec![promise], move |cx, values, result| {
         let made = match result {
-            Ok(response) => response::object(cx, response::answer(response, &method)),
+            Ok((response, body)) => response::arriving(cx, response, &method, body),
             Err(reason) => cx.type_error(&format!("Failed to fetch: {reason}")),
         };
         body::settle(cx, values[0], made);
@@ -89,12 +92,12 @@ pub fn to_request(cx: &Cx, state: &RequestState) -> Request {
     match state.referrer.as_str() {
         "about:client" => {}
         "no-referrer" => request.referrer = None,
-        // Only what is of the same origin may stand for the page.
-        other => {
-            let own = &cx.window().origin;
-            let other = Url::parse(other).ok().filter(|url| url.origin() == *own);
-            request.referrer = other.or(request.referrer);
-        }
+        other => request.referrer = Url::parse(other).ok().or(request.referrer),
+    }
+    if let Some(maker) = &state.maker {
+        request.client.clone_from(&maker.client);
+        request.place.clone_from(&maker.place);
+        (request.way, request.is_by_user) = (maker.way, maker.is_by_user);
     }
     request
 }

@@ -103,12 +103,18 @@ impl Vm {
                     // What an `await` waited for may be gone already.
                     self.stack.resize(height, Packed::UNDEFINED);
                     self.push(value);
+                    self.last_thrown = None;
                     return Ok(Unwound::Caught);
                 }
                 self.heap.recent.push(value);
             }
             let (coroutine, returns_promise) = (frame.coroutine, frame.returns_promise);
-            self.was_muted = frame.code.source.is_muted();
+            // What counts is where it was thrown, not who passes it on.
+            if let Error::Exception(value) = error
+                && self.last_thrown.replace(value) != Some(value)
+            {
+                self.was_muted = frame.code.source.is_muted();
+            }
             self.stack.truncate(frame.base - 2);
             self.realm = frame.caller_realm;
             self.frames.pop();
@@ -125,7 +131,9 @@ impl Vm {
     /// With `pending`, it starts by throwing that.
     pub(crate) fn run(&mut self, depth: usize, mut pending: Option<Error>) -> JsResult {
         let recent = self.heap.recent.len();
-        self.was_muted &= depth > 0;
+        if depth == 0 {
+            (self.was_muted, self.last_thrown) = (false, None);
+        }
         'frame: loop {
             if let Some(error) = pending.take() {
                 match self.unwind(error, depth)? {

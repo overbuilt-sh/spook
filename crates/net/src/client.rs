@@ -1,6 +1,7 @@
 //! Loading things: at once, or piece by piece while something else happens.
 
 use crate::cache::{Cache, Entry, Key as CacheKey};
+use crate::control::Pieces;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
     Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Url, cors, data, file, http, policy,
@@ -58,6 +59,8 @@ impl Loading {
 pub(crate) enum Content {
     Whole(Bytes),
     Arriving(Box<Body>, Option<Box<Keeping>>),
+    /// From a service worker.
+    Made(Pieces),
 }
 
 /// Puts an answer into the cache once it is complete.
@@ -84,6 +87,7 @@ impl Content {
             Self::Whole(bytes) => {
                 return Ok(Some(std::mem::take(bytes)).filter(|bytes| !bytes.is_empty()));
             }
+            Self::Made(pieces) => return pieces.next().await,
             Self::Arriving(body, keeping) => (body, keeping),
         };
         let next = body.next().await?;

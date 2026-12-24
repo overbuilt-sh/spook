@@ -168,7 +168,7 @@ fn blank_documents_do_not_say_where_they_are() {
         &[("inner.html", "<script>fetch('/fetched')</script>")],
     );
     assert_eq!(page.log(), "https://example.org/dir/page.html");
-    let seen = page.host.seen.borrow();
+    let seen = page.host.resources.1.lock().unwrap();
     let fetched = seen.iter().filter(|request| request.url.path() == "/fetched");
     let nameless = fetched.map(|request| request.policies.as_ref().unwrap().is_nameless());
     assert_eq!(nameless.collect::<Vec<_>>(), [true, false]);

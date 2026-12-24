@@ -1,8 +1,9 @@
 //! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-location-interface>
 
-use super::navigable;
+use super::navigable::{self, Navigable};
 use crate::dom::events;
-use crate::embedder::{Mode, Navigation, Request};
+use crate::dom::mutation;
+use crate::embedder::{CacheMode, Mode, Navigation, Request, Revisit};
 use crate::webidl::Member::{Attr, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
@@ -73,29 +74,57 @@ pub const LOCATION: Interface = interface("Location").members(&[
         go(cx, &window, &address, true)
     }),
     Method("reload", 0, |cx| {
-        let window = cx.window();
-        // The host only sees the page itself, not windows that it opened.
-        if std::rc::Rc::ptr_eq(&window.navigable, &cx.world.main()) {
-            window.view.navigate(Navigation::Reload);
-        } else if let Some(container) = window.navigable.container
-            && url(cx).as_str() == "about:srcdoc"
-        {
-            navigable::source_changed(cx, container, "srcdoc");
-        } else {
-            let request = Request::get(url(cx), cx.world.info(window.document.get()).client());
-            navigable::send(cx, &window.navigable, Request { mode: Mode::Navigate, ..request }, true);
-        }
+        reload(cx);
         Ok(Value::Undefined)
     }),
     crate::webidl::Member::Get("ancestorOrigins", |cx| {
         let window = cx.window();
-        let around = std::iter::successors(window.navigable.parent.clone(), |n| n.parent.clone());
-        let origins: Vec<String> =
-            around.filter_map(|n| Some(n.window()?.origin.ascii_serialization())).collect();
-        let origins = origins.iter().map(|origin| cx.vm.new_string(origin)).collect();
+        let origins = window.ancestors.iter().map(|origin| cx.vm.new_string(origin)).collect();
         Ok(cx.vm.new_array(origins).into())
     }),
 ]);
+
+/// The origins of the documents around a new one, from the inside out. Frames can
+/// hide them: <https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-ancestororigins>
+pub fn ancestors(cx: &Cx, navigable: &Navigable, own: &url::Origin) -> Vec<String> {
+    let Some(around) = navigable.parent.as_ref().and_then(|parent| parent.window()) else {
+        return Vec::new();
+    };
+    let policy = navigable.container.and_then(|node| mutation::attr(cx, node, "referrerpolicy"));
+    let mut is_hidden = match policy.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "no-referrer" => true,
+        "same-origin" => around.origin != *own,
+        _ => false,
+    };
+    let nearest = around.origin.ascii_serialization();
+    let all = std::iter::once(&nearest).chain(&around.ancestors);
+    let shown = all.map(|origin| {
+        is_hidden &= *origin == nearest;
+        if is_hidden { "null".to_owned() } else { origin.clone() }
+    });
+    shown.collect()
+}
+
+/// Loads the document of this window again.
+pub fn reload(cx: &mut Cx) {
+    let window = cx.window();
+    // The host only sees the page itself, not windows that it opened.
+    if std::rc::Rc::ptr_eq(&window.navigable, &cx.world.main()) {
+        window.view.navigate(Navigation::Reload);
+    } else if let Some(container) = window.navigable.container
+        && url(cx).as_str() == "about:srcdoc"
+    {
+        navigable::source_changed(cx, container, "srcdoc");
+    } else {
+        let request = Request::get(url(cx), cx.world.info(window.document.get()).client());
+        navigable::send(
+            cx,
+            &window.navigable,
+            Request { mode: Mode::Navigate, cache: CacheMode::NoCache, revisit: Revisit::Reload, ..request },
+            true,
+        );
+    }
+}
 
 /// Goes to an address relative to the document of the script that asks.
 pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResult {

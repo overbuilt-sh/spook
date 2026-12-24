@@ -15,12 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// What there is on the network, by address, with its type.
+/// What there is on the network, by address, with its type, and what scripts
+/// asked for.
 #[derive(Clone, Default)]
-pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>);
+pub struct Resources(Arc<Mutex<HashMap<String, (String, String)>>>, pub Arc<Mutex<Vec<Request>>>);
 
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
+        self.1.lock().unwrap().push(request.clone());
         done(Ok(self.answer(&request)));
     }
     fn wake(&self) {}
@@ -245,6 +247,7 @@ impl Page {
             last_modified: None,
             refresh: None,
             state: None,
+            client: None,
             policies: Arc::default(),
         };
         open(&mut vm, &world, origin, Input::Whole(markup.to_owned()));

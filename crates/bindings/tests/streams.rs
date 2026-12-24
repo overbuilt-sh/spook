@@ -152,7 +152,7 @@ fn uploads_wait_for_the_whole_stream() {
             this.n = (this.n ?? 0) + 1; await null; c.enqueue(new Uint8Array([64 + this.n])); if (this.n > 2) c.close() } });
         fetch('data.json', { method: 'POST', body, duplex: 'half' })",
     );
-    let bodies: Vec<_> = page.host.seen.borrow().iter().map(|r| r.body.clone()).collect();
+    let bodies: Vec<_> = page.host.resources.1.lock().unwrap().iter().map(|r| r.body.clone()).collect();
     assert_eq!(bodies.last().unwrap().as_deref(), Some(&b"ABC"[..]));
 }
 

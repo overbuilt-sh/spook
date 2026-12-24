@@ -8,7 +8,7 @@ use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
-use spook_net::{Credentials, Mode, Request, Response, Url};
+use spook_net::{Credentials, Mode, Request, Response, ResponseKind, Url};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,6 +28,8 @@ pub struct StyleText {
     pub base: Option<Url>,
     /// How it tells where it is, if it is not part of the document.
     pub referrer_policy: Option<ReferrerPolicy>,
+    /// Whether scripts of the page may see what it says.
+    pub is_readable: bool,
 }
 
 /// What a `<style>` or `<link>` asks for.
@@ -40,6 +42,8 @@ struct Source {
     integrity: String,
     cors: Option<Credentials>,
     referrer_policy: ReferrerPolicy,
+    /// Whether the document is in quirks mode.
+    is_lax: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -82,6 +86,8 @@ struct Loading {
     network: Network,
     /// The document's encoding.
     encoding: Encoding,
+    /// Whether the document is in quirks mode.
+    is_lax: bool,
     /// How many more may be loaded.
     budget: Arc<AtomicIsize>,
 }
@@ -95,7 +101,12 @@ impl Source {
                 if !loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css) {
                     return None;
                 }
-                let style = StyleText { css: css.clone(), base: self.base.clone(), referrer_policy: None };
+                let style = StyleText {
+                    css: css.clone(),
+                    base: self.base.clone(),
+                    referrer_policy: None,
+                    is_readable: true,
+                };
                 with_imports(style, loading, &[])
             }
             Content::External(url) => {
@@ -107,12 +118,11 @@ impl Source {
                     referrer_policy: self.referrer_policy,
                     ..loading.network.request(url.clone())
                 };
+                let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
                 let texts = load_stylesheet(request, loading, &[])?;
-                main = texts.last().map(|StyleText { css, base, .. }| {
-                    let is_own = |url: &Url| loading.network.is_own(url);
-                    let is_readable = self.cors.is_some() || is_own(url) && base.as_ref().is_none_or(is_own);
+                main = texts.last().map(|StyleText { css, base, is_readable, .. }| {
                     let texts = (!self.media.is_empty()).then(|| texts.as_slice().into());
-                    Main { css: css.as_str().into(), base: base.clone(), is_readable, texts }
+                    Main { css: css.as_str().into(), base: base.clone(), is_readable: *is_readable, texts }
                 });
                 texts
             }
@@ -124,6 +134,7 @@ impl Source {
 /// The style sheets a document asks for, in order.
 fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, Source)> {
     let mut found = Vec::new();
+    let is_lax = document.kind(root).mode == spook_dom::Mode::Quirks;
     let nodes: Vec<NodeId> = match document.has_shadow_trees() {
         true => document.shadow_including_descendants(root),
         false => document.descendants(root).collect(),
@@ -151,6 +162,7 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
                 integrity: attr("integrity"),
                 cors: element.attr("crossorigin").map(spook_bindings::credentials),
                 referrer_policy: ReferrerPolicy::from_name(&attr("referrerpolicy")).unwrap_or_default(),
+                is_lax,
             };
             found.push((node, source));
         }
@@ -179,6 +191,7 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
         integrity: String::new(),
         cors: None,
         referrer_policy: ReferrerPolicy::Unset,
+        is_lax: false,
     })
 }
 
@@ -186,7 +199,10 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
 pub fn inline(document: &Document) -> Vec<Stylesheet> {
     let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
         let Content::Inline(css) = source.content else { return None };
-        Some(wrap(vec![StyleText { css, base: None, referrer_policy: None }], &[media_rule(&source.media)]))
+        Some(wrap(
+            vec![StyleText { css, base: None, referrer_policy: None, is_readable: true }],
+            &[media_rule(&source.media)],
+        ))
     });
     texts.flatten().map(|text| parse_stylesheet(&text.css)).collect()
 }
@@ -198,8 +214,12 @@ pub fn gather(
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading =
-        Loading { network: network.clone(), encoding, budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)) };
+    let loading = Loading {
+        network: network.clone(),
+        encoding,
+        is_lax: false,
+        budget: Arc::new(AtomicIsize::new(MAX_STYLESHEETS)),
+    };
     let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
@@ -302,7 +322,7 @@ impl Sheets {
         Self {
             sheets,
             adopted: Vec::new(),
-            loading: Loading { network, encoding, budget },
+            loading: Loading { network, encoding, is_lax: false, budget },
             signal,
             parsed,
             engine: None,
@@ -541,7 +561,9 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
         return None;
     }
     let response = loading.network.fetch_and_tell(request).ok()?;
-    let is_css = matches!(response.mime_type().as_str(), "" | "text/css");
+    let is_readable = response.kind != ResponseKind::Opaque;
+    // Old pages may call their own sheets anything.
+    let is_css = matches!(response.mime_type().as_str(), "" | "text/css") || loading.is_lax && is_readable;
     if response.status >= 400 || !is_css {
         return None;
     }
@@ -553,7 +575,8 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     // What the document says does not count for these.
     let policy = response.header("referrer-policy").and_then(ReferrerPolicy::from_header);
     let referrer_policy = Some(policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin));
-    Some(with_imports(StyleText { css, base: Some(response.url), referrer_policy }, loading, &around))
+    let style = StyleText { css, base: Some(response.url), referrer_policy, is_readable };
+    Some(with_imports(style, loading, &around))
 }
 
 /// Puts the style sheets that `style` imports before it.

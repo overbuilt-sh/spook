@@ -144,7 +144,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
-        let standing = window::Standing { origin, is_secure, is_isolated };
+        let standing = window::Standing { origin, is_secure, is_isolated, reserved: plan.reserved };
         let window = window::open_for_worker(&mut cx, name, url, client, policies, standing);
         let port = end.map(|end| Rc::new(Port::new(world, end)));
         if let Some(port) = &port {

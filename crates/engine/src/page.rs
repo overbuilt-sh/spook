@@ -29,7 +29,7 @@ use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
 use spook_js::{Error, Limits, Vm};
 use spook_net::policies::{Destination, Policies};
-use spook_net::{Access, CacheMode, Cookie, Mode, Request, Url, registrable};
+use spook_net::{Access, CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
 use std::path::Path;
 use std::rc::Rc;
@@ -358,7 +358,11 @@ impl Page {
 
     pub fn reload(&mut self) {
         if let Some(entry) = self.history.get(self.current) {
-            let request = Request { cache: CacheMode::NoCache, ..navigation_to(entry.url.clone()) };
+            let request = Request {
+                cache: CacheMode::NoCache,
+                revisit: Revisit::Reload,
+                ..navigation_to(entry.url.clone())
+            };
             self.start(request, NavigationKind::Traverse(self.current));
         }
     }
@@ -404,7 +408,8 @@ impl Page {
         let kept = self.kept.iter().position(|shown| shown.id == document);
         if document != self.shown.id && kept.is_none() {
             // This should look as it did, and not as it does now.
-            let request = Request { cache: CacheMode::ForceCache, ..navigation_to(url) };
+            let request =
+                Request { cache: CacheMode::ForceCache, revisit: Revisit::History, ..navigation_to(url) };
             return self.start(request, NavigationKind::Traverse(index));
         }
         if document != self.shown.id && !self.may_leave() {
@@ -443,8 +448,11 @@ impl Page {
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
         let url = request.url.clone();
-        let (signal, network) = (self.signal.clone(), Network::new(&self.session));
+        let (signal, mut network) = (self.signal.clone(), Network::new(&self.session));
+        network.announce(&self.session, &mut request);
         let ahead = self.shown.view.prefetched.borrow_mut().take(&request);
+        // Service workers did not see what came ahead.
+        let ahead = ahead.filter(|_| !self.session.services.would_answer(&url));
         std::thread::spawn(move || {
             let show = |loaded| {
                 let is_wanted = sender.send(loaded).is_ok();
@@ -636,10 +644,17 @@ impl Page {
 
     /// Whether nothing will happen anymore without input.
     pub fn is_at_rest(&self) -> bool {
-        self.loading.is_none()
-            && self.shown.is_complete()
-            && !self.shown.view.is_loading()
-            && self.shown.rest() == Rest::Forever
+        let is_at_rest = || {
+            self.loading.is_none()
+                && self.shown.is_complete()
+                && !self.shown.view.is_loading()
+                && self.shown.rest() == Rest::Forever
+        };
+        // Some pictures and fonts are only asked for once something shows them.
+        is_at_rest() && {
+            self.shown.view.frame();
+            is_at_rest()
+        }
     }
 
     fn finish(&mut self, mut loaded: Loaded) {
@@ -737,7 +752,9 @@ impl Page {
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();
+                let client = network.reserved.clone();
                 let origin = Origin {
+                    client,
                     referrer,
                     content_type,
                     encoding,
@@ -1356,6 +1373,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         refresh: None,
         state: None,
         policies,
+        client: None,
     }
 }
 

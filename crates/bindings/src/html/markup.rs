@@ -19,7 +19,7 @@ impl Default for Markup {
 }
 
 /// Whether documents of a type are XML.
-fn is_xml(mime_type: &str) -> bool {
+pub fn is_xml(mime_type: &str) -> bool {
     matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
 }
 
@@ -56,7 +56,8 @@ pub fn read(response: &Response) -> Markup {
     let text = match kind.as_str() {
         "" | "text/html" => text,
         kind if is_shown_as_text(kind) => {
-            format!("<pre>\n{}</pre>", escape(&text))
+            let text = format!("<pre>\n{}</pre>", escape(&text));
+            return Markup { text, content_type: kind.to_owned(), encoding };
         }
         kind if is_picture(kind) => format!(
             "<style>body{{margin:0;min-height:100vh;display:flex;background:#16161a}}\

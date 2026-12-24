@@ -4,6 +4,8 @@
 //! See `docs/decisions/0014-service-workers.md`.
 
 mod container;
+mod control;
+mod fetch;
 mod global;
 mod lifecycle;
 mod scripts;
@@ -11,22 +13,25 @@ mod scripts;
 pub use container::{
     CONTAINER, NAVIGATOR, REGISTRATION, SERVICE_WORKER, Services, enter, focus_moved, start,
 };
+pub use control::{Reserved, reserve, sign};
+pub use fetch::FETCH_EVENT;
 pub use global::{
     CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, SCOPE, Service,
     WINDOW_CLIENT, import, keep_module, kept_module, left, ready, rested,
 };
 
-use crate::embedder::{Loader, Policies};
+use crate::embedder::{Loader, Policies, Request};
 use crate::html::messaging::Message;
 use crate::post::{Commons, Post, Rest, Shared, lock};
 use crate::region::Region;
 use crate::world::World;
 use lifecycle::{Effect, Failure, Lifecycle, News, Outcome, Snapshot, Spot, State, Task, WorkerInfo};
 use spook_js::{Limits, Vm};
-use spook_net::Place;
-use spook_net::policies::Space;
+use spook_net::policies::{Space, is_trustworthy};
+use spook_net::{Place, Reply};
 use spook_storage::{Answer, Stores};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -51,10 +56,37 @@ struct Inside {
     clients: HashMap<String, Reach>,
     tickets: HashMap<u64, Ticket>,
     running: HashMap<u64, Running>,
+    /// Workers that asked for a client that is only announced.
+    awaited: Vec<Awaited>,
+    /// Clients that a worker sends elsewhere, and who waits for what is there then.
+    leaving: Vec<Awaited>,
+    /// Requests for workers that are still being activated.
+    held: Vec<(u64, Asked)>,
     last: u64,
 }
 
+/// A request for a worker, and where the answer goes.
+struct Asked {
+    request: Request,
+    /// Who asks, who the answer is for if it becomes a client, and whom that
+    /// replaces.
+    clients: [String; 3],
+    reply: Reply,
+}
+
 type Ticket = Box<dyn FnOnce(Result<Settled, Failure>) + Send>;
+
+struct Awaited {
+    client: String,
+    tell: Box<dyn FnOnce(Option<ClientInfo>) + Send>,
+}
+
+impl fmt::Debug for ServiceWorkers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServiceWorkers")
+    }
+}
+
 type Done = Box<dyn FnOnce(&mut Lifecycle, bool) + Send>;
 
 /// What workers of a storage key are run with. It comes from the pages there.
@@ -80,6 +112,7 @@ struct Reach {
     /// When it was made and when it last got the focus. Larger is later.
     order: (u64, u64),
     kind: ClientKind,
+    ancestors: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +133,8 @@ pub struct ClientInfo {
     pub url: Url,
     pub kind: ClientKind,
     pub is_focused: bool,
+    /// The origins of the documents around it, from the inside out.
+    pub ancestors: Vec<String>,
 }
 
 /// A worker that has a thread.
@@ -133,12 +168,30 @@ impl Inside {
             url: reach.url.clone(),
             kind: reach.kind,
             is_focused: reach.is_focused,
+            ancestors: reach.ancestors.clone(),
         })
     }
 
     fn tell(&self, client: String, news: News) {
         if let Some(reach) = self.clients.get(&client) {
             reach.post.send(move |world, _| container::hear(world, Some(&client), news));
+        }
+    }
+
+    /// A client that was announced is there now, or will never be.
+    fn client_came(&mut self, id: &str) {
+        let info = self.client(id);
+        for awaited in self.awaited.extract_if(.., |awaited| awaited.client == id) {
+            (awaited.tell)(info.clone());
+        }
+    }
+
+    /// The window of the client `old` shows another document now, or could not. It
+    /// is the client `new`, if service workers can know it.
+    fn navigated(&mut self, old: &str, new: Option<&str>) {
+        let info = new.and_then(|new| self.client(new));
+        for awaited in self.leaving.extract_if(.., |awaited| awaited.client == old) {
+            (awaited.tell)(info.clone());
         }
     }
 
@@ -169,7 +222,7 @@ impl ServiceWorkers {
             let result = change(inside);
             loop {
                 let effects = inside.life.take();
-                if effects.is_empty() {
+                if effects.is_empty() && !self.answer_held(inside) {
                     break;
                 }
                 for effect in effects {
@@ -328,22 +381,33 @@ impl ServiceWorkers {
 
     // What pages say.
 
-    /// Adds a client. Returns the worker that controls it.
+    /// Adds a client, which `maker` made if that decides what controls it. Returns the worker that controls it.
     fn enter(
         self: &Arc<Self>,
         id: &str,
-        (key, address): (String, Url),
+        replaces: Option<&str>,
+        (key, address, maker): (String, Url, Option<String>),
         reach: Reach,
         setting: impl FnOnce(Arc<Commons>) -> Setting,
     ) -> Option<WorkerInfo> {
+        let mut old = None;
         self.change(|inside| {
-            // These pages are the last to know how to load something.
+            // These pages are the last to know how to load something. What the one
+            // before knew can say goodbye to this, so it goes once this is unlocked.
             let known = inside.settings.get(&key).map(|setting| setting.commons.clone());
             let commons = known.unwrap_or_else(|| Commons::new(self.shared.clone()));
-            inside.settings.insert(key.clone(), setting(commons));
+            old = inside.settings.insert(key.clone(), setting(commons));
             let order = (inside.next(), 0);
             inside.clients.insert(id.to_owned(), Reach { order, ..reach });
-            let worker = inside.life.enter(id.to_owned(), key, address)?;
+            inside.client_came(id);
+            if let Some(before) = replaces {
+                inside.navigated(before, Some(id));
+            }
+            let id = id.to_owned();
+            let worker = match maker {
+                Some(maker) => inside.life.enter_like(id, key, address, &maker),
+                None => inside.life.enter(id, key, address),
+            }?;
             inside.life.worker(worker)
         })
     }
@@ -398,6 +462,41 @@ impl ServiceWorkers {
         });
     }
 
+    /// Lets a window that a worker controls go somewhere else. Returns whether it
+    /// does control it. `tell` gets the client that is there then, if any.
+    fn navigate(
+        &self,
+        client: &str,
+        url: Url,
+        worker: u64,
+        tell: impl FnOnce(Option<ClientInfo>) + Send + 'static,
+    ) -> bool {
+        let mut inside = self.inside();
+        let registration = inside.life.workers.get(&worker).map(|own| own.registration);
+        let is_active = registration
+            .and_then(|id| inside.life.registrations.get(&id))
+            .is_some_and(|own| own.active == Some(worker));
+        let controller = inside.life.clients.get(client).and_then(|own| own.controller);
+        if !is_active || controller != registration {
+            return false;
+        }
+        let Some(reach) = inside.clients.get(client) else { return false };
+        // What is inside of others must not be mixed content.
+        let is_nested = matches!(reach.kind, ClientKind::Window { is_nested: true, .. });
+        if is_nested && reach.url.scheme() == "https" && !is_trustworthy(&url) {
+            return false;
+        }
+        let id = client.to_owned();
+        reach.post.send(move |world, _| container::navigate(world, &id, url));
+        inside.leaving.push(Awaited { client: client.to_owned(), tell: Box::new(tell) });
+        true
+    }
+
+    /// The window of a client went to another place, or could not.
+    fn navigated(&self, old: &str, new: Option<&str>) {
+        self.inside().navigated(old, new);
+    }
+
     /// Sends a message to a client.
     fn post_to_client(&self, client: &str, message: Message, worker: u64) {
         let inside = self.inside();
@@ -446,6 +545,20 @@ impl ServiceWorkers {
             (!matches!(info.kind, ClientKind::Window { .. }), std::cmp::Reverse(*focused), *made)
         });
         clients.into_iter().map(|(_, info)| info).collect()
+    }
+
+    /// Looks up one of these, and waits for it if it is not there yet.
+    fn client_for(&self, worker: u64, id: &str, tell: impl FnOnce(Option<ClientInfo>) + Send + 'static) {
+        let found = self.clients_of(worker, |info, _| info.id == id).pop();
+        let mut inside = self.inside();
+        let is_announced = !inside.clients.contains_key(id)
+            && inside.life.clients.get(id).is_some_and(|own| Some(&*own.key) == inside.life.key_of(worker));
+        if is_announced {
+            inside.awaited.push(Awaited { client: id.to_owned(), tell: Box::new(tell) });
+        } else {
+            drop(inside);
+            tell(found);
+        }
     }
 
     fn registration_of(&self, worker: u64) -> Option<Snapshot> {

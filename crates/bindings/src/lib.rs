@@ -50,7 +50,7 @@ pub use html::tabs::{Errand, Tab};
 pub use html::{input, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
-pub use service_workers::ServiceWorkers;
+pub use service_workers::{Reserved, ServiceWorkers};
 pub use webidl::Cx;
 pub use window::{Origin, may_object, objects, open, shown, traversed};
 pub use world::World;
@@ -349,6 +349,7 @@ const MAIN: &[&Interface] = &[
     &service_workers::CLIENT,
     &service_workers::WINDOW_CLIENT,
     &service_workers::EXTENDABLE_EVENT,
+    &service_workers::FETCH_EVENT,
     &service_workers::INSTALL_EVENT,
     &service_workers::EXTENDABLE_MESSAGE_EVENT,
     &files::HANDLE,
