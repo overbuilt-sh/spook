@@ -195,6 +195,27 @@ fn frames_go_away_with_what_they_observe() {
     }
 }
 
+/// Most collections only look at what is new, and here all of these look at
+/// nodes and a window that are not.
+#[test]
+fn new_observers_of_old_nodes_stay() {
+    let mut page = Page::new("<p id=p>text</p>", &[]);
+    page.run("globalThis.loose = document.createElement('div'); p.title = ''");
+    page.vm.collect_garbage();
+    page.run(
+        "for (const node of [p, loose]) {
+            new MutationObserver(() => console.log(node.localName)).observe(node, { attributes: true });
+            node.appendChild(document.createElement('b')).mark = node.localName;
+        }
+        customElements.define('x-new', class extends HTMLElement { connectedCallback() { console.log('new') } });
+        for (let i = 0; i < 60; i++) new Array(2e4).fill({ i });",
+    );
+    let source = "for (let i = 0; i < 60; i++) new Array(2e4).fill({ i });
+        console.log(p.lastChild.mark, loose.lastChild.mark); document.body.append(document.createElement('x-new'));
+        p.title = loose.title = 'x'";
+    assert_eq!(page.run(source), "p div\nnew\np\ndiv");
+}
+
 #[test]
 fn observers_stay_as_long_as_what_they_look_at() {
     let mut page = Page::new("<p id=p>text</p>", &[]);

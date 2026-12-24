@@ -400,6 +400,8 @@ pub struct Code {
     pub globals: GlobalDeclarations,
     /// How many properties the last object that this constructed had.
     pub instance_slots: Cell<u32>,
+    /// Whether everything in it is older than the last collection.
+    pub is_old: Cell<bool>,
     /// The last collection that visited this.
     pub marked: Cell<u32>,
 }

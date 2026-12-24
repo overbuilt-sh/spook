@@ -123,6 +123,11 @@ impl Observers {
         registered.get(&node).into_iter().flatten().for_each(|r| tracer.object(r.observer));
     }
 
+    /// Marks all that look at anything.
+    pub fn trace_all(&self, tracer: &mut Tracer) {
+        self.registered.borrow().values().flatten().for_each(|r| tracer.object(r.observer));
+    }
+
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.registered.borrow_mut().retain(|_, list| {
             list.retain(|r| is_live(r.observer));

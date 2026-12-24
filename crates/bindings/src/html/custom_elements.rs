@@ -6,7 +6,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Namespace, NodeId, is_custom_element_name};
 use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 const CALLBACKS: [&str; 5] = [
@@ -104,6 +104,22 @@ impl Reactions {
         if let Some(definition) = self.custom.borrow().get(&node) {
             definition.trace(tracer);
         }
+    }
+
+    /// Marks what defines any element.
+    pub fn trace_all(&self, tracer: &mut Tracer) {
+        let mut known = HashSet::new();
+        for definition in self.custom.borrow().values() {
+            if known.insert(Rc::as_ptr(definition)) {
+                definition.trace(tracer);
+            }
+        }
+    }
+
+    /// Lets go of definitions that were freed, as no element in use had them.
+    pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        let is_kept = |d: &Definition| d.constructor.as_object().is_none_or(is_live);
+        self.custom.borrow_mut().retain(|_, definition| is_kept(definition));
     }
 
     pub fn forget(&self, document: &spook_dom::Document) {
