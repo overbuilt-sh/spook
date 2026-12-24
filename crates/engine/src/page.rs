@@ -771,6 +771,17 @@ impl Page {
         self.around(x, y, |element| element.attr("id").map(str::to_owned))
     }
 
+    /// Where the element with an `id` is: left, top, width and height.
+    pub fn element_rect(&mut self, id: &str) -> Option<[f32; 4]> {
+        let view = &self.shown.view;
+        let node = {
+            let document = view.document.borrow();
+            document.element_by_id(document.root(), id)?
+        };
+        let rect = view.boxes(node).first().copied()?;
+        Some([rect.x, rect.y, rect.width, rect.height].map(|length| length as f32))
+    }
+
     /// The target of the link at a point.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<Url> {
         let href = self.around(x, y, |e| e.attr("href").filter(|_| e.name == "a").map(str::to_owned))?;

@@ -1,6 +1,7 @@
 //! What is in the menu bar, for systems that have one.
 
 use crate::commands::Command;
+use crate::ui::Screen;
 
 /// An entry of the menu bar.
 pub enum Entry {
@@ -75,7 +76,25 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 command("Full Screen", C::FullScreen),
             ],
         ),
-        ("History", vec![command("Back", C::Back), command("Forward", C::Forward)]),
+        (
+            "History",
+            vec![
+                command("Back", C::Back),
+                command("Forward", C::Forward),
+                Line,
+                command("Show History", C::Screen(Screen::History)),
+            ],
+        ),
+        (
+            "Bookmarks",
+            vec![
+                command("Bookmark This Page", C::BookmarkPage),
+                command("Show Bookmarks", C::Screen(Screen::Bookmarks)),
+                command("Bookmarks Bar", C::ToggleBookmarks),
+                Line,
+                command("Import…", C::ImportBookmarks),
+            ],
+        ),
         (
             "Window",
             vec![

@@ -1,22 +1,29 @@
 //! `spook-browser [address or file]...`
 
 mod app;
+mod bookmarks;
 mod browser;
 mod commands;
 mod draw;
 mod edit;
 mod frames;
+mod history;
 mod keys;
 mod pages;
 mod platform;
+mod search;
 mod session;
+mod settings;
 mod store;
 mod tabs;
 mod ui;
 
 use app::{App, Wake};
+use bookmarks::Bookmarks;
 use browser::Shared;
+use history::History;
 use pages::Pages;
+use settings::Settings;
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,12 +54,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("the profile is in use, so this window will be forgotten");
     }
     let store = Store::new(profile.filter(|_| pages.keeps_data));
+    let settings = store.load(settings::FILE, Settings::from_text);
+    let history = store.load(history::FILE, History::from_text);
+    let bookmarks = store.load(bookmarks::FILE, Bookmarks::from_text);
     let addresses = std::env::args().skip(1).filter(|argument| !argument.starts_with('-')).collect();
     let display = event_loop.owned_display_handle();
     let proxy = event_loop.create_proxy();
+    let own = proxy.clone();
     // This only fails once the event loop is gone.
     platform::listen(move |request| _ = proxy.send_event(Wake::Request(request)));
-    let mut app = App::new(display, Shared::new(pages), has_news, store, addresses)?;
+    let mut app =
+        App::new(display, own, Shared::new(pages, settings, history, bookmarks), has_news, store, addresses)?;
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }

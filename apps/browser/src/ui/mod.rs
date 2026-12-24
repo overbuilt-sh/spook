@@ -6,12 +6,17 @@
 //! by element id, see [`crate::browser::Browser::control`].
 
 pub mod header;
+mod html;
+pub mod library;
 pub mod menu;
 pub mod panel;
 pub mod screens;
+pub mod start;
 pub mod strip;
+pub mod suggestions;
 mod theme;
 
+pub use html::{FIELD_PADDING, Html, Typed};
 pub use panel::Panel;
 pub use screens::Screen;
 pub use theme::Theme;
@@ -28,15 +33,29 @@ pub mod icons {
     pub const CROSS: &str = "M4 4l8 8M12 4l-8 8";
     pub const BACK: &str = "M9.8 3.5L5.3 8l4.5 4.5";
     pub const FORWARD: &str = "M6.2 3.5L10.7 8l-4.5 4.5";
+    pub const DOWN: &str = "M4 6.2L8 10.2l4-4";
     pub const RELOAD: &str = "M12.8 8a4.8 4.8 0 1 1-1.5-3.5M12.9 2.4v2.7h-2.7";
     pub const DOTS: &str = "M3.5 8h.01M8 8h.01M12.5 8h.01";
     pub const LOCK: &str = "M5.2 7V5.4a2.8 2.8 0 0 1 5.6 0V7M4.6 7h6.8a.9.9 0 0 1 .9.9v4a.9.9 0 0 1-.9.9H4.6a.9.9 0 0 1-.9-.9v-4a.9.9 0 0 1 .9-.9z";
     pub const WARNING: &str = "M8 2.8l5.7 10H2.3zM8 6.6v2.8M8 11.2h.01";
     pub const PAGE: &str = "M4.2 2.5h4.6l3 3v8H4.2zM8.8 2.5v3h3";
+    pub const SEARCH: &str = "M7.2 2.9a4.3 4.3 0 1 1 0 8.6a4.3 4.3 0 0 1 0-8.6zM10.4 10.4l2.9 2.9";
+    pub const STAR: &str = "M8 2.4l1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 11.2l-3.5 1.9.8-3.9L2.4 6.5 6.3 6z";
+    pub const FOLDER: &str = "M2.5 12.2V4.3a.8.8 0 0 1 .8-.8h3l1.5 1.7h4.9a.8.8 0 0 1 .8.8v6.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8z";
     pub const TABS: &str = "M5.5 5.5v-2h7v7h-2M3.5 5.5h7v7h-7z";
     /// A part of a circle, which is turned while something loads.
     pub const ARC: &str = "M8 2.6a5.4 5.4 0 1 1-5 3.4";
 }
+
+/// The style of the browser's own pages.
+const PAGE: &str = "\
+    body{background:var(--pane)}\
+    .page{max-width:760px;margin:0 auto;padding:34px 28px 60px}\
+    .top{gap:8px;margin-bottom:18px}\
+    h1{font-size:22px;line-height:28px;font-weight:650;margin:0}\
+    h2{font-size:12px;line-height:18px;font-weight:600;color:var(--dim);margin:22px 0 6px}\
+    .search{flex:1;max-width:280px;margin-left:auto}\
+    .more{display:flex;justify-content:center;margin-top:20px}";
 
 pub fn icon(lines: &str) -> String {
     let width = if lines == icons::DOTS { 2.2 } else { 1.4 };

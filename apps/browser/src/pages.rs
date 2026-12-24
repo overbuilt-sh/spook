@@ -7,7 +7,7 @@
 
 use crate::frames::{Frames, Next};
 use spook_engine::{Context, Failure, Key, Modifiers, MouseCursor, Page, Picture, Region, Url, Visit, Wish};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub type TabId = u64;
+
 /// An id that nothing else has.
 pub fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -50,7 +51,8 @@ pub enum Order {
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
     Area(PaneId, Area),
-    Zoom(TabId, f32),
+    /// How large sites are shown, by [`site_key`], in private tabs or others.
+    Zooms(bool, BTreeMap<String, f32>),
     Moved(PaneId, f32, f32, Modifiers),
     Left(PaneId),
     Pressed(PaneId, f32, f32, u8, Modifiers),
@@ -155,7 +157,7 @@ pub struct Pages {
 }
 
 /// The languages and time zone that the system is set to.
-fn system_region() -> Region {
+pub fn system_region() -> Region {
     let languages: Vec<String> = sys_locale::get_locales().collect();
     let time_zone = iana_time_zone::get_timezone().unwrap_or_default();
     Region::new(languages.iter().map(String::as_str), &time_zone)
@@ -191,6 +193,7 @@ impl Pages {
                 outbox,
                 wake,
                 has_news: false,
+                zooms: Default::default(),
             };
             host.run(&inbox);
         };
@@ -246,6 +249,8 @@ struct Host {
     outbox: Sender<News>,
     wake: Waker,
     has_news: bool,
+    /// For usual tabs, and private ones.
+    zooms: [BTreeMap<String, f32>; 2],
 }
 
 struct Tab {
@@ -327,6 +332,7 @@ impl Host {
                 }
             }
             self.give_turns();
+            self.zoom();
             // The state tells which page the rest is about.
             let later = self.open_tabs();
             self.tell();
@@ -409,9 +415,9 @@ impl Host {
                     self.fit(tab);
                 }
             }
-            Order::Zoom(tab, zoom) => {
-                self.with(tab, |tab| tab.zoom = zoom);
-                self.fit(Some(tab));
+            Order::Zooms(is_private, zooms) => {
+                self.zooms[usize::from(is_private)] = zooms;
+                self.tabs.values_mut().for_each(|tab| tab.is_touched = true);
             }
             Order::Moved(pane, x, y, modifiers) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -536,6 +542,20 @@ impl Host {
             }));
         }
         news
+    }
+
+    /// Shows sites as large as they should be.
+    fn zoom(&mut self) {
+        let mut changed = Vec::new();
+        for (id, tab) in self.tabs.iter_mut().filter(|(_, tab)| tab.is_touched) {
+            let zooms = &self.zooms[usize::from(tab.is_private)];
+            let zoom = tab.page.url().and_then(|url| zooms.get(site_key(url))).copied().unwrap_or(1.0);
+            if tab.zoom != zoom {
+                tab.zoom = zoom;
+                changed.push(*id);
+            }
+        }
+        changed.into_iter().for_each(|tab| self.fit(Some(tab)));
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -678,6 +698,11 @@ impl Host {
             }
         }
     }
+}
+
+/// What settings for a site are kept by.
+pub fn site_key(url: &Url) -> &str {
+    url.host_str().filter(|host| !host.is_empty()).unwrap_or(url.scheme())
 }
 
 /// Whether a later order makes this one pointless, or includes it.

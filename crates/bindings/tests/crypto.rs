@@ -100,7 +100,9 @@ fn hidden_keys_stay_hidden() {
          for (const copy of [key, structuredClone(key), stored]) {
              const errors = [];
              for (const promise of [subtle.exportKey('raw', copy), subtle.exportKey('jwk', copy),
-                 subtle.wrapKey('raw', copy, outer, how), subtle.wrapKey('jwk', copy, outer, how)])
+                 subtle.wrapKey('raw', copy, outer, how), subtle.wrapKey('jwk', copy, outer, how)]
+                 // One can fail while another is waited for.
+                 .map(promise => { promise.catch(() => {}); return promise }))
                  await promise.catch(error => errors.push(error.name, error.message, error.stack));
              const shown = [String(copy), JSON.stringify(copy), Object.getOwnPropertyNames(copy), ...errors].join();
              console.log(copy.extractable, errors.filter(error => error === 'InvalidAccessError').length,

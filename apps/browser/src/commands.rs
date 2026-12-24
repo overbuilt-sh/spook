@@ -1,6 +1,8 @@
 //! What the browser can be told to do, by its menus, controls and shortcuts.
 
+use crate::bookmarks::BookmarkId;
 use crate::pages::TabId;
+use crate::ui::Screen;
 use spook_engine::{Key, Url};
 use std::fmt;
 
@@ -17,6 +19,7 @@ pub enum Command {
     ReopenTab,
     DuplicateTab(TabId),
     PinTab(TabId, bool),
+    SelectTab(TabId),
     /// By its place, from 0.
     SelectPlace(usize),
     SelectLastTab,
@@ -39,11 +42,38 @@ pub enum Command {
     Copy,
     Paste,
     SelectAll,
+    /// Goes to an address in the active tab.
+    Go(Url),
     /// Opens an address in a new tab, which is in front if true.
     Open(Url, bool),
     CopyText(String),
     /// Shows which tabs were kept from opening.
     ShowBlocked,
+    Screen(Screen),
+    /// Removes one address from the history.
+    Forget(String),
+    ClearMenu,
+    /// Forgets what was seen since then, in seconds since 1970.
+    ClearHistory(u64),
+    MoreHistory,
+    BookmarkPage,
+    EditBookmark(BookmarkId),
+    BookmarkMenu(BookmarkId),
+    /// Shows what is in a folder.
+    FolderMenu(BookmarkId),
+    /// Shows which folders a bookmark can be put in.
+    FoldersMenu(BookmarkId),
+    MoveBookmark(BookmarkId, isize),
+    PutBookmark(BookmarkId, Option<BookmarkId>),
+    DeleteBookmark(BookmarkId),
+    NewFolder,
+    ImportBookmarks,
+    ExportBookmarks,
+    /// Shows or hides the bar.
+    ToggleBookmarks,
+    KnowRisks,
+    /// Closes what is open over the page.
+    Done,
     /// Opens the menu of the toolbar.
     Menu,
     Quit,
@@ -125,6 +155,8 @@ fn table() -> Vec<(Shortcut, Command)> {
         (Shortcut { control: true, ..plain("tab") }, Command::NextTab),
         (Shortcut { control: true, shift: true, ..plain("tab") }, Command::PreviousTab),
         (primary("q"), Command::Quit),
+        (primary("d"), Command::BookmarkPage),
+        (shifted("b"), Command::ToggleBookmarks),
         (primary("9"), Command::SelectLastTab),
     ];
     const DIGITS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
@@ -139,6 +171,8 @@ fn table() -> Vec<(Shortcut, Command)> {
             (shifted("["), Command::PreviousTab),
             (Shortcut { control: true, ..primary("f") }, Command::FullScreen),
             (primary("m"), Command::Minimize),
+            (primary("y"), Command::Screen(Screen::History)),
+            (Shortcut { alt: true, ..primary("b") }, Command::Screen(Screen::Bookmarks)),
         ]);
     } else {
         table.extend([
@@ -146,6 +180,8 @@ fn table() -> Vec<(Shortcut, Command)> {
             (Shortcut { alt: true, ..plain("arrowright") }, Command::Forward),
             (primary("pagedown"), Command::NextTab),
             (primary("pageup"), Command::PreviousTab),
+            (primary("h"), Command::Screen(Screen::History)),
+            (shifted("o"), Command::Screen(Screen::Bookmarks)),
             (plain("f5"), Command::Reload),
             (plain("f6"), Command::EditAddress),
             (plain("f11"), Command::FullScreen),

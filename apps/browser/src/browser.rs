@@ -1,23 +1,37 @@
 //! A window of the browser, independent of the system's window that shows it.
 
+use crate::bookmarks::{BookmarkId, Bookmarks};
 use crate::commands::{Command, Shortcut};
 use crate::draw::{Canvas, Corners};
-use crate::edit::{Edit, Step};
-use crate::pages::{Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id};
+use crate::edit::Edit;
+use crate::history::History;
+use crate::pages::{
+    Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id, site_key, system_region,
+};
 use crate::platform::title_bar::TitleBar;
+use crate::settings::Settings;
 use crate::tabs::{Saved, Tab, Tabs};
-use crate::ui::menu::{Item, Menu};
-use crate::ui::{Panel, Screen, Theme, escape, header, screens, strip};
-use spook_engine::{Context, Key, Modifiers, MouseCursor, Page, Url, parse_address};
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use crate::ui::menu::Menu;
+use crate::ui::{Html, Panel, Screen, Theme, escape, header, icon, icons, screens, strip, suggestions};
+use spook_engine::{Key, Modifiers, MouseCursor, Page, Url};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+mod library;
+mod menus;
+mod typing;
+
+use library::Library;
+pub use typing::Field;
+use typing::Typing;
 
 /// Space around the pane that holds the page, and the radius of its corners.
 const MARGIN: f32 = 8.0;
 const RADIUS: f32 = 11.0;
 const BORDER: f32 = 1.0;
+const BAR_HEIGHT: f32 = 32.0;
 const MENU_WIDTH: f32 = 248.0;
 /// Closed tabs that can be opened again.
 const MAX_CLOSED: usize = 50;
@@ -27,6 +41,8 @@ const MAX_BLOCKED: usize = 10;
 const DRAG: f32 = 5.0;
 /// How long the window waits for a page before it is drawn without.
 const PATIENCE: Duration = Duration::from_millis(60);
+/// How long something is said.
+const NOTICE: Duration = Duration::from_secs(4);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 
@@ -35,6 +51,10 @@ pub struct Shared {
     pub pages: Pages,
     /// The parent of all pages of the interface, which are no web pages.
     interface: Page,
+    pub settings: RefCell<Settings>,
+    pub history: RefCell<History>,
+    pub bookmarks: RefCell<Bookmarks>,
+    offset: OnceCell<i64>,
     /// Closed tabs, the last one at the end, with where they were.
     closed: RefCell<Vec<(Saved, usize)>>,
     /// News that came while waiting for something else.
@@ -42,10 +62,15 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(pages: Pages) -> Rc<Self> {
+    pub fn new(pages: Pages, settings: Settings, history: History, bookmarks: Bookmarks) -> Rc<Self> {
+        pages.send(Order::Zooms(false, settings.zooms.clone()));
         Rc::new(Self {
             pages,
             interface: Page::new(800.0, 600.0),
+            settings: RefCell::new(settings),
+            history: RefCell::new(history),
+            bookmarks: RefCell::new(bookmarks),
+            offset: OnceCell::new(),
             closed: RefCell::default(),
             early: RefCell::default(),
         })
@@ -58,6 +83,16 @@ impl Shared {
 
     pub fn has_early_news(&self) -> bool {
         !self.early.borrow().is_empty()
+    }
+
+    /// Of the local time from UTC, in seconds.
+    fn offset(&self) -> i64 {
+        *self.offset.get_or_init(|| {
+            let mut page = Page::new(1.0, 1.0);
+            page.set_region(system_region());
+            let minutes = page.evaluate("new Date().getTimezoneOffset()");
+            minutes.ok().and_then(|minutes| minutes.parse::<i64>().ok()).map_or(0, |minutes| -60 * minutes)
+        })
     }
 
     fn text_width(&self, text: &str) -> f32 {
@@ -80,12 +115,11 @@ pub enum Effect {
     /// The window follows the mouse, or fills the screen after a double click.
     Drag,
     Maximize,
-}
-
-/// The address while someone edits it.
-struct Typing {
-    edit: Edit,
-    scroll: f32,
+    /// All windows have to look at them again.
+    SettingsChanged,
+    ImportBookmarks,
+    /// Has the user choose where to put a file.
+    ExportBookmarks(String),
 }
 
 /// What the main button of the mouse was pressed on.
@@ -93,10 +127,24 @@ struct Typing {
 enum Held {
     /// A control, which acts once the button is let go over it.
     Control(String),
+    Action(Command),
     /// A tab, where in it, and whether it moves already.
-    Tab { id: TabId, grip: f32, from: f32, is_moving: bool },
+    Tab {
+        id: TabId,
+        grip: f32,
+        from: f32,
+        is_moving: bool,
+    },
     /// The text of the address, which is being selected.
     Text,
+}
+
+/// Parts that are over the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlay {
+    Notice,
+    Bookmark,
+    Suggestions,
 }
 
 pub struct Browser {
@@ -111,9 +159,13 @@ pub struct Browser {
 
     strip: Panel,
     header: Panel,
+    /// The bookmarks, if they are shown.
+    bar: Panel,
     /// One of the browser's own screens, in place of the page.
     screen: Panel,
     menu: Option<(Menu, Panel)>,
+    /// What is over the page, the topmost at the end.
+    overlays: Vec<(Overlay, Panel)>,
     typing: Option<Typing>,
     /// The page as it was drawn last.
     frame: Option<Frame>,
@@ -136,7 +188,14 @@ pub struct Browser {
     last_press: Option<(Instant, f32, f32, u32)>,
     /// How far the tabs are scrolled.
     scroll: f32,
-    zoom: f32,
+    /// How large sites are shown in a private window. Others share that.
+    zooms: BTreeMap<String, f32>,
+    library: Library,
+    /// The bookmark that is being changed, and whether it was just made.
+    editing: Option<BookmarkId>,
+    is_new_bookmark: bool,
+    /// Something that is said for a moment, and until when.
+    notice: Option<(String, Instant)>,
     /// Whether the user asked for less movement.
     pub reduces_motion: bool,
     is_stale: bool,
@@ -156,8 +215,10 @@ impl Browser {
             scale: 1.0,
             strip: panel(),
             header: panel(),
+            bar: panel(),
             screen: panel(),
             menu: None,
+            overlays: Vec::new(),
             typing: None,
             frame: None,
             spent: Vec::new(),
@@ -172,7 +233,11 @@ impl Browser {
             held: None,
             last_press: None,
             scroll: 0.0,
-            zoom: 1.0,
+            zooms: BTreeMap::new(),
+            library: Library::default(),
+            editing: None,
+            is_new_bookmark: false,
+            notice: None,
             reduces_motion: false,
             is_stale: true,
             effects: Vec::new(),
@@ -190,7 +255,7 @@ impl Browser {
     pub fn new_tab(&mut self) {
         let id = self.add_tab(Some(Screen::Start), None);
         self.select(id);
-        self.typing = Some(Typing { edit: Edit::default(), scroll: 0.0 });
+        self.typing = Some(Typing::new(Field::Address, Edit::default()));
     }
 
     /// Opens an address in a tab of its own.
@@ -219,8 +284,9 @@ impl Browser {
         let screen = screen.as_deref().and_then(Screen::from_name);
         let screen = screen.or(visits.is_empty().then_some(Screen::Start));
         let is_loaded = visits.is_empty();
+        let noted = visits.get(current).map(|visit| visit.url.clone());
         let state = State { visits, current, ..State::default() };
-        self.tabs.add(Tab { is_pinned, is_loaded, state, ..Tab::new(id, screen) });
+        self.tabs.add(Tab { is_pinned, is_loaded, state, noted, ..Tab::new(id, screen) });
         if let Some(place) = place {
             self.tabs.move_to(id, place);
         }
@@ -229,8 +295,7 @@ impl Browser {
     }
 
     pub fn select(&mut self, id: TabId) {
-        self.typing = None;
-        self.menu = None;
+        (self.typing, self.editing, self.menu) = (None, None, None);
         self.tabs.select(id);
         self.show();
     }
@@ -328,6 +393,9 @@ impl Browser {
                     let since = tab.loading_since.or_else(|| Some(Instant::now()));
                     tab.loading_since = since.filter(|_| state.is_loading);
                     tab.state = *state;
+                    if !self.is_private {
+                        note(tab, &mut self.shared.history.borrow_mut());
+                    }
                 }
                 if is_active && shown != self.shows_page() {
                     self.show();
@@ -440,6 +508,8 @@ impl Browser {
             Command::ReloadTab(id) => self.reload(id),
             Command::Stop => self.send(Order::Stop(active)),
             Command::EditAddress => self.edit_address(),
+            Command::Go(url) => self.navigate(url),
+            Command::SelectTab(id) => self.select(id),
             Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => self.change_zoom(&command),
             Command::FullScreen => self.effects.push(Effect::FullScreen),
             Command::Minimize => self.effects.push(Effect::Minimize),
@@ -456,6 +526,8 @@ impl Browser {
             Command::ShowBlocked => self.open_blocked_menu(),
             Command::Menu => self.open_menu(),
             Command::Quit => self.effects.push(Effect::Quit),
+            Command::Done => (self.typing, self.editing) = (None, None),
+            command => self.run_library(command),
         }
     }
 
@@ -493,31 +565,48 @@ impl Browser {
     }
 
     fn change_zoom(&mut self, command: &Command) {
-        self.zoom = match command {
-            Command::ZoomIn => ZOOMS.into_iter().find(|zoom| *zoom > self.zoom + 0.01),
-            Command::ZoomOut => ZOOMS.into_iter().rev().find(|zoom| *zoom < self.zoom - 0.01),
+        let old = self.zoom();
+        let new = match command {
+            Command::ZoomIn => ZOOMS.into_iter().find(|zoom| *zoom > old + 0.01),
+            Command::ZoomOut => ZOOMS.into_iter().rev().find(|zoom| *zoom < old - 0.01),
             _ => Some(1.0),
+        };
+        let (Some(new), Some(url)) = (new, self.tabs.active().url()) else { return };
+        let key = site_key(url).to_owned();
+        let mut settings = self.shared.settings.borrow_mut();
+        let zooms = if self.is_private { &mut self.zooms } else { &mut settings.zooms };
+        if new == 1.0 {
+            zooms.remove(&key);
+        } else {
+            zooms.insert(key, new);
         }
-        .unwrap_or(self.zoom);
-        self.send(Order::Zoom(self.tabs.active().id, self.zoom));
+        let zooms = zooms.clone();
+        self.shared.pages.send(Order::Zooms(self.is_private, zooms));
+        self.effects.push(Effect::SettingsChanged);
+    }
+
+    /// How large the page of the active tab is shown.
+    fn zoom(&self) -> f32 {
+        let settings = self.shared.settings.borrow();
+        let zooms = if self.is_private { &self.zooms } else { &settings.zooms };
+        self.tabs.active().url().and_then(|url| zooms.get(site_key(url))).copied().unwrap_or(1.0)
+    }
+
+    /// Takes in that settings changed, maybe in another window.
+    pub fn settings_changed(&mut self) {
+        self.is_stale = true;
+        self.send(Order::Area(self.id, self.area()));
+    }
+
+    /// Tells the user something for a moment.
+    pub fn say(&mut self, text: String) {
+        self.notice = Some((text, Instant::now() + NOTICE));
+        self.is_stale = true;
     }
 
     fn edit(&mut self, command: Command) {
-        if let Some(Typing { edit, .. }) = &mut self.typing {
-            match command {
-                Command::Undo => edit.undo(),
-                Command::Redo => edit.redo(),
-                Command::SelectAll => edit.select_all(),
-                Command::Paste => self.effects.push(Effect::Paste),
-                _ if !edit.has_selection() => {}
-                command => {
-                    self.effects.push(Effect::Copy(edit.selected_text().to_owned()));
-                    if command == Command::Cut {
-                        edit.delete(Step::Left);
-                    }
-                }
-            }
-            return self.typed();
+        if self.typing.is_some() {
+            return self.edit_field(&command);
         }
         if !self.shows_page() {
             return;
@@ -536,155 +625,10 @@ impl Browser {
     pub fn insert(&mut self, text: &str) {
         if let Some(Typing { edit, .. }) = &mut self.typing {
             edit.insert(text.trim_matches(['\n', '\r', '\t']));
-            self.typed();
+            self.text_changed(false);
         } else if self.shows_page() {
             self.send(Order::Insert(self.id, text.to_owned()));
         }
-    }
-
-    // The address.
-
-    pub fn edit_address(&mut self) {
-        let text = self.tabs.active().url().map(ToString::to_string).unwrap_or_default();
-        self.typing = Some(Typing { edit: Edit::selected(&text), scroll: 0.0 });
-        self.typed();
-    }
-
-    /// Keeps the caret in view after the text or the caret changed.
-    fn typed(&mut self) {
-        self.is_stale = true;
-        let (_, room) = header::text_area(self.pane_width());
-        let Some(Typing { edit, scroll }) = &mut self.typing else { return };
-        let caret = self.shared.text_width(&edit.text()[..edit.caret()]);
-        let whole = self.shared.text_width(edit.text());
-        *scroll = scroll.min(caret - 2.0).max(caret + 2.0 - room).min((whole + 2.0 - room).max(0.0)).max(0.0);
-    }
-
-    fn submit_address(&mut self) {
-        let Some(Typing { edit, .. }) = &self.typing else { return };
-        if let Some(url) = parse_address(edit.text()) {
-            self.navigate(url);
-        }
-    }
-
-    /// The place in the text of the address that is closest to the mouse.
-    fn offset_at(&self, x: f32) -> usize {
-        let Some(Typing { edit, scroll }) = &self.typing else { return 0 };
-        let (start, _) = header::text_area(self.pane_width());
-        let x = x - self.header.rect[0] - start + scroll;
-        let ends = edit.text().char_indices().map(|(at, _)| at).chain([edit.text().len()]);
-        let places: Vec<usize> = ends.collect();
-        // Widths grow along with the text.
-        let width = |at: usize| self.shared.text_width(&edit.text()[..at]);
-        let after = places.partition_point(|at| width(*at) < x).min(places.len() - 1);
-        let before = after.saturating_sub(1);
-        if x - width(places[before]) < width(places[after]) - x { places[before] } else { places[after] }
-    }
-
-    // Menus.
-
-    fn open_menu(&mut self) {
-        let has_page = self.tabs.active().screen.is_none();
-        let can_reopen = !self.shared.closed.borrow().is_empty();
-        let items = vec![
-            Item::new("New Tab", Command::NewTab),
-            Item::new("New Window", Command::NewWindow { is_private: false }),
-            Item::new("New Private Window", Command::NewWindow { is_private: true }),
-            Item::new("Reopen Closed Tab", Command::ReopenTab).enabled(can_reopen),
-            Item::Line,
-            Item::new("Zoom In", Command::ZoomIn).enabled(has_page),
-            Item::new("Zoom Out", Command::ZoomOut).enabled(has_page),
-            Item::new("Actual Size", Command::ZoomReset).enabled(has_page && self.zoom != 1.0),
-            Item::new("Full Screen", Command::FullScreen),
-            Item::Line,
-            Item::new("Quit Spook", Command::Quit),
-        ];
-        let [x, y, width, height] = self.header.rect;
-        self.show_menu(Menu::new((x + width - 6.0 - MENU_WIDTH, y + height - 4.0), items));
-    }
-
-    fn open_tab_menu(&mut self, id: TabId, at: (f32, f32)) {
-        let Some(tab) = self.tabs.get(id) else { return };
-        let is_page = tab.screen.is_none();
-        let (label, pin) = if tab.is_pinned { ("Unpin Tab", false) } else { ("Pin Tab", true) };
-        let has_others = self.tabs.iter().any(|tab| tab.id != id && !tab.is_pinned);
-        let items = vec![
-            Item::new("Reload", Command::ReloadTab(id)).enabled(is_page),
-            Item::new("Duplicate", Command::DuplicateTab(id)).enabled(is_page),
-            Item::new(label, Command::PinTab(id, pin)),
-            Item::Line,
-            Item::new("Close Tab", Command::CloseTab(Some(id))),
-            Item::new("Close Other Tabs", Command::CloseOtherTabs(id)).enabled(has_others),
-            Item::new("Reopen Closed Tab", Command::ReopenTab)
-                .enabled(!self.shared.closed.borrow().is_empty()),
-        ];
-        self.show_menu(Menu::new(at, items));
-    }
-
-    /// The menu for what is at a place in the page.
-    fn open_page_menu(&mut self, at: (f32, f32), context: Context) {
-        let Context { link, picture, is_editable, selection } = context;
-        let mut items = Vec::new();
-        if let Some(link) = link {
-            items.extend([
-                Item::new("Open Link in New Tab", Command::Open(link.clone(), false)),
-                Item::new("Copy Link", Command::CopyText(link.into())),
-                Item::Line,
-            ]);
-        }
-        if let Some(picture) = picture.filter(|url| url.scheme() != "data") {
-            items.extend([
-                Item::new("Open Picture in New Tab", Command::Open(picture.clone(), false)),
-                Item::new("Copy Address of Picture", Command::CopyText(picture.into())),
-                Item::Line,
-            ]);
-        }
-        if is_editable {
-            items.extend([
-                Item::new("Cut", Command::Cut).enabled(selection.is_some()),
-                Item::new("Copy", Command::Copy).enabled(selection.is_some()),
-                Item::new("Paste", Command::Paste),
-                Item::Line,
-            ]);
-        } else if let Some(text) = selection {
-            items.extend([Item::new("Copy", Command::CopyText(text)), Item::Line]);
-        }
-        let state = &self.tabs.active().state;
-        items.extend([
-            Item::new("Back", Command::Back).enabled(state.can_go(-1)),
-            Item::new("Forward", Command::Forward).enabled(state.can_go(1)),
-            Item::new("Reload", Command::Reload),
-        ]);
-        let [left, top, ..] = self.page_rect();
-        self.show_menu(Menu::new((left + at.0, top + at.1), items));
-    }
-
-    /// The tabs that a page wanted to open on its own.
-    fn open_blocked_menu(&mut self) {
-        let item =
-            |url: &Url| Item::new(&format!("Open {}", without_scheme(url)), Command::Open(url.clone(), true));
-        let items = self.tabs.active().blocked.iter().map(item).collect();
-        let (x, wide) = header::field(self.pane_width());
-        let [left, top, _, height] = self.header.rect;
-        self.show_menu(Menu::new((left + x + wide - MENU_WIDTH, top + height - 4.0), items));
-    }
-
-    fn show_menu(&mut self, menu: Menu) {
-        self.is_stale = true;
-        self.menu = Some((menu, Panel::new(self.shared.interface.sibling())));
-    }
-
-    /// Where a menu goes, so that all of it is in the window.
-    fn menu_rect(&self, menu: &Menu) -> [f32; 4] {
-        let (width, height) = (MENU_WIDTH.min(self.size.0 - 8.0), menu.height().min(self.size.1 - 8.0));
-        let x = menu.at.0.min(self.size.0 - width - 4.0).max(4.0);
-        let y = menu.at.1.min(self.size.1 - height - 4.0).max(4.0);
-        [x, y, width, height]
-    }
-
-    fn menu_item_at(&mut self, x: f32, y: f32) -> Option<usize> {
-        let (_, panel) = self.menu.as_mut()?;
-        panel.id_at(x, y)?.strip_prefix("item-")?.parse().ok()
     }
 
     // Keys.
@@ -731,17 +675,22 @@ impl Browser {
             return self.run(Command::Stop);
         }
         if !self.shows_page() {
-            let most = self.screen.rect[3] * 0.9;
-            match key.key.as_str() {
-                "ArrowDown" => self.screen.scroll_by(LINE),
-                "ArrowUp" => self.screen.scroll_by(-LINE),
-                "PageDown" | " " => self.screen.scroll_by(most),
-                "PageUp" => self.screen.scroll_by(-most),
-                "Home" => self.screen.scroll_by(f32::MIN),
-                "End" => self.screen.scroll_by(f32::MAX),
-                "Enter" => self.control("retry"),
-                _ => {}
-            }
+            self.scroll_screen(key);
+        }
+    }
+
+    fn scroll_screen(&mut self, key: &Key) {
+        self.is_stale = true;
+        let most = self.screen.rect[3] * 0.9;
+        match key.key.as_str() {
+            "ArrowDown" => self.screen.scroll_by(LINE),
+            "ArrowUp" => self.screen.scroll_by(-LINE),
+            "PageDown" | " " => self.screen.scroll_by(most),
+            "PageUp" => self.screen.scroll_by(-most),
+            "Home" => self.screen.scroll_by(f32::MIN),
+            "End" => self.screen.scroll_by(f32::MAX),
+            "Enter" => self.control("retry"),
+            _ => {}
         }
     }
 
@@ -749,50 +698,6 @@ impl Browser {
         if self.typing.is_none() && self.menu.is_none() && self.shows_page() {
             self.send(Order::KeyReleased(self.id, key));
         }
-    }
-
-    fn key_typed(&mut self, key: &Key, text: Option<&str>, command: Option<Command>) {
-        let Some(Typing { edit, .. }) = &mut self.typing else { return };
-        let Modifiers { shift, control, alt, meta } = key.modifiers;
-        let is_mac = cfg!(target_os = "macos");
-        // On macOS, Alt goes by words and Cmd to the ends. Elsewhere, Ctrl goes
-        // by words.
-        let (by_word, to_end) = if is_mac { (alt, meta) } else { (control, false) };
-        let step = |left: bool| match (left, by_word, to_end) {
-            (true, _, true) => Step::Start,
-            (false, _, true) => Step::End,
-            (true, true, _) => Step::WordLeft,
-            (false, true, _) => Step::WordRight,
-            (true, ..) => Step::Left,
-            (false, ..) => Step::Right,
-        };
-        match key.key.as_str() {
-            "ArrowLeft" => edit.go(step(true), shift),
-            "ArrowRight" => edit.go(step(false), shift),
-            "Home" | "ArrowUp" => edit.go(Step::Start, shift),
-            "End" | "ArrowDown" => edit.go(Step::End, shift),
-            "Backspace" => edit.delete(step(true)),
-            "Delete" => edit.delete(step(false)),
-            "Enter" => return self.submit_address(),
-            "Escape" | "Tab" => {
-                self.typing = None;
-                self.is_stale = true;
-                return;
-            }
-            // The keys that Emacs had, which macOS has everywhere.
-            "a" if is_mac && control => edit.go(Step::Start, shift),
-            "e" if is_mac && control => edit.go(Step::End, shift),
-            _ => {
-                if let Some(command) = command {
-                    return self.run(command);
-                }
-                match text.filter(|text| !meta && (!control || alt) && !text.chars().all(char::is_control)) {
-                    Some(text) => edit.insert(text),
-                    None => return,
-                }
-            }
-        }
-        self.typed();
     }
 
     // The mouse.
@@ -803,7 +708,8 @@ impl Browser {
 
     /// Where the page is in the window.
     fn page_rect(&self) -> [f32; 4] {
-        let top = self.title_bar.height + BORDER + header::HEIGHT;
+        let bar = if self.shared.settings.borrow().shows_bookmarks { BAR_HEIGHT } else { 0.0 };
+        let top = self.title_bar.height + BORDER + header::HEIGHT + bar;
         [MARGIN + BORDER, top, self.pane_width(), (self.size.1 - top - BORDER - MARGIN).max(1.0)]
     }
 
@@ -852,11 +758,12 @@ impl Browser {
                 if let Some(Typing { edit, .. }) = &mut self.typing {
                     edit.put_caret(at, true);
                 }
-                return self.typed();
+                return self.keep_caret_in_view();
             }
             _ => {}
         }
-        let is_over_page = self.is_in_page(x, y) && self.shows_page();
+        let is_covered = self.overlays.iter().any(|(_, panel)| panel.contains(x, y));
+        let is_over_page = !is_covered && self.is_in_page(x, y) && self.shows_page();
         // A page keeps the mouse for as long as a button is pressed.
         if is_over_page || self.pressed != 0 {
             let (x, y) = self.to_page(x, y);
@@ -865,8 +772,12 @@ impl Browser {
             self.send(Order::Left(self.id));
         }
         self.is_over_page = is_over_page;
-        for panel in [&mut self.strip, &mut self.header, &mut self.screen] {
-            let is_over = !is_over_page && panel.contains(x, y);
+        for (_, panel) in &mut self.overlays {
+            panel.point(panel.contains(x, y).then_some((x, y)));
+            self.is_stale |= panel.needs_drawing();
+        }
+        for panel in [&mut self.strip, &mut self.header, &mut self.bar, &mut self.screen] {
+            let is_over = !is_over_page && !is_covered && panel.contains(x, y);
             panel.point(is_over.then_some((x, y)));
             self.is_stale |= panel.needs_drawing();
         }
@@ -877,7 +788,8 @@ impl Browser {
         if std::mem::take(&mut self.is_over_page) {
             self.send(Order::Left(self.id));
         }
-        for panel in [&mut self.strip, &mut self.header, &mut self.screen] {
+        let overlays = self.overlays.iter_mut().map(|(_, panel)| panel);
+        for panel in overlays.chain([&mut self.strip, &mut self.header, &mut self.bar, &mut self.screen]) {
             panel.point(None);
             self.is_stale |= panel.needs_drawing();
         }
@@ -895,8 +807,11 @@ impl Browser {
         if self.is_over_page || self.pressed != 0 {
             return self.page_cursor;
         }
+        if self.overlay_at(x, y).is_some() {
+            return MouseCursor::Default;
+        }
         match self.control_at(x, y).as_deref() {
-            Some("address") => MouseCursor::Text,
+            Some(id) if Field::from_id(id).is_some() => MouseCursor::Text,
             _ if self.held == Some(Held::Text) => MouseCursor::Text,
             _ => MouseCursor::Default,
         }
@@ -922,11 +837,31 @@ impl Browser {
             }
             return;
         }
+        if let Some(over) = self.overlay_at(x, y) {
+            let (_, panel) = &mut self.overlays[over];
+            let field = panel.id_at(x, y).and_then(|id| Field::from_id(&id));
+            let command = panel.command_at(x, y);
+            return self.press(field, command, button, x, count, modifiers);
+        }
+        if self.editing.take().is_some() {
+            self.typing = None;
+        }
+        if self.has_bar() && self.bar.contains(x, y) {
+            let command = self.bar.command_at(x, y);
+            return self.press(None, command, button, x, count, modifiers);
+        }
         if self.is_in_page(x, y) && self.shows_page() {
             self.typing = None;
             self.pressed |= 1 << button;
             let (x, y) = self.to_page(x, y);
             return self.send(Order::Pressed(self.id, x, y, button, modifiers));
+        }
+        if self.is_in_page(x, y) {
+            let field = self.screen.id_at(x, y).and_then(|id| Field::from_id(&id));
+            let command = self.screen.command_at(x, y);
+            if field.is_some() || command.is_some() {
+                return self.press(field, command, button, x, count, modifiers);
+            }
         }
         let control = self.control_at(x, y);
         let tab = control.as_deref().and_then(|id| id.strip_prefix("tab-")?.parse::<TabId>().ok());
@@ -942,7 +877,9 @@ impl Browser {
                 let grip = x - places.left + self.scroll - place;
                 self.held = Some(Held::Tab { id, grip, from: x, is_moving: false });
             }
-            (0, Some(id), _) if id == "address" => self.press_address(x, count, modifiers.shift),
+            (0, Some(id), _) if id == "address" => {
+                self.press_field(Field::Address, x, count, modifiers.shift);
+            }
             (0, Some(id), _) if id == "menu" => self.run(Command::Menu),
             (0, Some(id), _) if id == "blocked" => self.run(Command::ShowBlocked),
             (0, Some(id), _) => self.held = Some(Held::Control(id)),
@@ -955,21 +892,44 @@ impl Browser {
         }
     }
 
-    fn press_address(&mut self, x: f32, count: u32, extends: bool) {
-        if self.typing.is_none() {
-            // The first click selects all, as most want to type a new one.
-            return self.edit_address();
+    /// The topmost part at a point that is over the page.
+    fn overlay_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.overlays.iter().rposition(|(_, panel)| panel.contains(x, y))
+    }
+
+    fn has_bar(&self) -> bool {
+        self.shared.settings.borrow().shows_bookmarks
+    }
+
+    /// What the control at a point that is no part of the page does.
+    fn command_at(&mut self, x: f32, y: f32) -> Option<Command> {
+        match self.overlay_at(x, y) {
+            Some(over) => self.overlays[over].1.command_at(x, y),
+            None if self.has_bar() && self.bar.contains(x, y) => self.bar.command_at(x, y),
+            None if self.shows_page() => None,
+            None => self.screen.command_at(x, y),
         }
-        let at = self.offset_at(x);
-        if let Some(Typing { edit, .. }) = &mut self.typing {
-            match count {
-                1 => edit.put_caret(at, extends),
-                2 => edit.select_word(at),
-                _ => edit.select_all(),
+    }
+
+    /// Takes in that the mouse was pressed on a field or a control.
+    fn press(
+        &mut self,
+        field: Option<Field>,
+        command: Option<Command>,
+        button: u8,
+        x: f32,
+        count: u32,
+        modifiers: Modifiers,
+    ) {
+        let is_apart = if cfg!(target_os = "macos") { modifiers.meta } else { modifiers.control };
+        match (button, field, command) {
+            (0, Some(field), _) => self.press_field(field, x, count, modifiers.shift),
+            (0 | 1, _, Some(Command::Go(url))) if button == 1 || is_apart => {
+                self.run(Command::Open(url, modifiers.shift));
             }
+            (0, _, Some(command)) => self.held = Some(Held::Action(command)),
+            _ => {}
         }
-        self.held = Some(Held::Text);
-        self.typed();
     }
 
     pub fn mouse_released(&mut self, button: u8, modifiers: Modifiers) {
@@ -989,10 +949,12 @@ impl Browser {
             return;
         }
         self.is_stale |= self.held.is_some();
-        if let Some(Held::Control(id)) = self.held.take()
-            && self.control_at(x, y).as_ref() == Some(&id)
-        {
-            self.control(&id);
+        match self.held.take() {
+            Some(Held::Control(id)) if self.control_at(x, y).as_ref() == Some(&id) => self.control(&id),
+            Some(Held::Action(command)) if self.command_at(x, y).as_ref() == Some(&command) => {
+                self.run(command);
+            }
+            _ => {}
         }
     }
 
@@ -1003,6 +965,8 @@ impl Browser {
             "back" => Command::Back,
             "forward" => Command::Forward,
             "stop" => Command::Stop,
+            "star" => Command::BookmarkPage,
+            "zoom" => Command::ZoomReset,
             "reload" | "retry" => Command::Reload,
             _ => match id.strip_prefix("close-").and_then(|id| id.parse().ok()) {
                 Some(id) => Command::CloseTab(Some(id)),
@@ -1021,6 +985,9 @@ impl Browser {
             let places = self.places();
             let by = if by[0].abs() > by[1].abs() { by[0] } else { by[1] };
             self.scroll = (self.scroll + by).clamp(0.0, (places.width - places.room).max(0.0));
+            self.is_stale = true;
+        } else if let Some(over) = self.overlay_at(x, y) {
+            self.overlays[over].1.scroll_by(by[1]);
             self.is_stale = true;
         } else if self.is_in_page(x, y) {
             if self.shows_page() {
@@ -1073,7 +1040,7 @@ impl Browser {
         self.menu = None;
         self.is_stale = true;
         self.send(Order::Area(self.id, self.area()));
-        self.typed();
+        self.keep_caret_in_view();
     }
 
     fn area(&self) -> Area {
@@ -1090,7 +1057,9 @@ impl Browser {
         if self.shows_page() && self.tabs.active().is_loading() {
             return Some(Duration::from_millis(16));
         }
-        (!self.reduces_motion && self.tabs.iter().any(Tab::is_loading)).then_some(Duration::from_millis(80))
+        let turning = !self.reduces_motion && self.tabs.iter().any(Tab::is_loading);
+        let notice = self.notice.as_ref().map(|(_, end)| end.saturating_duration_since(Instant::now()));
+        turning.then_some(Duration::from_millis(80)).or(notice)
     }
 
     pub fn go_on(&mut self) {
@@ -1125,6 +1094,8 @@ impl Browser {
     pub fn draw(&mut self, pixels: &mut [u8], width: u32, height: u32) {
         self.return_spent();
         self.await_frame();
+        self.notice.take_if(|(_, end)| *end <= Instant::now());
+        self.prepare_library();
         self.is_stale = false;
         let scale = self.scale;
         let mut canvas = Canvas { pixels, width: width as usize, height: height as usize };
@@ -1149,16 +1120,110 @@ impl Browser {
         self.draw_strip(&mut canvas);
         shadow(&mut canvas, self.theme, 0..(top * scale) as usize);
         self.draw_header(&mut canvas);
+        self.draw_bar(&mut canvas);
         self.draw_page(&mut canvas);
+        self.draw_overlays(&mut canvas);
         if let Some((menu, mut panel)) = self.menu.take() {
-            let rect = self.menu_rect(&menu);
-            panel.set(menu.html(self.theme), rect, scale);
-            let around = [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0].map(|n| n * scale);
-            let strength = if self.theme.is_dark() { 0.45 } else { 0.16 };
-            canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..height as usize);
-            canvas.frame(around, 11.0 * scale, scale, self.theme.border(), self.theme.pane());
-            panel.draw(&mut canvas, Corners::all(10.0 * scale));
+            panel.set(menu.html(self.theme), self.menu_rect(&menu), scale);
+            self.draw_floating(&mut canvas, &mut panel);
             self.menu = Some((menu, panel));
+        }
+    }
+
+    /// Draws a panel that is over the others.
+    fn draw_floating(&self, canvas: &mut Canvas, panel: &mut Panel) {
+        let (rect, scale) = (panel.rect, self.scale);
+        let around = [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0].map(|n| n * scale);
+        let strength = if self.theme.is_dark() { 0.45 } else { 0.16 };
+        canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..canvas.height);
+        canvas.frame(around, 11.0 * scale, scale, self.theme.border(), self.theme.pane());
+        panel.draw(canvas, Corners::all(10.0 * scale));
+    }
+
+    /// What is over the page now, and where. The heights are the most that each
+    /// can have.
+    fn wanted_overlays(&self) -> Vec<(Overlay, Html, [f32; 4])> {
+        let mut wanted = Vec::new();
+        let [left, top, width, height] = self.page_rect();
+        if let Some(typing) = self.typing.as_ref().filter(|typing| !typing.suggestions.is_empty()) {
+            let (x, wide) = header::field(self.pane_width());
+            let wide = if width < 640.0 { width - 16.0 } else { wide.max(600.0).min(width - 16.0) };
+            let x = left + if width < 640.0 { 8.0 } else { x + (header::field(width).1 - wide) / 2.0 };
+            let mut html = self.new_html();
+            suggestions::html(&mut html, self.theme, &typing.suggestions, typing.chosen, &typing.words);
+            let most = suggestions::height(typing.suggestions.len()).min(height - 8.0);
+            wanted.push((
+                Overlay::Suggestions,
+                html,
+                [x, self.header.rect[1] + header::HEIGHT - 3.0, wide, most],
+            ));
+        }
+        if let Some(id) = self.editing {
+            let mut html = self.new_html();
+            self.bookmark_html(&mut html, id);
+            let (x, field) = header::field(self.pane_width());
+            let wide = 300.0_f32.min(width - 16.0);
+            wanted.push((
+                Overlay::Bookmark,
+                html,
+                [left + x + field - wide, self.header.rect[1] + 40.0, wide, 400.0],
+            ));
+        }
+        if let Some((text, _)) = &self.notice {
+            let wide = (self.shared.text_width(text) + 36.0).min(width - 24.0).ceil();
+            let mut html = Html::default();
+            html.add(&self.theme.head(NOTICE_STYLE)).add("<div class=cut>").say(text).end();
+            wanted.push((
+                Overlay::Notice,
+                html,
+                [left + (width - wide) / 2.0, top + height - 54.0, wide, 36.0],
+            ));
+        }
+        wanted
+    }
+
+    fn bookmark_html(&self, out: &mut Html, id: BookmarkId) {
+        const STYLE: &str = "\
+            body{background:var(--pane)}\
+            .edit{padding:14px 16px 16px}\
+            h1{font-size:13px;line-height:18px;font-weight:650;margin:0 0 10px}\
+            .in{gap:8px;margin:10px 0 16px;padding:0 8px;height:28px;border-radius:8px;color:var(--soft)}\
+            .in:hover,.in.down{background:var(--hover)}\
+            .in .cut{flex:1}\
+            .end{gap:8px;justify-content:flex-end}";
+        let bookmarks = self.shared.bookmarks.borrow();
+        let Some(one) = bookmarks.get(id) else { return };
+        let title = match one.url() {
+            None => "Folder",
+            Some(_) if self.is_new_bookmark => "Bookmark added",
+            Some(_) => "Bookmark",
+        };
+        out.add(&self.theme.head(STYLE)).add("<div class=edit><h1>").add(title).add("</h1>");
+        out.field(Field::BookmarkName, &one.title, "Name");
+        let folder = bookmarks.folder_of(id).map_or("No folder", |folder| folder.name());
+        out.start("row in", "", Command::FoldersMenu(id)).add(&icon(icons::FOLDER));
+        out.add("<div class=cut>").say(folder).end().add(&icon(icons::DOWN)).end();
+        out.add("<div class='row end'>").button("Remove", "", Command::DeleteBookmark(id));
+        out.button("Done", "main", Command::Done).end().end();
+    }
+
+    /// The start of a part with controls.
+    fn new_html(&self) -> Html {
+        let down = match &self.held {
+            Some(Held::Action(command)) => Some(command.clone()),
+            _ => None,
+        };
+        Html { down, typing: self.typed(), ..Html::default() }
+    }
+
+    fn draw_overlays(&mut self, canvas: &mut Canvas) {
+        let mut old = std::mem::take(&mut self.overlays);
+        for (kind, html, rect) in self.wanted_overlays() {
+            let known = old.iter().position(|(other, _)| *other == kind).map(|at| old.swap_remove(at).1);
+            let mut panel = known.unwrap_or_else(|| Panel::new(self.shared.interface.sibling()));
+            panel.show_all(html, rect, self.scale);
+            self.draw_floating(canvas, &mut panel);
+            self.overlays.push((kind, panel));
         }
     }
 
@@ -1197,26 +1262,44 @@ impl Browser {
 
     fn draw_header(&mut self, canvas: &mut Canvas) {
         let width = self.pane_width();
-        let typing = self.typing.as_ref().map(|Typing { edit, scroll }| header::Typing {
-            edit,
-            scroll: *scroll,
-            caret: self.shared.text_width(&edit.text()[..edit.caret()]),
-        });
-        let look =
-            header::Look { theme: self.theme, tab: self.tabs.active(), width, typing, down: self.down() };
+        let is_kept =
+            self.tabs.active().url().is_some_and(|url| self.shared.bookmarks.borrow().of(url).is_some());
+        let typing = self.typed().filter(|(field, _)| *field == Field::Address).map(|(_, typed)| typed);
+        let look = header::Look {
+            theme: self.theme,
+            tab: self.tabs.active(),
+            width,
+            typing,
+            down: self.down(),
+            zoom: self.zoom(),
+            is_kept,
+        };
         let html = header::html(&look);
         let top = self.title_bar.height + BORDER;
         self.header.set(html, [MARGIN + BORDER, top, width, header::HEIGHT], self.scale);
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
     }
 
+    fn draw_bar(&mut self, canvas: &mut Canvas) {
+        if self.has_bar() {
+            let mut html = self.new_html();
+            crate::ui::library::bar(&mut html, self.theme, &self.shared.bookmarks.borrow());
+            let [left, top, width, _] = self.page_rect();
+            self.bar.show(html, [left, top - BAR_HEIGHT, width, BAR_HEIGHT], self.scale);
+            self.bar.draw(canvas, Corners::default());
+        }
+    }
+
     /// What is shown in place of the page, if it is not seen.
-    fn screen_html(&self) -> Option<String> {
+    fn screen_html(&self) -> Option<Html> {
         let tab = self.tabs.active();
         let is_down = self.down() == Some("retry");
         if let Some(screen) = &tab.screen {
-            Some(screen.html(self.theme, self.is_private))
-        } else if tab.is_broken {
+            let mut html = self.new_html();
+            self.library_html(&mut html, *screen);
+            return Some(html);
+        }
+        let text = if tab.is_broken {
             Some(screens::broken(self.theme, is_down))
         } else if let Some(failure) = &tab.state.failure {
             Some(screens::failure(self.theme, failure, is_down))
@@ -1224,7 +1307,8 @@ impl Browser {
             Some(screens::suspect(self.theme, is_down))
         } else {
             None
-        }
+        };
+        text.map(|text| Html { text, ..Html::default() })
     }
 
     fn draw_page(&mut self, canvas: &mut Canvas) {
@@ -1232,7 +1316,7 @@ impl Browser {
         let scale = self.scale;
         let corners = Corners { top: 0.0, bottom: (RADIUS - BORDER) * scale };
         if let Some(html) = self.screen_html() {
-            self.screen.set(html, rect, scale);
+            self.screen.show(html, rect, scale);
             self.screen.draw(canvas, corners);
         } else if let Some(frame) = &self.frame
             && frame.tab == self.tabs.active().id
@@ -1260,12 +1344,26 @@ impl Browser {
     }
 }
 
+/// Has the history know where a tab went.
+fn note(tab: &mut Tab, history: &mut History) {
+    let Some(url) = tab.state.url.as_ref().filter(|_| tab.state.failure.is_none()) else { return };
+    if tab.noted.as_ref() == Some(url) {
+        history.set_title(url, &tab.state.title);
+    } else {
+        history.visit(url, &tab.state.title, std::mem::take(&mut tab.is_typed));
+        tab.noted = Some(url.clone());
+    }
+}
+
 /// An address as it is shown. That it is secure goes without saying.
 fn without_scheme(url: &Url) -> String {
     let text = url.as_str();
     let text = text.strip_prefix("https://").unwrap_or(text);
     text.strip_suffix('/').filter(|rest| !rest.contains('/')).unwrap_or(text).to_owned()
 }
+
+const NOTICE_STYLE: &str =
+    "body{background:var(--pane);color:var(--text)} .cut{padding:9px 18px;text-align:center}";
 
 fn status(theme: Theme, text: &str) -> String {
     const STYLE: &str = "body{background:var(--pane);color:var(--soft)} .cut{padding:4px 10px}";

@@ -1,5 +1,7 @@
 //! A part of the interface, with the pixels it was last drawn to.
 
+use super::Html;
+use crate::commands::Command;
 use crate::draw::{Canvas, Corners};
 use spook_engine::{Modifiers, Page};
 
@@ -13,6 +15,7 @@ pub struct Panel {
     size: (u32, u32),
     is_stale: bool,
     mouse: Option<(f32, f32)>,
+    actions: Vec<Command>,
 }
 
 impl Panel {
@@ -26,6 +29,7 @@ impl Panel {
             size: (0, 0),
             is_stale: true,
             mouse: None,
+            actions: Vec::new(),
         }
     }
 
@@ -50,6 +54,36 @@ impl Panel {
                 self.page.mouse_moved(x, y, Modifiers::default());
             }
         }
+    }
+
+    /// Shows a part that has controls.
+    pub fn show(&mut self, html: Html, rect: [f32; 4], scale: f32) {
+        self.actions = html.actions;
+        self.set(html.text, rect, scale);
+    }
+
+    /// The same, but only as high as it has to be. `rect` has the most.
+    pub fn show_all(&mut self, html: Html, rect: [f32; 4], scale: f32) {
+        self.actions = html.actions;
+        let [x, y, width, most] = rect;
+        if (&html.text, width, scale) == (&self.html, self.rect[2], self.scale) {
+            return self.set(html.text, [x, y, width, self.rect[3].min(most)], scale);
+        }
+        self.set(html.text.clone(), [x, y, width, 1.0], scale);
+        let height = self.page.content_height().min(most);
+        self.set(html.text, [x, y, width, height], scale);
+    }
+
+    /// What the control at a point of the window does.
+    pub fn command_at(&mut self, x: f32, y: f32) -> Option<Command> {
+        let place = self.id_at(x, y)?.strip_prefix("do-")?.parse::<usize>().ok()?;
+        self.actions.get(place).cloned()
+    }
+
+    /// Where an element is in the window.
+    pub fn rect_of(&mut self, id: &str) -> Option<[f32; 4]> {
+        let [x, y, width, height] = self.page.element_rect(id)?;
+        Some([self.rect[0] + x, self.rect[1] + y, width, height])
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {

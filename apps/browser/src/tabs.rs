@@ -23,6 +23,10 @@ pub struct Tab {
     /// What it wanted to open without being asked.
     pub blocked: Vec<Url>,
     pub loading_since: Option<Instant>,
+    /// The last page that the history knows of, and whether the user typed the
+    /// address of the next one.
+    pub noted: Option<Url>,
+    pub is_typed: bool,
     pub icon_name: Option<String>,
 }
 
@@ -39,6 +43,8 @@ impl Tab {
             opener: None,
             blocked: Vec::new(),
             loading_since: None,
+            noted: None,
+            is_typed: false,
             icon_name: None,
         }
     }

@@ -9,6 +9,25 @@ pub mod title_bar;
 use crate::commands::Command;
 use spook_engine::Key;
 
+/// Waits for something that a system does in the background.
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(result) => return result,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
 /// What the system wants from the browser.
 #[derive(Clone, Debug)]
 #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS asks"))]

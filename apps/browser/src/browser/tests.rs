@@ -1,11 +1,17 @@
 use super::*;
+use spook_engine::parse_address;
 use std::sync::Arc;
 
 const BAR: TitleBar = TitleBar { height: 46.0, inset: 90.0 };
 const LIMIT: Duration = Duration::from_secs(20);
 
 fn shared() -> Rc<Shared> {
-    Shared::new(Pages::start(Arc::new(|| {}), None).unwrap())
+    Shared::new(
+        Pages::start(Arc::new(|| {}), None).unwrap(),
+        Settings::default(),
+        History::default(),
+        Bookmarks::default(),
+    )
 }
 
 fn browser_with(shared: Rc<Shared>) -> Browser {
@@ -53,7 +59,7 @@ fn find(browser: &mut Browser, id: &str) -> (f32, f32) {
             let (x, y) = (x as f32, y as f32);
             let found = match browser.menu.is_some() {
                 true => browser.menu_item_at(x, y).map(|item| format!("item-{item}")),
-                false => browser.control_at(x, y),
+                false => browser.control_at(x, y).or_else(|| field_at(browser, x, y)),
             };
             if found.as_deref() == Some(id) {
                 return (x + 1.0, y + 1.0);
@@ -61,6 +67,27 @@ fn find(browser: &mut Browser, id: &str) -> (f32, f32) {
         }
     }
     panic!("{id} is nowhere");
+}
+
+fn field_at(browser: &mut Browser, x: f32, y: f32) -> Option<String> {
+    let over = browser.overlay_at(x, y)?;
+    browser.overlays[over].1.id_at(x, y)
+}
+
+/// Presses the control that does something.
+fn choose(browser: &mut Browser, command: &Command) {
+    draw(browser);
+    for y in (2..browser.size.1 as usize).step_by(3) {
+        for x in (2..browser.size.0 as usize).step_by(3) {
+            let (x, y) = (x as f32, y as f32);
+            if browser.command_at(x, y).as_ref() == Some(command) {
+                browser.mouse_moved(x, y, Modifiers::default());
+                browser.mouse_pressed(0, Modifiers::default());
+                return browser.mouse_released(0, Modifiers::default());
+            }
+        }
+    }
+    panic!("{command:?} is nowhere");
 }
 
 fn key(name: &str) -> Key {
@@ -114,8 +141,7 @@ fn typed_addresses_navigate() {
     let address = page("typed.html", "<title>Typed</title>");
     let mut browser = browser();
     type_text(&mut browser, "not an address");
-    browser.key_pressed(&key("Enter"), None);
-    assert!(browser.typing.is_some());
+    assert_eq!(browser.typing.as_ref().unwrap().suggestions.len(), 1);
     browser.run(Command::SelectAll);
     browser.insert(&format!("{address}\n"));
     browser.key_pressed(&key("Enter"), None);
@@ -201,7 +227,7 @@ fn failures_say_what_happened_and_can_be_retried() {
     let missing = std::env::temp_dir().join("spook-is-not-here.html");
     browser.navigate(Url::from_file_path(missing).unwrap());
     until(&mut browser, |browser| browser.tabs.active().state.failure.is_some());
-    assert!(browser.screen_html().unwrap().contains("could not be opened"));
+    assert!(browser.screen_html().unwrap().text.contains("could not be opened"));
     assert!(!browser.shows_page());
     browser.tabs.active_mut().state.failure = None;
     go(&mut browser, &page("fine.html", "<title>Fine</title>"), "Fine");
@@ -270,6 +296,123 @@ fn titles_cannot_add_controls() {
     assert!(html.contains("&lt;b id=new-tab&gt;&quot;&#39;x"));
 }
 
+#[test]
+fn addresses_are_suggested_from_what_is_known() {
+    let mut browser = browser();
+    let visit = |browser: &Browser, address: &str, title: &str| {
+        browser.shared.history.borrow_mut().visit(&Url::parse(address).unwrap(), title, true);
+    };
+    visit(&browser, "https://www.example.org/", "Example");
+    visit(&browser, "https://example.org/other", "Ghost stories");
+    let kept = page("kept.html", "<title>Kept ghost</title>");
+    go(&mut browser, &kept, "Kept ghost");
+    browser.run(Command::BookmarkPage);
+    browser.key_pressed(&key("Enter"), None);
+    let first = browser.tabs.active().id;
+    browser.new_tab();
+    let kinds = |browser: &Browser| -> Vec<suggestions::Kind> {
+        browser.typing.as_ref().unwrap().suggestions.iter().map(|suggestion| suggestion.kind).collect()
+    };
+    use suggestions::Kind;
+
+    // What is likely to follow is there already, but typing goes on as usual.
+    type_text(&mut browser, "exa");
+    assert_eq!(typed(&browser), "example.org");
+    assert_eq!(kinds(&browser), [Kind::Address, Kind::Search, Kind::Seen, Kind::Seen]);
+    type_text(&mut browser, "m");
+    browser.key_pressed(&key("Backspace"), None);
+    assert_eq!((typed(&browser), kinds(&browser)[0]), ("exam", Kind::Search));
+
+    // Pages that are open are gone to.
+    browser.run(Command::SelectAll);
+    type_text(&mut browser, "ghost");
+    assert_eq!(kinds(&browser), [Kind::Search, Kind::Tab, Kind::Seen]);
+    browser.key_pressed(&key("ArrowDown"), None);
+    browser.key_pressed(&key("Enter"), None);
+    assert_eq!((browser.tabs.active().id, browser.typing.is_none()), (first, true));
+
+    browser.edit_address();
+    type_text(&mut browser, "kept");
+    assert_eq!(kinds(&browser), [Kind::Search, Kind::Bookmark]);
+}
+
+#[test]
+fn the_history_can_be_searched_and_cleared() {
+    let mut browser = browser();
+    let address = page("seen.html", "<title>Seen</title>");
+    go(&mut browser, &address, "Seen");
+    go(&mut browser, &page("other.html", "<title>Other</title>"), "Other");
+    browser.run(Command::Screen(Screen::History));
+    let rows = |browser: &mut Browser| {
+        draw(browser);
+        browser.screen_html().unwrap().text.matches("class=time").count()
+    };
+    assert_eq!(rows(&mut browser), 2);
+    click(&mut browser, "history");
+    type_text(&mut browser, "see");
+    assert_eq!(rows(&mut browser), 1);
+    choose(&mut browser, &Command::Go(parse_address(&address).unwrap()));
+    until(&mut browser, |browser| browser.tabs.active().title() == "Seen");
+    // Opening it again goes to the same tab, if there is one.
+    browser.run(Command::Screen(Screen::History));
+    browser.run(Command::ClearHistory(0));
+    assert_eq!(rows(&mut browser), 0);
+
+    // Private windows leave nothing.
+    let mut private = Browser::new(browser.shared.clone(), true);
+    private.new_tab();
+    private.resize(900.0, 600.0, 1.0, BAR);
+    go(&mut private, &address, "Seen");
+    assert_eq!(browser.shared.history.borrow().len(), 0);
+}
+
+#[test]
+fn bookmarks_are_made_changed_and_shown() {
+    let mut browser = browser();
+    let address = page("star.html", "<title>Star</title>");
+    go(&mut browser, &address, "Star");
+    let url = parse_address(&address).unwrap();
+    click(&mut browser, "star");
+    let id = browser.shared.bookmarks.borrow().of(&url).unwrap().id;
+    type_text(&mut browser, "Sun");
+    choose(&mut browser, &Command::Done);
+    assert_eq!(browser.shared.bookmarks.borrow().get(id).unwrap().title, "Sun");
+    browser.run(Command::ToggleBookmarks);
+    assert_eq!(browser.effects.pop(), Some(Effect::SettingsChanged));
+    browser.settings_changed();
+    browser.new_tab();
+    choose(&mut browser, &Command::Go(url));
+    until(&mut browser, |browser| browser.tabs.active().title() == "Star");
+
+    browser.run(Command::NewFolder);
+    let folder = browser.editing.unwrap();
+    choose(&mut browser, &Command::Done);
+    browser.run(Command::PutBookmark(id, Some(folder)));
+    assert_eq!(browser.shared.bookmarks.borrow().list.len(), 1);
+    click(&mut browser, "star");
+    choose(&mut browser, &Command::DeleteBookmark(id));
+    assert!(browser.shared.bookmarks.borrow().get(id).is_none());
+    browser.import_bookmarks("<DL><DT><A HREF='https://example.org/'>One</A></DL>");
+    assert_eq!(browser.notice.as_ref().unwrap().0, "One bookmark was imported");
+}
+
+#[test]
+fn zoom_belongs_to_sites() {
+    let mut browser = browser();
+    go(&mut browser, &page("wide.html", "<title>Wide</title>"), "Wide");
+    browser.run(Command::ZoomIn);
+    browser.run(Command::ZoomIn);
+    assert_eq!(browser.zoom(), 1.25);
+    browser.new_tab();
+    assert_eq!(browser.zoom(), 1.0);
+    // This is the same site, as all files are.
+    let title =
+        "<title>x</title><script>setInterval(() => document.title = Math.floor(innerWidth), 20)</script>";
+    go(&mut browser, &page("narrow.html", title), "705");
+    click(&mut browser, "zoom");
+    assert!(browser.shared.settings.borrow().zooms.is_empty());
+}
+
 /// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored pictures`
 /// draws the window in several ways, for people to look at.
 #[test]
@@ -331,6 +474,38 @@ fn pictures() {
     save(&mut browser, "selected", &usual);
     browser.key_pressed(&key("End"), None);
     save(&mut browser, "typing", &usual);
+    let add = |address: &str, title: &str| {
+        let mut history = browser.shared.history.borrow_mut();
+        history.visit(&Url::parse(address).unwrap(), title, true);
+    };
+    add("https://en.wikipedia.org/wiki/Ghost", "Ghost - Wikipedia");
+    add("https://news.example.com/world/2026", "World news from today");
+    add("https://www.example.org/", "Example Domain");
+    add("https://mail.example.net/inbox", "Inbox");
+    browser.shared.bookmarks.borrow_mut().import(
+        "<DL><DT><H3>Reading</H3><DL><DT><A HREF='https://example.com/a'>A long story about ghosts</A></DL>\
+         <DT><A HREF='https://weather.example.org/'>Weather</A><DT><A HREF='https://en.wikipedia.org/'>Wikipedia</A></DL>",
+    );
+    browser.shared.settings.borrow_mut().shows_bookmarks = true;
+    browser.settings_changed();
+    browser.run(Command::SelectAll);
+    type_text(&mut browser, "e");
+    save(&mut browser, "suggestions", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.select(ids[0]);
+    browser.run(Command::ZoomIn);
+    browser.run(Command::BookmarkPage);
+    save(&mut browser, "bookmark", &usual);
+    browser.run(Command::Done);
+    browser.new_tab();
+    browser.run(Command::Done);
+    save(&mut browser, "start", &usual);
+    browser.run(Command::Screen(Screen::History));
+    browser.mouse_moved(500.0, 250.0, Modifiers::default());
+    save(&mut browser, "history", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.run(Command::Screen(Screen::Bookmarks));
+    browser.say("3 bookmarks were imported".into());
+    save(&mut browser, "bookmarks", &usual);
+    browser.select(ids[0]);
     browser.navigate(Url::parse("https://does-not-exist.invalid/").unwrap());
     until(&mut browser, |browser| browser.tabs.active().state.failure.is_some());
     save(&mut browser, "failure", &usual);

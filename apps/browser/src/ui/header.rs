@@ -1,7 +1,6 @@
 //! The controls above the page: moving through the history, and the address.
 
-use super::{Button, Theme, escape, icon, icons};
-use crate::edit::Edit;
+use super::{Button, Theme, Typed, escape, icon, icons};
 use crate::tabs::{Tab, name_of};
 use std::fmt::Write;
 
@@ -37,35 +36,30 @@ const STYLE: &str = "\
     .sign{margin-right:6px;color:var(--dim);flex:none}\
     .sign svg{width:12px;height:12px}\
     .warn{color:var(--warn);margin-right:7px;flex:none}\
-    .hint{color:var(--dim)}\
-    .chip{position:absolute;right:4px;top:3px;height:20px;border-radius:10px;padding:0 9px 0 6px;\
+    .tools{position:absolute;right:3px;top:2px;gap:4px}\
+    .tools .icon{width:22px;height:22px;border-radius:11px;color:var(--dim)}\
+    .tools .icon:hover{color:var(--text);background:var(--down)}\
+    .tools .kept,.tools .kept:hover{color:var(--accent)}\
+    .kept path{fill:currentColor}\
+    .chip{height:22px;box-sizing:border-box;border-radius:11px;padding:0 9px;\
           background:var(--hover);color:var(--soft);font-size:11px;cursor:default}\
     .chip:hover{background:var(--down);color:var(--text)}\
     .chip svg{width:13px;height:13px;margin-right:4px}\
-    .text{position:absolute;left:13px;right:13px;top:0;height:26px;overflow:hidden}\
-    .line{position:absolute;top:4px;white-space:pre}\
-    .mark{background:var(--mark);border-radius:2px}\
-    .caret{position:absolute;top:5px;width:1.5px;height:16px;background:var(--accent)}";
-
-/// What is typed in the field.
-pub struct Typing<'a> {
-    pub edit: &'a Edit,
-    /// How far the text is moved to the left, so that the caret shows.
-    pub scroll: f32,
-    /// Where the caret is in the text.
-    pub caret: f32,
-}
+    .field .text{position:absolute;left:13px;right:13px;top:0}";
 
 pub struct Look<'a> {
     pub theme: Theme,
     pub tab: &'a Tab,
     pub width: f32,
-    pub typing: Option<Typing<'a>>,
+    pub typing: Option<Typed>,
     pub down: Option<&'a str>,
+    pub zoom: f32,
+    /// Whether there is a bookmark for this page.
+    pub is_kept: bool,
 }
 
 pub fn html(look: &Look) -> String {
-    let Look { theme, tab, width, typing, down } = look;
+    let Look { theme, tab, width, typing, down, .. } = look;
     let mut html = theme.head(STYLE);
     html += "<div class=bar><div class='row left'>";
     let has_page = tab.screen.is_none();
@@ -84,33 +78,31 @@ pub fn html(look: &Look) -> String {
     let focused = if typing.is_some() { " focused" } else { "" };
     let _ = write!(html, "<div class='row field{focused}' id=address style='left:{x}px;width:{wide}px'>");
     match typing {
-        Some(typing) => write_typing(&mut html, typing),
-        None => write_site(&mut html, tab),
+        Some(typed) => typed.write(&mut html, "Search or type an address"),
+        None => {
+            write_site(&mut html, tab);
+            write_tools(&mut html, look);
+        }
     }
     html += "</div><div class='row right'>";
     button(&mut html, "menu", icons::DOTS, true);
     html + "</div></div>"
 }
 
-fn write_typing(html: &mut String, Typing { edit, scroll, caret }: &Typing) {
-    if edit.text().is_empty() {
-        *html += "<div class=text><div class='line hint' style='left:3px'>Search or type an address</div>\
-                  <div class=caret style='left:0'></div></div>";
+/// What is at the end of the field.
+fn write_tools(html: &mut String, Look { tab, zoom, is_kept, .. }: &Look) {
+    if tab.url().is_none() {
         return;
     }
-    let (start, end) = edit.selection();
-    let text = edit.text();
-    let _ =
-        write!(html, "<div class=text><div class=line style='left:{}px'>{}", -scroll, escape(&text[..start]));
-    if start != end {
-        let _ = write!(html, "<span class=mark>{}</span>", escape(&text[start..end]));
+    *html += "<div class='row tools'>";
+    if !tab.blocked.is_empty() {
+        let _ = write!(html, "<div class='row chip' id=blocked>{} blocked</div>", icon(icons::TABS));
     }
-    *html += &escape(&text[end..]);
-    *html += "</div>";
-    if start == end {
-        let _ = write!(html, "<div class=caret style='left:{}px'></div>", caret - scroll);
+    if *zoom != 1.0 {
+        let _ = write!(html, "<div class='row chip' id=zoom>{:.0}%</div>", zoom * 100.0);
     }
-    *html += "</div>";
+    let kept = if *is_kept { " kept" } else { "" };
+    let _ = write!(html, "<div class='icon{kept}' id=star>{}</div></div>", icon(icons::STAR));
 }
 
 /// The site and whether the connection to it is secure. The rest of the address
@@ -132,7 +124,4 @@ fn write_site(html: &mut String, tab: &Tab) {
         _ => {}
     }
     let _ = write!(html, "<div class='name cut'>{}</div>", escape(name_of(url)));
-    if !tab.blocked.is_empty() {
-        let _ = write!(html, "<div class='row chip' id=blocked>{} blocked</div>", icon(icons::TABS));
-    }
 }

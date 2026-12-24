@@ -63,6 +63,16 @@ impl Store {
         }
     }
 
+    /// Reads what a file describes, or starts over without it.
+    pub fn load<T: Default>(&self, name: &str, understand: impl Fn(&str) -> Option<T>) -> T {
+        let Some(text) = self.read(name) else { return T::default() };
+        understand(&text).unwrap_or_else(|| {
+            eprintln!("could not understand {name}, so it is set aside");
+            self.set_aside(name);
+            T::default()
+        })
+    }
+
     pub fn write(&self, name: &str, text: String) {
         if let (Some(directory), Some(jobs)) = (&self.directory, &self.jobs) {
             // This only fails once the thread is gone.
@@ -71,7 +81,7 @@ impl Store {
     }
 
     /// Keeps a file that nothing here understands, under another name.
-    pub fn set_aside(&self, name: &str) {
+    fn set_aside(&self, name: &str) {
         if let Some(directory) = &self.directory {
             let _ = fs::rename(directory.join(name), directory.join(format!("{name}.unreadable")));
         }

@@ -1,0 +1,120 @@
+//! The menus of a window.
+
+use super::{Browser, MENU_WIDTH, without_scheme};
+use crate::commands::Command;
+use crate::pages::TabId;
+use crate::ui::menu::{Item, Menu};
+use crate::ui::{Panel, Screen, header};
+use spook_engine::{Context, Url};
+
+impl Browser {
+    pub(super) fn open_menu(&mut self) {
+        let has_page = self.tabs.active().screen.is_none();
+        let can_reopen = !self.shared.closed.borrow().is_empty();
+        let has_bar = self.shared.settings.borrow().shows_bookmarks;
+        let bar = if has_bar { "Hide Bookmarks Bar" } else { "Show Bookmarks Bar" };
+        let items = vec![
+            Item::new("New Tab", Command::NewTab),
+            Item::new("New Window", Command::NewWindow { is_private: false }),
+            Item::new("New Private Window", Command::NewWindow { is_private: true }),
+            Item::new("Reopen Closed Tab", Command::ReopenTab).enabled(can_reopen),
+            Item::Line,
+            Item::new("Zoom In", Command::ZoomIn).enabled(has_page),
+            Item::new("Zoom Out", Command::ZoomOut).enabled(has_page),
+            Item::new("Actual Size", Command::ZoomReset).enabled(has_page && self.zoom() != 1.0),
+            Item::new("Full Screen", Command::FullScreen),
+            Item::Line,
+            Item::new("History", Command::Screen(Screen::History)),
+            Item::new("Bookmarks", Command::Screen(Screen::Bookmarks)),
+            Item::new(bar, Command::ToggleBookmarks),
+            Item::Line,
+            Item::new("Quit Spook", Command::Quit),
+        ];
+        let [x, y, width, height] = self.header.rect;
+        self.show_menu(Menu::new((x + width - 6.0 - MENU_WIDTH, y + height - 4.0), items));
+    }
+
+    pub(super) fn open_tab_menu(&mut self, id: TabId, at: (f32, f32)) {
+        let Some(tab) = self.tabs.get(id) else { return };
+        let is_page = tab.screen.is_none();
+        let (label, pin) = if tab.is_pinned { ("Unpin Tab", false) } else { ("Pin Tab", true) };
+        let has_others = self.tabs.iter().any(|tab| tab.id != id && !tab.is_pinned);
+        let items = vec![
+            Item::new("Reload", Command::ReloadTab(id)).enabled(is_page),
+            Item::new("Duplicate", Command::DuplicateTab(id)).enabled(is_page),
+            Item::new(label, Command::PinTab(id, pin)),
+            Item::Line,
+            Item::new("Close Tab", Command::CloseTab(Some(id))),
+            Item::new("Close Other Tabs", Command::CloseOtherTabs(id)).enabled(has_others),
+            Item::new("Reopen Closed Tab", Command::ReopenTab)
+                .enabled(!self.shared.closed.borrow().is_empty()),
+        ];
+        self.show_menu(Menu::new(at, items));
+    }
+
+    /// The menu for what is at a place in the page.
+    pub(super) fn open_page_menu(&mut self, at: (f32, f32), context: Context) {
+        let Context { link, picture, is_editable, selection } = context;
+        let mut items = Vec::new();
+        if let Some(link) = link {
+            items.extend([
+                Item::new("Open Link in New Tab", Command::Open(link.clone(), false)),
+                Item::new("Copy Link", Command::CopyText(link.into())),
+                Item::Line,
+            ]);
+        }
+        if let Some(picture) = picture.filter(|url| url.scheme() != "data") {
+            items.extend([
+                Item::new("Open Picture in New Tab", Command::Open(picture.clone(), false)),
+                Item::new("Copy Address of Picture", Command::CopyText(picture.into())),
+                Item::Line,
+            ]);
+        }
+        if is_editable {
+            items.extend([
+                Item::new("Cut", Command::Cut).enabled(selection.is_some()),
+                Item::new("Copy", Command::Copy).enabled(selection.is_some()),
+                Item::new("Paste", Command::Paste),
+                Item::Line,
+            ]);
+        } else if let Some(text) = selection {
+            items.extend([Item::new("Copy", Command::CopyText(text)), Item::Line]);
+        }
+        let state = &self.tabs.active().state;
+        items.extend([
+            Item::new("Back", Command::Back).enabled(state.can_go(-1)),
+            Item::new("Forward", Command::Forward).enabled(state.can_go(1)),
+            Item::new("Reload", Command::Reload),
+        ]);
+        let [left, top, ..] = self.page_rect();
+        self.show_menu(Menu::new((left + at.0, top + at.1), items));
+    }
+
+    /// The tabs that a page wanted to open on its own.
+    pub(super) fn open_blocked_menu(&mut self) {
+        let item =
+            |url: &Url| Item::new(&format!("Open {}", without_scheme(url)), Command::Open(url.clone(), true));
+        let items = self.tabs.active().blocked.iter().map(item).collect();
+        let (x, wide) = header::field(self.pane_width());
+        let [left, top, _, height] = self.header.rect;
+        self.show_menu(Menu::new((left + x + wide - MENU_WIDTH, top + height - 4.0), items));
+    }
+
+    pub(super) fn show_menu(&mut self, menu: Menu) {
+        self.is_stale = true;
+        self.menu = Some((menu, Panel::new(self.shared.interface.sibling())));
+    }
+
+    /// Where a menu goes, so that all of it is in the window.
+    pub(super) fn menu_rect(&self, menu: &Menu) -> [f32; 4] {
+        let (width, height) = (MENU_WIDTH.min(self.size.0 - 8.0), menu.height().min(self.size.1 - 8.0));
+        let x = menu.at.0.min(self.size.0 - width - 4.0).max(4.0);
+        let y = menu.at.1.min(self.size.1 - height - 4.0).max(4.0);
+        [x, y, width, height]
+    }
+
+    pub(super) fn menu_item_at(&mut self, x: f32, y: f32) -> Option<usize> {
+        let (_, panel) = self.menu.as_mut()?;
+        panel.id_at(x, y)?.strip_prefix("item-")?.parse().ok()
+    }
+}

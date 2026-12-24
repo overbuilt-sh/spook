@@ -68,4 +68,21 @@ const SHARED: &str = "\
     .icon:hover{background:var(--hover);color:var(--text)}\
     .icon.down{background:var(--down);color:var(--text)}\
     .icon.off{color:var(--off);background:none}\
+    .text{position:relative;flex:1;height:26px;overflow:hidden}\
+    .line{position:absolute;top:4px;white-space:pre}\
+    .line.cut{left:0;right:0}\
+    .hint{color:var(--dim)}\
+    .mark{background:var(--mark);border-radius:2px}\
+    .caret{position:absolute;top:5px;width:1.5px;height:16px;background:var(--accent)}\
+    .input{display:flex;height:28px;box-sizing:border-box;border:1px solid var(--field);border-radius:8px;\
+           background:var(--field);padding:0 9px;cursor:text}\
+    .input:hover{background:var(--field-hover);border-color:var(--field-hover)}\
+    .input.focused{background:var(--pane);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}\
+    .button{height:28px;line-height:26px;box-sizing:border-box;padding:0 12px;border-radius:8px;flex:none;\
+            border:1px solid var(--line);background:var(--pane);color:var(--text);text-align:center}\
+    .button:hover{background:var(--field)}\
+    .button.down{background:var(--down)}\
+    .button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}\
+    .button.main:hover{opacity:.9}\
+    .button.main.down{opacity:.75}\
     .cut{overflow:hidden;text-overflow:ellipsis;min-width:0}";

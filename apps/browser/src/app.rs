@@ -8,10 +8,12 @@ use crate::platform::{self, Request, title_bar};
 use crate::session::{Place, SavedWindow, Session};
 use crate::store::Store;
 use crate::ui::Theme;
-use crate::{keys, tabs};
+use crate::{bookmarks, history, keys, settings, tabs};
+use rfd::{AsyncFileDialog, FileHandle};
 use spook_engine::{Modifiers, MouseCursor, parse_address};
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +21,14 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, OwnedDisplayHandle};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::ModifiersState;
 use winit::window::{self, CursorIcon, Fullscreen, WindowId};
 
 const SESSION: &str = "session.json";
 /// What changed about the tabs is written at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+const HISTORY_INTERVAL: Duration = Duration::from_secs(30);
 /// Who runs for this long did not crash because of the tabs that were restored.
 const SETTLED: Duration = Duration::from_secs(60);
 
@@ -36,10 +39,21 @@ pub enum Wake {
     /// too, and systems draw nothing before the last message.
     News,
     Request(Request),
+    /// The user chose a file for something.
+    Chosen(Purpose, PathBuf),
+}
+
+/// What a file is for.
+#[derive(Clone, Debug)]
+pub enum Purpose {
+    ImportBookmarks,
+    /// This is what goes into it.
+    Write(String),
 }
 
 pub struct App {
     context: softbuffer::Context<OwnedDisplayHandle>,
+    proxy: EventLoopProxy<Wake>,
     shared: Rc<Shared>,
     has_news: Arc<AtomicBool>,
     store: Store,
@@ -51,6 +65,8 @@ pub struct App {
     crashes: u64,
     /// What was written last, and when.
     saved: String,
+    saved_settings: String,
+    history_saved: Instant,
     save_at: Option<Instant>,
     /// The windows as they were when the last one closed.
     last: Option<Vec<SavedWindow>>,
@@ -75,13 +91,16 @@ struct Window {
 impl App {
     pub fn new(
         display: OwnedDisplayHandle,
+        proxy: EventLoopProxy<Wake>,
         shared: Rc<Shared>,
         has_news: Arc<AtomicBool>,
         store: Store,
         waiting: Vec<String>,
     ) -> Result<Self, Box<dyn Error>> {
+        let saved_settings = shared.settings.borrow().to_text();
         Ok(Self {
             context: softbuffer::Context::new(display)?,
+            proxy,
             shared,
             has_news,
             store,
@@ -91,6 +110,8 @@ impl App {
             started: Instant::now(),
             crashes: 0,
             saved: String::new(),
+            saved_settings,
+            history_saved: Instant::now(),
             save_at: None,
             last: None,
             error: None,
@@ -99,14 +120,7 @@ impl App {
 
     /// Opens what was open the last time.
     fn restore(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let session = self.store.read(SESSION).map(|text| {
-            Session::from_text(&text).unwrap_or_else(|| {
-                eprintln!("could not read which tabs were open");
-                self.store.set_aside(SESSION);
-                Session::default()
-            })
-        });
-        let Session { windows, is_running, crashes } = session.unwrap_or_default();
+        let Session { windows, is_running, crashes } = self.store.load(SESSION, Session::from_text);
         self.crashes = if is_running { crashes + 1 } else { 0 };
         for saved in windows {
             self.open(event_loop, false, Some(saved))?;
@@ -240,9 +254,52 @@ impl App {
                     }
                 }
                 Effect::Maximize => window.set_maximized(!window.is_maximized()),
+                Effect::SettingsChanged => {
+                    self.windows.iter_mut().for_each(|window| window.browser.settings_changed());
+                }
+                Effect::ImportBookmarks => {
+                    let dialog = AsyncFileDialog::new()
+                        .set_parent(&**window)
+                        .add_filter("Bookmarks", &["html", "htm"]);
+                    self.choose(Purpose::ImportBookmarks, dialog.pick_file());
+                }
+                Effect::ExportBookmarks(html) => {
+                    let dialog = AsyncFileDialog::new().set_parent(&**window).set_file_name("Bookmarks.html");
+                    self.choose(Purpose::Write(html), dialog.save_file());
+                }
             }
         }
         self.settle(index);
+    }
+
+    /// Waits for the user to choose a file, while everything else goes on.
+    fn choose(&self, purpose: Purpose, file: impl Future<Output = Option<FileHandle>> + Send + 'static) {
+        let proxy = self.proxy.clone();
+        let wait = move || {
+            if let Some(file) = platform::block_on(file) {
+                // This only fails once the event loop is gone.
+                let _ = proxy.send_event(Wake::Chosen(purpose, file.path().to_owned()));
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("choose".into()).spawn(wait) {
+            eprintln!("could not ask for a file: {error}");
+        }
+    }
+
+    fn chosen(&mut self, purpose: Purpose, path: &Path) {
+        let Some(front) = self.front() else { return };
+        let browser = &mut self.windows[front].browser;
+        let result = match purpose {
+            Purpose::ImportBookmarks => {
+                std::fs::read(path).map(|bytes| browser.import_bookmarks(&String::from_utf8_lossy(&bytes)))
+            }
+            Purpose::Write(text) => std::fs::write(path, text),
+        };
+        if let Err(error) = result {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            browser.say(format!("“{name}” did not work: {error}"));
+        }
+        self.settle(front);
     }
 
     fn close(&mut self, index: usize, event_loop: &ActiveEventLoop) {
@@ -283,6 +340,26 @@ impl App {
         if text != self.saved {
             self.store.write(SESSION, text.clone());
             self.saved = text;
+        }
+        self.save_shared(is_running);
+    }
+
+    /// Writes what all windows have in common.
+    fn save_shared(&mut self, is_running: bool) {
+        let settings = self.shared.settings.borrow().to_text();
+        if settings != self.saved_settings {
+            self.store.write(settings::FILE, settings.clone());
+            self.saved_settings = settings;
+        }
+        let mut bookmarks = self.shared.bookmarks.borrow_mut();
+        if std::mem::take(&mut bookmarks.is_changed) {
+            self.store.write(bookmarks::FILE, bookmarks.to_text());
+        }
+        // This is a lot to write for every page.
+        let mut history = self.shared.history.borrow_mut();
+        if history.is_changed && (!is_running || self.history_saved.elapsed() > HISTORY_INTERVAL) {
+            (history.is_changed, self.history_saved) = (false, Instant::now());
+            self.store.write(history::FILE, history.to_text());
         }
     }
 
@@ -403,6 +480,7 @@ impl ApplicationHandler<Wake> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
             Wake::News => {}
+            Wake::Chosen(purpose, path) => self.chosen(purpose, &path),
             Wake::Request(Request::Open(addresses)) => {
                 self.waiting.extend(addresses);
                 self.open_waiting();

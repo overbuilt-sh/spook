@@ -90,6 +90,14 @@ impl Edit {
         self.put(self.selection(), &text);
     }
 
+    /// Adds what the text is probably going to be. It is selected, so typing goes
+    /// on as if it was not there.
+    pub fn complete(&mut self, rest: &str) {
+        self.anchor = self.text.len();
+        self.text += rest;
+        self.caret = self.text.len();
+    }
+
     /// Deletes the selection or, without one, up to where a step leads.
     pub fn delete(&mut self, step: Step) {
         let range = if self.has_selection() {

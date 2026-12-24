@@ -16,6 +16,7 @@ replay = []
 [dependencies]
 arboard = { version = "3", default-features = false }
 iana-time-zone = "0.1"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde_json.workspace = true
 softbuffer.workspace = true
 spook-engine.workspace = true
