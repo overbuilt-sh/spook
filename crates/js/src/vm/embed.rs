@@ -617,7 +617,18 @@ impl Vm {
 
     /// Calls a function once the running script is finished, like `queueMicrotask`.
     pub fn queue_job(&mut self, function: Value, arguments: Vec<Value>) {
-        self.jobs.push_back(Job::Call { function, arguments });
+        self.queue(Job::Call { function, arguments });
+    }
+
+    /// What the running script belongs to, as the host said. Jobs know it from
+    /// the script that asked for them.
+    pub fn origin(&self) -> Value {
+        self.origin
+    }
+
+    /// Says what scripts belong to from now on, until the next job at most.
+    pub fn set_origin(&mut self, origin: Value) {
+        self.origin = origin;
     }
 
     pub fn has_jobs(&self) -> bool {

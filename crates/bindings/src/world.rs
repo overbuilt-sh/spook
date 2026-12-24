@@ -25,6 +25,7 @@ use crate::html::overlays::Overlays;
 use crate::html::permission_status::Statuses;
 use crate::html::reflect::Linked;
 use crate::html::rendering;
+use crate::html::scheduler::{self, Scheduler};
 use crate::html::script::ReadyState;
 use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
@@ -131,6 +132,7 @@ pub struct World {
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
     pub idle: Idle,
+    pub scheduler: Scheduler,
     pub requests: Requests,
     pub notices: Notices,
     pub statuses: Statuses,
@@ -293,6 +295,7 @@ impl World {
             tasks: RefCell::default(),
             timers: RefCell::default(),
             idle: Idle::default(),
+            scheduler: Scheduler::default(),
             requests: Requests::default(),
             notices: Notices::default(),
             statuses: Statuses::default(),
@@ -386,6 +389,7 @@ impl World {
         self.tasks.take();
         self.timers.take();
         self.idle.clear();
+        self.scheduler.clear();
         self.requests.close(None);
         self.notices.close(None);
         self.statuses.close(None);
@@ -529,6 +533,7 @@ impl World {
     pub fn close_realm(&self, vm: &mut Vm, window: &Window) {
         self.timers.borrow_mut().close(window.realm);
         self.idle.close(window.realm);
+        self.scheduler.close(window.realm);
         self.requests.close(Some(window.realm));
         self.notices.close(Some(window.realm));
         self.statuses.close(Some(window.realm));
@@ -693,6 +698,7 @@ impl World {
             timer.arguments.iter().for_each(|v| tracer.value(*v));
         }
         self.idle.values().iter().for_each(|v| tracer.value(*v));
+        self.scheduler.trace(tracer);
         self.requests.trace(tracer);
         self.notices.trace(tracer);
         self.statuses.trace(tracer);
@@ -1024,12 +1030,22 @@ impl World {
                 self.task(vm, |cx| cx.vm.settle_waiters());
             }
             crate::html::policy::collect(self);
+            if scheduler::run(self, vm, scheduler::URGENT) {
+                self.scripts_progress(vm);
+                if is_enough() {
+                    return Some(Duration::ZERO);
+                }
+                continue;
+            }
             // What came first runs first.
             let next = self.tasks.borrow().front().map(|task| task.since);
-            let ran_timer = crate::html::timers::run_due(self, vm, next);
-            let task = if ran_timer { None } else { self.tasks.borrow_mut().pop_front() };
-            let is_idle =
-                !ran_timer && task.is_none() && self.tasks.borrow().is_empty() && self.post.is_empty();
+            let posted = self.scheduler.since(scheduler::NORMAL);
+            let first = next.into_iter().chain(posted).min_by(f64::total_cmp);
+            let ran_any = crate::html::timers::run_due(self, vm, first)
+                || posted.is_some() && posted == first && scheduler::run(self, vm, scheduler::NORMAL);
+            let task = if ran_any { None } else { self.tasks.borrow_mut().pop_front() };
+            let is_empty = |world: &Self| world.tasks.borrow().is_empty() && world.post.is_empty();
+            let is_idle = !ran_any && task.is_none() && is_empty(self) && !scheduler::run(self, vm, 0);
             if let Some(Task { run, values, window, .. }) = task {
                 self.run_for(vm, window.as_ref(), &values, |cx| run(cx, &values));
             }

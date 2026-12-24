@@ -835,6 +835,7 @@ pub fn hide_memory(cx: &mut Cx) {
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#windoworworkerglobalscope>
 pub const SHARED: &[Member] = &[
     replaceable!("performance", crate::performance::own),
+    replaceable!("scheduler", |cx| cx.cached("scheduler", |cx| cx.create("Scheduler", ()))),
     Get("crypto", |cx| cx.cached("crypto", |cx| cx.create("Crypto", ()))),
     Get("indexedDB", crate::indexed_db::factory),
     Secure(&Get("caches", crate::caches::storage)),

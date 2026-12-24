@@ -1,10 +1,12 @@
 //! <https://dom.spec.whatwg.org/#aborting-ongoing-activities>
 
 use super::events;
+use crate::html::scheduler::Priority;
 use crate::webidl::Member::{Get, Handler, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 #[derive(Default)]
 struct Signal {
@@ -17,6 +19,8 @@ struct Signal {
     dependents: RefCell<Vec<Value>>,
     /// Signals that abort this one.
     sources: RefCell<Vec<Value>>,
+    /// What only a `TaskSignal` has.
+    priority: Option<Rc<Priority>>,
 }
 
 impl State for Signal {
@@ -25,6 +29,9 @@ impl State for Signal {
         self.algorithms.borrow().iter().flat_map(|(_, values, _)| values).for_each(|v| tracer.value(*v));
         self.dependents.borrow().iter().for_each(|v| tracer.value(*v));
         self.sources.borrow().iter().for_each(|v| tracer.value(*v));
+        if let Some(priority) = &self.priority {
+            priority.trace(tracer);
+        }
     }
 }
 
@@ -76,22 +83,8 @@ pub const ABORT_SIGNAL: Interface = interface("AbortSignal").everywhere().extend
         Ok(signal)
     }),
     Static("any", 1, |cx| {
-        let sources = cx.vm.values_of(cx.arg(0))?;
-        if sources.iter().any(|s| cx.state_of::<Signal>(*s).is_none()) {
-            return cx.type_error("The argument is not a list of signals");
-        }
-        let aborted = sources.iter().find_map(|s| cx.state_of::<Signal>(*s)?.reason.get());
-        let state = Signal { reason: Cell::new(aborted), ..Signal::default() };
-        if aborted.is_none() {
-            state.sources.borrow_mut().extend(&sources);
-        }
-        let signal = cx.create("AbortSignal", state)?;
-        for source in sources.iter().filter(|_| aborted.is_none()) {
-            if let Some(source) = cx.state_of::<Signal>(*source) {
-                source.dependents.borrow_mut().push(signal);
-            }
-        }
-        Ok(signal)
+        let sources = list(cx)?;
+        any(cx, &sources, None)
     }),
     Get("aborted", |cx| Ok(cx.state::<Signal>()?.reason.get().is_some().into())),
     Get("reason", |cx| Ok(cx.state::<Signal>()?.reason.get().unwrap_or_default())),
@@ -101,6 +94,50 @@ pub const ABORT_SIGNAL: Interface = interface("AbortSignal").everywhere().extend
     }),
     Handler("onabort"),
 ]);
+
+/// The signals in the first argument.
+pub fn list(cx: &mut Cx) -> JsResult<Vec<Value>> {
+    let sources = cx.vm.values_of(cx.arg(0))?;
+    if sources.iter().any(|s| cx.state_of::<Signal>(*s).is_none()) {
+        return cx.type_error("The argument is not a list of signals");
+    }
+    Ok(sources)
+}
+
+/// A signal that aborts with the first of others.
+pub fn any(cx: &mut Cx, sources: &[Value], priority: Option<Rc<Priority>>) -> JsResult {
+    let aborted = sources.iter().find_map(|s| cx.state_of::<Signal>(*s)?.reason.get());
+    let interface = if priority.is_some() { "TaskSignal" } else { "AbortSignal" };
+    let state = Signal { reason: Cell::new(aborted), priority, ..Signal::default() };
+    if aborted.is_none() {
+        state.sources.borrow_mut().extend(sources);
+    }
+    let signal = cx.create(interface, state)?;
+    for source in sources.iter().filter(|_| aborted.is_none()) {
+        if let Some(source) = cx.state_of::<Signal>(*source) {
+            source.dependents.borrow_mut().push(signal);
+        }
+    }
+    Ok(signal)
+}
+
+pub fn new_task_signal(cx: &mut Cx, priority: Rc<Priority>) -> JsResult {
+    cx.create("TaskSignal", Signal { priority: Some(priority), ..Signal::default() })
+}
+
+/// What a signal that is a `TaskSignal` has.
+pub fn priority(cx: &Cx, signal: Value) -> Option<Rc<Priority>> {
+    cx.state_of::<Signal>(signal)?.priority.clone()
+}
+
+pub fn controller(signal: Value) -> impl State {
+    Controller(signal)
+}
+
+/// The signal of this controller.
+pub fn controlled(cx: &mut Cx) -> JsResult {
+    Ok(cx.state::<Controller>()?.0)
+}
 
 fn reason_argument(cx: &mut Cx) -> Value {
     if cx.has(0) { cx.arg(0) } else { cx.new_exception("AbortError", "The operation was aborted") }

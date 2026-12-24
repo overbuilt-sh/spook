@@ -143,7 +143,9 @@ pub fn run(world: &Rc<World>, vm: &mut Vm, is_idle: bool) -> bool {
     world.task(vm, |cx| {
         cx.hold(&[callback]);
         cx.in_realm(realm, |cx| match cx.create("IdleDeadline", Deadline { end, has_expired }) {
-            Ok(deadline) => _ = cx.call_back(callback, Value::Undefined, &[deadline]),
+            Ok(deadline) => super::scheduler::in_background(cx, |cx| {
+                _ = cx.call_back(callback, Value::Undefined, &[deadline]);
+            }),
             Err(error) => _ = cx.check(Err(error)),
         });
     });

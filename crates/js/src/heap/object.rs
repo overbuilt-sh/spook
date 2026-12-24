@@ -435,7 +435,7 @@ pub struct Capability {
 }
 
 /// What to do when a promise settles.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Reaction {
     Then {
         capability: Option<Capability>,
@@ -450,6 +450,8 @@ pub enum Reaction {
         function: ObjectId,
         derived: ObjectId,
     },
+    /// One that belongs to something the host wants to know then.
+    From(Box<(Value, Reaction)>),
 }
 
 #[derive(Clone, Copy, Debug)]

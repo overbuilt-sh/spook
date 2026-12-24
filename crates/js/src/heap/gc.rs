@@ -451,6 +451,10 @@ impl Trace for Reaction {
                 m.object(*function);
                 m.object(*derived);
             }
+            Self::From(inner) => {
+                m.value(inner.0);
+                inner.1.trace(m);
+            }
         }
     }
 }
