@@ -191,7 +191,7 @@ fn turned([a, b, c, d, e, f]: [f32; 6], [left, top, right, bottom]: Bounds) -> B
 #[cfg(test)]
 mod tests {
     use crate::Page;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     /// Whether a page needs all frames for an animation of `#t`.
     fn is_seen(html: &str) -> bool {
@@ -211,9 +211,14 @@ mod tests {
             page.scene(1.0);
             page.poll();
         }
-        page.scene(1.0);
-        let next = page.next_step().expect("something moves");
-        next.saturating_duration_since(Instant::now()).as_millis() < 100
+        // A step that is far away is near as well if the machine was busy since, but not each time.
+        (0..4).all(|_| {
+            std::thread::sleep(Duration::from_millis(60));
+            page.poll();
+            page.scene(1.0);
+            let next = page.next_step().expect("something moves");
+            next.saturating_duration_since(Instant::now()).as_millis() < 100
+        })
     }
 
     #[test]
