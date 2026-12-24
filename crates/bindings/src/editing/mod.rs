@@ -38,6 +38,9 @@ pub struct State {
     /// How the next text will look, as long as the caret stays where it is.
     overrides: RefCell<Vec<Override>>,
     overrides_at: Cell<Option<(Point, Point)>>,
+    /// Where text ends that the user typed over a part of a link. More of it
+    /// belongs to the link too.
+    typed_in_link: Cell<Option<Point>>,
     /// Whether an `input` event for a command is on its way.
     is_telling: Cell<bool>,
 }

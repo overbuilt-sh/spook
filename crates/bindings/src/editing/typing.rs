@@ -100,7 +100,8 @@ pub fn host_in_use(cx: &mut Cx) -> Option<NodeId> {
     let document = input::window_in_use(cx).document.get();
     let host = host_around(cx, document)?;
     let tree = cx.world.document.borrow();
-    let is_elsewhere = focused.is_some_and(|node| {
+    // If a frame has the focus, all of its document does.
+    let is_elsewhere = focused.filter(|node| tree.owner(*node) == document).is_some_and(|node| {
         !tree.is_inclusive_descendant(host, node) && !tree.is_inclusive_descendant(node, host)
             || tree.element(node).is_some_and(Element::is_text_control)
     });
