@@ -11,7 +11,7 @@ use crate::host::{HostClass, HostData};
 use crate::regexp::Program;
 use crate::string::JsString;
 use crate::syntax::ast::MethodKind;
-use crate::value::Value;
+use crate::value::{Packed, Value};
 use crate::vm::{NativeFunction, SavedFrame};
 
 /// An element further than this from the others moves them all to a map, so
@@ -21,8 +21,8 @@ const MAX_GAP: usize = 256;
 /// Properties whose key is an array index.
 #[derive(Debug)]
 pub enum Elements {
-    /// Holes are `Value::Empty`. All elements share one set of flags.
-    Dense(Vec<Value>, Flags),
+    /// Holes are empty. All elements share one set of flags.
+    Dense(Vec<Packed>, Flags),
     Sparse(BTreeMap<u32, (Value, Flags)>),
 }
 
@@ -33,7 +33,7 @@ impl Default for Elements {
 }
 
 impl Elements {
-    pub fn from_vec(values: Vec<Value>) -> Self {
+    pub fn from_vec(values: Vec<Packed>) -> Self {
         Self::Dense(values, Flags::ALL)
     }
 
@@ -41,7 +41,7 @@ impl Elements {
     pub fn get(&self, index: u32) -> Option<(Value, Flags)> {
         match self {
             Self::Dense(values, flags) => {
-                values.get(index as usize).filter(|v| !v.is_empty()).map(|v| (*v, *flags))
+                values.get(index as usize).filter(|v| !v.is_empty()).map(|v| (v.get(), *flags))
             }
             Self::Sparse(map) => map.get(&index).copied(),
         }
@@ -56,10 +56,10 @@ impl Elements {
             {
                 *dense_flags = flags;
                 if at >= values.len() {
-                    values.resize(at, Value::Empty);
-                    values.push(value);
+                    values.resize(at, Packed::EMPTY);
+                    values.push(value.into());
                 } else {
-                    values[at] = value;
+                    values[at] = value.into();
                 }
                 return;
             }
@@ -72,7 +72,7 @@ impl Elements {
         if let Self::Dense(values, flags) = self {
             let flags = *flags;
             let present = values.iter().enumerate().filter(|(_, v)| !v.is_empty());
-            let map = present.map(|(i, v)| (i as u32, (*v, flags))).collect();
+            let map = present.map(|(i, v)| (i as u32, (v.get(), flags))).collect();
             *self = Self::Sparse(map);
         }
         match self {
@@ -87,7 +87,7 @@ impl Elements {
                 if index as usize + 1 == values.len() {
                     values.pop();
                 } else if let Some(value) = values.get_mut(index as usize) {
-                    *value = Value::Empty;
+                    *value = Packed::EMPTY;
                 }
             }
             Self::Sparse(map) => {
@@ -125,7 +125,7 @@ impl Elements {
 #[derive(Debug)]
 pub struct Object {
     pub shape: ShapeId,
-    pub slots: Vec<Value>,
+    pub slots: Vec<Packed>,
     pub elements: Elements,
     pub kind: Kind,
     pub extensible: bool,

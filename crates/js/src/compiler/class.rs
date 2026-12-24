@@ -298,7 +298,10 @@ impl Compiler<'_> {
                     });
                     if let Some(DecoratedField { record, element }) = decorated {
                         self.load(*record, u32::MAX);
-                        self.emit(Op::RunInitializers(Initializers::Element(*element)));
+                        let element = u16::try_from(*element).map_err(|_| {
+                            SyntaxError::new("Too many decorated elements in one class", self.unit.position)
+                        })?;
+                        self.emit(Op::RunInitializers(Initializers::Element(element)));
                     }
                     self.emit(Op::Pop);
                 }

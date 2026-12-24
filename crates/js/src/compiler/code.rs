@@ -7,7 +7,7 @@ use crate::regexp::Program;
 use crate::string::{JsString, decode_source};
 use crate::syntax::ast::FunctionKind;
 use crate::syntax::scope::{BindingKind, ScopeKind};
-use crate::value::Value;
+use crate::value::{Packed, Value};
 
 /// Where code is from, for those who read errors.
 #[derive(Clone, Debug, Default)]
@@ -171,11 +171,11 @@ pub struct Code {
     pub ops: Vec<Op>,
     /// The parts of sloppy code that are strict anyway: heads and keys of classes.
     pub strict_ranges: Vec<(u32, u32)>,
-    pub constants: Vec<Value>,
+    pub constants: Vec<Packed>,
     pub sites: Vec<Site>,
     pub names: Vec<Atom>,
     pub functions: Vec<Rc<Code>>,
-    pub environments: Vec<Vec<Value>>,
+    pub environments: Vec<Vec<Packed>>,
     pub templates: Vec<Template>,
     pub regexps: Vec<(JsString, JsString, Rc<Program>)>,
     pub dynamic: Vec<Dynamic>,
@@ -195,6 +195,8 @@ pub struct Code {
     /// Parameters that are passed in locals.
     pub param_count: u32,
     pub local_count: u32,
+    /// Locals and places for operands.
+    pub frame_size: u32,
     /// Whether the full argument list has to be kept.
     pub keeps_arguments: bool,
     /// For `arguments` that share storage with parameters: their slots.
@@ -230,11 +232,11 @@ impl Code {
         !self.strict && self.kind == FunctionKind::Normal && self.is_constructor()
     }
 
-    /// Whether the call before `pc` is in tail position.
-    pub fn is_tail_call(&self, pc: usize) -> bool {
+    /// Whether the call before `pc`, whose result goes to a register, is in tail position.
+    pub fn is_tail_call(&self, pc: usize, register: usize) -> bool {
         let is_program =
             matches!(self.kind, FunctionKind::Script | FunctionKind::Module | FunctionKind::Eval);
-        self.strict && !is_program && returns_at(&self.ops, pc)
+        self.strict && !is_program && returns_at(&self.ops, pc, Some(register))
     }
 
     /// Whether other functions may see this one as their `caller`.
@@ -254,7 +256,7 @@ impl Code {
 impl Trace for Code {
     fn trace(&self, m: &mut Marker<'_>) {
         m.atom(self.name);
-        m.values(&self.constants);
+        m.packed(&self.constants);
         self.sites.iter().for_each(|s| m.atom(s.key));
         self.names.iter().for_each(|n| m.atom(*n));
         self.functions.iter().for_each(|f| m.code(f));
@@ -270,12 +272,13 @@ impl Trace for Code {
     }
 }
 
-/// Whether the code at `pc` does nothing but return what is on the stack.
-pub(crate) fn returns_at(ops: &[Op], mut pc: usize) -> bool {
+/// Whether the code at `pc` does nothing but return what is on the stack or in a register.
+pub(crate) fn returns_at(ops: &[Op], mut pc: usize, register: Option<usize>) -> bool {
     // Jumps to jumps are rare, and a loop could go on forever.
     for _ in 0..16 {
         match ops.get(pc) {
-            Some(Op::Return) => return true,
+            Some(Op::Return) => return register.is_none(),
+            Some(Op::ReturnRegister(r)) => return register == Some(usize::from(*r)),
             Some(Op::Jump(target)) => pc = *target as usize,
             _ => return false,
         }

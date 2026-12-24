@@ -12,7 +12,7 @@ use crate::syntax::ast::MethodKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Initializers {
     /// Of a field, by its index in the record.
-    Element(u32),
+    Element(u16),
     /// Of all other elements that instances get.
     Instance,
     Static,
@@ -34,12 +34,12 @@ impl Vm {
         let class = self.pop_decorators(count);
         let record = Decorations { class, ..Decorations::default() };
         let record = self.heap.new_object(None, Kind::Decorations(Box::new(record)));
-        self.stack.push(record.into());
+        self.push(record.into());
     }
 
     fn pop_decorators(&mut self, count: usize) -> Vec<(Value, Value)> {
         let values = self.stack.split_off(self.stack.len() - 2 * count);
-        values.as_chunks().0.iter().map(|[decorator, this]| (*decorator, *this)).collect()
+        values.as_chunks().0.iter().map(|[decorator, this]| (decorator.get(), this.get())).collect()
     }
 
     /// `constructor prototype (decorator receiver)... key value record -> constructor prototype`
@@ -101,7 +101,7 @@ impl Vm {
             let element = &self.decorations(record).elements[index];
             let (kind, value, setter) = (element.kind, element.value, element.setter);
             let initializers = match (kind, element.is_static) {
-                (ElementKind::Field | ElementKind::Accessor, _) => Initializers::Element(index as u32),
+                (ElementKind::Field | ElementKind::Accessor, _) => Initializers::Element(index as u16),
                 (_, true) => Initializers::Static,
                 (_, false) => Initializers::Instance,
             };
@@ -287,7 +287,7 @@ impl Vm {
             _ => get,
         };
         self.stack.pop();
-        self.stack.push(value);
+        self.push(value);
     }
 
     /// `constructor prototype record -> class prototype`
@@ -300,14 +300,15 @@ impl Vm {
         let place = self.stack.len() - 3;
         for (decorator, this) in decorators.into_iter().rev() {
             let context = self.decorator_context(record, None, Initializers::Class);
-            let result = self.apply_decorator(record, decorator, this, &[self.stack[place], context])?;
+            let result =
+                self.apply_decorator(record, decorator, this, &[self.stack[place].get(), context])?;
             if self.is_function(result) {
-                self.stack[place] = result;
+                self.stack[place] = result.into();
             } else if !result.is_undefined() {
                 return self.throw_type("A class decorator must return a function or undefined");
             }
         }
-        let class = self.stack[place];
+        let class = self.stack[place].get();
         for index in 0..self.decorations(record).elements.len() {
             let element = &self.decorations(record).elements[index];
             let (kind, key, is_static) = (element.kind, element.key, element.is_static);
@@ -319,7 +320,7 @@ impl Vm {
                 ElementKind::Method(kind) => kind,
                 ElementKind::Accessor => MethodKind::Method,
             };
-            self.stack.push(record);
+            self.push(record);
             self.decorated_element(index as u32);
             let value = self.peek();
             self.install_private(class, key, value, kind)?;
@@ -336,7 +337,8 @@ impl Vm {
         let at = self.stack.len() - 2;
         // The outermost decorator comes first.
         for initializer in initializers.into_iter().rev() {
-            self.stack[at] = self.call(initializer, this, &[self.stack[at]])?;
+            let value = self.call(initializer, this, &[self.stack[at].get()])?;
+            self.stack[at] = value.into();
         }
         self.stack.pop();
         Ok(())
@@ -377,7 +379,7 @@ fn add_initializer(vm: &mut Vm, call: &Call) -> JsResult {
         -1.0 => Initializers::Instance,
         -2.0 => Initializers::Static,
         -3.0 => Initializers::Class,
-        index => Initializers::Element(index as u32),
+        index => Initializers::Element(index as u16),
     };
     vm.decorations(record).added(which).push(initializer);
     Ok(Value::Undefined)

@@ -127,7 +127,7 @@ impl Vm {
         if !closure.code.has_legacy_properties() || !self.realms.iter().any(is_thrower) {
             return None;
         }
-        let function_of = |frame: &Frame| self.stack[frame.base - 2];
+        let function_of = |frame: &Frame| self.stack[frame.base - 2].get();
         let Some(index) = self.frames.iter().rposition(|frame| function_of(frame) == function) else {
             return Some(Value::Null);
         };
@@ -150,7 +150,7 @@ impl Vm {
         Some(caller.unwrap_or(Value::Null))
     }
 
-    fn new_arguments(&mut self, arguments: Vec<Value>, callee: Value) -> Value {
+    fn new_arguments(&mut self, arguments: Vec<Packed>, callee: Value) -> Value {
         let intrinsics = self.intrinsics();
         let (prototype, values) = (intrinsics.object_prototype, intrinsics.array_values);
         let object = self.heap.new_object(Some(prototype), Kind::Arguments(None));
@@ -234,7 +234,7 @@ impl Vm {
 
     pub(crate) fn get_private(&mut self, object: Value, name: Value) -> JsResult {
         let (id, name, slot, flags) = self.private_member(object, name)?;
-        let value = self.heap[id].slots[slot];
+        let value = self.heap[id].slots[slot].get();
         if !flags.is_accessor() {
             return Ok(value);
         }
@@ -251,11 +251,11 @@ impl Vm {
     pub(crate) fn set_private(&mut self, object: Value, name: Value, value: Value) -> JsResult<()> {
         let (id, name, slot, flags) = self.private_member(object, name)?;
         if flags.writable() {
-            self.heap[id].slots[slot] = value;
+            self.heap[id].slots[slot] = value.into();
             return Ok(());
         }
         if flags.is_accessor()
-            && let Value::Object(pair) = self.heap[id].slots[slot]
+            && let Value::Object(pair) = self.heap[id].slots[slot].get()
             && let Kind::Accessor { set, .. } = self.heap[pair].kind
             && !set.is_undefined()
         {
@@ -318,7 +318,7 @@ impl Vm {
         let (Value::Object(id), Value::Symbol(atom)) = (object, name) else { return Ok(()) };
         // The other half may be there already.
         if let Some((slot, _)) = self.heap.find_property(id, atom)
-            && let Value::Object(pair) = self.heap[id].slots[slot]
+            && let Value::Object(pair) = self.heap[id].slots[slot].get()
             && let Kind::Accessor { get, set } = &mut self.heap[pair].kind
         {
             let half = if kind == MethodKind::Get { get } else { set };

@@ -39,7 +39,7 @@ impl Compiler<'_> {
                 self.emit(Op::Return);
             }
         }
-        Ok(self.finish(None))
+        self.finish(None)
     }
 
     /// The environment of a module is made when it is linked, from template 0.
@@ -144,7 +144,7 @@ impl Compiler<'_> {
         let position = self.unit.position;
         let outer = std::mem::replace(&mut self.unit, Unit { id: Some(id), ..Unit::default() });
         let result = self.function_body(id, has_fields);
-        let code = self.finish(name);
+        let code = self.finish(name)?;
         self.unit = outer;
         self.unit.position = position;
         self.scope = outer_scope;
@@ -303,7 +303,7 @@ impl Compiler<'_> {
         names.iter().enumerate().map(slot).collect()
     }
 
-    pub(super) fn finish(&mut self, name: Option<Atom>) -> Rc<Code> {
+    pub(super) fn finish(&mut self, name: Option<Atom>) -> Result<Rc<Code>> {
         let unit = std::mem::take(&mut self.unit);
         let ast = self.ast;
         let id = unit.id.unwrap_or(FunctionId(0));
@@ -321,13 +321,13 @@ impl Compiler<'_> {
         if function.strict && unit.id.is_some() {
             for at in 0..ops.len() {
                 if let Op::Call(count) = ops[at]
-                    && code::returns_at(&ops, at + 1)
+                    && code::returns_at(&ops, at + 1, None)
                 {
                     ops[at] = Op::TailCall(count);
                 }
             }
         }
-        Rc::new(Code {
+        let mut code = Code {
             ops,
             strict_ranges: unit.strict_ranges,
             constants: unit.constants,
@@ -351,10 +351,15 @@ impl Compiler<'_> {
             length: first_optional.unwrap_or(function.params.len()) as u32,
             param_count: function.params.len() as u32,
             local_count: unit.local_count,
+            frame_size: unit.local_count,
             keeps_arguments: uses_arguments || reads_arguments,
             mapped_params: unit.mapped_params,
             globals: unit.globals,
             marked: Cell::new(0),
-        })
+        };
+        if super::lower::lower(&mut code).is_err() {
+            return Err(SyntaxError::new("Function is too large", function.start));
+        }
+        Ok(Rc::new(code))
     }
 }

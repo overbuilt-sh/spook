@@ -23,7 +23,7 @@ impl Vm {
         let exports: Vec<(Atom, u32)> = (host.exports().iter().zip(0..))
             .map(|(name, slot)| (self.heap.intern(&JsString::from(name.as_str())), slot))
             .collect();
-        let environment = self.heap.new_environment(None, vec![Value::Empty; exports.len()]);
+        let environment = self.heap.new_environment(None, vec![Packed::EMPTY; exports.len()]);
         let module = &mut self.modules[id];
         module.requests = requests;
         module.host_imports = imports;
@@ -53,12 +53,9 @@ impl Vm {
             return HostImport::Module(Rc::clone(host), slot as usize);
         }
         let environment = module.environment.map(|environment| &self.heap.environments[environment]);
-        match environment.and_then(|environment| environment.slots.get(slot as usize)) {
+        match environment.and_then(|environment| environment.slots.get(slot as usize)).map(|v| v.get()) {
             None | Some(Value::Empty) => HostImport::Uninitialized,
-            Some(value) => {
-                let value = *value;
-                HostImport::Value(self.keep(value))
-            }
+            Some(value) => HostImport::Value(self.keep(value)),
         }
     }
 
@@ -67,7 +64,7 @@ impl Vm {
         let environment = self.modules[id].environment;
         let slots = environment.map(|environment| &mut self.heap.environments[environment].slots);
         if let Some(slot) = slots.and_then(|slots| slots.get_mut(export)) {
-            *slot = value;
+            *slot = value.into();
         }
     }
 

@@ -56,6 +56,25 @@ impl<T> Handle<T> {
     pub fn index(self) -> usize {
         self.index as usize
     }
+
+    /// The handle in 48 bits, if it is not from an arena with many generations.
+    #[inline(always)]
+    pub fn to_bits(self) -> u64 {
+        u64::from(self.generation.get()) << 32 | u64::from(self.index)
+    }
+
+    #[inline(always)]
+    pub fn from_bits(bits: u64) -> Self {
+        let generation = NonZeroU32::new((bits >> 32) as u32 & MAX_GENERATION).unwrap_or(FIRST);
+        Self { index: bits as u32, generation, kind: PhantomData }
+    }
+}
+
+/// Handles have to fit into a packed value.
+const MAX_GENERATION: u32 = 0xFFFF;
+
+fn next_generation(generation: NonZeroU32, last: u32) -> NonZeroU32 {
+    if generation.get() >= last { FIRST } else { generation.saturating_add(1) }
 }
 
 #[derive(Debug)]
@@ -71,11 +90,12 @@ pub struct Arena<T> {
     free: Vec<u32>,
     /// What stale handles read and write.
     dead: T,
+    last_generation: u32,
 }
 
 impl<T: Default> Default for Arena<T> {
     fn default() -> Self {
-        Self { slots: Vec::new(), free: Vec::new(), dead: T::default() }
+        Self { slots: Vec::new(), free: Vec::new(), dead: T::default(), last_generation: MAX_GENERATION }
     }
 }
 
@@ -95,6 +115,11 @@ impl Marks {
 }
 
 impl<T: Default> Arena<T> {
+    /// An arena whose handles are renewed often and never part of a value.
+    pub fn with_many_generations() -> Self {
+        Self { last_generation: u32::MAX, ..Self::default() }
+    }
+
     pub fn insert(&mut self, value: T) -> Handle<T> {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -121,7 +146,7 @@ impl<T: Default> Arena<T> {
     pub fn renew(&mut self, handle: Handle<T>) -> Handle<T> {
         let slot = &mut self.slots[handle.index()];
         debug_assert_eq!(slot.generation, handle.generation);
-        slot.generation = slot.generation.checked_add(1).unwrap_or(FIRST);
+        slot.generation = next_generation(slot.generation, self.last_generation);
         Handle { generation: slot.generation, ..handle }
     }
 
@@ -131,7 +156,7 @@ impl<T: Default> Arena<T> {
             if slot.live && !marks.0.get(index).copied().unwrap_or(true) {
                 slot.live = false;
                 slot.value = T::default();
-                slot.generation = slot.generation.checked_add(1).unwrap_or(FIRST);
+                slot.generation = next_generation(slot.generation, self.last_generation);
                 self.free.push(index as u32);
             }
         }

@@ -3,6 +3,7 @@
 use super::*;
 use crate::heap::{Coroutine, CoroutineKind, CoroutineState, Host, MappedArguments, Native};
 use crate::syntax::ast::FunctionKind;
+use crate::value::unpack;
 
 /// The most arguments one call can have.
 pub(crate) const MAX_ARGUMENTS: usize = 1 << 18;
@@ -45,16 +46,16 @@ impl Call {
     /// The argument at `index`, or undefined.
     #[inline]
     pub fn arg(&self, vm: &Vm, index: usize) -> Value {
-        if index < self.count { vm.stack[self.first + index] } else { Value::Undefined }
+        if index < self.count { vm.stack[self.first + index].get() } else { Value::Undefined }
     }
 
     pub fn args(&self, vm: &Vm) -> Vec<Value> {
-        vm.stack[self.first..self.first + self.count].to_vec()
+        unpack(&vm.stack[self.first..self.first + self.count])
     }
 
     /// The arguments from `start` on.
     pub fn args_from(&self, vm: &Vm, start: usize) -> Vec<Value> {
-        vm.stack[self.first + start.min(self.count)..self.first + self.count].to_vec()
+        unpack(&vm.stack[self.first + start.min(self.count)..self.first + self.count])
     }
 
     /// A value the native function closes over.
@@ -81,9 +82,9 @@ impl Vm {
             return self.enter(|vm| vm.call(function, this, arguments));
         }
         self.check_native_stack()?;
-        self.stack.push(function);
-        self.stack.push(this);
-        self.stack.extend_from_slice(arguments);
+        self.push(function);
+        self.push(this);
+        self.stack.extend(arguments.iter().map(|v| Packed::new(*v)));
         let result = self.call_on_stack(arguments.len(), Value::Undefined)?;
         Ok(self.keep(result))
     }
@@ -91,9 +92,9 @@ impl Vm {
     /// `new function(...arguments)`, with a separate `new.target`.
     pub(crate) fn construct(&mut self, function: Value, arguments: &[Value], new_target: Value) -> JsResult {
         self.check_native_stack()?;
-        self.stack.push(function);
-        self.stack.push(Value::Empty);
-        self.stack.extend_from_slice(arguments);
+        self.push(function);
+        self.push(Value::Empty);
+        self.stack.extend(arguments.iter().map(|v| Packed::new(*v)));
         let result = self.call_on_stack(arguments.len(), new_target)?;
         Ok(self.keep(result))
     }
@@ -116,7 +117,7 @@ impl Vm {
     pub(crate) fn begin_call(&mut self, mut count: usize, new_target: Value) -> JsResult<Option<Value>> {
         loop {
             let first = self.stack.len() - count;
-            let callee = self.stack[first - 2];
+            let callee = self.stack[first - 2].get();
             let Value::Object(function) = callee else { return self.not_callable(callee, new_target) };
             match &self.heap[function].kind {
                 Kind::Closure(_) => {
@@ -128,8 +129,13 @@ impl Vm {
                     if !new_target.is_undefined() && !is_constructor {
                         return self.not_callable(callee, new_target);
                     }
-                    let call =
-                        Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                    let call = Call {
+                        this: self.stack[first - 1].get(),
+                        new_target,
+                        callee: function,
+                        first,
+                        count,
+                    };
                     let outer = std::mem::replace(&mut self.realm, *realm);
                     let outer_caller = std::mem::replace(&mut self.caller, outer);
                     let result = match native_function {
@@ -147,11 +153,11 @@ impl Vm {
                 }
                 Kind::Bound(bound) => {
                     let target = Value::Object(bound.target);
-                    self.stack[first - 2] = target;
+                    self.stack[first - 2] = target.into();
                     if new_target.is_undefined() {
-                        self.stack[first - 1] = bound.this;
+                        self.stack[first - 1] = bound.this.into();
                     }
-                    let arguments = bound.arguments.clone();
+                    let arguments = pack(&bound.arguments);
                     count += arguments.len();
                     self.stack.splice(first..first, arguments);
                     // `new` on the bound function itself means `new` on the target.
@@ -164,8 +170,8 @@ impl Vm {
                         return self.not_callable(callee, new_target);
                     }
                     self.check_native_stack()?;
-                    let this = self.stack[first - 1];
-                    let arguments = self.stack[first..].to_vec();
+                    let this = self.stack[first - 1].get();
+                    let arguments = unpack(&self.stack[first..]);
                     let result = if new_target.is_undefined() {
                         self.proxy_call(function, this, &arguments)?
                     } else {
@@ -178,8 +184,13 @@ impl Vm {
                     if class.is_callable() && new_target.is_undefined() =>
                 {
                     let class = Rc::clone(class);
-                    let call =
-                        Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                    let call = Call {
+                        this: self.stack[first - 1].get(),
+                        new_target,
+                        callee: function,
+                        first,
+                        count,
+                    };
                     let result = class.call(self, &call)?;
                     self.stack.truncate(first - 2);
                     return Ok(Some(result));
@@ -201,7 +212,7 @@ impl Vm {
     /// its arguments, on top of the stack, move to its place. Says whether it did.
     pub(crate) fn leave_for_tail_call(&mut self, count: usize) -> bool {
         let from = self.stack.len() - count - 2;
-        let mut callee = self.stack[from];
+        let mut callee = self.stack[from].get();
         // Others return here, as they do not run in a frame.
         loop {
             let Value::Object(function) = callee else { return false };
@@ -239,7 +250,7 @@ impl Vm {
             if code.kind != FunctionKind::DerivedConstructor {
                 let this = self.create_from(new_target, |i| i.object_prototype, Kind::Ordinary);
                 match this {
-                    Ok(this) => self.stack[base - 1] = this.into(),
+                    Ok(this) => self.stack[base - 1] = Packed::object(this),
                     Err(error) => {
                         self.realm = caller_realm;
                         return Err(error);
@@ -252,12 +263,12 @@ impl Vm {
             self.realm = caller_realm;
             return error;
         } else if !code.strict {
-            match self.stack[base - 1] {
+            match self.stack[base - 1].get() {
                 Value::Object(_) => {}
                 this if this.is_nullish() => {
-                    self.stack[base - 1] = self.realms[realm as usize].global_this.into();
+                    self.stack[base - 1] = Packed::object(self.realms[realm as usize].global_this);
                 }
-                this => self.stack[base - 1] = self.to_object(this)?.into(),
+                this => self.stack[base - 1] = Packed::object(self.to_object(this)?),
             }
         }
 
@@ -266,7 +277,7 @@ impl Vm {
             arguments = self.stack[base..].to_vec();
         }
         self.stack.truncate(base + code.param_count as usize);
-        self.stack.resize(base + code.local_count as usize, Value::Undefined);
+        self.stack.resize(base + code.local_count as usize, Packed::UNDEFINED);
         let coroutine = (code.is_async && !code.is_generator).then(|| self.new_async_coroutine());
         self.frames.push(Frame {
             code,
@@ -332,7 +343,7 @@ impl Vm {
         let Some(frame) = self.frames.last() else { return Value::Undefined };
         let (arguments, environment) = (frame.arguments.clone(), frame.environment);
         let code = Rc::clone(&frame.code);
-        let callee = self.stack[frame.base - 2];
+        let callee = self.stack[frame.base - 2].get();
         let count = arguments.len();
         let mapped = match (&code.mapped_params, environment) {
             (Some(slots), Some(environment)) => {

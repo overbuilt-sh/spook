@@ -3,7 +3,7 @@ use crate::heap::{Atom, Marker, ObjectId, Trace};
 use crate::host::{HostData, Tracer};
 use crate::regexp::Captures;
 use crate::string::JsString;
-use crate::value::Value;
+use crate::value::{Packed, Value};
 use std::rc::Rc;
 
 macro_rules! intrinsics {
@@ -75,7 +75,7 @@ pub struct Realm {
     pub lexicals: Vec<Lexical>,
     pub lexical_names: FastMap<Atom, u32>,
     /// What `RegExp.prototype` held at first, to notice changes.
-    pub regexp_slots: Vec<Value>,
+    pub regexp_slots: Vec<Packed>,
     /// The last match of a plain regular expression, for `RegExp.$1` and the like.
     pub last_match: Option<(JsString, Captures)>,
     /// What a script set `RegExp.input` to since.

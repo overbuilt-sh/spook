@@ -74,6 +74,10 @@ impl<'h> Marker<'h> {
         values.iter().for_each(|v| self.value(*v));
     }
 
+    pub fn packed(&mut self, values: &[Packed]) {
+        values.iter().for_each(|v| self.value(v.get()));
+    }
+
     pub fn object(&mut self, id: ObjectId) {
         if self.objects.insert(id) {
             self.object_work.push(id);
@@ -165,13 +169,13 @@ impl<'h> Marker<'h> {
         loop {
             if let Some(id) = self.object_work.pop() {
                 let object = &heap.objects[id];
-                self.live += size_of::<Object>() + object.slots.len() * size_of::<Value>();
+                self.live += size_of::<Object>() + object.slots.len() * size_of::<Packed>();
                 self.shape(object.shape);
-                self.values(&object.slots);
+                self.packed(&object.slots);
                 match &object.elements {
                     Elements::Dense(values, _) => {
-                        self.live += values.len() * size_of::<Value>();
-                        self.values(values);
+                        self.live += values.len() * size_of::<Packed>();
+                        self.packed(values);
                     }
                     Elements::Sparse(map) => {
                         self.live += map.len() * 48;
@@ -190,8 +194,8 @@ impl<'h> Marker<'h> {
                 object.kind.trace(self);
             } else if let Some(id) = self.environment_work.pop() {
                 let environment = &heap.environments[id];
-                self.live += 48 + environment.slots.len() * size_of::<Value>();
-                self.values(&environment.slots);
+                self.live += 48 + environment.slots.len() * size_of::<Packed>();
+                self.packed(&environment.slots);
                 if let Some(parent) = environment.parent {
                     self.environment(parent);
                 }

@@ -129,6 +129,13 @@ pub enum BinaryOp {
     InstanceOf,
 }
 
+impl BinaryOp {
+    pub fn is_comparison(self) -> bool {
+        use BinaryOp::{Eq, Ge, Gt, Le, Lt, Ne, StrictEq, StrictNe};
+        matches!(self, Lt | Le | Gt | Ge | Eq | Ne | StrictEq | StrictNe)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogicalOp {
     And,

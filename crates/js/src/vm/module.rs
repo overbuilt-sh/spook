@@ -412,7 +412,7 @@ impl Vm {
 
     /// `CreateDefaultExportSyntheticModule`
     fn value_module(&mut self, id: ModuleId, value: Value) {
-        let environment = self.heap.new_environment(None, vec![value]);
+        let environment = self.heap.new_environment(None, vec![value.into()]);
         let default = self.names.default;
         let module = &mut self.modules[id];
         module.environment = Some(environment);
@@ -861,7 +861,7 @@ impl Vm {
                         Err(Error::Exception(_)) if binding == Binding::Source => Value::Empty,
                         value => value?,
                     };
-                    exports.push((name, self.heap.new_environment(None, vec![value]), 0));
+                    exports.push((name, self.heap.new_environment(None, vec![value.into()]), 0));
                 }
                 Resolution::Missing | Resolution::Ambiguous => {}
             }
@@ -954,7 +954,7 @@ impl Vm {
                     }
                 }
             };
-            self.heap.environments[environment].slots[slot as usize] = value;
+            self.heap.environments[environment].slots[slot as usize] = value.into();
         }
         if let Some(code) = self.modules[id].code.clone() {
             let outer = std::mem::replace(&mut self.realm, self.modules[id].realm);

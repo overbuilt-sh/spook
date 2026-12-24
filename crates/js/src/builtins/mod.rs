@@ -95,7 +95,7 @@ impl Vm {
         let function = self.new_native(NativeFunction::Pointer(function), name, 1, false, Vec::new());
         if let PropertyKey::Atom(key) = key
             && let Some((slot, _)) = self.heap.find_property(object, key)
-            && let Value::Object(pair) = self.heap[object].slots[slot]
+            && let Value::Object(pair) = self.heap[object].slots[slot].get()
             && let Kind::Accessor { set, .. } = &mut self.heap[pair].kind
         {
             *set = function.into();

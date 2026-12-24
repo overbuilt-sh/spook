@@ -98,7 +98,7 @@ fn is_pristine(vm: &Vm, id: ObjectId) -> bool {
     let object = &vm.heap[id];
     matches!(object.kind, Kind::RegExp(_))
         && object.slots.len() == 1
-        && matches!(object.slots[0], Value::Number(_))
+        && object.slots[0].as_number().is_some()
         && vm.heap.prototype(id) == Some(prototype)
         && vm.heap[prototype].slots == vm.realms[vm.realm as usize].regexp_slots
         && vm.heap.find_property(id, vm.names.last_index).is_some_and(|(_, f)| f.writable())

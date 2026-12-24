@@ -308,7 +308,7 @@ impl Compiler<'_> {
             }
         }
         if scope.has_environment() {
-            let mut template = vec![Value::Undefined; scope.environment_size as usize];
+            let mut template = vec![Packed::UNDEFINED; scope.environment_size as usize];
             for binding in scope.bindings.iter().filter(|b| b.captured) {
                 let checked = binding.needs_check
                     && (binding.kind.has_dead_zone() || binding.kind == BindingKind::Param);
@@ -319,7 +319,7 @@ impl Compiler<'_> {
                     || binding.name == Name::THIS_BINDING
                     || scope.visible_to_eval && binding.kind.has_dead_zone()
                 {
-                    template[binding.slot as usize] = Value::Empty;
+                    template[binding.slot as usize] = Packed::EMPTY;
                 }
             }
             self.unit.environments.push(template);

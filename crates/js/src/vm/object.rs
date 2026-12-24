@@ -122,7 +122,7 @@ impl Vm {
                     (Some((value, flags)), Kind::Arguments(Some(mapped))) => {
                         let slot = mapped.slots.get(index as usize).copied().flatten();
                         let value = slot.map_or(value, |slot| {
-                            self.heap.environments[mapped.environment].slots[slot as usize]
+                            self.heap.environments[mapped.environment].slots[slot as usize].get()
                         });
                         (value, flags)
                     }
@@ -138,7 +138,7 @@ impl Vm {
             }
             PropertyKey::Atom(atom) => match self.heap.find_property(object, atom) {
                 Some((slot, flags)) => {
-                    let mut value = self.heap[object].slots[slot];
+                    let mut value = self.heap[object].slots[slot].get();
                     if value.is_empty() {
                         value = self.materialize(object, slot);
                     }
@@ -177,8 +177,8 @@ impl Vm {
         let Some(realm) = self.realms.iter().position(|realm| realm.global == object) else {
             return Value::Undefined;
         };
-        let value = crate::builtins::temporal_of(self, realm as u32).into();
-        self.heap[object].slots[slot] = value;
+        let value: Value = crate::builtins::temporal_of(self, realm as u32).into();
+        self.heap[object].slots[slot] = value.into();
         value
     }
 
@@ -195,7 +195,7 @@ impl Vm {
         if !is_generator {
             self.heap.put(prototype, self.names.constructor, function.into(), Flags::HIDDEN);
         }
-        self.heap[function].slots[slot] = prototype.into();
+        self.heap[function].slots[slot] = Packed::object(prototype);
         prototype.into()
     }
 
@@ -443,7 +443,7 @@ impl Vm {
         let defined = self.ordinary_define(object, index.into(), new);
         let Some(slot) = slot else { return defined };
         if defined && let Some(value) = new.value {
-            self.heap.environments[environment].slots[slot as usize] = value;
+            self.heap.environments[environment].slots[slot as usize] = value.into();
         }
         if (!defined || (!new.is_accessor() && new.writable != Some(false)))
             && let Kind::Arguments(Some(mapped)) = &mut self.heap[object].kind
@@ -1172,7 +1172,7 @@ impl Vm {
         let Some((_, environment, slot)) = namespace.exports.iter().find(|(name, ..)| *name == atom) else {
             return Ok(self.ordinary_own_property(object, key));
         };
-        let value = self.heap.environments[*environment].slots[*slot as usize];
+        let value = self.heap.environments[*environment].slots[*slot as usize].get();
         let value = self.dereference(value);
         if value.is_empty() {
             let name = self.heap.key_text(key);
@@ -1229,7 +1229,7 @@ impl Vm {
         if let Value::Object(id) = value
             && let Kind::Reference { environment, slot } = self.heap[id].kind
         {
-            return self.heap.environments[environment].slots[slot as usize];
+            return self.heap.environments[environment].slots[slot as usize].get();
         }
         value
     }

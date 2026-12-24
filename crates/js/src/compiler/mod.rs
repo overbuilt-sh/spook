@@ -9,6 +9,7 @@ mod code;
 mod control;
 mod expression;
 mod function;
+mod lower;
 mod op;
 mod pattern;
 mod statement;
@@ -27,7 +28,7 @@ use crate::syntax::SyntaxError;
 use crate::syntax::ast::*;
 use crate::syntax::names::Name;
 use crate::syntax::scope::ScopeId;
-use crate::value::Value;
+use crate::value::{Packed, Value};
 use control::Control;
 
 type Result<T> = std::result::Result<T, SyntaxError>;
@@ -73,12 +74,12 @@ struct Unit {
     strict_ranges: Vec<(u32, u32)>,
     /// The code being compiled is part of a class, which makes it strict.
     class_head: bool,
-    constants: Vec<Value>,
+    constants: Vec<Packed>,
     constant_strings: FastMap<Name, u32>,
     sites: Vec<Site>,
     names: Vec<Atom>,
     functions: Vec<Rc<Code>>,
-    environments: Vec<Vec<Value>>,
+    environments: Vec<Vec<Packed>>,
     templates: Vec<Template>,
     regexps: Vec<(JsString, JsString, Rc<crate::regexp::Program>)>,
     dynamic: Vec<code::Dynamic>,
@@ -144,28 +145,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn patch_to(&mut self, index: usize, to: u32) {
-        match &mut self.unit.ops[index] {
-            Op::Jump(target)
-            | Op::Loop(target)
-            | Op::JumpIfFalse(target)
-            | Op::JumpIfTrue(target)
-            | Op::JumpIfFalseKeep(target)
-            | Op::JumpIfTrueKeep(target)
-            | Op::JumpUnlessNullishKeep(target)
-            | Op::JumpUnlessUndefinedKeep(target)
-            | Op::JumpIfNullishPop(target)
-            | Op::JumpIfCalleeNullish(target)
-            | Op::JumpIfEmptyPop(target)
-            | Op::JumpIfBaseEmpty(target)
-            | Op::JumpUnless { target, .. }
-            | Op::PushTry(target)
-            | Op::IteratorStep { target, .. }
-            | Op::IteratorResult { target, .. }
-            | Op::ForInStep { target, .. }
-            | Op::AfterYield(target)
-            | Op::DelegateDone(target)
-            | Op::LoadFieldInit(target) => *target = to,
-            other => unreachable!("not a jump: {other:?}"),
+        match self.unit.ops[index].target_mut() {
+            Some(target) => *target = to,
+            None => unreachable!("not a jump: {:?}", self.unit.ops[index]),
         }
     }
 
@@ -235,7 +217,7 @@ impl<'a> Compiler<'a> {
             Some(index) => *index,
             None => {
                 let value = self.string_value(name);
-                self.unit.constants.push(value);
+                self.unit.constants.push(value.into());
                 let index = self.unit.constants.len() as u32 - 1;
                 self.unit.constant_strings.insert(name, index);
                 index
@@ -254,7 +236,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn push_constant(&mut self, value: Value) {
-        self.unit.constants.push(value);
+        self.unit.constants.push(value.into());
         let index = self.unit.constants.len() as u32 - 1;
         self.emit(Op::Const(index));
     }

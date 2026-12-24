@@ -15,14 +15,14 @@ pub(crate) enum Suspension {
 #[derive(Debug)]
 pub struct SavedFrame {
     pub(crate) frame: Frame,
-    values: Vec<Value>,
+    values: Vec<Packed>,
     at: Suspension,
 }
 
 impl Trace for SavedFrame {
     fn trace(&self, m: &mut Marker<'_>) {
         self.frame.trace(m);
-        m.values(&self.values);
+        m.packed(&self.values);
     }
 }
 
@@ -40,7 +40,7 @@ impl Vm {
         self.realm = frame.caller_realm;
         let values = self.stack.split_off(frame.base - 2);
         let Some(id) = frame.coroutine else { return };
-        self.heap.allocated += values.len() * size_of::<Value>() + 256;
+        self.heap.allocated += values.len() * size_of::<Packed>() + 256;
         let saved = Box::new(SavedFrame { frame, values, at });
         if let Some(coroutine) = self.coroutine(id) {
             coroutine.frame = Some(saved);
@@ -64,11 +64,8 @@ impl Vm {
         frame.base = height + 2;
         frame.returns_promise = false;
         frame.caller_realm = self.realm;
-        if let Kind::Closure(closure) = &self.heap[match values.first() {
-            Some(Value::Object(f)) => *f,
-            _ => id,
-        }]
-        .kind
+        if let Kind::Closure(closure) =
+            &self.heap[values.first().and_then(|f| f.as_object()).unwrap_or(id)].kind
         {
             self.realm = closure.realm;
         }
@@ -78,7 +75,7 @@ impl Vm {
         match (at, completion) {
             (Suspension::Start, _) => {}
             (Suspension::Await, Completion::Throw(value)) => error = Some(Error::Exception(value)),
-            (Suspension::Await, completion) => self.stack.push(completion.value()),
+            (Suspension::Await, completion) => self.push(completion.value()),
             (Suspension::Yield, completion) => self.push_resumption(completion),
         }
         let result = self.run(depth, error);
@@ -93,8 +90,8 @@ impl Vm {
             Completion::Throw(value) => (value, crate::compiler::RESUME_THROW),
             Completion::Return(value) => (value, crate::compiler::RESUME_RETURN),
         };
-        self.stack.push(value);
-        self.stack.push(Value::Number(how));
+        self.push(value);
+        self.push(Value::Number(how));
     }
 
     /// Creates the object for the generator function that is running.

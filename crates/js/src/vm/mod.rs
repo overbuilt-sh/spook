@@ -18,6 +18,7 @@ mod names;
 mod object;
 mod operator;
 mod property;
+mod rare;
 mod realm;
 mod scope;
 
@@ -45,7 +46,7 @@ use crate::heap::{EnvironmentId, Flags, Heap, Kind, Marker, ObjectId, Trace};
 use crate::host::{CodeGuard, Hooks};
 use crate::stack::StackLimit;
 use crate::string::JsString;
-use crate::value::Value;
+use crate::value::{Packed, Value, pack};
 
 /// What a runtime may use. Exceeding the stack throws a `RangeError`;
 /// exceeding the heap terminates the script.
@@ -121,7 +122,7 @@ pub(crate) struct Frame {
     pub environment: Option<EnvironmentId>,
     pub new_target: Value,
     /// All arguments, if the function needs more than its parameters.
-    pub arguments: Vec<Value>,
+    pub arguments: Vec<Packed>,
     pub handlers: Vec<Handler>,
     /// The generator or async function this is a part of.
     pub coroutine: Option<ObjectId>,
@@ -141,7 +142,7 @@ pub(crate) type Resizer = fn(&mut Vm, ObjectId, usize) -> JsResult<()>;
 pub struct Vm {
     pub(crate) heap: Heap,
     pub(crate) names: Names,
-    pub(crate) stack: Vec<Value>,
+    pub(crate) stack: Vec<Packed>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) realms: Vec<Realm>,
     /// The realm of the running function.
@@ -358,7 +359,7 @@ impl Vm {
         } = self;
         let mut released: Vec<u32> = Vec::new();
         let registries = heap.collect(self.collections, |m| {
-            m.values(stack);
+            m.packed(stack);
             frames.iter().for_each(|f| f.trace(m));
             for (index, realm) in realms.iter().enumerate().filter(|(_, r)| r.status == RealmStatus::Kept) {
                 realm.trace(m);
@@ -413,8 +414,12 @@ impl Vm {
     }
 
     pub fn new_array(&mut self, values: Vec<Value>) -> ObjectId {
+        self.new_packed_array(pack(&values))
+    }
+
+    pub(crate) fn new_packed_array(&mut self, values: Vec<Packed>) -> ObjectId {
         let prototype = self.intrinsics().array_prototype;
-        self.heap.allocated += values.len() * size_of::<Value>();
+        self.heap.allocated += values.len() * size_of::<Packed>();
         let length = values.len() as u32;
         let array = self.heap.new_object(Some(prototype), Kind::Array { length, length_writable: true });
         self.heap[array].elements = crate::heap::Elements::from_vec(values);
@@ -433,7 +438,7 @@ impl Trace for Frame {
         m.code(&self.code);
         self.environment.iter().for_each(|e| m.environment(*e));
         m.value(self.new_target);
-        m.values(&self.arguments);
+        m.packed(&self.arguments);
         self.handlers.iter().filter_map(|h| h.environment).for_each(|e| m.environment(e));
         self.coroutine.iter().for_each(|c| m.object(*c));
     }

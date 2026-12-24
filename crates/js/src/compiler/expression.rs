@@ -5,18 +5,8 @@ use super::*;
 use crate::numeric;
 use crate::syntax::scope::ScopeKind;
 
-fn is_comparison(op: BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Lt
-            | BinaryOp::Le
-            | BinaryOp::Gt
-            | BinaryOp::Ge
-            | BinaryOp::Eq
-            | BinaryOp::Ne
-            | BinaryOp::StrictEq
-            | BinaryOp::StrictNe
-    )
+fn has_spread(arguments: &[Element]) -> bool {
+    arguments.iter().any(|a| matches!(a, Element::Spread(_)))
 }
 
 impl Compiler<'_> {
@@ -181,6 +171,9 @@ impl Compiler<'_> {
             }
             Expr::New { callee, arguments } => {
                 self.expr(*callee)?;
+                if !has_spread(arguments) {
+                    self.emit(Op::Empty);
+                }
                 let spread = self.arguments(arguments)?;
                 self.at(at);
                 self.emit(if spread { Op::NewSpread } else { Op::New(arguments.len() as u32) });
@@ -285,7 +278,7 @@ impl Compiler<'_> {
                 self.patch_all(jumps);
                 Ok(result)
             }
-            Expr::Binary(op, left, right) if !when && is_comparison(*op) => {
+            Expr::Binary(op, left, right) if !when && op.is_comparison() => {
                 self.expr(*left)?;
                 self.expr(*right)?;
                 self.at(ast.expr_at(id));
@@ -550,7 +543,7 @@ impl Compiler<'_> {
     /// Pushes arguments one by one or, with a spread among them, as one array.
     /// Returns whether it did the latter.
     fn arguments(&mut self, arguments: &[Element]) -> Result<bool> {
-        if arguments.iter().any(|a| matches!(a, Element::Spread(_))) {
+        if has_spread(arguments) {
             self.array(arguments)?;
             return Ok(true);
         }

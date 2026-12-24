@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use super::*;
 use crate::heap::{Elements, IterationKind};
 use crate::string::StringBuilder;
+use crate::value::{Packed, pack};
 
 /// 2^53 - 1, the largest length of an array-like.
 const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
@@ -119,7 +120,7 @@ impl Vm {
 
     /// The elements of a plain array without holes, which can be read and
     /// changed directly.
-    fn plain_elements(&mut self, object: ObjectId) -> Option<&mut Vec<Value>> {
+    fn plain_elements(&mut self, object: ObjectId) -> Option<&mut Vec<Packed>> {
         let data = &mut self.heap[object];
         let Kind::Array { length, length_writable: true } = data.kind else { return None };
         match &mut data.elements {
@@ -278,7 +279,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
         }
     }
     let array = vm.array_with_length(call.len() as f64, Some(prototype))?;
-    vm.heap[array].elements = Elements::from_vec(call.args(vm));
+    vm.heap[array].elements = Elements::from_vec(pack(&call.args(vm)));
     Ok(array.into())
 }
 
@@ -397,7 +398,7 @@ fn concat(vm: &mut Vm, call: &Call) -> JsResult {
                 && out.len() as f64 == position
             {
                 out.extend(&values);
-                vm.heap.allocated += values.len() * size_of::<Value>();
+                vm.heap.allocated += values.len() * size_of::<Packed>();
                 vm.sync_length(target);
                 position += length;
                 continue;
@@ -792,7 +793,7 @@ fn pop(vm: &mut Vm, call: &Call) -> JsResult {
         {
             let value = values.pop().unwrap_or_default();
             vm.sync_length(object);
-            return Ok(value);
+            return Ok(value.get());
         }
     }
     let length = vm.length_of(object)?;
@@ -820,10 +821,10 @@ fn push(vm: &mut Vm, call: &Call) -> JsResult {
         for index in 0..call.len() {
             let value = call.arg(vm, index);
             if let Elements::Dense(values, _) = &mut vm.heap[object].elements {
-                values.push(value);
+                values.push(value.into());
             }
         }
-        vm.heap.allocated += call.len() * size_of::<Value>();
+        vm.heap.allocated += call.len() * size_of::<Packed>();
         vm.sync_length(object);
         return Ok(Value::from(length + call.len() as u32));
     }
@@ -900,7 +901,7 @@ fn shift(vm: &mut Vm, call: &Call) -> JsResult {
     {
         let value = values.remove(0);
         vm.sync_length(object);
-        return Ok(value);
+        return Ok(value.get());
     }
     let length = vm.length_of(object)?;
     if length == 0.0 {
@@ -926,9 +927,9 @@ fn unshift(vm: &mut Vm, call: &Call) -> JsResult {
     if !vm.inherits_elements(object)
         && let Some(values) = vm.plain_elements(object)
     {
-        values.splice(0..0, arguments);
+        values.splice(0..0, pack(&arguments));
         let length = values.len();
-        vm.heap.allocated += call.len() * size_of::<Value>();
+        vm.heap.allocated += call.len() * size_of::<Packed>();
         vm.sync_length(object);
         return Ok(Value::from(length));
     }
@@ -964,7 +965,7 @@ fn slice(vm: &mut Vm, call: &Call) -> JsResult {
         && end as usize <= values.len()
     {
         let values = values[start as usize..(start + count) as usize].to_vec();
-        vm.heap.allocated += values.len() * size_of::<Value>();
+        vm.heap.allocated += values.len() * size_of::<Packed>();
         vm.heap[target].elements = Elements::from_vec(values);
         return Ok(target.into());
     }
@@ -1012,7 +1013,7 @@ fn sort(vm: &mut Vm, call: &Call) -> JsResult {
         && values.len() == sorted.len()
         && values.len() as f64 == length
     {
-        *values = sorted;
+        *values = pack(&sorted);
         return Ok(object.into());
     }
     for (index, value) in sorted.into_iter().enumerate() {
@@ -1064,8 +1065,9 @@ fn splice(vm: &mut Vm, call: &Call) -> JsResult {
         && let Some(values) = vm.plain_elements(object)
         && values.len() as f64 == length
     {
-        let removed: Vec<Value> = values.splice(start as usize..(start + delete) as usize, items).collect();
-        vm.heap.allocated += (removed.len() + added as usize) * size_of::<Value>();
+        let range = start as usize..(start + delete) as usize;
+        let removed: Vec<Packed> = values.splice(range, pack(&items)).collect();
+        vm.heap.allocated += (removed.len() + added as usize) * size_of::<Packed>();
         vm.sync_length(object);
         vm.heap[target].elements = Elements::from_vec(removed);
         return Ok(target.into());

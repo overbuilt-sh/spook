@@ -22,7 +22,7 @@ pub use shape::{Flags, Shape, ShapeId};
 
 use crate::hash::FastMap;
 use crate::string::{JsString, StringBuilder};
-use crate::value::Value;
+use crate::value::{Packed, Value};
 use shape::MAX_SHARED;
 
 pub type ObjectId = Handle<Object>;
@@ -105,7 +105,7 @@ impl Default for StringCell {
 #[derive(Debug, Default)]
 pub struct Environment {
     pub parent: Option<EnvironmentId>,
-    pub slots: Vec<Value>,
+    pub slots: Vec<Packed>,
 }
 
 #[derive(Debug, Default)]
@@ -169,7 +169,7 @@ impl Index<BigIntId> for Heap {
 
 impl Heap {
     pub fn new() -> Self {
-        let mut heap = Self::default();
+        let mut heap = Self { shapes: Arena::with_many_generations(), ..Self::default() };
         for unit in 0..=255u8 {
             let id = heap.new_string(JsString::from_latin1(&[unit]));
             heap.units.push(id);
@@ -404,7 +404,7 @@ impl Heap {
 
     /// Adds a property the object does not have.
     pub fn add_property(&mut self, id: ObjectId, key: Atom, value: Value, flags: Flags) {
-        self.allocated += size_of::<Value>();
+        self.allocated += size_of::<Packed>();
         let old = self.objects[id].shape;
         let shape = &self.shapes[old];
         if shape.is_shared && shape.entries.len() < MAX_SHARED {
@@ -425,7 +425,7 @@ impl Heap {
             let shape = self.own_shape(id);
             self.shapes[shape].push(key, flags);
         }
-        self.objects[id].slots.push(value);
+        self.objects[id].slots.push(value.into());
         self.layout_changed(id);
     }
 
@@ -444,7 +444,7 @@ impl Heap {
         let object = &mut self.objects[id];
         let shape = &mut self.shapes[shape_id];
         shape.delete(slot);
-        object.slots[slot] = Value::Undefined;
+        object.slots[slot] = Packed::UNDEFINED;
         if shape.deleted > 8 && shape.deleted as usize * 2 > shape.entries.len() {
             let mut old = std::mem::take(&mut object.slots).into_iter();
             let mut kept = Vec::with_capacity(shape.entries.len() - shape.deleted as usize);
@@ -470,14 +470,14 @@ impl Heap {
                 let before = object.elements.dense_len();
                 object.elements.insert(index, value, flags);
                 let grown = object.elements.dense_len().saturating_sub(before).max(1);
-                self.allocated += grown * size_of::<Value>();
+                self.allocated += grown * size_of::<Packed>();
                 if let Kind::Array { length, .. } = &mut object.kind {
                     *length = (*length).max(index + 1);
                 }
             }
             PropertyKey::Atom(atom) => match self.find_property(id, atom) {
                 Some((slot, _)) => {
-                    self.objects[id].slots[slot] = value;
+                    self.objects[id].slots[slot] = value.into();
                     self.set_property_flags(id, slot, flags);
                 }
                 None => self.add_property(id, atom, value, flags),
@@ -488,7 +488,7 @@ impl Heap {
     /// The value of an own data property, if it is one.
     pub fn own_value(&self, id: ObjectId, key: Atom) -> Option<Value> {
         let (slot, flags) = self.find_property(id, key)?;
-        (!flags.is_accessor()).then(|| self.objects[id].slots[slot])
+        (!flags.is_accessor()).then(|| self.objects[id].slots[slot].get())
     }
 
     #[inline]
@@ -499,8 +499,8 @@ impl Heap {
     // Environments.
 
     #[inline]
-    pub fn new_environment(&mut self, parent: Option<EnvironmentId>, slots: Vec<Value>) -> EnvironmentId {
-        self.allocated += 48 + slots.len() * size_of::<Value>();
+    pub fn new_environment(&mut self, parent: Option<EnvironmentId>, slots: Vec<Packed>) -> EnvironmentId {
+        self.allocated += 48 + slots.len() * size_of::<Packed>();
         self.environments.insert(Environment { parent, slots })
     }
 }

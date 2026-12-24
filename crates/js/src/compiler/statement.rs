@@ -45,6 +45,8 @@ impl Compiler<'_> {
             c.emit(Op::Loop(start));
             c.patch(handler);
             c.emit(Op::DisposeError(first));
+            // What was to be awaited.
+            c.emit(Op::Pop);
             c.emit(Op::Loop(start));
             c.patch(done);
             for (from, to) in [(first + 1, slot), (first + 2, slot + 1)] {

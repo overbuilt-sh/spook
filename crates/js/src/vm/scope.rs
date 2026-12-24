@@ -22,7 +22,7 @@ impl Vm {
             return (!value.is_empty()).then_some(value);
         }
         let global = &self.heap.objects[realm.global];
-        let value = (global.shape == cache.shape).then(|| global.slots[cache.slot as usize]);
+        let value = (global.shape == cache.shape).then(|| global.slots[cache.slot as usize].get());
         value.filter(|v| !v.is_empty())
     }
 
@@ -44,7 +44,7 @@ impl Vm {
             && !flags.is_accessor()
         {
             site.cache.set(Cache { shape: self.heap[global].shape, slot: slot as u32, ..Cache::EMPTY });
-            let value = self.heap[global].slots[slot];
+            let value = self.heap[global].slots[slot].get();
             return Ok(Some(if value.is_empty() { self.materialize(global, slot) } else { value }));
         }
         if !self.has_property(global, name)? {
@@ -71,7 +71,7 @@ impl Vm {
             && let Some((slot, flags)) = self.heap.find_property(global, name)
             && flags.writable()
         {
-            self.heap[global].slots[slot] = value;
+            self.heap[global].slots[slot] = value.into();
             return Ok(());
         }
         if strict && !self.has_property(global, name)? {
@@ -299,7 +299,7 @@ impl Vm {
     ///
     /// The stack slots from `at` hold the resources and the completion so far.
     pub(crate) fn dispose_step(&mut self, at: usize) -> JsResult {
-        let Value::Object(id) = self.stack[at] else { return Ok(Value::Empty) };
+        let Value::Object(id) = self.stack[at].get() else { return Ok(Value::Empty) };
         loop {
             self.tick()?;
             let Kind::DisposableStack(stack) = &mut self.heap[id].kind else { return Ok(Value::Empty) };
@@ -334,13 +334,13 @@ impl Vm {
     /// Combines an error while disposing with the completion so far.
     pub(crate) fn dispose_error(&mut self, at: usize, error: Value) {
         let throws = Value::from(FINALLY_THROW);
-        let error = if self.stack[at + 1] == throws {
-            self.suppressed_error(error, self.stack[at + 2]).into()
+        let error = if self.stack[at + 1].get() == throws {
+            self.suppressed_error(error, self.stack[at + 2].get()).into()
         } else {
             error
         };
-        self.stack[at + 1] = throws;
-        self.stack[at + 2] = error;
+        self.stack[at + 1] = throws.into();
+        self.stack[at + 2] = error.into();
     }
 
     pub(crate) fn suppressed_error(&mut self, error: Value, suppressed: Value) -> ObjectId {

@@ -11,11 +11,17 @@ pub const RESUME_RETURN: f64 = 2.0;
 pub const FINALLY_NORMAL: i32 = 0;
 pub const FINALLY_THROW: i32 = 1;
 
-/// One instruction of the stack machine.
+/// One instruction.
 ///
-/// Comments show the operand stack before and after, top last. Jump targets
-/// are absolute instruction indices. Iterators live in three locals from
-/// `slot`: the object, its `next` method, and whether it is finished.
+/// The first part of them is for a stack machine. Comments show the operand
+/// stack before and after, top last. Jump targets are absolute instruction
+/// indices. Iterators live in three locals from `slot`: the object, its `next`
+/// method, and whether it is finished.
+///
+/// The second part works on the registers of the frame, which are the running
+/// function, `this`, the locals and the places of the operand stack. The
+/// compiler emits none of these itself. `lower.rs` puts them in the place of
+/// the common ones of the first part, and only the others are left to run.
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     Const(u32),
@@ -206,7 +212,7 @@ pub enum Op {
     TailCall(u32),
     /// `function this array -> value`
     CallSpread,
-    /// `function argument... -> object`
+    /// `function Empty argument... -> object`
     New(u32),
     /// `function array -> object`
     NewSpread,
@@ -359,6 +365,333 @@ pub enum Op {
     DisposeStep(u32),
     /// `exception -> `
     DisposeError(u32),
+
+    /// Ends the frame above this many locals and operands, for the instructions above.
+    Stack(u32),
+    /// Gives the frame its full size again, for the instructions below.
+    Registers,
+
+    Move {
+        to: u16,
+        from: u16,
+    },
+    Exchange {
+        a: u16,
+        b: u16,
+    },
+    LoadInt {
+        to: u16,
+        value: i32,
+    },
+    LoadConstant {
+        to: u16,
+        index: u32,
+    },
+    LoadVariable {
+        depth: u8,
+        to: u16,
+        slot: u32,
+    },
+    StoreVariable {
+        depth: u8,
+        from: u16,
+        slot: u32,
+    },
+    LoadImport {
+        depth: u8,
+        to: u16,
+        slot: u32,
+    },
+    CheckVariable {
+        value: u16,
+        name: u32,
+    },
+    CheckThisIn(u16),
+    CheckCoercibleIn(u16),
+    LoadGlobalTo {
+        to: u16,
+        site: u32,
+    },
+    StoreGlobalFrom {
+        from: u16,
+        site: u32,
+    },
+
+    GetNamed {
+        to: u16,
+        object: u16,
+        site: u16,
+    },
+    /// Puts the object into the register after the function.
+    GetNamedMethod {
+        to: u16,
+        object: u16,
+        site: u16,
+    },
+    SetNamed {
+        object: u16,
+        value: u16,
+        site: u16,
+    },
+    GetPosition {
+        to: u16,
+        object: u16,
+        index: u16,
+    },
+    GetElement {
+        to: u16,
+        object: u16,
+        key: u16,
+    },
+    GetElementMethod {
+        to: u16,
+        object: u16,
+        key: u16,
+    },
+    SetElement {
+        object: u16,
+        key: u16,
+        value: u16,
+    },
+    GetPrivateTo {
+        to: u16,
+        object: u16,
+        name: u16,
+    },
+    SetPrivateTo {
+        object: u16,
+        name: u16,
+        value: u16,
+    },
+    NewObjectTo(u16),
+    NewArrayTo(u16),
+    DefineNamed {
+        object: u16,
+        value: u16,
+        site: u16,
+    },
+    Append {
+        array: u16,
+        value: u16,
+    },
+    NewFunction {
+        to: u16,
+        index: u32,
+    },
+
+    /// Calls the function in a register with `this` and the arguments in those
+    /// after it. The result takes its place.
+    CallAt {
+        callee: u16,
+        count: u16,
+    },
+    TailCallAt {
+        callee: u16,
+        count: u16,
+    },
+    NewAt {
+        callee: u16,
+        count: u16,
+    },
+    ReturnRegister(u16),
+
+    NotRegister {
+        to: u16,
+        from: u16,
+    },
+    NegateRegister {
+        to: u16,
+        from: u16,
+    },
+    BitNotRegister {
+        to: u16,
+        from: u16,
+    },
+    TypeofRegister {
+        to: u16,
+        from: u16,
+    },
+    ToNumberRegister {
+        to: u16,
+        from: u16,
+    },
+    ToNumericRegister {
+        to: u16,
+        from: u16,
+    },
+    ToStringRegister {
+        to: u16,
+        from: u16,
+    },
+    IncrementRegister {
+        to: u16,
+        from: u16,
+    },
+    DecrementRegister {
+        to: u16,
+        from: u16,
+    },
+    AddRegisters {
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    SubRegisters {
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    MulRegisters {
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    AddConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
+    SubConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
+    Compute {
+        op: BinaryOp,
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    ComputeConstant {
+        op: BinaryOp,
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
+
+    JumpIfTruthy {
+        condition: u16,
+        target: u32,
+    },
+    JumpIfFalsy {
+        condition: u16,
+        target: u32,
+    },
+    JumpUnlessNullish {
+        value: u16,
+        target: u32,
+    },
+    JumpUnlessUndefined {
+        value: u16,
+        target: u32,
+    },
+    JumpIfNullish {
+        value: u16,
+        target: u32,
+    },
+    JumpIfEmpty {
+        value: u16,
+        target: u32,
+    },
+    /// Goes on with the next instruction, a jump, if the comparison gives `when`,
+    /// and with the one after that otherwise.
+    JumpIfCompared {
+        op: BinaryOp,
+        when: bool,
+        left: u16,
+        right: u16,
+    },
+    JumpIfConstant {
+        op: BinaryOp,
+        when: bool,
+        left: u16,
+        constant: u16,
+    },
+    /// Loads the next value of an iterator and skips the next instruction, a
+    /// jump. Without a value it goes on with that.
+    Step {
+        slot: u16,
+        to: u16,
+    },
+}
+
+const _: () = assert!(size_of::<Op>() == 8);
+
+impl Op {
+    /// The instruction this one can lead to besides the next.
+    pub fn target(&self) -> Option<u32> {
+        // A copy is as good as the original for looking.
+        let mut copy = *self;
+        copy.target_mut().map(|target| *target)
+    }
+
+    pub fn target_mut(&mut self) -> Option<&mut u32> {
+        match self {
+            Self::Jump(target)
+            | Self::Loop(target)
+            | Self::JumpIfFalse(target)
+            | Self::JumpIfTrue(target)
+            | Self::JumpIfFalseKeep(target)
+            | Self::JumpIfTrueKeep(target)
+            | Self::JumpUnlessNullishKeep(target)
+            | Self::JumpUnlessUndefinedKeep(target)
+            | Self::JumpIfNullishPop(target)
+            | Self::JumpIfCalleeNullish(target)
+            | Self::JumpIfEmptyPop(target)
+            | Self::JumpIfBaseEmpty(target)
+            | Self::JumpUnless { target, .. }
+            | Self::PushTry(target)
+            | Self::IteratorStep { target, .. }
+            | Self::IteratorResult { target, .. }
+            | Self::ForInStep { target, .. }
+            | Self::AfterYield(target)
+            | Self::DelegateDone(target)
+            | Self::LoadFieldInit(target)
+            | Self::JumpIfTruthy { target, .. }
+            | Self::JumpIfFalsy { target, .. }
+            | Self::JumpUnlessNullish { target, .. }
+            | Self::JumpUnlessUndefined { target, .. }
+            | Self::JumpIfNullish { target, .. }
+            | Self::JumpIfEmpty { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The register for the result of an instruction that does nothing but compute it.
+    pub fn result_mut(&mut self) -> Option<&mut u16> {
+        match self {
+            Self::Move { to, .. }
+            | Self::LoadInt { to, .. }
+            | Self::LoadConstant { to, .. }
+            | Self::LoadVariable { to, .. }
+            | Self::LoadImport { to, .. }
+            | Self::LoadGlobalTo { to, .. }
+            | Self::GetNamed { to, .. }
+            | Self::GetPosition { to, .. }
+            | Self::GetElement { to, .. }
+            | Self::GetPrivateTo { to, .. }
+            | Self::NewObjectTo(to)
+            | Self::NewArrayTo(to)
+            | Self::NewFunction { to, .. }
+            | Self::NotRegister { to, .. }
+            | Self::NegateRegister { to, .. }
+            | Self::BitNotRegister { to, .. }
+            | Self::TypeofRegister { to, .. }
+            | Self::ToNumberRegister { to, .. }
+            | Self::ToNumericRegister { to, .. }
+            | Self::ToStringRegister { to, .. }
+            | Self::IncrementRegister { to, .. }
+            | Self::DecrementRegister { to, .. }
+            | Self::AddRegisters { to, .. }
+            | Self::SubRegisters { to, .. }
+            | Self::MulRegisters { to, .. }
+            | Self::AddConstant { to, .. }
+            | Self::SubConstant { to, .. }
+            | Self::Compute { to, .. }
+            | Self::ComputeConstant { to, .. } => Some(to),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
