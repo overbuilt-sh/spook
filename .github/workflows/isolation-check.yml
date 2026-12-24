@@ -1,0 +1,85 @@
+name: Isolation on a Mac
+on:
+  push:
+    branches: [mac/isolation]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: isolation-check
+  cancel-in-progress: true
+env:
+  THIS: 6a6aa00b37f9f15dc4d78cdeb5cc6accb5a6b18c
+  MAIN: d952f995a4ff14845fefc0dea6e2be449441f242
+  # The run of "Mac app" for that commit of main.
+  MAIN_APP: "51617630211"
+  # A run that built this version already.
+  BUILT: ""
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: how
+        run: |
+          echo "built=$BUILT" >> "$GITHUB_OUTPUT"; echo "main=$MAIN_APP" >> "$GITHUB_OUTPUT"
+          mkdir -p main out; rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        if: steps.how.outputs.built == ''
+      - name: Build this version
+        if: steps.how.outputs.built == ''
+        run: |
+          git worktree add ../this "$THIS"; cd ../this
+          CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target sh apps/browser/macos/bundle.sh
+          ditto -c -k --keepParent "$GITHUB_WORKSPACE/target/Spook.app" "$GITHUB_WORKSPACE/app/Spook.app.zip" || { mkdir -p "$GITHUB_WORKSPACE/app"; ditto -c -k --keepParent "$GITHUB_WORKSPACE/target/Spook.app" "$GITHUB_WORKSPACE/app/Spook.app.zip"; }
+          CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo test --locked -p spook-sandbox -- --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/app/escape.log"
+      - uses: actions/upload-artifact@v4
+        if: steps.how.outputs.built == ''
+        with:
+          name: app-${{ matrix.os }}
+          path: app
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        if: steps.how.outputs.built != ''
+        with:
+          name: app-${{ matrix.os }}
+          path: app
+          run-id: ${{ steps.how.outputs.built }}
+          github-token: ${{ github.token }}
+      - name: Build main where there is no app of it
+        if: matrix.os != 'macos-latest'
+        run: |
+          git worktree add ../main "$MAIN"; cd ../main
+          CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target sh apps/browser/macos/bundle.sh
+          mv "$GITHUB_WORKSPACE/target/Spook.app" "$GITHUB_WORKSPACE/main/"
+      - uses: actions/download-artifact@v4
+        if: matrix.os == 'macos-latest'
+        with:
+          pattern: spook-mac-*
+          merge-multiple: true
+          path: main
+          run-id: ${{ steps.how.outputs.main }}
+          github-token: ${{ github.token }}
+      - name: Use both
+        run: |
+          [ -d main/Spook.app ] || ditto -x -k main/Spook.app.zip main
+          ditto -x -k app/Spook.app.zip /Applications; cp app/escape.log out/
+          printf 'this %s\nmain %s\n' "$THIS" "$MAIN" > out/commits.txt; cat main/commit.txt >> out/commits.txt || true
+          codesign --verify --strict /Applications/Spook.app
+          set -o pipefail
+          python3 tests/mac/check.py /Applications/Spook.app main/Spook.app out 2>&1 | tee out/check.log
+      - if: always()
+        run: cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-${{ matrix.os }}
+          path: out
+          retention-days: 14
