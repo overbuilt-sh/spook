@@ -3,7 +3,7 @@
 use super::asks::Asks;
 use super::{NavigationKind, Page};
 use crate::network::Signal;
-use spook_bindings::{Errand, NewTab, Post, Tab};
+use spook_bindings::{Errand, NewTab, Permit, Post, Tab};
 use spook_net::policies::isolation::{Opener, separates};
 use spook_net::policies::{Policies, Sandbox};
 use spook_net::{Origin, Url};
@@ -29,6 +29,9 @@ pub struct Tabs {
     pub is_on: Cell<bool>,
     /// Whether nobody can see the page, so that films need no pictures.
     pub is_hidden: Cell<bool>,
+    /// What the user said about reading or writing the clipboard, by read=0
+    /// and write=1.
+    pub clipboard_permits: [Cell<Permit>; 2],
     pub asks: Asks,
 }
 
@@ -130,6 +133,7 @@ impl Page {
             opened: RefCell::default(),
             new: RefCell::default(),
             is_hidden: Cell::default(),
+            clipboard_permits: [Cell::default(), Cell::default()],
             is_on: Cell::default(),
             asks: self.tabs.asks.inherit(),
         });

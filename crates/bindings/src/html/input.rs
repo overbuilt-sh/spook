@@ -1148,7 +1148,10 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
 
 /// Pastes something where the caret is.
 pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
-    let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
+    let mut items = Vec::new();
+    if clip.has_text {
+        items.push(("text/plain".to_owned(), clip.text.clone()));
+    }
     items.extend(clip.html.iter().map(|html| ("text/html".to_owned(), html.clone())));
     world.task(vm, |cx| typing::paste(cx, &items));
 }

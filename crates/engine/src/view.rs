@@ -2422,6 +2422,10 @@ impl Embedder for View {
         self.signal.wake();
     }
 
+    fn clipboard_permission(&self, is_write: bool) -> Permit {
+        self.tabs.clipboard_permits[usize::from(is_write)].get()
+    }
+
     fn permit(&self, permission: Permission) -> Permit {
         let permits = self.tabs.asks.permits.borrow().clone();
         // It is up to the page whether its frames may ask in its name.

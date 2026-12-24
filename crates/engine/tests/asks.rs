@@ -1,8 +1,8 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
 use spook_engine::{
-    Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed, Page,
-    Permission, Permit, Place, Url, parse_address,
+    Choice, ChosenFile, Clip, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed,
+    Page, Permission, Permit, Place, Url, parse_address,
 };
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -527,4 +527,157 @@ fn frames_of_others_only_ask_if_the_page_lets_them() {
     page.evaluate(&frame("")).unwrap();
     says(&mut page, "1denied");
     assert!(page.seekers().is_empty());
+}
+
+#[test]
+fn scripts_write_and_read_clipboard_items() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<script>said = '';
+        const parts = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+        const bad = '<p>hi</p><scr' + 'ipt>bad()</scr' + 'ipt>';
+        write = () => navigator.clipboard.write([new ClipboardItem({
+            'text/plain': 'plain',
+            'text/html': new Blob([bad], {type: 'text/html'}),
+            'image/png': new Blob([parts], {type: 'image/png'}),
+            'web text/csv': 'a,b',
+        })]).then(() => said += 'written ', e => said += e.name + ' ');
+        read = () => navigator.clipboard.read().then(async items => {
+            const item = items[0];
+            said += item.types.join(',') + '|';
+            for (const type of item.types) {
+                const blob = await item.getType(type);
+                if (type === 'text/html') said += await blob.text() + ';';
+                else if (type === 'text/plain' || type === 'web text/csv')
+                    said += blob.type + '=' + await blob.text() + ';';
+                else said += type + ':' + (await blob.arrayBuffer()).byteLength + ';';
+            }
+        }, e => said += e.name + ' ');
+    </script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate("write()").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError ");
+    assert_eq!(page.copied(), None);
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.mouse_released(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("write()").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError written ");
+    let clip = page.copied().expect("a write");
+    assert!(clip.has_text && clip.text == "plain");
+    assert_eq!(clip.html.as_deref(), Some("<p>hi</p>"));
+    assert_eq!(clip.image.as_deref(), Some(&[137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3][..]));
+    assert_eq!(clip.custom.len(), 1);
+    assert_eq!(clip.custom[0].0, "web text/csv");
+    assert_eq!(&*clip.custom[0].1, b"a,b");
+
+    // Reading asks the host, and what the host gives is cleaned before a page sees it.
+    page.evaluate("read()").unwrap();
+    let mut requests = page.clipboard_requests();
+    assert_eq!(requests.len(), 1);
+    requests.pop().unwrap()(None);
+    page.wait();
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.mouse_released(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("read()").unwrap();
+    let mut requests = page.clipboard_requests();
+    assert_eq!(requests.len(), 1);
+    requests.pop().unwrap()(Some(Clip {
+        text: "plain".into(),
+        has_text: true,
+        html: Some("<p onclick='x()'>hi</p><scr".to_owned() + "ipt>x()</scr" + "ipt>"),
+        image: Some(vec![137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3].into()),
+        custom: vec![("web text/csv".to_owned(), b"a,b".as_slice().into())],
+    }));
+    page.wait();
+    assert_eq!(
+        page.evaluate("said").unwrap(),
+        "NotAllowedError written NotAllowedError text/plain,text/html,image/png,web text/csv|\
+         text/plain=plain;<p>hi</p>;image/png:11;web text/csv=a,b;"
+    );
+}
+
+#[test]
+fn a_newer_clipboard_write_cancels_one_that_waits() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<script>said = '';
+        let finish;
+        slow = () => navigator.clipboard.write([new ClipboardItem({
+            'text/plain': new Promise(resolve => finish = resolve),
+        })]).then(() => said += 'slow ', e => said += e.name + ' ');
+        fast = () => navigator.clipboard.writeText('now').then(() => said += 'fast ');
+    </script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.mouse_released(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("slow()").unwrap();
+    page.wait();
+    assert_eq!(page.copied(), None);
+    page.evaluate("fast()").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError fast ");
+    assert_eq!(page.copied().map(|clip| clip.text).as_deref(), Some("now"));
+    // The old data comes too late to change anything.
+    page.evaluate("finish('old')").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError fast ");
+    assert_eq!(page.copied(), None);
+}
+
+#[test]
+fn clipboard_writes_are_checked_and_hidden_pages_have_none() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<script>said = '';
+        const plain = new Blob(['x'], {type: 'text/plain'});
+        checks = async () => {
+            const names = [];
+            const attempt = async (f) => { try { await f(); names.push('ok') } catch (e) { names.push(e.name) } };
+            await attempt(() => navigator.clipboard.write([
+                new ClipboardItem({'text/plain': plain}),
+                new ClipboardItem({'text/plain': plain}),
+            ]));
+            await attempt(() => navigator.clipboard.write([new ClipboardItem({'image/png': 'text'})]));
+            await attempt(() => navigator.clipboard.write([
+                new ClipboardItem({'image/png': new Blob(['x'], {type: 'image/png'})}),
+            ]));
+            await attempt(() => navigator.clipboard.write([new ClipboardItem({'application/abc': plain})]));
+            await attempt(() => navigator.clipboard.write([
+                new ClipboardItem({'text/plain': new Blob(['x'], {type: 'text/html'})}),
+            ]));
+            await attempt(() => navigator.clipboard.write([new ClipboardItem({'web text/plain': plain})]));
+            said = names.join(',');
+        };
+        hiddenWrite = () => navigator.clipboard.writeText('x').then(() => 'ok', e => e.name);
+        refusedRead = () => navigator.clipboard.readText().then(() => 'ok', e => e.name);
+    </script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.mouse_released(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("checks()").unwrap();
+    page.wait();
+    assert_eq!(
+        page.evaluate("said").unwrap(),
+        "NotAllowedError,TypeError,DataError,NotAllowedError,NotAllowedError,ok"
+    );
+    let clip = page.copied().expect("the custom format write");
+    assert_eq!(clip.custom[0].0, "web text/plain");
+
+    // A hidden page cannot use the clipboard, even after a click.
+    page.set_hidden(true);
+    page.evaluate("hiddenWrite().then(value => said = value)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError");
+    page.set_hidden(false);
+
+    // When the user said no, nothing is asked again.
+    page.set_clipboard_permission(false, spook_engine::Permit::Denied);
+    page.mouse_pressed(9.0, 9.0, 0, Modifiers::default());
+    page.mouse_released(9.0, 9.0, 0, Modifiers::default());
+    page.evaluate("refusedRead().then(value => said = value)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("said").unwrap(), "NotAllowedError");
+    assert!(page.clipboard_requests().is_empty());
 }

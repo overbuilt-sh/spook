@@ -288,10 +288,12 @@ impl App {
                     let is_full = window.fullscreen().is_some();
                     window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
                 }
-                Effect::Copy(Clip { text, html }) => {
-                    let copy = |mut clipboard: arboard::Clipboard| match html {
-                        Some(html) => clipboard.set_html(html, Some(text)),
-                        None => clipboard.set_text(text),
+                Effect::Copy(clip) => {
+                    let copy = |mut clipboard: arboard::Clipboard| match (clip.html, clip.has_text) {
+                        (Some(html), true) => clipboard.set_html(html, Some(clip.text)),
+                        (Some(html), false) => clipboard.set_html(html, None::<String>),
+                        (None, true) => clipboard.set_text(clip.text),
+                        (None, false) => Ok(()),
                     };
                     if let Err(error) = arboard::Clipboard::new().and_then(copy) {
                         eprintln!("could not copy: {error}");
@@ -311,9 +313,8 @@ impl App {
                     Err(error) => eprintln!("could not paste: {error}"),
                 },
                 Effect::GiveClipboard(tab) => {
-                    let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
-                    // Anything else in it is no text.
-                    browser.give_clipboard(tab, Some(text.unwrap_or_default()));
+                    let clip = clipboard().unwrap_or_default();
+                    browser.give_clipboard(tab, Some(clip));
                 }
                 Effect::Drag => {
                     if let Err(error) = window.drag_window() {
@@ -984,14 +985,14 @@ fn icon(cursor: MouseCursor) -> CursorIcon {
     }
 }
 
-/// What is in the clipboard of the system, if that is some text.
+/// What is in the clipboard of the system, if that is some text or markup.
 fn clipboard() -> Result<Clip, arboard::Error> {
     let mut clipboard = arboard::Clipboard::new()?;
     let html = clipboard.get().html().ok();
     match clipboard.get_text() {
-        Ok(text) => Ok(Clip { text, html }),
+        Ok(text) => Ok(Clip { text, has_text: true, html, ..Clip::default() }),
         // Some programs only put markup there.
-        Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { text: String::new(), html }),
+        Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { html, ..Clip::default() }),
         Err(error) => Err(error),
     }
 }

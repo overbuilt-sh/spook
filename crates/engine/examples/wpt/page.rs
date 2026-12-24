@@ -33,6 +33,8 @@ pub fn work(origin: &Address) -> Result<(), Box<dyn Error>> {
 }
 
 fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
+    // Every test starts with a clipboard of its own.
+    CLIPBOARD.with_borrow_mut(|clip| *clip = Clip { has_text: true, ..Clip::default() });
     let has = |parts: &[&str]| parts.iter().any(|part| path.contains(part));
     let origin = if has(&[".h2.", "wpt_flags=h2"]) {
         &origin.http2
@@ -75,6 +77,14 @@ impl Surroundings {
     }
 
     fn serve(&mut self, page: &mut Page) {
+        // What a page wrote goes into the clipboard of this process, and what
+        // waits to read it gets it, as the user allowed it.
+        while let Some(clip) = page.copied() {
+            CLIPBOARD.with_borrow_mut(|known| *known = clip);
+        }
+        for tell in page.clipboard_requests() {
+            tell(Some(CLIPBOARD.with_borrow(Clip::clone)));
+        }
         self.questions.extend(page.permission_requests());
         for order in page.notices() {
             if let NoticeOrder::Show(notice) = order {
@@ -133,6 +143,8 @@ fn drive(page: &mut Page, around: &mut Surroundings) -> bool {
             match text(0) {
                 "geolocation" => around.permits[Permission::Location as usize].set(permit),
                 "notifications" => around.permits[Permission::Notifications as usize].set(permit),
+                "clipboard-read" => page.set_clipboard_permission(false, permit),
+                "clipboard-write" => page.set_clipboard_permission(true, permit),
                 _ => {}
             }
             page.permits_changed();
@@ -172,7 +184,7 @@ fn drive(page: &mut Page, around: &mut Surroundings) -> bool {
     true
 }
 
-thread_local!(static CLIPBOARD: RefCell<Clip> = RefCell::default());
+thread_local!(static CLIPBOARD: RefCell<Clip> = RefCell::new(Clip { has_text: true, ..Clip::default() }));
 
 /// What the browser around a page does with the keys for the clipboard. There
 /// is one for each process, not that of the system.

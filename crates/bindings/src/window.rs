@@ -77,6 +77,11 @@ pub struct Window {
     pub scripts: Scripts,
     /// Whether a script has asked for `document.fonts`.
     pub watches_fonts: Cell<bool>,
+    /// Promises of clipboard writes that are waiting for their data, and what
+    /// tells them that a newer one took their place.
+    pub clipboard_writes: RefCell<Vec<(Value, Rc<Cell<bool>>)>>,
+    /// Counts what changed the clipboard, so that data read before is stale.
+    pub clipboard_changes: Cell<u64>,
     /// Where the user may go next.
     pub speculation: RefCell<Vec<Rule>>,
     pub loads: Loads,
@@ -158,6 +163,7 @@ impl Window {
         self.close_watchers.trace(tracer);
         self.editing.trace(&self.platform.world, tracer);
         self.reports.trace(tracer);
+        self.clipboard_writes.borrow().iter().for_each(|(promise, _)| tracer.value(*promise));
         self.timeline.trace(tracer);
         self.types.trace(tracer);
         self.services.trace(tracer);
@@ -611,6 +617,8 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         reporting: Cell::new(false),
         scripts: Scripts::default(),
         watches_fonts: Cell::new(false),
+        clipboard_writes: RefCell::default(),
+        clipboard_changes: Cell::default(),
         speculation: RefCell::default(),
         loads: Loads::default(),
         timeline: Timeline::default(),

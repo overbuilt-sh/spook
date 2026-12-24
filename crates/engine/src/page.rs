@@ -25,8 +25,8 @@ use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, shown, speculation, traversed,
+    Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Permit, Region, Rest,
+    SessionAreas, State, World, open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -391,6 +391,12 @@ impl Page {
     /// the page does not know of yet.
     pub fn set_awaited(&mut self, is_awaited: Arc<AtomicBool>) {
         self.is_awaited = is_awaited;
+    }
+
+    /// Says what the user allows about scripts reading (is_write=false) or
+    /// writing the clipboard.
+    pub fn set_clipboard_permission(&mut self, is_write: bool, permit: Permit) {
+        self.tabs.clipboard_permits[usize::from(is_write)].set(permit);
     }
 
     /// Whether anyone can see the page. Films in hidden ones go on, but decode no

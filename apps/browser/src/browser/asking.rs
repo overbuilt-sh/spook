@@ -7,7 +7,7 @@ use crate::pages::{Answer, Order, Question, TabId, next_id};
 use crate::powers::{Power, Reply, Said, Want};
 use crate::tabs::name_of;
 use crate::ui::{Html, sheet};
-use spook_engine::{Dialog, Key, Url, is_local};
+use spook_engine::{Clip, Dialog, Key, Url, is_local};
 use std::time::{Duration, Instant};
 
 /// How long pages have to object to being closed. One that is stuck does not
@@ -227,9 +227,9 @@ impl Browser {
     }
 
     /// Tells the page in a tab what is in the clipboard.
-    pub fn give_clipboard(&mut self, id: TabId, text: Option<String>) {
+    pub fn give_clipboard(&mut self, id: TabId, clip: Option<Clip>) {
         if let Some(tab) = self.tabs.get_mut(id) {
-            std::mem::take(&mut tab.pastes).into_iter().for_each(|tell| tell(text.clone()));
+            std::mem::take(&mut tab.pastes).into_iter().for_each(|tell| tell(clip.clone()));
         }
     }
 

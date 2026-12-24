@@ -70,13 +70,25 @@ pub enum TextStep {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clip {
     pub text: String,
+    /// Whether there is a `text/plain`, as it can be empty.
+    pub has_text: bool,
     /// The same with how it looks, if that is known.
     pub html: Option<String>,
+    /// The bytes of a PNG, when there is an image.
+    pub image: Option<Arc<[u8]>>,
+    /// What else is there, by its type: `text/uri-list` or one with `web `.
+    pub custom: Vec<(String, Arc<[u8]>)>,
 }
 
 impl From<String> for Clip {
     fn from(text: String) -> Self {
-        Self { text, html: None }
+        Self { text, has_text: true, ..Self::default() }
+    }
+}
+
+impl From<&str> for Clip {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
     }
 }
 
@@ -460,6 +472,13 @@ pub trait Embedder {
     /// What the user said about something that the page wants to do.
     fn permit(&self, _: Permission) -> Permit {
         Permit::Denied
+    }
+
+    /// What the user said about this page reading (false) or writing (true) the
+    /// clipboard. `Ask` still needs a click, and a read goes to the host, which
+    /// asks the user: <https://w3c.github.io/clipboard-apis/#permissions-integration>.
+    fn clipboard_permission(&self, _is_write: bool) -> Permit {
+        Permit::Ask
     }
 
     /// Asks the user about it.

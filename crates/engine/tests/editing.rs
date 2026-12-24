@@ -182,7 +182,7 @@ fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);
     let html = "<b>x</b><script>alert(1)</script><img src=x onerror=alert(1)>";
-    page.paste(&Clip { text: "x".into(), html: Some(html.into()) });
+    page.paste(&Clip { text: "x".into(), has_text: true, html: Some(html.into()), ..Clip::default() });
     let shown = run(&mut page, "e.innerHTML");
     assert!(shown.starts_with("a<b>x</b>") && shown.ends_with('b'), "{shown}");
     assert!(!shown.contains("onerror") && !shown.contains("script"), "{shown}");

@@ -684,13 +684,7 @@ pub fn promise_for(vm: &mut Vm, result: JsResult) -> JsResult {
     let result = match result {
         Ok(value) if vm.is_promise(value) => return Ok(value),
         Ok(value) => Ok(value),
-        // A promise-returning operation rejects instead of throwing:
-        // <https://webidl.spec.whatwg.org/#dfn-promise-returning-operation>.
-        Err(Error::Exception(error)) => {
-            let promise = vm.new_host_promise();
-            vm.settle_promise(promise, Err(error));
-            return Ok(promise.into());
-        }
+        Err(Error::Exception(error)) => Err(error),
         Err(error) => return Err(error),
     };
     let promise = vm.new_host_promise();
