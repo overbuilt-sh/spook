@@ -23,6 +23,8 @@ const REFILL: Duration = Duration::from_millis(50);
 const ENOUGH: Nanos = 3 * SECOND;
 /// Sound that is off by less stays where it is.
 const TOLERANCE: Nanos = SECOND / 20;
+/// Sound is counted in whole moments, so it may end this much before the film.
+const ROUNDING: Nanos = SECOND / 1000;
 /// How long pictures that come too late are left out before one is shown.
 const PATIENCE: Nanos = SECOND / 2;
 /// How often it tells that it still plays.
@@ -591,7 +593,7 @@ impl Main {
             state.duration = Some(end);
             news.push(News::Duration(Some(end)));
         }
-        let is_over = state.is_complete && at >= end;
+        let is_over = state.is_complete && at >= end - ROUNDING;
         let ready = match until {
             // After a jump, the old one shows until the new one is there.
             _ if !has_picture && !state.had_picture => Ready::Metadata,
@@ -620,6 +622,9 @@ impl Main {
         let is_going = state.is_playing && !is_over && state.seeking.is_none();
         let is_running = is_going && ready >= Ready::Future;
         clock.run(is_running, now);
+        if is_over && at < end && state.seeking.is_none() {
+            clock.jump(end);
+        }
         if is_running != state.is_running {
             state.is_running = is_running;
             // The other thread may wait for a time that comes only now, and whoever
@@ -977,6 +982,26 @@ mod tests {
         let end = player.position();
         assert!((end - 2 * SECOND).abs() < SECOND / 20, "it ended at {end}");
         assert_eq!(player.buffered(), [[0, end]]);
+    }
+
+    #[test]
+    fn films_that_are_heard_end() {
+        // Sound cards take as much at once as they like.
+        for count in [441, 479, 480, 512, 1023] {
+            let (player, news) = player(VP9);
+            player.set_audible(true);
+            player.set_rate(4.0);
+            player.play();
+            let step = Duration::from_secs_f64(count as f64 / f64::from(RATE));
+            let (start, mut at) = (Instant::now(), Instant::now());
+            while !news.try_iter().any(|news| news == News::Ended) {
+                assert!(start.elapsed() < Duration::from_secs(20), "{count}: {}", player.position());
+                player.sound().mix_into(&mut vec![[0.0; 2]; count], at);
+                at += step;
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            }
+            assert_eq!(Some(player.position()), player.buffered().last().map(|[_, end]| *end));
+        }
     }
 
     #[test]
