@@ -5,6 +5,7 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
+use crate::align::own_ends;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
@@ -115,9 +116,10 @@ fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
     let flex = &style.flex;
     let (row, column) = (!flex.column, flex.column);
     let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+    let item_rtl = own_ends(item, style.writing)[usize::from(row)];
     [
-        Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: row && item.rtl },
-        Direction { reversed: wrap_reverse, rtl: column && style.rtl, item_rtl: column && item.rtl },
+        Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: false },
+        Direction { reversed: wrap_reverse, rtl: column && style.rtl, item_rtl },
     ]
 }
 
