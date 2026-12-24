@@ -8,6 +8,7 @@ use crate::{
     prepare, types,
 };
 use hyper::body::Bytes;
+use serde::{Deserialize, Serialize};
 use spook_policy::Space;
 use std::io;
 use std::path::Path;
@@ -28,12 +29,12 @@ pub struct Client {
 }
 
 /// What happens while something loads, in this order.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
     /// The answer has begun. Its body is empty here.
     Start(Box<Response>),
     /// Another piece of the body.
-    Data(Bytes),
+    Data(#[serde(with = "crate::wire::bytes")] Bytes),
     /// Nothing more comes, as that was all or as something went wrong.
     End(Result<(), Error>),
 }
@@ -303,7 +304,7 @@ impl Client {
                     return Err(Error::LocalFileBlocked);
                 }
                 if matches!(request.mode, Mode::Cors | Mode::SameOrigin) {
-                    return Err(Error::CrossOrigin("local files may not read each other"));
+                    return Err(Error::CrossOrigin("local files may not read each other".into()));
                 }
                 let url = request.url.clone();
                 let read = tokio::task::spawn_blocking(move || file::fetch(&url)).await;

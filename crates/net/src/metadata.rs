@@ -2,11 +2,12 @@
 //! <https://w3c.github.io/webappsec-fetch-metadata/>
 
 use crate::{Mode, Request, is_same_site};
+use serde::{Deserialize, Serialize};
 use spook_policy::{Destination, is_trustworthy};
 use url::Url;
 
 /// How far a request goes from who asks, counting everything on the way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Distance {
     #[default]
     SameOrigin,

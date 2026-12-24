@@ -134,7 +134,7 @@ pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
         _ => false,
     };
     if is_wrong {
-        return Err(Error::Blocked("the server says that this is something else"));
+        return Err(Error::Blocked("the server says that this is something else".into()));
     }
     if response.kind != ResponseKind::Opaque || request.destination == Destination::Report {
         return Ok(());
@@ -144,7 +144,7 @@ pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
         && (is_file(&kind)
             || (is_certain && (is_private(&kind) || kind == "text/plain"))
             || is_data(&response.body));
-    if is_hidden { Err(Error::Blocked("the content is not for other origins")) } else { Ok(()) }
+    if is_hidden { Err(Error::Blocked("the content is not for other origins".into())) } else { Ok(()) }
 }
 
 #[cfg(test)]

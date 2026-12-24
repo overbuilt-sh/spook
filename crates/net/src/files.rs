@@ -1,9 +1,10 @@
 //! What is saved as a file instead of shown.
 
 use crate::{Response, is_javascript};
+use serde::{Deserialize, Serialize};
 
 /// Which answers to a request are files to save.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Files {
     #[default]
     Never,

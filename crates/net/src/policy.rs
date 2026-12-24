@@ -58,7 +58,7 @@ fn has_bad_port(url: &Url) -> bool {
 /// address. This is asked again after every redirect.
 pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> Result<(), Error> {
     if has_bad_port(&request.url) {
-        return Err(Error::Blocked("this port is for something else than the web"));
+        return Err(Error::Blocked("this port is for something else than the web".into()));
     }
     let is_navigation = request.mode == Mode::Navigate;
     let destination = request.destination;
@@ -68,10 +68,10 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
         policies.report_load(&load(request, first_url, was_redirected));
         policies.upgrade(&mut request.url, destination, request.is_from_set);
         if !policies.allows_load(&load(request, first_url, was_redirected)) {
-            return Err(Error::Blocked("the page does not allow itself to load this"));
+            return Err(Error::Blocked("the page does not allow itself to load this".into()));
         }
         if destination != Destination::Report && policies.is_mixed(&request.url) {
-            return Err(Error::Blocked("an encrypted page may not load this without encryption"));
+            return Err(Error::Blocked("an encrypted page may not load this without encryption".into()));
         }
     }
     let Some(policies) = &request.policies else { return Ok(()) };
@@ -79,13 +79,13 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
     if !integrity::is_certain(&request.url, &request.integrity, with_cors)
         && !policies.allows_unchecked(first_url, destination)
     {
-        return Err(Error::Blocked("the page only loads this with a hash"));
+        return Err(Error::Blocked("the page only loads this with a hash".into()));
     }
     if is_navigation && (request.is_form || policies.upgrades_pages(&request.url)) {
         policies.upgrade(&mut request.url, destination, false);
     }
     if request.is_form && !policies.allows_form(first_url, &request.url, was_redirected) {
-        return Err(Error::Blocked("the page does not allow itself to send forms there"));
+        return Err(Error::Blocked("the page does not allow itself to send forms there".into()));
     }
     Ok(())
 }
@@ -101,11 +101,11 @@ pub fn check_made(request: &Request, first_url: &Url, response: &Response) -> Re
     policies.report_load(&load);
     if !policies.allows_load(&load) {
         return Err(Error::Blocked(
-            "the page does not allow itself to load what the service worker answered",
+            "the page does not allow itself to load what the service worker answered".into(),
         ));
     }
     if policies.is_mixed(&response.url) {
-        return Err(Error::Blocked("an encrypted page may not use what came without encryption"));
+        return Err(Error::Blocked("an encrypted page may not use what came without encryption".into()));
     }
     Ok(())
 }
@@ -191,7 +191,7 @@ pub fn check_resource(
     if judge.allows_resource(&resource) {
         Ok(())
     } else {
-        Err(Error::Blocked("the server does not allow this page to use this"))
+        Err(Error::Blocked("the server does not allow this page to use this".into()))
     }
 }
 
@@ -262,12 +262,12 @@ pub fn check(request: &Request, response: &Response) -> Result<(), Error> {
     }
     // Whether it fits would tell something about what is hidden.
     if matches!(response.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect) {
-        return Err(Error::Blocked("what another origin does not share cannot be checked"));
+        return Err(Error::Blocked("what another origin does not share cannot be checked".into()));
     }
     if integrity::fits(&request.integrity, &response.body) {
         Ok(())
     } else {
-        Err(Error::Blocked("the content is not what the page expects"))
+        Err(Error::Blocked("the content is not what the page expects".into()))
     }
 }
 

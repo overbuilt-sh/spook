@@ -49,7 +49,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             request.way.distance = request.way.distance.max(Distance::between(client, url));
         }
         if is_foreign && request.mode == Mode::SameOrigin {
-            return Err(Error::CrossOrigin("this may only be loaded from the page's own origin"));
+            return Err(Error::CrossOrigin("this may only be loaded from the page's own origin".into()));
         }
         let asked_worker = Instant::now();
         let mut asked = match &request.controller {
@@ -59,7 +59,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
         if is_foreign && request.mode == Mode::NoCors && request.redirect != Redirect::Follow {
-            return Err(Error::CrossOrigin("a page may not know that another origin redirects"));
+            return Err(Error::CrossOrigin("a page may not know that another origin redirects".into()));
         }
         let with_credentials = match request.credentials {
             Credentials::Omit => false,
@@ -268,7 +268,7 @@ fn redirect(
         && (is_foreign || !is_same)
         && !(target.username().is_empty() && target.password().is_none())
     {
-        return Err(Error::CrossOrigin("a redirect may not contain a password"));
+        return Err(Error::CrossOrigin("a redirect may not contain a password".into()));
     }
     if leaves && is_foreign && origin.is_some() {
         *origin = Some("null".to_owned());

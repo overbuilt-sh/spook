@@ -78,25 +78,25 @@ pub fn preflight(request: &Request) -> Request {
 pub fn allows(request: &Request, origin: &str, response: &Response) -> Result<(), Error> {
     check(request, origin, response)?;
     if !response.is_ok() {
-        return Err(Error::CrossOrigin("the other origin did not answer the preflight request"));
+        return Err(Error::CrossOrigin("the other origin did not answer the preflight request".into()));
     }
     let names = ["access-control-allow-methods", "access-control-allow-headers"];
     if !names.iter().all(|name| list(response, name).iter().all(|item| is_token(item))) {
-        return Err(Error::CrossOrigin("the answer to the preflight request is not valid"));
+        return Err(Error::CrossOrigin("the answer to the preflight request is not valid".into()));
     }
     let any =
         |items: &[String]| request.credentials != Credentials::Include && items.iter().any(|i| i == "*");
     let methods = list(response, "access-control-allow-methods");
     let method = &request.method;
     if !matches!(method.as_str(), "GET" | "HEAD" | "POST") && !methods.contains(method) && !any(&methods) {
-        return Err(Error::CrossOrigin("the other origin does not allow this method"));
+        return Err(Error::CrossOrigin("the other origin does not allow this method".into()));
     }
     let headers = list(response, "access-control-allow-headers");
     let is_allowed = |name: &String| {
         headers.iter().any(|h| h.eq_ignore_ascii_case(name)) || (name != "authorization" && any(&headers))
     };
     if !unusual_headers(request).iter().all(is_allowed) {
-        return Err(Error::CrossOrigin("the other origin does not allow these headers"));
+        return Err(Error::CrossOrigin("the other origin does not allow these headers".into()));
     }
     Ok(())
 }
@@ -177,7 +177,7 @@ pub fn check(request: &Request, origin: &str, response: &Response) -> Result<(),
         return Ok(());
     }
     if allowed != origin || (with_credentials && get("access-control-allow-credentials") != "true") {
-        return Err(Error::CrossOrigin("the other origin does not allow reading this"));
+        return Err(Error::CrossOrigin("the other origin does not allow reading this".into()));
     }
     Ok(())
 }

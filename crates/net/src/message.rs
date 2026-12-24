@@ -3,7 +3,9 @@
 use crate::MimeType;
 use crate::metadata::Distance;
 use crate::server_timing::{self, Metric};
+use crate::wire::{count, moment, moment_or_none, names};
 use crate::{Control, Files, Place};
+use serde::{Deserialize, Serialize};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
 use std::io::Read;
@@ -12,8 +14,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use url::Url;
 
+/// One of the names that [`names`] knows.
+pub type Name = &'static str;
+
 /// <https://fetch.spec.whatwg.org/#concept-request-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     #[default]
     NoCors,
@@ -34,7 +39,7 @@ impl Mode {
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Credentials {
     Omit,
     SameOrigin,
@@ -43,7 +48,7 @@ pub enum Credentials {
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-redirect-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Redirect {
     #[default]
     Follow,
@@ -53,7 +58,7 @@ pub enum Redirect {
 
 /// What to do with answers from before:
 /// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheMode {
     /// Use them as long as they are fresh.
     #[default]
@@ -72,7 +77,7 @@ pub enum CacheMode {
 
 /// What a page says about how much it needs something:
 /// <https://fetch.spec.whatwg.org/#request-priority>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Priority {
     High,
     Low,
@@ -92,7 +97,7 @@ impl Priority {
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request>
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
     pub url: Url,
     pub method: String,
@@ -108,6 +113,9 @@ pub struct Request {
     /// Whether this goes to where the user was already.
     pub revisit: Revisit,
     /// Who may answer this instead of a server.
+    ///
+    /// This does not go to other processes, which hear of it separately.
+    #[serde(skip)]
     pub controller: Control,
     /// What happened to it before a service worker passed it on.
     pub way: Way,
@@ -123,7 +131,8 @@ pub struct Request {
     pub referrer_policy: ReferrerPolicy,
     pub destination: Destination,
     /// What asks for it, as pages are told. Without it, the destination says.
-    pub initiator: &'static str,
+    #[serde(with = "names")]
+    pub initiator: Name,
     /// Of the element that asks for this.
     pub nonce: String,
     /// Hashes of what the answer has to be.
@@ -198,7 +207,7 @@ impl Request {
 }
 
 /// Whether a navigation goes to a page that was there before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Revisit {
     #[default]
     No,
@@ -209,7 +218,7 @@ pub enum Revisit {
 
 /// How much a page may know about a response:
 /// <https://fetch.spec.whatwg.org/#concept-response-type>
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResponseKind {
     #[default]
     Basic,
@@ -222,7 +231,7 @@ pub enum ResponseKind {
 
 /// What a request has behind it. Servers are told, and it counts for cookies, even
 /// if a service worker passes the request on as if it was its own.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Way {
     /// Whether a service worker passed it on, just as it was.
     pub is_passed: bool,
@@ -236,40 +245,51 @@ pub struct Way {
 }
 
 /// How a request was routed: <https://w3c.github.io/ServiceWorker/#get-router-source>
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Routed {
     /// What the route says, or nothing if there is none for the request.
-    pub matched: &'static str,
+    #[serde(with = "names")]
+    pub matched: Name,
     /// Where the answer came from.
-    pub used: &'static str,
+    #[serde(with = "names")]
+    pub used: Name,
+    #[serde(with = "moment")]
     pub began: Instant,
     /// When a cache was asked.
+    #[serde(with = "moment_or_none")]
     pub looked_up: Option<Instant>,
 }
 
 /// When a server was asked and began to answer, if one was.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Times {
     /// When the last redirect was over.
+    #[serde(with = "moment_or_none")]
     pub redirected: Option<Instant>,
     /// When a service worker was asked, if there was one.
+    #[serde(with = "moment_or_none")]
     pub worker: Option<Instant>,
     /// How the routes of that worker were used, if it has any.
     pub routed: Option<Routed>,
+    #[serde(with = "moment_or_none")]
     pub asked: Option<Instant>,
     /// When the server said something before its answer.
+    #[serde(with = "moment_or_none")]
     pub hinted: Option<Instant>,
+    #[serde(with = "moment_or_none")]
     pub answered: Option<Instant>,
     /// Whether the page may know any of this:
     /// <https://fetch.spec.whatwg.org/#concept-tao-check>
     pub is_open: bool,
     /// Which protocol the server spoke, by its name in ALPN.
-    pub protocol: &'static str,
+    #[serde(with = "names")]
+    pub protocol: Name,
     /// Whether this was known from before.
     pub is_cached: bool,
     /// Whether the server said that what was known is still right.
     pub is_renewed: bool,
     /// How many bytes of the body arrived by now, which may be compressed.
+    #[serde(with = "count")]
     pub arrived: Option<Arc<AtomicUsize>>,
     /// How the body was compressed, by name.
     pub encoding: String,
@@ -280,18 +300,21 @@ pub struct Times {
 }
 
 /// Something that was loaded for a page, whether it worked or not.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Load {
     pub url: Url,
-    pub initiator: &'static str,
+    #[serde(with = "names")]
+    pub initiator: Name,
+    #[serde(with = "moment")]
     pub started: Instant,
+    #[serde(with = "moment")]
     pub ended: Instant,
     /// Whether it is for something that does not belong to the page.
     pub is_shared: bool,
     pub response: Option<Loaded>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Loaded {
     pub status: u16,
     pub kind: ResponseKind,
@@ -399,7 +422,7 @@ impl fmt::Debug for Rest {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Response {
     pub url: Url,
     pub redirected: bool,
@@ -418,6 +441,9 @@ pub struct Response {
     /// Whether the server answered without knowing who asks.
     pub is_anonymous: bool,
     /// The body, if this is a file that the request left to be read later.
+    ///
+    /// This does not go to other processes, which get it piece by piece.
+    #[serde(skip)]
     pub rest: Option<Rest>,
 }
 
