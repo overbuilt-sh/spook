@@ -8,5 +8,6 @@ pub mod geometry;
 pub mod media;
 pub mod observers;
 pub mod sheets;
+pub mod typed;
 pub mod view;
 pub mod visual_viewport;

@@ -13,6 +13,7 @@ pub mod hash;
 mod selectors;
 mod source_set;
 mod syntax;
+pub mod typed;
 mod values;
 
 pub use cascade::{
@@ -34,6 +35,11 @@ pub use selectors::{
 pub use source_set::{SourceChoice, choose_source};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
+};
+pub use typed::{
+    Base, MathExpr, NumericType, TransformExpr, UnparsedPart, canonical, convert, number_text,
+    numeric_from_tokens, parse_numeric_text, parse_transform_list, parse_unparsed, single_ident,
+    split_value_list, valid_unit,
 };
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,

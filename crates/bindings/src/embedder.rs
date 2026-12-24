@@ -914,6 +914,11 @@ pub trait Embedder {
     /// The computed or used value of a property, serialized.
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
 
+    /// The computed value of a property, without resolving it against layout.
+    fn computed_style_text(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        self.computed_value(node, pseudo, property)
+    }
+
     /// The value of a property without what animates that element, or what a
     /// value for it would become. `None` if it has no such value.
     fn unanimated_value(&self, _node: NodeId, _property: &str, _value: Option<&str>) -> Option<String> {
