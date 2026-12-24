@@ -279,6 +279,8 @@ const MAIN: &[&Interface] = &[
     &html::location::LOCATION,
     &html::history::HISTORY,
     &html::navigator::NAVIGATOR,
+    &html::plugins::PLUGIN_ARRAY,
+    &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
     &caches::CACHE,
     &caches::CACHE_STORAGE,

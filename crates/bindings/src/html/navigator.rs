@@ -51,7 +51,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Method("sendBeacon", 1, crate::fetch::send_beacon),
     ])
-    .mixins(&[EVERYWHERE]);
+    .mixins(&[EVERYWHERE, super::plugins::OF_NAVIGATOR]);
 
 fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())

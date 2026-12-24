@@ -42,6 +42,7 @@ pub mod overlays;
 pub mod parsing;
 pub mod permission_status;
 pub mod permissions;
+pub mod plugins;
 pub mod policy;
 pub mod reflect;
 pub mod refresh;
