@@ -17,15 +17,64 @@
 //! that certificate authority is trusted, as in `benchmarks/`.
 
 use spook_engine::{Page, Url, parse_address};
+use std::alloc::{GlobalAlloc, Layout};
 use std::error::Error;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const SIZE: [u32; 2] = [1280, 800];
+const SIZE: [u32; 2] = [1280, 900];
 /// Pages with deep trees need more than the main thread has.
 const STACK: usize = 256 << 20;
 
-fn main() {
-    let run = || run().map_err(|error| error.to_string());
+/// Bytes that the program has asked for and not freed, if `COUNTS`.
+pub static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+/// Counts what is in use, the same way for every allocator.
+pub struct Counted<A>(pub A);
+
+#[allow(unsafe_code)]
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Counted<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE.fetch_add(layout.size() as isize, Relaxed);
+        unsafe { self.0.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        LIVE.fetch_add(layout.size() as isize, Relaxed);
+        unsafe { self.0.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as isize, Relaxed);
+        unsafe { self.0.dealloc(at, layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        LIVE.fetch_add(size as isize - layout.size() as isize, Relaxed);
+        unsafe { self.0.realloc(at, layout, size) }
+    }
+}
+
+/// Memory of the process in MB, now and at most: the footprint on macOS, which
+/// is what Activity Monitor shows, and private memory on Linux.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn held() -> [f64; 2] {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let pid = std::process::id() as i32;
+    let to = (&raw mut info).cast::<libc::rusage_info_t>();
+    assert_eq!(unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, to) }, 0);
+    [info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint].map(|bytes| bytes as f64 / 1048576.0)
+}
+
+#[cfg(target_os = "linux")]
+fn held() -> [f64; 2] {
+    [("smaps_rollup", "Pss_Anon:"), ("status", "VmHWM:")].map(|(file, name)| {
+        let text = std::fs::read_to_string(format!("/proc/self/{file}")).unwrap_or_default();
+        let line = text.lines().find(|line| line.starts_with(name));
+        line.and_then(|line| line.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
+    })
+}
+
+pub fn main(relief: fn()) {
+    let run = move || run(relief).map_err(|error| error.to_string());
     let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run);
     match thread.map(|thread| thread.join()) {
         Ok(Ok(Ok(()))) => {}
@@ -43,11 +92,11 @@ struct Tabs {
     start: Instant,
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+fn run(relief: fn()) -> Result<(), Box<dyn Error>> {
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
     }
-    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "run", "close", "stop"];
+    let names = ["again", "reload", "visit", "back", "tabs", "idle", "tidy", "run", "close", "stop", "rest", "relief", "until"];
     let (steps, addresses): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|arg| names.contains(&arg.split('=').next().unwrap_or_default()));
     let addresses: Option<Vec<Url>> = addresses.iter().map(|text| parse_address(text)).collect();
@@ -61,6 +110,18 @@ fn run() -> Result<(), Box<dyn Error>> {
         let (kind, value) = step.split_once('=').unwrap_or((step, "1"));
         if kind == "run" {
             println!("{:?}", page.as_mut().map(|page| page.evaluate(value)));
+            continue;
+        }
+        if kind == "until" {
+            let page = page.as_mut().ok_or("there is no page")?;
+            let end = Instant::now() + Duration::from_secs(1500);
+            let mut result = String::new();
+            while Instant::now() < end && matches!(result.as_str(), "" | "undefined" | "null") {
+                page.run_until(Duration::from_secs(1), &mut |_| false);
+                draw(page);
+                result = page.evaluate(value).unwrap_or_else(|error| format!("error: {error}"));
+            }
+            tabs.tell("until", &result);
             continue;
         }
         let count: usize = value.parse()?;
@@ -95,6 +156,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                     page.tidy_up();
                     tabs.tell("tidy", &format!("took {:.0} ms", start.elapsed().as_secs_f64() * 1e3));
                 }
+            }
+            // Nothing runs, as in a browser that nobody uses.
+            "rest" => {
+                std::thread::sleep(Duration::from_secs(count as u64));
+                tabs.tell("rest", value);
+            }
+            "relief" => {
+                let start = Instant::now();
+                relief();
+                tabs.tell("relief", &format!("took {:.1} ms", start.elapsed().as_secs_f64() * 1e3));
             }
             "close" => {
                 page = None;
@@ -142,17 +213,13 @@ impl Tabs {
     }
 
     fn tell(&self, step: &str, more: &str) {
-        let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
-        let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let of = |text: &str, name: &str| -> f64 {
-            let line = text.lines().find(|line| line.starts_with(name));
-            line.and_then(|line| line.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
-        };
+        let [now, most] = held();
         println!(
-            "{:7.1} s {:7.1} MB of its own, {:7.1} at most  {step} {more}",
+            "{:7.1} s {:7.1} MB held {:7.1} in use {:7.1} at most  {step} {more}",
             self.start.elapsed().as_secs_f64(),
-            of(&status, "Pss_Anon:"),
-            of(&peak, "VmHWM:"),
+            now,
+            LIVE.load(Relaxed) as f64 / 1048576.0,
+            most,
         );
     }
 }
