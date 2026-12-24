@@ -6,6 +6,7 @@ use crate::corners::fit_corners;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
+use crate::values::border_image::{BorderImagePart, BorderImageStyle};
 use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
@@ -177,6 +178,7 @@ pub struct ComputedStyle {
     pub object_fit: ObjectFit,
     /// `None` is the center.
     pub object_position: Option<Rc<[LengthPercentage; 2]>>,
+    pub border_image: Option<Rc<BorderImageStyle>>,
     /// From the topmost to the lowest.
     pub shadows: Option<Rc<[Shadow]>>,
     pub outline: Option<Rc<Outline>>,
@@ -393,6 +395,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
             object_position: None,
+            border_image: None,
             shadows: None,
             outline: None,
             transform: None,
@@ -1560,6 +1563,11 @@ impl ComputedStyle {
                 }
             }
             (Longhand::ObjectFit, Value::ObjectFit(fit)) => self.object_fit = *fit,
+            (Longhand::BorderImage(_), Value::BorderImage(value)) => {
+                let color = self.color;
+                Rc::make_mut(self.border_image.get_or_insert_default())
+                    .set(value, color, &|l| context.length(l, font_size));
+            }
             (Longhand::ObjectPosition, Value::ObjectPosition(at)) => {
                 self.object_position = Some(at.each_ref().map(|l| context.length(l, font_size)).into());
             }
@@ -1986,6 +1994,15 @@ impl ComputedStyle {
                 Rc::make_mut(self.motion.get_or_insert_default()).set(part, &values);
             }
             Longhand::ObjectFit => self.object_fit = from.object_fit,
+            Longhand::BorderImage(BorderImagePart::All) => self.border_image.clone_from(&from.border_image),
+            Longhand::BorderImage(part) => match &from.border_image {
+                Some(image) => Rc::make_mut(self.border_image.get_or_insert_default()).copy(part, image),
+                None => {
+                    if let Some(own) = &mut self.border_image {
+                        Rc::make_mut(own).copy(part, &BorderImageStyle::default());
+                    }
+                }
+            },
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
             Longhand::BoxShadow => self.shadows = from.shadows.clone(),
             Longhand::TextShadow => self.text_shadows = from.text_shadows.clone(),

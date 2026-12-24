@@ -24,6 +24,7 @@ mod ahead;
 mod anchor;
 mod backgrounds;
 mod bars;
+mod border_images;
 mod controls;
 mod downloads;
 mod find;
