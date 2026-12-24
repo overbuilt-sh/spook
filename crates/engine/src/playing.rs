@@ -180,7 +180,7 @@ impl View {
     /// Whether something here went on without the page since its last frame.
     pub fn is_behind(&self) -> bool {
         let plays = self.playing.borrow().0.values().any(|play| play.known.is_some());
-        plays && self.motion.last().0.elapsed() > FRAME
+        (plays || self.motion.waits.get()) && self.motion.last().0.elapsed() > FRAME
             || self.children().iter().any(|child| child.is_behind())
     }
 }
@@ -264,6 +264,34 @@ mod tests {
             // Whatever else wakes the page has it look at the time.
             assert!(count[Stage::Style as usize] < 4, "{html}: {count:?}");
             assert_eq!(scene.tracks.len(), usize::from(is_seen), "{html}");
+        }
+    }
+
+    /// Such a border turns only for those who know what `--angle` is.
+    #[test]
+    fn what_only_jumps_wakes_the_page_for_that() {
+        let mut page = open(
+            "<style>@keyframes turn { to { --angle: 90deg } }
+                #t { width: 20px; animation: turn 2s linear infinite;
+                    background: conic-gradient(from var(--angle, 0deg), red, blue) }</style>
+            <script></script><div id=t></div>",
+        );
+        let angle = |page: &mut Page| {
+            page.catch_up();
+            let script =
+                "[t.getAnimations()[0].currentTime % 2000, getComputedStyle(t).getPropertyValue('--angle')]";
+            let text = page.evaluate(&format!("{script}.join(' ')")).unwrap();
+            let (time, angle) = text.split_once(' ').unwrap();
+            (time.parse::<f64>().unwrap(), angle.trim() == "90deg")
+        };
+        let (_, count) = show(&mut page, 5000);
+        // Twice for a round, and once a second to look ahead.
+        assert!(count[Stage::Style as usize] < 12, "{count:?}");
+        assert!((1..=4).contains(&count[Stage::Paint as usize]), "{count:?}");
+        for _ in 0..5 {
+            let (time, is_there) = angle(&mut page);
+            assert_eq!(is_there, time >= 1000.0, "{time}");
+            show(&mut page, 430);
         }
     }
 

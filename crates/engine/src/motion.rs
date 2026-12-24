@@ -16,12 +16,15 @@ pub struct Motion {
     /// Whether what is worked out ahead goes on without the page, and scripts
     /// hear of iterations then.
     pub is_played: Cell<Option<bool>>,
+    /// Whether something waits for its next jump, so that time may have gone on
+    /// since the last frame.
+    pub waits: Cell<bool>,
 }
 
 impl Default for Motion {
     fn default() -> Self {
         let last = Cell::new((Instant::now(), 0.0));
-        Self { animations: RefCell::default(), last, is_played: Cell::default() }
+        Self { animations: RefCell::default(), last, is_played: Cell::default(), waits: Cell::default() }
     }
 }
 
@@ -52,6 +55,7 @@ impl Motion {
     pub fn next_frame(&self, watch: &dyn Fn(&Animation) -> Watch) -> Option<Instant> {
         // Whoever only asks now and then needs to hear of everything.
         let has_listeners = self.is_played.get().unwrap_or(true);
+        self.waits.set(false);
         let next = self.animations.borrow().next_change(has_listeners, watch)?;
         let (last, time) = self.last.get();
         // Nothing waits for years, and scripts may have led to no number at all.
