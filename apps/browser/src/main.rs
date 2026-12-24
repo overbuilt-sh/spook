@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod store;
 mod tabs;
+mod trace;
 mod ui;
 
 use app::{App, Wake};
