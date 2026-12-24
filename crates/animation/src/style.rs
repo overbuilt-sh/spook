@@ -33,6 +33,7 @@ fn scroll_timeline(
     motion: &MotionStyle,
     index: usize,
     timeline: &Timeline<LengthPercentage>,
+    named: &dyn Fn(&str) -> Option<ScrollSource>,
 ) -> Option<ScrollTimeline> {
     let source = match timeline {
         Timeline::Scroll { scroller, axis } => {
@@ -44,6 +45,7 @@ fn scroll_timeline(
             start: view.start.clone(),
             end: view.end.clone(),
         },
+        Timeline::Named(name) => named(name)?,
         _ => return None,
     };
     Some(ScrollTimeline {
@@ -155,6 +157,7 @@ impl Animations {
         after: Option<&Rc<ComputedStyle>>,
         is_hidden: bool,
         find: Find,
+        named: &dyn Fn(&str) -> Option<ScrollSource>,
     ) {
         let is_boxless = is_hidden || after.is_none_or(|style| style.display == Display::None);
         let find = |name: &str| {
@@ -165,7 +168,7 @@ impl Animations {
             };
             find(name).filter(|frames| !is_boxless || !is_hidden && shows(frames))
         };
-        self.restyle_one((node, None), before, after, is_boxless, &find);
+        self.restyle_one((node, None), before, after, is_boxless, &find, named);
         let is_item = after.is_some_and(|style| style.display == Display::ListItem);
         for part in PARTS {
             let of = |style: Option<&Rc<ComputedStyle>>| {
@@ -179,7 +182,14 @@ impl Animations {
                     _ => false,
                 };
                 let is_boxless = is_boxless || after.as_ref().is_none_or(has_none);
-                self.restyle_one((node, Some(part)), before.as_ref(), after.as_ref(), is_boxless, &find);
+                self.restyle_one(
+                    (node, Some(part)),
+                    before.as_ref(),
+                    after.as_ref(),
+                    is_boxless,
+                    &find,
+                    named,
+                );
             }
         }
     }
@@ -221,19 +231,27 @@ impl Animations {
         after: Option<&Rc<ComputedStyle>>,
         is_boxless: bool,
         find: Find,
+        named: &dyn Fn(&str) -> Option<ScrollSource>,
     ) {
         let Some(after) = after else { return self.end_all(target) };
         let none = MotionStyle::default();
         let motion = after.motion.as_deref().unwrap_or(&none);
         let mut styled = self.styled.remove(&target).unwrap_or_default();
-        self.restyle_animations(target, &mut styled, motion, find);
+        self.restyle_animations(target, &mut styled, motion, find, named);
         self.restyle_transitions(target, &mut styled, motion, before, after, is_boxless);
         if !styled.animations.is_empty() || !styled.transitions.is_empty() {
             self.styled.insert(target, styled);
         }
     }
 
-    fn restyle_animations(&mut self, target: Target, styled: &mut Styled, motion: &MotionStyle, find: Find) {
+    fn restyle_animations(
+        &mut self,
+        target: Target,
+        styled: &mut Styled,
+        motion: &MotionStyle,
+        find: Find,
+        named: &dyn Fn(&str) -> Option<ScrollSource>,
+    ) {
         let names = &motion.names;
         if names.iter().flatten().next().is_none() && styled.animations.is_empty() {
             return;
@@ -257,9 +275,8 @@ impl Animations {
             let content = Content::Keyframes { frames, easing, composite, accumulates: false };
             let is_paused = cycled(&motion.paused, index).unwrap_or(false);
             let timeline = cycled(&motion.timelines, index).unwrap_or(Timeline::Auto);
-            let scroll = scroll_timeline(target, motion, index, &timeline);
-            let has_timeline =
-                matches!(timeline, Timeline::Auto | Timeline::Scroll { .. } | Timeline::View(_));
+            let scroll = scroll_timeline(target, motion, index, &timeline, named);
+            let has_timeline = matches!(timeline, Timeline::Auto) || scroll.is_some();
             let handle = if let Some(handle) = known {
                 self.change(&handle, |animation, now| {
                     animation.index = index;

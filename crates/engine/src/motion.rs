@@ -1,7 +1,9 @@
 //! Animations and transitions of a document, and when they go on.
 
-use spook_animation::{Animation, Animations, Event, ScrollState, ScrollTimeline, Watch};
-use spook_css::{Changes, ComputedStyle, Display, StyleInput, Styles};
+use spook_animation::{Animation, Animations, Event, ScrollSource, ScrollState, ScrollTimeline, Watch};
+use spook_css::motion::cycled;
+use spook_css::timeline::{Inset, Scroller, TimelineScope};
+use spook_css::{Changes, ComputedStyle, Display, StyleInput, StyleMap, Styles};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,6 +35,70 @@ impl Default for Motion {
             scrolls: Cell::default(),
         }
     }
+}
+
+/// The timeline an element defines under a name, if any.
+fn definition(owner: NodeId, name: &str, styles: &StyleMap) -> Option<ScrollSource> {
+    let style = styles.get(&owner)?;
+    let motion = style.motion.as_deref()?;
+    let mut found = None;
+    for (index, item) in motion.scroll_names.iter().enumerate() {
+        if item.as_deref() == Some(name) {
+            let axis = cycled(&motion.scroll_axes, index).unwrap_or_default();
+            found = Some(ScrollSource::Scroll { node: owner, scroller: Scroller::SelfBox, axis });
+        }
+    }
+    if found.is_some() {
+        return found;
+    }
+    for (index, item) in motion.view_names.iter().enumerate() {
+        if item.as_deref() == Some(name) {
+            let axis = cycled(&motion.view_axes, index).unwrap_or_default();
+            let [start, end] = cycled(&motion.view_insets, index).unwrap_or([Inset::Auto, Inset::Auto]);
+            found = Some(ScrollSource::View { node: owner, axis, start, end });
+        }
+    }
+    found
+}
+
+fn scopes(owner: NodeId, name: &str, styles: &StyleMap) -> bool {
+    let Some(style) = styles.get(&owner) else { return false };
+    let Some(motion) = style.motion.as_deref() else { return false };
+    match &motion.scope {
+        TimelineScope::All => true,
+        TimelineScope::Names(names) => names.iter().any(|own| &**own == name),
+        TimelineScope::None => false,
+    }
+}
+
+fn named_source(
+    node: NodeId,
+    name: &str,
+    document: &spook_dom::Document,
+    styles: &StyleMap,
+    root: NodeId,
+) -> Option<ScrollSource> {
+    let mut current = Some(node);
+    while let Some(owner) = current {
+        if let Some(source) = definition(owner, name, styles) {
+            return Some(source);
+        }
+        if scopes(owner, name, styles) || owner == root {
+            let mut found = None;
+            let mut stack: Vec<NodeId> = document.flat_children(owner).collect();
+            stack.reverse();
+            while let Some(descendant) = stack.pop() {
+                if let Some(source) = definition(descendant, name, styles) {
+                    found = Some(source);
+                }
+                let children: Vec<NodeId> = document.flat_children(descendant).collect();
+                stack.extend(children.into_iter().rev());
+            }
+            return found;
+        }
+        current = document.flat_parent(owner);
+    }
+    None
 }
 
 impl Motion {
@@ -129,7 +195,8 @@ impl Motion {
             // What was not there before can still change from something.
             let is_new = before.is_none_or(|before| is_none(before)) && !is_none(after) && !is_hidden;
             let start = if is_new { styles.starting(input, node) } else { None };
-            animations.restyle(node, start.as_ref().or(before), Some(after), is_hidden, &find);
+            let named = |name: &str| named_source(node, name, document, styles.map(), input.root);
+            animations.restyle(node, start.as_ref().or(before), Some(after), is_hidden, &find, &named);
         };
         for moving in moving {
             restyle(moving.node, moving.before.as_ref(), &moving.after);

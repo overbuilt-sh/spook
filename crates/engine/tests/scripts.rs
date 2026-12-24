@@ -1251,6 +1251,37 @@ fn view_timelines_follow_boxes_through_the_scrollport() {
     assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("1"));
 }
 
+#[test]
+fn named_timelines_are_found_and_scoped() {
+    const PAGE: &str = "<style>html, body { margin: 0 }
+        #sc { width: 100px; height: 100px; overflow: scroll; scroll-timeline: --t block }
+        #content { height: 300px }
+        #t { width: 10px; height: 10px; background: red;
+             animation: fade 10s linear both; animation-timeline: --t }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style>
+        <div id=sc><div id=content><div id=t></div></div></div>";
+    let url = serve(&[("/", HTML, PAGE)]);
+    let mut page = load(url);
+    page.evaluate("sc.scrollTop = 100").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.5"));
+
+    const SCOPED: &str = "<style>html, body { margin: 0 }
+        #root { timeline-scope: --t }
+        #t { width: 10px; height: 10px; background: red;
+             animation: fade 10s linear both; animation-timeline: --t }
+        #sc { width: 100px; height: 100px; overflow: scroll; scroll-timeline: --t block }
+        #content { height: 300px }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style>
+        <div id=root><div id=t></div>
+        <div id=sc><div id=content></div></div></div>";
+    let url = serve(&[("/", HTML, SCOPED)]);
+    let mut page = load(url);
+    page.evaluate("sc.scrollTop = 100").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("getComputedStyle(t).opacity").as_deref(), Ok("0.5"));
+}
+
 /// Libraries for icons do this because of `<base>`.
 #[test]
 fn icons_are_found_by_the_address_of_the_page() {
