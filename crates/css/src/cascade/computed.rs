@@ -4,6 +4,7 @@ use super::effects::Overlay;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
+use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
@@ -1117,6 +1118,21 @@ impl ComputedStyle {
         let property = declaration.property;
         if property == Longhand::Custom {
             return;
+        }
+        // What is left of these waits for the size of units.
+        if let Value::Unparsed(unparsed) = &declaration.value {
+            let size = if property == Longhand::FontSize { context.parent.font_size } else { self.font_size };
+            let result = |length: &Length| context.length(length, size).resolve(1.0);
+            let mut longhands = Vec::new();
+            if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
+                parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+            }
+            let known = longhands
+                .into_iter()
+                .rev()
+                .find(|d| d.property == property && !matches!(d.value, Value::Unparsed(_)));
+            let value = known.map_or(Value::Unset, |known| known.value);
+            return self.apply(&Declaration { value, ..*declaration }, context);
         }
         let inherited = matches!(
             property,

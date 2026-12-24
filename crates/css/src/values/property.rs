@@ -599,6 +599,22 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         _ => scroll::shorthand(name, cursor)
             .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
+    if parsed.is_none()
+        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
+    {
+        let mut all = Vec::new();
+        if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
+            && tokens != cursor.tokens()
+        {
+            parse_property(name, Cursor::new(&tokens), important, &mut all);
+        }
+        if !all.is_empty() {
+            let unparsed = Rc::new(Unparsed::new(name, cursor));
+            let targets = longhands(name).into_iter().flatten();
+            targets.for_each(|t| push(t, Value::Unparsed(unparsed.clone())));
+        }
+        return;
+    }
     for (property, value) in parsed.into_iter().flatten() {
         push(property, value);
     }
