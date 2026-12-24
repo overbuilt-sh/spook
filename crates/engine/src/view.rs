@@ -1485,9 +1485,9 @@ impl View {
         if self.glides.borrow().is_empty() {
             return;
         }
-        let now = Instant::now();
+        let (now, scale) = (Instant::now(), self.scale.get());
         let places: Vec<_> =
-            self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now))).collect();
+            self.glides.borrow().iter().map(|glide| (glide.node, glide.place(now, scale))).collect();
         for (node, (place, is_there)) in places {
             self.put_at(node, place, false);
             // Boxes can go away, or stop to scroll.
