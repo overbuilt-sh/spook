@@ -11,7 +11,7 @@ use spook_css::{ComputedStyle, FontFamily};
 use spook_dom::Document;
 use spook_graphics::{Bitmap, DisplayList};
 use spook_net::policies::Destination;
-use spook_net::{Error, Mode, Request, Response, Url};
+use spook_net::{Distrust, Error, Mode, Request, Response, Url};
 use spook_text::{FontRequest, TextShaper};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -83,7 +83,7 @@ pub enum FailureKind {
     Closed,
     TimedOut,
     /// Whether this really is the site cannot be known.
-    Insecure,
+    Insecure(Distrust),
     TooLarge,
     /// There is no such file, or it may not be read.
     File,
@@ -111,11 +111,12 @@ impl Failure {
             Error::UnsupportedScheme(_) => FailureKind::Unsupported,
             Error::File(_) => FailureKind::File,
             Error::TooLarge => FailureKind::TooLarge,
+            Error::Insecure(why, _) => FailureKind::Insecure(*why),
             // The libraries below only say these in words.
             _ if has(&["host not found", "resolve", "lookup", "no such host", "dns"]) => {
                 FailureKind::NotFound
             }
-            _ if has(&["certificate", "tls", "handshake"]) => FailureKind::Insecure,
+            _ if has(&["certificate", "tls", "handshake"]) => FailureKind::Insecure(Distrust::Other),
             _ if has(&["timeout", "timed out"]) => FailureKind::TimedOut,
             _ if has(&["refused", "unreachable", "connection failed"]) => FailureKind::Refused,
             _ if has(&["reset", "closed", "aborted", "eof", "broken pipe"]) => FailureKind::Closed,

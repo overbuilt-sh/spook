@@ -77,7 +77,7 @@ impl EventStream {
                         (id, pause) = (parser.last_id, parser.pause);
                     }
                     // Only a network that fails may get better.
-                    Err(Error::Network(_)) => {
+                    Err(Error::Network(_) | Error::Insecure(..)) => {
                         failures += 1;
                         ended(load.failed());
                     }

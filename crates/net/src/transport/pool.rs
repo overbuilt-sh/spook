@@ -444,7 +444,10 @@ impl Pool {
                 // Otherwise those that are open will do.
                 if server.count == 0 {
                     for waiter in server.waiting.drain(..) {
-                        let _ = waiter.sender.send(Err(Error::Network(error.to_string())));
+                        let _ = waiter.sender.send(Err(match &error {
+                            Error::Insecure(why, text) => Error::Insecure(*why, text.clone()),
+                            error => Error::Network(error.to_string()),
+                        }));
                     }
                 }
                 return;

@@ -1,7 +1,7 @@
 //! What the browser itself shows in place of a page.
 
 use super::{Theme, escape, icon, icons};
-use spook_engine::{Failure, FailureKind};
+use spook_engine::{Distrust, Failure, FailureKind};
 
 /// Pages of the browser. The web cannot reach them, as they have no address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,13 +80,7 @@ pub fn failure(theme: Theme, failure: &Failure, is_down: bool) -> String {
             ("The connection was lost", format!("{host} closed the connection before the page was here."))
         }
         FailureKind::TimedOut => ("This takes too long", format!("{host} did not answer in time.")),
-        FailureKind::Insecure => (
-            "This connection is not safe",
-            format!(
-                "Spook could not make sure that this really is {host}. Someone may be pretending to be the \
-                 site, or its certificate is wrong or too old. Nothing was sent."
-            ),
-        ),
+        FailureKind::Insecure(why) => insecure(why, &host),
         FailureKind::TooLarge => {
             ("This is too large", format!("What {host} sent is more than Spook can show."))
         }
@@ -103,6 +97,55 @@ pub fn failure(theme: Theme, failure: &Failure, is_down: bool) -> String {
         FailureKind::Other => ("The page could not be loaded", format!("Something went wrong with {host}.")),
     };
     notice(theme, [title, &text, "Try again", &escape(&failure.detail)], is_down)
+}
+
+/// What it means that a server is not trusted, and what to do about it. There is
+/// no way around it, as nobody can tell from here that it does no harm.
+fn insecure(why: Distrust, host: &str) -> (&'static str, String) {
+    match why {
+        Distrust::Expired => (
+            "The site’s certificate has expired",
+            format!(
+                "{host} has not renewed the certificate that proves who it is, so Spook did not connect. Only the \
+                 site can fix this. If you see this everywhere, check the date and time of this computer."
+            ),
+        ),
+        Distrust::NotYetValid => (
+            "The site’s certificate is not valid yet",
+            format!(
+                "The certificate of {host} is for a later time, so Spook did not connect. The date or time of \
+                 this computer is probably wrong."
+            ),
+        ),
+        Distrust::WrongName => (
+            "This may be another site",
+            format!(
+                "What answered as {host} has a certificate for other names, so Spook did not connect. Check the \
+                 address. In a hotel or café, you may have to sign in to the network first."
+            ),
+        ),
+        Distrust::UnknownIssuer => (
+            "Nobody vouches for this site",
+            format!(
+                "The certificate of {host} is not from anyone that Spook trusts, so it did not connect. The \
+                 site may have made it itself, or someone may be listening in on this network."
+            ),
+        ),
+        Distrust::Revoked => (
+            "The site’s certificate was withdrawn",
+            format!("Whoever vouched for {host} does not anymore, so Spook did not connect."),
+        ),
+        Distrust::OldEncryption => (
+            "The site’s encryption is too old",
+            format!(
+                "{host} only offers ways to encrypt that are not safe anymore, so Spook did not connect."
+            ),
+        ),
+        Distrust::Other => (
+            "This connection is not safe",
+            format!("Spook could not make sure that this really is {host}, so it did not connect."),
+        ),
+    }
 }
 
 /// What is shown after a page broke the engine.

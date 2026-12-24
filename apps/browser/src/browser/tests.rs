@@ -6,7 +6,7 @@ use crate::settings::Appearance;
 use crate::spaces::Color;
 use crate::tabs::Saved;
 use crate::ui::menu::Item;
-use spook_engine::{FailureKind, Place, SiteData, parse_address};
+use spook_engine::{Distrust, Failure, FailureKind, Place, SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -1713,6 +1713,27 @@ fn how_a_page_is_written_shows_in_a_tab() {
     browser.run(Command::ViewSource);
     assert_eq!(browser.tabs.len(), 2);
     assert!(!browser.space.history.borrow().to_text().contains("view-source"));
+}
+
+/// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored picture_failures`
+#[test]
+#[ignore = "writes files for people to look at"]
+fn picture_failures() {
+    let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
+    let mut browser = browser();
+    let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
+    go(&mut browser, welcome, "Hello from Spook");
+    let id = browser.tabs.active().id;
+    for why in [Distrust::Expired, Distrust::WrongName, Distrust::UnknownIssuer] {
+        let failure = Failure {
+            kind: FailureKind::Insecure(why),
+            url: Url::parse("https://shop.example.com/").unwrap(),
+            detail: "invalid peer certificate".to_owned(),
+        };
+        browser.tabs.get_mut(id).unwrap().state.failure = Some(failure);
+        browser.is_stale = true;
+        save(&directory, &mut browser, &format!("failure-{why:?}"), &[(1100.0, 720.0, 1.0)]);
+    }
 }
 
 #[test]
