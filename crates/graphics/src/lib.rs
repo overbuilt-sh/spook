@@ -32,6 +32,6 @@ pub use display_list::{
 };
 pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;
-pub use scene::{Moment, Scene};
+pub use scene::{Moment, Scene, Snapshot};
 pub use stroke::outline as stroke_outline;
 pub use surface::Surface;
