@@ -27,6 +27,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// What the user asked the system for, so that pages are easier to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    pub less_motion: bool,
+    /// Colors that are easier to tell apart.
+    pub more_contrast: bool,
+}
+
 /// The size of the initial containing block, in CSS pixels, and what else
 /// everything in it depends on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,8 +46,7 @@ pub struct Viewport {
     /// Set for printed pages: the size that media queries ask about. The other
     /// one is that of the first page, without its margins.
     pub paper: Option<[f32; 2]>,
-    /// Whether the user asked for less movement.
-    pub less_motion: bool,
+    pub needs: Needs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -277,7 +284,13 @@ fn owner((sheet, owner): &Owned) -> Option<NodeId> {
 
 impl Viewport {
     pub const fn screen(width: f32, height: f32) -> Self {
-        Self { width, height, dark: false, paper: None, less_motion: false }
+        Self {
+            width,
+            height,
+            dark: false,
+            paper: None,
+            needs: Needs { less_motion: false, more_contrast: false },
+        }
     }
 }
 

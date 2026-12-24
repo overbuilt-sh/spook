@@ -5,13 +5,21 @@ pub enum Theme {
     #[default]
     Light,
     Dark,
+    /// With more contrast.
+    SharpLight,
+    SharpDark,
 }
 
 type Color = [u8; 3];
 
 impl Theme {
     pub fn is_dark(self) -> bool {
-        self == Self::Dark
+        matches!(self, Self::Dark | Self::SharpDark)
+    }
+
+    /// The same with more contrast.
+    pub fn sharp(self) -> Self {
+        if self.is_dark() { Self::SharpDark } else { Self::SharpLight }
     }
 
     /// What is around the page.
@@ -25,11 +33,21 @@ impl Theme {
     }
 
     pub fn border(self) -> Color {
-        if self.is_dark() { [0x38, 0x38, 0x3e] } else { [0xe3, 0xe3, 0xe7] }
+        match self {
+            Self::Light => [0xe3, 0xe3, 0xe7],
+            Self::Dark => [0x38, 0x38, 0x3e],
+            Self::SharpLight => [0x6e, 0x6e, 0x76],
+            Self::SharpDark => [0x9a, 0x9a, 0xa4],
+        }
     }
 
     pub fn accent(self) -> Color {
-        if self.is_dark() { [0xa4, 0x8b, 0xff] } else { [0x7c, 0x5c, 0xff] }
+        match self {
+            Self::Light => [0x7c, 0x5c, 0xff],
+            Self::Dark => [0xa4, 0x8b, 0xff],
+            Self::SharpLight => [0x4a, 0x26, 0xd9],
+            Self::SharpDark => [0xc9, 0xba, 0xff],
+        }
     }
 
     pub fn shadow(self) -> f32 {
@@ -48,9 +66,27 @@ impl Theme {
         }
     }
 
+    /// What is different with more contrast: texts have at least 7:1 to what is
+    /// behind them, and lines and the caret 3:1.
+    fn sharper(self) -> &'static str {
+        match self {
+            Self::Light | Self::Dark => "",
+            Self::SharpLight => {
+                "--line:#6e6e76;--text:#000000;--soft:#2c2c30;--dim:#3f3f45;--off:#76767e;--active-line:#55555b;\
+                 --field:#ffffff;--field-hover:#f2f2f5;--accent:#4a26d9;--warn:#6b3a00;--bad:#8f1713;\
+                 --edge:#6e6e76"
+            }
+            Self::SharpDark => {
+                "--line:#9a9aa4;--text:#ffffff;--soft:#e8e8ec;--dim:#d2d2d9;--off:#8c8c96;--active-line:#b9b9c1;\
+                 --field:#1b1b1e;--field-hover:#252529;--accent:#c9baff;--warn:#ffc48f;--bad:#ffb8b2;\
+                 --edge:#9a9aa4"
+            }
+        }
+    }
+
     /// The start of every part.
     pub fn head(self, own: &str) -> String {
-        format!("<style>:root{{{}}}{SHARED}{own}</style>", self.variables())
+        format!("<style>:root{{{};{}}}{SHARED}{own}</style>", self.variables(), self.sharper())
     }
 }
 
@@ -75,9 +111,9 @@ const SHARED: &str = "\
     .mark{background:var(--mark);border-radius:2px}\
     .composing{position:absolute;top:21px;height:1px;background:var(--text)}\
     .caret{position:absolute;top:5px;width:1.5px;height:16px;background:var(--accent)}\
-    .input{display:flex;height:28px;box-sizing:border-box;border:1px solid var(--field);border-radius:8px;\
+    .input{display:flex;height:28px;box-sizing:border-box;border:1px solid var(--edge,var(--field));border-radius:8px;\
            background:var(--field);padding:0 9px;cursor:text}\
-    .input:hover{background:var(--field-hover);border-color:var(--field-hover)}\
+    .input:hover{background:var(--field-hover);border-color:var(--edge,var(--field-hover))}\
     .input.focused{background:var(--pane);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}\
     .button{height:28px;line-height:26px;box-sizing:border-box;padding:0 12px;border-radius:8px;flex:none;\
             border:1px solid var(--line);background:var(--pane);color:var(--text);text-align:center}\

@@ -431,8 +431,8 @@ impl View {
         let (dark, zoom) = style.map_or((false, 1.0), |style| (style.dark, style.whole_zoom()));
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
-        let less_motion = outer.is_some_and(|outer| outer.less_motion);
-        Viewport { width: width / zoom, height: height / zoom, dark, paper, less_motion }
+        let needs = outer.map(|outer| outer.needs).unwrap_or_default();
+        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs }
     }
 
     /// How much larger than its own pixels say an element is.
@@ -1499,7 +1499,7 @@ impl View {
 
     /// Scrolls something bit by bit.
     fn glide_to(&self, node: Option<NodeId>, to: [f32; 2]) -> bool {
-        if self.current_viewport().less_motion {
+        if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
         }
         let Some(range) = self.range_of(node) else { return false };
@@ -2899,9 +2899,9 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn preferences(&self) -> [bool; 3] {
-        let Viewport { dark, less_motion, paper, .. } = self.current_viewport();
-        [dark, less_motion, paper.is_some()]
+    fn preferences(&self) -> [bool; 4] {
+        let Viewport { dark, needs, paper, .. } = self.current_viewport();
+        [dark, needs.less_motion, needs.more_contrast, paper.is_some()]
     }
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {

@@ -14,7 +14,7 @@ use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSDictionary, NSNotification, NSNotificationCenter,
     NSNumber, NSObject, NSObjectProtocol, NSString, NSUserDefaults, ns_string,
 };
-use spook_engine::{Key, Modifiers};
+use spook_engine::{Key, Modifiers, Needs};
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
@@ -151,9 +151,13 @@ pub fn mark_as_foreign(path: &Path) -> std::io::Result<()> {
     if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-/// Whether the user asked for less movement.
-pub fn reduces_motion() -> bool {
-    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+/// What the user asked for in the settings of the system.
+pub fn needs() -> Needs {
+    let workspace = NSWorkspace::sharedWorkspace();
+    Needs {
+        less_motion: workspace.accessibilityDisplayShouldReduceMotion(),
+        more_contrast: workspace.accessibilityDisplayShouldIncreaseContrast(),
+    }
 }
 
 thread_local! {

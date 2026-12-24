@@ -28,7 +28,7 @@ use spook_bindings::{
     Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
     State, World, open, shown, speculation, traversed,
 };
-use spook_css::{MouseCursor, Viewport};
+use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
@@ -344,7 +344,7 @@ impl Page {
         self.set_scale(other.scale);
         self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
-        self.set_less_motion(other.viewport.less_motion);
+        self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
         self.is_awaited = other.is_awaited.clone();
         self.signal.set_host(other.signal.host());
@@ -417,9 +417,9 @@ impl Page {
         self.keys_glide = glide;
     }
 
-    /// Whether the user asked for less movement.
-    pub fn set_less_motion(&mut self, less_motion: bool) {
-        self.set_viewport(Viewport { less_motion, ..self.viewport });
+    /// What the user asked the system for.
+    pub fn set_needs(&mut self, needs: Needs) {
+        self.set_viewport(Viewport { needs, ..self.viewport });
     }
 
     /// Shows scrollbars while something scrolls. Without this there are none.
