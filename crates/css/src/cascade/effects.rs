@@ -43,6 +43,31 @@ pub enum Effect {
     },
 }
 
+impl Effect {
+    /// Which keyframe each property has its value from, if none of them can be
+    /// on the way between two. Nothing changes while this stays the same.
+    pub fn stands(&self) -> Option<Vec<usize>> {
+        let Self::Keyframes { frames, easing, at, is_before, .. } = self else { return None };
+        let mut places: Vec<(&Rc<str>, Vec<Place>)> = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            for declaration in &*frame.declarations {
+                let Value::Custom(name, _) = &declaration.value else { return None };
+                let place = (frame.offset, index);
+                match places.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, places)) => places.push(place),
+                    None => places.push((name, vec![place])),
+                }
+            }
+        }
+        let stand = |(_, mut places): (_, Vec<Place>)| {
+            fill(&mut places);
+            let (ends, at) = way(&places, frames, easing, *at, *is_before);
+            ends[usize::from(at as f32 >= 0.5)].1
+        };
+        Some(places.into_iter().map(stand).collect())
+    }
+}
+
 /// The effects on an element and its pseudo-elements, the strongest last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Effects {
@@ -101,6 +126,43 @@ fn between(places: &[(f64, usize)], at: f64) -> (usize, usize) {
     (from, (from + 1).min(last))
 }
 
+/// The offset of a keyframe, and its number.
+type Place = (f64, usize);
+
+/// Stands for a keyframe that is not there.
+const MISSING: usize = usize::MAX;
+
+/// Adds the start and the end where no keyframe says anything.
+fn fill(places: &mut Vec<Place>) {
+    if places[0].0 > 0.0 {
+        places.insert(0, (0.0, MISSING));
+    }
+    if places.last().is_some_and(|(offset, _)| *offset < 1.0) {
+        places.push((1.0, MISSING));
+    }
+}
+
+/// The two keyframes that a property is between, and how much of the way is
+/// over.
+fn way(
+    places: &[Place],
+    frames: &[Keyframe],
+    usual: &Easing,
+    progress: f64,
+    is_before: bool,
+) -> ([Place; 2], f64) {
+    let (from, to) = between(places, progress);
+    let (start, end) = (places[from].0, places[to].0);
+    let at = if start == end {
+        // Two at the same place, of which one is over.
+        f64::from(u8::from(progress >= end))
+    } else {
+        let own = frames.get(places[from].1).and_then(|frame| frame.easing.as_ref());
+        own.unwrap_or(usual).ease((progress - start) / (end - start), is_before)
+    };
+    ([places[from], places[to]], at)
+}
+
 impl Overlay {
     /// `compute` works out the style with some more declarations at the end.
     pub fn new(
@@ -156,29 +218,15 @@ impl Overlay {
             let mut style = |index: usize| {
                 styles[index].get_or_insert_with(|| compute(&frames[index].declarations).into()).clone()
             };
-            const MISSING: usize = usize::MAX;
             for property in order {
                 let Some(mut places) = places.remove(&property) else { continue };
-                if places[0].0 > 0.0 {
-                    places.insert(0, (0.0, MISSING));
-                }
-                if places.last().is_some_and(|(offset, _)| *offset < 1.0) {
-                    places.push((1.0, MISSING));
-                }
-                let (from, to) = between(&places, progress);
-                let (start, end) = (places[from].0, places[to].0);
-                let at = if start == end {
-                    // Two at the same place, of which one is over.
-                    f64::from(u8::from(progress >= end))
-                } else {
-                    let own = frames.get(places[from].1).and_then(|frame| frame.easing.as_ref());
-                    own.unwrap_or(usual).ease((progress - start) / (end - start), is_before)
-                };
+                fill(&mut places);
+                let (ends, at) = way(&places, frames, usual, progress, is_before);
                 let mut find = |(_, index): (f64, usize)| match frames.get(index) {
                     Some(frame) => End::Frame(style(index), frame.composite.unwrap_or(composite)),
                     None => End::Under,
                 };
-                let ends = [find(places[from]), find(places[to])];
+                let ends = ends.map(&mut find);
                 let last = places.last().copied().filter(|(_, index)| *index != MISSING);
                 let before = last.filter(|_| iterations > 0).map(|(_, index)| (style(index), iterations));
                 layers.push(Layer { property, ends, at: at as f32, before });

@@ -47,6 +47,12 @@ impl View {
             // Whoever looks at it has the page catch up first.
             Some(true) if is_played => Watch::Until(f64::INFINITY),
             Some(true) => Watch::Rarely,
+            _ if is_played => {
+                let now = self.motion.animations.borrow().now();
+                let jump = animation.next_jump(now);
+                self.motion.waits.set(self.motion.waits.get() || jump.is_some());
+                jump.map_or(Watch::Closely, Watch::Until)
+            }
             _ => Watch::Closely,
         }
     }
