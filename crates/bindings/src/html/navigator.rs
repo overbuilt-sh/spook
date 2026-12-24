@@ -49,6 +49,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("permissions", super::permission_status::permissions),
         Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
+        Member::Secure(&Method("getGamepads", 0, super::gamepad::get)),
         Method("sendBeacon", 1, crate::fetch::send_beacon),
     ])
     .mixins(&[EVERYWHERE, super::plugins::OF_NAVIGATOR]);

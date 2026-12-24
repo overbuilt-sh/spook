@@ -18,6 +18,9 @@ web pages with: searches by kind of element, and text markers. We write these co
 
 `deny.toml` enforces this in CI.
 
+On macOS `gilrs` reads game controllers through the system HID interfaces, with a safe Rust API for
+buttons and sticks. Linux uses the kernel joystick interface directly, avoiding a dependency on libudev.
+
 ## Learning from other browsers
 
 Ladybird, Chromium, Firefox and WebKit are open source, and we look at how they solve a problem whenever we are stuck,

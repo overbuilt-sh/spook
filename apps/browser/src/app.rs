@@ -99,6 +99,7 @@ struct Window {
     /// The requesting tab and whether the window was already fullscreen.
     page_fullscreen: Option<(TabId, bool)>,
     pointer_lock: Option<TabId>,
+    gamepads: Option<Box<crate::gamepads::Devices>>,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -212,6 +213,7 @@ impl App {
             is_focused: true,
             page_fullscreen: None,
             pointer_lock: None,
+            gamepads: None,
             gives_up: false,
             told: None,
         };
@@ -920,6 +922,22 @@ impl ApplicationHandler<Wake> for App {
         }
         let mut next = self.save_at;
         for window in &mut self.windows {
+            let tab = window.browser.tabs.active();
+            let wants = tab.state.gamepads && window.is_focused && window.browser.allow_fullscreen();
+            if window.gamepads.as_ref().is_some_and(|devices| !wants || devices.tab != tab.id)
+                && let Some(devices) = window.gamepads.take()
+            {
+                for index in 0..4 {
+                    self.shared.pages.send(Order::Gamepad(devices.tab, index, None));
+                }
+            }
+            if wants {
+                let devices =
+                    window.gamepads.get_or_insert_with(|| Box::new(crate::gamepads::Devices::new(tab.id)));
+                let deadline =
+                    devices.read(|index, pad| self.shared.pages.send(Order::Gamepad(tab.id, index, pad)));
+                next = next.into_iter().chain(deadline).min();
+            }
             if std::mem::take(&mut window.gives_up) {
                 window.browser.compose("", None);
             }

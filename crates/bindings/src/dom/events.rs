@@ -320,6 +320,9 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             (Some(value), Field::Any | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
             (Some(value), Field::Time) => cx.finite(value)?.into(),
+            (Some(value), Field::Required) if name == "gamepad" && !cx.is(value, "Gamepad") => {
+                return cx.type_error("Expected a Gamepad");
+            }
             (Some(value), Field::Object | Field::Required) => match value {
                 Value::Object(_) | Value::Null => value,
                 _ => return cx.type_error(&format!("The option {name} is not an object")),
@@ -367,6 +370,9 @@ fn add_event_listener(cx: &mut Cx) -> JsResult {
     }
     let Some(platform) = cx.platform() else { return Ok(Value::Undefined) };
     // Scrolling must not wait for listeners on the whole page.
+    if matches!(kind.as_str(), "gamepadconnected" | "gamepaddisconnected") && cx.is(cx.this, "Window") {
+        crate::html::gamepad::subscribe(cx);
+    }
     let is_page = cx.is(cx.this, "Window")
         || platform.node.is_some_and(|n| {
             let document = cx.world.document.borrow();

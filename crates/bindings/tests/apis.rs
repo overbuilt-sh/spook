@@ -47,6 +47,24 @@ fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
 }
 
 #[test]
+fn gamepad_buttons_and_disconnect() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(page.eval("navigator.getGamepads().every(p => p === null)"), "true");
+    page.run("let pad; window.addEventListener('gamepadconnected', e => pad = e.gamepad)");
+    let sample = spook_bindings::gamepad::Sample { axes: vec![0.5], buttons: vec![1.0], standard: false };
+    spook_bindings::gamepad::update(&mut page.vm, &world, 0, Some(sample));
+    assert_eq!(
+        page.eval(
+            "pad === navigator.getGamepads()[0] && pad.buttons[0].pressed && Object.isFrozen(pad.axes)"
+        ),
+        "true"
+    );
+    spook_bindings::gamepad::update(&mut page.vm, &world, 0, None);
+    assert_eq!(page.eval("!pad.connected && navigator.getGamepads()[0] === null"), "true");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),

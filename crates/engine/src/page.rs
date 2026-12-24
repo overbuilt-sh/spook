@@ -1569,6 +1569,17 @@ impl Page {
         document.fullscreen_element(document.root())
     }
 
+    pub fn wants_gamepads(&self) -> bool {
+        self.shown.scripts.as_ref().is_some_and(|s| s.world.window(&s.vm).user.wants_gamepads.get())
+    }
+
+    pub fn gamepad(&mut self, index: usize, sample: Option<crate::Gamepad>) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            spook_bindings::gamepad::update(vm, world, index, sample);
+            self.after_scripts();
+        }
+    }
+
     pub fn wants_pointer_lock(&self) -> bool {
         self.shown.scripts.as_ref().is_some_and(|s| spook_bindings::pointer_lock::requested(&s.world))
     }

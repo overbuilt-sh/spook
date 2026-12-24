@@ -66,7 +66,7 @@ pub use html::script::ReadyState;
 pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
-pub use html::{access_keys, input, pointer_lock, speculation, user_activation};
+pub use html::{access_keys, gamepad, input, pointer_lock, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
@@ -201,6 +201,9 @@ const MAIN: &[&Interface] = &[
     &html::overlays::dialog::DIALOG,
     &html::overlays::close_watcher::CLOSE_WATCHER,
     &html::user_activation::USER_ACTIVATION,
+    &html::gamepad::GAMEPAD,
+    &html::gamepad::BUTTON,
+    &html::gamepad::EVENT,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
     &html::geolocation::GEOLOCATION,
