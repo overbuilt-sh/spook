@@ -10,8 +10,7 @@ use std::process::Command;
 /// program starts, and some of what it calls asks which processor there is.
 /// Other values of the system tell about other programs. Fonts that the system
 /// downloads are in folders whose names have to be found. New code has to be
-/// denied by its name, but that is only about memory with `MAP_JIT`: whether
-/// other memory can become code is up to the signature.
+/// denied by its name, and the signature of the application counts as well.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (deny dynamic-code-generation)

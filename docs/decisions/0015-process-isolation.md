@@ -53,28 +53,16 @@ the most important rule here, as a sandbox without it only protects files.
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | Main means | a Seatbelt profile that denies by default | Landlock without any folder but those of fonts, and a `seccomp` filter that only knows some calls | AppContainer with the least privileges, a restricted token and a job object |
-| No generated code | hardened runtime without entitlements for it, and in part the profile | `seccomp` on `mmap` and `mprotect` | arbitrary code guard |
+| No generated code | the profile, and the hardened runtime without entitlements for it | `seccomp` on `mmap` and `mprotect` | arbitrary code guard |
 | No windows or drivers | no access to the window server and IOKit | no sockets to the display server | no `win32k` system calls |
 | If it is missing | does not happen | Linux before 5.13 does not have Landlock: pages do not open there | does not happen |
 
 - On macOS, the browser starts the process with `sandbox-exec`, which comes with the system. Like the function
   `sandbox_init` that other browsers call, it is marked as deprecated, but that one is C and would need `unsafe`. App
   Sandbox is for whole applications, and too coarse for this.
-- **A page that broke the engine may be able to run code of its own on macOS**, still inside the sandbox. There are two
-  ways to make code:
-  - Memory with `MAP_JIT` is denied by the profile (`dynamic-code-generation`, which `deny default` does not include),
-    however the program is signed.
-  - Memory that is written first and made executable with `mprotect` is not covered by any rule of the profile. Only the
-    hardened runtime ends a process that runs such code, so `bundle.sh` signs the application for that. What `cargo run`
-    starts does not have it.
-  - **The second is verified as blocked on macOS 27.3 only, and unverified on 26.** On the Macs that run CI (26.7.3),
-    such code ran although the program was signed. The test there says that it skips this if System Integrity Protection
-    is off, so green does not mean blocked.
-  - [Apple says](https://developer.apple.com/documentation/security/hardened-runtime) that the hardened runtime protects
-    along with System Integrity Protection, and `man codesign` that it enforces signatures at run time from macOS 10.14
-    on. Neither tells ad-hoc signatures, which we have, from those with a Developer ID. The entitlements `allow-jit`,
-    `allow-unsigned-executable-memory` and `disable-executable-page-protection` would each allow new code again, so the
-    application must not have them.
+- `bundle.sh` signs the application for the hardened runtime. It must not have the entitlements `allow-jit`,
+  `allow-unsigned-executable-memory` or `disable-executable-page-protection`, as each would allow new code in the
+  processes of pages.
 - Namespaces on Linux would also hide that a file exists and how large it is, which Landlock does not. Some
   distributions forbid them, and Rust has no safe way to enter one in a process that is running.
 - If the sandbox cannot be set up, the process has to stop. A page without one is only allowed with
@@ -160,8 +148,8 @@ both ends.
   for is against the rules.
 - **A process writes everything before it ends**, for which it has two seconds.
 
-What is still believed until the steps after the sandbox: the policies, the client and the place of a request, and which
-site a page is of when it asks for something that the user allowed.
+Until there is a process per site, a page process can still act as any site with the same logins, and the part of the
+sandbox against new code is not verified on macOS 26 yet.
 
 A process never serves two logins, and never both files of the user and the web:
 

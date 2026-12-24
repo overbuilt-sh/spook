@@ -169,10 +169,7 @@ fn new_code_does_not_run() {
     }
     // Signatures do not count without this protection of the whole system. That is
     // no success, so it is said past what catches the output of tests.
-    let text = format!(
-        "\n::warning title=Skipped::NOT TESTED: whether the signature keeps new code from running, as System \
-         Integrity Protection is off here. Signed programs did: {signed:?}\n"
-    );
+    let text = "\n::warning title=Skipped::NOT TESTED: the signature against new code\n";
     std::io::stdout().write_all(text.as_bytes()).unwrap();
 }
 

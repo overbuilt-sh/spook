@@ -6,8 +6,8 @@
 //! and calls [`enter`] before it does anything else.
 //!
 //! - On macOS, the system's `sandbox-exec` starts the process with a profile that
-//!   denies whatever it does not name. One way to generate code is only closed
-//!   for programs that are signed for the hardened runtime.
+//!   denies whatever it does not name. The application is signed for the
+//!   hardened runtime as well.
 //! - On Linux, the process gives up files with Landlock, and all system calls but
 //!   some with seccomp.
 //!
