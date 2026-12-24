@@ -472,7 +472,7 @@ impl Cache {
         let runs = self.runs(database, (selection, primary), request.vertical, text);
         let mut buffer = std::mem::take(&mut self.buffer);
         let options = request.options.as_deref();
-        let mut shaped = ShapedText::default();
+        let mut shaped = ShapedText { text: text.into(), ..ShapedText::default() };
         for run in runs.iter().filter(|run| run.face != primary) {
             let Some(face) = self.get(run.face) else { continue };
             let metrics = placed_metrics(face, request);
@@ -494,7 +494,7 @@ impl Cache {
                     let mut out =
                         Output { shaped: &mut shaped, origins: origins.as_deref_mut(), buffer: &mut buffer };
                     shape_run(face, id, request, (text, rtl, upright), 1.0, &mut out);
-                    out.move_origins(first, base);
+                    out.move_starts(first, |start| start + base);
                 }
                 Some(capitals) => {
                     let is_small = |c: char| is_mark(c) || c.is_lowercase() || (capitals && c.is_uppercase());
@@ -513,11 +513,12 @@ impl Cache {
                         if small {
                             let large = part.to_uppercase();
                             shape_run(face, id, request, (&large, rtl, upright), SMALL_CAPS, &mut out);
-                            out.shrink_origins(first, part);
+                            out.shrink_starts(first, part);
                         } else {
                             shape_run(face, id, request, (part, rtl, upright), 1.0, &mut out);
                         }
-                        out.move_origins(first, base + text.len() - after.len() - part.len());
+                        let before = base + text.len() - after.len() - part.len();
+                        out.move_starts(first, |start| start + before);
                     }
                 }
             }
@@ -530,6 +531,10 @@ impl Cache {
             }
         }
         self.buffer = buffer;
+        if let Some(origins) = origins {
+            let glyphs = shaped.runs.iter().flat_map(|run| &run.glyphs);
+            origins.iter_mut().zip(glyphs).for_each(|(origin, glyph)| origin.start = glyph.start as usize);
+        }
         shaped
     }
 }
@@ -743,30 +748,21 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
-    /// Those of the glyphs in the runs from `first` on.
-    fn origins_since(&mut self, first: usize) -> &mut [Cluster] {
-        let count: usize = self.shaped.runs.iter().skip(first).map(|run| run.glyphs.len()).sum();
-        let origins = self.origins.as_deref_mut().map_or(&mut [][..], |origins| origins);
-        let start = origins.len().saturating_sub(count);
-        &mut origins[start..]
-    }
-
-    fn move_origins(&mut self, first: usize, by: usize) {
-        self.origins_since(first).iter_mut().for_each(|origin| origin.start += by);
+    /// Moves where the letters are that the glyphs are for, in the runs from
+    /// `first` on.
+    fn move_starts(&mut self, first: usize, to: impl Fn(usize) -> usize) {
+        for glyph in self.shaped.runs.iter_mut().skip(first).flat_map(|run| &mut run.glyphs) {
+            glyph.start = to(glyph.start as usize) as u32;
+        }
     }
 
     /// Makes places in the large letters of a text places in the text itself.
-    fn shrink_origins(&mut self, first: usize, text: &str) {
-        if self.origins.is_none() {
-            return;
-        }
+    fn shrink_starts(&mut self, first: usize, text: &str) {
         let mut places = Vec::new();
         for (at, c) in text.char_indices() {
             places.extend(c.to_uppercase().flat_map(|c| std::iter::repeat_n(at, c.len_utf8())));
         }
-        for origin in self.origins_since(first) {
-            origin.start = places.get(origin.start).copied().unwrap_or(0);
-        }
+        self.move_starts(first, |start| places.get(start).copied().unwrap_or(0));
     }
 }
 
@@ -820,13 +816,13 @@ fn shape_run(
             true => (-offset[1], -offset[0], -position.y_advance),
             false => (offset[0], -offset[1], position.x_advance),
         };
-        glyphs.push(Glyph { id: info.glyph_id, x: shaped.width + x, y });
+        glyphs.push(Glyph { id: info.glyph_id, start: info.cluster, x: shaped.width + x, y });
         shaped.width += advance as f32 * scale + extra;
         if let Some(origins) = origins {
             origins.push(Cluster { start: info.cluster as usize, left, right: shaped.width, upright });
         }
     }
-    shaped.runs.push(GlyphRun { face: id, scale: run_scale, upright, glyphs });
+    shaped.runs.push(GlyphRun { face: id, scale: run_scale, upright, reversed: is_reversed, glyphs });
 }
 
 /// The space that goes after a character on top of its own width.

@@ -1,19 +1,17 @@
-//! Fonts, and what their glyphs stand for.
+//! Fonts as files have them.
 
 use krilla::Document;
 use krilla::geom::Point;
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use spook_graphics::Rasterizer;
-use spook_text::FaceId;
+use spook_text::{FaceId, FontFile};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 pub struct Face {
     /// `None` if it cannot be in a file, so that only its shapes can.
     pub font: Option<Font>,
-    pub is_bold: bool,
-    pub is_slanted: bool,
-    pub letters: HashMap<u32, String>,
+    pub file: FontFile,
 }
 
 #[derive(Default)]
@@ -26,10 +24,9 @@ impl Fonts {
             let file = rasterizer.glyphs().file(id)?;
             let variations: Vec<(Tag, f32)> =
                 file.variations.iter().map(|(name, value)| (Tag::new(name), *value)).collect();
-            let font = Font::new_variable(crate::data(file.data), file.index, &variations);
+            let font = Font::new_variable(crate::data(file.data.clone()), file.index, &variations);
             let font = font.filter(|font| is_usable(font, glyph));
-            let (is_bold, is_slanted) = (file.is_bold, file.is_slanted);
-            Some(Rc::new(Face { font, is_bold, is_slanted, letters: file.letters }))
+            Some(Rc::new(Face { font, file }))
         };
         self.0.entry(id).or_insert_with(load).clone()
     }
