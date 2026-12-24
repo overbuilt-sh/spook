@@ -102,7 +102,9 @@ impl<'a> Scene<'a> {
         }
         self.with(node, address, None, |scene, target, _| {
             let [x, y, ..] = shapes::area(style, viewport, [0.0; 2]);
-            let size = [style.width.resolve(viewport[0]), style.height.resolve(viewport[1])];
+            // As on nested `<svg>` elements, styles do not count.
+            let side = |name, basis| self.length(element, style, name, basis).filter(|n| *n >= 0.0);
+            let size = [side("width", viewport[0]), side("height", viewport[1])];
             let styles = scene.host.instance(node, target, style);
             run(scene, Instance { node: target, styles, matrix: translation(x, y), size })
         })
@@ -630,7 +632,7 @@ impl<'a, 's> Painter<'a, 's> {
     }
 
     /// The same without `fill-opacity` or `stroke-opacity`.
-    fn paint(
+    pub fn paint(
         &mut self,
         node: NodeId,
         style: &ComputedStyle,
@@ -640,8 +642,8 @@ impl<'a, 's> Painter<'a, 's> {
         paints: Option<&Paints>,
     ) -> Option<Brush> {
         let plain = |painter: &mut Self, color: &SvgColor| match color {
-            SvgColor::ContextFill => painter.context(paints?, P::Fill, view.matrix),
-            SvgColor::ContextStroke => painter.context(paints?, P::Stroke, view.matrix),
+            SvgColor::ContextFill => painter.context(paints?, P::Fill, view.matrix, style.color),
+            SvgColor::ContextStroke => painter.context(paints?, P::Stroke, view.matrix, style.color),
             color => color.resolve(style.color).map(Brush::Color),
         };
         match style.svg.get(property) {
@@ -655,9 +657,13 @@ impl<'a, 's> Painter<'a, 's> {
         }
     }
 
-    /// A paint of the element around, in the units of `matrix`.
-    fn context(&mut self, paints: &Paints, property: P, matrix: Matrix) -> Option<Brush> {
+    /// A paint of the element around, in the units of `matrix`. `current` is
+    /// what `currentcolor` is here.
+    fn context(&mut self, paints: &Paints, property: P, matrix: Matrix, current: Color) -> Option<Brush> {
         let Paints { node, style, view, area, outer, found } = paints;
+        if let Some(SvgValue::Color(SvgColor::Current)) = style.svg.get(property) {
+            return Some(Brush::Color(current));
+        }
         let found = &found[usize::from(property == P::Stroke)];
         if found.get().is_none() {
             _ = found.set(self.paint(*node, style, property, area, *view, *outer));
@@ -707,7 +713,8 @@ pub fn faded(brush: Brush, opacity: f32) -> Brush {
         }
         Brush::Pattern(pattern) => {
             let mut pattern = Arc::unwrap_or_clone(pattern);
-            pattern.opacity *= opacity;
+            // In steps like those of colors.
+            pattern.opacity = (pattern.opacity * opacity * 255.0).round() / 255.0;
             Brush::Pattern(pattern.into())
         }
     }
@@ -730,6 +737,10 @@ pub fn moved(brush: Brush, matrix: Matrix) -> Brush {
     }
 }
 
+fn is_zero(number: &str) -> bool {
+    number.trim().parse() == Ok(0.0_f32)
+}
+
 /// The line of an element, if it has one. `length` is that of its path.
 pub fn stroke_shape(
     scene: &Scene,
@@ -744,6 +755,8 @@ pub fn stroke_shape(
         return None;
     }
     let dashes = match style.svg.get(P::StrokeDasharray) {
+        // Every dash is as long as all of it then.
+        Some(SvgValue::Lengths(_)) if element.shown_attr("pathLength").is_some_and(is_zero) => None,
         Some(SvgValue::Lengths(lengths)) => {
             let stretch = scene.stretch_of(element, length);
             let lengths: Vec<f32> = lengths.iter().map(|n| n.resolve(basis) * stretch).collect();

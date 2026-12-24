@@ -137,6 +137,12 @@ pub fn uses_document(element: &Element) -> bool {
     is_use && spook_svg::href(element).is_some_and(|address| is_elsewhere(address) || is_refused(address))
 }
 
+/// Whether this is a `<use>` element with an address that it cannot show.
+fn refuses(cx: &mut Cx, node: NodeId) -> bool {
+    super::is_use(cx, node)
+        && crate::svg::animated::address(cx, node).is_some_and(|address| is_refused(&address))
+}
+
 /// Whether a `<use>` element cannot show what is at an address.
 fn is_refused(address: &str) -> bool {
     address.trim_start().starts_with("data:")
@@ -278,9 +284,7 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
         let cause = super::policy::cause(cx, None);
         return ask(cx, node, source, cause, !is_lazy(cx, node));
     }
-    if super::is_use(cx, node)
-        && crate::svg::animated::address(cx, node).is_some_and(|address| is_refused(&address))
-    {
+    if refuses(cx, node) {
         window.loads.wait(node, What::Refused);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
         return;
@@ -550,6 +554,8 @@ pub fn progress(cx: &mut Cx) {
                 Picture::Loaded(..) => Some(true),
             },
             What::Planned(..) => None,
+            // It can have another address by now.
+            What::Refused if !refuses(cx, node) => continue,
             What::Refused => Some(false),
             What::Module(url) => super::script::module_state(cx, url),
             What::Preload(request) => cx.view_of(node).preload_state(request),

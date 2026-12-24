@@ -485,6 +485,12 @@ impl Reader<'_, '_> {
         if is_mixed {
             let letters = self.letters.iter().map(|letter| (letter.letter, forced(letter)));
             self.levels = spook_layout::letter_levels(letters, first.rtl);
+            // Without a change of direction, nothing splits words.
+            if let Some(first) = self.levels.first().map(|level| level % 2)
+                && self.levels.iter().all(|level| level % 2 == first)
+            {
+                self.levels.fill(first);
+            }
         }
     }
 
@@ -720,8 +726,9 @@ impl Reader<'_, '_> {
             let first = &self.letters[start];
             let is_set = if line == 0.0 { first.x.is_some() } else { first.y.is_some() };
             // What `textLength` adds before it does not move it then.
-            let mut along = if is_set { -pieces[order[chunk.start]].gap } else { 0.0 };
-            let from = place(rotation(-line), [first.dx, first.dy])[0];
+            let gap = pieces[order[chunk.start]].gap;
+            let mut along = if is_set { -gap } else { 0.0 };
+            let from = place(rotation(-line), [first.dx, first.dy])[0] + along + gap;
             for index in &order[chunk.clone()] {
                 along += pieces[*index].gap;
                 pieces[*index].along = along;
@@ -829,8 +836,21 @@ impl Painter<'_, '_> {
         // Paint servers go by the box of all of the text.
         let area = || layout.bounds(node);
         let highlights = scene.host.highlights();
+        // Elements in it that are seen through, from the outside in.
+        let mut faded: Vec<NodeId> = Vec::new();
         for piece in layout.pieces.iter().filter(|piece| piece.style.visible) {
             let style = &piece.style;
+            let around = std::iter::once(piece.node).chain(scene.document.ancestors(piece.node));
+            let around = around.take_while(|around| *around != node);
+            let opacity_of = |node: &NodeId| view.styles.get(node).map_or(1.0, |style| style.opacity);
+            let mut own: Vec<NodeId> = around.filter(|around| opacity_of(around) < 1.0).collect();
+            own.reverse();
+            if own != faded {
+                let same = own.iter().zip(&faded).take_while(|(a, b)| a == b).count();
+                self.out.extend(faded[same..].iter().map(|_| DisplayItem::Pop));
+                self.out.extend(own[same..].iter().map(|n| DisplayItem::PushOpacity(opacity_of(n))));
+                faded = own;
+            }
             if let Some(highlights) = highlights {
                 self.highlight(piece, &layout, highlights, view);
             }
@@ -888,6 +908,7 @@ impl Painter<'_, '_> {
                 self.decoration(line, &area, view, paints);
             }
         }
+        self.out.extend(faded.iter().map(|_| DisplayItem::Pop));
     }
 
     /// Fills the area behind letters that are selected.
@@ -949,6 +970,9 @@ struct Decoration {
 
 fn decorations(scene: &Scene, piece: &Piece, styles: &StyleMap) -> Vec<Decoration> {
     let mut found = Vec::new();
+    if piece.width <= 0.0 {
+        return found;
+    }
     let [offset, thickness] = piece.metrics.underline;
     let own = piece.style.decorations.iter().flat_map(|list| list.iter());
     for (index, decoration) in own.enumerate() {

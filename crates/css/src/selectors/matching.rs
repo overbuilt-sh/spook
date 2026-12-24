@@ -23,6 +23,9 @@ pub struct Tree<'a> {
     /// The element whose shadow tree has the style sheet that a selector is
     /// from. From in there it is not like other elements.
     pub(super) host: Cell<Option<NodeId>>,
+    /// The element that is shown by itself somewhere else, so that there is
+    /// nothing around it.
+    alone: Option<NodeId>,
     /// What `:scope` stands for, if not the root element.
     pub(super) scope: Cell<Option<NodeId>>,
     /// The scopes that elements are in.
@@ -93,6 +96,7 @@ impl<'a> Tree<'a> {
             having: Having::default(),
             nesting: RefCell::default(),
             host: Cell::new(None),
+            alone: None,
             scope: Cell::new(None),
             scopes: RefCell::default(),
             known: None,
@@ -135,6 +139,11 @@ impl<'a> Tree<'a> {
         Self { scope, ..Self::new(document) }
     }
 
+    /// The same if there is nothing around an element.
+    pub fn alone(self, node: NodeId) -> Self {
+        Self { alone: Some(node), ..self }
+    }
+
     /// Matches selectors from the style sheets of an element's shadow tree.
     pub fn seen_from<T>(&self, host: Option<NodeId>, find: impl FnOnce() -> T) -> T {
         let before = self.host.replace(host);
@@ -146,7 +155,7 @@ impl<'a> Tree<'a> {
     /// The element around one. The top of a shadow tree is in its host.
     pub(super) fn outer(&self, id: NodeId) -> Option<NodeId> {
         let host = self.host.get();
-        if host == Some(id) {
+        if host == Some(id) || self.alone == Some(id) {
             return None;
         }
         let parent = self.parent(id)?;
@@ -159,7 +168,15 @@ impl<'a> Tree<'a> {
 
     /// The element before one. A host has nothing next to it.
     fn before_it(&self, id: NodeId) -> Option<NodeId> {
-        if self.host.get() == Some(id) { None } else { self.previous_element(id) }
+        if self.host.get() == Some(id) { None } else { self.beside(id, false) }
+    }
+
+    /// The element before or after one.
+    fn beside(&self, id: NodeId, after: bool) -> Option<NodeId> {
+        if self.alone == Some(id) {
+            return None;
+        }
+        if after { self.next_element(id) } else { self.previous_element(id) }
     }
 
     /// Counts from one, from either end, and maybe only elements of the same
@@ -186,7 +203,7 @@ impl<'a> Tree<'a> {
                 }
                 uncounted.push(sibling);
             }
-            next = if from_end { self.next_element(sibling) } else { self.previous_element(sibling) };
+            next = self.beside(sibling, from_end);
         }
         let mut positions = self.positions.borrow_mut();
         for sibling in uncounted.into_iter().rev() {
@@ -443,7 +460,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
             let language = language(document, id).unwrap_or_default().to_ascii_lowercase();
             ranges.iter().any(|range| speaks(&language, range))
         }
-        PseudoClass::Root => is_root(document, id),
+        PseudoClass::Root => is_root(document, id) && document.alone != Some(id),
         PseudoClass::Empty => {
             if let Some(marks) = document.known.map(|known| known.marks)
                 && marks.subject.get() != Subject::Nobody
@@ -458,7 +475,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
         PseudoClass::Link => matches!(element.name.as_str(), "a" | "area") && element.link().is_some(),
         PseudoClass::OnlyChild => {
             document.note(id, mark::FIRST | mark::LAST);
-            document.previous_element(id).is_none() && document.next_element(id).is_none()
+            [false, true].into_iter().all(|after| document.beside(id, after).is_none())
         }
         PseudoClass::OnlyOfType => {
             document.note(id, mark::PREVIOUS | mark::NEXT);
@@ -484,8 +501,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
                 },
             );
             if is_plain {
-                let next = if *from_end { document.next_element(id) } else { document.previous_element(id) };
-                return next.is_none();
+                return document.beside(id, *from_end).is_none();
             }
             let position = document.position(id, *from_end, *of_type, of.as_ref());
             let (a, offset) = (i64::from(*a), position - i64::from(*b));

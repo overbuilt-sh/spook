@@ -109,7 +109,7 @@ pub fn of_shape(scene: &Scene, clip: &ClipPath<LengthPercentage>, node: NodeId, 
         let area = || scene.bounds(node, view, false).unwrap_or_default();
         return scene.with(node, address, Some("clipPath"), |scene, clip, element| {
             of_element(scene, clip, element, &area, view.viewport, &mut Vec::new())
-        });
+        })?;
     }
     let area = match clip.area {
         ShapeBox::Content | ShapeBox::Padding => scene.bounds(node, view, false),
@@ -128,11 +128,12 @@ pub fn clip_element(scene: &Scene, from: NodeId, address: &str, [x, y, width, he
     let area = || [0.0, 0.0, size[0], size[1]];
     let mut clip = scene.with(from, address, Some("clipPath"), |scene, node, element| {
         of_element(scene, node, element, &area, size, &mut Vec::new())
-    })?;
+    })??;
     clip.transform(zoomed_at([x, y], zoom));
     Some(clip)
 }
 
+/// `None` for one that is in itself, which counts as if it was not there.
 fn of_element(
     scene: &Scene,
     node: NodeId,
@@ -140,31 +141,29 @@ fn of_element(
     area: &dyn Fn() -> Area,
     viewport: [f32; 2],
     open: &mut Vec<NodeId>,
-) -> Clip {
+) -> Option<Clip> {
     if open.contains(&node) || open.len() > 16 {
-        return Clip::default();
+        return None;
     }
-    let Some(style) = scene.styles.get(&node) else { return Clip::default() };
+    let Some(style) = scene.styles.get(&node) else { return Some(Clip::default()) };
     open.push(node);
     let around = style.clip_path.as_ref().and_then(|own| {
         let (node, element) = scene.refer(node, own.url.as_deref()?, "clipPath")?;
-        Some(Box::new(of_element(scene, node, element, area, viewport, open)))
+        of_element(scene, node, element, area, viewport, open).map(Box::new)
     });
     let boxed = by_box(element, "clipPathUnits", false);
     let view = View { matrix: IDENTITY, viewport, styles: scene.styles };
     // Its transform is in the units around it, whatever those of its content are.
     let mut matrix = scene.transform(node, style, view).unwrap_or(IDENTITY);
-    let mut view = view;
     if boxed {
         matrix = multiply(matrix, of_box(area()));
-        view.viewport = [1.0; 2];
     }
     let mut clip = Clip { parts: Vec::new(), around };
     for child in scene.document.children(node) {
         add(scene, child, view.then(matrix), None, open, &mut clip.parts);
     }
     open.pop();
-    clip
+    Some(clip)
 }
 
 /// Adds the outline of an element that is in a clip.
@@ -230,7 +229,7 @@ fn own_clip(
             let area = || scene.bounds(node, view, false).unwrap_or_default();
             scene.with(node, address, Some("clipPath"), |scene, clip, element| {
                 of_element(scene, clip, element, &area, view.viewport, open)
-            })?
+            })??
         }
         None => of_shape(scene, own, node, view)?,
     };
@@ -323,11 +322,11 @@ impl Painter<'_, '_> {
             && let Some((clip, element)) = scene.refer(node, address, "clipPath")
         {
             let clip = of_element(scene, clip, element, &|| area, viewport, &mut Vec::new());
-            pushed += clip.push(matrix, &mut self.out);
+            pushed += clip.map_or(0, |clip| clip.push(matrix, &mut self.out));
         }
         self.push_area(matrix, region);
         let view = match by_box(element, "maskContentUnits", false) {
-            true => View { viewport: [1.0; 2], ..view.then(of_box(area)) },
+            true => view.then(of_box(area)),
             false => view,
         };
         self.children(node, view, None);
