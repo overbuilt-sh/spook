@@ -2370,19 +2370,29 @@ impl Embedder for View {
     }
 
     fn navigate(&self, navigation: Navigation) {
-        if let Navigation::SameDocument { url, replace, .. } = &navigation {
-            self.set_url(url.clone());
+        if let Navigation::SameDocument { entry, scrolls, .. } = &navigation {
+            self.set_url(entry.url.clone());
             if self.around.is_some() {
-                self.show_fragment(url.fragment().unwrap_or(""), Behavior::Auto);
+                if *scrolls {
+                    self.scroll_to_fragment(entry.url.fragment().unwrap_or(""));
+                }
                 return;
             }
-            if !replace {
-                let (_, index) = self.history.get();
-                self.history.set((index + 2, index + 1));
-            }
+        }
+        if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
+            let (_, index) = self.history.get();
+            self.history.set((index + 2, index + 1));
         }
         self.navigations.borrow_mut().push(navigation);
         self.signal.wake();
+    }
+
+    fn set_address(&self, url: &Url) {
+        self.set_url(url.clone());
+    }
+
+    fn scroll_to_fragment(&self, fragment: &str) {
+        self.show_fragment(fragment, Behavior::Auto);
     }
 
     fn print(&self) {

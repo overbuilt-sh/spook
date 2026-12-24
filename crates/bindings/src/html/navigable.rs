@@ -2,14 +2,20 @@
 //! <https://html.spec.whatwg.org/multipage/document-sequences.html#navigables>
 
 use super::cross_origin::new_proxy;
+use super::form_data;
 use super::loads::{self, Lazy};
 use super::markup::{self, Markup};
+use super::navigation::{self, Cause as Reason, Going};
 use super::script::{AnyParser, ReadyState};
+use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
 use super::{location, policy, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
-use crate::embedder::{Destination, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response};
+use crate::embedder::{
+    CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
+    Revisit, State,
+};
 use crate::jobs;
 use crate::service_workers;
 use crate::webidl::Cx;
@@ -42,6 +48,7 @@ pub struct Navigable {
     /// What scripts have instead of the window itself, which changes.
     pub proxy: ObjectId,
     pub window: RefCell<Weak<Window>>,
+    pub entries: Entries,
     /// The request for the next document.
     navigation: Cell<Option<u64>>,
     /// A submission that is about to start, and its form.
@@ -62,6 +69,26 @@ pub struct Navigable {
     areas: OnceCell<Rc<SessionAreas>>,
     /// The tab that this stands for, if it is another page. It has no window.
     pub tab: Option<Arc<Tab>>,
+}
+
+/// How and why a window goes somewhere.
+#[derive(Clone, Default)]
+pub struct Trip {
+    /// What happens to its history, if that does not depend on where it goes.
+    pub kind: Option<Kind>,
+    /// What `navigation` stores with the new entry.
+    pub own: Option<State>,
+    pub referrer_policy: ReferrerPolicy,
+    pub reason: Reason,
+    /// What a form sends.
+    pub form: Option<Rc<form_data::Entries>>,
+}
+
+impl Trip {
+    /// One that nobody can go back from, or like any other.
+    pub fn new(replace: bool) -> Self {
+        Self { kind: replace.then_some(Kind::Replace), ..Self::default() }
+    }
 }
 
 impl Navigable {
@@ -101,6 +128,7 @@ impl Navigable {
             name: RefCell::new(name),
             proxy,
             window: RefCell::default(),
+            entries: Entries::default(),
             navigation: Cell::new(None),
             planned: Cell::new(None),
             is_late: Cell::new(false),
@@ -335,24 +363,41 @@ pub fn come_near(cx: &mut Cx, node: NodeId, load: FrameLoad) {
     }
 }
 
+/// Loads what a window had with one of its entries.
+pub fn load_entry(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, trip: Trip) {
+    let Some(window) = navigable.window() else { return };
+    let request = Request::get(url, cx.world.info(window.document.get()).client());
+    let revisit = Revisit::History;
+    send(cx, navigable, Request { cache: CacheMode::ForceCache, revisit, ..request }, trip);
+}
+
+/// Shows the `srcdoc` of a frame.
+fn show_markup(cx: &Cx, navigable: &Rc<Navigable>, text: String, parent: &Rc<Window>, coming: Coming) {
+    let address = Url::parse("about:srcdoc").expect("this is a valid address");
+    let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
+    let (navigable, parent) = (navigable.clone(), parent.clone());
+    let id = cx.world.next_id();
+    navigable.navigation.set(Some(id));
+    cx.queue(Vec::new(), move |cx, _| {
+        if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+            navigable.navigation.set(None);
+            let policies = cx.world.info(parent.document.get()).policies().inherit();
+            show(cx, &navigable, Source::from(address, markup, policies).with(coming), Some(&parent));
+        }
+    });
+}
+
+/// What the `srcdoc` of a frame says.
+fn markup_of(cx: &Cx, node: NodeId) -> Option<String> {
+    mutation::attr(cx, node, "srcdoc").filter(|_| super::html_name(cx, node) == "iframe")
+}
+
 fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoad, parent: &Rc<Window>) {
     let FrameLoad { is_new, url, policy } = load;
-    if let Some(text) = mutation::attr(cx, node, "srcdoc").filter(|_| super::html_name(cx, node) == "iframe")
-    {
-        let address = Url::parse("about:srcdoc").expect("this is a valid address");
-        let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
+    let kind = kind_for(cx, navigable);
+    if let Some(text) = markup_of(cx, node) {
         cancel(cx, navigable);
-        let (navigable, parent) = (navigable.clone(), parent.clone());
-        let id = cx.world.next_id();
-        navigable.navigation.set(Some(id));
-        cx.queue(Vec::new(), move |cx, _| {
-            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
-                navigable.navigation.set(None);
-                let policies = cx.world.info(parent.document.get()).policies().inherit();
-                show(cx, &navigable, Source::from(address, markup, policies), Some(&parent));
-            }
-        });
-        return;
+        return show_markup(cx, navigable, text, parent, Coming { kind, ..Coming::default() });
     }
     let url = url.filter(|url| !is_inside_itself(cx, navigable, url));
     let is_blank = |url: &Url| url.as_str().starts_with("about:blank");
@@ -361,14 +406,25 @@ fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoa
             cx.in_realm(parent.realm, |cx| run_address(cx, navigable, url, Some(node)));
         }
         Some(url) if !(is_new && is_blank(&url)) => {
-            cx.in_realm(parent.realm, |cx| navigate_with(cx, navigable, url, true, policy));
+            let trip = Trip { kind: Some(kind), referrer_policy: policy, ..Trip::default() };
+            cx.in_realm(parent.realm, |cx| navigate_with(cx, navigable, url, trip));
         }
         _ if is_new => loaded(cx, navigable, navigable.is_leaving()),
         _ => {
             let blank = Url::parse("about:blank").expect("this is a valid address");
-            cx.in_realm(parent.realm, |cx| navigate(cx, navigable, blank, true));
+            let trip = Trip { kind: Some(kind), ..Trip::default() };
+            cx.in_realm(parent.realm, |cx| navigate_with(cx, navigable, blank, trip));
         }
     }
+}
+
+/// What it does to the history of a window if it goes elsewhere now. Nobody goes
+/// back to a document that was not even loaded.
+fn kind_for(cx: &Cx, navigable: &Navigable) -> Kind {
+    let is_loaded =
+        |window: Rc<Window>| cx.world.info(window.document.get()).ready.get() == ReadyState::Complete;
+    let is_there = !navigable.is_initial.get() && navigable.window().is_some_and(is_loaded);
+    if is_there { Kind::New } else { Kind::Replace }
 }
 
 /// What an element wants links and frames to tell about the page.
@@ -410,6 +466,9 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
     }
+    if let Some(window) = navigable.window() {
+        navigation::gone(cx, &window);
+    }
     cancel(cx, navigable);
     cx.world.navigables.borrow_mut().retain(|n| !Rc::ptr_eq(n, navigable));
     if let Some(window) = navigable.window() {
@@ -423,6 +482,9 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#nav-stop>
 pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cancel(cx, navigable);
+    if let Some(window) = navigable.window() {
+        navigation::abort(cx, &window, None);
+    }
     for child in cx.world.children(navigable) {
         stop(cx, &child);
     }
@@ -448,13 +510,14 @@ pub fn plan(
     cx: &Cx,
     form: NodeId,
     navigable: Rc<Navigable>,
+    values: Vec<Value>,
     navigate: impl FnOnce(&mut Cx, &Rc<Navigable>) + 'static,
 ) {
     let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
     // The document with the form may be gone until then.
-    cx.world.queue_for(navigable.clone().window().as_ref(), Vec::new(), move |cx, _| {
+    cx.world.queue_for(navigable.clone().window().as_ref(), values, move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
@@ -479,6 +542,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     // Nobody has seen the first document of a window.
     let is_initial = window.navigable.is_initial.get();
     let mut before = Instant::now();
+    window.is_leaving.set(true);
     cx.in_realm(window.realm, |cx| {
         if is_initial {
             return;
@@ -520,12 +584,18 @@ impl Source {
             encoding: markup.encoding,
             last_modified: None,
             refresh: None,
-            state: None,
+            serial: session::next_serial(),
+            coming: Coming::default(),
             policies: Arc::new(policies),
             client: None,
             load: None,
         };
         Self { origin, markup }
+    }
+
+    fn with(mut self, coming: Coming) -> Self {
+        self.origin.coming = coming;
+        self
     }
 }
 
@@ -617,7 +687,7 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
     if let Some(window) = navigable.window() {
         let url = cx.world.info(window.document.get()).url.borrow().clone();
         if url.fragment().is_some() {
-            window.view.navigate(Navigation::SameDocument { url, replace: true, state: None });
+            window.view.scroll_to_fragment(url.fragment().unwrap_or(""));
         }
     }
     if let Some(around) = cx.world.window_for(container)
@@ -685,21 +755,15 @@ pub fn navigate_or_throw(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, repla
 /// Goes to an address on behalf of the running script:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate>
 pub fn navigate(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, replace: bool) {
-    navigate_with(cx, navigable, url, replace, ReferrerPolicy::Unset);
+    navigate_with(cx, navigable, url, Trip::new(replace));
 }
 
-pub fn navigate_with(
-    cx: &mut Cx,
-    navigable: &Rc<Navigable>,
-    url: Url,
-    replace: bool,
-    referrer_policy: ReferrerPolicy,
-) {
+pub fn navigate_with(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, trip: Trip) {
     let source = cx.window();
     if navigable.tab.is_some() && matches!(url.scheme(), "http" | "https" | "file") {
         let mut request = Request::get(url, cx.world.info(source.document.get()).client());
-        request.referrer_policy = referrer_policy;
-        return send(cx, navigable, request, replace);
+        request.referrer_policy = trip.referrer_policy;
+        return send(cx, navigable, request, trip);
     }
     let Some(target) = navigable.window().filter(|_| may_navigate(&source, navigable, Some(&url))) else {
         return;
@@ -710,16 +774,17 @@ pub fn navigate_with(
     }
     let current = info.url.borrow().clone();
     if url.fragment().is_some() && location::is_same_document(&url, &current) {
-        cx.in_realm(target.realm, |cx| location::go_to_fragment(cx, url, replace));
+        let asks = target.origin == source.origin;
+        cx.in_realm(target.realm, |cx| location::go_to_fragment(cx, url, trip, asks));
         return;
     }
     let mut request = Request::get(url, cx.world.info(source.document.get()).client());
-    request.referrer_policy = referrer_policy;
-    send(cx, navigable, request, replace);
+    request.referrer_policy = trip.referrer_policy;
+    send(cx, navigable, request, trip);
 }
 
 /// Loads the document that answers a request.
-pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replace: bool) {
+pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: Trip) {
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
     if let Some(tab) = &navigable.tab {
@@ -728,13 +793,32 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
             request.destination = Destination::Document;
             request.cause = policy::cause(cx, None);
             request.policies = Some(cx.world.info(source.document.get()).policies());
-            tab.send(Errand::Navigate { request, replace });
+            tab.send(Errand::Navigate { request, replace: trip.kind == Some(Kind::Replace) });
         }
         return;
     }
     let Some(target) = navigable.window() else { return };
     if navigable.is_closed.get() || !may_navigate(&source, navigable, Some(&request.url)) {
         return;
+    }
+    let is_own = source.origin == target.origin;
+    let kind = trip.kind.clone().unwrap_or_else(|| {
+        let is_same = is_own && *cx.world.info(target.document.get()).url.borrow() == request.url;
+        if is_same { Kind::Replace } else { kind_for(cx, navigable) }
+    });
+    // Nobody can go back to where nothing was.
+    let kind = if navigable.is_initial.get() && kind == Kind::New { Kind::Replace } else { kind };
+    let is_known = matches!(request.url.scheme(), "about" | "blob" | "data" | "file" | "http" | "https");
+    if is_own && is_known && !matches!(kind, Kind::Traverse(_)) {
+        let kept = navigable.entries.current().filter(|_| kind == Kind::Reload).and_then(|entry| entry.own);
+        let own = trip.own.clone().or(kept);
+        let form = trip.form.as_ref().filter(|_| request.body.is_some());
+        let form = form.map(|entries| (**entries).clone());
+        let going = Going { own, form, ..Going::to(request.url.clone(), kind.clone(), false) }.by(&trip);
+        let goes_on = navigation::may_go(cx, &target, going);
+        if !goes_on || navigable.is_closed.get() {
+            return;
+        }
     }
     let own = cx.world.info(source.document.get()).policies();
     request.mode = Mode::Navigate;
@@ -753,13 +837,18 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         Some(_) => Destination::Iframe,
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
-        // A page that goes elsewhere before it is loaded does not get an entry.
-        let is_loading = cx.world.info(target.document.get()).ready.get() != ReadyState::Complete;
-        target.view.navigate(Navigation::To { request, replace: replace || is_loading });
+        target.view.navigate(Navigation::To { request, replace: kind == Kind::Replace, own: trip.own });
         return;
     }
     cancel(cx, navigable);
     forget_lazy(cx, navigable);
+    let coming = Coming { kind, own: trip.own, past: None };
+    if request.url.as_str() == "about:srcdoc"
+        && let Some(node) = navigable.container
+        && let (Some(text), Some(parent)) = (markup_of(cx, node), cx.world.window_for(node))
+    {
+        return show_markup(cx, navigable, text, &parent, coming);
+    }
     if request.url.scheme() == "about" {
         let id = cx.world.next_id();
         navigable.navigation.set(Some(id));
@@ -778,7 +867,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
                         navigable = separate(cx, &navigable);
                     }
                 }
-                let new = Source::from(url, Markup::default(), policies);
+                let new = Source::from(url, Markup::default(), policies).with(coming);
                 show(cx, &navigable, new, Some(&source));
                 loaded(cx, &navigable, navigable.is_leaving());
             }
@@ -855,7 +944,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         }
         let around = encoding_around(cx, &navigable, &response.url, &policies);
         let markup = markup::read_inside(&response, around);
-        let mut new = Source::from(response.url.clone(), markup, policies);
+        let mut new = Source::from(response.url.clone(), markup, policies).with(coming);
         new.origin.referrer = referrer;
         new.origin.client = reserved;
         new.origin.last_modified = response.header("last-modified").map(str::to_owned);
@@ -1075,7 +1164,7 @@ pub fn open_beside(cx: &mut Cx, url: Url, is_in_front: bool, policy: ReferrerPol
         NewTab { tab: tab.clone(), has_opener: false, is_in_front, is_wanted: true, url: Some(url.clone()) };
     cx.world.embedder.open_tab(new);
     let target = tabs::navigable(cx.vm, &cx.world.clone(), &tab);
-    navigate_with(cx, &target, url, false, policy);
+    navigate_with(cx, &target, url, Trip { referrer_policy: policy, ..Trip::default() });
     true
 }
 
@@ -1128,7 +1217,7 @@ pub fn open(cx: &mut Cx) -> JsResult {
     match url {
         Some(url) if !(is_new && url.as_str() == "about:blank") => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
-            navigate_with(cx, &target, url, is_new, policy);
+            navigate_with(cx, &target, url, Trip { referrer_policy: policy, ..Trip::new(is_new) });
         }
         _ => {}
     }

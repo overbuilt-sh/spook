@@ -1,6 +1,6 @@
 //! What browsers want to know of a page besides how it looks.
 
-use super::{Entry, NavigationKind, Page, Shown, navigation_to};
+use super::{Entry, NavigationKind, Page, Place, Shown, navigation_to, next_serial};
 use crate::images::Image;
 use crate::loader;
 use crate::network::Network;
@@ -204,15 +204,15 @@ impl Page {
     /// The history of this page, and which one of it is shown.
     pub fn visits(&self) -> (Vec<Visit>, usize) {
         let visit = |entry: &Entry| {
-            let known = || self.kept.iter().find(|shown| shown.id == entry.document);
+            let known = || self.kept.iter().find(|shown| shown.id == entry.place.document);
             let (title, scroll) = match () {
-                () if entry.document == self.shown.id => (&self.shown.title, entry.scroll),
+                () if entry.place.document == self.shown.id => (&self.shown.title, entry.scroll),
                 () => (known().map_or(&entry.title, |shown| &shown.title), entry.scroll),
             };
-            Visit { url: entry.url.clone(), title: title.clone(), scroll: scroll[1] }
+            Visit { url: entry.place.url.clone(), title: title.clone(), scroll: scroll[1] }
         };
         let mut visits: Vec<_> = self.history.iter().map(visit).collect();
-        if let Some(current) = self.history.get(self.current).filter(|e| e.document == self.shown.id) {
+        if let Some(current) = self.history.get(self.current).filter(|e| e.place.document == self.shown.id) {
             visits[self.current] = Visit { scroll: self.scroll(), ..visit(current) };
         }
         (visits, self.current)
@@ -223,26 +223,21 @@ impl Page {
     pub fn restore(&mut self, visits: Vec<Visit>, current: usize) {
         self.history = Vec::new();
         for Visit { url, title, scroll } in visits {
-            self.history.push(Entry {
-                url,
-                document: self.next_id,
-                scroll: [0.0, scroll],
-                state: None,
-                title,
-            });
-            self.next_id += 1;
+            let step = self.history.len() as u64;
+            let place = Place { step, ..Place::new(url, next_serial()) };
+            self.history.push(Entry { place, step, scroll: [0.0, scroll], title });
         }
         self.current = current.min(self.history.len().saturating_sub(1));
     }
 
     /// Goes to an address without leaving a way back to the current one.
     pub fn navigate_instead(&mut self, url: Url) {
-        self.start(navigation_to(url), NavigationKind::Replace);
+        self.start(navigation_to(url), NavigationKind::Replace(None));
     }
 
     /// Notes what a document that is let go was called.
     pub(super) fn remember_title(&mut self, shown: &Shown) {
-        for entry in self.history.iter_mut().filter(|entry| entry.document == shown.id) {
+        for entry in self.history.iter_mut().filter(|entry| entry.place.document == shown.id) {
             entry.title.clone_from(&shown.title);
         }
     }

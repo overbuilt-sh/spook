@@ -1,5 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html>
 
+use super::navigable::Trip;
+use super::navigation::Cause;
 use super::{files, form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
@@ -255,6 +257,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     let own = submitter.and_then(|n| mutation::attr(cx, n, "formtarget"));
     let target = super::activation::target_of(cx, form, own);
     let window = cx.world.window_for(form).unwrap_or_else(|| cx.window());
+    let element = submitter.or(Some(form));
+    let reason = Cause { is_by_user: cx.world.input.is_by_user.get(), element };
+    let trip = Trip { reason, form: Some(Rc::new(entries.clone())), ..Trip::default() };
     let chosen = cx.in_realm(window.realm, |cx| navigable::choose(cx, &target, true, Some(&url)));
     let Some((target, _)) = chosen else { return };
     if !matches!(url.scheme(), "http" | "https" | "file") {
@@ -262,7 +267,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         if !cx.world.info(form).policies().allows_form(&url, &url, false) {
             return;
         }
-        navigable::plan(cx, form, target, move |cx, target| navigable::navigate(cx, target, url, false));
+        navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+            navigable::navigate_with(cx, target, url, trip)
+        });
         return;
     }
     let client = cx.world.info(form).client();
@@ -278,7 +285,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
         let mut request = Request::get(url, client);
         request.is_form = true;
         request.referrer_policy = referrer_policy;
-        navigable::plan(cx, form, target, move |cx, target| navigable::send(cx, target, request, false));
+        navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+            navigable::send(cx, target, request, trip)
+        });
         return;
     }
     let (body, kind) = match form_data::encoding_of(cx, form, submitter).as_str() {
@@ -298,7 +307,9 @@ pub fn submit(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) {
     request.method = "POST".to_owned();
     request.headers.push(("Content-Type".to_owned(), kind));
     request.body = Some(body);
-    navigable::plan(cx, form, target, move |cx, target| navigable::send(cx, target, request, false));
+    navigable::plan(cx, form, target, form_data::objects(&entries), move |cx, target| {
+        navigable::send(cx, target, request, trip)
+    });
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>

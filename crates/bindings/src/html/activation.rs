@@ -1,8 +1,10 @@
 //! What a click on an element does:
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
+use super::navigable::Trip;
+use super::navigation::Cause;
 use super::overlays::{command, popover};
-use super::{files, focus, forms, html_name, navigable};
+use super::{files, focus, forms, html_name, navigable, navigation};
 use crate::dom::{events, mutation};
 use crate::embedder::{ReferrerPolicy, Request};
 use crate::webidl::Cx;
@@ -139,10 +141,16 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
     if disabled {
         return;
     }
+    let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
+    let outer = cx.world.input.is_by_user.replace(is_user);
+    activate(cx, node, event, is_user);
+    cx.world.input.is_by_user.set(outer);
+}
+
+fn activate(cx: &mut Cx, node: NodeId, event: Value, is_user: bool) {
     let clicked = cx.state_of::<events::Event>(event).and_then(|e| cx.node_of(e.target.get()));
     match html_name(cx, node).as_str() {
         "a" | "area" | "" => {
-            let is_user = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
             let beside = cx.world.input.beside.get().filter(|_| is_user);
             follow(cx, node, beside);
         }
@@ -191,8 +199,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
                     focus::set(cx, Some(control), false);
                 }
                 // It is as real as the click on the label.
-                let is_trusted = cx.state_of::<events::Event>(event).is_some_and(|event| event.trusted.get());
-                synthetic_click(cx, control, Some(event), is_trusted);
+                synthetic_click(cx, control, Some(event), is_user);
             }
         }
         "summary" => {
@@ -234,6 +241,7 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
             if has("noreferrer") { ReferrerPolicy::NoReferrer } else { navigable::referrer_policy(cx, node) };
         let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
         let download = mutation::attr(cx, node, "download");
+        let reason = Cause { is_by_user: cx.world.input.is_by_user.get(), element: Some(node) };
         cx.in_realm(realm, |cx| {
             if let Some(is_in_front) = beside
                 && navigable::open_beside(cx, url.clone(), is_in_front, policy)
@@ -248,12 +256,16 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
                 let mut request =
                     Request::get(url.clone(), cx.world.info(cx.window().document.get()).client());
                 request.referrer_policy = policy;
+                if may && !navigation::may_download(cx, &url, name.as_deref(), reason) {
+                    return;
+                }
                 if may && cx.world.embedder.download(request, name) {
                     return;
                 }
             }
             if let Some((navigable, _)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
-                navigable::navigate_with(cx, &navigable, url, false, policy);
+                let trip = Trip { referrer_policy: policy, reason, ..Trip::default() };
+                navigable::navigate_with(cx, &navigable, url, trip);
             }
         });
     }

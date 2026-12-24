@@ -25,8 +25,9 @@ use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, shown, speculation, traversed,
+    Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, Navigation as Wanted,
+    Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial, open, shown,
+    speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -94,7 +95,6 @@ pub struct Page {
     history: Vec<Entry>,
     /// Documents that history entries refer to, oldest first.
     kept: Vec<Shown>,
-    next_id: u64,
     current: usize,
     loading: Option<Navigation>,
     /// Where the link under the mouse leads, and since when it is there.
@@ -136,7 +136,10 @@ struct Dragged {
 
 /// A document and what runs in it.
 struct Shown {
+    /// Different for all documents of all pages.
     id: u64,
+    /// The history when it was new, until its scripts start.
+    coming: Coming,
     view: Rc<View>,
     url: Option<Url>,
     /// Pages without scripts only get this once the user does something.
@@ -169,13 +172,14 @@ enum Goal {
     Position([f32; 2]),
 }
 
+/// A step in the history: the page came to another entry, or something in it did.
+#[derive(Clone)]
 struct Entry {
-    url: Url,
-    /// The [`Shown::id`] it was last shown with. Entries that only differ in
-    /// their fragment or state share one.
-    document: u64,
+    /// Where the page is then. Its document is the [`Shown::id`] it was last shown
+    /// with. Entries that only differ in their fragment or state share one.
+    place: Place,
+    step: u64,
     scroll: [f32; 2],
-    state: Option<State>,
     /// Of the document, once that is gone.
     title: String,
 }
@@ -187,10 +191,9 @@ struct Navigation {
     result: Receiver<Found>,
 }
 
-#[derive(Clone, Copy)]
 enum NavigationKind {
-    New,
-    Replace,
+    New(Option<State>),
+    Replace(Option<State>),
     /// To an existing history entry.
     Traverse(usize),
 }
@@ -279,7 +282,7 @@ impl Page {
             wants_icons: false,
             wants_files: None,
             wants_choice: None,
-            shown: Shown::new(0, view, None),
+            shown: Shown::new(next_serial(), view, None, Coming::default()),
             previous: None,
             drawn: None,
             drawn_bars: Looks::new(),
@@ -292,7 +295,6 @@ impl Page {
             selecting: None,
             history: Vec::new(),
             kept: Vec::new(),
-            next_id: 1,
             current: 0,
             loading: None,
             pointed: None,
@@ -427,14 +429,15 @@ impl Page {
         self.loading = None;
         let mut network = Network::new(&self.session);
         network.screen = Some(self.screen());
-        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), None);
+        let id = next_serial();
+        self.show(loader::parse(html.to_owned(), base, Encoding::Utf8, network), id, Coming::default());
         self.previous = None;
     }
 
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
     pub fn navigate(&mut self, url: Url) {
-        self.start(navigation_to(url), NavigationKind::New);
+        self.start(navigation_to(url), NavigationKind::New(None));
     }
 
     pub fn reload(&mut self) {
@@ -442,7 +445,7 @@ impl Page {
             let request = Request {
                 cache: CacheMode::NoCache,
                 revisit: Revisit::Reload,
-                ..navigation_to(entry.url.clone())
+                ..navigation_to(entry.place.url.clone())
             };
             self.start(request, NavigationKind::Traverse(self.current));
         }
@@ -484,8 +487,14 @@ impl Page {
     }
 
     fn traverse(&mut self, index: usize) {
-        let Entry { url, document, scroll, state, .. } = &self.history[index];
-        let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
+        let Entry { place, scroll, .. } = self.history[index].clone();
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts
+            && !may_traverse(vm, world, &place)
+        {
+            return;
+        }
+        let (url, document) = (place.url, place.document);
+        let is_same = self.history.get(self.current).is_some_and(|now| now.place.id == place.id);
         let kept = self.kept.iter().position(|shown| shown.id == document);
         if document != self.shown.id && kept.is_none() {
             // This should look as it did, and not as it does now.
@@ -499,6 +508,7 @@ impl Page {
         self.loading = None;
         self.save_scroll();
         self.current = index;
+        let past = self.past(None);
         if let Some(kept) = kept {
             let shown = self.kept.remove(kept);
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
@@ -515,9 +525,11 @@ impl Page {
                 world.post.set_asleep(false);
                 measure(Stage::Script, || shown(vm, world, true));
             }
-            measure(Stage::Script, || traversed(vm, world, url, state));
+            measure(Stage::Script, || traversed(vm, world, past));
         }
-        self.shown.view.set_scroll(scroll);
+        if !is_same {
+            self.shown.view.set_scroll(scroll);
+        }
         self.signal.wake();
     }
 
@@ -680,27 +692,67 @@ impl Page {
     fn follow(&mut self) {
         for wanted in self.shown.view.navigations() {
             match wanted {
-                Wanted::To { request, replace } => {
+                Wanted::To { request, replace, own } => {
                     // Pages may not make up others that look as if they had an address.
                     if matches!(request.url.scheme(), "http" | "https" | "file" | "about") {
-                        let kind = if replace { NavigationKind::Replace } else { NavigationKind::New };
+                        let kind = match replace {
+                            true => NavigationKind::Replace(own),
+                            false => NavigationKind::New(own),
+                        };
                         self.start(request, kind);
                     }
                 }
-                Wanted::Reload => self.reload(),
+                Wanted::Reload { own } => {
+                    if own.is_some() {
+                        self.note(own);
+                    }
+                    self.reload();
+                }
+                Wanted::Note { own } => self.note(Some(own)),
+                Wanted::RestoreScroll => {
+                    if let Some(entry) = self.history.get(self.current) {
+                        self.shown.view.set_scroll(entry.scroll);
+                    }
+                }
+                Wanted::TraverseTo(key) => {
+                    let places = 0..self.history.len();
+                    let has_key = |place: &usize| self.history[*place].place.key == key;
+                    let nearest = places.filter(has_key).min_by_key(|place| place.abs_diff(self.current));
+                    if let Some(nearest) = nearest {
+                        self.traverse(nearest);
+                    }
+                }
+                Wanted::TraverseToStep { step, before } => {
+                    let place = if before {
+                        self.history.iter().rposition(|entry| entry.step < step)
+                    } else {
+                        self.history.iter().position(|entry| entry.step >= step)
+                    };
+                    if let Some(place) = place {
+                        self.traverse(place);
+                    }
+                }
+                Wanted::Inside { step } => {
+                    self.save_scroll();
+                    if let Some(entry) = self.history.get(self.current).cloned() {
+                        self.push_history(Entry { step, ..entry });
+                        self.update_history();
+                    }
+                }
                 Wanted::Traverse(by) => {
                     let target = isize::try_from(by).ok().and_then(|by| self.current.checked_add_signed(by));
                     if let Some(target) = target.filter(|target| *target < self.history.len()) {
                         self.traverse(target);
                     }
                 }
-                Wanted::SameDocument { url, replace, state } => {
-                    let fragment = state.is_none().then(|| url.fragment().unwrap_or("").to_owned());
+                Wanted::SameDocument { entry: place, replace, scrolls } => {
+                    let fragment = scrolls.then(|| place.url.fragment().unwrap_or("").to_owned());
                     self.save_scroll();
-                    if replace && let Some(entry) = self.history.get_mut(self.current) {
-                        (entry.url, entry.state) = (url, state);
+                    if replace && !self.history.is_empty() {
+                        self.change_place(&place);
                     } else {
-                        self.push_history(url, state);
+                        let step = place.step;
+                        self.push_history(Entry { place, step, scroll: [0.0; 2], title: String::new() });
                     }
                     self.update_history();
                     self.shown.goal = fragment.map(Goal::Fragment);
@@ -801,45 +853,89 @@ impl Page {
         }
         let Some(url) = loaded.url.clone() else { return };
         self.save_scroll();
-        let traversed = match navigation.kind {
-            NavigationKind::Traverse(index) => Some(index).filter(|index| *index < self.history.len()),
-            _ => None,
+        let from = self.history.get(self.current).map(|entry| entry.place.clone());
+        let id = next_serial();
+        let new = |own: Option<State>, step: u64| {
+            let referrer_policy = loaded.network.policies.referrer();
+            let place = Place { own, step, referrer_policy, ..Place::new(url.clone(), id) };
+            Entry { place, step, scroll: [0.0; 2], title: String::new() }
         };
-        let state = traversed.and_then(|index| self.history[index].state.clone());
-        self.show(loaded, state);
-        match (navigation.kind, traversed) {
-            (_, Some(index)) => {
+        let step = self.history.get(self.current).map_or(0, |entry| entry.step);
+        let mut scroll = None;
+        let kind = match navigation.kind {
+            NavigationKind::Traverse(index) if index < self.history.len() => {
                 // Entries for other parts of this document now mean the new one.
-                let old = self.history[index].document;
-                for entry in self.history.iter_mut().filter(|e| e.document == old) {
-                    entry.document = self.shown.id;
+                let old = self.history[index].place.document;
+                for entry in self.history.iter_mut().filter(|e| e.place.document == old) {
+                    entry.place.document = id;
                 }
                 self.kept.retain(|shown| shown.id != old);
-                self.current = index;
-                self.shown.goal = Some(Goal::Position(self.history[index].scroll));
+                let is_again = std::mem::replace(&mut self.current, index) == index;
+                scroll = Some(self.history[index].scroll);
+                if is_again { Kind::Reload } else { Kind::Traverse(self.history[index].place.id.clone()) }
             }
-            (NavigationKind::Replace, _) if !self.history.is_empty() => {
-                let document = self.shown.id;
-                self.history[self.current] =
-                    Entry { url, document, scroll: [0.0; 2], state: None, title: String::new() };
-                self.forget_unused();
+            NavigationKind::Replace(own) if !self.history.is_empty() => {
+                let new = new(own, step);
+                // It has the same place in the history, but nothing else of the old one.
+                let place = Place { key: self.history[self.current].place.key.clone(), ..new.place };
+                self.change_place(&place);
+                Kind::Replace
             }
-            _ => self.push_history(url, None),
+            NavigationKind::New(own) | NavigationKind::Replace(own) => {
+                self.push_history(new(own, step + 1));
+                Kind::New
+            }
+            NavigationKind::Traverse(_) => {
+                self.push_history(new(None, step + 1));
+                Kind::New
+            }
+        };
+        let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        self.show(loaded, id, coming);
+        self.forget_unused();
+        if let Some(scroll) = scroll {
+            self.shown.goal = Some(Goal::Position(scroll));
         }
         self.update_history();
     }
 
-    fn push_history(&mut self, url: Url, state: Option<State>) {
+    fn push_history(&mut self, entry: Entry) {
         self.history.truncate(self.current + 1);
-        let (document, title) = (self.shown.id, String::new());
-        self.history.push(Entry { url, document, scroll: [0.0; 2], state, title });
+        self.history.push(entry);
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
 
+    /// Puts something else where the page is now, for all steps at which it is
+    /// there.
+    fn change_place(&mut self, new: &Place) {
+        let id = self.history[self.current].place.id.clone();
+        for entry in self.history.iter_mut().filter(|entry| entry.place.id == id) {
+            entry.place = Place { step: entry.place.step, ..new.clone() };
+        }
+        self.history[self.current].title.clear();
+    }
+
+    /// Notes what a script stored with the current entry.
+    fn note(&mut self, own: Option<State>) {
+        if let Some(entry) = self.history.get(self.current) {
+            let place = Place { own, ..entry.place.clone() };
+            self.change_place(&place);
+        }
+    }
+
+    /// What the page may know of the history.
+    fn past(&self, from: Option<Place>) -> Past {
+        let mut entries: Vec<Place> = self.history.iter().map(|entry| entry.place.clone()).collect();
+        entries.dedup_by(|next, entry| next.id == entry.id);
+        let now = self.history.get(self.current);
+        let at = now.and_then(|now| entries.iter().position(|entry| entry.id == now.place.id));
+        Past { entries, at: at.unwrap_or(0), step: now.map_or(0, |now| now.step), from }
+    }
+
     fn forget_unused(&mut self) {
         let history = &self.history;
-        self.kept.retain(|shown| history.iter().any(|entry| entry.document == shown.id));
+        self.kept.retain(|shown| history.iter().any(|entry| entry.place.document == shown.id));
     }
 
     fn update_history(&self) {
@@ -852,7 +948,7 @@ impl Page {
         }
     }
 
-    fn show(&mut self, loaded: Loaded, state: Option<State>) {
+    fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
         let Loaded {
             url,
             content,
@@ -881,12 +977,10 @@ impl Page {
             scale: self.scale,
             encoding,
         };
-        let id = self.next_id;
-        self.next_id += 1;
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let mut shown = match content {
             Content::Static(document, sheets) => {
-                Shown::new(id, View::new(setup, *document, sheets, url, network), goal)
+                Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
                 let policies = network.policies.clone();
@@ -898,14 +992,13 @@ impl Page {
                     encoding,
                     last_modified,
                     refresh,
-                    state,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
                 let view = View::new(setup, Document::new(), Vec::new(), url, network);
                 view.is_parsing.set(true);
                 view.opens_windows.set(self.opens_windows);
-                let mut shown = Shown::new(id, view, goal);
+                let mut shown = Shown::new(id, view, goal, coming);
                 let input = match content {
                     Content::Arriving(feed) => Input::Arriving(feed),
                     Content::Scripted(markup) => Input::Whole(markup),
@@ -941,7 +1034,7 @@ impl Page {
             world.post.set_asleep(true);
             old.view.navigations();
         }
-        if self.history.iter().any(|entry| entry.document == old.id) {
+        if self.history.iter().any(|entry| entry.place.document == old.id) {
             if self.kept.len() == MAX_KEPT {
                 let forgotten = self.kept.remove(0);
                 self.remember_title(&forgotten);
@@ -1539,9 +1632,10 @@ impl Shown {
         world.rest().min(timer).min(frame)
     }
 
-    fn new(id: u64, view: View, goal: Option<Goal>) -> Self {
+    fn new(id: u64, view: View, goal: Option<Goal>, coming: Coming) -> Self {
         let mut shown = Self {
             id,
+            coming,
             url: None,
             view: Rc::new(view),
             scripts: None,
@@ -1565,6 +1659,7 @@ impl Shown {
     fn start_scripts(&mut self, origin: Origin, input: Input) -> &mut Scripts {
         let document = self.view.document.clone();
         let (mut vm, world) = World::new(document, self.view.clone(), limits());
+        let origin = Origin { serial: self.id, coming: std::mem::take(&mut self.coming), ..origin };
         open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })
@@ -1610,7 +1705,8 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
-        state: None,
+        serial: 0,
+        coming: Coming::default(),
         policies,
         client: None,
         load: None,
