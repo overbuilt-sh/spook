@@ -9,6 +9,9 @@ use tiny_skia::{ColorU8, Pixmap, PremultipliedColorU8, Transform};
 const MAX_DEVIATION: f32 = 250.0;
 /// How many lines are blurred at once.
 const LINES: usize = 8;
+/// What is behind something is made smaller until it is blurred by about this
+/// many pixels.
+const FINEST: f32 = 5.0;
 
 /// What lies outside of a picture.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,21 +105,102 @@ fn blur(picture: &mut Pixmap, deviation: f32, edge: Edge) {
         return;
     }
     let (width, height) = (picture.width() as usize, picture.height() as usize);
+    let step = (deviation / FINEST).floor();
+    if edge == Edge::Mirror && step >= 2.0 {
+        return blur_small(picture, deviation, step);
+    }
     let radii = box_radii(deviation);
     let data = picture.data_mut();
-    blur_lines(data, (width, 4), (height, 4 * width), radii, edge);
-    blur_lines(data, (height, 4 * width), (width, 4), radii, edge);
+    let round = |value: f32| (value + 0.5) as u8;
+    blur_lines(data, (width, 4), (height, 4 * width), radii, edge, round);
+    blur_lines(data, (height, 4 * width), (width, 4), radii, edge, round);
+}
+
+/// Blurs a smaller copy instead, as nothing fine is left afterwards. About
+/// `step` pixels become one. Edges stay edges, so that they mirror the same.
+fn blur_small(picture: &mut Pixmap, deviation: f32, step: f32) {
+    let sizes = [picture.width() as usize, picture.height() as usize];
+    let [width, height] = sizes;
+    let [across, down] = sizes.map(|size| (size as f32 / step).round().max(1.0) as usize);
+    let data = picture.data_mut();
+
+    // Rows go together first, since these are next to each other in memory.
+    let mut small = vec![0.0; across * down * 4];
+    let mut sums = vec![0.0; width * 4];
+    let columns = shares(width, across);
+    for (row, out) in shares(height, down).iter().zip(small.chunks_exact_mut(across * 4)) {
+        sums.fill(0.0);
+        for (y, share) in row {
+            for (sum, byte) in sums.iter_mut().zip(&data[y * width * 4..]) {
+                *sum += f32::from(*byte) * share;
+            }
+        }
+        let sums = sums.as_chunks::<4>().0;
+        for (out, column) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+            for (x, share) in column {
+                (0..4).for_each(|channel| out[channel] += sums[*x][channel] * share);
+            }
+        }
+    }
+
+    // Making it smaller and larger again blurs it a bit as well.
+    let left = |size: usize, count: usize| {
+        let step = size as f32 / count as f32;
+        box_radii((deviation * deviation / (step * step) - 0.25).max(0.0).sqrt())
+    };
+    let (along, up) = ((across, 4), (down, 4 * across));
+    blur_lines(&mut small, along, up, left(width, across), Edge::Mirror, |value| value);
+    blur_lines(&mut small, up, along, left(height, down), Edge::Mirror, |value| value);
+
+    let mut rows = vec![0.0; width * down * 4];
+    let columns = between(width, across);
+    for (out, row) in rows.chunks_exact_mut(width * 4).zip(small.chunks_exact(across * 4)) {
+        let row = row.as_chunks::<4>().0;
+        for (out, (first, second, share)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+            let (first, second) = (row[*first], row[*second]);
+            *out = std::array::from_fn(|channel| first[channel] + (second[channel] - first[channel]) * share);
+        }
+    }
+    let rows: Vec<&[f32]> = rows.chunks_exact(width * 4).collect();
+    for (out, (first, second, share)) in data.chunks_exact_mut(width * 4).zip(between(height, down)) {
+        for ((out, first), second) in out.iter_mut().zip(rows[first]).zip(rows[second]) {
+            *out = (first + (second - first) * share + 0.5) as u8;
+        }
+    }
+}
+
+/// How much each of `size` pixels counts for each of `count` larger ones.
+fn shares(size: usize, count: usize) -> Vec<Vec<(usize, f32)>> {
+    let step = size as f64 / count as f64;
+    let one = |index: usize| {
+        let (start, end) = (index as f64 * step, ((index + 1) as f64 * step).min(size as f64));
+        let pixels = start as usize..(end.ceil() as usize).min(size);
+        let share = |at: usize| (end.min((at + 1) as f64) - start.max(at as f64)) / step;
+        pixels.map(|at| (at, share(at) as f32)).collect()
+    };
+    (0..count).map(one).collect()
+}
+
+/// Between which two of `count` larger pixels each of `size` is, and how close
+/// to the second.
+fn between(size: usize, count: usize) -> Vec<(usize, usize, f32)> {
+    let one = |index: usize| {
+        let at = ((index as f32 + 0.5) * count as f32 / size as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+        (at as usize, (at as usize + 1).min(count - 1), at.fract())
+    };
+    (0..size).map(one).collect()
 }
 
 /// Lines and what they are made of are both given as a count and a distance in
-/// bytes. Lines that are next to each other go together, as processors can work
+/// `data`. Lines that are next to each other go together, as processors can work
 /// on several values at once and read memory in order.
-fn blur_lines(
-    data: &mut [u8],
+fn blur_lines<T: Copy + Into<f32>>(
+    data: &mut [T],
     (length, step): (usize, usize),
     (count, stride): (usize, usize),
     radii: [usize; 3],
     edge: Edge,
+    round: impl Fn(f32) -> T,
 ) {
     let margin = match edge {
         Edge::Nothing => 0,
@@ -135,16 +219,16 @@ fn blur_lines(
         let starts = (first..count.min(first + LINES)).map(|index| index * stride);
         // All of these stay empty if there are fewer lines left.
         lines.fill([0.0; 4 * LINES]);
-        let mut any = 0;
+        let mut any = false;
         for (values, from) in lines.iter_mut().zip(&sources) {
             for (values, start) in values.as_chunks_mut::<4>().0.iter_mut().zip(starts.clone()) {
                 for (value, byte) in values.iter_mut().zip(&data[start + from..][..4]) {
-                    any |= byte;
-                    *value = f32::from(*byte);
+                    *value = (*byte).into();
+                    any |= *value != 0.0;
                 }
             }
         }
-        if any == 0 {
+        if !any {
             continue;
         }
         for radius in radii {
@@ -153,7 +237,7 @@ fn blur_lines(
         for (at, values) in lines[margin..margin + length].iter().enumerate() {
             for (values, start) in values.as_chunks::<4>().0.iter().zip(starts.clone()) {
                 for (byte, value) in data[start + at * step..][..4].iter_mut().zip(values) {
-                    *byte = (value + 0.5) as u8;
+                    *byte = round(*value);
                 }
             }
         }
@@ -257,7 +341,7 @@ mod tests {
                 for (along, across) in [((width, 4), (height, 4 * width)), ((height, 4 * width), (width, 4))]
                 {
                     let (mut one, mut other) = (data.clone(), data.clone());
-                    blur_lines(&mut one, along, across, radii, edge);
+                    blur_lines(&mut one, along, across, radii, edge, |value| (value + 0.5) as u8);
                     blur_line_by_line(&mut other, along, across, radii, edge);
                     assert!(one == other, "{width} by {height} with {radii:?}");
                 }
@@ -272,6 +356,34 @@ mod tests {
         assert!(at(20, 20) > 25 && at(20, 20) < 60);
         assert_eq!([at(19, 20), at(20, 19), at(20, 21)], [at(21, 20); 3]);
         assert_eq!(at(30, 20), 0);
+    }
+
+    #[test]
+    fn small_copies_blur_the_same() {
+        let mut worst = Vec::new();
+        for deviation in [8.0, 12.5, 24.0, 40.0, 96.0] {
+            for (width, height) in [(300, 113), (301, 40), (90, 200), (7, 5)] {
+                let mut picture = Pixmap::new(width, height).unwrap();
+                for (at, pixel) in picture.pixels_mut().iter_mut().enumerate() {
+                    // Lines of text, a bar, and plain areas.
+                    let (x, y) = (at as u32 % width, at as u32 / width);
+                    let ink = (y % 20 < 9 && x * 7919 % 13 < 5 && x < 200) || (60..75).contains(&x);
+                    let color = if ink { [20, 0, 90, 255] } else { [250, 240, 230, 255] };
+                    let clear = y > 90 && x > 220;
+                    let [r, g, b, a] = if clear { [0; 4] } else { color };
+                    *pixel = PremultipliedColorU8::from_rgba(r, g, b, a).unwrap();
+                }
+                let (mut one, mut other) = (picture.clone(), picture);
+                blur_small(&mut one, deviation, (deviation / FINEST).floor());
+                let radii = box_radii(deviation);
+                let (along, down) = ((width as usize, 4), (height as usize, 4 * width as usize));
+                blur_line_by_line(other.data_mut(), along, down, radii, Edge::Mirror);
+                blur_line_by_line(other.data_mut(), down, along, radii, Edge::Mirror);
+                let most = one.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                worst.push((deviation, width, height, most.unwrap()));
+            }
+        }
+        assert!(worst.iter().all(|(.., most)| *most <= 3), "{worst:?}");
     }
 
     #[test]

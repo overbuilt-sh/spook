@@ -1622,7 +1622,7 @@ fn headers_that_blur_do_not_make_side_bars_expensive() {
     let html = format!(
         "<style>body {{ margin: 0; font: 13px/15px serif }} p {{ margin: 0 0 5px 90px }}
         header, nav {{ position: fixed; left: 0; top: 0; width: 100%; height: 40px; background: #fffa }}
-        header {{ backdrop-filter: blur(4px) }} nav {{ top: 39px; width: 80px; height: 361px; background: #eef }}
+        header {{ backdrop-filter: blur(24px) }} nav {{ top: 39px; width: 80px; height: 361px; background: #eef }}
         </style>{rows}<nav>Side</nav><header>Top</header>"
     );
     page.load_html(&html, None);
