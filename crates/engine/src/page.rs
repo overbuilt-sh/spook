@@ -645,6 +645,10 @@ impl Page {
             None => {}
         }
         view.is_parsing.set(world.is_parsing());
+        // Views only know when they are woken next, so this is to say each time.
+        if let Some(delay) = world.next_motion() {
+            view.wake_at(Instant::now() + delay);
+        }
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
         if view.wants_frame.get()
             || world.wants_frame()

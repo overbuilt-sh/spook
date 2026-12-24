@@ -1104,6 +1104,15 @@ impl World {
         !self.is_stopped() && (!self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now()))
     }
 
+    /// How long the animations of SVG can wait for a frame, unless they want
+    /// one now.
+    pub fn next_motion(&self) -> Option<Duration> {
+        let due = self.smil.due().filter(|_| !self.is_stopped())?;
+        let delay = (due - self.precise_now()) / 1000.0;
+        // More than this is as good as never.
+        (delay > 0.0).then(|| Duration::from_secs_f64(delay.min(1e6)))
+    }
+
     pub fn is_parsing(&self) -> bool {
         self.window_of(0).scripts.is_parsing()
     }
