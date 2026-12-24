@@ -1188,7 +1188,8 @@ fn contents(directory: &std::path::Path) -> String {
         if path.is_dir() {
             all += &contents(&path);
         } else {
-            all += &String::from_utf8_lossy(&std::fs::read(&path).unwrap());
+            // Some are only there until they take the place of others.
+            all += &String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default());
         }
     }
     all
