@@ -13,6 +13,7 @@ use crate::{
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, header};
 use spook_policy::{Destination, base64, is_local};
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::time::{Instant, SystemTime};
 use url::Url;
@@ -57,6 +58,9 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         };
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
+        if is_foreign && request.mode == Mode::NoCors && request.redirect != Redirect::Follow {
+            return Err(Error::CrossOrigin("a page may not know that another origin redirects"));
+        }
         let with_credentials = match request.credentials {
             Credentials::Omit => false,
             Credentials::SameOrigin => !is_foreign,
@@ -181,7 +185,10 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             301 | 302 | 303 | 307 | 308 => {
                 // What a script made is nowhere.
                 let is_nowhere = is_made && response.kind == ResponseKind::Made;
-                let resolve = |l| if is_nowhere { Url::parse(l) } else { response.url.join(l) };
+                let resolve = |place| {
+                    let place = &escaped(place);
+                    if is_nowhere { Url::parse(place) } else { response.url.join(place) }
+                };
                 response.header("location").map(resolve)
             }
             _ => None,
@@ -235,6 +242,16 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         redirected = Some(Instant::now());
     }
     Err(Error::Network("the address leads in circles".to_owned()))
+}
+
+/// Servers send addresses as UTF-8, or whatever else they have. Characters stand
+/// for bytes here.
+fn escaped(place: &str) -> Cow<'_, str> {
+    if place.is_ascii() {
+        return place.into();
+    }
+    let escape = |c: char| if c.is_ascii() { c.to_string() } else { format!("%{:02X}", u32::from(c)) };
+    place.chars().map(escape).collect::<String>().into()
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>

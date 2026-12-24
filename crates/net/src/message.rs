@@ -225,6 +225,8 @@ pub enum ResponseKind {
 pub struct Way {
     /// Whether a service worker passed it on, just as it was.
     pub is_passed: bool,
+    /// Whether the languages it names are from the browser, not from a script.
+    pub has_own_languages: bool,
     /// Whether another site redirected it, which that may have made up.
     pub(crate) was_elsewhere: bool,
     /// Whether nobody may know anymore who asked.

@@ -154,6 +154,9 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
     if mode == Some(Mode::Navigate) {
         return cx.type_error("Scripts cannot make navigation requests");
     }
+    if cx.member(init, "window")?.is_some_and(|window| window != Value::Null) {
+        return cx.type_error("The window can only be null");
+    }
     let is_changed = has_members(cx, init)?;
     let mut mode = mode.or(from.as_ref().map(|r| r.mode)).unwrap_or(Mode::Cors);
     // Only the browser goes somewhere, and what a script changed is its own.

@@ -92,6 +92,8 @@ pub struct Window {
     pub iterators: RefCell<HashMap<u16, ObjectId>>,
     /// What it got for windows of other origins: whose, its name and value.
     pub elsewhere: RefCell<Vec<(ObjectId, &'static str, Value)>>,
+    /// The bytes of its requests that may outlive it and have no answer yet.
+    pub kept_alive: Cell<usize>,
     /// The view as scripts were last told.
     seen: Cell<Option<ViewState>>,
 }
@@ -598,6 +600,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         reports: Reports::default(),
         iterators: RefCell::new(inside.iterators),
         elsewhere: RefCell::default(),
+        kept_alive: Cell::default(),
         seen: Cell::new(None),
     });
     let mut windows = world.windows.borrow_mut();

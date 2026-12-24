@@ -34,7 +34,7 @@ pub use client::{Client, Event, Loading};
 pub use control::{Control, Controller, Reply, Writer};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
-pub use data::fetch as read_data;
+pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
 pub use message::{

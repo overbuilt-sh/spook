@@ -183,6 +183,7 @@ impl Network {
         let is_chosen = |(name, _): &(String, String)| name.eq_ignore_ascii_case("accept-language");
         if !request.headers.iter().any(is_chosen) {
             request.headers.push(("Accept-Language".to_owned(), self.accept_language.to_string()));
+            request.way.has_own_languages = true;
         }
         // Navigations know best where they lead.
         if request.mode != Mode::Navigate {

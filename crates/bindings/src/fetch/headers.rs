@@ -66,11 +66,13 @@ fn is_forbidden(name: &str, value: &str) -> bool {
                 | "access-control-request-headers"
                 | "access-control-request-method"
                 | "access-control-request-private-network"
+                | "available-dictionary"
                 | "connection"
                 | "content-length"
                 | "cookie"
                 | "cookie2"
                 | "date"
+                | "dictionary-id"
                 | "dnt"
                 | "expect"
                 | "host"
@@ -113,19 +115,38 @@ impl Headers {
 
     pub fn append(&self, cx: &mut Cx, name: &str, value: &str) -> JsResult<()> {
         let value = trim(value);
-        if self.check(cx, name, value)? {
+        let mut whole = value.to_owned();
+        // Together they have to be as simple.
+        if self.guard.get() == Guard::RequestNoCors
+            && let Some(before) = get(&self.list.borrow(), name)
+        {
+            whole = format!("{before}, {value}");
+        }
+        if self.check(cx, name, &whole)? {
             self.list.borrow_mut().push((name.to_owned(), value.to_owned()));
+            self.forget_range();
         }
         Ok(())
+    }
+
+    /// What was changed is not what the browser asked for:
+    /// <https://fetch.spec.whatwg.org/#concept-headers-remove-privileged-no-cors-request-headers>
+    fn forget_range(&self) {
+        if self.guard.get() == Guard::RequestNoCors {
+            self.list.borrow_mut().retain(|(name, _)| !name.eq_ignore_ascii_case("range"));
+        }
     }
 }
 
 /// Adds what a script gave: other headers, pairs, or an object.
 pub fn fill(cx: &mut Cx, headers: Value, given: Value) -> JsResult<()> {
     let Some(state) = cx.state_of::<Headers>(headers) else { return Ok(()) };
-    let pairs = match cx.state_of::<Headers>(given) {
+    // Scripts can change how they are iterated.
+    let is_usual =
+        cx.is(given, "Headers") && cx.vm.iterator_method(given)? == cx.vm.iterator_method(headers)?;
+    let pairs = match cx.state_of::<Headers>(given).filter(|_| is_usual) {
         Some(other) => other.list.borrow().clone(),
-        None => crate::url_api::pairs(cx, given)?,
+        None => crate::url_api::pairs(cx, given, true)?,
     };
     for (name, value) in pairs {
         state.append(cx, &name, &value)?;
@@ -150,8 +171,11 @@ pub const HEADERS: Interface = interface("Headers")
         }),
         Method("delete", 1, |cx| {
             let (name, state) = (cx.string(0)?, cx.state::<Headers>()?);
-            if state.check(cx, &name, "")? {
+            // A type that any request can have, as only the name matters.
+            let value = if name.eq_ignore_ascii_case("content-type") { "text/plain" } else { "" };
+            if state.check(cx, &name, value)? {
                 state.list.borrow_mut().retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+                state.forget_range();
             }
             Ok(Value::Undefined)
         }),
@@ -187,6 +211,8 @@ pub const HEADERS: Interface = interface("Headers")
                 list.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
                 let at = at.min(list.len());
                 list.insert(at, (name, value.to_owned()));
+                drop(list);
+                state.forget_range();
             }
             Ok(Value::Undefined)
         }),

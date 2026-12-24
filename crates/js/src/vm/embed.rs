@@ -191,6 +191,12 @@ impl Vm {
         })
     }
 
+    /// Whether an object has such a property itself, and shows it.
+    pub fn has_enumerable(&mut self, object: ObjectId, key: PropertyKey) -> JsResult<bool> {
+        let property = self.get_own_property(object, key)?;
+        Ok(property.is_some_and(|property| property.flags.0 & Flags::ENUMERABLE.0 != 0))
+    }
+
     /// The prototype for an object made by `new new_target()`.
     pub fn prototype_from(&mut self, new_target: Value, default: ObjectId) -> JsResult<ObjectId> {
         let Value::Object(target) = new_target else { return Ok(default) };

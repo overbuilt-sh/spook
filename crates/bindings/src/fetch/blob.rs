@@ -10,6 +10,7 @@ use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
+use spook_net::MimeType;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -203,7 +204,9 @@ impl Blobs {
             None => 0..size,
         };
         let mut headers = vec![("Content-Length".to_owned(), range.len().to_string())];
-        headers.push(("Content-Type".to_owned(), blob.kind.clone()));
+        let is_known = MimeType::parse(&blob.kind).is_some();
+        let kind = if is_known { blob.kind.clone() } else { String::new() };
+        headers.push(("Content-Type".to_owned(), kind));
         let (mut status, mut status_text) = (200, "OK");
         if wanted.is_some() {
             (status, status_text) = (206, "Partial Content");

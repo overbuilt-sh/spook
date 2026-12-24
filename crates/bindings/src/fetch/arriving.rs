@@ -52,6 +52,8 @@ pub struct Arriving {
     taker: RefCell<Option<Taker>>,
     /// Dropping this stops it.
     loading: RefCell<Option<Box<dyn Any>>>,
+    /// Dropped at the end.
+    until_end: RefCell<Option<Box<dyn Any>>>,
 }
 
 impl Arriving {
@@ -68,6 +70,12 @@ impl Arriving {
 
     pub fn keep(&self, loading: Box<dyn Any>) {
         *self.loading.borrow_mut() = Some(loading);
+    }
+
+    pub fn keep_until_end(&self, value: Box<dyn Any>) {
+        if !self.is_over() {
+            *self.until_end.borrow_mut() = Some(value);
+        }
     }
 
     pub fn is_over(&self) -> bool {
@@ -122,6 +130,7 @@ impl Arriving {
         }
         self.end.set(Some(end));
         self.loading.take();
+        self.until_end.take();
         let taker = self.taker.take();
         match taker {
             Some(Taker::Whole(values, finish)) => {
@@ -171,6 +180,7 @@ impl Arriving {
     pub fn stop(&self) {
         self.end.set(self.end.get().or(Some(Ok(()))));
         self.loading.take();
+        self.until_end.take();
         self.bytes.take();
     }
 

@@ -1,5 +1,6 @@
 //! What other origins allow: <https://fetch.spec.whatwg.org/#http-cors-protocol>
 
+use crate::mime::is_token;
 use crate::{Credentials, Error, Request, Response, Url};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -33,14 +34,20 @@ fn list(response: &Response, name: &str) -> Vec<String> {
     items.filter(|item| !item.is_empty()).collect()
 }
 
-/// Names of the headers that need permission.
+/// Names of the headers that need permission:
+/// <https://fetch.spec.whatwg.org/#cors-unsafe-request-header-names>
 fn unusual_headers(request: &Request) -> Vec<String> {
-    let mut names: Vec<String> = request
-        .headers
-        .iter()
-        // Scripts cannot set this one, so it is from us.
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("sec-purpose"))
-        .filter(|(name, value)| !is_simple(name, value))
+    // What is from us needs none. Scripts cannot set the first one.
+    let is_from_page = |(name, _): &&(String, String)| {
+        !name.eq_ignore_ascii_case("sec-purpose")
+            && !(request.way.has_own_languages && name.eq_ignore_ascii_case("accept-language"))
+    };
+    let own = request.headers.iter().filter(is_from_page);
+    let simple = own.clone().filter(|(name, value)| is_simple(name, value));
+    // Many small ones could say as much as a large one.
+    let is_much = simple.map(|(_, value)| value.len()).sum::<usize>() > 1024;
+    let mut names: Vec<String> = own
+        .filter(|(name, value)| is_much || !is_simple(name, value))
         .map(|(name, _)| name.to_ascii_lowercase())
         .collect();
     names.sort();
@@ -72,6 +79,10 @@ pub fn allows(request: &Request, origin: &str, response: &Response) -> Result<()
     check(request, origin, response)?;
     if !response.is_ok() {
         return Err(Error::CrossOrigin("the other origin did not answer the preflight request"));
+    }
+    let names = ["access-control-allow-methods", "access-control-allow-headers"];
+    if !names.iter().all(|name| list(response, name).iter().all(|item| is_token(item))) {
+        return Err(Error::CrossOrigin("the answer to the preflight request is not valid"));
     }
     let any =
         |items: &[String]| request.credentials != Credentials::Include && items.iter().any(|i| i == "*");
@@ -245,6 +256,13 @@ mod tests {
         let put = request("PUT", &[("X-B", "1"), ("X-A", "1")], Credentials::Omit);
         assert!(needs_preflight(&put));
         assert_eq!(preflight(&put).headers[2].1, "x-a,x-b");
+        let much = [("Accept", "a".repeat(128)), ("Accept-Language", "b".to_owned())];
+        let much: Vec<(&str, &str)> = much.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let headers = [&much[..1].repeat(8)[..], &much[1..]].concat();
+        let mut many = request("GET", &headers, Credentials::Omit);
+        assert_eq!(preflight(&many).headers[2].1, "accept,accept-language");
+        many.way.has_own_languages = true;
+        assert!(!needs_preflight(&many));
         let base = ("access-control-allow-origin", "*");
         let headers = ("access-control-allow-headers", "X-A, x-b");
         assert!(allows(&put, ORIGIN, &response(&[base, headers])).is_err());

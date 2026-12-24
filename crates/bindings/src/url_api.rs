@@ -3,7 +3,7 @@
 use crate::fetch::blob::Blob;
 use crate::webidl::Member::{Attr, Get, Iterable, Lasting, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{Flags, JsResult, Tracer, Value};
+use spook_js::{JsResult, Tracer, Value};
 use std::cell::RefCell;
 use url::{Url, form_urlencoded, quirks};
 
@@ -179,8 +179,15 @@ impl Params {
 }
 
 /// Pairs of strings from an iterable of pairs, or from an object's properties:
-/// `(sequence<sequence<USVString>> or record<USVString, USVString>)`
-pub fn pairs(cx: &mut Cx, value: Value) -> JsResult<List> {
+/// `(sequence<sequence<USVString>> or record<USVString, USVString>)`, or the same
+/// with `ByteString`.
+pub fn pairs(cx: &mut Cx, value: Value, are_bytes: bool) -> JsResult<List> {
+    let check = |cx: &mut Cx, text: String| {
+        if are_bytes && text.chars().any(|c| u32::from(c) > 255) {
+            return cx.type_error("The text has characters above U+00FF");
+        }
+        Ok(text)
+    };
     let Value::Object(object) = value else { return cx.type_error("The value is not an object") };
     let mut list = List::new();
     if !cx.vm.iterator_method(value)?.is_nullish() {
@@ -188,18 +195,25 @@ pub fn pairs(cx: &mut Cx, value: Value) -> JsResult<List> {
             let is_list = pair.is_object();
             let items = if is_list { cx.vm.values_of(pair)? } else { Vec::new() };
             let [name, value] = items[..] else { return cx.type_error("An item is not a pair") };
-            list.push((cx.text(name)?, cx.text(value)?));
+            let name = cx.text(name)?;
+            let name = check(cx, name)?;
+            let value = cx.text(value)?;
+            list.push((name, check(cx, value)?));
         }
         return Ok(list);
     }
     for key in cx.vm.own_keys(object)? {
-        let is_shown =
-            cx.vm.plain_property(object, key).is_none_or(|(_, flags)| flags.0 & Flags::ENUMERABLE.0 != 0);
-        if cx.vm.is_symbol(key) || !is_shown {
+        if !cx.vm.has_enumerable(object, key)? {
             continue;
         }
-        let (name, value) = (cx.vm.key_name(key).to_string(), cx.vm.get(object, key)?);
+        if cx.vm.is_symbol(key) {
+            return cx.type_error("A symbol cannot be a name");
+        }
+        let name = cx.vm.key_name(key).to_string();
+        let name = check(cx, name)?;
+        let value = cx.vm.get(object, key)?;
         let value = cx.text(value)?;
+        let value = check(cx, value)?;
         match list.iter_mut().find(|(known, _)| *known == name) {
             Some((_, known)) => *known = value,
             None => list.push((name, value)),
@@ -213,7 +227,7 @@ pub const SEARCH_PARAMS: Interface = interface("URLSearchParams")
     .constructor(0, |cx| {
         let list = match cx.arg(0) {
             Value::Undefined => List::new(),
-            value @ Value::Object(_) => pairs(cx, value)?,
+            value @ Value::Object(_) => pairs(cx, value, false)?,
             value => {
                 let text = cx.text(value)?;
                 let text = text.strip_prefix('?').unwrap_or(&text);

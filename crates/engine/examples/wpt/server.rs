@@ -558,6 +558,8 @@ fn split(text: &str, separator: char) -> Vec<String> {
             '\\' if separator == ',' => part.extend(chars.next()),
             '\\' => part.extend(std::iter::once(c).chain(chars.next())),
             c if c == separator && depth == 0 => parts.push(String::new()),
+            // The usual server does not need it between functions.
+            c if separator == '|' && depth == 0 && part.ends_with(')') => parts.push(c.into()),
             c => part.push(c),
         }
     }

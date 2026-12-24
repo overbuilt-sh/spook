@@ -388,8 +388,14 @@ fn parse_multipart(bytes: &[u8], boundary: &str) -> Option<Vec<Part>> {
     let (start, separator) = (format!("--{boundary}"), format!("\r\n--{boundary}"));
     let mut rest = &bytes[find(bytes, start.as_bytes())? + start.len()..];
     let mut parts = Vec::new();
-    while !rest.starts_with(b"--") {
-        rest = rest.strip_prefix(b"\r\n")?;
+    // Spaces may follow a boundary.
+    let trimmed = |bytes: &'_ [u8]| bytes.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+    loop {
+        if let Some(end) = rest.strip_prefix(b"--") {
+            let end = &end[trimmed(end)..];
+            return (end.is_empty() || end.starts_with(b"\r\n")).then_some(parts);
+        }
+        rest = rest[trimmed(rest)..].strip_prefix(b"\r\n")?;
         let end = find(rest, b"\r\n\r\n")?;
         let (head, body) = (String::from_utf8_lossy(&rest[..end]).into_owned(), &rest[end + 4..]);
         let end = find(body, separator.as_bytes())?;
@@ -406,8 +412,13 @@ fn parse_multipart(bytes: &[u8], boundary: &str) -> Option<Vec<Part>> {
                 part.kind = value.trim().to_owned();
             } else if name.eq_ignore_ascii_case("content-disposition") {
                 let parameter = |name: &str| {
-                    let from = value.find(&format!("; {name}=\""))? + name.len() + 4;
-                    let text = &value[from..][..value[from..].find('"')?];
+                    let start = format!("{name}=");
+                    let is_start = |at: &usize| value[..*at].trim_end().ends_with(';');
+                    let from = value.match_indices(&start).map(|(at, _)| at).find(is_start)? + start.len();
+                    let text = match value[from..].strip_prefix('"') {
+                        Some(text) => &text[..text.find('"')?],
+                        None => value[from..].split(';').next()?.trim(),
+                    };
                     Some(text.replace("%0A", "\n").replace("%0D", "\r").replace("%22", "\""))
                 };
                 part.name = parameter("name")?;
@@ -421,7 +432,6 @@ fn parse_multipart(bytes: &[u8], boundary: &str) -> Option<Vec<Part>> {
         parts.push(part);
         rest = &body[end + separator.len()..];
     }
-    Some(parts)
 }
 
 #[cfg(test)]
@@ -437,6 +447,9 @@ mod tests {
         assert_eq!((parts[0].name.as_str(), parts[0].bytes.as_slice()), ("a", &b"1"[..]));
         assert_eq!((parts[1].file.as_deref(), parts[1].bytes.as_slice()), (Some("c.txt"), &b"2\r\n"[..]));
         assert_eq!(parts[1].kind, "text/css");
+        let body = b"--x \t\r\nContent-Disposition: form-data;name=a\r\n\r\n1\r\n--x--";
+        assert_eq!(parse_multipart(body, "x").unwrap()[0].name, "a");
+        assert!(parse_multipart(b"--x--x--\r\n", "x").is_none());
         assert!(parse_multipart(b"--x\r\n", "x").is_none());
     }
 }

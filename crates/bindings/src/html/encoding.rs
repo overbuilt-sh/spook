@@ -130,28 +130,8 @@ pub fn to_base64(bytes: &[u8]) -> String {
     out
 }
 
-/// <https://infra.spec.whatwg.org/#forgiving-base64-decode>
 pub fn from_base64(text: &str) -> Option<Vec<u8>> {
-    let mut digits: Vec<u8> =
-        text.bytes().filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12)).collect();
-    if digits.len().is_multiple_of(4) {
-        for _ in 0..2 {
-            digits.pop_if(|b| *b == b'=');
-        }
-    }
-    if digits.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(digits.len() * 3 / 4);
-    for group in digits.chunks(4) {
-        let mut bits = 0u32;
-        for digit in group {
-            bits = bits << 6 | DIGITS.iter().position(|d| d == digit)? as u32;
-        }
-        bits <<= 6 * (4 - group.len());
-        out.extend(&bits.to_be_bytes()[1..group.len()]);
-    }
-    Some(out)
+    spook_net::from_base64(text.as_bytes())
 }
 
 pub fn btoa(cx: &mut Cx) -> JsResult {

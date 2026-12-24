@@ -14,6 +14,7 @@ use crate::dom::abort;
 use crate::embedder::{Credentials, Mode, Request};
 use crate::streams::readable;
 use crate::webidl::Cx;
+use crate::window::Window;
 use request::RequestState;
 use spook_js::{Error, JsResult, Value};
 use std::cell::Cell;
@@ -52,7 +53,7 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
         Ok(bytes) => {
             request.body = has_body.then_some(bytes);
             // A stream may be of another window.
-            sent.set(Some(cx.in_realm(window.realm, |cx| send(cx, request, values[0]))));
+            sent.set(cx.in_realm(window.realm, |cx| send(cx, request, values[0])));
         }
         Err(_) => {
             let error = cx.type_error("Failed to fetch: the body of the request failed");
@@ -62,15 +63,49 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
     Ok(promise.into())
 }
 
-fn send(cx: &mut Cx, request: Request, promise: Value) -> u64 {
+/// What requests that go on without their page take of what is allowed.
+struct Kept(Rc<Window>, usize);
+
+impl Kept {
+    /// <https://fetch.spec.whatwg.org/#http-network-or-cache-fetch>, step 8.11
+    const MOST: usize = 64 * 1024;
+
+    /// None if there is too much already.
+    fn new(cx: &Cx, request: &Request) -> Option<Self> {
+        let size = request.body.as_ref().filter(|_| request.keepalive).map_or(0, |body| body.len());
+        let window = cx.window();
+        let sum = window.kept_alive.get() + size;
+        (sum <= Self::MOST).then(|| {
+            window.kept_alive.set(sum);
+            Self(window, size)
+        })
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.0.kept_alive.update(|sum| sum - self.1);
+    }
+}
+
+fn send(cx: &mut Cx, request: Request, promise: Value) -> Option<u64> {
     let method = request.method.clone();
-    cx.stream(request, vec![promise], move |cx, values, result| {
+    let Some(kept) = Kept::new(cx, &request) else {
+        let error = cx.type_error("Failed to fetch: too much is to go on without the page");
+        body::settle(cx, promise, error);
+        return None;
+    };
+    let id = cx.stream(request, vec![promise], move |cx, values, result| {
         let made = match result {
-            Ok((response, body)) => response::arriving(cx, response, &method, body),
+            Ok((response, body)) => {
+                body.keep_until_end(Box::new(kept));
+                response::arriving(cx, response, &method, body)
+            }
             Err(reason) => cx.type_error(&format!("Failed to fetch: {reason}")),
         };
         body::settle(cx, values[0], made);
-    })
+    });
+    Some(id)
 }
 
 /// The request without its body.
@@ -122,9 +157,6 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
     }
     if !data.is_nullish() {
         let (bytes, kind) = body::extract(cx, data)?;
-        if bytes.len() > 64 * 1024 {
-            return Ok(Value::FALSE);
-        }
         if let Some(kind) = kind {
             if !headers::is_simple("content-type", &kind) {
                 request.mode = Mode::Cors;
@@ -133,6 +165,7 @@ pub fn send_beacon(cx: &mut Cx) -> JsResult {
         }
         request.body = Some(bytes);
     }
-    cx.request(request, Vec::new(), false, |_, _, _| {});
+    let Some(kept) = Kept::new(cx, &request) else { return Ok(Value::FALSE) };
+    cx.request(request, Vec::new(), false, move |_, _, _| drop(kept));
     Ok(Value::TRUE)
 }
