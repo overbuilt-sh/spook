@@ -281,6 +281,8 @@ pub const LONGHANDS: &[&str] = &[
     "unicode-bidi",
     "user-select",
     "vector-effect",
+    "view-transition-class",
+    "view-transition-name",
     "visibility",
     "white-space",
     "white-space-collapse",

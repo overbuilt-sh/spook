@@ -1064,6 +1064,21 @@ impl ComputedStyle {
             "content" => generated::content(self.generated.content.as_deref()),
             "quotes" => generated::quotes(self.quotes.as_deref()),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),
+            "view-transition-name" | "view-transition-class" => {
+                let names = if name == "view-transition-name" {
+                    self.generated.view_name.as_slice()
+                } else {
+                    self.generated.view_classes.as_deref().unwrap_or_default()
+                };
+                let mut text = String::new();
+                for name in names {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    write_ident(name, &mut text);
+                }
+                if text.is_empty() { word("none") } else { text }
+            }
             "counter-increment" => generated::changes(self.generated.increment.as_deref()),
             "counter-set" => generated::changes(self.generated.set.as_deref()),
             "justify-content" => flex.justify_content.text(),

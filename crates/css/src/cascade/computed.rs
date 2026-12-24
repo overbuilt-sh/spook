@@ -1390,6 +1390,12 @@ impl ComputedStyle {
             (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
+            (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
+                self.generated_mut().view_name = names.first().cloned();
+            }
+            (Longhand::ViewTransitionClass, Value::ViewNames(names)) => {
+                self.generated_mut().view_classes = (!names.is_empty()).then(|| names.clone());
+            }
             (Longhand::CounterReset, Value::CounterResets(list)) => {
                 self.generated_mut().reset = Some(list.clone());
             }
@@ -1895,6 +1901,10 @@ impl ComputedStyle {
             Longhand::Quotes => self.quotes = from.quotes.clone(),
             Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
             Longhand::CounterReset => self.generated_mut().reset = from.generated.reset.clone(),
+            Longhand::ViewTransitionName => self.generated_mut().view_name = from.generated.view_name.clone(),
+            Longhand::ViewTransitionClass => {
+                self.generated_mut().view_classes = from.generated.view_classes.clone()
+            }
             Longhand::CounterIncrement => self.generated_mut().increment = from.generated.increment.clone(),
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
