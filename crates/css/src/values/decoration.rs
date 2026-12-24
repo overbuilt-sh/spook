@@ -38,12 +38,27 @@ pub enum Thickness {
 
 /// Where underlines go if there is no offset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UnderlinePosition {
+pub enum UnderlineLine {
     #[default]
     Auto,
     FromFont,
     /// Below all letters.
     Under,
+}
+
+/// Which side of vertical text an underline is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineSide {
+    Left,
+    Right,
+}
+
+/// `text-underline-position`, which can pick a side of vertical text as well
+/// as the line's place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnderlinePosition {
+    pub line: UnderlineLine,
+    pub side: Option<UnderlineSide>,
 }
 
 /// What skips spaces along a line, and whether only at its ends.
@@ -143,27 +158,35 @@ pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
 }
 
 pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
-    let mut position = None;
+    let mut position = UnderlinePosition::default();
+    let mut auto = false;
+    let mut line = false;
     let mut side = false;
     while !cursor.is_empty() {
-        let words = [
-            ("auto", UnderlinePosition::Auto),
-            ("from-font", UnderlinePosition::FromFont),
-            ("under", UnderlinePosition::Under),
-        ];
-        if let Some(found) = keyword(cursor, &words) {
-            if position.replace(found).is_some() {
+        if keyword(cursor, &[("auto", ())]).is_some() {
+            if auto || line || side {
                 return None;
             }
-        } else if side || keyword(cursor, &[("left", ()), ("right", ())]).is_none() {
-            // The sides are for vertical text.
-            return None;
+            auto = true;
+        } else if let Some(found) =
+            keyword(cursor, &[("from-font", UnderlineLine::FromFont), ("under", UnderlineLine::Under)])
+        {
+            if auto || line {
+                return None;
+            }
+            position.line = found;
+            line = true;
         } else {
+            let found = keyword(cursor, &[("left", UnderlineSide::Left), ("right", UnderlineSide::Right)])?;
+            if auto || side {
+                return None;
+            }
+            position.side = Some(found);
             side = true;
         }
         cursor.skip_whitespace();
     }
-    Some(Value::UnderlinePosition(position.unwrap_or_default()))
+    (auto || line || side).then_some(Value::UnderlinePosition(position))
 }
 
 pub fn skip_spaces(cursor: &mut Cursor) -> Option<Value> {
@@ -218,6 +241,25 @@ pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
         return None;
     }
     Some(targets.into_iter().zip(parts.map(|part| part.unwrap_or(Value::Initial))).collect())
+}
+
+pub fn underline_position_text(position: UnderlinePosition) -> String {
+    let line = match position.line {
+        UnderlineLine::Auto => "auto",
+        UnderlineLine::FromFont => "from-font",
+        UnderlineLine::Under => "under",
+    };
+    let side = match position.side {
+        Some(UnderlineSide::Left) => Some("left"),
+        Some(UnderlineSide::Right) => Some("right"),
+        None => None,
+    };
+    match (position.line, side) {
+        (UnderlineLine::Auto, None) => "auto".to_owned(),
+        (_, None) => line.to_owned(),
+        (UnderlineLine::Auto, Some(side)) => side.to_owned(),
+        (_, Some(side)) => format!("{line} {side}"),
+    }
 }
 
 pub fn skip_spaces_text(spaces: SkipSpaces) -> String {

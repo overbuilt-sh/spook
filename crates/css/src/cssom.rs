@@ -215,6 +215,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     match own {
         "text-decoration-inset" => return decoration::inset_text(&tokens),
+        "text-underline-position" => {
+            if let Some(Declaration { value: Value::UnderlinePosition(position), .. }) = declarations.first()
+            {
+                return Some(decoration::underline_position_text(*position));
+            }
+        }
         "text-decoration-skip-spaces" => {
             if let Some(Declaration { value: Value::SkipSpaces(spaces), .. }) = declarations.first() {
                 return Some(decoration::skip_spaces_text(*spaces));
@@ -816,6 +822,7 @@ impl ComputedStyle {
                 }
             }
             "text-decoration-skip-spaces" => decoration::skip_spaces_text(text.skips_spaces),
+            "text-underline-position" => decoration::underline_position_text(text.underline_position),
             "text-decoration-style" => word(match self.decoration.as_ref().map(|own| own.style) {
                 None | Some(LineStyle::Solid) => "solid",
                 Some(LineStyle::Double) => "double",

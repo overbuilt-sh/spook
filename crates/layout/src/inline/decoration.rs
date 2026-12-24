@@ -4,8 +4,10 @@
 
 use super::OpenBox;
 use crate::{TextLine, TextLines};
-use spook_css::ComputedStyle;
-use spook_css::decoration::{AppliedDecoration, LineStyle, SkipSpaces, Thickness, UnderlinePosition};
+use spook_css::decoration::{
+    AppliedDecoration, LineStyle, SkipSpaces, Thickness, UnderlineLine, UnderlineSide,
+};
+use spook_css::{ComputedStyle, WritingMode};
 use spook_text::{FontMetrics, ShapedText, TextShaper};
 
 /// The lines on a text in a box. `open` are the boxes around it on this line,
@@ -37,6 +39,7 @@ pub fn lines(
         let own = shaper.metrics(font);
         let span = bounds.get(index).and_then(|span| *span);
         let rtl = span.map_or_else(|| owner.map_or(block.0.rtl, |open| open.style.rtl), |span| span.rtl);
+        let writing = owner.map_or(block.0.writing, |open| open.style.writing);
         let box_basis = span.map_or(basis, |span| span.max - span.min);
         let (start_trim, end_trim) = match &decoration.inset {
             Some([start, end]) => (start.resolve(box_basis), end.resolve(box_basis)),
@@ -105,13 +108,22 @@ pub fn lines(
             }
         };
         if decoration.lines.under {
-            let y = match (&decoration.offset, decoration.position) {
-                (offset, UnderlinePosition::Under) => {
-                    own.descent + offset.as_ref().map_or(0.0, |offset| offset.resolve(font.size))
+            let side = decoration.position.side.filter(|_| writing.is_vertical());
+            let y = if let Some(side) = side {
+                // Local y grows towards the left in vertical text, except in sideways-lr.
+                let positive_is_left = writing != WritingMode::SidewaysLr;
+                let positive_side = if positive_is_left { UnderlineSide::Left } else { UnderlineSide::Right };
+                let offset = decoration.offset.as_ref().map_or(0.0, |offset| offset.resolve(font.size));
+                if side == positive_side { own.descent + offset } else { -(own.ascent + thickness) - offset }
+            } else {
+                match (&decoration.offset, decoration.position.line) {
+                    (offset, UnderlineLine::Under) => {
+                        own.descent + offset.as_ref().map_or(0.0, |offset| offset.resolve(font.size))
+                    }
+                    (Some(offset), _) => offset.resolve(font.size),
+                    (None, UnderlineLine::FromFont) => own.underline[0],
+                    (None, UnderlineLine::Auto) => font.size * 0.1,
                 }
-                (Some(offset), _) => offset.resolve(font.size),
-                (None, UnderlinePosition::FromFont) => own.underline[0],
-                (None, UnderlinePosition::Auto) => font.size * 0.1,
             };
             add(&mut lines.below, base + y, 1.0);
         }

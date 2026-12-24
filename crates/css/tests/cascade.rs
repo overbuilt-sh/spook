@@ -591,6 +591,12 @@ fn decoration_inset_and_skipped_spaces() {
     assert_eq!(style.value_text("text-decoration-inset").as_deref(), Some("auto"));
     let style = style_of("#t{text-decoration-skip-spaces:all}", "<p id=t>");
     assert_eq!(style.value_text("text-decoration-skip-spaces").as_deref(), Some("all"));
+    assert_eq!(value("text-underline-position", "right under").as_deref(), Some("under right"));
+    assert_eq!(value("text-underline-position", "right from-font").as_deref(), Some("from-font right"));
+    assert_eq!(value("text-underline-position", "left auto"), None);
+    assert_eq!(value("text-underline-position", "under from-font"), None);
+    let style = style_of("#t{text-underline-position:left}", "<p id=t>");
+    assert_eq!(style.value_text("text-underline-position").as_deref(), Some("left"));
 }
 
 #[test]

@@ -60,7 +60,7 @@ impl Default for TextStyle {
             justifies: true,
             balance: false,
             underline_offset: None,
-            underline_position: UnderlinePosition::Auto,
+            underline_position: UnderlinePosition::default(),
             skips_ink: true,
             orientation: Orientation::Mixed,
             combines: Combine::None,
