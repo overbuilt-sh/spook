@@ -1278,6 +1278,48 @@ impl Lines<'_> {
             (pieces, gaps, boxes) = self.reorder(pieces, &gaps, base);
             going_on = Some(boxes);
         }
+        let mut bounds: Vec<Option<decoration::DecorationSpan>> = Vec::new();
+        {
+            let mut px = x;
+            for (index, piece) in pieces.iter().enumerate() {
+                let gap = gaps.get(index).copied().unwrap_or(0.0);
+                match piece {
+                    Piece::Text { shaped, style, .. } => {
+                        if let Some(list) = style.decorations.as_ref() {
+                            if bounds.len() < list.len() {
+                                bounds.resize(list.len(), None);
+                            }
+                            for (at, _) in list.iter().enumerate() {
+                                let slot = &mut bounds[at];
+                                *slot = Some(match *slot {
+                                    Some(span) => decoration::DecorationSpan {
+                                        min: span.min.min(px),
+                                        max: span.max.max(px + shaped.width),
+                                        rtl: span.rtl,
+                                    },
+                                    None => decoration::DecorationSpan {
+                                        min: px,
+                                        max: px + shaped.width,
+                                        rtl: style.rtl,
+                                    },
+                                });
+                            }
+                        }
+                        px += shaped.width + gap;
+                    }
+                    Piece::Atomic(atomic) => px += atomic.width,
+                    Piece::Open { style, start, .. } => {
+                        let edge = left_edge(style, self.width, *start);
+                        px += edge.margin + edge.inset;
+                    }
+                    Piece::Close { style, end, .. } => {
+                        let edge = right_edge(style, self.width, *end);
+                        px += edge.inset + edge.margin;
+                    }
+                    Piece::OutOfFlow { .. } => {}
+                }
+            }
+        }
         let (groups, levels, height) = self.levels(&pieces);
         let mut levels = levels.into_iter();
         if solid && std::mem::take(&mut self.trims) {
@@ -1323,10 +1365,21 @@ impl Lines<'_> {
                         self.layout.shaper.metrics(&style.font())
                     };
                     let width = shaped.width;
+                    let spans = style.decorations.as_ref().and_then(|_| {
+                        let rtl = level % 2 == 1;
+                        decoration::skip_spans(&style, &text, &shaped, self.layout.shaper, rtl)
+                    });
                     let lines = style.decorations.as_ref().map(|list| {
                         let block = (&**self.block, own_baseline);
-                        let text = (baseline, &metrics);
-                        Rc::new(decoration::lines(list, &open, block, text, self.layout.shaper))
+                        let text_metrics = (baseline, &metrics);
+                        let placement = decoration::Placement {
+                            shaper: self.layout.shaper,
+                            basis: width + gap,
+                            spans: spans.as_deref(),
+                            bounds: &bounds,
+                            x,
+                        };
+                        Rc::new(decoration::lines(list, &open, block, text_metrics, &placement))
                     });
                     let siblings = open.last_mut().map_or(&mut fragments, |open| &mut open.children);
                     siblings.push(Fragment {

@@ -575,6 +575,25 @@ fn text_decorations_apply_to_descendants() {
 }
 
 #[test]
+fn decoration_inset_and_skipped_spaces() {
+    let value = |name: &str, value: &str| spook_css::value_text(name, value);
+    assert_eq!(value("text-decoration-inset", "0").as_deref(), Some("0px"));
+    assert_eq!(value("text-decoration-inset", "0px 0px").as_deref(), Some("0px"));
+    assert_eq!(
+        value("text-decoration-inset", "calc(1em / 4) calc(-1ch)").as_deref(),
+        Some("calc(0.25em) calc(-1ch)")
+    );
+    assert_eq!(value("text-decoration-inset", "auto auto"), None);
+    assert_eq!(value("text-decoration-skip-spaces", "end start").as_deref(), Some("start end"));
+    let style = style_of("#t{text-decoration-inset:1em -1ch}", "<p id=t>");
+    assert_eq!(style.value_text("text-decoration-inset").as_deref(), Some("16px -8px"));
+    let style = style_of("#t{text-decoration-inset:auto}", "<p id=t>");
+    assert_eq!(style.value_text("text-decoration-inset").as_deref(), Some("auto"));
+    let style = style_of("#t{text-decoration-skip-spaces:all}", "<p id=t>");
+    assert_eq!(style.value_text("text-decoration-skip-spaces").as_deref(), Some("all"));
+}
+
+#[test]
 fn font_faces_read_their_descriptors() {
     use spook_css::font::FontSource;
     let sheet = parse_stylesheet(

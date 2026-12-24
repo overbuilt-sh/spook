@@ -69,6 +69,11 @@ impl Calc {
         !self.all(&|length| !matches!(length, Length::Percent(_)))
     }
 
+    /// Whether every part is a percentage, so the whole is one too.
+    pub fn only_percentages(&self) -> bool {
+        self.all(&|length| matches!(length, Length::Percent(_)))
+    }
+
     /// Whether something is true for every leaf.
     fn all(&self, is_so: &impl Fn(&Length) -> bool) -> bool {
         let all = |list: &[Self]| list.iter().all(|calc| calc.all(is_so));

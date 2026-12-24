@@ -45,6 +45,9 @@ pub struct TextLine {
     pub color: Color,
     /// Whether it stops around letters that it would cross.
     pub skips_ink: bool,
+    /// How far the line is moved in from the two ends of its text.
+    pub left: f32,
+    pub right: f32,
 }
 
 /// Where text starts in a node of the document, in bytes. For a line break that is

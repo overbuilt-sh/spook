@@ -144,10 +144,14 @@ impl ComputedStyle {
                 threshold: shape.threshold,
             })
         });
-        if let Some(decoration) = &mut style.decoration
-            && let Thickness::Length(thickness) = &mut Rc::make_mut(decoration).thickness
-        {
-            change(thickness);
+        if let Some(decoration) = &mut style.decoration {
+            let decoration = Rc::make_mut(decoration);
+            if let Thickness::Length(thickness) = &mut decoration.thickness {
+                change(thickness);
+            }
+            if let Some(inset) = &mut decoration.inset {
+                inset.iter_mut().for_each(change);
+            }
         }
         for filters in [&mut style.filters, &mut style.backdrop_filters] {
             *filters = filters.as_ref().map(|list| list.iter().map(|one| one.map(|own| own * by)).collect());

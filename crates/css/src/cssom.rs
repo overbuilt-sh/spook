@@ -23,7 +23,7 @@ use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
-use crate::values::decoration::{LineStyle, Thickness};
+use crate::values::decoration::{self, LineStyle, Thickness};
 use crate::values::font::FeatureGroup;
 use crate::values::grid::{Breadth, GridLine, Template, Track};
 use crate::values::image::{Image, ObjectFit};
@@ -209,7 +209,19 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if has_references {
         return Some(text);
     }
+    if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&text.as_str()) {
+        return Some(text);
+    }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
+    match own {
+        "text-decoration-inset" => return decoration::inset_text(&tokens),
+        "text-decoration-skip-spaces" => {
+            if let Some(Declaration { value: Value::SkipSpaces(spaces), .. }) = declarations.first() {
+                return Some(decoration::skip_spaces_text(*spaces));
+            }
+        }
+        _ => {}
+    }
     match own {
         "shape-outside"
             if matches!(declarations.first(), Some(Declaration { value: Value::FlowPicture(_), .. })) =>
@@ -792,6 +804,18 @@ impl ComputedStyle {
                 let set: Vec<&str> = lines.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
                 if set.is_empty() { word("none") } else { set.join(" ") }
             }
+            "text-decoration-inset" => {
+                let pair = self
+                    .decoration
+                    .as_ref()
+                    .map_or(Some([LengthPercentage::ZERO; 2]), |own| own.inset.clone());
+                match pair {
+                    None => word("auto"),
+                    Some([start, end]) if start == end => length(&start),
+                    Some([start, end]) => format!("{} {}", length(&start), length(&end)),
+                }
+            }
+            "text-decoration-skip-spaces" => decoration::skip_spaces_text(text.skips_spaces),
             "text-decoration-style" => word(match self.decoration.as_ref().map(|own| own.style) {
                 None | Some(LineStyle::Solid) => "solid",
                 Some(LineStyle::Double) => "double",

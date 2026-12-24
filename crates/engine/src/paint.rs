@@ -1272,7 +1272,11 @@ impl<'a> Painter<'a, '_> {
         shadow: Option<&Shadow>,
     ) {
         for line in lines {
-            let mut rect = [x, run.origin[1] + line.y, width, line.thickness];
+            let width = width - line.left - line.right;
+            if width <= 0.0 {
+                continue;
+            }
+            let mut rect = [x + line.left, run.origin[1] + line.y, width, line.thickness];
             let Some(shadow) = shadow else {
                 let skip = line.skips_ink.then(|| run.clone());
                 let (style, color) = (line.style, line.color);

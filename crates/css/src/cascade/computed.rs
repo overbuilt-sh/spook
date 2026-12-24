@@ -537,6 +537,13 @@ impl Context<'_> {
                 if calc.is_nan() {
                     return LengthPercentage::ZERO;
                 }
+                if calc.only_percentages() {
+                    let percent = calc.evaluate(&|leaf| match leaf {
+                        Length::Percent(percent) => *percent,
+                        _ => 0.0,
+                    });
+                    return LengthPercentage::Percent(percent);
+                }
                 let calc = LengthPercentage::Calc(calc.into());
                 return if calc.has_percentage() { calc } else { LengthPercentage::Px(calc.resolve(0.0)) };
             }
@@ -1220,6 +1227,7 @@ impl ComputedStyle {
                 | Longhand::UnderlineOffset
                 | Longhand::UnderlinePosition
                 | Longhand::SkipInk
+                | Longhand::SkipSpaces
                 | Longhand::WritingMode
                 | Longhand::TextOrientation
                 | Longhand::TextCombine
@@ -1407,10 +1415,16 @@ impl ComputedStyle {
             (Longhand::UnderlineOffset, value) => {
                 self.text.underline_offset = matches!(value, Value::Length(_)).then(length);
             }
+            (Longhand::DecorationInset, Value::DecorationInset(inset)) => {
+                self.decoration_mut().inset = inset
+                    .as_ref()
+                    .map(|[start, end]| [context.length(start, font_size), context.length(end, font_size)]);
+            }
             (Longhand::UnderlinePosition, Value::UnderlinePosition(position)) => {
                 self.text.underline_position = *position;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
+            (Longhand::SkipSpaces, Value::SkipSpaces(spaces)) => self.text.skips_spaces = *spaces,
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
             }
@@ -1733,6 +1747,7 @@ impl ComputedStyle {
             style: own.style,
             color: own.color.unwrap_or(self.color),
             thickness: own.thickness.clone(),
+            inset: own.inset.clone(),
             offset: self.text.underline_offset.clone(),
             position: self.text.underline_position,
             skips_ink: self.text.skips_ink,
@@ -1850,9 +1865,17 @@ impl ComputedStyle {
                     _ => own.thickness = from.thickness,
                 }
             }
+            Longhand::DecorationInset => {
+                let own = self.decoration_mut();
+                own.inset = match &from.decoration {
+                    Some(from) => from.inset.clone(),
+                    None => Some([LengthPercentage::ZERO; 2]),
+                };
+            }
             Longhand::UnderlineOffset => self.text.underline_offset = from.text.underline_offset.clone(),
             Longhand::UnderlinePosition => self.text.underline_position = from.text.underline_position,
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
+            Longhand::SkipSpaces => self.text.skips_spaces = from.text.skips_spaces,
             Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),

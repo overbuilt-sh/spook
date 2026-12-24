@@ -3,7 +3,7 @@
 use super::property::{Longhand, Value, color, keyword, length};
 use super::{Color, LengthPercentage};
 use crate::FontRequest;
-use crate::syntax::Cursor;
+use crate::syntax::{Cursor, Token};
 
 /// Where lines go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,13 +46,41 @@ pub enum UnderlinePosition {
     Under,
 }
 
+/// What skips spaces along a line, and whether only at its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipSpaces {
+    None,
+    All,
+    Ends { start: bool, end: bool },
+}
+
+impl Default for SkipSpaces {
+    fn default() -> Self {
+        Self::Ends { start: true, end: true }
+    }
+}
+
 /// The lines that an element asks for.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub lines: Lines,
     pub style: LineStyle,
     pub color: Option<Color>,
     pub thickness: Thickness,
+    /// How far lines are trimmed from their two ends. `None` is `auto`.
+    pub inset: Option<[LengthPercentage; 2]>,
+}
+
+impl Default for TextDecoration {
+    fn default() -> Self {
+        Self {
+            lines: Lines::default(),
+            style: LineStyle::default(),
+            color: None,
+            thickness: Thickness::default(),
+            inset: Some([LengthPercentage::ZERO; 2]),
+        }
+    }
 }
 
 /// The same with all that they need to know about the element, for the text in
@@ -63,6 +91,7 @@ pub struct AppliedDecoration {
     pub style: LineStyle,
     pub color: Color,
     pub thickness: Thickness,
+    pub inset: Option<[LengthPercentage; 2]>,
     /// How far underlines are below the baseline.
     pub offset: Option<LengthPercentage>,
     pub position: UnderlinePosition,
@@ -107,7 +136,7 @@ pub fn style(cursor: &mut Cursor) -> Option<Value> {
     keyword(cursor, &words).map(Value::DecorationStyle)
 }
 
-/// A thickness or an offset.
+/// A thickness of a line.
 pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
     let words = [("auto", Value::Auto), ("from-font", Value::FromFont)];
     keyword(cursor, &words).or_else(|| length(cursor).map(Value::Length))
@@ -137,6 +166,34 @@ pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {
     Some(Value::UnderlinePosition(position.unwrap_or_default()))
 }
 
+pub fn skip_spaces(cursor: &mut Cursor) -> Option<Value> {
+    let words = [("none", SkipSpaces::None), ("all", SkipSpaces::All)];
+    if let Some(value) = keyword(cursor, &words) {
+        return Some(Value::SkipSpaces(value));
+    }
+    let (mut start, mut end) = (false, false);
+    while !cursor.is_empty() {
+        let word = keyword(cursor, &[("start", 0), ("end", 1)])?;
+        let slot = if word == 0 { &mut start } else { &mut end };
+        if std::mem::replace(slot, true) {
+            return None;
+        }
+        cursor.skip_whitespace();
+    }
+    (start || end).then_some(Value::SkipSpaces(SkipSpaces::Ends { start, end }))
+}
+
+/// `text-decoration-inset`: `auto` or one or two lengths.
+pub fn inset(cursor: &mut Cursor) -> Option<Value> {
+    if keyword(cursor, &[("auto", ())]).is_some() {
+        return Some(Value::DecorationInset(None));
+    }
+    let first = length(cursor)?;
+    cursor.skip_whitespace();
+    let second = if cursor.is_empty() { first.clone() } else { length(cursor)? };
+    Some(Value::DecorationInset(Some([first, second])))
+}
+
 /// The `text-decoration` shorthand.
 pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
     let mut parts: [Option<Value>; 4] = Default::default();
@@ -161,4 +218,72 @@ pub fn text_decoration(mut cursor: Cursor) -> Option<Vec<(Longhand, Value)>> {
         return None;
     }
     Some(targets.into_iter().zip(parts.map(|part| part.unwrap_or(Value::Initial))).collect())
+}
+
+pub fn skip_spaces_text(spaces: SkipSpaces) -> String {
+    match spaces {
+        SkipSpaces::None => "none".to_owned(),
+        SkipSpaces::All => "all".to_owned(),
+        SkipSpaces::Ends { start: true, end: true } => "start end".to_owned(),
+        SkipSpaces::Ends { start: true, end: false } => "start".to_owned(),
+        SkipSpaces::Ends { start: false, end: true } => "end".to_owned(),
+        SkipSpaces::Ends { start: false, end: false } => "none".to_owned(),
+    }
+}
+
+/// A single length component, with zero written as a length.
+fn length_token(raw: &str) -> String {
+    if raw == "0" || raw == "-0" { "0px".to_owned() } else { raw.to_owned() }
+}
+
+/// `text-decoration-inset` as it was written, with one value if both agree.
+pub fn inset_text(tokens: &[Token]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut part: Vec<Token> = Vec::new();
+    let mut depth = 0usize;
+    let flush = |part: &mut Vec<Token>, parts: &mut Vec<String>| {
+        if part.is_empty() {
+            return true;
+        }
+        let raw = crate::cssom::write_tokens(part);
+        if raw == "auto" {
+            if parts.is_empty() {
+                parts.push(raw);
+            } else {
+                return false;
+            }
+        } else {
+            parts.push(length_token(&raw));
+        }
+        part.clear();
+        true
+    };
+    for token in tokens {
+        match token {
+            Token::Function(_) | Token::OpenParen | Token::OpenSquare | Token::OpenCurly => {
+                depth += 1;
+                part.push(token.clone());
+            }
+            Token::CloseParen | Token::CloseSquare | Token::CloseCurly => {
+                depth = depth.saturating_sub(1);
+                part.push(token.clone());
+            }
+            Token::Whitespace if depth == 0 => {
+                if !flush(&mut part, &mut parts) {
+                    return None;
+                }
+            }
+            token => part.push(token.clone()),
+        }
+    }
+    if !flush(&mut part, &mut parts) || parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    if parts.first() == Some(&"auto".to_owned()) && parts.len() > 1 {
+        return None;
+    }
+    if parts.len() == 2 && parts[0] == parts[1] {
+        parts.truncate(1);
+    }
+    Some(parts.join(" "))
 }

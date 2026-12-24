@@ -63,9 +63,11 @@ pub enum Longhand {
     DecorationStyle,
     DecorationColor,
     DecorationThickness,
+    DecorationInset,
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
+    SkipSpaces,
     BaselineSource,
     AlignmentBaseline,
     BaselineShift,
@@ -269,7 +271,9 @@ pub enum Value {
     UnicodeBidi(UnicodeBidi),
     DecorationLines(Lines),
     DecorationStyle(LineStyle),
+    DecorationInset(Option<[Length; 2]>),
     UnderlinePosition(UnderlinePosition),
+    SkipSpaces(decoration::SkipSpaces),
     FromFont,
     BaselineSource(BaselineSource),
     Baseline(Baseline),
@@ -802,9 +806,11 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-decoration-style" => vec![Longhand::DecorationStyle],
         "text-decoration-color" => vec![Longhand::DecorationColor],
         "text-decoration-thickness" => vec![Longhand::DecorationThickness],
+        "text-decoration-inset" => vec![Longhand::DecorationInset],
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
+        "text-decoration-skip-spaces" => vec![Longhand::SkipSpaces],
         "vertical-align" => {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
@@ -1047,10 +1053,12 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
         Longhand::DecorationColor => color(&mut cursor)?,
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::DecorationInset => decoration::inset(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
             keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?
         }
+        Longhand::SkipSpaces => decoration::skip_spaces(&mut cursor)?,
         Longhand::Content => return content::content(cursor).map(Value::Content),
         Longhand::Quotes => return content::quotes(cursor).map(Value::Quotes),
         Longhand::CounterReset => return content::counter_resets(cursor).map(Value::CounterResets),

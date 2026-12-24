@@ -1,6 +1,6 @@
 //! How text is written and wrapped: <https://drafts.csswg.org/css-text/>
 
-use super::decoration::UnderlinePosition;
+use super::decoration::{SkipSpaces, UnderlinePosition};
 use super::inline::TextEdge;
 use super::writing::{Combine, Orientation};
 use super::{LengthPercentage, TextAlign};
@@ -19,6 +19,8 @@ pub struct TextStyle {
     pub word_break: WordBreak,
     /// `line-break: anywhere`.
     pub breaks_anywhere: bool,
+    /// Whether text decorations skip spaces, and where.
+    pub skips_spaces: SkipSpaces,
     /// Whether soft hyphens allow breaks.
     pub hyphens: bool,
     /// What shows where a word is broken, if not a hyphen.
@@ -51,6 +53,7 @@ impl Default for TextStyle {
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             breaks_anywhere: false,
+            skips_spaces: SkipSpaces::default(),
             hyphens: true,
             hyphen: None,
             align_last: None,

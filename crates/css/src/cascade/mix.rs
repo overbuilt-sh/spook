@@ -245,7 +245,9 @@ impl ComputedStyle {
                 how,
                 |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
             ),
-            L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::DecorationColor | L::DecorationThickness | L::DecorationInset => {
+                self.mix_decoration(property, a, b, how)
+            }
             L::BaselineShift => put(
                 &mut self.vertical_align.shift,
                 &a.vertical_align.shift,
@@ -475,6 +477,15 @@ impl ComputedStyle {
             return Mixed::Same;
         }
         let [first, second] = [a, b].map(|style| style.decoration.as_deref().cloned().unwrap_or_default());
+        if property == Longhand::DecorationInset {
+            let mut slot = first.inset.clone();
+            let mixed = put(&mut slot, &first.inset, &second.inset, how, |a, b| {
+                let (a, b) = (a.as_ref()?, b.as_ref()?);
+                Some(Some(how.lengths(a, b)))
+            });
+            self.decoration_mut().inset = slot;
+            return mixed;
+        }
         let own = self.decoration_mut();
         if property == Longhand::DecorationThickness {
             return put(&mut own.thickness, &first.thickness, &second.thickness, how, |a, b| match (a, b) {
