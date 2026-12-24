@@ -11,10 +11,6 @@ Our own HTML, CSS, layout, JavaScript and web APIs, with a small browser on top.
 
 [![CI](https://github.com/overbuilt-sh/spook/actions/workflows/ci.yml/badge.svg)](https://github.com/overbuilt-sh/spook/actions/workflows/ci.yml)
 
-<img src="docs/images/overbuilt.png" width="860" alt="overbuilt.sh in Spook: a headline above a line drawing of a machine with gears, ramps and dominoes">
-
-<sub>[overbuilt.sh](https://overbuilt.sh), a React app with live SVG animation, drawn by Spook.</sub>
-
 </div>
 
 ## Why another engine?
