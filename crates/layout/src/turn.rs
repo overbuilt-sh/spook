@@ -213,9 +213,12 @@ impl Layout<'_> {
     /// as that is not how long their lines are.
     fn fills(&self, node: &BoxNode, sizing: Sizing) -> bool {
         let style = &node.style;
-        sizing == Sizing::Stretch
-            && style.width == Size::Auto
-            && (style.is_item || style.position.leaves_flow())
+        style.width == Size::Auto
+            && match sizing {
+                Sizing::Fill => true,
+                Sizing::Stretch => style.is_item || style.position.leaves_flow(),
+                Sizing::ShrinkToFit => false,
+            }
     }
 
     /// Gives a box that is turned its size, as far as `space` leaves it open.
