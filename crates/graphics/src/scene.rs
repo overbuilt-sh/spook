@@ -58,10 +58,10 @@ impl Moment {
                 DisplayItem::Surface { surface, .. } => {
                     moment.surfaces.insert(address(&**surface), pixels(surface));
                 }
-                DisplayItem::Film { screen, .. } => {
-                    if !moment.films.iter().any(|(known, _)| known == screen) {
-                        moment.films.push((screen.clone(), screen.picture(now)));
-                    }
+                DisplayItem::Film { screen, .. }
+                    if !moment.films.iter().any(|(known, _)| known == screen) =>
+                {
+                    moment.films.push((screen.clone(), screen.picture(now)));
                 }
                 _ => {}
             }

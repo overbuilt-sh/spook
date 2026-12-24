@@ -45,7 +45,8 @@ From our own runners on 23 and 24 December 2026. They are not directly comparabl
 
 ## Try it
 
-You need [Rust](https://rustup.rs). CI builds and tests on macOS and Linux.
+You need [Rust](https://rustup.rs). CI builds and tests on macOS and Linux. Linux also needs the headers of ALSA for
+sound, which are in `libasound2-dev` on Debian and Ubuntu.
 
 ```sh
 git clone https://github.com/overbuilt-sh/spook

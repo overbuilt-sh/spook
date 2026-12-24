@@ -27,6 +27,8 @@ pub struct Tabs {
     new: RefCell<Vec<NewTab>>,
     /// Whether the host opens any.
     pub is_on: Cell<bool>,
+    /// Whether nobody can see the page, so that films need no pictures.
+    pub is_hidden: Cell<bool>,
     pub asks: Asks,
 }
 
@@ -127,6 +129,7 @@ impl Page {
             signal: RefCell::default(),
             opened: RefCell::default(),
             new: RefCell::default(),
+            is_hidden: Cell::default(),
             is_on: Cell::default(),
             asks: self.tabs.asks.inherit(),
         });

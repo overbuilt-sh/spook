@@ -19,6 +19,7 @@ mod printing;
 mod search;
 mod session;
 mod settings;
+mod sound;
 mod store;
 mod tabs;
 mod ui;
@@ -51,7 +52,7 @@ fn start(
     let end = Instant::now() + PATIENCE;
     let offer = profile.map(|profile| Offer::new(profile, addresses)).transpose()?;
     loop {
-        let pages = Pages::start(wake.clone(), profile.map(Path::to_owned))?;
+        let pages = Pages::start(wake.clone(), profile.map(Path::to_owned), Some(sound::speakers()))?;
         let Some(offer) = offer.as_ref().filter(|_| !pages.keeps_data) else { return Ok(Some(pages)) };
         if offer.make() {
             return Ok(None);

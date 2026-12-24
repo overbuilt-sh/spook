@@ -355,6 +355,16 @@ impl Page {
         self.session.mixer.replace(mixer);
     }
 
+    /// Whether anyone can see the page. Films in hidden ones go on, but decode no
+    /// pictures.
+    pub fn set_hidden(&mut self, is_hidden: bool) {
+        if self.tabs.is_hidden.replace(is_hidden) != is_hidden
+            && let Some(Scripts { world, .. }) = &self.shown.scripts
+        {
+            world.players.watch(!is_hidden);
+        }
+    }
+
     /// Lets scripts open windows. Nobody sees them, so this is for hosts that
     /// have no screen; elsewhere the page itself goes to what it would open.
     pub fn set_opens_windows(&mut self, opens_windows: bool) {

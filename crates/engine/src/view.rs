@@ -2590,6 +2590,10 @@ impl Embedder for View {
         self.surface_resized();
     }
 
+    fn is_hidden(&self) -> bool {
+        self.tabs.is_hidden.get()
+    }
+
     fn play_sound(&self, sound: &Sound, is_on: bool) -> bool {
         let mixer = self.session.mixer.borrow();
         let Some(mixer) = &*mixer else { return false };

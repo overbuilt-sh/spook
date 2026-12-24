@@ -75,6 +75,8 @@ pub struct Media {
     player: RefCell<Option<Arc<Player>>>,
     file: RefCell<Option<File>>,
     is_clean: Cell<bool>,
+    /// Whether it shows pictures at all.
+    is_seen: Cell<bool>,
 }
 
 /// What it loads.
@@ -119,6 +121,13 @@ impl Players {
     /// Whether the load event of a window waits for one.
     pub fn delay_load(&self, realm: u32) -> bool {
         self.0.borrow().values().any(|media| media.realm == realm && media.delays_load.get())
+    }
+
+    /// Whether anyone can see the page.
+    pub fn watch(&self, is_watched: bool) {
+        for media in self.0.borrow().values() {
+            media.with(|player| player.set_watched(is_watched && media.is_seen.get()));
+        }
     }
 
     pub fn rest(&self) -> Rest {
@@ -258,6 +267,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         player: RefCell::default(),
         file: RefCell::default(),
         is_clean: Cell::new(true),
+        is_seen: Cell::new(false),
     });
     cx.world.players.0.borrow_mut().insert(node, media.clone());
     Ok(media)
@@ -419,7 +429,9 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
             fire_soon(cx, media, "timeupdate");
         }
     }
-    (media.size.take(), media.has_sound.take(), media.played_from.take());
+    media.size.take();
+    media.has_sound.take();
+    media.played_from.take();
     media.played.take();
     media.has_data.set(false);
     if media.rate.replace(media.usual_rate.get()) != media.usual_rate.get() {
@@ -515,7 +527,9 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     };
     player.set_rate(media.rate.get());
     player.set_volume(media.volume.get() as f32);
-    player.set_watched(crate::html::html_name(cx, node) == "video");
+    let is_seen = crate::html::html_name(cx, node) == "video";
+    media.is_seen.set(is_seen);
+    player.set_watched(is_seen && !cx.world.embedder.is_hidden());
     if !media.is_paused.get() {
         player.play();
     }
@@ -678,7 +692,8 @@ fn unplayable(cx: &mut Cx, media: &Rc<Media>, why: &'static str) {
     if media.ready.get() > Ready::Nothing {
         return;
     }
-    (media.player.take(), media.file.take());
+    media.player.take();
+    media.file.take();
     // Nothing that it still has to say matters.
     media.run.set(media.run.get() + 1);
     match media.candidate.get() {

@@ -8,6 +8,7 @@
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use crate::printing::{self, Purpose};
+use spook_engine::media::Mixer;
 use spook_engine::{
     ChoiceRequest, ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers,
     MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
@@ -296,8 +297,13 @@ pub fn system_region() -> Region {
 
 impl Pages {
     /// Cookies and site data are kept in `profile`, or forgotten without one.
-    /// `wake` is called from the other thread when there is news.
-    pub fn start(wake: Waker, profile: Option<PathBuf>) -> std::io::Result<Self> {
+    /// `wake` is called from the other thread when there is news. Without
+    /// `speakers` nobody hears the sound of pages.
+    pub fn start(
+        wake: Waker,
+        profile: Option<PathBuf>,
+        speakers: Option<Arc<Mixer>>,
+    ) -> std::io::Result<Self> {
         let (orders, inbox) = channel();
         let (outbox, news) = channel();
         let (ready, is_ready) = channel();
@@ -314,6 +320,7 @@ impl Pages {
                 None => Page::new(800.0, 600.0),
             };
             first.set_region(system_region());
+            first.set_mixer(speakers);
             // This only fails if the window gave up.
             let drawn = painter::start(
                 first.rasterizer().on_threads(painter::threads()),
@@ -621,6 +628,7 @@ impl Host {
                 if let Some(tab) = tab {
                     self.follow(Order::Wake(tab));
                 }
+                self.watch();
             }
             Order::Area(pane, area) => {
                 let pane = self.panes.entry(pane).or_default();
@@ -831,6 +839,7 @@ impl Host {
             page.restore(visits, current);
         }
         self.tabs.insert(id, Tab::new(page, is_private));
+        self.watch();
     }
 
     /// The page only has to make the sheets. Writing them goes on elsewhere.
@@ -903,6 +912,7 @@ impl Host {
             news.extend(files.into_iter().map(|file| News::Download(opener, file)));
             for (tab, is_in_front, held) in opened {
                 self.tabs.insert(tab, held);
+                self.watch();
                 self.follow(Order::Wake(tab));
                 news.push(News::Opened { opener, tab, is_in_front });
             }
@@ -929,6 +939,14 @@ impl Host {
             }
         }
         changed.into_iter().for_each(|tab| self.fit(Some(tab)));
+    }
+
+    /// Tells pages whether anyone can see them.
+    fn watch(&mut self) {
+        let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        for (id, tab) in &mut self.tabs {
+            tab.page.set_hidden(!shown.contains(id));
+        }
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -1189,7 +1207,7 @@ mod tests {
 
     #[test]
     fn wheels_do_not_wait_for_scripts() {
-        let pages = Pages::start(Arc::new(|| {}), None).unwrap();
+        let pages = Pages::start(Arc::new(|| {}), None, None).unwrap();
         let (tab, pane) = (next_id(), next_id());
         pages.send(Order::Open { tab, is_private: false, history: None });
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
@@ -1266,7 +1284,7 @@ mod tests {
         let (mut starts, mut paints) = (Vec::new(), Vec::new());
         for _ in 0..15 {
             let start = Instant::now();
-            let pages = Pages::start(Arc::new(|| {}), None).unwrap();
+            let pages = Pages::start(Arc::new(|| {}), None, None).unwrap();
             let (tab, pane) = (next_id(), next_id());
             pages.send(Order::Open { tab, is_private: false, history: None });
             pages.send(Order::Area(pane, AREA));

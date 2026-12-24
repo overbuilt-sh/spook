@@ -10,7 +10,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 
 fn shared() -> Rc<Shared> {
     Shared::new(
-        Pages::start(Arc::new(|| {}), None).unwrap(),
+        Pages::start(Arc::new(|| {}), None, None).unwrap(),
         Settings::default(),
         History::default(),
         Bookmarks::default(),
