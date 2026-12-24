@@ -1,7 +1,9 @@
 //! Software drawing for WebGL 1.
 
 use std::{cell::Cell, rc::Rc};
+mod arrays;
 mod buffer;
+pub use arrays::{Component, Index, Layout, Primitive};
 mod pixels;
 mod shader;
 mod triangles;
@@ -78,6 +80,7 @@ pub struct Context {
     height: usize,
     color: Storage,
     buffers: buffer::Buffers,
+    arrays: [arrays::Attribute; MAX_ATTRIBUTES],
 }
 
 impl Context {
@@ -101,6 +104,7 @@ impl Context {
             height,
             color: budget.allocate(width * height * 4)?,
             buffers: Default::default(),
+            arrays: [Default::default(); MAX_ATTRIBUTES],
         };
         if !attributes.alpha {
             context.clear([0; 4]);

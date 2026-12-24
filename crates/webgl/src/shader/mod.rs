@@ -142,11 +142,13 @@ impl Program {
         if varyings.len() > 32 {
             return Err("too many varying components".into());
         }
-        let attributes: Vec<_> = vertex
-            .vars(Storage::Attribute)
-            .map(|(name, v)| (name.clone(), v.value.regs().to_vec()))
-            .collect();
-        if attributes.iter().map(|(_, r)| r.len().div_ceil(4)).sum::<usize>() > super::MAX_ATTRIBUTES {
+        let mut attributes = vec![];
+        for (name, v) in vertex.vars(Storage::Attribute) {
+            for column in v.value.regs().chunks(v.value.ty.1) {
+                attributes.push((name.clone(), column.to_vec()));
+            }
+        }
+        if attributes.len() > super::MAX_ATTRIBUTES {
             return Err("too many attributes".into());
         }
         let mut uniforms = BTreeMap::new();
@@ -161,6 +163,9 @@ impl Program {
             uniforms.insert(name.clone(), vec![0.; v.value.ty.len()]);
         }
         Ok(Self { vertex, fragment, attributes, varyings, uniforms })
+    }
+    pub fn attribute_location(&self, name: &str) -> Option<usize> {
+        self.attributes.iter().position(|(n, _)| n == name)
     }
     pub fn set_uniform(&mut self, name: &str, values: &[f32]) -> Result<(), super::Error> {
         let dst = self

@@ -15,8 +15,8 @@ pub enum Target {
 
 #[derive(Default)]
 pub(super) struct Buffers {
-    objects: BTreeMap<Buffer, (Option<Target>, Storage)>,
-    bound: [Option<Buffer>; 2],
+    pub(super) objects: BTreeMap<Buffer, (Option<Target>, Storage)>,
+    pub(super) bound: [Option<Buffer>; 2],
 }
 
 impl Context {
@@ -39,6 +39,11 @@ impl Context {
 
     pub fn delete_buffer(&mut self, buffer: Buffer) {
         self.buffers.objects.remove(&buffer);
+        for attr in &mut self.arrays {
+            if attr.buffer == Some(buffer) {
+                attr.buffer = None;
+            }
+        }
         for slot in &mut self.buffers.bound {
             if *slot == Some(buffer) {
                 *slot = None;
