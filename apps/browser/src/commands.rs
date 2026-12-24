@@ -296,7 +296,9 @@ mod tests {
         // Digits need Shift on some keyboards.
         assert_eq!(Shortcut::command(&key("é", "Digit2", false)), Some(Command::SelectPlace(1)));
         assert_eq!(Shortcut::command(&key("+", "Equal", true)), Some(Command::ZoomIn));
-        assert_eq!(Shortcut::command(&key("j", "KeyJ", false)), None);
+        assert_eq!(Shortcut::command(&key("k", "KeyK", false)), None);
+        let downloads = (!MAC).then_some(Command::Screen(Screen::Downloads));
+        assert_eq!(Shortcut::command(&key("j", "KeyJ", false)), downloads);
         let plain = Key { modifiers: Modifiers::default(), ..key("t", "KeyT", false) };
         assert_eq!(Shortcut::command(&plain), None);
     }
