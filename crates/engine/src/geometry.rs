@@ -133,6 +133,23 @@ pub fn places_of(
     places
 }
 
+/// The same for several elements, but only their first pieces.
+pub fn first_places(
+    root: &Fragment,
+    movers: &Tree,
+    around: &HashSet<NodeId>,
+    nodes: &[NodeId],
+) -> Vec<(NodeId, Placed)> {
+    let mut left: HashSet<NodeId> = nodes.iter().copied().collect();
+    let mut places = Vec::new();
+    walk(root, movers, Around::of(root), &|fragment| leads(fragment, around), &mut |found, place| {
+        if left.remove(&found) {
+            places.push((found, place));
+        }
+    });
+    places
+}
+
 /// Whether a box is that of an element in `around`, or of none.
 fn leads(fragment: &Fragment, around: &HashSet<NodeId>) -> bool {
     fragment.node.is_none_or(|node| around.contains(&node))

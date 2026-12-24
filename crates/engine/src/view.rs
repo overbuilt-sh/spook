@@ -46,7 +46,8 @@ use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor, PointerEvents,
-    Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches, side_names,
+    PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners, join_sides, media_matches,
+    side_names,
 };
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -185,6 +186,10 @@ pub struct View {
     unit_fonts: RefCell<Vec<FontRequest>>,
     /// Counts how often those became other ones.
     unit_changes: Cell<u64>,
+    container_changes: Cell<u64>,
+    /// Which layout has the sizes of containers that styles know, and which of
+    /// them that were.
+    contained: Cell<(u64, u64)>,
     counter_styles: RefCell<CounterStyles>,
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
@@ -231,6 +236,18 @@ pub struct Aside {
     frame: Option<Rc<Frame>>,
 }
 
+/// How often to look at sizes again that styles depend on.
+const MAX_CONTAINER_ROUNDS: usize = 32;
+
+/// The width and height of the content box of an element.
+fn content_size(place: &Placed, style: &ComputedStyle) -> [f32; 2] {
+    let (border, padding) = (place.border, &style.padding);
+    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let across = resolve(&padding.left) + border.left + resolve(&padding.right) + border.right;
+    let down = resolve(&padding.top) + border.top + resolve(&padding.bottom) + border.bottom;
+    [place.size[0] - across, place.size[1] - down].map(|length| length.max(0.0))
+}
+
 /// What the styles were computed from.
 #[derive(Clone, Copy, PartialEq)]
 struct Basis {
@@ -243,6 +260,8 @@ struct Basis {
     viewport: Viewport,
     /// The version of animations and transitions.
     motion: u64,
+    /// How often containers had another size.
+    containers: u64,
 }
 
 /// The list of a document, and how far that is scrolled.
@@ -350,6 +369,8 @@ impl View {
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
             unit_changes: Cell::new(0),
+            container_changes: Cell::new(0),
+            contained: Cell::default(),
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             accessible: RefCell::default(),
@@ -753,6 +774,36 @@ impl View {
 
     /// Brings the styles up to date.
     pub fn update_styles(&self) {
+        self.update_styles_once();
+        // Styles can depend on sizes that depend on other styles. As nothing in
+        // a container changes its size, this ends once for each one in another.
+        for _ in 0..MAX_CONTAINER_ROUNDS {
+            let asks = self.styles.borrow().container_asks();
+            if asks == 0 {
+                return;
+            }
+            let laid = self.lay_out_once(false);
+            if self.contained.replace((laid.number, asks)) == (laid.number, asks) {
+                return;
+            }
+            let containers = self.styles.borrow().containers();
+            let places = laid.first_places(&self.document.borrow(), &containers);
+            let mut styles = self.styles.borrow_mut();
+            let size = |(node, place): (NodeId, Placed)| {
+                let style = styles.map().get(&node)?;
+                style.containment(false).width.then(|| (node, content_size(&place, style)))
+            };
+            let sizes: Vec<_> = places.into_iter().filter_map(size).collect();
+            if !styles.resize_containers(sizes) {
+                return;
+            }
+            drop(styles);
+            self.container_changes.set(self.container_changes.get() + 1);
+            self.update_styles_once();
+        }
+    }
+
+    fn update_styles_once(&self) {
         self.update_sheets();
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
@@ -766,6 +817,7 @@ impl View {
             fonts: web_fonts.generation,
             viewport,
             motion: self.motion.version(),
+            containers: self.container_changes.get(),
         };
         let before = self.basis.replace(Some(basis));
         if before == Some(basis) {
@@ -941,6 +993,11 @@ impl View {
 
     fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
         self.update_styles();
+        self.lay_out_once(is_shown)
+    }
+
+    /// The same from the styles that are there.
+    fn lay_out_once(&self, is_shown: bool) -> Rc<Laid> {
         let viewport = self.styled_viewport();
         let images = self.images.borrow().generation;
         let mut pending = self.pending.borrow_mut();
@@ -2865,6 +2922,17 @@ impl Embedder for View {
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
                 _ => None,
+            };
+            let boxless = match pseudo.trim_start_matches(':') {
+                "before" => Some(PseudoElement::Before),
+                "after" => Some(PseudoElement::After),
+                _ => None,
+            };
+            let part = match (part, boxless) {
+                (None, Some(_)) if property == "content" => return Some("none".to_owned()),
+                // Rules can be about it even if it has no box.
+                (None, Some(part)) => self.style_with((node, Some(part)), &[]),
+                (part, _) => part,
             };
             let part = part.unwrap_or_else(|| Rc::new(ComputedStyle::inheriting(style)));
             return part.without_zoom().value_text(property);
