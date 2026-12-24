@@ -938,6 +938,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("originAgentCluster", |_| Ok(Value::FALSE)),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
+        replaceable!("visualViewport", crate::cssom::visual_viewport::of_window),
         replaceable!("innerWidth", |cx| view_size(cx, 0)),
         replaceable!("innerHeight", |cx| view_size(cx, 1)),
         replaceable!("outerWidth", |cx| view_size(cx, 0)),

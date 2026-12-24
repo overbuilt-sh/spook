@@ -135,14 +135,15 @@ fn observers_hear_of_changes() {
         "new ResizeObserver(e => console.log('resize', e[0].contentRect.width)).observe(p);
         new IntersectionObserver(e => console.log('seen', e[0].isIntersecting, e[0].intersectionRatio)).observe(p);
         matchMedia('(min-width: 700px)').onchange = e => console.log('media', e.matches);
-        onresize = () => console.log('window', innerWidth)",
+        onresize = () => console.log('window', innerWidth);
+        visualViewport.onresize = e => console.log('visual', e.target.width, visualViewport.scale, visualViewport.offsetTop)",
     );
     assert_eq!(log, "resize 398\nseen true 1");
     page.host.log.borrow_mut().clear();
     page.host.width.set(600.0);
     page.vm.collect_garbage();
     page.settle();
-    assert_eq!(page.log(), "window 600\nmedia false\nresize 298");
+    assert_eq!(page.log(), "window 600\nvisual 600 1 0\nmedia false\nresize 298");
 }
 
 #[test]
