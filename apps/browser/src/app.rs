@@ -58,6 +58,7 @@ pub enum Wake {
 #[derive(Clone, Debug)]
 pub enum Purpose {
     ImportBookmarks,
+    ImportHistory,
     /// This is what goes into it.
     Write(Vec<u8>),
     /// Where downloads go.
@@ -351,6 +352,11 @@ impl App {
                         .add_filter("Bookmarks", &["html", "htm"]);
                     self.choose(Purpose::ImportBookmarks, dialog.pick_file());
                 }
+                Effect::ImportHistory => {
+                    // Some of these files have no ending.
+                    let dialog = AsyncFileDialog::new().set_parent(&**window);
+                    self.choose(Purpose::ImportHistory, dialog.pick_file());
+                }
                 Effect::ChooseFiles(tab, request) => {
                     let dialog = AsyncFileDialog::new().set_parent(&**window);
                     self.choose_files(tab, &request, dialog);
@@ -479,6 +485,7 @@ impl App {
             Purpose::ImportBookmarks => {
                 std::fs::read(path).map(|bytes| browser.import_bookmarks(&String::from_utf8_lossy(&bytes)))
             }
+            Purpose::ImportHistory => std::fs::read(path).map(|bytes| browser.import_history(&bytes)),
             Purpose::Directory => {
                 browser.set_directory(path.to_owned());
                 Ok(())

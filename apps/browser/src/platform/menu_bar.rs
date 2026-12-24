@@ -97,6 +97,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 command("Forward", C::Forward),
                 Line,
                 command("Show History", C::Screen(Screen::History)),
+                command("Import History…", C::ImportHistory),
             ],
         ),
         (
