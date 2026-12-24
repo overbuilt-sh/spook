@@ -1450,6 +1450,24 @@ impl Page {
         document.fullscreen_element(document.root())
     }
 
+    pub fn wants_pointer_lock(&self) -> bool {
+        self.shown.scripts.as_ref().is_some_and(|s| spook_bindings::pointer_lock::requested(&s.world))
+    }
+
+    pub fn set_pointer_lock(&mut self, granted: bool) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            spook_bindings::pointer_lock::answer(vm, world, granted);
+            self.after_scripts();
+        }
+    }
+
+    pub fn relative_motion(&mut self, delta: (f64, f64), modifiers: Modifiers) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::relative_motion(vm, world, delta, modifiers);
+            self.after_scripts();
+        }
+    }
+
     /// A click on the fullscreen button of a video.
     pub fn toggle_fullscreen(&mut self, node: NodeId) {
         let target = (self.fullscreen_element() != Some(node)).then_some(node);

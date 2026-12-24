@@ -98,6 +98,7 @@ struct Window {
     is_focused: bool,
     /// The requesting tab and whether the window was already fullscreen.
     page_fullscreen: Option<(TabId, bool)>,
+    pointer_lock: Option<TabId>,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -210,6 +211,7 @@ impl App {
             place: Place::default(),
             is_focused: true,
             page_fullscreen: None,
+            pointer_lock: None,
             gives_up: false,
             told: None,
         };
@@ -730,16 +732,52 @@ impl Window {
                 }
             }
         }
+        self.update_pointer_lock();
         let title = tabs::Tab::title(self.browser.tabs.active());
         if title != self.title {
             title.clone_into(&mut self.title);
             self.window.set_title(&self.title);
         }
-        let cursor = self.browser.cursor();
+        let cursor = if self.pointer_lock.is_some() { MouseCursor::None } else { self.browser.cursor() };
         if self.cursor != Some(cursor) {
             self.cursor = Some(cursor);
             self.window.set_cursor_visible(cursor != MouseCursor::None);
             self.window.set_cursor(icon(cursor));
+        }
+    }
+
+    fn update_pointer_lock(&mut self) {
+        use window::CursorGrabMode;
+        let tab = self.browser.tabs.active();
+        let id = tab.id;
+        let asked = tab.state.pointer_lock;
+        let request = (asked && self.is_focused && self.browser.allow_fullscreen()).then_some(id);
+        if asked && request.is_none() {
+            self.browser.release_pointer(id);
+        }
+        if request == self.pointer_lock {
+            return;
+        }
+        if let Some(old) = self.pointer_lock.take() {
+            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+            self.browser.release_pointer(old);
+        }
+        if let Some(id) = request {
+            if self
+                .window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_err()
+            {
+                self.browser.release_pointer(id);
+                return;
+            }
+            self.pointer_lock = Some(id);
+            let origin =
+                self.browser.tabs.active().state.url.as_ref().map(|u| u.origin().ascii_serialization());
+            let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
+            self.browser.say(format!("{origin} controls the pointer. Press Esc to exit."));
+            self.browser.send(Order::PointerLock(id, true));
         }
     }
 
@@ -901,6 +939,19 @@ impl ApplicationHandler<Wake> for App {
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && let Some(id) = self.windows.iter().find_map(|w| w.pointer_lock)
+        {
+            self.shared.pages.send(Order::RelativeMotion(id, delta, self.held_modifiers()));
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(index) = self.window(id) else { return };
         let modifiers = self.held_modifiers();
@@ -938,6 +989,11 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::Occluded(false) => window.frames.changed(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                return;
+            }
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+                if window.pointer_lock.is_some() =>
+            {
                 return;
             }
             WindowEvent::CursorMoved { position, .. } => {

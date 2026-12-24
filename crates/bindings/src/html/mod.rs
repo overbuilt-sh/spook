@@ -46,6 +46,7 @@ pub mod parsing;
 pub mod permission_status;
 pub mod permissions;
 pub mod plugins;
+pub mod pointer_lock;
 pub mod policy;
 pub mod reflect;
 pub mod refresh;
@@ -143,6 +144,7 @@ fn sheet_instruction(cx: &Cx, node: NodeId) {
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    pointer_lock::removed(cx, node);
     overlays::fullscreen::removed(cx, node);
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {

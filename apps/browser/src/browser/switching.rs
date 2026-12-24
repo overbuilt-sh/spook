@@ -146,6 +146,9 @@ impl Browser {
         let Some(tab) = tabs.get_mut(id) else { return Some(news) };
         match news {
             News::State(_, mut state) => {
+                if std::mem::take(&mut state.pointer_lock) {
+                    self.shared.pages.send(Order::PointerLock(id, false));
+                }
                 if std::mem::take(&mut state.fullscreen) {
                     self.shared.pages.send(Order::ExitFullscreen(id));
                 }
