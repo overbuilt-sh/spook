@@ -187,8 +187,14 @@ mod tests {
     #[test]
     fn markers_turn_with_the_path() {
         let angles = |data: &str| vertices(&parse_path(data)).iter().map(Vertex::angle).collect::<Vec<_>>();
-        assert_eq!(angles("M0 0H10V10"), [0.0, FRAC_PI_4, FRAC_PI_2]);
-        assert_eq!(angles("M0 0C0 0 10 0 10 10"), [0.0, FRAC_PI_2]);
+        // The last digit depends on the system's `atan2`.
+        let are = |data: &str, expected: &[f32]| {
+            let found = angles(data);
+            assert_eq!(found.len(), expected.len());
+            assert!(found.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-6), "{found:?}");
+        };
+        are("M0 0H10V10", &[0.0, FRAC_PI_4, FRAC_PI_2]);
+        are("M0 0C0 0 10 0 10 10", &[0.0, FRAC_PI_2]);
         let closed = angles("M0 0H10V10Z");
         assert_eq!(closed.len(), 4);
         assert_eq!(closed[0], closed[3]);
