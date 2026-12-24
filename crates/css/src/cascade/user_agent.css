@@ -5,7 +5,7 @@
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
 fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend,
-main, menu, nav, ol, p, pre, search, section, summary, ul, optgroup, option { display: block }
+main, menu, nav, ol, p, pre, listing, plaintext, xmp, search, section, summary, ul, optgroup, option { display: block }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; text-indent: 0 }
 caption { display: table-caption }
@@ -24,7 +24,7 @@ source, track, audio,
 [hidden], input[type="hidden" i] { display: none }
 
 body { margin: 8px }
-p, blockquote, figure, dl, ul, ol, menu, pre { margin-block: 1em }
+p, blockquote, figure, dl, ul, ol, menu, pre, listing, plaintext, xmp { margin-block: 1em }
 blockquote, figure { margin-inline: 40px }
 dd { margin-inline-start: 40px }
 ul, ol, menu { padding-inline-start: 40px }
@@ -49,8 +49,8 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 abbr[title], acronym[title] { text-decoration: dotted underline }
 a:link { color: LinkText; text-decoration: underline }
-code, kbd, samp, tt, pre { font-family: monospace }
-pre { white-space: pre }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
 small { font-size: smaller }
 big { font-size: larger }
 sub, sup { font-size: smaller }
