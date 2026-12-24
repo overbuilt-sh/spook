@@ -2077,8 +2077,9 @@ fn what_a_page_opens_stays_in_its_space() {
         true => answer("200 OK", "<title>opened</title><script>document.title += document.cookie</script>"),
         false => answer(
             "200 OK",
-            "<title>opener</title><body><script>document.cookie = 'own=1';
-             onclick = () => setTimeout(() => open('/opened'), 600)</script>",
+            // The title comes last, as the mouse does not wait for the script.
+            "<body><script>document.cookie = 'own=1';
+             onclick = () => setTimeout(() => open('/opened'), 600); document.title = 'opener'</script>",
         ),
     });
     let mut browser = browser();

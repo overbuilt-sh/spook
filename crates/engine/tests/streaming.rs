@@ -215,8 +215,12 @@ fn a_link_under_the_mouse_is_connected_to() {
     wait(&mut page, 200);
     assert!(listener.accept().is_err());
     page.mouse_moved(10.0, 10.0, Default::default());
-    wait(&mut page, 300);
-    let (mut stream, _) = listener.accept().unwrap();
+    let mut stream = None;
+    page.run_until(Duration::from_secs(10), &mut |_| {
+        stream = stream.take().or_else(|| listener.accept().ok());
+        stream.is_some()
+    });
+    let (mut stream, _) = stream.unwrap();
     // Nothing is asked for.
     stream.set_nonblocking(true).unwrap();
     assert!(std::io::Read::read(&mut stream, &mut [0; 10]).is_err());
@@ -242,8 +246,7 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
     rest(&mut page);
     assert!(!server.has_seen("/logout") && !server.has_seen("/unknown.js") && !server.has_seen("/next.js"));
     page.mouse_moved(10.0, 5.0, Default::default());
-    rest(&mut page);
-    assert!(server.has_seen("/next.js"));
+    wait_for(&mut page, |_| server.has_seen("/next.js"));
     // Going there does not ask again.
     assert!(page.click(10.0, 5.0));
     wait_for(&mut page, |page| page.url().is_some_and(|url| url.path() == "/next.js"));

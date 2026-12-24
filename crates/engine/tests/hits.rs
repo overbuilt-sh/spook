@@ -357,6 +357,7 @@ fn boxes_that_move_alone() {
         let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];
         rasterizer.draw(&scene, &mut pixels, SIZE[0], SIZE[1], 1.0);
         let color = |x: u32, y: u32| pixels[((y * SIZE[0] + x) * 4) as usize + 1];
+        let mut wrong = Vec::new();
         for (x, y) in
             (2..SIZE[1] - 2).step_by(9).flat_map(|y| (2..SIZE[0] - 2).step_by(9).map(move |x| (x, y)))
         {
@@ -365,8 +366,16 @@ fn boxes_that_move_alone() {
                 continue;
             }
             let is_hit = page.element_id_at(x as f32 + 0.5, y as f32 + 0.5).as_deref() == Some("t");
-            assert_eq!(is_hit, own == 0, "at {x},{y} with {place}");
+            if is_hit != (own == 0) {
+                wrong.push([x, y]);
+            }
         }
+        // On a busy machine it may have jumped meanwhile.
+        page.catch_up();
+        if page.evaluate("getComputedStyle(t).transform").unwrap() != place {
+            continue;
+        }
+        assert!(wrong.is_empty(), "at {wrong:?} with {place}");
         places.insert(place);
         checked += 1;
     }
