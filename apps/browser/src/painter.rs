@@ -534,7 +534,7 @@ mod tests {
             None,
         );
         let ((orders, _inbox), (outbox, told)) = (channel(), channel());
-        let jobs = start(page.rasterizer(), orders, outbox, Arc::default()).unwrap();
+        let jobs = start(page.rasterizer(), orders, outbox, Arc::default(), Arc::default()).unwrap();
         let memories: Vec<_> = (0..2).map(|_| Memory::new(40 * 40 * 4).unwrap()).collect();
         let same = |memory: &Memory| {
             Memory::from_handle(memory.handle().try_clone_to_owned().unwrap(), memory.size()).unwrap()
