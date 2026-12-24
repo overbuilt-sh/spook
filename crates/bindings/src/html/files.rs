@@ -2,7 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)>
 
 use super::activation::fire_input;
-use crate::dom::events;
+use super::forms;
 use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{ArrayLike, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
@@ -67,7 +67,7 @@ pub fn give(vm: &mut Vm, world: &Rc<World>, node: NodeId, files: Vec<ChosenFile>
         };
         set(cx, node, files.into_iter().map(new).collect());
         fire_input(cx, node);
-        events::fire_at(cx, node, "change", true, false);
+        forms::changed(cx, node);
     });
 }
 

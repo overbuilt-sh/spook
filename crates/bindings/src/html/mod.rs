@@ -31,6 +31,7 @@ pub mod hints;
 pub mod history;
 pub mod idle;
 pub mod input;
+pub mod internals;
 pub mod loads;
 pub mod location;
 pub mod locks;
@@ -59,6 +60,7 @@ pub mod tabs;
 pub mod timers;
 pub mod trusted_types;
 pub mod user_activation;
+pub mod validity;
 pub mod websocket;
 pub mod websocket_stream;
 

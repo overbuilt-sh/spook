@@ -13,7 +13,7 @@ use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::content::ContentItem;
 use crate::values::{Color, Declaration, Display};
-use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
+use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects, forms};
 use std::ops::Index;
 use std::rc::Rc;
 
@@ -235,7 +235,19 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 13] = [
+/// States that depend on what is in controls, also for the forms around them.
+const CHECKED_STATES: [State; 8] = [
+    State::Valid,
+    State::Invalid,
+    State::UserValid,
+    State::UserInvalid,
+    State::InRange,
+    State::OutOfRange,
+    State::Default,
+    State::Indeterminate,
+];
+
+const OWN_STATES: [State; 14] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -246,6 +258,7 @@ const OWN_STATES: [State; 13] = [
     State::Required,
     State::Optional,
     State::Defined,
+    State::Named,
     State::PopoverOpen,
     State::Modal,
     State::Open,
@@ -304,6 +317,9 @@ struct Events {
     widened: Vec<NodeId>,
     /// Those in which controls may have another state.
     controls: FastSet<NodeId>,
+    /// Elements where something else may be wrong with values, and whether that
+    /// goes for all in them.
+    checks: FastSet<(NodeId, bool)>,
     /// Nodes that were looked at with all around them, for what has the
     /// direction of its text.
     turned: FastSet<NodeId>,
@@ -840,11 +856,13 @@ impl Styles {
                     }
                 }
                 Change::Text { parent } => {
+                    events.checks.insert((parent, false));
                     self.children_changed(document, parent, None, &mut events);
                     result.children.extend(Self::showers(document, parent));
                     result.children.extend(slots_of(document, parent));
                 }
                 Change::Added { parent, child } => {
+                    events.checks.extend([(parent, false), (child, true)]);
                     if document.parent(child) == Some(parent) {
                         self.children_changed(document, parent, Some((child, true)), &mut events);
                     }
@@ -859,6 +877,7 @@ impl Styles {
                     }
                 }
                 Change::Removed { parent, child, next } => {
+                    events.checks.insert((parent, false));
                     self.sibling_left(document, parent, next, &mut events);
                     self.children_changed(document, parent, Some((child, false)), &mut events);
                 }
@@ -873,6 +892,7 @@ impl Styles {
         for around in std::mem::take(&mut events.controls) {
             self.controls_changed(document, around, &mut events);
         }
+        self.values_changed(document, &mut events);
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
         for nodes in [&mut result.children, &mut result.elements] {
@@ -983,6 +1003,45 @@ impl Styles {
                     events.features.push((id, Feature::State(state)));
                 }
             }
+        }
+    }
+
+    /// Finds the controls and forms that may have become valid or invalid.
+    fn values_changed(&self, document: &Document, events: &mut Events) {
+        let checks = std::mem::take(&mut events.checks);
+        let used: Vec<State> =
+            CHECKED_STATES.into_iter().filter(|state| self.uses(Feature::State(*state))).collect();
+        if used.is_empty() {
+            return;
+        }
+        let is_one = |id: NodeId, names: &[&str]| {
+            document
+                .element(id)
+                .is_some_and(|e| e.namespace == Namespace::Html && names.contains(&e.name.as_str()))
+        };
+        let mut found = FastSet::default();
+        for (id, is_whole) in checks {
+            found.extend(
+                std::iter::once(id)
+                    .chain(document.ancestors(id))
+                    .filter(|id| is_one(*id, &["select", "textarea", "fieldset", "form"])),
+            );
+            // Whole parts of the document can come at once.
+            let below = document.descendants(id).take(if is_whole { usize::MAX } else { 0 });
+            let inside = std::iter::once(id).chain(below);
+            for id in inside.filter(|id| document.element(*id).is_some_and(forms::is_listed)) {
+                let form = forms::owner(document, id);
+                found.extend([Some(id), form].into_iter().flatten());
+                found.extend(forms::radio_group(document, id));
+                if used.contains(&State::Default) && forms::is_submit_button(document, id) {
+                    let others = form.map(|form| forms::listed_with_images(document, form));
+                    let others = others.into_iter().flatten();
+                    found.extend(others.filter(|id| forms::is_submit_button(document, *id)));
+                }
+            }
+        }
+        for id in found {
+            events.features.extend(used.iter().map(|state| (id, Feature::State(*state))));
         }
     }
 
@@ -1171,6 +1230,9 @@ impl Styles {
                     self.turn(document, id, events);
                 }
             }
+            if before.value != after.value {
+                events.checks.insert((id, true));
+            }
             before.value.clone_from(&after.value);
             before.selection = after.selection;
             before.animated.clone_from(&after.animated);
@@ -1180,6 +1242,7 @@ impl Styles {
         }
         if has_state {
             features.extend(OWN_STATES.map(Feature::State));
+            events.checks.insert((id, true));
             if matches!(new.name.as_str(), "fieldset" | "optgroup" | "select") {
                 self.controls_changed(document, id, events);
             }

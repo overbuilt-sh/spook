@@ -10,6 +10,7 @@ mod changes;
 mod direction;
 mod document;
 mod flat;
+pub mod forms;
 pub mod moments;
 mod names;
 mod node;
