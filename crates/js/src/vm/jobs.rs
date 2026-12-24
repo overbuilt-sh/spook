@@ -121,7 +121,7 @@ impl Vm {
     /// `CreateResolvingFunctions`
     pub(crate) fn resolving_functions(&mut self, promise: ObjectId) -> (Value, Value) {
         // Both share a flag that says whether either was called.
-        let flag = Kind::Accessor { get: Value::FALSE, set: Value::Undefined };
+        let flag = Kind::Accessor { get: Packed::FALSE, set: Packed::UNDEFINED };
         let flag = self.heap.new_object(None, flag);
         let captures = vec![promise.into(), flag.into()];
         let resolve = self.new_closure(resolve_function, 1, captures.clone());
@@ -323,7 +323,7 @@ fn take_promise(vm: &mut Vm, call: &Call) -> Option<ObjectId> {
         return None;
     };
     let Kind::Accessor { get, .. } = &mut vm.heap[flag].kind else { return None };
-    (std::mem::replace(get, Value::TRUE) == Value::FALSE).then_some(promise)
+    (std::mem::replace(get, Packed::TRUE) == Packed::FALSE).then_some(promise)
 }
 
 fn resolve_function(vm: &mut Vm, call: &Call) -> JsResult {

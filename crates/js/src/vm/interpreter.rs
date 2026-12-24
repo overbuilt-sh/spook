@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site};
-use crate::heap::{Elements, PropertyKey};
+use crate::heap::{Elements, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
 use crate::value::unpack;
@@ -352,7 +352,7 @@ impl Vm {
                         }
                     }
                     Op::PushEnv(template) => {
-                        let slots = code.environments[template as usize].clone();
+                        let slots = code.environments[template as usize].as_slice().into();
                         let id = self.heap.new_environment(environment, slots);
                         environment = Some(id);
                         frame!().environment = environment;
@@ -451,7 +451,7 @@ impl Vm {
                     // Literals.
                     Op::NewObjectTo { to, count } => {
                         let prototype = self.intrinsics().object_prototype;
-                        let slots = Vec::with_capacity(count.into());
+                        let slots = Slots::with_capacity(count.into());
                         let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
                         set!(to, Packed::object(object));
                     }
@@ -767,7 +767,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    pub(super) fn cached_get(&self, value: Packed, site: &Site) -> Option<Packed> {
+    pub(crate) fn cached_get(&self, value: Packed, site: &Site) -> Option<Packed> {
         let start = match value.as_object() {
             Some(id) => id,
             None => self.lookup_start(value.get())?,
@@ -793,7 +793,7 @@ impl Vm {
         if found.is_empty() { None } else { Some(found) }
     }
 
-    pub(super) fn get_at_site(&mut self, value: Value, site: &Site) -> JsResult {
+    pub(crate) fn get_at_site(&mut self, value: Value, site: &Site) -> JsResult {
         let key = site.key;
         if let Value::String(string) = value
             && key == self.names.length

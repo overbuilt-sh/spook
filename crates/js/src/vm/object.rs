@@ -2,7 +2,7 @@
 
 use super::property::{Property, Slot};
 use super::*;
-use crate::heap::{AtomKind, Elements, Host, PropertyKey};
+use crate::heap::{AtomKind, Elements, PropertyKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreferredType {
@@ -79,13 +79,13 @@ impl Vm {
     }
 
     fn is_fixed(&self, object: ObjectId) -> bool {
-        matches!(&self.heap[object].kind, Kind::Host(Host { class: Some(class), .. }) if class.is_fixed())
+        matches!(&self.heap[object].kind, Kind::Host(host) if host.class.as_ref().is_some_and(|c| c.is_fixed()))
     }
 
     /// The object that a host object stands for, if any.
     fn stand_in(&mut self, object: ObjectId) -> Option<ObjectId> {
         match &self.heap[object].kind {
-            Kind::Host(Host { class: Some(class), .. }) => Rc::clone(class).stands_for(self, object),
+            Kind::Host(host) if let Some(class) = &host.class => Rc::clone(class).stands_for(self, object),
             _ => None,
         }
     }
@@ -108,7 +108,7 @@ impl Vm {
                     return Ok(value.map(|v| Property::data(v, flags)));
                 }
             }
-            Kind::Host(Host { class: Some(class), .. }) => {
+            Kind::Host(host) if let Some(class) = &host.class => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.get_own_property(target, key);
@@ -172,7 +172,7 @@ impl Vm {
             && let Value::Object(pair) = value
             && let Kind::Accessor { get, set } = self.heap[pair].kind
         {
-            return Property { slot: Slot::Accessor { get, set }, flags };
+            return Property { slot: Slot::Accessor { get: get.get(), set: set.get() }, flags };
         }
         Property::data(value, flags)
     }
@@ -267,7 +267,7 @@ impl Vm {
                     && descriptor.writable.is_none_or(|w| w != is_symbol)
                     && same_value);
             }
-            (Kind::Host(Host { class: Some(class), .. }), _) => {
+            (Kind::Host(host), _) if let Some(class) = &host.class => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.define_own_property(target, key, descriptor);
@@ -366,7 +366,7 @@ impl Vm {
         set: Value,
         flags: Flags,
     ) {
-        let pair = self.heap.new_object(None, Kind::Accessor { get, set });
+        let pair = self.heap.new_object(None, Kind::Accessor { get: get.into(), set: set.into() });
         let flags = flags.with(Flags::WRITABLE, false).with(Flags::ACCESSOR, true);
         self.heap.put(object, key, pair.into(), flags);
     }
@@ -632,7 +632,7 @@ impl Vm {
                         }
                     }
                 }
-                Kind::Host(Host { class: Some(class), .. }) => {
+                Kind::Host(host) if let Some(class) = &host.class => {
                     let class = Rc::clone(class);
                     if let Some(target) = class.stands_for(self, object) {
                         return self.set_with(target, key, value, receiver);
@@ -692,7 +692,7 @@ impl Vm {
                 }
             }
             Kind::Namespace(_) => return Ok(!self.namespace_has(object, key)?),
-            Kind::Host(Host { class: Some(class), .. }) => {
+            Kind::Host(host) if let Some(class) = &host.class => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.delete(target, key);
@@ -751,7 +751,7 @@ impl Vm {
                 names.push(PropertyKey::Atom(self.names.length));
             }
             Kind::Array { .. } => names.push(PropertyKey::Atom(self.names.length)),
-            Kind::Host(Host { class: Some(class), .. }) => {
+            Kind::Host(host) if let Some(class) = &host.class => {
                 let class = Rc::clone(class);
                 if let Some(target) = class.stands_for(self, object) {
                     return self.own_keys(target);

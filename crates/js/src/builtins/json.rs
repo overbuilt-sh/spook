@@ -1,4 +1,9 @@
 use super::*;
+use std::rc::Rc;
+
+use crate::compiler::{Cache, Site};
+use crate::hash::FastMap;
+use crate::heap::{Atom, Elements, ShapeId};
 use crate::string::StringBuilder;
 use crate::vm::ErrorKind;
 
@@ -34,11 +39,50 @@ struct Parser<'a> {
     text: &'a JsString,
     at: usize,
     keeps_source: bool,
+    /// Names of properties found before, by their first and last unit and length.
+    /// Most texts repeat a few of them.
+    known: [Option<Atom>; KNOWN],
 }
+
+const KNOWN: usize = 64;
 
 type Parsed = (Value, Option<Snapshot>);
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(vm: &'a mut Vm, text: &'a JsString, keeps_source: bool) -> Self {
+        Self { vm, text, at: 0, keeps_source, known: [None; KNOWN] }
+    }
+
+    /// The name of a property and the colon after it.
+    fn key(&mut self) -> JsResult<PropertyKey> {
+        let start = self.at + 1;
+        let mut place = None;
+        if self.peek() == Some(b'"')
+            && let JsString::Latin1(text) = self.text
+            && let end = self.text.next_escaped(start)
+            && text.get(end) == Some(&b'"')
+            && let [first, .., last] = &text[start..end]
+        {
+            let hash = usize::from(*first) ^ usize::from(*last) << 2 ^ (end - start) << 1;
+            place = Some(hash % KNOWN);
+            if let Some(atom) = self.known[hash % KNOWN]
+                && matches!(&self.vm.heap[atom].text, JsString::Latin1(known) if **known == text[start..end])
+            {
+                self.at = end + 1;
+                return Ok(atom.into());
+            }
+        }
+        let name = self.string()?;
+        if let Some(index) = name.as_index() {
+            return Ok(PropertyKey::Index(index));
+        }
+        let atom = self.vm.heap.intern(&name);
+        if let Some(place) = place {
+            self.known[place] = Some(atom);
+        }
+        Ok(atom.into())
+    }
+
     fn peek(&self) -> Option<u8> {
         // Anything outside Latin-1 is unexpected wherever this is used.
         self.text.at(self.at).map(|u| u8::try_from(u).unwrap_or(0))
@@ -153,6 +197,7 @@ impl Parser<'_> {
         let mut out: Option<StringBuilder> = None;
         let mut start = self.at;
         loop {
+            self.at = self.text.next_escaped(self.at);
             let Some(unit) = self.text.at(self.at) else { return self.fail() };
             match unit {
                 0x22 => {
@@ -189,8 +234,7 @@ impl Parser<'_> {
                     self.at += 1;
                     start = self.at;
                 }
-                0..0x20 => return self.fail(),
-                _ => self.at += 1,
+                _ => return self.fail(),
             }
         }
     }
@@ -206,7 +250,7 @@ impl Parser<'_> {
         } else {
             loop {
                 let (value, snapshot) = self.value()?;
-                values.push(value);
+                values.push(value.into());
                 snapshots.extend(snapshot);
                 self.skip_space();
                 if self.peek() == Some(b',') {
@@ -217,7 +261,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        let array = self.vm.new_array(values);
+        let array = self.vm.new_packed_array(values);
         Ok((array.into(), self.keeps_source.then_some(Snapshot::Array(snapshots))))
     }
 
@@ -232,13 +276,9 @@ impl Parser<'_> {
         } else {
             loop {
                 self.skip_space();
-                let name = self.string()?;
+                let key = self.key()?;
                 self.skip_space();
                 self.expect(b':')?;
-                let key = match name.as_index() {
-                    Some(index) => PropertyKey::Index(index),
-                    None => self.vm.heap.intern(&name).into(),
-                };
                 let (value, snapshot) = self.value()?;
                 self.vm.heap.put(object, key, value, Flags::ALL);
                 if let Some(snapshot) = snapshot {
@@ -260,8 +300,7 @@ impl Parser<'_> {
 
 impl Vm {
     pub(crate) fn parse_json(&mut self, text: &JsString) -> JsResult {
-        let mut parser = Parser { vm: self, text, at: 0, keeps_source: false };
-        Ok(parser.document()?.0)
+        Ok(Parser::new(self, text, false).document()?.0)
     }
 }
 
@@ -271,8 +310,7 @@ fn parse(vm: &mut Vm, call: &Call) -> JsResult {
     if !vm.is_callable(reviver) {
         return vm.parse_json(&text);
     }
-    let mut parser = Parser { vm, text: &text, at: 0, keeps_source: true };
-    let (value, snapshot) = parser.document()?;
+    let (value, snapshot) = Parser::new(vm, &text, true).document()?;
     let root = vm.new_object();
     let empty = vm.names.empty;
     vm.heap.put(root, empty, value, Flags::ALL);
@@ -374,6 +412,19 @@ struct Serializer {
     indent: StringBuilder,
     stack: Vec<ObjectId>,
     out: StringBuilder,
+    /// What objects of a shape have to be written, once one was.
+    layouts: FastMap<ShapeId, Rc<[Entry]>>,
+    /// Remembers where `toJSON` is, or that it is not, for some shapes.
+    to_json: [Site; 8],
+}
+
+/// A property of all objects of a shape.
+struct Entry {
+    key: Atom,
+    /// With quotes and the colon.
+    quoted: JsString,
+    /// Where its value is, unless a getter knows it.
+    slot: Option<usize>,
 }
 
 fn stringify(vm: &mut Vm, call: &Call) -> JsResult {
@@ -427,6 +478,8 @@ fn stringify(vm: &mut Vm, call: &Call) -> JsResult {
         indent: StringBuilder::new(),
         stack: Vec::new(),
         out: StringBuilder::new(),
+        layouts: FastMap::default(),
+        to_json: std::array::from_fn(|_| Site { key: vm.names.to_json, cache: Cache::EMPTY.into() }),
     };
     let wrapper = vm.new_object();
     let empty = vm.names.empty;
@@ -449,7 +502,12 @@ impl Serializer {
         mut value: Value,
     ) -> JsResult<Option<Value>> {
         if matches!(value, Value::Object(_) | Value::BigInt(_)) {
-            let to_json = vm.get_value(value, vm.names.to_json)?;
+            let place = value.as_object().map_or(0, |id| vm.heap[id].shape.index() % self.to_json.len());
+            let site = &self.to_json[place];
+            let to_json = match vm.cached_get(value.into(), site) {
+                Some(found) => found.get(),
+                None => vm.get_at_site(value, site)?,
+            };
             if vm.is_callable(to_json) {
                 let name = vm.heap.key_value(key);
                 value = vm.call(to_json, value, &[name])?;
@@ -501,8 +559,10 @@ impl Serializer {
                 } else {
                     self.object(vm, object)?
                 };
-                let indent = std::mem::take(&mut self.indent).finish();
-                self.indent.push(&indent.slice(0, outer));
+                if !self.gap.is_empty() {
+                    let indent = std::mem::take(&mut self.indent).finish();
+                    self.indent.push(&indent.slice(0, outer));
+                }
                 self.stack.pop();
             }
             _ => self.out.push_str("null"),
@@ -532,7 +592,16 @@ impl Serializer {
             }
             self.new_line(true);
             let key = vm.position_key(position);
-            let value = vm.get(array, key)?;
+            let value = match (&vm.heap[array].kind, &vm.heap[array].elements, key) {
+                (Kind::Array { .. }, Elements::Dense(values, flags), PropertyKey::Index(index))
+                    if !flags.is_accessor()
+                        && let Some(value) = values.get(index as usize)
+                        && !value.is_empty() =>
+                {
+                    value.get()
+                }
+                _ => vm.get(array, key)?,
+            };
             match self.prepare(vm, array, key, value)? {
                 Some(value) => self.write(vm, value)?,
                 None => self.out.push_str("null"),
@@ -546,7 +615,69 @@ impl Serializer {
         Ok(())
     }
 
+    /// The properties of an object without a will of its own, if it is one.
+    fn layout(&mut self, vm: &mut Vm, object: ObjectId) -> Option<Rc<[Entry]>> {
+        let object = &vm.heap[object];
+        let is_plain = matches!(object.kind, Kind::Ordinary)
+            && matches!(&object.elements, Elements::Dense(values, _) if values.is_empty());
+        if !is_plain || self.allowed.is_some() || !self.gap.is_empty() {
+            return None;
+        }
+        if let Some(layout) = self.layouts.get(&object.shape) {
+            return Some(Rc::clone(layout));
+        }
+        let shape = object.shape;
+        let mut entries = Vec::new();
+        for (slot, (key, flags)) in vm.heap.shapes[shape].entries.iter().enumerate() {
+            if let Some(key) = *key
+                && flags.enumerable()
+                && !vm.heap.is_symbol(key.into())
+            {
+                let mut quoted = StringBuilder::new();
+                quote(&mut quoted, &vm.heap[key].text);
+                quoted.push_str(":");
+                let slot = (!flags.is_accessor()).then_some(slot);
+                entries.push(Entry { key, quoted: quoted.finish(), slot });
+            }
+        }
+        // A getter or `toJSON` could remove a property whose name nobody else has.
+        for entry in &entries {
+            let name = vm.heap.key_value(entry.key.into());
+            vm.keep(name);
+        }
+        let layout = Rc::from(entries);
+        self.layouts.insert(shape, Rc::clone(&layout));
+        Some(layout)
+    }
+
+    fn plain_object(&mut self, vm: &mut Vm, object: ObjectId, layout: &[Entry]) -> JsResult<()> {
+        let shape = vm.heap[object].shape;
+        self.out.push_str("{");
+        let mut is_empty = true;
+        for entry in layout {
+            vm.tick()?;
+            // Writing a value can run code that changes the object.
+            let data = &vm.heap[object];
+            let value = match entry.slot.map(|slot| data.slots[slot]) {
+                Some(value) if data.shape == shape && !value.is_empty() => value.get(),
+                _ => vm.get(object, entry.key)?,
+            };
+            let Some(value) = self.prepare(vm, object, entry.key.into(), value)? else { continue };
+            if !is_empty {
+                self.out.push_str(",");
+            }
+            is_empty = false;
+            self.out.push(&entry.quoted);
+            self.write(vm, value)?;
+        }
+        self.out.push_str("}");
+        Ok(())
+    }
+
     fn object(&mut self, vm: &mut Vm, object: ObjectId) -> JsResult<()> {
+        if let Some(layout) = self.layout(vm, object) {
+            return self.plain_object(vm, object, &layout);
+        }
         let keys = match &self.allowed {
             Some(keys) => keys.clone(),
             None => {
@@ -588,7 +719,8 @@ impl Serializer {
 fn quote(out: &mut StringBuilder, text: &JsString) {
     out.push_str("\"");
     let mut start = 0;
-    let mut at = 0;
+    // Latin-1 has no surrogates, which would have to be looked at one by one.
+    let mut at = if text.is_latin1() { text.next_escaped(0) } else { 0 };
     while let Some((point, size)) = text.code_point_at(at) {
         let escape = match point {
             0x08 => "\\b",
@@ -612,6 +744,9 @@ fn quote(out: &mut StringBuilder, text: &JsString) {
         }
         at += size;
         start = at;
+        if text.is_latin1() {
+            at = text.next_escaped(at);
+        }
     }
     out.push_range(text, start, text.len());
     out.push_str("\"");

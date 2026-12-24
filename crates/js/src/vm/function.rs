@@ -246,9 +246,9 @@ impl Vm {
         }
         if let Value::Object(pair) = value
             && let Kind::Accessor { get, .. } = self.heap[pair].kind
-            && !get.is_undefined()
+            && get != Packed::UNDEFINED
         {
-            return self.call(get, object, &[]);
+            return self.call(get.get(), object, &[]);
         }
         let name = self.heap[name].text.to_string();
         self.throw_type(&format!("'{name}' was defined without a getter"))
@@ -263,9 +263,9 @@ impl Vm {
         if flags.is_accessor()
             && let Value::Object(pair) = self.heap[id].slots[slot].get()
             && let Kind::Accessor { set, .. } = self.heap[pair].kind
-            && !set.is_undefined()
+            && set != Packed::UNDEFINED
         {
-            self.call(set, object, &[value])?;
+            self.call(set.get(), object, &[value])?;
             return Ok(());
         }
         let name = self.heap[name].text.to_string();
@@ -328,12 +328,12 @@ impl Vm {
             && let Kind::Accessor { get, set } = &mut self.heap[pair].kind
         {
             let half = if kind == MethodKind::Get { get } else { set };
-            if half.is_undefined() {
-                *half = function;
+            if *half == Packed::UNDEFINED {
+                *half = function.into();
                 return Ok(());
             }
         }
-        let pair = self.heap.new_object(None, Kind::Accessor { get: new.0, set: new.1 });
+        let pair = self.heap.new_object(None, Kind::Accessor { get: new.0.into(), set: new.1.into() });
         self.add_private(object, name, pair.into(), Flags::ACCESSOR)
     }
 

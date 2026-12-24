@@ -416,7 +416,7 @@ impl Vm {
         prototype: Option<ObjectId>,
     ) -> ObjectId {
         let prototype = prototype.unwrap_or(self.intrinsics().object_prototype);
-        self.heap.new_object(Some(prototype), Kind::Host(Host { class, id, data }))
+        self.heap.new_object(Some(prototype), Kind::Host(Box::new(Host { class, id, data })))
     }
 
     /// Gives an object the internal slot `[[IsHTMLDDA]]`: `typeof` says that it is

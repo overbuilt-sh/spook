@@ -45,7 +45,7 @@ impl Vm {
         }
         let sync = self.get_iterator(value)?;
         let prototype = self.intrinsics().async_from_sync_iterator_prototype;
-        let kind = Kind::AsyncFromSyncIterator { iterator: sync.iterator, next: sync.next };
+        let kind = Kind::AsyncFromSyncIterator { iterator: sync.iterator.into(), next: sync.next.into() };
         let wrapper = self.heap.new_object(Some(prototype), kind);
         let next = self.get(wrapper, self.names.next)?;
         Ok(IteratorRecord { iterator: wrapper.into(), next })

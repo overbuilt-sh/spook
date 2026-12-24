@@ -1,6 +1,3 @@
-use std::hash::Hasher;
-
-use crate::hash::FastHasher;
 use crate::string::JsString;
 
 /// An interned identifier or string of one parsed source.
@@ -10,12 +7,17 @@ pub struct Name(pub u32);
 /// Every string of one source, stored once.
 #[derive(Debug)]
 pub struct Names {
-    strings: Vec<JsString>,
-    hashes: Vec<u64>,
-    /// Open addressing, holding indices into `strings` plus one.
-    table: Vec<u32>,
+    table: Table,
     /// The source has stand-ins for lone surrogates.
     pub has_surrogates: bool,
+}
+
+#[derive(Debug)]
+struct Table {
+    strings: Vec<JsString>,
+    hashes: Vec<u32>,
+    /// Open addressing, holding indices into `strings` plus one.
+    slots: Vec<u32>,
 }
 
 macro_rules! known_names {
@@ -59,16 +61,29 @@ impl Name {
     }
 }
 
-fn hash(units: impl Iterator<Item = u16>) -> u64 {
-    let mut hasher = FastHasher::default();
-    units.for_each(|u| hasher.write_u16(u));
-    hasher.finish()
+/// A number that rarely is the same for two strings. Crafted strings only slow
+/// down the script that has them.
+fn hash(bytes: &[u8]) -> u32 {
+    const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut state = bytes.len() as u64;
+    let mut add = |word: u64| state = (state.rotate_left(5) ^ word).wrapping_mul(FACTOR);
+    let mut rest = bytes;
+    while let Some((word, more)) = rest.split_first_chunk::<8>() {
+        add(u64::from_le_bytes(*word));
+        rest = more;
+    }
+    if let Some((word, more)) = rest.split_first_chunk::<4>() {
+        add(u64::from(u32::from_le_bytes(*word)));
+        rest = more;
+    }
+    add(rest.iter().fold(0, |word, byte| word << 8 | u64::from(*byte)));
+    (state >> 32) as u32
 }
 
 impl Default for Names {
     fn default() -> Self {
-        let mut names =
-            Self { strings: Vec::new(), hashes: Vec::new(), table: vec![0; 1024], has_surrogates: false };
+        let table = Table { strings: Vec::new(), hashes: Vec::new(), slots: vec![0; 1024] };
+        let mut names = Self { table, has_surrogates: false };
         for text in KNOWN {
             names.intern_latin1(text.as_bytes());
         }
@@ -78,38 +93,50 @@ impl Default for Names {
 
 impl Names {
     pub fn get(&self, name: Name) -> &JsString {
-        &self.strings[name.0 as usize]
+        &self.table.strings[name.0 as usize]
     }
 
     pub fn len(&self) -> usize {
-        self.strings.len()
+        self.table.strings.len()
     }
 
     pub fn intern_latin1(&mut self, bytes: &[u8]) -> Name {
-        let hash = hash(bytes.iter().map(|b| u16::from(*b)));
-        self.find(hash, |s| matches!(s, JsString::Latin1(s) if **s == *bytes))
+        let hash = hash(bytes);
+        self.table
+            .find(hash, |s| matches!(s, JsString::Latin1(s) if **s == *bytes))
             .unwrap_or_else(|slot| self.insert(slot, hash, JsString::from_latin1(bytes)))
     }
 
     pub fn intern(&mut self, string: JsString) -> Name {
         let string = if self.has_surrogates { crate::string::decode_source(&string) } else { string };
-        let hash = hash(string.units());
-        self.find(hash, |s| *s == string).unwrap_or_else(|slot| self.insert(slot, hash, string))
+        let hash = match &string {
+            JsString::Latin1(bytes) => hash(bytes),
+            JsString::Utf16(units) => units
+                .iter()
+                .fold(0u32, |hash, unit| (hash.rotate_left(5) ^ u32::from(*unit)).wrapping_mul(0x9E37_79B9)),
+        };
+        self.table.find(hash, |s| *s == string).unwrap_or_else(|slot| self.insert(slot, hash, string))
     }
 
     /// Lets go of what finds names. None can be added after this.
     pub fn finish(&mut self) {
-        self.strings.shrink_to_fit();
-        self.hashes = Vec::new();
-        self.table = Vec::new();
+        self.table.strings.shrink_to_fit();
+        self.table.hashes = Vec::new();
+        self.table.slots = Vec::new();
     }
 
-    /// The matching name, or the empty table slot where it belongs.
-    fn find(&self, hash: u64, matches: impl Fn(&JsString) -> bool) -> Result<Name, usize> {
-        let mask = self.table.len() - 1;
+    fn insert(&mut self, slot: usize, hash: u32, string: JsString) -> Name {
+        self.table.insert(slot, hash, string)
+    }
+}
+
+impl Table {
+    /// The matching name, or the empty slot where it belongs.
+    fn find(&self, hash: u32, matches: impl Fn(&JsString) -> bool) -> Result<Name, usize> {
+        let mask = self.slots.len() - 1;
         let mut slot = hash as usize & mask;
         loop {
-            match self.table[slot] {
+            match self.slots[slot] {
                 0 => return Err(slot),
                 entry => {
                     let index = entry as usize - 1;
@@ -122,21 +149,21 @@ impl Names {
         }
     }
 
-    fn insert(&mut self, slot: usize, hash: u64, string: JsString) -> Name {
+    fn insert(&mut self, slot: usize, hash: u32, string: JsString) -> Name {
         self.strings.push(string);
         self.hashes.push(hash);
         // Source length is limited, so this fits.
         let entry = self.strings.len() as u32;
-        self.table[slot] = entry;
-        if self.strings.len() * 2 > self.table.len() {
-            let mask = self.table.len() * 2 - 1;
-            self.table = vec![0; mask + 1];
+        self.slots[slot] = entry;
+        if self.strings.len() * 2 > self.slots.len() {
+            let mask = self.slots.len() * 2 - 1;
+            self.slots = vec![0; mask + 1];
             for (index, hash) in self.hashes.iter().enumerate() {
                 let mut slot = *hash as usize & mask;
-                while self.table[slot] != 0 {
+                while self.slots[slot] != 0 {
                     slot = (slot + 1) & mask;
                 }
-                self.table[slot] = index as u32 + 1;
+                self.slots[slot] = index as u32 + 1;
             }
         }
         Name(entry - 1)

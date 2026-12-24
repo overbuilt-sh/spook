@@ -381,8 +381,7 @@ impl Trace for Kind {
                 }
             }
             Kind::Accessor { get, set } => {
-                m.value(*get);
-                m.value(*set);
+                m.packed(&[*get, *set]);
             }
             Kind::Reference { environment, .. } => m.environment(*environment),
             Kind::Namespace(n) => {
@@ -410,7 +409,7 @@ impl Trace for Kind {
                 }
             }
             Kind::WrappedIterator { iterator, next } | Kind::AsyncFromSyncIterator { iterator, next } => {
-                m.values(&[*iterator, *next]);
+                m.packed(&[*iterator, *next]);
             }
             Kind::Decorations(d) => {
                 let pairs = d.class.iter().chain(d.elements.iter().flat_map(|e| &e.decorators));

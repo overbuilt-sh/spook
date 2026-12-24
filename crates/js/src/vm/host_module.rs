@@ -23,7 +23,8 @@ impl Vm {
         let exports: Vec<(Atom, u32)> = (host.exports().iter().zip(0..))
             .map(|(name, slot)| (self.heap.intern(&JsString::from(name.as_str())), slot))
             .collect();
-        let environment = self.heap.new_environment(None, vec![Packed::EMPTY; exports.len()]);
+        let environment =
+            self.heap.new_environment(None, vec![Packed::EMPTY; exports.len()].as_slice().into());
         let module = &mut self.modules[id];
         module.requests = requests;
         module.host_imports = imports;

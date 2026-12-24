@@ -417,7 +417,7 @@ impl Vm {
 
     /// `CreateDefaultExportSyntheticModule`
     fn value_module(&mut self, id: ModuleId, value: Value) {
-        let environment = self.heap.new_environment(None, vec![value.into()]);
+        let environment = self.heap.new_environment(None, [value.into()].as_slice().into());
         let default = self.names.default;
         let module = &mut self.modules[id];
         module.environment = Some(environment);
@@ -458,7 +458,7 @@ impl Vm {
         let mut atom = |name: Name| self.heap.intern(ast.names.get(name));
         let indirect = indirect.into_iter().map(|(n, r, from)| (atom(n), r, from)).collect();
         let local = info.local_exports.iter().map(|(name, local)| (atom(*name), slot(*local))).collect();
-        let environment = self.heap.new_environment(None, code.environments[0].clone());
+        let environment = self.heap.new_environment(None, code.environments[0].as_slice().into());
         let module = &mut self.modules[id];
         module.imports = imports;
         module.indirect_exports = indirect;
@@ -869,7 +869,11 @@ impl Vm {
                         Err(Error::Exception(_)) if binding == Binding::Source => Value::Empty,
                         value => value?,
                     };
-                    exports.push((name, self.heap.new_environment(None, vec![value.into()]), 0));
+                    exports.push((
+                        name,
+                        self.heap.new_environment(None, [value.into()].as_slice().into()),
+                        0,
+                    ));
                 }
                 Resolution::Missing | Resolution::Ambiguous => {}
             }

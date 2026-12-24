@@ -98,7 +98,7 @@ impl Vm {
             && let Value::Object(pair) = self.heap[object].slots[slot].get()
             && let Kind::Accessor { set, .. } = &mut self.heap[pair].kind
         {
-            *set = function.into();
+            *set = Value::Object(function).into();
         }
     }
 

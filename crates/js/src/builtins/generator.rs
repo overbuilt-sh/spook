@@ -146,7 +146,9 @@ fn async_dispose(vm: &mut Vm, call: &Call) -> JsResult {
 fn begin(vm: &mut Vm, call: &Call) -> JsResult<(IteratorRecord, Capability)> {
     let record = match call.this {
         Value::Object(id) => match vm.heap[id].kind {
-            Kind::AsyncFromSyncIterator { iterator, next } => Some(IteratorRecord { iterator, next }),
+            Kind::AsyncFromSyncIterator { iterator, next } => {
+                Some(IteratorRecord { iterator: iterator.get(), next: next.get() })
+            }
             _ => None,
         },
         _ => None,

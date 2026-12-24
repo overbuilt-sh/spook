@@ -144,6 +144,16 @@ impl JsString {
         self.code_points().all(|c| char::from_u32(c).is_some())
     }
 
+    /// Where the next unit from `start` on is that JSON escapes in a string:
+    /// a control character, a quote or a backslash. Its length if there is none.
+    pub fn next_escaped(&self, start: usize) -> usize {
+        let next = match self {
+            Self::Latin1(s) => s[start..].iter().position(|b| matches!(b, 0..0x20 | b'"' | b'\\')),
+            Self::Utf16(s) => s[start..].iter().position(|u| matches!(u, 0..0x20 | 0x22 | 0x5C)),
+        };
+        next.map_or(self.len(), |offset| start + offset)
+    }
+
     /// Compares against ASCII text without allocating.
     pub fn is(&self, ascii: &str) -> bool {
         matches!(self, Self::Latin1(s) if **s == *ascii.as_bytes())
@@ -181,6 +191,12 @@ const SURROGATE_STAND_INS: u32 = 0x10_F800;
 
 /// The string as source text, and whether it has stand-ins for lone surrogates.
 pub fn encode_source(text: &JsString) -> (String, bool) {
+    if let JsString::Latin1(bytes) = text
+        && let Ok(ascii) = str::from_utf8(bytes)
+        && ascii.is_ascii()
+    {
+        return (ascii.to_owned(), false);
+    }
     let has_surrogates = !text.is_well_formed();
     let stand_in = |surrogate: u32| surrogate - 0xD800 + SURROGATE_STAND_INS;
     let chars = text.code_points().map(|p| char::from_u32(p).or_else(|| char::from_u32(stand_in(p))));

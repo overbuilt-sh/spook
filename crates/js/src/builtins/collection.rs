@@ -62,8 +62,8 @@ impl Vm {
             let iterators = std::mem::take(&mut data.iterators);
             for iterator in &iterators {
                 if let Kind::MapIterator(state) = &mut self.heap[*iterator].kind {
-                    let before = gaps.get(state.position).or(gaps.last()).copied().unwrap_or(0);
-                    state.position -= before as usize;
+                    let before = gaps.get(state.position as usize).or(gaps.last()).copied().unwrap_or(0);
+                    state.position -= before;
                 }
             }
             self.collection(this, is_set, "delete")?.iterators = iterators;
@@ -106,10 +106,10 @@ impl Vm {
     fn step_map_iterator(&mut self, iterator: ObjectId) -> Option<(Value, Value)> {
         let Kind::MapIterator(state) = self.heap[iterator].kind else { return None };
         let map = state.map?;
-        let next = self.next_entry(map, state.position);
+        let next = self.next_entry(map, state.position as usize);
         if let Kind::MapIterator(state) = &mut self.heap[iterator].kind {
             match next {
-                Some((_, position)) => state.position = position,
+                Some((_, position)) => state.position = position as u32,
                 None => state.map = None,
             }
         }

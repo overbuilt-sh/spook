@@ -413,7 +413,7 @@ fn from(vm: &mut Vm, call: &Call) -> JsResult {
         return Ok(record.iterator);
     }
     let prototype = vm.intrinsics().wrapped_iterator_prototype;
-    let kind = Kind::WrappedIterator { iterator: record.iterator, next: record.next };
+    let kind = Kind::WrappedIterator { iterator: record.iterator.into(), next: record.next.into() };
     Ok(vm.heap.new_object(Some(prototype), kind).into())
 }
 
@@ -421,7 +421,7 @@ fn this_wrapped(vm: &mut Vm, this: Value) -> JsResult<IteratorRecord> {
     if let Value::Object(id) = this
         && let Kind::WrappedIterator { iterator, next } = vm.heap[id].kind
     {
-        return Ok(IteratorRecord { iterator, next });
+        return Ok(IteratorRecord { iterator: iterator.get(), next: next.get() });
     }
     vm.wrong_receiver("next", this)
 }
@@ -1014,7 +1014,8 @@ fn async_open(vm: &mut Vm, call: &Call) -> JsResult {
         let mut record = vm.iterator_from_method(call.capture(vm, 0), call.capture(vm, 1))?;
         if call.capture(vm, 2) == Value::TRUE {
             let prototype = vm.intrinsics().async_from_sync_iterator_prototype;
-            let kind = Kind::AsyncFromSyncIterator { iterator: record.iterator, next: record.next };
+            let kind =
+                Kind::AsyncFromSyncIterator { iterator: record.iterator.into(), next: record.next.into() };
             let wrapper = vm.heap.new_object(Some(prototype), kind);
             record = direct(vm, wrapper)?;
         }

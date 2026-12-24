@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::map::MapData;
 use super::memory::Memory;
 use super::shape::{Flags, ShapeId};
-use super::{Atom, BigIntId, EnvironmentId, ObjectId, StringId};
+use super::{Atom, BigIntId, EnvironmentId, ObjectId, Slots, StringId};
 use crate::compiler::LazyCode;
 use crate::hash::FastMap;
 use crate::host::{HostClass, HostData};
@@ -122,10 +122,13 @@ impl Elements {
     }
 }
 
+// Programs make millions of these.
+const _: () = assert!(size_of::<Object>() <= 112);
+
 #[derive(Debug)]
 pub struct Object {
     pub shape: ShapeId,
-    pub slots: Vec<Packed>,
+    pub slots: Slots,
     pub elements: Elements,
     pub kind: Kind,
     pub extensible: bool,
@@ -145,7 +148,7 @@ impl Object {
     pub fn new(shape: ShapeId, kind: Kind) -> Self {
         Self {
             shape,
-            slots: Vec::new(),
+            slots: Slots::default(),
             elements: Elements::default(),
             kind,
             extensible: true,
@@ -211,8 +214,8 @@ pub enum Kind {
     Arguments(Option<Box<MappedArguments>>),
     /// The getter and setter of one accessor property. Never visible to scripts.
     Accessor {
-        get: Value,
-        set: Value,
+        get: Packed,
+        set: Packed,
     },
     /// An imported variable. Never visible to scripts.
     Reference {
@@ -232,12 +235,12 @@ pub enum Kind {
     IteratorHelper(Box<IteratorHelper>),
     /// Wraps another iterator: its object and its `next` method.
     WrappedIterator {
-        iterator: Value,
-        next: Value,
+        iterator: Packed,
+        next: Packed,
     },
     AsyncFromSyncIterator {
-        iterator: Value,
-        next: Value,
+        iterator: Packed,
+        next: Packed,
     },
     DisposableStack(Box<DisposableStack>),
     /// What a class with decorators remembers. Never visible to scripts.
@@ -248,7 +251,7 @@ pub enum Kind {
     Temporal(Box<crate::temporal::Object>),
     /// `JSON.rawJSON`
     RawJson,
-    Host(Host),
+    Host(Box<Host>),
 }
 
 #[derive(Debug)]
@@ -547,7 +550,8 @@ pub struct ArrayIterator {
 #[derive(Clone, Copy, Debug)]
 pub struct MapIterator {
     pub map: Option<ObjectId>,
-    pub position: usize,
+    /// Small, as every kind of object takes as much memory as the largest.
+    pub position: u32,
     pub kind: IterationKind,
     pub is_set: bool,
 }

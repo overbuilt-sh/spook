@@ -255,18 +255,17 @@ impl Lowering<'_> {
             self.emit(Op::Registers);
         }
         self.record(target, self.stack.len());
+        let height = self.heights[target].unwrap_or_default() as usize;
+        self.stack.truncate(height);
     }
 
     fn record(&mut self, target: usize, height: usize) {
-        debug_assert!(
-            self.heights[target].is_none_or(|h| h as usize == height),
-            "different heights at {target}: {:?} and {height} from {}",
-            self.heights[target],
-            self.at
-        );
         // Nothing was generated for code that only a jump backwards leads to.
         // The compiler has no such loops.
         self.has_failed |= target < self.at && self.heights[target].is_none();
+        // Jumps out of an expression leave behind what it had on the stack, and
+        // nobody looks at that again.
+        let height = self.heights[target].map_or(height, |known| height.min(known as usize));
         self.heights[target] = Some(height as u32);
         self.max_height = self.max_height.max(height);
     }

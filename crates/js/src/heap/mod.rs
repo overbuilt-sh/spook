@@ -9,6 +9,7 @@ mod map;
 mod memory;
 mod object;
 mod shape;
+mod slots;
 
 use std::ops::{Index, IndexMut};
 
@@ -19,6 +20,7 @@ pub(crate) use memory::Waiting;
 pub use memory::{Memory, SharedBytes, SharedMemory};
 pub use object::*;
 pub use shape::{Flags, Shape, ShapeId};
+pub use slots::Slots;
 
 use crate::hash::FastMap;
 use crate::string::{JsString, StringBuilder};
@@ -105,7 +107,7 @@ impl Default for StringCell {
 #[derive(Debug, Default)]
 pub struct Environment {
     pub parent: Option<EnvironmentId>,
-    pub slots: Vec<Packed>,
+    pub slots: Slots,
 }
 
 /// Objects that are always made with the same properties.
@@ -260,6 +262,14 @@ impl Heap {
         if len >= MIN_ROPE {
             return self.insert_string(StringData::Rope(left, right, len), 0);
         }
+        if let (StringData::Flat(JsString::Latin1(left)), StringData::Flat(JsString::Latin1(right))) =
+            (&self.strings[left].data, &self.strings[right].data)
+        {
+            let mut joined = [0; MIN_ROPE];
+            joined[..left_len].copy_from_slice(left);
+            joined[left_len..len].copy_from_slice(right);
+            return self.new_string(JsString::from_latin1(&joined[..len]));
+        }
         let mut out = StringBuilder::new();
         out.push(&self.string(left));
         out.push(&self.string(right));
@@ -364,16 +374,11 @@ impl Heap {
     }
 
     pub fn new_object(&mut self, prototype: Option<ObjectId>, kind: Kind) -> ObjectId {
-        self.new_object_with(prototype, kind, Vec::new())
+        self.new_object_with(prototype, kind, Slots::default())
     }
 
     /// Creates an object with room for its properties.
-    pub fn new_object_with(
-        &mut self,
-        prototype: Option<ObjectId>,
-        kind: Kind,
-        slots: Vec<Packed>,
-    ) -> ObjectId {
+    pub fn new_object_with(&mut self, prototype: Option<ObjectId>, kind: Kind, slots: Slots) -> ObjectId {
         let mut object = Object::new(ShapeId::DANGLING, kind);
         object.shape = match prototype {
             Some(prototype) if !object.is_exotic() => {
@@ -416,7 +421,7 @@ impl Heap {
             self.allocated += properties.len() * size_of::<Packed>();
             return self.insert_object(object);
         }
-        let slots = Vec::with_capacity(properties.len());
+        let slots = Slots::with_capacity(properties.len());
         let object = self.new_object_with(Some(prototype), kind, slots);
         for (key, value, flags) in properties {
             self.add_property(object, *key, *value, *flags);
@@ -547,8 +552,9 @@ impl Heap {
         shape.delete(slot);
         object.slots[slot] = Packed::UNDEFINED;
         if shape.deleted > 8 && shape.deleted as usize * 2 > shape.entries.len() {
-            let mut old = std::mem::take(&mut object.slots).into_iter();
-            let mut kept = Vec::with_capacity(shape.entries.len() - shape.deleted as usize);
+            let old = std::mem::take(&mut object.slots);
+            let mut old = old.iter().copied();
+            let mut kept = Slots::with_capacity(shape.entries.len() - shape.deleted as usize);
             shape.entries.retain(|(key, _)| {
                 let value = old.next().unwrap_or_default();
                 if key.is_some() {
@@ -600,7 +606,7 @@ impl Heap {
     // Environments.
 
     #[inline]
-    pub fn new_environment(&mut self, parent: Option<EnvironmentId>, slots: Vec<Packed>) -> EnvironmentId {
+    pub fn new_environment(&mut self, parent: Option<EnvironmentId>, slots: Slots) -> EnvironmentId {
         self.allocated += 48 + slots.len() * size_of::<Packed>();
         self.environments.insert(Environment { parent, slots })
     }

@@ -131,6 +131,9 @@ pub fn number_to_string(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         return (value as i64).to_string();
     }
+    if (1e-6..1e21).contains(&value.abs()) {
+        return value.to_string();
+    }
     let sign = if value < 0.0 { "-" } else { "" };
     let (digits, point) = shortest_digits(value.abs());
     let count = digits.len() as i32;

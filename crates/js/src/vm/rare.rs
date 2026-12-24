@@ -304,7 +304,7 @@ impl Vm {
                 let (get, set) = self.accessor_functions(key, name)?;
                 self.pop();
                 self.pop();
-                push!(self.heap.new_object(None, Kind::Accessor { get, set }).into());
+                push!(self.heap.new_object(None, Kind::Accessor { get: get.into(), set: set.into() }).into());
             }
             Op::InstallPrivate(kind) => {
                 let value = self.pop();

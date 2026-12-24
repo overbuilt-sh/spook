@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::compiler::{NESTED_TOO_DEEPLY, compile_function};
-use crate::heap::{Coroutine, CoroutineKind, CoroutineState, Host, MappedArguments, Native};
+use crate::heap::{Coroutine, CoroutineKind, CoroutineState, MappedArguments, Native, Slots};
 use crate::syntax::ast::FunctionKind;
 use crate::value::unpack;
 
@@ -181,8 +181,10 @@ impl Vm {
                     self.stack.truncate(first - 2);
                     return Ok(Some(result));
                 }
-                Kind::Host(Host { class: Some(class), .. })
-                    if class.is_callable() && new_target.is_undefined() =>
+                Kind::Host(host)
+                    if let Some(class) = &host.class
+                        && class.is_callable()
+                        && new_target.is_undefined() =>
                 {
                     let class = Rc::clone(class);
                     let call = Call {
@@ -252,7 +254,7 @@ impl Vm {
                 return self.not_callable(function.into(), new_target);
             }
             if code.kind != FunctionKind::DerivedConstructor {
-                let slots = Vec::with_capacity(code.instance_slots.get() as usize);
+                let slots = Slots::with_capacity(code.instance_slots.get() as usize);
                 let prototype = self.prototype_for(new_target, |i| i.object_prototype);
                 let this = prototype.map(|p| self.heap.new_object_with(Some(p), Kind::Ordinary, slots));
                 match this {

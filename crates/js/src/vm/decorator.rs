@@ -283,7 +283,9 @@ impl Vm {
         let element = &self.decorations(record).elements[index as usize];
         let (kind, get, set) = (element.kind, element.value, element.setter);
         let value = match kind {
-            ElementKind::Accessor => self.heap.new_object(None, Kind::Accessor { get, set }).into(),
+            ElementKind::Accessor => {
+                self.heap.new_object(None, Kind::Accessor { get: get.into(), set: set.into() }).into()
+            }
             _ => get,
         };
         self.stack.pop();

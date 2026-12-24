@@ -148,9 +148,17 @@ pub fn is_whitespace(c: char) -> bool {
     )
 }
 
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
+/// Whether each byte can be a part of a word by itself.
+const WORD_BYTES: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 128 {
+        let b = byte as u8;
+        table[byte] = b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+        byte += 1;
+    }
+    table
+};
 
 impl<'s> Lexer<'s> {
     /// The source text of a token.
@@ -184,6 +192,7 @@ impl<'s> Lexer<'s> {
         Ok(found)
     }
 
+    #[inline]
     fn byte(&self) -> u8 {
         self.byte_at(0)
     }
@@ -226,8 +235,20 @@ impl<'s> Lexer<'s> {
     }
 
     /// Skips whitespace and comments. Returns whether a line ended.
+    #[inline]
     fn skip_trivia(&mut self) -> Result<bool> {
-        let mut newline = self.pos == 0;
+        let at_start = self.pos == 0;
+        if self.byte() == b' ' {
+            self.pos += 1;
+        }
+        // Between most tokens there is nothing, or one space.
+        if matches!(self.byte(), b'!'..=b'.' | b'0'..=b'~') && !matches!(self.byte(), b'<' | b'-') {
+            return Ok(at_start);
+        }
+        self.skip_more_trivia(at_start)
+    }
+
+    fn skip_more_trivia(&mut self, mut newline: bool) -> Result<bool> {
         loop {
             match self.byte() {
                 b' ' | b'\t' | 0xB | 0xC => self.pos += 1,
@@ -309,10 +330,9 @@ impl<'s> Lexer<'s> {
 
     fn word(&mut self) -> Result<(Name, bool)> {
         let start = self.pos;
-        while is_word_byte(self.byte()) {
-            self.pos += 1;
-        }
         let bytes = self.bytes;
+        let rest = &bytes[start..];
+        self.pos += rest.iter().position(|b| !WORD_BYTES[usize::from(*b)]).unwrap_or(rest.len());
         if self.pos > start && !bytes[start].is_ascii_digit() && self.byte() != b'\\' && self.byte() < 0x80 {
             return Ok((self.names.intern_latin1(&bytes[start..self.pos]), false));
         }
@@ -373,6 +393,16 @@ impl<'s> Lexer<'s> {
 
     fn number(&mut self, octal: &mut bool) -> Result<T> {
         let start = self.pos;
+        // Most numbers are short integers.
+        let digits = self.bytes[start..].iter().take(16).take_while(|b| b.is_ascii_digit()).count();
+        let next = self.byte_at(digits);
+        let is_plain = !matches!(next, b'.' | b'_' | b'$' | b'\\' | 0x80..) && !next.is_ascii_alphabetic();
+        if is_plain && (1..16).contains(&digits) && (digits == 1 || self.byte() != b'0') {
+            let digits = &self.bytes[start..start + digits];
+            self.pos += digits.len();
+            let value = digits.iter().fold(0u64, |value, digit| value * 10 + u64::from(digit - b'0'));
+            return Ok(T::Number(value as f64));
+        }
         let radix = match (self.byte(), self.byte_at(1) | 0x20) {
             (b'0', b'x') => 16,
             (b'0', b'o') => 8,
@@ -435,8 +465,9 @@ impl<'s> Lexer<'s> {
                 return self.error("Invalid number");
             }
         }
-        let text: String = self.source[start..self.pos].chars().filter(|c| *c != '_').collect();
-        Ok(T::Number(text.parse().unwrap_or(f64::NAN)))
+        let text = &self.source[start..self.pos];
+        let value = if text.contains('_') { text.replace('_', "").parse() } else { text.parse() };
+        Ok(T::Number(value.unwrap_or(f64::NAN)))
     }
 
     fn after_number(&self, kind: T) -> Result<T> {

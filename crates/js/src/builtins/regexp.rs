@@ -80,7 +80,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     intrinsics.regexp_prototype = prototype;
     intrinsics.regexp_exec = exec;
     intrinsics.regexp_string_iterator_prototype = iterator_prototype;
-    let slots = vm.heap[prototype].slots.clone();
+    let slots = vm.heap[prototype].slots.to_vec();
     let realm = vm.realm as usize;
     vm.realms[realm].regexp_slots = slots;
 }
@@ -100,7 +100,7 @@ fn is_pristine(vm: &Vm, id: ObjectId) -> bool {
         && object.slots.len() == 1
         && object.slots[0].as_number().is_some()
         && vm.heap.prototype(id) == Some(prototype)
-        && vm.heap[prototype].slots == vm.realms[vm.realm as usize].regexp_slots
+        && *vm.heap[prototype].slots == *vm.realms[vm.realm as usize].regexp_slots
         && vm.heap.find_property(id, vm.names.last_index).is_some_and(|(_, f)| f.writable())
 }
 
