@@ -6,6 +6,8 @@
 use crate::effects::Effect;
 use crate::{Brush, DisplayItem, TextRun, Tiling};
 use spook_css::Color;
+use spook_css::hash::FastHasher;
+use spook_text::ShapedText;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -48,7 +50,7 @@ impl Contents {
                 continue;
             }
             let (group, around) = open.last().copied().unwrap_or_default();
-            let mut hasher = DefaultHasher::new();
+            let mut hasher = FastHasher::default();
             hasher.write_u64(around);
             look(item, &mut hasher);
             let key = hasher.finish();
@@ -105,22 +107,29 @@ pub fn matching(old: &[Thing], new: &[Thing]) -> Vec<(usize, usize)> {
     first.chain(middle.into_iter().rev()).chain(last).collect()
 }
 
-fn numbers<'a>(numbers: impl IntoIterator<Item = &'a f32>, hasher: &mut DefaultHasher) {
+fn numbers<'a>(numbers: impl IntoIterator<Item = &'a f32>, hasher: &mut impl Hasher) {
     for number in numbers {
         hasher.write_u32(number.to_bits());
     }
 }
 
-fn color(Color { r, g, b, a }: Color, hasher: &mut DefaultHasher) {
+fn color(Color { r, g, b, a }: Color, hasher: &mut impl Hasher) {
     hasher.write_u32(u32::from_le_bytes([r, g, b, a]));
 }
 
-fn tiling(Tiling { tile, gap }: &Tiling, hasher: &mut DefaultHasher) {
+fn tiling(Tiling { tile, gap }: &Tiling, hasher: &mut impl Hasher) {
     numbers(tile.iter().chain(gap), hasher);
 }
 
-fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut DefaultHasher) {
-    numbers(origin.iter().chain([size, &shaped.width]), hasher);
+fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut impl Hasher) {
+    numbers(origin.iter().chain([size]), hasher);
+    // Most texts stay from one list to the next.
+    hasher.write_u64(shaped.mark.get(|| glyphs(shaped)));
+}
+
+fn glyphs(shaped: &ShapedText) -> u64 {
+    let hasher = &mut DefaultHasher::new();
+    numbers([&shaped.width], hasher);
     for run in &shaped.runs {
         run.face.hash(hasher);
         hasher.write_usize(run.glyphs.len());
@@ -131,14 +140,15 @@ fn text(TextRun { shaped, origin, size }: &TextRun, hasher: &mut DefaultHasher) 
             numbers([&glyph.x, &glyph.y], hasher);
         }
     }
+    hasher.finish()
 }
 
 /// For what is rare, or small.
-fn details(thing: &impl std::fmt::Debug, hasher: &mut DefaultHasher) {
+fn details(thing: &impl std::fmt::Debug, hasher: &mut impl Hasher) {
     format!("{thing:?}").hash(hasher);
 }
 
-fn brush(brush: &Brush, hasher: &mut DefaultHasher) {
+fn brush(brush: &Brush, hasher: &mut impl Hasher) {
     std::mem::discriminant(brush).hash(hasher);
     match brush {
         Brush::Color(it) => color(*it, hasher),
@@ -148,7 +158,7 @@ fn brush(brush: &Brush, hasher: &mut DefaultHasher) {
 }
 
 /// For what one thing is made of. Nothing in there is compared again.
-pub fn within(items: &[DisplayItem], hasher: &mut DefaultHasher) {
+pub fn within(items: &[DisplayItem], hasher: &mut impl Hasher) {
     hasher.write_usize(items.len());
     for item in items {
         look(item, hasher);
@@ -163,7 +173,7 @@ pub fn within(items: &[DisplayItem], hasher: &mut DefaultHasher) {
 
 /// Things that are only told apart by where they are in memory cannot be mixed
 /// up, as both lists still have them.
-fn look(item: &DisplayItem, hasher: &mut DefaultHasher) {
+fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
     std::mem::discriminant(item).hash(hasher);
     match item {
         DisplayItem::Rect { rect, radii, color: it } => {

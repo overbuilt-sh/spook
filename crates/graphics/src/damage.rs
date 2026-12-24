@@ -6,7 +6,7 @@
 use crate::canvas::{Bounds, base_transform, contains, intersect, is_empty, shifted, union};
 use crate::contents::{Contents, Thing, matching};
 use crate::{DisplayItem, Scene, filter};
-use std::collections::HashMap;
+use spook_css::hash::FastMap;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
@@ -163,9 +163,9 @@ struct Comparison<'a> {
     old: Placed<'a>,
     new: Placed<'a>,
     by: [f32; 2],
-    pairs: HashMap<[u32; 2], Pair>,
+    pairs: FastMap<[u32; 2], Pair>,
     /// Which new group an old one became, and the other way around.
-    partners: [HashMap<u32, u32>; 2],
+    partners: [FastMap<u32, u32>; 2],
 }
 
 impl Comparison<'_> {
@@ -276,7 +276,7 @@ pub fn between(old: &Scene, new: &Scene, scale: f32, [width, height]: [u32; 2]) 
         old: Placed::new(old, scale),
         new: Placed::new(new, scale),
         by,
-        pairs: HashMap::new(),
+        pairs: FastMap::default(),
         partners: Default::default(),
     };
     let things = [&comparison.old.contents.things, &comparison.new.contents.things];
