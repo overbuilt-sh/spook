@@ -103,6 +103,10 @@ fn next_generation(generation: NonZeroU32, last: u32) -> NonZeroU32 {
 struct Slot<T> {
     generation: NonZeroU32,
     live: bool,
+    /// It was there at the last collection.
+    old: bool,
+    /// It is old, and has not been changed since that collection.
+    unchanged: bool,
     value: T,
 }
 
@@ -110,6 +114,10 @@ struct Slot<T> {
 pub struct Arena<T> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
+    /// What came since the last collection.
+    young: Vec<u32>,
+    /// What is older, and may refer to newer things since it was changed.
+    changed: Vec<u32>,
     /// What stale handles read and write.
     dead: T,
     last_generation: u32,
@@ -117,7 +125,14 @@ pub struct Arena<T> {
 
 impl<T: Default> Default for Arena<T> {
     fn default() -> Self {
-        Self { slots: Vec::new(), free: Vec::new(), dead: T::default(), last_generation: MAX_GENERATION }
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            young: Vec::new(),
+            changed: Vec::new(),
+            dead: T::default(),
+            last_generation: MAX_GENERATION,
+        }
     }
 }
 
@@ -153,11 +168,19 @@ impl<T: Default> Arena<T> {
             let slot = &mut self.slots[index as usize];
             fill(&mut slot.value);
             slot.live = true;
+            self.young.push(index);
             return Handle::new(index, slot.generation);
         }
         // The heap limit is hit long before u32::MAX slots.
         let index = self.slots.len() as u32;
-        self.slots.push(Slot { generation: FIRST, live: true, value: T::default() });
+        self.slots.push(Slot {
+            generation: FIRST,
+            live: true,
+            old: false,
+            unchanged: false,
+            value: T::default(),
+        });
+        self.young.push(index);
         if let Some(slot) = self.slots.last_mut() {
             fill(&mut slot.value);
         }
@@ -185,16 +208,59 @@ impl<T: Default> Arena<T> {
         Handle::new(handle.index() as u32, slot.generation)
     }
 
-    /// Drops everything unmarked.
+    /// Drops everything unmarked. What is left is old from now on.
     pub fn sweep(&mut self, marks: &Marks) {
-        for (index, slot) in self.slots.iter_mut().enumerate() {
-            if slot.live && !marks.0.get(index).copied().unwrap_or(true) {
-                slot.live = false;
-                slot.value = T::default();
-                slot.generation = next_generation(slot.generation, self.last_generation);
-                self.free.push(index as u32);
-            }
+        for index in 0..self.slots.len() {
+            self.release(index, marks);
         }
+        self.settle();
+    }
+
+    /// Drops what is new and unmarked. What is left is old from now on.
+    pub fn sweep_young(&mut self, marks: &Marks) {
+        for index in 0..self.young.len() {
+            self.release(self.young[index] as usize, marks);
+        }
+        self.settle();
+    }
+
+    #[inline]
+    fn release(&mut self, index: usize, marks: &Marks) {
+        let slot = &mut self.slots[index];
+        if slot.live && !marks.0.get(index).copied().unwrap_or(true) {
+            slot.live = false;
+            slot.old = false;
+            slot.unchanged = false;
+            slot.value = T::default();
+            slot.generation = next_generation(slot.generation, self.last_generation);
+            self.free.push(index as u32);
+        }
+    }
+
+    /// Takes everything there is for old.
+    pub fn settle(&mut self) {
+        for index in self.young.drain(..).chain(self.changed.drain(..)) {
+            let slot = &mut self.slots[index as usize];
+            slot.old = slot.live;
+            slot.unchanged = slot.live;
+        }
+    }
+
+    #[inline]
+    pub fn is_old(&self, handle: Handle<T>) -> bool {
+        self.slots.get(handle.index()).is_some_and(|slot| slot.old)
+    }
+
+    fn handles_at<'a>(&'a self, places: &'a [u32]) -> impl Iterator<Item = Handle<T>> + 'a {
+        places.iter().map(|index| Handle::new(*index, self.slots[*index as usize].generation))
+    }
+
+    pub fn young(&self) -> impl Iterator<Item = Handle<T>> + '_ {
+        self.handles_at(&self.young)
+    }
+
+    pub fn changed(&self) -> impl Iterator<Item = Handle<T>> + '_ {
+        self.handles_at(&self.changed)
     }
 
     pub fn handles(&self) -> impl Iterator<Item = Handle<T>> + '_ {
@@ -225,7 +291,13 @@ impl<T> IndexMut<Handle<T>> for Arena<T> {
     #[inline]
     fn index_mut(&mut self, handle: Handle<T>) -> &mut T {
         match self.slots.get_mut(handle.index()) {
-            Some(slot) if slot.generation.get() == handle.generation() => &mut slot.value,
+            Some(slot) if slot.generation.get() == handle.generation() => {
+                if slot.unchanged {
+                    slot.unchanged = false;
+                    self.changed.push(handle.index() as u32);
+                }
+                &mut slot.value
+            }
             _ => {
                 debug_assert!(false, "stale handle {handle:?} to {}", std::any::type_name::<T>());
                 &mut self.dead

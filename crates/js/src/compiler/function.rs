@@ -371,6 +371,7 @@ impl Compiler<'_> {
             globals: unit.globals,
             instance_slots: Cell::new(0),
             marked: Cell::new(0),
+            is_old: Cell::new(false),
         };
         if super::lower::lower(&mut code).is_err() {
             return Err(SyntaxError::new("Function is too large", function.start));

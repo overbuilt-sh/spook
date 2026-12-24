@@ -264,7 +264,7 @@ impl Vm {
 
     // Literals.
 
-    pub(crate) fn template_object(&mut self, code: &Code, index: usize) -> Value {
+    pub(crate) fn template_object(&mut self, code: &Rc<Code>, index: usize) -> Value {
         let template = &code.templates[index];
         if let Some((realm, object)) = template.object.get()
             && realm == self.realm
@@ -287,6 +287,8 @@ impl Vm {
         self.heap.put(object, self.names.raw, raw.into(), Flags::NONE);
         self.heap[object].extensible = false;
         template.object.set(Some((self.realm, object)));
+        code.is_old.set(false);
+        self.new_code.push(Rc::clone(code));
         object.into()
     }
 

@@ -359,7 +359,10 @@ impl Vm {
         };
         let function = Rc::clone(closure.code);
         match compile_function(&function, &mut self.heap, self.native_stack) {
-            Ok(code) => Ok(code),
+            Ok(code) => {
+                self.new_code.push(Rc::clone(&code));
+                Ok(code)
+            }
             // The function itself is fine, it was only called too deep in others.
             Err(error) if error.message == NESTED_TOO_DEEPLY => {
                 self.throw_range("Maximum call stack size exceeded")

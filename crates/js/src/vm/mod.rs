@@ -110,6 +110,8 @@ const MAX_STACK: usize = 4 << 20;
 /// How often a running script looks whether it should stop.
 const TICKS: u32 = 10_000;
 const MIN_COLLECT: usize = 16 << 20;
+/// Collects what is new after this many bytes. That takes a few milliseconds.
+const YOUNG: usize = 8 << 20;
 
 /// An exception handler of a running function.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +187,9 @@ pub struct Vm {
     ticks: u32,
     collections: u32,
     collect_at: usize,
+    collect_fully_at: usize,
+    /// Compiled or changed since the last collection, maybe for old functions.
+    pub(crate) new_code: Vec<Rc<Code>>,
     stress: u32,
     terminated: bool,
     pub(crate) waiters: Vec<AsyncWaiter>,
@@ -228,7 +233,9 @@ impl Vm {
             entries: 0,
             ticks: TICKS,
             collections: 0,
-            collect_at: MIN_COLLECT,
+            collect_at: YOUNG,
+            collect_fully_at: MIN_COLLECT,
+            new_code: Vec::new(),
             stress: 0,
             terminated: false,
             waiters: Vec::new(),
@@ -349,7 +356,17 @@ impl Vm {
                 return Ok(());
             }
         }
-        self.collect();
+        let is_full = if self.limits.stress_gc > 0 {
+            (self.stress / self.limits.stress_gc).is_multiple_of(4)
+        } else {
+            self.heap.live + self.heap.allocated >= self.collect_fully_at
+        };
+        if !is_full {
+            self.collect_young();
+        }
+        if is_full || self.heap.live > self.limits.heap_bytes {
+            self.collect();
+        }
         if self.heap.live > self.limits.heap_bytes {
             self.terminated = true;
             self.ticks = 1;
@@ -364,6 +381,45 @@ impl Vm {
             self.heap.recent.clear();
         }
         self.collect();
+    }
+
+    /// Frees what came since the last collection and is not needed any more.
+    fn collect_young(&mut self) {
+        self.collections = self.collections.wrapping_add(1).max(1);
+        let Self {
+            heap,
+            stack,
+            frames,
+            realms,
+            jobs,
+            modules,
+            persistent,
+            rejections,
+            joining,
+            waiters,
+            hooks,
+            new_code,
+            ..
+        } = self;
+        frames.trim();
+        heap.collect_young(self.collections, |m| {
+            m.packed(stack);
+            frames.iter().for_each(|f| f.trace(m));
+            for (index, realm) in realms.iter().enumerate().filter(|(_, r)| r.status != RealmStatus::Gone) {
+                realm.trace(m);
+                modules.trace(index as u32, m);
+            }
+            jobs.iter().for_each(|j| j.trace(m));
+            persistent.iter().flatten().for_each(|v| m.value(*v));
+            rejections.iter().chain(joining.iter()).for_each(|p| m.object(*p));
+            waiters.iter().for_each(|w| m.object(w.promise));
+            hooks.trace_roots(&mut crate::host::Tracer(m));
+            new_code.iter().for_each(|code| m.code(code));
+        });
+        new_code.clear();
+        let objects = &self.heap.objects;
+        self.hooks.collected(&|object| objects.contains(object));
+        self.collect_at = YOUNG;
     }
 
     fn collect(&mut self) {
@@ -418,11 +474,13 @@ impl Vm {
             self.realms[index as usize] = Realm { status: RealmStatus::Gone, ..Realm::new() };
             self.modules.forget(index);
         }
+        self.new_code.clear();
         self.loads.clear();
         self.stores.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
-        self.collect_at = MIN_COLLECT.max(self.heap.live / 2);
+        self.collect_at = YOUNG;
+        self.collect_fully_at = self.heap.live + MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {
             self.jobs.push_back(Job::Finalize(registry));
         }
