@@ -7,6 +7,7 @@
 //! use them are dropped, as the specs require for anything unsupported.
 
 mod cascade;
+mod corners;
 mod cssom;
 pub mod hash;
 mod selectors;
@@ -19,6 +20,7 @@ pub use cascade::{
     Moving, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
     Viewport,
 };
+pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
     DeclarationText, ImportText, PAGED, RuleKind, RuleText, SCOPED, color_text, declaration_texts,
     declarations_for, easing_text, find_sided, font_style, import_text, inner_rule_text, is_property,

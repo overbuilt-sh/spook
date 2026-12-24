@@ -32,20 +32,19 @@ pub fn clip(
     let (item, region) = match &clip.shape {
         None => {
             let rect = [x, y, width, height];
-            (rounded(rect, area_radii), Region::Rect(rect))
+            (rounded(rect, area_radii), Region::Rect(rect, area_radii))
         }
         Some(shape @ (BasicShape::Inset { .. } | BasicShape::Ellipse { .. })) => {
             let ([left, top, across, down], radii) = shape.rounded([width, height])?;
             let rect = [x + left, y + top, across, down];
-            let is_ellipse = matches!(shape, BasicShape::Ellipse { .. });
-            (rounded(rect, radii), if is_ellipse { Region::Ellipse(rect) } else { Region::Rect(rect) })
+            (rounded(rect, radii), Region::Rect(rect, radii))
         }
         Some(shape) => {
             let (path, even_odd) = of_shape(shape, [width, height])?;
             if is_whole(&path, [width, height]) {
                 // Its edges are where those of the box are drawn.
                 let rect = [x, y, width, height];
-                return Some((vec![rounded(rect, Radii::default())], Region::Rect(rect)));
+                return Some((vec![rounded(rect, Radii::default())], Region::Rect(rect, Radii::default())));
             }
             by_path(path, [x, y], even_odd)
         }

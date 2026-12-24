@@ -1,13 +1,12 @@
 //! What is under the mouse. Painting records an area for everything a point
 //! can hit, so the last one that has the point is also the one on top.
 
+use spook_css::{Radii, is_in_corners};
 use spook_dom::NodeId;
 use spook_graphics::Shift;
 use std::sync::Arc;
 
 type Rect = [f32; 4];
-/// Across and down, clockwise from the top left.
-type Radii = [[f32; 2]; 4];
 
 #[derive(Default)]
 pub struct HitMap {
@@ -56,14 +55,10 @@ pub enum SpaceKind {
 }
 
 pub enum Region {
-    Rect(Rect),
-    /// The one that fills this rectangle.
-    Ellipse(Rect),
+    /// Which may be round, up to an ellipse.
+    Rect(Rect, Radii),
     /// Whatever these lines go around.
-    Lines {
-        lines: Vec<[[f32; 2]; 2]>,
-        even_odd: bool,
-    },
+    Lines { lines: Vec<[[f32; 2]; 2]>, even_odd: bool },
     /// What a `<clipPath>` element leaves.
     Element(spook_svg::Clip),
 }
@@ -71,12 +66,8 @@ pub enum Region {
 impl Region {
     fn contains(&self, point: [f32; 2]) -> bool {
         match self {
-            Self::Rect(rect) => contains(*rect, point),
+            Self::Rect(rect, radii) => contains_rounded(*rect, radii, point),
             Self::Element(clip) => clip.contains(point),
-            Self::Ellipse([x, y, width, height]) => {
-                let [dx, dy] = [(point[0] - x) / width - 0.5, (point[1] - y) / height - 0.5];
-                dx * dx + dy * dy < 0.25
-            }
             Self::Lines { lines, even_odd } => {
                 // How often the outline goes around the point.
                 let mut turns = 0;
@@ -98,17 +89,9 @@ fn contains([x, y, width, height]: Rect, point: [f32; 2]) -> bool {
     point[0] >= x && point[1] >= y && point[0] < x + width && point[1] < y + height
 }
 
-/// Whether a point is in a rectangle, and not cut off by a round corner.
-fn contains_rounded(rect: Rect, radii: &Radii, point: [f32; 2]) -> bool {
-    let [x, y, width, height] = rect;
-    let (left, top) = (point[0] - x, point[1] - y);
-    let (right, bottom) = (width - left, height - top);
-    let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
-    contains(rect, point)
-        && corners.iter().zip(radii).all(|([across, down], [rx, ry])| {
-            let is_past = across >= rx || down >= ry;
-            is_past || ((rx - across) / rx).hypot((ry - down) / ry) <= 1.0
-        })
+/// The same for one with round corners.
+fn contains_rounded([x, y, width, height]: Rect, radii: &Radii, point: [f32; 2]) -> bool {
+    is_in_corners([width, height], *radii, [point[0] - x, point[1] - y])
 }
 
 impl HitMap {

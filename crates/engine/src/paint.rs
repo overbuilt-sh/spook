@@ -490,7 +490,7 @@ impl<'a> Painter<'a, '_> {
                 && let Some(area) = cut(placed.fragment, placed.x, placed.y)
             {
                 let rect = sides(area);
-                let region = crate::hits::Region::Rect(rect);
+                let region = crate::hits::Region::Rect(rect, Default::default());
                 self.enter(SpaceKind::Clipped { around: self.space, region }, placed.around.flow);
                 self.list.items.push(DisplayItem::PushClip { rect, radii: Default::default() });
             }

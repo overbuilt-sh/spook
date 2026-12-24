@@ -637,11 +637,12 @@ impl Page {
             view.start_motion(world.is_complete());
             *last_frame = Some((now, (*id, view.stamp())));
             // What scripts do in a frame may move or resize something again.
-            let has_changed = world.has_view_changed();
-            view.wants_frame.set(view.wants_frame.get() || has_changed);
-            if world.wants_frame() || has_changed {
-                view.wake_at(now + FRAME);
+            if world.has_view_changed() {
+                view.wants_frame.set(true);
             }
+            // What came up in there, such as tasks, was not counted above.
+            view.wake_at(Instant::now());
+            self.signal.wake();
         }
     }
 
