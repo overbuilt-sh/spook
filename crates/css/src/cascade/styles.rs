@@ -286,6 +286,8 @@ pub struct Styles {
     effects: FastMap<NodeId, Effects>,
     /// Elements with other effects than their styles have.
     affected: Vec<NodeId>,
+    /// Whether any element's style has counted siblings.
+    siblings_used: bool,
 }
 
 /// All that has to happen to an element before anything is matched.
@@ -764,6 +766,10 @@ impl Styles {
         self.engine.as_ref().is_some_and(|engine| engine.dependencies.contains(feature))
     }
 
+    fn uses_siblings(&self) -> bool {
+        self.engine.as_ref().is_some_and(|engine| engine.uses_siblings)
+    }
+
     /// Returns what is different for which elements.
     fn update_interaction(&mut self, document: &Document) -> Vec<(NodeId, Feature)> {
         let mut features = Vec::new();
@@ -787,6 +793,13 @@ impl Styles {
         result: &mut Changes,
     ) -> Events {
         let mut events = Events::default();
+        let mut sibling_parents = Vec::new();
+        let mut slot_hosts = Vec::new();
+        for change in &changes {
+            if let Change::Removed { parent, .. } = change {
+                sibling_parents.push(*parent);
+            }
+        }
         // First what is gone, as the same nodes may be somewhere else now.
         let (mut gone, mut losers) = (FastSet::default(), Vec::new());
         for change in &changes {
@@ -846,6 +859,9 @@ impl Styles {
                 }
                 Change::Added { parent, child } => {
                     if document.parent(child) == Some(parent) {
+                        if document.element(child).is_some() {
+                            sibling_parents.push(parent);
+                        }
                         self.children_changed(document, parent, Some((child, true)), &mut events);
                     }
                     if document.element(child).is_some_and(is_part_of_picture) {
@@ -866,12 +882,33 @@ impl Styles {
                     events.tasks.push((id, Task::Style));
                     result.elements.push(id);
                 }
-                Change::Slots { host } => events.hosts.push(host),
+                Change::Slots { host } => {
+                    events.hosts.push(host);
+                    slot_hosts.push(host);
+                }
                 Change::Gone(_) => {}
             }
         }
         for around in std::mem::take(&mut events.controls) {
             self.controls_changed(document, around, &mut events);
+        }
+        if self.uses_siblings() || self.siblings_used {
+            sibling_parents.sort_unstable();
+            sibling_parents.dedup();
+            for parent in sibling_parents {
+                for child in document.flat_children(parent) {
+                    if self.map.get(&child).is_some_and(|style| style.uses_siblings) {
+                        events.tasks.push((child, Task::Style));
+                    }
+                }
+            }
+            for host in slot_hosts {
+                for child in document.shadow_including_descendants(host) {
+                    if self.map.get(&child).is_some_and(|style| style.uses_siblings) {
+                        events.tasks.push((child, Task::Style));
+                    }
+                }
+            }
         }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
@@ -1527,6 +1564,7 @@ impl Styles {
                 if let Some(before) = before.as_ref().filter(|_| is_same) {
                     style = before.clone();
                 }
+                self.siblings_used |= style.uses_siblings;
                 self.map.insert(Entry { node: id, style: style.clone(), base, matches });
                 if is_same && !is_new {
                     continue;

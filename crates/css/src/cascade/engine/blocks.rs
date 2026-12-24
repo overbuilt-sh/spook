@@ -66,6 +66,11 @@ const MAX_DEAD: usize = 1000;
 impl StyleEngine {
     /// Replaces all style sheets. Those that were there cost next to nothing.
     pub fn update(&mut self, author: Vec<Owned>, shadows: Vec<(NodeId, Vec<Owned>)>) {
+        self.uses_siblings = author
+            .iter()
+            .map(|own| &own.0)
+            .chain(shadows.iter().flat_map(|(_, sheets)| sheets.iter().map(|own| &own.0)))
+            .any(|sheet| sheet.uses_siblings);
         let known = self.rules.len();
         self.names.settle();
         self.dependencies.latest_sought.clear();

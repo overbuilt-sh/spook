@@ -19,7 +19,7 @@ pub use rules::{
     page_selector_text, rule_text, rule_texts, scope_text, selector_text, write_declarations, write_rule,
 };
 
-use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
+use crate::cascade::{ComputedStyle, Extra, FontUnits, Substitutions, Viewport};
 use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
 use crate::values::background::{BackgroundStyle, Shadow};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap, Rule};
@@ -139,7 +139,15 @@ pub fn font_style(font: &str, units: FontUnits) -> Option<ComputedStyle> {
     let viewport = Viewport::screen(0.0, 0.0);
     let all: Vec<_> = declarations.iter().collect();
     let none = Substitutions::default();
-    Some(ComputedStyle::compute(&all, &parent, Some(&parent), viewport, &none, units, None))
+    Some(ComputedStyle::compute(
+        &all,
+        &parent,
+        Some(&parent),
+        viewport,
+        &none,
+        units,
+        Extra { overlay: None, siblings: [1, 1] },
+    ))
 }
 
 /// What declarations make of an element that is nowhere.
@@ -149,7 +157,15 @@ pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     let none = Substitutions::default();
     // Without a font this is what characters measure.
     let units = |font: &crate::cascade::FontRequest, _| font.size / 2.0;
-    ComputedStyle::compute(&all, &parent, Some(&parent), Viewport::screen(0.0, 0.0), &none, &units, None)
+    ComputedStyle::compute(
+        &all,
+        &parent,
+        Some(&parent),
+        Viewport::screen(0.0, 0.0),
+        &none,
+        &units,
+        Extra { overlay: None, siblings: [1, 1] },
+    )
 }
 
 fn checked(name: &str, mut value: Cursor) -> Option<String> {

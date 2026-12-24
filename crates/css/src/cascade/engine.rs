@@ -3,7 +3,7 @@ mod blocks;
 use self::blocks::{Block, Forms, News, Shadow};
 use super::custom::Substitutions;
 use super::hints::hints;
-use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
+use super::{ComputedStyle, Extra, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
 use super::computed::Parts;
@@ -172,6 +172,8 @@ pub struct StyleEngine {
     /// How often its style sheets were replaced.
     pub(super) version: u64,
     pub(super) news: News,
+    /// Whether the style sheets mention sibling counting functions.
+    pub(super) uses_siblings: bool,
 }
 
 /// The rules of the style sheets of one tree. They are bucketed by the most
@@ -316,6 +318,7 @@ impl StyleEngine {
             id: COUNT.fetch_add(1, Ordering::Relaxed),
             version: 0,
             news: News::default(),
+            uses_siblings: false,
         };
         thread_local! {
             static OWN: Rc<Stylesheet> = parse_stylesheet(include_str!("user_agent.css")).into();
@@ -619,7 +622,8 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
-        let is_shared = animated.is_empty()
+        let is_shared = !self.uses_siblings
+            && animated.is_empty()
             && effects.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
@@ -645,6 +649,24 @@ impl StyleEngine {
             drawn = parent.drawn_larger();
             around = &drawn;
         }
+        let sibling_effect = |list: &[Effect]| {
+            list.iter().any(|effect| match effect {
+                Effect::Keyframes { frames, .. } => {
+                    frames.iter().any(|frame| frame.declarations.iter().any(|d| d.siblings))
+                }
+                Effect::Transition { from, to, .. } => from.uses_siblings || to.uses_siblings,
+            })
+        };
+        let effects_siblings = effects.is_some_and(|effects| {
+            sibling_effect(&effects.own) || effects.parts.iter().any(|(_, list)| sibling_effect(list))
+        });
+        let uses_siblings = effects_siblings
+            || (self.uses_siblings || element.style_attribute().is_some())
+                && (matched.iter().any(|(_, declaration)| declaration.siblings)
+                    || matches.parts.iter().any(|(index, ..)| {
+                        self.rules[*index as usize].declarations.iter().any(|d| d.siblings)
+                    }));
+        let siblings = if uses_siblings { sibling_position(document, id) } else { [1, 1] };
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
@@ -654,7 +676,15 @@ impl StyleEngine {
                 declarations.retain(|d| d.property != Longhand::Zoom);
             }
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
-                ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
+                ComputedStyle::compute(
+                    declarations,
+                    parent,
+                    root,
+                    viewport,
+                    substitutions,
+                    units,
+                    Extra { overlay, siblings },
+                )
             };
             let base = style(&declarations, None);
             if effects.is_empty() {
@@ -710,6 +740,10 @@ impl StyleEngine {
             }
             style.parts = <[_; PARTS.len()]>::try_from(styles).ok().and_then(Parts::of);
         }
+        let parts_use_siblings = style.parts.as_deref().is_some_and(|parts| {
+            PARTS.iter().filter_map(|part| parts.get(*part)).any(|part| part.uses_siblings)
+        });
+        style.uses_siblings |= parts_use_siblings;
         let style = Rc::new(style);
         if is_shared {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
@@ -743,7 +777,15 @@ impl StyleEngine {
             return [None; 2];
         }
         let root = Some(root.unwrap_or(style));
-        let own = ComputedStyle::compute(&declarations, style, root, viewport, substitutions, units, None);
+        let own = ComputedStyle::compute(
+            &declarations,
+            style,
+            root,
+            viewport,
+            substitutions,
+            units,
+            Extra { overlay: None, siblings: [1, 1] },
+        );
         [has_background.then_some(own.background_color), has_ink.then_some(own.color)]
     }
 
@@ -764,6 +806,27 @@ fn is_part(document: &Document, id: NodeId, element: &Element) -> bool {
     let holds = |id| is_svg(id) && document.element(id).is_some_and(|e| e.name != "foreignObject");
     let host = || document.host(document.root_of(id));
     element.name != "svg" || document.parent(id).is_some_and(holds) || host().is_some_and(is_svg)
+}
+
+/// The place of an element among its siblings, one-based, and how many there
+/// are, in the flat tree.
+fn sibling_position(document: &Document, id: NodeId) -> [u32; 2] {
+    let Some(parent) = document.flat_parent(id) else { return [1, 1] };
+    let mut index = 0;
+    let mut count = 0;
+    for child in document.flat_children(parent) {
+        if document.element(child).is_none() {
+            continue;
+        }
+        count += 1;
+        if child == id {
+            index = count;
+        }
+    }
+    if index == 0 {
+        return [1, count.max(1)];
+    }
+    [index, count.max(1)]
 }
 
 /// How many shadow trees a tree is in, counting itself.

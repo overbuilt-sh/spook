@@ -386,6 +386,21 @@ fn math_functions() {
 }
 
 #[test]
+fn sibling_functions_count_siblings() {
+    let css = "#t{width:calc(10px * sibling-index());z-index:sibling-count()}\
+               #t::before{content:'a';font-size:calc(2px * sibling-index())}";
+    let html = "<div><i></i><b id=p></b><span id=t></span><u></u></div>";
+    let style = style_of(css, html);
+    assert_eq!(style.width, Size::Fixed(LengthPercentage::Px(30.0)));
+    assert_eq!(style.z_index, Some(4));
+    let before = style.parts.as_ref().and_then(|parts| parts.before.clone()).expect("a before part");
+    assert_eq!(before.font_size, 6.0);
+    // Inline styles can count siblings too.
+    let style = style_of("", "<div><i></i><b id=t style='width:calc(5px * sibling-index())'></b></div>");
+    assert_eq!(style.width, Size::Fixed(LengthPercentage::Px(10.0)));
+}
+
+#[test]
 fn empty_and_fragment_urls_stay_as_written() {
     let sheet = parse_stylesheet_at("#t{background-image:url(\"\")}", &|address| {
         (!address.is_empty() && !address.starts_with('#')).then(|| format!("https://example.test/{address}"))

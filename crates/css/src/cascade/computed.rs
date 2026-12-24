@@ -88,6 +88,14 @@ impl<T: Clone> Edges<T> {
     }
 }
 
+/// What a style needs besides the rules and its parent.
+#[derive(Clone, Copy)]
+pub struct Extra<'a> {
+    pub overlay: Option<&'a Overlay>,
+    /// One-based place among siblings, and how many there are.
+    pub siblings: [u32; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     // Inherited.
@@ -132,6 +140,8 @@ pub struct ComputedStyle {
     /// The colors of the thumb and the track of scrollbars, if not the usual.
     pub scrollbar_color: Option<Rc<[Color; 2]>>,
     pub(crate) custom: CustomProperties,
+    /// Whether working this out needed `sibling-index()` or `sibling-count()`.
+    pub(crate) uses_siblings: bool,
     /// How much larger the lengths here are than they were written.
     pub scale: f32,
     /// How much larger all of this is drawn on top of that, in SVG.
@@ -364,6 +374,7 @@ impl Default for ComputedStyle {
             text_shadows: None,
             scrollbar_color: None,
             custom,
+            uses_siblings: false,
             scale: 1.0,
             outer_scale: 1.0,
             is_root: false,
@@ -480,6 +491,7 @@ struct Context<'a> {
     root: Option<&'a ComputedStyle>,
     viewport: Viewport,
     is_vertical: bool,
+    siblings: [u32; 2],
 }
 
 impl Context<'_> {
@@ -489,7 +501,8 @@ impl Context<'_> {
         let result = |length: &Length| self.length(length, font_size).resolve(basis);
         let mut longhands = Vec::new();
         let hint = calc::math_hint(&unparsed.property);
-        if let Some(tokens) = calc::resolve_math_tokens(&unparsed.tokens, hint, &result, false) {
+        if let Some(tokens) = calc::resolve_math_tokens(&unparsed.tokens, hint, &result, false, self.siblings)
+        {
             parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
         }
         let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
@@ -537,6 +550,7 @@ impl Context<'_> {
                 return LengthPercentage::Percent(if n.is_finite() { n } else { calc::finite(n) });
             }
             Length::Calc(ref calc) => {
+                let calc = calc.substitute_siblings(self.siblings[0], self.siblings[1]);
                 let calc = calc.map(&|leaf| match leaf {
                     Length::Px(n) => Length::Px(*n * self.zoom),
                     Length::Percent(n) => Length::Percent(*n),
@@ -684,8 +698,10 @@ impl ComputedStyle {
         viewport: Viewport,
         substitutions: &Substitutions,
         units: FontUnits,
-        overlay: Option<&Overlay>,
+        extra: Extra,
     ) -> Self {
+        let Extra { overlay, siblings } = extra;
+        let uses_siblings = declarations.iter().any(|d| d.siblings);
         let mut style = Self::inheriting(parent);
         style.flex.justify_items = legacy(parent);
         style.custom = custom::compute(declarations, &parent.custom);
@@ -720,6 +736,7 @@ impl ComputedStyle {
                     root,
                     viewport,
                     is_vertical: parent.writing.is_vertical(),
+                    siblings,
                 };
                 signed = context.signed(unparsed, Longhand::Zoom, parent.font_size);
                 value = &signed;
@@ -772,6 +789,7 @@ impl ComputedStyle {
             root,
             viewport,
             is_vertical: false,
+            siblings,
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
@@ -872,6 +890,7 @@ impl ComputedStyle {
             }
         }
         style.settle_clamp();
+        style.uses_siblings |= uses_siblings;
         style.is_item = parent.blockifies;
         if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
             style.float = Float::None;
@@ -1023,6 +1042,7 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            siblings: [1, 1],
         };
         Some(context.length(length, self.font_size))
     }
@@ -1045,6 +1065,7 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            siblings: [1, 1],
         };
         context.length(length, self.font_size).resolve(0.0)
     }

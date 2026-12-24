@@ -1,7 +1,7 @@
 //! The styles of pages: <https://drafts.csswg.org/css-page-3/#page-properties>
 
 use super::custom::Substitutions;
-use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
+use super::{ComputedStyle, Extra, FontUnits, StyleEngine, Viewport};
 use crate::syntax::{PageDeclarations, PageRule, parse_declarations};
 use crate::values::page::{MarginBox, PageFacts, PageSize};
 use crate::values::{Declaration, WritingMode};
@@ -69,7 +69,7 @@ impl StyleEngine {
                 viewport,
                 &substitutions,
                 units,
-                None,
+                Extra { overlay: None, siblings: [1, 1] },
             );
             Rc::new(style)
         };

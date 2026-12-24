@@ -257,7 +257,9 @@ fn call_type(function: MathFn, args: &[Calc], hint: Hint) -> Option<Type> {
         | MathFn::Sin
         | MathFn::Cos
         | MathFn::Tan
-        | MathFn::Progress { .. } => Type::empty(),
+        | MathFn::Progress { .. }
+        | MathFn::SiblingIndex
+        | MathFn::SiblingCount => Type::empty(),
         MathFn::Asin | MathFn::Acos | MathFn::Atan | MathFn::Atan2 => Type::of(ANGLE),
         MathFn::Abs => tree_type(args.first()?, hint)?,
         MathFn::Min
@@ -481,6 +483,15 @@ fn function(name: &str, mut body: Cursor, hint: Hint, depth: usize) -> Option<(C
             }
             Some((Calc::Call(MathFn::Progress { no_clamp }, arguments), Type::empty()))
         }
+        "sibling-index" | "sibling-count" => {
+            let [mut part] = <[Cursor; 1]>::try_from(parts).ok()?;
+            part.trim();
+            if !part.is_empty() {
+                return None;
+            }
+            let function = if lower == "sibling-index" { MathFn::SiblingIndex } else { MathFn::SiblingCount };
+            Some((Calc::Call(function, Vec::new()), Type::empty()))
+        }
         _ => None,
     }
 }
@@ -677,8 +688,9 @@ pub(crate) fn resolve_math_tokens(
     hint: Hint,
     resolve: &dyn Fn(&Length) -> f32,
     check_only: bool,
+    siblings: [u32; 2],
 ) -> Option<Vec<Token>> {
-    resolve_tokens(tokens, hint, resolve, check_only, 0)
+    resolve_tokens(tokens, hint, resolve, check_only, siblings, 0)
 }
 
 fn resolve_tokens(
@@ -686,6 +698,7 @@ fn resolve_tokens(
     hint: Hint,
     resolve: &dyn Fn(&Length) -> f32,
     check_only: bool,
+    siblings: [u32; 2],
     depth: usize,
 ) -> Option<Vec<Token>> {
     if depth > MAX_DEPTH {
@@ -705,7 +718,7 @@ fn resolve_tokens(
         let body = cursor.block(&Token::CloseParen);
         if !is_math_function(name) {
             out.push(token.clone());
-            out.extend(resolve_tokens(body.tokens(), hint, resolve, check_only, depth + 1)?);
+            out.extend(resolve_tokens(body.tokens(), hint, resolve, check_only, siblings, depth + 1)?);
             out.push(Token::CloseParen);
             continue;
         }
@@ -718,6 +731,7 @@ fn resolve_tokens(
             out.push(Token::CloseParen);
             continue;
         }
+        let calc = calc.substitute_siblings(siblings[0], siblings[1]);
         let calc = simplify(calc, hint);
         let mut value = calc.compute(&leaf);
         if check_only && value == 0.0 {

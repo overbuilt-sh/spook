@@ -64,6 +64,9 @@ pub fn counter_style(mut name: Cursor, mut body: Cursor, ours: bool) -> Option<(
         value.skip_whitespace();
         if value.eat(&Token::Colon) {
             value.trim();
+            if super::calc::mentions_siblings(value.tokens()) {
+                continue;
+            }
             // One that is not valid is as good as absent.
             let _ = style.set(&descriptor.to_ascii_lowercase(), value, ours);
         }

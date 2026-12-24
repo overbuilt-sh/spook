@@ -378,6 +378,9 @@ fn page_declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
     while !cursor.is_empty() {
         let item = cursor.take_until(|t| *t == Token::Semicolon);
         cursor.next();
+        if crate::values::calc::mentions_siblings(item.tokens()) {
+            continue;
+        }
         let mut ahead = item;
         ahead.skip_whitespace();
         let Some(Token::Ident(name)) = ahead.next() else { continue };
@@ -449,6 +452,9 @@ fn read_descriptors(mut cursor: Cursor) -> Vec<DeclarationText> {
             continue;
         }
         item.trim();
+        if crate::values::calc::mentions_siblings(item.tokens()) {
+            continue;
+        }
         let name = name.to_ascii_lowercase();
         let value = if name.starts_with("font-family") { checked(&name, item) } else { None };
         let value = value.unwrap_or_else(|| write_tokens(item.tokens()));

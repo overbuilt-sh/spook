@@ -11,6 +11,7 @@ mod simplification;
 mod write;
 
 use super::{FontUnit, Length, ViewportUnit};
+use crate::syntax::Token;
 
 pub use read::{
     angle, parse_angle, parse_length, parse_length_strict, parse_number, parse_resolution, parse_time, share,
@@ -57,6 +58,8 @@ pub enum MathFn {
     Atan,
     Atan2,
     Progress { no_clamp: bool },
+    SiblingIndex,
+    SiblingCount,
 }
 
 impl MathFn {
@@ -83,6 +86,8 @@ impl MathFn {
             Self::Atan => "atan",
             Self::Atan2 => "atan2",
             Self::Progress { .. } => "progress",
+            Self::SiblingIndex => "sibling-index",
+            Self::SiblingCount => "sibling-count",
         }
     }
 }
@@ -417,6 +422,32 @@ impl Calc {
         }
     }
 
+    /// Replaces `sibling-index()` and `sibling-count()` by the values of an
+    /// element, and works out what that makes of the tree.
+    pub(crate) fn substitute_siblings(&self, index: u32, count: u32) -> Self {
+        fn go(calc: &Calc, index: f32, count: f32) -> Calc {
+            let all = |list: &[Calc]| list.iter().map(|c| go(c, index, count)).collect();
+            match calc {
+                Calc::Call(MathFn::SiblingIndex, _) => Calc::Number(index),
+                Calc::Call(MathFn::SiblingCount, _) => Calc::Number(count),
+                Calc::Number(n) => Calc::Number(*n),
+                Calc::Length(length) => Calc::Length(length.clone()),
+                Calc::Angle(a) => Calc::Angle(*a),
+                Calc::Time(t) => Calc::Time(*t),
+                Calc::Frequency(f) => Calc::Frequency(*f),
+                Calc::Resolution(r) => Calc::Resolution(*r),
+                Calc::Flex(f) => Calc::Flex(*f),
+                Calc::Sum(list) => Calc::Sum(all(list)),
+                Calc::Product(list) => Calc::Product(all(list)),
+                Calc::Negate(inner) => Calc::Negate(Box::new(go(inner, index, count))),
+                Calc::Invert(inner) => Calc::Invert(Box::new(go(inner, index, count))),
+                Calc::Scale(factor, inner) => Calc::Scale(*factor, Box::new(go(inner, index, count))),
+                Calc::Call(function, args) => Calc::Call(*function, all(args)),
+            }
+        }
+        simplify(go(self, index as f32, count as f32), Hint::Length)
+    }
+
     /// Whether some part is not a number, which makes all of it zero. Only ask
     /// when every length is a pixel length or a percentage.
     pub fn is_nan(&self) -> bool {
@@ -459,6 +490,17 @@ pub fn finite(value: f32) -> f32 {
     if value.is_nan() { 0.0 } else { value.clamp(-1e9, 1e9) }
 }
 
+/// Whether these tokens mention `sibling-index()` or `sibling-count()`.
+pub(crate) fn mentions_siblings(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            token,
+            Token::Function(name)
+                if name.eq_ignore_ascii_case("sibling-index") || name.eq_ignore_ascii_case("sibling-count")
+        )
+    })
+}
+
 /// Whether what is in a function is worked out, or replaced by something else.
 pub fn is_calculated(name: &str) -> bool {
     is_math_function(name) || matches!(name.to_ascii_lowercase().as_str(), "var" | "env" | "attr")
@@ -491,6 +533,8 @@ pub(crate) fn is_math_function(name: &str) -> bool {
             | "atan"
             | "atan2"
             | "progress"
+            | "sibling-index"
+            | "sibling-count"
     )
 }
 
@@ -556,6 +600,9 @@ mod tests {
         assert_eq!(serialized("1em / 1em"), "calc(1em / 1em)");
         assert_eq!(serialized("10px - 10%"), "calc(-10% + 10px)");
         assert_eq!(length("calc(1px * -infinity)", 100.0), Some(-1e9));
+        assert_eq!(serialized("sibling-index()"), "sibling-index()");
+        assert_eq!(serialized("1px * sibling-count( )"), "calc(1px * sibling-count())");
+        assert_eq!(serialized("sibling-index() * 2rad * pi"), "calc(360deg * sibling-index())");
     }
 
     #[test]

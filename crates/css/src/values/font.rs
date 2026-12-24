@@ -366,6 +366,9 @@ fn descriptors(mut body: Cursor, mut set: impl FnMut(&str, Cursor) -> Option<()>
         value.skip_whitespace();
         if value.eat(&Token::Colon) {
             value.trim();
+            if super::calc::mentions_siblings(value.tokens()) {
+                continue;
+            }
             let _ = set(&descriptor.to_ascii_lowercase(), value);
         }
     }

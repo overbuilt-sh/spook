@@ -34,6 +34,8 @@ pub struct StyleRule {
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
     pub(crate) rules: Vec<StyleRule>,
+    /// Whether any declaration mentions `sibling-index()` or `sibling-count()`.
+    pub(crate) uses_siblings: bool,
     /// Cascade layers in the order they were first named, each as a path from
     /// the outermost: <https://drafts.csswg.org/css-cascade/#layering>
     pub(crate) layers: Vec<Vec<String>>,
@@ -142,8 +144,12 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
         if address.is_empty() || address.starts_with('#') { None } else { absolute(address) }
     };
     let mut tokens = tokenize(css);
+    let mut uses_siblings = false;
     let mut after_url = false;
     for token in &mut tokens {
+        if crate::values::calc::mentions_siblings(std::slice::from_ref(token)) {
+            uses_siblings = true;
+        }
         if let Token::Url(address) = token
             && let Some(resolved) = absolute(address)
         {
@@ -161,7 +167,7 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
             _ => false,
         };
     }
-    let mut sheet = Stylesheet::default();
+    let mut sheet = Stylesheet { uses_siblings, ..Stylesheet::default() };
     parse_rules(Cursor::new(&tokens), &Surroundings::default(), &mut sheet);
     sheet
 }
@@ -370,7 +376,11 @@ fn page_declarations(mut cursor: Cursor) -> PageDeclarations {
             if cursor.next() == Some(&Token::OpenCurly) {
                 let block = cursor.block(&Token::CloseCurly);
                 if let Some(place) = MarginBox::named(name) {
-                    page.boxes.push((place, parse_declaration_block(block)));
+                    let declarations: Vec<Declaration> = parse_declaration_block(block)
+                        .into_iter()
+                        .filter(|declaration| !declaration.siblings)
+                        .collect();
+                    page.boxes.push((place, declarations));
                 }
             }
             continue;
@@ -399,6 +409,7 @@ fn page_declarations(mut cursor: Cursor) -> PageDeclarations {
             }
         } else {
             read_declaration(&mut item, &mut page.declarations);
+            page.declarations.retain(|declaration| !declaration.siblings);
         }
     }
     page

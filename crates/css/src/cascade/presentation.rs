@@ -132,8 +132,9 @@ pub fn with_units(mut tokens: Vec<Token>) -> Vec<Token> {
 pub fn attributes(element: &Element, quirks: bool) -> Vec<Declaration> {
     let mut out = Vec::new();
     let tag = element.name.as_str();
-    let mut push =
-        |property, value| out.push(Declaration { property, value, important: false, logical: false });
+    let mut push = |property, value| {
+        out.push(Declaration { property, value, important: false, logical: false, siblings: false })
+    };
     let mut parsed = Vec::new();
     let added = element.animated().into_iter().flat_map(|animated| &animated.attributes);
     let added = added.filter(|(name, _)| name.to_ascii_lowercase().ends_with("transform"));

@@ -75,6 +75,7 @@ fn eval_call(function: MathFn, args: &[Calc], leaf: &impl Fn(&Length) -> f32) ->
             [arg] => apply(function, &[value(arg)], false),
             _ => f64::NAN,
         },
+        MathFn::SiblingIndex | MathFn::SiblingCount => f64::NAN,
     }
 }
 
@@ -176,6 +177,7 @@ pub(super) fn apply(function: MathFn, values: &[f64], angle_input: bool) -> f64 
             [value, start, end] => progress(*value, *start, *end, !no_clamp),
             _ => f64::NAN,
         },
+        MathFn::SiblingIndex | MathFn::SiblingCount => f64::NAN,
     }
 }
 

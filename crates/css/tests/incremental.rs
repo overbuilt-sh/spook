@@ -4,7 +4,9 @@
 mod changes;
 
 use changes::{Random, change, element};
-use spook_css::{Owned, StyleEngine, StyleInput, Styles, Stylesheet, Viewport, parse_stylesheet};
+use spook_css::{
+    LengthPercentage, Owned, Size, StyleEngine, StyleInput, Styles, Stylesheet, Viewport, parse_stylesheet,
+};
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
 
@@ -181,4 +183,67 @@ fn pages_turn_dark() {
     assert!(!is_dark(&document));
     document.append(top, head);
     assert!(is_dark(&document));
+}
+
+/// Changes to siblings restyle only elements that count them.
+#[test]
+fn sibling_functions_are_updated_and_only_then() {
+    macro_rules! input {
+        ($engine:expr, $document:expr) => {
+            StyleInput {
+                engine: $engine,
+                document: $document,
+                root: $document.root(),
+                container: None,
+                viewport: VIEWPORT,
+                units: &|font, _| font.size / 2.0,
+                fonts: 0,
+            }
+        };
+    }
+    let find = |document: &Document, id: &str| {
+        document
+            .descendants(document.root())
+            .find(|node| document.element(*node).is_some_and(|e| e.attr("id") == Some(id)))
+            .expect("element with id")
+    };
+    let mut document = spook_html::parse("<div><i id=rm></i><b id=t></b><b id=u></b></div>");
+    let engine = Rc::new(StyleEngine::new([parse_stylesheet(
+        "#t{width:calc(10px * sibling-index())} #u{z-index:sibling-count()}",
+    )
+    .into()]));
+    let mut styles = Styles::default();
+    styles.update(&input!(&engine, &document));
+    let t = find(&document, "t");
+    let u = find(&document, "u");
+    let width = |styles: &Styles| match styles.map()[&t].width {
+        Size::Fixed(LengthPercentage::Px(width)) => width,
+        _ => panic!("width is not pixels"),
+    };
+    assert_eq!(width(&styles), 20.0);
+    assert_eq!(styles.map()[&u].z_index, Some(3));
+    let parent = document.flat_parent(t).expect("a parent");
+    let added = document.create_element("q", Vec::new());
+    document.insert_before(parent, added, Some(t));
+    styles.update(&input!(&engine, &document));
+    assert_eq!(width(&styles), 30.0);
+    assert_eq!(styles.map()[&u].z_index, Some(4));
+    let removed = find(&document, "rm");
+    document.remove(removed);
+    styles.update(&input!(&engine, &document));
+    assert_eq!(width(&styles), 20.0);
+    assert_eq!(styles.map()[&u].z_index, Some(3));
+    styles.check(&input!(&engine, &document)).expect("styles are current");
+
+    // Without the functions, adding a sibling leaves the others alone.
+    let mut plain = spook_html::parse("<div><i id=rm></i><b id=t></b></div>");
+    let engine = Rc::new(StyleEngine::new([parse_stylesheet("#t{width:10px}").into()]));
+    let mut styles = Styles::default();
+    styles.update(&input!(&engine, &plain));
+    let t = find(&plain, "t");
+    let parent = plain.flat_parent(t).expect("a parent");
+    let added = plain.create_element("q", Vec::new());
+    plain.insert_before(parent, added, Some(t));
+    let changes = styles.update(&input!(&engine, &plain));
+    assert!(changes.styles.iter().all(|(node, _)| *node == added));
 }

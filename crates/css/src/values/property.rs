@@ -381,6 +381,8 @@ pub struct Declaration {
     /// Whether this depends on where lines and blocks start, given for text
     /// that runs from left to right in lines from top to bottom.
     pub logical: bool,
+    /// Whether the value mentions `sibling-index()` or `sibling-count()`.
+    pub(crate) siblings: bool,
 }
 
 impl Declaration {
@@ -418,7 +420,7 @@ impl Declaration {
             Value::Clear(clear) if rtl => Value::Clear(Clear { left: clear.right, right: clear.left }),
             value => value.clone(),
         };
-        Self { property, value, important: self.important, logical: false }
+        Self { property, value, important: self.important, logical: false, siblings: self.siblings }
     }
 }
 
@@ -447,7 +449,13 @@ pub fn placed_name(name: &str, writing: WritingMode, rtl: bool) -> Cow<'_, str> 
     let straight = physical(name);
     let targets = longhands(&straight).unwrap_or_default();
     let [target] = targets[..] else { return straight };
-    let declaration = Declaration { property: target, value: Value::Auto, important: false, logical: true };
+    let declaration = Declaration {
+        property: target,
+        value: Value::Auto,
+        important: false,
+        logical: true,
+        siblings: false,
+    };
     let is_named =
         |other: &str| longhands(other).is_some_and(|all| all == [declaration.placed(writing, rtl).property]);
     let parts: Vec<&str> = straight.split('-').collect();
@@ -492,7 +500,8 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
     cursor.trim();
     let logical = is_logical(name, cursor.tokens());
-    let mut push = |property, value| out.push(Declaration { property, value, important, logical });
+    let siblings = calc::mentions_siblings(cursor.tokens());
+    let mut push = |property, value| out.push(Declaration { property, value, important, logical, siblings });
     if name.starts_with("--") {
         // Just the dashes are reserved.
         if name.len() > 2
@@ -604,7 +613,7 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if calc::is_math_function(name)))
     {
         let hint = calc::math_hint(name);
-        if let Some(tokens) = calc::resolve_math_tokens(cursor.tokens(), hint, &|_| 1.0, true)
+        if let Some(tokens) = calc::resolve_math_tokens(cursor.tokens(), hint, &|_| 1.0, true, [1, 1])
             && tokens != cursor.tokens()
         {
             let mut all = Vec::new();

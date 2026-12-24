@@ -238,6 +238,7 @@ impl Overlay {
                 value
             };
             let [from, to] = [value(&ends[0]), value(&ends[1])];
+            style.uses_siblings |= from.uses_siblings || to.uses_siblings;
             style.mix(*property, &from, &to, How::Between(*at));
             style.settle(*property);
         }

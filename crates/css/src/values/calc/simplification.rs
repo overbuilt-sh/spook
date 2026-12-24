@@ -91,103 +91,32 @@ fn simplify_product(list: Vec<Calc>, hint: Hint) -> Calc {
             other => factors.push(other),
         }
     }
-    let mut unit_exponents: Vec<(Unit, i32)> = Vec::new();
-    let mut unknown_counts: Vec<(Unit, i32)> = Vec::new();
-    let mut value = 1.0f64;
-    let mut numbers = 1.0f64;
-    let mut all_leaves = true;
-    for factor in &factors {
-        let (unit, number, power) = match factor {
-            Calc::Number(n) => {
-                numbers *= f64::from(*n);
-                continue;
-            }
-            Calc::Angle(a) => (Unit::Angle, f64::from(*a), 1),
-            Calc::Time(t) => (Unit::Time, f64::from(*t), 1),
-            Calc::Frequency(f) => (Unit::Frequency, f64::from(*f), 1),
-            Calc::Resolution(r) => (Unit::Resolution, f64::from(*r), 1),
-            Calc::Flex(f) => (Unit::Flex, f64::from(*f), 1),
-            Calc::Length(_) => match factor.leaf() {
-                Some((unit, number)) => (unit, f64::from(number), 1),
-                None => {
-                    all_leaves = false;
-                    break;
-                }
-            },
-            Calc::Invert(inner) => match inner.as_ref() {
-                Calc::Number(n) => {
-                    numbers /= f64::from(*n);
-                    continue;
-                }
-                Calc::Length(_)
-                | Calc::Angle(_)
-                | Calc::Time(_)
-                | Calc::Frequency(_)
-                | Calc::Resolution(_)
-                | Calc::Flex(_) => match inner.leaf() {
-                    Some((unit, number)) => (unit, f64::from(number), -1),
-                    None => {
-                        all_leaves = false;
-                        break;
-                    }
-                },
-                _ => {
-                    all_leaves = false;
-                    break;
-                }
-            },
-            _ => {
-                all_leaves = false;
-                break;
-            }
-        };
-        if power > 0 {
-            value *= number;
+    let mut leaves = Vec::new();
+    let mut others = Vec::new();
+    for factor in factors {
+        let is_leaf =
+            factor.leaf().is_some() || matches!(&factor, Calc::Invert(inner) if inner.leaf().is_some());
+        if is_leaf {
+            leaves.push(factor);
         } else {
-            value /= number;
-        }
-        match unit_exponents.iter_mut().find(|(known, _)| *known == unit) {
-            Some((_, total)) => *total += power,
-            None => unit_exponents.push((unit, power)),
-        }
-        if !unit.is_known(hint) {
-            match unknown_counts.iter_mut().find(|(known, _)| *known == unit) {
-                Some((_, count)) => *count += power,
-                None => unknown_counts.push((unit, power)),
-            }
+            others.push(factor);
         }
     }
-    if all_leaves {
-        value *= numbers;
-        unit_exponents.retain(|(_, power)| *power != 0);
-        let foldable = match unit_exponents.as_slice() {
-            [] => {
-                unknown_counts.iter().all(|(_, count)| *count == 0) && {
-                    // Equal relative units used to be cancelled here; they might be
-                    // zero, so only do it when every unit was known.
-                    !factors.iter().any(|factor| factor.leaf().is_some_and(|(unit, _)| !unit.is_known(hint)))
-                }
-            }
-            [(unit, 1)] => {
-                unit.is_known(hint)
-                    || unknown_counts.iter().all(|(known, count)| known == unit && *count == 1)
-            }
-            _ => false,
-        };
-        if foldable {
-            if let Some((unit, _)) = unit_exponents.first() {
-                return Calc::from_leaf(*unit, value as f32);
-            }
-            if unit_exponents.is_empty() {
-                return Calc::Number(value as f32);
-            }
+    let folded = fold_leaves(&leaves, hint);
+    if let Some(leaf) = folded {
+        let mut rest = others;
+        rest.push(leaf);
+        if rest.len() == 1 {
+            return rest.pop().unwrap_or(Calc::Number(0.0));
         }
+        sort_terms(&mut rest);
+        return Calc::Product(rest);
     }
-    // Not all one unit: combine plain numbers and keep the other factors.
+    // Not all of one unit: combine plain numbers and keep the other factors.
     let mut combined = 1.0f32;
     let mut count = 0usize;
-    let mut rest = Vec::new();
-    for factor in factors {
+    let mut rest = others;
+    for factor in leaves {
         match factor {
             Calc::Number(n) => {
                 combined *= n;
@@ -206,6 +135,75 @@ fn simplify_product(list: Vec<Calc>, hint: Hint) -> Calc {
     Calc::Product(rest)
 }
 
+fn fold_leaves(leaves: &[Calc], hint: Hint) -> Option<Calc> {
+    if leaves.is_empty() {
+        return None;
+    }
+    let mut unit_exponents: Vec<(Unit, i32)> = Vec::new();
+    let mut unknown_counts: Vec<(Unit, i32)> = Vec::new();
+    let mut value = 1.0f64;
+    let mut numbers = 1.0f64;
+    for factor in leaves {
+        let (unit, number, power) = match factor {
+            Calc::Number(n) => {
+                numbers *= f64::from(*n);
+                continue;
+            }
+            Calc::Invert(inner) => match inner.as_ref() {
+                Calc::Number(n) => {
+                    numbers /= f64::from(*n);
+                    continue;
+                }
+                other => match other.leaf() {
+                    Some((unit, number)) => (unit, f64::from(number), -1),
+                    None => return None,
+                },
+            },
+            other => match other.leaf() {
+                Some((unit, number)) => (unit, f64::from(number), 1),
+                None => return None,
+            },
+        };
+        if power > 0 {
+            value *= number;
+        } else {
+            value /= number;
+        }
+        match unit_exponents.iter_mut().find(|(known, _)| *known == unit) {
+            Some((_, total)) => *total += power,
+            None => unit_exponents.push((unit, power)),
+        }
+        if !unit.is_known(hint) {
+            match unknown_counts.iter_mut().find(|(known, _)| *known == unit) {
+                Some((_, count)) => *count += power,
+                None => unknown_counts.push((unit, power)),
+            }
+        }
+    }
+    value *= numbers;
+    unit_exponents.retain(|(_, power)| *power != 0);
+    let foldable = match unit_exponents.as_slice() {
+        [] => {
+            unknown_counts.iter().all(|(_, count)| *count == 0) && {
+                // Equal relative units might be zero, so only cancel them when
+                // every unit was known.
+                !leaves.iter().any(|factor| factor.leaf().is_some_and(|(unit, _)| !unit.is_known(hint)))
+            }
+        }
+        [(unit, 1)] => {
+            unit.is_known(hint) || unknown_counts.iter().all(|(known, count)| known == unit && *count == 1)
+        }
+        _ => false,
+    };
+    if !foldable {
+        return None;
+    }
+    if let Some((unit, _)) = unit_exponents.first() {
+        return Some(Calc::from_leaf(*unit, value as f32));
+    }
+    unit_exponents.is_empty().then_some(Calc::Number(value as f32))
+}
+
 /// Spreads a number over a sum, as serialization does.
 pub(super) fn distribute(calc: Calc) -> Calc {
     match calc {
@@ -220,14 +218,16 @@ pub(super) fn distribute(calc: Calc) -> Calc {
                 },
                 Err(list) => return Calc::Product(list),
             };
-            if let Some((number, parts)) = scaled {
-                let scaled = parts.into_iter().map(|part| match part.leaf() {
-                    Some((unit, value)) => Calc::from_leaf(unit, value * number),
-                    None => part,
-                });
-                return Calc::Sum(scaled.collect());
+            match scaled {
+                Some((number, parts)) => {
+                    let scaled = parts.into_iter().map(|part| match part.leaf() {
+                        Some((unit, value)) => Calc::from_leaf(unit, value * number),
+                        None => part,
+                    });
+                    Calc::Sum(scaled.collect())
+                }
+                None => Calc::Product(Vec::new()),
             }
-            Calc::Product(Vec::new())
         }
         Calc::Negate(inner) => Calc::Negate(Box::new(distribute(*inner))),
         Calc::Invert(inner) => Calc::Invert(Box::new(distribute(*inner))),
@@ -317,6 +317,7 @@ fn simplify_call(function: MathFn, args: Vec<Calc>, hint: Hint) -> Calc {
         MathFn::Progress { .. } => leaf_values(&args).and_then(|(unit, values)| {
             unit.is_known(hint).then(|| (Unit::Number, eval::apply(function, &values, false) as f32))
         }),
+        MathFn::SiblingIndex | MathFn::SiblingCount => None,
     };
     match evaluated {
         Some((unit, value)) => Calc::from_leaf(unit, value),

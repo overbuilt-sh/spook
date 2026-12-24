@@ -171,6 +171,12 @@ pub fn media_length(cursor: &mut Cursor) -> Option<f32> {
 
 /// The same in a view of some size. It may not be finite.
 pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Option<f32> {
+    let start = cursor.tokens();
+    let parsed = property::length(cursor)?;
+    let used = &start[..start.len() - cursor.tokens().len()];
+    if calc::mentions_siblings(used) {
+        return None;
+    }
     let absolute = |length: &Length| match *length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => n * 16.0,
@@ -189,7 +195,7 @@ pub(crate) fn length_in(cursor: &mut Cursor, [width, height]: [f32; 2]) -> Optio
         Length::Viewport(n, unit) => n / 100.0 * unit.size(width, height, false),
         Length::Percent(_) | Length::Calc(_) => 0.0,
     };
-    Some(match property::length(cursor)? {
+    Some(match parsed {
         Length::Calc(calc) => calc.compute(&absolute),
         Length::Percent(_) => return None,
         length => absolute(&length),

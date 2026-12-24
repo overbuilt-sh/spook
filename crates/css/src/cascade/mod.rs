@@ -14,7 +14,7 @@ mod presentation;
 mod styles;
 mod zoom;
 
-pub use computed::{ComputedStyle, Edges, FontRequest, FontUnits, Outline, Parts, TableStyle};
+pub use computed::{ComputedStyle, Edges, Extra, FontRequest, FontUnits, Outline, Parts, TableStyle};
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;
 pub use custom::{has_references, is_valid};

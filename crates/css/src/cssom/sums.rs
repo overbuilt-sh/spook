@@ -45,7 +45,7 @@ mod tests {
         is("calc((12.5%*6 + 10in) / 4) 1px", "calc(18.75% + 240px) 1px");
         is("calc(2 + (7 - 5))", "calc(4)");
         is("calc(10px - 2 * (1em + 5px))", "calc(-2em + 0px)");
-        is("calc(1px * sign(1em))", "calc(1px)");
+        is("calc(1px * sign(1em))", "calc(1px * sign(1em))");
         is("min(calc(1px + 1px), 2px)", "calc(2px)");
         is("calc(1 + 1px)", "calc(1 + 1px)");
         is("rotate(acos(0.5))", "rotate(calc(60deg))");
