@@ -9,7 +9,7 @@ use spook_layout::{Fragment, Rect, control_text};
 use spook_text::OutlineCommand;
 
 const ACCENT: Color = Color::rgb(0, 117, 255);
-const GRAY: Color = Color::rgb(118, 118, 118);
+const GRAY: Color = Color::rgb(142, 142, 147);
 const GOOD: Color = Color::rgb(16, 124, 16);
 const FAIR: Color = Color::rgb(255, 185, 0);
 const BAD: Color = Color::rgb(216, 59, 1);

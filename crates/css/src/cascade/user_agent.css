@@ -82,7 +82,7 @@ button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
   font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-shadow: none; color: FieldText; cursor: default;
-  border: 1px solid ButtonBorder; border-radius: 4px; padding: 2px 6px; background-color: Field;
+  border: 1px solid light-dark(#8e8e93, #7c7c82); border-radius: 5px; padding: 2px 6px; background-color: Field;
   text-align: start; min-height: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
@@ -96,10 +96,17 @@ select:is([multiple], [size]) option:checked { background-color: light-dark(#cec
 select:is([multiple], [size]):focus option:checked { background-color: SelectedItem; color: SelectedItemText }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
-  background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
+  background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default;
+  border-color: light-dark(#d2d2d7, #5f5f64)
 }
 button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
+:is(button, input:is([type="submit" i], [type="button" i], [type="reset" i])):enabled:hover {
+  background-color: light-dark(#e4e4e8, #55555a)
+}
+:is(button, input:is([type="submit" i], [type="button" i], [type="reset" i])):enabled:active {
+  background-color: light-dark(#d6d6db, #636368)
+}
 input[type="range" i] {
   box-sizing: border-box; inline-size: 129px; block-size: 16px; min-height: 0; margin: 2px; padding: 0;
   border: none; background-color: transparent; cursor: default
@@ -117,7 +124,7 @@ input[type="file" i] {
 }
 input[type="file" i]::file-selector-button {
   display: inline-block; box-sizing: border-box; margin-inline-end: 6px; padding: 2px 6px;
-  border: 1px solid ButtonBorder; border-radius: 4px; background-color: ButtonFace; color: ButtonText;
+  border: 1px solid light-dark(#d2d2d7, #5f5f64); border-radius: 5px; background-color: ButtonFace; color: ButtonText;
   text-align: center
 }
 input[type="image" i] { border: none; padding: 0 }
@@ -126,10 +133,13 @@ input[type="checkbox" i], input[type="radio" i] {
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
 }
 input[type="radio" i] { margin: 3px 3px 0 5px }
-button:disabled, input:disabled, select:disabled, textarea:disabled, option:disabled,
-input[type="file" i]:disabled::file-selector-button { color: GrayText }
+option:disabled { color: GrayText }
 button:disabled, input:disabled, select:disabled, textarea:disabled,
-input[type="file" i]:disabled::file-selector-button { border-color: light-dark(#d0d0d0, #505050) }
+input[type="file" i]:disabled::file-selector-button {
+  color: light-dark(rgb(0 0 0 / 38%), rgb(255 255 255 / 38%)); border-color: light-dark(#e2e2e6, #4a4a4e)
+}
+button:disabled, input:is([type="submit" i], [type="button" i], [type="reset" i]):disabled,
+input[type="file" i]:disabled::file-selector-button { background-color: light-dark(#f7f7f8, #38383b) }
 fieldset {
   margin-inline: 2px; border: 2px groove ThreeDFace; padding-block: 0.35em 0.625em; padding-inline: 0.75em;
   min-inline-size: min-content
