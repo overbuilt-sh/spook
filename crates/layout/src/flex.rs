@@ -5,12 +5,8 @@
 //!
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
-<<<<<<< HEAD
 use crate::align::own_ends;
-use crate::baselines::{Export, Shared};
-=======
 use crate::baselines::{Export, Shared, synthesized};
->>>>>>> 15b0a4a7 (WIP)
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};

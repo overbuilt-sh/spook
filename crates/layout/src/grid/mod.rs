@@ -8,12 +8,8 @@ mod subgrid;
 mod tracks;
 
 use crate::Rect;
-<<<<<<< HEAD
 use crate::align::own_ends;
-use crate::baselines::{Export, Shared};
-=======
 use crate::baselines::{Export, Shared, synthesized};
->>>>>>> 15b0a4a7 (WIP)
 use crate::block::{Contents, Intrinsic, Layout, Measured, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Groups, Row};
