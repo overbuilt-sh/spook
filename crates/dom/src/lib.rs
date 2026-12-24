@@ -11,6 +11,7 @@ mod direction;
 mod document;
 mod flat;
 mod node;
+mod selects;
 
 pub use changes::Change;
 pub use document::{Ancestors, Children, Descendants, Document, Interaction};
@@ -19,3 +20,4 @@ pub use node::{
     Animated, Attribute, DocumentKind, Element, Extra, Mode, Namespace, NodeData, NodeId, ShadowOptions,
     is_custom_element_name,
 };
+pub use selects::Selects;

@@ -49,22 +49,26 @@ fn lift(fragment: &mut Fragment, [left, top]: [f32; 2], out: &mut Vec<(f32, f32,
     let is_fixed = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.grows);
     let mut index = 0;
     let mut more = 0.0;
-    while index < fragment.children.len() {
-        let child = &mut fragment.children[index];
-        if let Some([above, below]) = child.breaking.as_ref().and_then(|breaking| breaking.spans) {
-            let start = top + child.rect.y - above;
-            let end = (top + child.rect.y + child.rect.height + below).max(start);
-            if start < top + height + SLACK {
-                more += end - start;
+    let breaking = &mut fragment.breaking;
+    fragment.children.edit(|children| {
+        while index < children.len() {
+            let child = &mut children[index];
+            if let Some([above, below]) = child.breaking.as_ref().and_then(|breaking| breaking.spans) {
+                let start = top + child.rect.y - above;
+                let end = (top + child.rect.y + child.rect.height + below).max(start);
+                if start < top + height + SLACK {
+                    more += end - start;
+                }
+                let mut child = children.remove(index);
+                breaking.iter_mut().for_each(|breaking| breaking.groups.removed(index));
+                child.rect.x += left;
+                out.push((start, end, child));
+                continue;
             }
-            let mut child = fragment.children.remove(index);
-            child.rect.x += left;
-            out.push((start, end, child));
-            continue;
+            more += lift(child, [left, top], out);
+            index += 1;
         }
-        more += lift(child, [left, top], out);
-        index += 1;
-    }
+    });
     if !is_fixed {
         return 0.0;
     }
@@ -291,7 +295,7 @@ impl Layout<'_> {
             ..Contents::default()
         };
         let all = Clear { left: true, right: true };
-        let tall = strip.height.max(flow.end(all).unwrap_or(0.0));
+        let tall = strip.height.max(flow.end(all, f32::NEG_INFINITY).unwrap_or(0.0));
         let mut strip = Fragment {
             node: None,
             // The box itself clips and moves what is in all of its columns.
@@ -300,7 +304,7 @@ impl Layout<'_> {
             border: Edges::default(),
             ends: [true; 2],
             content: FragmentContent::Box,
-            children: strip.fragments,
+            children: strip.fragments.into(),
             cut: None,
             breaking: Some(Box::new(Breaking {
                 lines: strip.lines,
@@ -310,9 +314,10 @@ impl Layout<'_> {
             })),
             scrolling: None,
         };
-        for child in &mut strip.children {
-            self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
-        }
+        let around = Surroundings::unknown(style.writing);
+        strip.children.edit(|children| {
+            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
+        });
 
         hoist(&mut strip, false, false);
         let mut spanners = Vec::new();
@@ -399,12 +404,12 @@ impl Layout<'_> {
                 let origin = strips.origin;
                 let filled =
                     if self.can_fill(0) { self.fill_strips(&strips, None) } else { strips.in_one_piece() };
-                filled.put(origin, &mut fragment.children, &mut breaking.lines);
+                fragment.children.edit(|children| filled.put(origin, children, &mut breaking.lines));
             }
             let moved = std::mem::take(&mut breaking.moved);
             fragment.shift(moved);
         }
-        fragment.children.iter_mut().for_each(|child| self.finish(child));
+        fragment.children.edit(|children| children.iter_mut().for_each(|child| self.finish(child)));
     }
 
     /// Puts strips in columns. If the box is in columns itself, `outer` is what
@@ -543,9 +548,10 @@ impl Layout<'_> {
         let placed = self.placed.get();
         // What gets its place here can be cut like the rest.
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
-        for child in &mut strip.children {
-            self.settle(child, 0.0, 0.0, Surroundings::unknown(style.writing));
-        }
+        let around = Surroundings::unknown(style.writing);
+        strip.children.edit(|children| {
+            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
+        });
         self.cutting.set(was_cutting);
         self.fills.set(left);
         if self.placed.get() != placed {
@@ -592,7 +598,7 @@ impl Layout<'_> {
             filled.children.extend(rules(strips, own, most, top, row_height));
             for (column, piece) in own_pieces {
                 let x = columns.start(column, *width, style.rtl);
-                filled.children.extend(piece.children.into_iter().map(|mut child| {
+                filled.children.extend(piece.children.into_vec().into_iter().map(|mut child| {
                     child.shift([x, top + piece.rect.y]);
                     child
                 }));
@@ -643,7 +649,7 @@ fn rules(strips: &Strips, own: &ColumnStyle, most: usize, y: f32, height: f32) -
         border: Edges::default(),
         ends: [true; 2],
         content: FragmentContent::Lines(segments.collect()),
-        children: Vec::new(),
+        children: crate::Fragments::default(),
         cut: None,
         scrolling: None,
         breaking: None,

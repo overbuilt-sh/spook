@@ -419,6 +419,10 @@ pub trait Embedder {
 
     fn device_pixel_ratio(&self) -> f64;
 
+    /// A number that no other layout of any document has, and how often anything
+    /// scrolled. Boxes are where they were as long as both stay the same.
+    fn layout_number(&self) -> [u64; 2];
+
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 

@@ -10,7 +10,7 @@ use spook_css::background::Layer;
 use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
 use spook_dom::{Attribute, Document, Interaction, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
-use spook_layout::{Natural, Picture, Rect, Sources, layout, svg_size};
+use spook_layout::{Input, Natural, Picture, Rect, Sources, layout, svg_size};
 use spook_net::Url;
 use spook_svg::smil::{Around, Next, Timeline};
 use spook_svg::{Area, Fragment, Host, IDENTITY, Matrix, Scene, Side, fit, invert, multiply, view_box};
@@ -178,7 +178,14 @@ impl Surroundings<'_> {
             draw: &|picture| backgrounds::opacity(picture, self.pictures, self.fonts),
         };
         let counters = CounterStyles::default();
-        let tree = layout(self.document, node, scene.styles, &counters, viewport, sources);
+        let tree = layout(&Input {
+            document: self.document,
+            root: node,
+            styles: scene.styles,
+            counter_styles: &counters,
+            viewport,
+            sources,
+        });
         let movers = Tree::new(self.document, &tree, viewport);
         let source = paint::Source { tree: &tree, movers: &movers, finds: None };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);

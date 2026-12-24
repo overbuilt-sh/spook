@@ -24,15 +24,17 @@ mod math;
 pub mod outlines;
 mod position;
 mod replaced;
+mod reuse;
 mod shapes;
 mod table;
 mod turn;
 
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
-pub use fragment::{Clip, Cut, Fragment, FragmentContent, Rect, TextLine, TextLines};
+pub use fragment::{Clip, Cut, Fragment, FragmentContent, Fragments, Rect, TextLine, TextLines};
 pub use inline::transform::push as push_transformed;
 pub use replaced::{Natural, svg_size};
+pub use reuse::{Boxes, Pending};
 pub use table::Segment;
 
 use spook_css::image::Image;
@@ -105,20 +107,63 @@ pub struct Sources<'a> {
     pub draw: Drawing<'a>,
 }
 
-/// Lays out all that is below `root`. If that is a `<foreignObject>`, its own
-/// box fills the viewport.
-pub fn layout(
-    document: &Document,
-    node: NodeId,
-    styles: &StyleMap,
-    counter_styles: &CounterStyles,
-    viewport: Viewport,
-    sources: Sources,
-) -> LayoutTree {
+/// What to lay out, and with what.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    pub document: &'a Document,
+    /// The document node, or a `<foreignObject>`, whose own box fills the
+    /// viewport then.
+    pub root: NodeId,
+    pub styles: &'a StyleMap,
+    pub counter_styles: &'a CounterStyles,
+    pub viewport: Viewport,
+    pub sources: Sources<'a>,
+}
+
+/// Lays out a document once.
+pub fn layout(input: &Input) -> LayoutTree {
+    layout_again(input, &mut Boxes::default(), &Pending { all: true, ..Pending::default() })
+}
+
+impl LayoutTree {
+    /// The first difference between two of them, for finding bugs.
+    pub fn difference(&self, other: &Self) -> Option<String> {
+        fn compare(a: &Fragment, b: &Fragment) -> Option<String> {
+            let what = |f: &Fragment| {
+                format!(
+                    "{:?} {:?} {:?} {:?} {:?} {:?}",
+                    f.node, f.rect, f.border, f.ends, f.scrolling, f.content
+                )
+            };
+            let (one, two) = (what(a), what(b));
+            let [first, second] = [a, b].map(|fragment| fragment.children.len());
+            // The innermost says the most.
+            let inside = a.children.iter().zip(&b.children).filter(|_| first == second);
+            if let Some(found) = inside.into_iter().find_map(|(a, b)| compare(a, b)) {
+                return Some(format!("{found}\n  in {one}\n not {two}"));
+            }
+            if one != two || first != second {
+                return Some(format!("{one} ({first}), not {two} ({second})"));
+            }
+            (a.style != b.style && !a.style.is_equal(&b.style)).then(|| format!("another style: {one}"))
+        }
+        let inside = match (&self.root, &other.root) {
+            (Some(one), Some(two)) => compare(one, two),
+            (one, two) => (one.is_some() != two.is_some()).then(|| "no boxes".to_owned()),
+        };
+        let what = |tree: &Self| (tree.height, tree.overflow, tree.has_foreign);
+        let is_same = what(self) == what(other);
+        inside.or((!is_same).then(|| format!("another page: {:?}, not {:?}", what(self), what(other))))
+    }
+}
+
+/// Lays out a document, given what is known from the last time.
+pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> LayoutTree {
+    let Input { document, root: node, styles, counter_styles, viewport, sources } = *input;
     let Sources { shaper, pictures, foreign, draw } = sources;
-    let Some((mut root, has_vertical, has_foreign, overflow)) =
-        boxes::build(document, node, styles, counter_styles, pictures)
-    else {
+    boxes.begin(document, styles, pending, pictures, [viewport.width, viewport.height]);
+    let built = boxes::build(document, node, styles, counter_styles, pictures, boxes);
+    let Some((mut root, has_vertical, has_foreign, overflow)) = built else {
         let overflow = [Overflow::Auto; 2];
         return LayoutTree { root: None, height: viewport.height, overflow, has_foreign: false };
     };

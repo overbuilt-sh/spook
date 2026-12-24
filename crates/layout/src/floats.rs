@@ -3,6 +3,7 @@
 use crate::clamp::{Around, Clamp};
 use crate::shapes::Outline;
 use spook_css::Clear;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// How many places beside a float are tried for a line.
@@ -31,10 +32,20 @@ pub struct Flow {
     settled: usize,
     /// The lowest edges of the floats on the left and right.
     bottoms: [f32; 2],
+    /// How many floats were placed.
+    placed: usize,
+    /// The highest place that was asked about.
+    asked: Cell<f32>,
     /// Set if only some of the content shows.
     pub clamp: Option<Clamp>,
     /// How wide boxes are that go across all columns, if there are any.
     pub span: Option<f32>,
+}
+
+/// What was asked and placed before some box.
+pub struct Watch {
+    asked: f32,
+    placed: usize,
 }
 
 impl Default for Flow {
@@ -45,6 +56,8 @@ impl Default for Flow {
             last_top: f32::NEG_INFINITY,
             settled: 0,
             bottoms: [f32::NEG_INFINITY; 2],
+            placed: 0,
+            asked: Cell::new(f32::INFINITY),
             clamp: None,
             span: None,
         }
@@ -93,12 +106,42 @@ impl Flow {
         }
     }
 
+    /// Whether there are no floats at all.
     pub fn is_empty(&self) -> bool {
         self.boxes.is_empty()
     }
 
+    fn ask(&self, y: f32) {
+        self.asked.set(self.asked.get().min(y));
+    }
+
+    fn reaches(&self, y: f32) -> bool {
+        self.bottoms[0].max(self.bottoms[1]).max(self.last_top) > y
+    }
+
+    /// Whether no float matters to anything from `y` on.
+    pub fn is_clear(&self, y: f32) -> bool {
+        let y = y + self.origin[1];
+        self.ask(y);
+        !self.reaches(y)
+    }
+
+    /// Starts to take note of the places that are asked about.
+    pub fn watch(&self) -> Watch {
+        Watch { asked: self.asked.replace(f32::INFINITY), placed: self.placed }
+    }
+
+    /// Where the highest place is that was asked about since then, if no float
+    /// mattered and none was added.
+    pub fn found_none(&self, Watch { asked: before, placed }: Watch) -> Option<f32> {
+        let asked = self.asked.get();
+        self.ask(before);
+        (self.placed == placed && !self.reaches(asked)).then_some(asked - self.origin[1])
+    }
+
     /// Floats that may reach below `y`, in the coordinates of the context.
     fn near(&self, y: f32) -> impl Iterator<Item = &FloatBox> {
+        self.ask(y);
         let skipped = if y >= self.last_top { self.settled } else { 0 };
         self.boxes[skipped..].iter().filter(move |b| b.bottom > y)
     }
@@ -195,6 +238,7 @@ impl Flow {
         let (y, left, right) = self.fit(y, [size[0], 0.0], width);
         let x = if on_left { left } else { right - size[0] };
         self.last_top = y + dy;
+        self.placed += 1;
         let bottom = &mut self.bottoms[usize::from(!on_left)];
         *bottom = bottom.max(y + dy + size[1]);
         // One without any height is in nobody's way.
@@ -213,11 +257,12 @@ impl Flow {
     /// infinity if none does.
     pub fn ends(&self, y: f32) -> [f32; 2] {
         let y = y + self.origin[1];
+        self.ask(y);
         self.bottoms.map(|bottom| if bottom > y { bottom - y } else { f32::NEG_INFINITY })
     }
 
-    /// Where the floats that a box has to clear end.
-    pub fn end(&self, clear: Clear) -> Option<f32> {
+    /// Where the floats that a box at `y` has to clear end, if that is below.
+    pub fn end(&self, clear: Clear, y: f32) -> Option<f32> {
         let [left, right] = self.bottoms;
         let bottom = match (clear.left, clear.right) {
             (true, true) => left.max(right),
@@ -225,6 +270,8 @@ impl Flow {
             (false, true) => right,
             (false, false) => return None,
         };
-        (bottom > f32::NEG_INFINITY).then_some(bottom - self.origin[1])
+        self.ask(y + self.origin[1]);
+        let bottom = bottom - self.origin[1];
+        (bottom > y).then_some(bottom)
     }
 }

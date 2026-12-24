@@ -146,9 +146,25 @@ pub struct Cache {
     intrinsic: [Cell<Option<f32>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
     pub measured: RefCell<Vec<(Space, Measured)>>,
+    laid: RefCell<Vec<Kept>>,
+}
+
+/// More are not worth their memory.
+const MAX_KEPT: usize = 4;
+
+/// What came out for a box, and all that it depends on.
+struct Kept {
+    space: Space,
+    room: f32,
+    retries: u32,
+    trims: [bool; 2],
+    /// How far up it looked for floats, from the top of the box. It found none.
+    asked: f32,
+    laid: LaidOut,
 }
 
 /// A laid out block whose position its parent has yet to decide.
+#[derive(Clone)]
 pub struct LaidOut {
     pub fragment: Fragment,
     pub margin: Edges<f32>,
@@ -240,8 +256,60 @@ impl Layout<'_> {
 
     /// `outer` has the floats around the box. It is at the parent's content
     /// area horizontally, and at the top of this box vertically.
-    fn block_in(&self, node: &BoxNode, space: Space, outer: Option<&mut Flow>) -> LaidOut {
-        let asked = self.trims.take();
+    fn block_in(&self, node: &BoxNode, space: Space, mut outer: Option<&mut Flow>) -> LaidOut {
+        let trims = self.trims.take();
+        let is_term = self.measuring.get() || self.stretch.get() != Stretch::None;
+        if self.cutting.get()
+            || is_term
+            || outer.as_ref().is_some_and(|flow| flow.clamp.is_some() || flow.span.is_some())
+        {
+            return self.block_anew(node, space, trims, outer);
+        }
+        if let Some(index) = self.kept(node, &space, trims, outer.as_deref()) {
+            return node.cache.laid.borrow()[index].laid.clone();
+        }
+        let before = outer.as_ref().map(|flow| flow.watch());
+        let laid = self.block_anew(node, space, trims, outer.as_deref_mut());
+        let asked = match outer.zip(before) {
+            Some((flow, before)) => flow.found_none(before),
+            None => Some(f32::INFINITY),
+        };
+        if let Some(asked) = asked {
+            self.keep(node, &space, trims, asked, &laid);
+        }
+        laid
+    }
+
+    /// Which of the kept layouts of a box would be the same now.
+    #[inline(never)]
+    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 2], flow: Option<&Flow>) -> Option<usize> {
+        let (room, retries) = (self.room.get(), self.retries.get());
+        let kept = node.cache.laid.borrow();
+        kept.iter().position(|kept| {
+            kept.space == *space
+                && (kept.room, kept.retries, kept.trims) == (room, retries, trims)
+                && flow.is_none_or(|flow| flow.is_clear(kept.asked))
+        })
+    }
+
+    #[inline(never)]
+    fn keep(&self, node: &BoxNode, space: &Space, trims: [bool; 2], asked: f32, laid: &LaidOut) {
+        let mut kept = node.cache.laid.borrow_mut();
+        if kept.len() == MAX_KEPT {
+            kept.remove(0);
+        }
+        let (room, retries) = (self.room.get(), self.retries.get());
+        kept.push(Kept { space: *space, room, retries, trims, asked, laid: laid.clone() });
+    }
+
+    #[inline(never)]
+    fn block_anew(
+        &self,
+        node: &BoxNode,
+        space: Space,
+        trims: [bool; 2],
+        outer: Option<&mut Flow>,
+    ) -> LaidOut {
         if space.turned.is_none() && node.across().is_some() {
             return self.turned(node, space);
         }
@@ -345,8 +413,8 @@ impl Layout<'_> {
         );
         let own_trims = style.text_box_trim;
         self.trims.set([
-            own_trims[0] || (asked[0] && inset.top == 0.0),
-            own_trims[1] || (asked[1] && inset.bottom == 0.0),
+            own_trims[0] || (trims[0] && inset.top == 0.0),
+            own_trims[1] || (trims[1] && inset.bottom == 0.0),
         ]);
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
@@ -374,7 +442,7 @@ impl Layout<'_> {
         if isolated && style.clamp.is_none() {
             // Floats only count for the box that keeps them all inside.
             let all = Clear { left: true, right: true };
-            contents.height = contents.height.max(flow.end(all).unwrap_or(0.0));
+            contents.height = contents.height.max(flow.end(all, f32::NEG_INFINITY).unwrap_or(0.0));
         }
         flow.leave(before);
         if let Some(clamp) = flow.clamp.as_mut().filter(|_| inside) {
@@ -460,7 +528,7 @@ impl Layout<'_> {
                     },
                     None => FragmentContent::Box,
                 },
-                children: contents.fragments,
+                children: contents.fragments.into(),
             },
             margin,
             bottom,
@@ -483,12 +551,17 @@ impl Layout<'_> {
             };
             let mut fragment = self.block(node, space).fragment;
             let matrix = [[a, b, 0.0, 0.0], [c, d, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [e, f, 0.0, 1.0]];
-            let mut style = (*fragment.style).clone();
-            style.transform = Some(Rc::new(transform::TransformStyle {
+            let transform = Rc::new(transform::TransformStyle {
                 list: vec![transform::Transform::Matrix(Box::new(matrix))],
                 origin: Some([LengthPercentage::ZERO; 3]),
                 ..transform::TransformStyle::default()
-            }));
+            });
+            let mut style = (*fragment.style).clone();
+            style.transform = Some(transform.clone());
+            // Vertical text gets this one back in the end.
+            if let Some(upright) = &mut style.upright {
+                Rc::make_mut(upright).transform = Some(transform);
+            }
             fragment.style = style.into();
             Some(fragment)
         });
@@ -791,7 +864,7 @@ impl Layout<'_> {
             let margins = self.margins(block, Situation { width, height, before, floats: flow.ends(y) });
             pending = pending.join(margins.top);
             let mut top = if at_top { y } else { y + pending.resolve() };
-            if let Some(end) = flow.end(style.clear).filter(|end| *end > top) {
+            if let Some(end) = flow.end(style.clear, top) {
                 (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
             }
             let mut laid;
@@ -923,7 +996,7 @@ impl Layout<'_> {
             margin.left + fragment.rect.width + margin.right,
             margin.top + fragment.rect.height + margin.bottom,
         ];
-        let y = flow.end(node.style.clear).map_or(y, |end| end.max(y));
+        let y = flow.end(node.style.clear, y).unwrap_or(y);
         let outline = Outline::new(self.draw, parent.writing, &fragment, margin, width).map(Rc::new);
         let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
@@ -955,7 +1028,7 @@ impl Layout<'_> {
             breaking: None,
             scrolling: None,
             content: FragmentContent::Box,
-            children: contents.fragments,
+            children: contents.fragments.into(),
         }
     }
 

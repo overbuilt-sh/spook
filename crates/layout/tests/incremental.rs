@@ -1,0 +1,164 @@
+//! Changes a document at random and compares its layout, which reuses that from
+//! before, to one made from nothing.
+
+#[path = "../../css/tests/changes/mod.rs"]
+mod changes;
+mod fonts;
+
+use changes::{Random, change, element};
+use fonts::FixedFont;
+use spook_css::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
+use spook_dom::{Document, NodeId};
+use spook_layout::{Boxes, Fragment, Input, LayoutTree, Pending, Sources, layout, layout_again};
+use spook_text::TextShaper;
+use std::rc::Rc;
+
+/// What elements can be, by class. Each run takes some of these.
+const RULES: [&str; 48] = [
+    ".a { float: left }",
+    ".b { float: right; width: 30% }",
+    ".c { clear: both }",
+    ".a { display: flex } .c { flex: 1 }",
+    ".d { display: grid; grid-template-columns: 1fr auto }",
+    ".b { display: inline-block; padding: 3px }",
+    ".c { display: table } .c > * { display: table-cell }",
+    ".d { display: table; border-collapse: collapse; border: 2px solid } .d > * { display: table-row }",
+    ".a { position: relative; top: 3px } .b { position: absolute; right: 0; bottom: 5% }",
+    ".d { position: fixed; top: 0 } .c { transform: scale(2) }",
+    ".a { columns: 2; column-gap: 4px } .c { break-inside: avoid }",
+    ".c { height: 50px } .c > * { height: 50% }",
+    ".a { margin: 10px 0 } .b { margin: -5px 2px }",
+    ".b { overflow: hidden; max-height: 30px }",
+    ".a { overflow: auto; height: 40px }",
+    ".c { padding: 5%; border: 1px solid; box-sizing: border-box; width: 50% }",
+    "p { counter-increment: n } p::before { content: counter(n) ' ' }",
+    ".a { counter-reset: n } .d::after { content: counters(n, '.') }",
+    ".b { counter-set: n 7 } .c { counter-reset: n 3 }",
+    ".c::before { content: open-quote } .c::after { content: close-quote }",
+    "span { display: list-item; list-style: decimal inside }",
+    ".a { display: list-item; list-style: decimal }",
+    ".d { writing-mode: vertical-rl } .a { writing-mode: horizontal-tb }",
+    "html { writing-mode: vertical-lr }",
+    ".a::first-letter { font-size: 2em; float: left }",
+    ".b { display: contents }",
+    ".c { visibility: hidden } .a { opacity: 0.5 }",
+    ".d { background: red } .b { color: blue; outline: 1px solid }",
+    ".a { display: none }",
+    ".c { font-size: 1.5em; line-height: 2 }",
+    ".d { text-align: right; text-indent: 1em } .b { vertical-align: super }",
+    ".b { display: inline; padding: 2px; border: 1px solid }",
+    ".a { aspect-ratio: 2; width: 40px }",
+    ".c { min-width: min-content; width: 0 } .d { width: fit-content }",
+    ".a { display: flow-root } .b { margin-top: 20px }",
+    ".b { contain: size layout } .c { contain: paint }",
+    ".d { display: inline-flex; align-items: center; gap: 2px }",
+    ".a { display: grid; grid: auto-flow / repeat(auto-fill, 40px) } .b { grid-column: span 2 }",
+    ".c { position: absolute; left: 10%; width: 50% } .a { position: relative }",
+    ".b { shape-outside: circle(50%); float: left; width: 40px; height: 40px }",
+    ".a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }",
+    ".c { display: table-caption } .d { display: table-cell; vertical-align: middle }",
+    ".b { display: table-row } .a { display: table; empty-cells: hide; border-spacing: 3px }",
+    ".c { column-span: all } .d { columns: 3 10px }",
+    ".b { white-space: pre } .d { text-transform: uppercase }",
+    "body, html { overflow: hidden; background: blue }",
+    ":hover { padding: 1px } :focus { color: red } .a:hover { background: red }",
+    ".b { z-index: 1; position: relative } .c { position: sticky; top: 0 }",
+];
+
+/// Where the boxes of elements are on the page, whatever they look like and
+/// whatever is around them for that.
+fn rects(fragment: &Fragment, [x, y]: [f32; 2], out: &mut Vec<(NodeId, [f32; 4])>) {
+    let rect = fragment.rect;
+    let corner = [x + rect.x, y + rect.y];
+    out.extend(fragment.node.map(|node| (node, [corner[0], corner[1], rect.width, rect.height])));
+    fragment.children.iter().for_each(|child| rects(child, corner, out));
+}
+
+fn all_rects(tree: &LayoutTree) -> Vec<(NodeId, [f32; 4])> {
+    let mut out = Vec::new();
+    tree.root.iter().for_each(|root| rects(root, [0.0; 2], &mut out));
+    out
+}
+
+fn run(seed: u64) -> Result<(), (usize, String)> {
+    let mut random = Random::new(seed);
+    let css: String = (0..10).map(|_| random.pick(&RULES)).collect::<Vec<_>>().join("\n");
+    let engine = Rc::new(StyleEngine::new([&parse_stylesheet(&css)]));
+    let mut document = Document::new();
+    let top = document.create_element("html", Vec::new());
+    document.append(document.root(), top);
+    for _ in 0..5 {
+        let child = element(&mut document, &mut random);
+        document.append(top, child);
+    }
+    let (mut styles, mut boxes, mut pending) = (Styles::default(), Boxes::default(), Pending::default());
+    let (mut loose, mut log): (Vec<NodeId>, Vec<String>) = Default::default();
+    let mut last: Option<LayoutTree> = None;
+    let mut is_resized = false;
+    let mut viewport = Viewport::screen(200.0, 100.0);
+    for _ in 0..30 {
+        for _ in 0..=random.below(3) {
+            log.push(change(&mut document, &mut random, top, &mut loose));
+        }
+        if random.below(12) == 0 {
+            viewport.width = random.pick(&[120.0, 200.0]);
+            viewport.height = random.pick(&[100.0, 150.0]);
+            log.push(format!("{viewport:?}"));
+            is_resized = true;
+        }
+        let input = StyleInput {
+            engine: &engine,
+            document: &document,
+            root: document.root(),
+            container: None,
+            viewport,
+            units: &|font, unit| FixedFont.unit(font, unit),
+            fonts: 0,
+        };
+        let changes = styles.update(&input);
+        pending.add(&document, &changes, styles.map());
+        if random.below(4) == 0 {
+            // Scripts often ask for styles alone.
+            log.push("only styles".to_owned());
+            continue;
+        }
+        let is_resized = std::mem::take(&mut is_resized);
+        let moves = std::mem::take(&mut pending.moves);
+        let foreign = |_, [width, height]: [f32; 2]| {
+            Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 5.0, 5.0]))
+        };
+        let input = Input {
+            document: &document,
+            root: document.root(),
+            styles: styles.map(),
+            counter_styles: &engine.counter_styles(viewport),
+            viewport,
+            sources: Sources { shaper: &FixedFont, pictures: &|_| None, foreign: &foreign, draw: &|_| None },
+        };
+        let fresh = layout(&input);
+        let tree = layout_again(&input, &mut boxes, &std::mem::take(&mut pending));
+        let mut wrong = tree.difference(&fresh);
+        if let Some(last) = last.replace(tree)
+            && !moves
+            && !is_resized
+            && all_rects(&last) != all_rects(&fresh)
+        {
+            let moved = all_rects(&last).into_iter().zip(all_rects(&fresh)).find(|(old, new)| old != new);
+            wrong = wrong.or(Some(format!("boxes moved, but nobody said so: {moved:?}")));
+        }
+        if let Some(difference) = wrong {
+            let recent = &log[log.len().saturating_sub(4)..];
+            let all = format!(
+                "seed {seed}, after {} changes, the last {recent:#?}:\n{css}\n{difference}",
+                log.len()
+            );
+            return Err((log.len(), all));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incremental_layouts_are_the_same() {
+    changes::run_all(run);
+}

@@ -14,7 +14,7 @@ use crate::breaks::LineSpan;
 use crate::clamp::Clamp;
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Fragment, FragmentContent, Rect};
+use crate::{Fragment, FragmentContent, Fragments, Rect};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
@@ -713,7 +713,7 @@ impl Layout<'_> {
         let mut trailing = 0.0;
         let mut tall = line_height;
         let mut solid = false;
-        let limit = match block.text.balance && flow.is_empty() {
+        let limit = match block.text.balance && flow.is_clear(0.0) {
             true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
             false => f32::INFINITY,
         };
@@ -1269,8 +1269,14 @@ impl Lines<'_> {
                         cut: None,
                         breaking: None,
                         scrolling: None,
-                        content: FragmentContent::Text { text, shaped, metrics, lines, rtl: level % 2 == 1 },
-                        children: Vec::new(),
+                        content: FragmentContent::Text {
+                            text: text.into(),
+                            shaped,
+                            metrics,
+                            lines,
+                            rtl: level % 2 == 1,
+                        },
+                        children: Fragments::default(),
                     });
                     x += width + gap;
                 }
@@ -1538,7 +1544,7 @@ impl Lines<'_> {
             breaking: None,
             scrolling: None,
             content: FragmentContent::Box,
-            children,
+            children: children.into(),
         };
         let [x, y] = relative_offset(style, self.width, self.height, self.block.rtl);
         fragment.shift([x, if is_flipped { -y } else { y }]);
@@ -1552,7 +1558,7 @@ fn flip(fragments: &mut [Fragment], ends: f32) {
     for fragment in fragments {
         fragment.rect.y = ends - fragment.rect.y - fragment.rect.height;
         if fragment.style.display == Display::Inline && matches!(fragment.content, FragmentContent::Box) {
-            flip(&mut fragment.children, fragment.rect.height);
+            fragment.children.edit(|children| flip(children, fragment.rect.height));
         }
     }
 }

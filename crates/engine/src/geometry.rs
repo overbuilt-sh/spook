@@ -5,7 +5,7 @@ use spook_bindings::Rect;
 use spook_css::{Display, Edges, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_layout::{Fragment, FragmentContent};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A piece of an element's box.
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +43,11 @@ impl Default for Around {
 }
 
 impl Around {
+    fn of(root: &Fragment) -> Self {
+        let width = root.rect.width;
+        Self { width, absolute: width, fixed: width, ..Self::default() }
+    }
+
     /// Makes the corner of a box in it the origin. Returns what moves the box.
     pub fn enter(&mut self, movers: &Tree, fragment: &Fragment) -> Link {
         let ([a, b, c, d, e, f], rect) = (self.matrix, fragment.rect);
@@ -85,18 +90,40 @@ fn is_own_box(fragment: &Fragment) -> bool {
 /// Finds the boxes of all elements.
 pub fn places(root: &Fragment, movers: &Tree) -> Places {
     let mut places = Places::new();
-    let width = root.rect.width;
-    let around = Around { width, absolute: width, fixed: width, ..Around::default() };
-    walk(root, movers, around, &mut places);
+    walk(root, movers, Around::of(root), &|_| true, &mut |node, place| {
+        places.entry(node).or_default().push(place)
+    });
     places
 }
 
-fn walk(fragment: &Fragment, movers: &Tree, mut around: Around, places: &mut Places) {
+/// Finds the box of one element, which is in those of the elements around it.
+pub fn places_of(root: &Fragment, movers: &Tree, around: &HashSet<NodeId>, node: NodeId) -> Vec<Placed> {
+    let mut places = Vec::new();
+    walk(root, movers, Around::of(root), &|fragment| leads(fragment, around), &mut |found, place| {
+        if found == node {
+            places.push(place);
+        }
+    });
+    places
+}
+
+/// Whether a box is that of an element in `around`, or of none.
+fn leads(fragment: &Fragment, around: &HashSet<NodeId>) -> bool {
+    fragment.node.is_none_or(|node| around.contains(&node))
+}
+
+fn walk(
+    fragment: &Fragment,
+    movers: &Tree,
+    mut around: Around,
+    leads: &dyn Fn(&Fragment) -> bool,
+    found: &mut dyn FnMut(NodeId, Placed),
+) {
     let rect = fragment.rect;
     let before = around;
     let link = around.enter(movers, fragment);
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
-        places.entry(node).or_default().push(Placed {
+        let place = Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
             border: fragment.border,
             size: [rect.width, rect.height],
@@ -106,7 +133,8 @@ fn walk(fragment: &Fragment, movers: &Tree, mut around: Around, places: &mut Pla
                 _ => around.width,
             },
             link,
-        });
+        };
+        found(node, place);
     }
     around.links = around.links.inside(movers, fragment, link);
     if fragment.is_box() {
@@ -133,19 +161,25 @@ fn walk(fragment: &Fragment, movers: &Tree, mut around: Around, places: &mut Pla
             around.width = padded - padding.map(|side| side.resolve(own)).iter().sum::<f32>();
         }
     }
-    for child in &fragment.children {
-        walk(child, movers, around, places);
+    for child in fragment.children.iter().filter(|child| leads(child)) {
+        walk(child, movers, around, leads, found);
     }
 }
 
 type Located<'a> = (&'a Fragment, [f32; 6], Link);
 
-/// The box of an element, the way from its corner to the page before anything
-/// scrolls, and what moves it.
-pub fn locate<'a>(root: &'a Fragment, movers: &Tree, node: NodeId) -> Option<Located<'a>> {
+/// The box of an element in those of `ancestors`, the way from its corner to
+/// the page before anything scrolls, and what moves it.
+pub fn locate<'a>(
+    root: &'a Fragment,
+    movers: &Tree,
+    ancestors: &HashSet<NodeId>,
+    node: NodeId,
+) -> Option<Located<'a>> {
     fn search<'a>(
         fragment: &'a Fragment,
         movers: &Tree,
+        ancestors: &HashSet<NodeId>,
         node: NodeId,
         mut around: Around,
     ) -> Option<Located<'a>> {
@@ -154,9 +188,10 @@ pub fn locate<'a>(root: &'a Fragment, movers: &Tree, node: NodeId) -> Option<Loc
             return Some((fragment, around.matrix, link));
         }
         around.links = around.links.inside(movers, fragment, link);
-        fragment.children.iter().find_map(|child| search(child, movers, node, around))
+        let mut children = fragment.children.iter().filter(|child| leads(child, ancestors));
+        children.find_map(|child| search(child, movers, ancestors, node, around))
     }
-    search(root, movers, node, Around::default())
+    search(root, movers, ancestors, node, Around::default())
 }
 
 /// One transform after another.
@@ -172,13 +207,6 @@ fn bounds([a, b, c, d, e, f]: [f32; 6], width: f32, height: f32) -> Rect {
     let most = |axis: usize| points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
     let (x, y) = (least(0), least(1));
     Rect { x: x.into(), y: y.into(), width: (most(0) - x).into(), height: (most(1) - y).into() }
-}
-
-pub fn find(fragment: &Fragment, node: NodeId) -> Option<&Fragment> {
-    if fragment.node == Some(node) && is_own_box(fragment) {
-        return Some(fragment);
-    }
-    fragment.children.iter().find_map(|child| find(child, node))
 }
 
 /// The size of everything in a box that does not scroll, at least that of its
@@ -211,7 +239,13 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
     let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
     size[0] = size[0].max(x + fragment.rect.width);
     size[1] = size[1].max(y + fragment.rect.height);
-    if fragment.clip().is_none() {
+    if fragment.clip().is_some() {
+        return;
+    }
+    if fragment.children.is_simple {
+        let [_, _, right, bottom] = fragment.children.reach;
+        *size = [size[0].max(x + right), size[1].max(y + bottom)];
+    } else {
         fragment.children.iter().for_each(|child| reach(child, x, y, size));
     }
 }

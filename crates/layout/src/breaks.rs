@@ -80,6 +80,19 @@ impl Row {
 }
 
 impl Groups {
+    /// A child is no longer there.
+    pub fn removed(&mut self, gone: usize) {
+        let lanes: Vec<&mut Vec<usize>> = match self {
+            Groups::Unknown => return,
+            Groups::Rows(rows) => rows.iter_mut().map(|row| &mut row.children).collect(),
+            Groups::Lanes(lanes) => lanes.iter_mut().collect(),
+        };
+        for children in lanes {
+            children.retain(|index| *index != gone);
+            children.iter_mut().for_each(|index| *index -= usize::from(*index > gone));
+        }
+    }
+
     pub fn move_down(&mut self, by: f32) {
         let Groups::Rows(rows) = self else { return };
         for row in rows {
@@ -1160,36 +1173,41 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
     let leaves = |inner: &Fragment| is_moved && inner.style.position == Position::Fixed;
     let lines = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.lines));
     let mut lines = lines.unwrap_or_default();
+    let mut groups = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.groups));
     let mut found = Vec::new();
     let mut index = 0;
-    while index < fragment.children.len() {
-        let is_whole = is_whole || lines.iter().any(|line| line.children.contains(&index));
-        let child = &mut fragment.children[index];
-        for mut inner in hoist(child, is_whole, is_moved) {
-            inner.rect = inner.rect.translate(child.rect.x, child.rect.y);
-            found.push(inner);
-        }
-        if let Some(breaking) = child.breaking.as_mut().filter(|breaking| breaking.is_fresh) {
-            breaking.is_fresh = false;
-            if is_whole || leaves(child) {
-                found.push(fragment.children.remove(index));
-                for line in &mut lines {
-                    line.children.start -= usize::from(line.children.start > index);
-                    line.children.end -= usize::from(line.children.end > index);
-                }
-                continue;
+    fragment.children.edit(|children| {
+        while index < children.len() {
+            let is_whole = is_whole || lines.iter().any(|line| line.children.contains(&index));
+            let child = &mut children[index];
+            for mut inner in hoist(child, is_whole, is_moved) {
+                inner.rect = inner.rect.translate(child.rect.x, child.rect.y);
+                found.push(inner);
             }
+            if let Some(breaking) = child.breaking.as_mut().filter(|breaking| breaking.is_fresh) {
+                breaking.is_fresh = false;
+                if is_whole || leaves(child) {
+                    found.push(children.remove(index));
+                    groups.iter_mut().for_each(|groups| groups.removed(index));
+                    for line in &mut lines {
+                        line.children.start -= usize::from(line.children.start > index);
+                        line.children.end -= usize::from(line.children.end > index);
+                    }
+                    continue;
+                }
+            }
+            index += 1;
         }
-        index += 1;
-    }
+    });
     if let Some(breaking) = &mut fragment.breaking {
         lines.retain(|line| !line.children.is_empty());
         breaking.lines = lines;
+        breaking.groups = groups.unwrap_or_default();
     }
     if !is_whole {
         let (rest, own) = found.into_iter().partition(leaves);
         found = rest;
-        fragment.children.extend::<Vec<_>>(own);
+        fragment.children.edit(|children| children.extend::<Vec<_>>(own));
     }
     for inner in found.iter_mut().filter(|inner| leaves(inner)) {
         let inset = &inner.style.inset;
@@ -1244,15 +1262,17 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
             *cells = moved.collect();
         }
     }
-    for (child, (dy, inner)) in fragment.children.iter_mut().zip(plan.moves) {
-        child.rect.y += dy;
-        if let Some(inner) = inner {
-            apply(child, inner);
+    fragment.children.edit(|children| {
+        for (child, (dy, inner)) in children.iter_mut().zip(plan.moves) {
+            child.rect.y += dy;
+            if let Some(inner) = inner {
+                apply(child, inner);
+            }
         }
-    }
+    });
     if let (Some(filled), Some(breaking)) = (plan.filled, &mut fragment.breaking) {
         let origin = breaking.columns.take().map_or([0.0; 2], |strips| strips.origin);
         breaking.has_rows = true;
-        filled.put(origin, &mut fragment.children, &mut breaking.lines);
+        fragment.children.edit(|children| filled.put(origin, children, &mut breaking.lines));
     }
 }

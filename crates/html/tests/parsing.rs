@@ -213,3 +213,17 @@ fn scripts_stop_the_parser_and_may_write() {
     assert_eq!(parser.run(&mut doc), Step::Done);
     assert_eq!(dump(&doc, root), r#"html(head body(p("1") script("a") p("2") i("3" p("4"))))"#);
 }
+
+#[test]
+fn shadow_trees_outlive_their_templates() {
+    let html = "<div><template shadowrootmode=open><b>x</b></template></div>";
+    let mut document = Document::new();
+    let options = Options { shadow_roots: true, ..Options::default() };
+    let root = document.root();
+    assert_eq!(Parser::new(html, root, options).run(&mut document), Step::Done);
+    let loose: Vec<NodeId> = document.loose_roots().filter(|id| document.element(*id).is_some()).collect();
+    loose.into_iter().for_each(|id| document.remove(id));
+    let host = document.descendants(root).find(|id| document.shadow_root(*id).is_some());
+    let shadow = document.shadow_root(host.expect("a host")).expect("a shadow root");
+    assert_eq!(dump(&document, shadow), r#"b("x")"#);
+}

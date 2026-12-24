@@ -11,7 +11,7 @@ use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Known, State, Tree, having_state};
 use crate::values::Display;
 use crate::values::content::ContentItem;
-use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId};
+use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::ops::Index;
 use std::rc::Rc;
 
@@ -86,22 +86,11 @@ pub struct Changes {
     pub all: bool,
     /// Elements with another style, and what it was.
     pub styles: Vec<(NodeId, Option<Rc<ComputedStyle>>)>,
-    /// Nodes with other text in them, or without something that showed.
+    /// Nodes with other text in them, without something that showed, or in
+    /// another place.
     pub children: Vec<NodeId>,
     /// Elements that may show something else because of an attribute or state.
     pub elements: Vec<NodeId>,
-}
-
-impl Changes {
-    /// Whether any of this makes a difference to what shows.
-    pub fn shows(&self, styles: &StyleMap) -> bool {
-        let shows = |style: Option<&Rc<ComputedStyle>>| style.is_some_and(|s| s.display != Display::None);
-        let is_shown = |id: &NodeId| shows(styles.get(id));
-        self.all
-            || self.styles.iter().any(|(id, old)| shows(old.as_ref()) || is_shown(id))
-            || self.children.iter().any(is_shown)
-            || self.elements.iter().any(is_shown)
-    }
 }
 
 /// Whether an element only matters to the picture that it is in.
@@ -109,9 +98,16 @@ fn is_part_of_picture(element: &Element) -> bool {
     matches!(element.name.as_str(), "source" | "track")
 }
 
+/// The slots that show what is in an element.
+fn slots_of(document: &Document, id: NodeId) -> Vec<NodeId> {
+    let Some(shadow) = document.shadow_root(id) else { return Vec::new() };
+    let is_slot = |id: &NodeId| document.element(*id).is_some_and(|element| element.is_html("slot"));
+    document.descendants(shadow).filter(is_slot).collect()
+}
+
 impl ComputedStyle {
     /// Unlike `==`, this is never false for styles that are the same.
-    fn is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: &Self) -> bool {
         self == other || format!("{self:?}") == format!("{other:?}")
     }
 
@@ -254,6 +250,12 @@ struct Events {
     hosts: Vec<NodeId>,
     /// Elements whose descendants do not know all names around them.
     widened: Vec<NodeId>,
+    /// Those in which controls may have another state.
+    controls: FastSet<NodeId>,
+    /// Nodes that were looked at with all around them, for what has the
+    /// direction of its text.
+    turned: FastSet<NodeId>,
+    selects: Selects,
 }
 
 impl Styles {
@@ -546,11 +548,12 @@ impl Styles {
         for change in &changes {
             if let Change::Removed { parent, child, .. } = change {
                 let was_shown = self.map.get(child).map(|style| style.display != Display::None);
-                let is_text = document.text(*child).is_some();
-                if was_shown.unwrap_or(is_text || !document.contains(*child))
-                    || document.element(*child).is_some_and(is_part_of_picture)
-                {
-                    result.children.extend(self.shower(document, *parent));
+                // Text has no style, nor do elements that moved again since.
+                if document.element(*child).is_some_and(is_part_of_picture) {
+                    result.children.extend(document.children(*parent));
+                } else if was_shown.unwrap_or(true) || events.selects.around(document, *parent).is_some() {
+                    result.children.extend(Self::showers(document, *parent));
+                    result.children.extend(slots_of(document, *parent));
                 }
                 gone.extend(self.forget_tree(document, *child));
                 losers.push(*parent);
@@ -579,21 +582,26 @@ impl Styles {
                         && self.facts_of(id).is_some()
                         && self.compare(engine, document, id, old, new, &mut events)
                     {
-                        result.elements.extend(self.shower(document, id));
+                        result.elements.extend(Self::showers(document, id));
                     }
                 }
                 Change::Text { parent } => {
                     self.children_changed(document, parent, None, &mut events);
-                    result.children.extend(self.shower(document, parent));
+                    result.children.extend(Self::showers(document, parent));
+                    result.children.extend(slots_of(document, parent));
                 }
                 Change::Added { parent, child } => {
                     if document.parent(child) == Some(parent) {
                         self.children_changed(document, parent, Some((child, true)), &mut events);
                     }
-                    if document.text(child).is_some()
-                        || document.element(child).is_some_and(is_part_of_picture)
-                    {
-                        result.children.extend(self.shower(document, parent));
+                    if document.element(child).is_some_and(is_part_of_picture) {
+                        result.children.extend(Self::showers(document, child));
+                    } else if document.text(child).is_some() {
+                        result.children.extend(Self::showers(document, parent));
+                        result.children.extend(slots_of(document, parent));
+                    } else {
+                        // It may only have moved.
+                        result.children.push(child);
                     }
                 }
                 Change::Removed { parent, child, next } => {
@@ -607,6 +615,9 @@ impl Styles {
                 Change::Slots { host } => events.hosts.push(host),
                 Change::Gone(_) => {}
             }
+        }
+        for around in std::mem::take(&mut events.controls) {
+            self.controls_changed(document, around, &mut events);
         }
         let lost = std::mem::take(&mut self.lost_slots);
         events.hosts.extend(lost.into_iter().filter(|host| self.facts_of(*host).is_some()));
@@ -627,14 +638,24 @@ impl Styles {
             }
     }
 
-    /// The element whose looks depend on a node: pictures are drawn as one.
-    fn shower(&self, document: &Document, id: NodeId) -> Option<NodeId> {
-        let is_whole = |id: &NodeId| {
-            document.element(*id).is_none_or(|e| e.namespace == Namespace::Html && !is_part_of_picture(e))
-        };
-        let around =
-            std::iter::successors(Some(id), |id| document.host(*id).or_else(|| document.parent(*id)));
-        around.map(|id| Self::shown_in(document, id)).find(is_whole)
+    /// The elements whose looks depend on a node: pictures are drawn as one.
+    fn showers(document: &Document, id: NodeId) -> Vec<NodeId> {
+        let around = |id: &NodeId| document.host(*id).or_else(|| document.parent(*id));
+        let is_svg = |id: &NodeId| document.element(*id).is_some_and(|e| e.namespace == Namespace::Svg);
+        if document.element(id).is_some_and(is_part_of_picture) {
+            // Those next to it choose from these.
+            return document.parent(id).map_or_else(Vec::new, |parent| document.children(parent).collect());
+        }
+        // Any of those in between may have a box, like in a `<foreignObject>`.
+        let is_whole = |id: &NodeId| !is_svg(id) || !around(id).is_some_and(|parent| is_svg(&parent));
+        let mut found = Vec::new();
+        for id in std::iter::successors(Some(id), around).map(|id| Self::shown_in(document, id)) {
+            found.push(id);
+            if is_whole(&id) {
+                break;
+            }
+        }
+        found
     }
 
     /// The node that shows what is in another one.
@@ -679,16 +700,11 @@ impl Styles {
         let Some(element) = document.element(parent) else { return };
         match element.name.as_str() {
             "textarea" => events.features.push((parent, Feature::State(State::PlaceholderShown))),
-            "fieldset" => self.controls_changed(document, parent, events),
+            "fieldset" => _ = events.controls.insert(parent),
             _ => {}
         }
-        if let Some(select) = std::iter::once(parent)
-            .chain(document.ancestors(parent))
-            .take(3)
-            .find(|id| document.element(*id).is_some_and(|e| e.is_html("select")))
-        {
-            self.controls_changed(document, select, events);
-        }
+        // A control may show the text in a node even if that has no box.
+        events.controls.extend(events.selects.around(document, parent));
     }
 
     /// All in an element may be disabled, enabled or selected now.
@@ -707,6 +723,9 @@ impl Styles {
     /// them.
     fn turn_around(&mut self, document: &Document, id: NodeId, events: &mut Events) {
         for id in std::iter::once(id).chain(document.ancestors(id)) {
+            if !events.turned.insert(id) {
+                break;
+            }
             let Some(element) = document.element(id) else { continue };
             let dir = element.attr("dir");
             if element.is_html("bdi") || dir.is_some_and(|dir| dir.eq_ignore_ascii_case("auto")) {
@@ -1001,6 +1020,7 @@ impl Styles {
                 }
             }
             result.children.push(host);
+            result.children.extend(slots_of(document, host));
         }
         for (id, task) in events.tasks {
             self.ask(document, root, id, task);
@@ -1216,7 +1236,7 @@ impl Styles {
                 if !is_same {
                     result.styles.push((id, before));
                     if element.namespace != Namespace::Html {
-                        result.elements.extend(self.shower(document, id));
+                        result.elements.extend(Self::showers(document, id));
                     }
                 }
                 for child in document.flat_children(id).filter(|child| document.element(*child).is_some()) {

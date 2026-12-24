@@ -6,8 +6,9 @@ use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
 use crate::find::{self, Finds, Search};
-use crate::geometry::{self, Places};
+use crate::geometry;
 use crate::images::{Image, Images, Pictures, Status};
+use crate::laid::Laid;
 use crate::loader;
 use crate::network::{Network, Session, Signal};
 use crate::page::Tabs;
@@ -34,13 +35,16 @@ use spook_css::{
 use spook_dom::{Document, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Shift, Surface, surface};
-use spook_layout::{FlowPicture, FragmentContent, LayoutTree, Picture, Sources, layout};
+use spook_layout::{
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, LayoutTree, Pending, Picture, Sources, layout,
+    layout_again,
+};
 use spook_net::policies::{Cause, Policies};
 use spook_net::{Cookies, Load, Loading, Place, Url};
 use spook_storage::Stores;
 use spook_svg::{Scene, outermost};
 use spook_text::{Fonts, OutlineCommand, TextShaper};
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -142,8 +146,11 @@ pub struct View {
     basis: Cell<Option<Basis>>,
     counter_styles: RefCell<CounterStyles>,
     instances: Instances,
-    /// Counts changes that a frame shows.
-    looks: Cell<u64>,
+    pending: RefCell<Pending>,
+    boxes: RefCell<Boxes>,
+    laid: RefCell<Option<Rc<Laid>>>,
+    /// The generation of the pictures that the layout knows.
+    seen_images: Cell<u64>,
     frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -156,8 +163,6 @@ pub struct View {
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
     pub wants_frame: Cell<bool>,
-    /// Counts styles that need another layout.
-    boxes: Cell<u64>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
 }
@@ -178,34 +183,15 @@ struct Basis {
 type Source = (Arc<DisplayList>, [f32; 2]);
 
 pub struct Frame {
-    looks: u64,
-    boxes: u64,
+    laid: Rc<Laid>,
     /// The version of what animations do.
     animated: u64,
-    images: u64,
     /// How often pictures had moved.
     moves: u64,
     focused: Option<NodeId>,
     search: Option<Search>,
     finds: Option<Finds>,
-    pub tree: LayoutTree,
     pub painting: Painting,
-    pub movers: Arc<Tree>,
-    places: OnceCell<Places>,
-}
-
-impl Frame {
-    pub fn places(&self) -> &Places {
-        self.places.get_or_init(|| {
-            self.tree.root.as_ref().map(|root| geometry::places(root, &self.movers)).unwrap_or_default()
-        })
-    }
-
-    /// The outermost bounds of a box in the window.
-    fn on_window(&self, place: &geometry::Placed, scroll: [f32; 2]) -> Rect {
-        let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
-        Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect }
-    }
 }
 
 /// What a view gets from the page that shows it.
@@ -285,7 +271,10 @@ impl View {
             basis: Cell::new(None),
             counter_styles: RefCell::default(),
             instances: Instances::default(),
-            looks: Cell::new(0),
+            pending: RefCell::default(),
+            boxes: RefCell::default(),
+            laid: RefCell::default(),
+            seen_images: Cell::new(0),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -295,7 +284,6 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
-            boxes: Cell::new(0),
             history: Cell::new((1, 0)),
         }
     }
@@ -344,8 +332,8 @@ impl View {
 
     /// The content box of an element, relative to the viewport.
     fn content_area(&self, node: NodeId) -> Option<[f32; 4]> {
-        let frame = self.frame();
-        let place = *frame.places().get(&node)?.first()?;
+        let laid = self.laid();
+        let place = laid.place(&self.document.borrow(), node)?;
         let style = self.style_of(node)?;
         let padding = &style.padding;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
@@ -353,7 +341,7 @@ impl View {
             [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
         let [right, bottom] =
             [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
-        let rect = frame.on_window(&place, self.scroll.get());
+        let rect = laid.on_window(&place, self.scroll.get());
         let size = [place.size[0] - left - right, place.size[1] - top - bottom].map(|length| length.max(0.0));
         Some([rect.x as f32 + left, rect.y as f32 + top, size[0], size[1]])
     }
@@ -585,8 +573,8 @@ impl View {
         (version, sheets, loaded, drawings, interaction, viewport, inside.finish())
     }
 
-    /// Brings the styles up to date. Returns the number of what a frame shows.
-    pub fn update_styles(&self) -> u64 {
+    /// Brings the styles up to date.
+    pub fn update_styles(&self) {
         self.update_sheets();
         let document = self.document.borrow();
         let mut sheets = self.sheets.borrow_mut();
@@ -602,14 +590,15 @@ impl View {
         };
         let before = self.basis.replace(Some(basis));
         if before == Some(basis) {
-            return self.looks.get();
+            return;
         }
         let engine = sheets.engine(self.root);
         if before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport)) {
             web_fonts.select(&engine, viewport);
-            *self.counter_styles.borrow_mut() = engine.counter_styles(viewport);
-            self.looks.set(self.looks.get() + 1);
-            self.boxes.set(self.looks.get());
+            let counter_styles = engine.counter_styles(viewport);
+            if self.counter_styles.replace(counter_styles.clone()) != counter_styles {
+                self.pending.borrow_mut().all = true;
+            }
         }
         web_fonts.activate();
         let input = StyleInput {
@@ -630,24 +619,34 @@ impl View {
         }
         web_fonts.start();
         self.instances.clear();
-        if changes.shows(styles.map()) || before.is_none_or(|before| before.fonts != basis.fonts) {
-            self.looks.set(self.looks.get() + 1);
-            let is_drawing = before.is_some_and(|before| {
-                let nodes = document.animated_since(before.animated).unwrap_or_default();
-                let is_inside = |node: &NodeId| {
-                    let outer = outermost(&document, *node);
-                    outer != *node && document.element(outer).is_some_and(|element| element.name == "svg")
-                };
-                Basis { animated: basis.animated, ..before } == basis
-                    && !nodes.is_empty()
-                    && nodes.iter().all(is_inside)
-                    && self.frame.borrow().as_ref().is_none_or(|frame| !frame.tree.has_foreign)
-            });
-            if !is_drawing {
-                self.boxes.set(self.looks.get());
+        let is_drawing = before.is_some_and(|before| {
+            let nodes = document.animated_since(before.animated).unwrap_or_default();
+            let is_inside = |node: &NodeId| {
+                let outer = outermost(&document, *node);
+                outer != *node && document.element(outer).is_some_and(|element| element.name == "svg")
+            };
+            Basis { animated: basis.animated, ..before } == basis
+                && !nodes.is_empty()
+                && nodes.iter().all(is_inside)
+                && self.laid.borrow().as_ref().is_none_or(|laid| !laid.tree.has_foreign)
+        });
+        // No box knows what is drawn in an SVG element, unless there are others
+        // in it.
+        if !is_drawing {
+            let mut pending = self.pending.borrow_mut();
+            pending.add(&document, &changes, styles.map());
+            let animated = before.map(|before| before.animated).filter(|from| *from != basis.animated);
+            match animated.map(|from| document.animated_since(from)) {
+                Some(Some(nodes)) => {
+                    pending.moves |= !nodes.is_empty();
+                    pending.nodes.extend(nodes);
+                }
+                Some(None) => (pending.all, pending.moves) = (true, true),
+                None => {}
             }
+            pending.all |= before.is_none_or(|before| before.fonts != basis.fonts);
+            pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
-        self.looks.get()
     }
 
     pub fn style_of(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
@@ -657,7 +656,7 @@ impl View {
 
     /// The last frame with other drawings in its SVG elements, if nothing else
     /// is different.
-    fn redrawn(&self, old: Rc<Frame>, looks: u64) -> Option<Rc<Frame>> {
+    fn redrawn(&self, old: Rc<Frame>) -> Option<Rc<Frame>> {
         let document = &*self.document.borrow();
         let nodes = document.animated_since(old.animated)?;
         // What others can refer to may show in any of them.
@@ -679,7 +678,7 @@ impl View {
             own.iter_mut().for_each(|own| own.push(outer));
         }
         let mut frame = Rc::try_unwrap(old).ok()?;
-        (frame.looks, frame.animated) = (looks, document.animation_version());
+        frame.animated = document.animation_version();
         let is_done = self.with_scene(document, |scene, _| frame.painting.redraw(scene, own.as_deref()));
         is_done.then(|| Rc::new(frame))
     }
@@ -695,95 +694,102 @@ impl View {
         }
     }
 
+    /// The boxes as they are now, though they may still look like before.
+    pub fn laid(&self) -> Rc<Laid> {
+        self.lay_out(false)
+    }
+
+    fn lay_out(&self, is_shown: bool) -> Rc<Laid> {
+        self.update_styles();
+        let images = self.images.borrow().generation;
+        let mut pending = self.pending.borrow_mut();
+        pending.pictures = self.seen_images.get() != images;
+        if let Some(laid) = &*self.laid.borrow()
+            && !pending.pictures
+            && !pending.moves
+            && (!is_shown || pending.is_empty())
+        {
+            return laid.clone();
+        }
+        self.seen_images.set(images);
+        let pending = std::mem::take(&mut *pending);
+        let document = &*self.document.borrow();
+        self.web_fonts.borrow().activate();
+        let tree = self.with_scene(document, |scene, find| {
+            let styles = self.styles.borrow();
+            let foreign = |node, size| scene.foreign(node, size);
+            let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
+            let draw = |picture: &FlowPicture| {
+                let known = self.flow_pictures.borrow().get(picture, images);
+                known.or_else(|| {
+                    let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
+                    self.flow_pictures.borrow_mut().add(picture, images, drawn.clone());
+                    Some(drawn)
+                })
+            };
+            let input = LayoutInput {
+                document,
+                root: self.root,
+                styles: styles.map(),
+                counter_styles: &self.counter_styles.borrow(),
+                viewport: self.current_viewport(),
+                sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
+            };
+            let tree =
+                measure(Stage::Layout, || layout_again(&input, &mut self.boxes.borrow_mut(), &pending));
+            if is_checking()
+                && let Some(difference) = tree.difference(&layout(&input))
+            {
+                panic!("the layout is out of date: {difference}");
+            }
+            tree
+        });
+        self.web_fonts.borrow_mut().start();
+        let laid = Laid::new(document, tree, self.current_viewport());
+        self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
+        laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        let laid = Rc::new(laid);
+        *self.laid.borrow_mut() = Some(laid.clone());
+        laid
+    }
+
+    /// The boxes and how to draw them.
     pub fn frame(&self) -> Rc<Frame> {
-        let looks = self.update_styles();
-        let (generation, moves) = {
-            let images = self.images.borrow();
-            (images.generation, images.moves)
+        let laid = self.lay_out(true);
+        let (focused, animated) = {
+            let document = self.document.borrow();
+            (document.interaction().focused, document.animation_version())
         };
-        let focused = self.document.borrow().interaction().focused;
+        let moves = self.images.borrow().moves;
         if let Some(frame) = &*self.frame.borrow()
-            && frame.looks == looks
-            && frame.images == generation
-            && frame.moves == moves
+            && Rc::ptr_eq(&frame.laid, &laid)
+            && (frame.animated, frame.moves) == (animated, moves)
             && frame.focused == focused
             && frame.search == *self.search.borrow()
         {
             return frame.clone();
         }
-        let old = self.frame.take().filter(|old| {
-            old.boxes == self.boxes.get() && old.images == generation && old.focused == focused
-        });
-        let viewport = self.current_viewport();
-        if let Some(old) = old {
-            let is_same = old.search == *self.search.borrow();
-            let new = if old.moves == moves && is_same {
-                self.redrawn(old, looks)
-            } else if old.looks == looks
-                && let Ok(old) = Rc::try_unwrap(old)
-            {
-                // Pictures that move keep their size.
-                self.images.borrow_mut().forget_shown();
-                let document = &*self.document.borrow();
-                let (search, finds) = self.finds(&old.tree, &old.movers);
-                let painting = self.with_scene(document, |scene, find| {
-                    let source =
-                        paint::Source { tree: &old.tree, movers: &old.movers, finds: finds.as_ref() };
-                    paint::paint(document, source, viewport, find, &self.fonts, scene)
-                });
-                Some(Rc::new(Frame { moves, painting, search, finds, ..old }))
-            } else {
-                None
-            };
-            if let Some(frame) = new {
-                *self.frame.borrow_mut() = Some(frame.clone());
-                return frame;
-            }
+        // A new one can have the memory of this.
+        if let Some(old) = self.frame.take()
+            && Rc::ptr_eq(&old.laid, &laid)
+            && (old.moves, old.focused) == (moves, focused)
+            && old.search == *self.search.borrow()
+            && let Some(frame) = self.redrawn(old)
+        {
+            *self.frame.borrow_mut() = Some(frame.clone());
+            return frame;
         }
         self.images.borrow_mut().forget_shown();
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let (tree, movers, painting, search, finds) = self.with_scene(document, |scene, find| {
-            let sizes = |picture: Picture| find(picture).as_ref().map(Image::natural_size);
-            let (styles, counters) = (self.styles.borrow(), self.counter_styles.borrow());
-            let foreign = |node, size| scene.foreign(node, size);
-            let draw = |picture: &FlowPicture| {
-                let known = self.flow_pictures.borrow().get(picture, generation);
-                known.or_else(|| {
-                    let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
-                    self.flow_pictures.borrow_mut().add(picture, generation, drawn.clone());
-                    Some(drawn)
-                })
-            };
-            let sources = Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw };
-            let tree = measure(Stage::Layout, || {
-                layout(document, self.root, styles.map(), &counters, viewport, sources)
-            });
-            let movers = Arc::new(Tree::new(document, &tree, viewport));
-            self.scroll.set(clamp(self.scroll.get(), movers.range));
-            movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
-            let (search, finds) = self.finds(&tree, &movers);
-            let source = paint::Source { tree: &tree, movers: &movers, finds: finds.as_ref() };
-            let painting =
-                measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene));
-            (tree, movers, painting, search, finds)
+        let viewport = self.current_viewport();
+        let (search, finds) = self.finds(&laid.tree, &laid.movers);
+        let painting = self.with_scene(document, |scene, find| {
+            let source = paint::Source { tree: &laid.tree, movers: &laid.movers, finds: finds.as_ref() };
+            measure(Stage::Paint, || paint::paint(document, source, viewport, find, &self.fonts, scene))
         });
         self.web_fonts.borrow_mut().start();
-        let places = OnceCell::new();
-        let frame = Rc::new(Frame {
-            looks,
-            boxes: self.boxes.get(),
-            animated: document.animation_version(),
-            images: generation,
-            moves,
-            focused,
-            search,
-            finds,
-            tree,
-            painting,
-            movers,
-            places,
-        });
+        let frame = Rc::new(Frame { laid, animated, moves, focused, search, finds, painting });
         *self.frame.borrow_mut() = Some(frame.clone());
         frame
     }
@@ -816,14 +822,14 @@ impl View {
     pub fn first_find(&self) -> Option<usize> {
         let frame = self.frame();
         let places = &frame.finds.as_ref()?.places;
-        places.iter().position(|place| frame.on_window(place, self.scroll.get()).y >= 0.0)
+        places.iter().position(|place| frame.laid.on_window(place, self.scroll.get()).y >= 0.0)
     }
 
     /// Scrolls until a find is seen, in all documents around this one too.
     pub fn show_find(&self, index: usize) {
         let frame = self.frame();
         let Some(place) = frame.finds.as_ref().and_then(|finds| finds.places.get(index)) else { return };
-        let rect = || frame.on_window(place, self.scroll.get());
+        let rect = || frame.laid.on_window(place, self.scroll.get());
         // In the middle, unless it is seen already.
         let space = 40.0;
         let is_seen = {
@@ -905,7 +911,7 @@ impl View {
             if document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg) {
                 return Some(node);
             }
-            let fragment = geometry::find(frame.tree.root.as_ref()?, node)?;
+            let fragment = frame.laid.find(&document, node)?;
             let inside = match &fragment.content {
                 FragmentContent::Replaced { area, .. } => {
                     let area = [area.x, area.y, area.width, area.height];
@@ -924,9 +930,10 @@ impl View {
     pub fn text_offset(&self, node: NodeId, x: f32, y: f32) -> Option<u32> {
         let frame = self.frame();
         let rect = self.boxes(node).first().copied()?;
-        let fragment = geometry::find(frame.tree.root.as_ref()?, node)?;
+        let document = self.document.borrow();
+        let fragment = frame.laid.find(&document, node)?;
         let point = [x - rect.x as f32, y - rect.y as f32];
-        controls::offset_at(&self.document.borrow(), fragment, &self.fonts(), point)
+        controls::offset_at(&document, fragment, &self.fonts(), point)
     }
 
     /// What the mouse pointer should look like over a point.
@@ -971,13 +978,13 @@ impl View {
 
     /// Scrolls something as far as it goes, and returns whether it moved.
     pub fn scroll_target(&self, node: Option<NodeId>, to: [f32; 2], by_user: bool) -> bool {
-        let frame = self.frame();
+        let laid = self.laid();
         let range = match node {
-            Some(node) => match frame.movers.of_node(node) {
+            Some(node) => match laid.movers.of_node(node) {
                 Some((_, scroller)) => scroller.range,
                 None => return false,
             },
-            None => frame.movers.range,
+            None => laid.movers.range,
         };
         let to = clamp(to, range);
         let from = self.offset(node);
@@ -991,7 +998,7 @@ impl View {
             Some(node) => _ = self.offsets.borrow_mut().insert(node, to),
             None => self.scroll.set(to),
         }
-        frame.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
+        laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         self.scrolls.set(self.scrolls.get() + 1);
         for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
             list.push(node);
@@ -1044,7 +1051,7 @@ impl View {
     /// Where something scrolls in the window, what of that is not hidden by
     /// boxes around it, how far it goes and is, and its style.
     pub fn scrolled_area(&self, node: Option<NodeId>) -> Option<ScrolledArea> {
-        let frame = self.frame();
+        let laid = self.laid();
         let Viewport { width, height, .. } = self.current_viewport();
         let window = [0.0, 0.0, width, height];
         let area = |node: NodeId| {
@@ -1054,14 +1061,14 @@ impl View {
             Some([rect.x + left, rect.y + top, size[0], size[1]].map(|side| side as f32))
         };
         let Some(node) = node else {
-            let style = frame.tree.root.as_ref()?.style.clone();
-            return Some((window, window, frame.movers.range, self.scroll.get(), style));
+            let style = laid.tree.root.as_ref()?.style.clone();
+            return Some((window, window, laid.movers.range, self.scroll.get(), style));
         };
-        let (index, scroller) = frame.movers.of_node(node)?;
+        let (index, scroller) = laid.movers.of_node(node)?;
         let (own, mut seen) = (area(node)?, window);
         let mut next = Some(index);
-        while let Some(index) = frame.movers.scroller_around(next) {
-            let mover = &frame.movers.movers[index as usize];
+        while let Some(index) = laid.movers.scroller_around(next) {
+            let mover = &laid.movers.movers[index as usize];
             seen = intersect(seen, area(mover.node?)?);
             next = mover.around.mover;
         }
@@ -1077,8 +1084,8 @@ impl View {
         let frame = self.frame();
         Ahead {
             hits: frame.painting.hits.clone(),
-            movers: frame.movers.clone(),
-            overflow: frame.tree.overflow,
+            movers: frame.laid.movers.clone(),
+            overflow: frame.laid.tree.overflow,
             offsets: self.offsets.borrow().clone(),
             scroll: self.scroll.get(),
             embedded: self.children.borrow().iter().filter_map(|(node, _)| *node).collect(),
@@ -1102,9 +1109,9 @@ impl View {
     ) -> Option<(Rc<Self>, Option<NodeId>)> {
         let mut view = self.clone();
         loop {
-            let frame = view.frame();
-            let movers = &frame.movers;
-            let around = |node: &NodeId| Some(frame.places().get(node)?.first()?.link.mover);
+            let laid = view.laid();
+            let movers = &laid.movers;
+            let around = |node: &NodeId| Some(laid.place(&view.document.borrow(), *node)?.link.mover);
             let own = |node: &NodeId| movers.of_node(*node).map(|(index, _)| Some(index));
             let next = node.as_ref().and_then(|node| own(node).or_else(|| around(node))).flatten();
             match movers.find_scroller(next, axis, by, |node| view.offset(Some(node))) {
@@ -1114,10 +1121,10 @@ impl View {
             }
             let ([least, most], from) = (movers.range[axis], view.scroll.get()[axis]);
             let goes = (from + by).clamp(least, most) != from;
-            if goes && frame.tree.overflow[axis].is_user_scrollable() {
+            if goes && laid.tree.overflow[axis].is_user_scrollable() {
                 return Some((view.clone(), None));
             }
-            let root = frame.tree.root.as_ref();
+            let root = laid.tree.root.as_ref();
             if root.is_some_and(|root| root.style.scroll.overscroll[axis] != Overscroll::Auto) {
                 return None;
             }
@@ -1163,16 +1170,15 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, place: [Alignment; 2]) {
-        let frame = self.frame();
-        let Some(link) = frame.places().get(&node).and_then(|boxes| Some(boxes.first()?.link)) else {
-            return;
-        };
+        let laid = self.laid();
+        let own = laid.place(&self.document.borrow(), node);
+        let Some(link) = own.map(|own| own.link) else { return };
         let margin = self.style_of(node).map(|style| style.scroll.margin.map(|m| m.resolve(0.0)));
         let margin = margin.unwrap_or(Edges::all(0.0)).map(|length| f64::from(*length));
         // A sticky box is wanted where it belongs, not where it sticks.
         let rect = || {
             let rect = spook_bindings::union(&self.boxes(node));
-            let [x, y] = frame.movers.stuck_by(node, link).map(f64::from);
+            let [x, y] = laid.movers.stuck_by(node, link).map(f64::from);
             Rect { x: rect.x - x, y: rect.y - y, ..rect }
         };
         self.bring(link, &rect, margin, place);
@@ -1180,11 +1186,11 @@ impl View {
 
     /// Scrolls everything around something that `link` moves.
     fn bring(&self, link: Link, rect: &dyn Fn() -> Rect, margin: Edges<f64>, place: [Alignment; 2]) {
-        let frame = self.frame();
+        let laid = self.laid();
         let mut next = link.mover;
         loop {
-            let scroller = frame.movers.scroller_around(next);
-            let target = scroller.and_then(|index| frame.movers.movers[index as usize].node);
+            let scroller = laid.movers.scroller_around(next);
+            let target = scroller.and_then(|index| laid.movers.movers[index as usize].node);
             if scroller.is_none() && link.is_pinned {
                 return;
             }
@@ -1199,7 +1205,7 @@ impl View {
                 None => {
                     let Viewport { width, height, .. } = self.current_viewport();
                     let port = Rect { x: 0.0, y: 0.0, width: width.into(), height: height.into() };
-                    let root = frame.tree.root.as_ref();
+                    let root = laid.tree.root.as_ref();
                     (port, root.map(|root| root.style.clone()))
                 }
             };
@@ -1236,7 +1242,7 @@ impl View {
             let [x, y] = self.offset(target);
             self.scroll_target(target, [x + by[0], y + by[1]], false);
             let Some(index) = scroller else { return };
-            next = frame.movers.movers[index as usize].around.mover;
+            next = laid.movers.movers[index as usize].around.mover;
         }
     }
 
@@ -1269,9 +1275,7 @@ impl View {
         if !is_layout || matches!(style.display, Display::None | Display::Contents) {
             return None;
         }
-        let frame = self.frame();
-        let boxes = frame.places().get(&node)?;
-        let place = boxes.first()?;
+        let place = self.laid().place(&self.document.borrow(), node)?;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
@@ -1319,7 +1323,7 @@ impl View {
                 _ => placed.view.viewport,
             })
         } else {
-            self.frame().places().get(&node).and_then(|boxes| Some(boxes.first()?.size))
+            self.laid().place(&self.document.borrow(), node).map(|placed| placed.size)
         };
         let usual = || {
             let share = if is_svg { 0.0 } else { 0.5 };
@@ -1392,7 +1396,7 @@ fn plain(value: f32) -> String {
 
 /// Whether to compare all that is kept between changes to what comes out from
 /// nothing, which is slow but finds mistakes: `SPOOK_CHECK=1`.
-fn is_checking() -> bool {
+pub fn is_checking() -> bool {
     static CHECKS: OnceLock<bool> = OnceLock::new();
     *CHECKS.get_or_init(|| std::env::var_os("SPOOK_CHECK").is_some())
 }
@@ -1755,15 +1759,20 @@ impl Embedder for View {
         self.scale.get().into()
     }
 
+    fn layout_number(&self) -> [u64; 2] {
+        [self.laid().number, self.scrolls.get()]
+    }
+
     fn boxes(&self, node: NodeId) -> Vec<Rect> {
-        let frame = self.frame();
-        let Some(boxes) = frame.places().get(&node) else {
+        let laid = self.laid();
+        let boxes = laid.places(&self.document.borrow(), node);
+        if boxes.is_empty() {
             let document = self.document.borrow();
             let is_svg = document.element(node).is_some_and(|e| e.namespace == Namespace::Svg);
             drop(document);
             return if is_svg { self.svg_box(node).into_iter().collect() } else { Vec::new() };
-        };
-        boxes.iter().map(|place| frame.on_window(place, self.scroll.get())).collect()
+        }
+        boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
     }
 
     fn text_boxes(&self, node: NodeId, part: Range<u32>) -> Vec<Rect> {
@@ -1800,19 +1809,19 @@ impl Embedder for View {
     }
 
     fn borders(&self, node: NodeId) -> [f64; 4] {
-        let frame = self.frame();
-        let Some(place) = frame.places().get(&node).and_then(|boxes| boxes.first()) else { return [0.0; 4] };
+        let place = self.laid().place(&self.document.borrow(), node);
+        let Some(place) = place else { return [0.0; 4] };
         let border = place.border;
         [border.top, border.right, border.bottom, border.left].map(f64::from)
     }
 
     fn scroll_size(&self, node: NodeId) -> [f64; 2] {
-        let frame = self.frame();
-        if let Some((_, scroller)) = frame.movers.of_node(node) {
+        let laid = self.laid();
+        if let Some((_, scroller)) = laid.movers.of_node(node) {
             let [across, down] = scroller.range.map(|[least, most]| most - least);
             return [scroller.port.width + across, scroller.port.height + down].map(f64::from);
         }
-        let fragment = frame.tree.root.as_ref().and_then(|root| geometry::find(root, node));
+        let fragment = laid.find(&self.document.borrow(), node);
         fragment.map_or([0.0; 2], |fragment| geometry::scroll_size(fragment).map(f64::from))
     }
 
@@ -1851,7 +1860,7 @@ impl Embedder for View {
 
     fn page_size(&self) -> [f64; 2] {
         let Viewport { width, height, .. } = self.current_viewport();
-        let [across, down] = self.frame().movers.range.map(|[least, most]| most - least);
+        let [across, down] = self.laid().movers.range.map(|[least, most]| most - least);
         [width + across, height + down].map(f64::from)
     }
 
@@ -1864,8 +1873,8 @@ impl Embedder for View {
     }
 
     fn scroll_offset(&self, node: NodeId) -> [f64; 2] {
-        let frame = self.frame();
-        match frame.movers.of_node(node) {
+        let laid = self.laid();
+        match laid.movers.of_node(node) {
             Some(_) => self.offset(Some(node)).map(f64::from),
             None => [0.0; 2],
         }
@@ -1876,9 +1885,9 @@ impl Embedder for View {
     }
 
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
-        let frame = self.frame();
-        let place = frame.places().get(&node)?.first()?;
-        let [x, y] = frame.movers.moved(place.link, true).map(f64::from);
+        let laid = self.laid();
+        let place = laid.place(&self.document.borrow(), node)?;
+        let [x, y] = laid.movers.moved(place.link, true).map(f64::from);
         Some(Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect })
     }
 
@@ -2000,12 +2009,14 @@ impl Embedder for View {
         let mut surfaces = self.surfaces.borrow_mut();
         surfaces.retain(|_, surface| surface.strong_count() > 0);
         surfaces.insert(node, Arc::downgrade(surface));
-        self.frame.take();
+        // It may have another size now.
+        self.seen_images.set(u64::MAX);
         self.surface_changed();
     }
 
     fn surface_resized(&self) {
-        self.frame.take();
+        // It may have another size now.
+        self.seen_images.set(u64::MAX);
         self.surface_changed();
     }
 

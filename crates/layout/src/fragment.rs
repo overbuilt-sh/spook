@@ -3,7 +3,7 @@ use crate::breaks::Breaking;
 use crate::table::Segment;
 use crate::turn::turn;
 use spook_css::decoration::LineStyle;
-use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, WritingMode};
+use spook_css::{Color, ComputedStyle, Display, Edges, Overflow, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_text::{FontMetrics, ShapedText};
 use std::rc::Rc;
@@ -57,7 +57,7 @@ pub enum FragmentContent {
     },
     Text {
         /// After white space was collapsed.
-        text: String,
+        text: Rc<str>,
         shaped: Arc<ShapedText>,
         metrics: FontMetrics,
         lines: Option<Rc<TextLines>>,
@@ -98,6 +98,74 @@ pub struct Clip {
     pub radii: [[f32; 2]; 4],
 }
 
+/// The fragments in another one. Copies share them until one is changed.
+#[derive(Clone, Debug, Default)]
+pub struct Fragments {
+    list: Rc<Vec<Fragment>>,
+    /// Whether there are placeholders anywhere inside.
+    pub(crate) is_open: bool,
+    /// Whether everything inside is where it seems, without any clips,
+    /// transforms or positioned boxes.
+    pub is_simple: bool,
+    /// The left, upper, right and lower edges of all inside, if that is simple.
+    pub reach: [f32; 4],
+}
+
+impl Fragments {
+    /// Changes them. All of them get copied if they are shared.
+    pub(crate) fn edit<T>(&mut self, edit: impl FnOnce(&mut Vec<Fragment>) -> T) -> T {
+        let result = edit(Rc::make_mut(&mut self.list));
+        self.sum_up();
+        result
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<Fragment> {
+        Rc::try_unwrap(self.list).unwrap_or_else(|list| list.to_vec())
+    }
+
+    fn sum_up(&mut self) {
+        const NOTHING: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        (self.is_open, self.is_simple, self.reach) = (false, true, NOTHING);
+        for child in &*self.list {
+            let (rect, inside) = (child.rect, &child.children);
+            self.is_open |= inside.is_open || matches!(child.content, FragmentContent::OutOfFlow(_));
+            self.is_simple &= inside.is_simple && child.is_simple();
+            let [left, top, right, bottom] = inside.reach;
+            self.reach = [
+                self.reach[0].min(rect.x + left.min(0.0)),
+                self.reach[1].min(rect.y + top.min(0.0)),
+                self.reach[2].max(rect.x + rect.width.max(right)),
+                self.reach[3].max(rect.y + rect.height.max(bottom)),
+            ];
+        }
+    }
+}
+
+impl From<Vec<Fragment>> for Fragments {
+    fn from(list: Vec<Fragment>) -> Self {
+        let mut own = Self { list: list.into(), ..Self::default() };
+        own.sum_up();
+        own
+    }
+}
+
+impl std::ops::Deref for Fragments {
+    type Target = [Fragment];
+
+    fn deref(&self) -> &[Fragment] {
+        &self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Fragments {
+    type Item = &'a Fragment;
+    type IntoIter = std::slice::Iter<'a, Fragment>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
 /// A positioned piece of a box. An inline box has one fragment per line.
 #[derive(Clone, Debug)]
 pub struct Fragment {
@@ -113,7 +181,7 @@ pub struct Fragment {
     /// box that goes on in another line are square there.
     pub ends: [bool; 2],
     pub content: FragmentContent,
-    pub children: Vec<Fragment>,
+    pub children: Fragments,
     /// Set if this is just a piece of a box, or the box goes on elsewhere.
     pub cut: Option<Cut>,
     pub(crate) breaking: Option<Box<Breaking>>,
@@ -152,6 +220,18 @@ impl Fragment {
             Some(breaking) => breaking.moved = by,
             None => self.shift(by),
         }
+    }
+
+    /// Whether its content is where it seems, and it goes along with what is
+    /// around it.
+    fn is_simple(&self) -> bool {
+        let style = &self.style;
+        !style.position.leaves_flow()
+            && style.position != Position::Sticky
+            && style.transform.is_none()
+            && !style.clips_overflow()
+            && !style.containment(self.is_replaced()).paint
+            && !style.is_layout_contained()
     }
 
     /// Whether this is a whole box, which others can be positioned in.

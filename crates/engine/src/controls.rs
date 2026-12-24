@@ -1,6 +1,9 @@
 //! Text that the user edits in form controls: where the caret and the
 //! selection are, and how far the text is scrolled.
 
+use crate::geometry;
+use crate::laid::around;
+use crate::scroll::Tree;
 use spook_css::{Color, ComputedStyle, LineHeight};
 use spook_dom::{Document, NodeId};
 use spook_graphics::{DisplayItem, LineCap, LineJoin, Stroke, StrokeShape};
@@ -55,7 +58,7 @@ impl<'a> Control<'a> {
         if let FragmentContent::Text { text, rtl, .. } = &fragment.content {
             // What is between two pieces are line breaks.
             let from = self.runs.last().map_or(0, |run| run.end);
-            let found = self.text.get(from..).and_then(|rest| rest.find(text.as_str()));
+            let found = self.text.get(from..).and_then(|rest| rest.find(&**text));
             let start = from + found.unwrap_or(0);
             let end = if found.is_some() { start + text.len() } else { start };
             let style = &fragment.style;
@@ -145,7 +148,8 @@ fn selection(document: &Document, node: NodeId) -> Option<(String, usize, usize)
 pub fn editing(document: &Document, root: &Fragment, fonts: &Fonts) -> Option<Editing> {
     let node = document.interaction().focused?;
     let (value, start, end) = selection(document, node)?;
-    let control = Control::new(document, fonts, crate::geometry::find(root, node)?, node)?;
+    let (fragment, ..) = geometry::locate(root, &Tree::default(), &around(document, node), node)?;
+    let control = Control::new(document, fonts, fragment, node)?;
     let limit = control.text.len();
     let [start, end] = [start, end].map(|at| shown_offset(document, node, &value, at).min(limit));
     let mut selection = Vec::new();

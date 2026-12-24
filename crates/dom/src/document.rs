@@ -711,7 +711,9 @@ impl Document {
         while let Some(id) = doomed.get(next).copied() {
             next += 1;
             doomed.extend(self.children(id));
-            doomed.extend(self.attached(id));
+            // Parsers put a shadow tree into its template before the host has it.
+            let is_own = |root: &NodeId| self.host(*root).is_none_or(|host| host == id);
+            doomed.extend(self.attached(id).filter(is_own));
         }
         doomed.iter().for_each(|id| self.note_gone(*id));
         for id in doomed {

@@ -102,6 +102,9 @@ impl Embedder for Host {
     fn device_pixel_ratio(&self) -> f64 {
         2.0
     }
+    fn layout_number(&self) -> [u64; 2] {
+        [self.width.get().to_bits(), 0]
+    }
     fn boxes(&self, _: NodeId) -> Vec<Rect> {
         vec![Rect { x: 10.0, y: 20.0, width: self.width.get() / 2.0, height: 50.0 }]
     }

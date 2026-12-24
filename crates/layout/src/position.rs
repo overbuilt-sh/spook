@@ -12,7 +12,7 @@ use crate::boxes::BoxNode;
 use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
 use crate::turn::turn;
-use crate::{Fragment, FragmentContent, Rect};
+use crate::{Fragment, FragmentContent, Fragments, Rect};
 use spook_css::{ComputedStyle, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
@@ -47,7 +47,7 @@ pub fn placeholder(node: &Rc<BoxNode>, area: Rect, align: [f32; 2]) -> Fragment 
         breaking: None,
         scrolling: None,
         content: FragmentContent::OutOfFlow(OutOfFlow { node: node.clone(), align, area: None }),
-        children: Vec::new(),
+        children: Fragments::default(),
     }
 }
 
@@ -169,8 +169,12 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
             around.fixed_to_window = false;
         }
     }
-    for child in &fragment.children {
-        end = end.max(self::end(child, rect.x, rect.y, around));
+    if !fragment.children.is_simple {
+        for child in &fragment.children {
+            end = end.max(self::end(child, rect.x, rect.y, around));
+        }
+    } else if !around.pinned {
+        end = end.max((rect.y + fragment.children.reach[3]).min(around.flow));
     }
     if let Some([_, b, _, d, _, f]) = fragment.transform()
         && end > 0.0
@@ -223,14 +227,29 @@ impl Layout<'_> {
             around = around.turned(rect, fragment.style.writing);
             corner = [0.0; 2];
         }
-        let [x, y] = corner;
-        let split = split_boxes(&fragment.children);
-        for child in &mut fragment.children {
+        if fragment.children.is_open {
+            let split = split_boxes(&fragment.children);
+            fragment.children.edit(|children| self.settle_all(children, &split, corner, around));
+        }
+    }
+
+    #[inline(never)]
+    fn settle_all(
+        &self,
+        children: &mut [Fragment],
+        split: &[(NodeId, Rect)],
+        [x, y]: [f32; 2],
+        around: Surroundings,
+    ) {
+        for child in children {
             let mut around = around;
             if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
                 around.contain(area.translate(x, y), &child.style, true);
-                for inner in &mut child.children {
-                    self.settle(inner, x + child.rect.x, y + child.rect.y, around);
+                let [x, y] = [x + child.rect.x, y + child.rect.y];
+                if child.children.is_open {
+                    child.children.edit(|inner| {
+                        inner.iter_mut().for_each(|inner| self.settle(inner, x, y, around));
+                    });
                 }
                 continue;
             }

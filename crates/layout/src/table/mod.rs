@@ -13,7 +13,7 @@ use self::columns::plain_percentage;
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset, spare_before};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
-use crate::{Fragment, FragmentContent, Rect};
+use crate::{Fragment, FragmentContent, Fragments, Rect};
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size};
 use std::rc::Rc;
 
@@ -296,8 +296,10 @@ impl Layout<'_> {
             (style.overflow_x, style.overflow_y) = (Overflow::Hidden, Overflow::Hidden);
         }
         fragment.rect = area;
-        for child in &mut fragment.children {
-            child.shift([0.0, offset]);
+        if offset != 0.0 {
+            fragment
+                .children
+                .edit(|children| children.iter_mut().for_each(|child| child.shift([0.0, offset])));
         }
         fragment
     }
@@ -317,7 +319,9 @@ impl Layout<'_> {
             part => free.max(0.0) * part.unwrap_or(0.0),
         };
         fragment.rect = area;
-        fragment.children.iter_mut().for_each(|child| child.shift([0.0, offset]));
+        if offset != 0.0 {
+            fragment.children.edit(|list| list.iter_mut().for_each(|child| child.shift([0.0, offset])));
+        }
         fragment
     }
 
@@ -386,7 +390,7 @@ fn track(node: &Rc<BoxNode>, rect: Rect, cells: Vec<Rect>, children: Vec<Fragmen
         breaking: None,
         scrolling: None,
         content: FragmentContent::Track(cells.into()),
-        children,
+        children: children.into(),
     }
 }
 
@@ -536,6 +540,6 @@ fn lines(table: &Table, style: &ComputedStyle, xs: &[f32], ys: &[f32]) -> Fragme
         breaking: None,
         scrolling: None,
         content: FragmentContent::Lines(segments.collect()),
-        children: Vec::new(),
+        children: Fragments::default(),
     }
 }

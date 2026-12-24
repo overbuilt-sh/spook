@@ -57,7 +57,7 @@ impl Cutter {
             self.clones.push(breaking.edges, end);
         }
         let mut found = Vec::new();
-        for (index, child) in std::mem::take(&mut fragment.children).into_iter().enumerate() {
+        for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
             let clips = clips && (holds_absolute || !child.style.position.leaves_flow());
@@ -130,7 +130,7 @@ impl Cutter {
                     height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
                     ..fragment.rect
                 },
-                children,
+                children: children.into(),
                 cut: whole.clone().map(|whole| Cut { whole, at: [0.0, before + above] }),
                 ..fragment.clone()
             };

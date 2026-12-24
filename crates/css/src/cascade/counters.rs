@@ -17,7 +17,7 @@ thread_local! {
 }
 
 /// All counter styles that a document can use.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CounterStyles {
     own: Named,
 }

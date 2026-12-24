@@ -140,6 +140,10 @@ impl Embedder for Host {
         1.0
     }
 
+    fn layout_number(&self) -> [u64; 2] {
+        [0; 2]
+    }
+
     fn boxes(&self, _: NodeId) -> Vec<Rect> {
         Vec::new()
     }

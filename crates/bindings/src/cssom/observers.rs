@@ -94,6 +94,15 @@ pub fn run(cx: &mut Cx) {
     }
 }
 
+/// The layout and scroll positions in which a box was looked at, and those of the
+/// observer's window. While these stay the same there is nothing new to find.
+type Seen = [[u64; 2]; 3];
+
+fn seen_now(cx: &Cx, node: NodeId) -> Seen {
+    let (own, view) = (cx.view(), cx.view_of(node));
+    [own.layout_number(), view.layout_number(), [own.device_pixel_ratio().to_bits(), 0]]
+}
+
 // Sizes.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +117,8 @@ struct ResizeTarget {
     node: NodeId,
     part: Part,
     last: [f64; 2],
+    /// When it still had that size.
+    seen: Option<Seen>,
 }
 
 struct Resize {
@@ -157,7 +168,7 @@ pub const RESIZE_OBSERVER: Interface = interface("ResizeObserver")
             let mut targets = state.targets.borrow_mut();
             targets.retain(|t| t.node != node);
             // Whatever the first size is, it is news unless it is nothing.
-            targets.push(ResizeTarget { node, part, last: [0.0; 2] });
+            targets.push(ResizeTarget { node, part, last: [0.0; 2], seen: None });
             cx.world.embedder.wake_for_frame();
             Ok(Value::Undefined)
         }),
@@ -252,9 +263,14 @@ fn resize(cx: &mut Cx) {
             let Some(state) = cx.state_of::<Resize>(observer) else { continue };
             state.targets.borrow_mut().retain(|t| cx.world.document.borrow().contains(t.node));
             let mut changed = Vec::new();
-            for target in state.targets.borrow().iter() {
+            for target in state.targets.borrow_mut().iter_mut() {
+                let now = Some(seen_now(cx, target.node));
+                if target.seen == now {
+                    continue;
+                }
                 let size = size_for(cx, target.node, target.part);
                 if size == target.last {
+                    target.seen = now;
                     continue;
                 }
                 let depth = 1 + cx.world.document.borrow().ancestors(target.node).count();
@@ -312,6 +328,7 @@ struct IntersectionTarget {
     node: NodeId,
     /// The threshold it was at, and whether it was inside. `None` at first.
     last: Option<(usize, bool)>,
+    seen: Option<Seen>,
 }
 
 struct Intersection {
@@ -421,7 +438,7 @@ pub const INTERSECTION_OBSERVER: Interface = interface("IntersectionObserver")
             let (node, state) = (element_argument(cx)?, cx.state::<Intersection>()?);
             let mut targets = state.targets.borrow_mut();
             if !targets.iter().any(|t| t.node == node) {
-                targets.push(IntersectionTarget { node, last: None });
+                targets.push(IntersectionTarget { node, last: None, seen: None });
                 cx.world.embedder.wake_for_frame();
             }
             Ok(Value::Undefined)
@@ -472,6 +489,19 @@ fn padding_box(cx: &Cx, node: NodeId) -> Rect {
 /// <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
 fn intersect(cx: &mut Cx, observer: Value) {
     let Some(state) = cx.state_of::<Intersection>(observer) else { return };
+    let mut nodes = Vec::new();
+    state.targets.borrow_mut().retain_mut(|target| {
+        let is_there = cx.world.document.borrow().contains(target.node);
+        let now = Some(seen_now(cx, target.node));
+        if is_there && target.seen != now {
+            target.seen = now;
+            nodes.push(target.node);
+        }
+        is_there
+    });
+    if nodes.is_empty() {
+        return;
+    }
     let root = cx.node_of(state.root).filter(|_| cx.is(state.root, "Element"));
     let mut bounds = match root {
         Some(root) => padding_box(cx, root),
@@ -490,8 +520,6 @@ fn intersect(cx: &mut Cx, observer: Value) {
     bounds.y -= top;
     bounds.width = (bounds.width + left + right).max(0.0);
     bounds.height = (bounds.height + top + bottom).max(0.0);
-    state.targets.borrow_mut().retain(|t| cx.world.document.borrow().contains(t.node));
-    let nodes: Vec<NodeId> = state.targets.borrow().iter().map(|t| t.node).collect();
     for node in nodes {
         let boxes = if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() };
         let target = union(&boxes);

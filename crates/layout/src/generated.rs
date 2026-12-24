@@ -32,6 +32,17 @@ struct Changes {
     set: Vec<(Rc<str>, i32)>,
 }
 
+/// Counters by name, with their values.
+pub type Reads = Vec<(Rc<str>, Vec<i32>)>;
+
+/// What an element and all in it do with counters from outside.
+struct Watch {
+    /// The depth of the element.
+    depth: usize,
+    reads: Reads,
+    changes: bool,
+}
+
 /// The state of all counters at one point in the document.
 pub struct Counters<'a> {
     document: &'a Document,
@@ -47,6 +58,7 @@ pub struct Counters<'a> {
     /// outside of an element with style containment.
     scope: usize,
     visits: usize,
+    watches: Vec<Watch>,
 }
 
 /// Works out where a reversed counter starts, so that it ends at its step.
@@ -67,7 +79,48 @@ enum Walk {
 impl<'a> Counters<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap) -> Self {
         let (values, made) = (HashMap::new(), Vec::new());
-        Self { document, styles, values, made, depth: 0, quotes: 0, scope: 0, visits: 0 }
+        Self { document, styles, values, made, depth: 0, quotes: 0, scope: 0, visits: 0, watches: Vec::new() }
+    }
+
+    /// Starts to take note of what an element does with counters from outside.
+    pub fn watch(&mut self) {
+        self.watches.push(Watch { depth: self.depth, reads: Vec::new(), changes: false });
+    }
+
+    /// The counters that mattered since then, unless any changed.
+    pub fn unwatch(&mut self) -> Option<Reads> {
+        self.watches.pop().filter(|watch| !watch.changes).map(|watch| watch.reads)
+    }
+
+    /// Whether counters have the same values again. Takes note if so.
+    pub fn read_again(&mut self, reads: &Reads) -> bool {
+        let is_same = |(name, values): &(Rc<str>, Vec<i32>)| {
+            let nested = self.values.get(name).map_or(&[][..], |nested| nested);
+            nested.iter().map(|counter| counter.value).eq(values.iter().copied())
+        };
+        let is_same = reads.iter().all(is_same);
+        if is_same {
+            reads.iter().for_each(|(name, _)| self.note(name, false, true));
+        }
+        is_same
+    }
+
+    /// Tells the elements around about a counter that is used here.
+    fn note(&mut self, name: &Rc<str>, changes: bool, all: bool) {
+        let nested = self.values.get(name).map_or(&[][..], |nested| nested);
+        for watch in &mut self.watches {
+            let is_outside = |counter: &Counter| counter.depth <= watch.depth;
+            let innermost = nested.last().map(is_outside);
+            if innermost == Some(false) && !all {
+                continue;
+            }
+            // One that does not exist is made here.
+            watch.changes |= innermost.map_or(self.depth <= watch.depth, |is_outside| is_outside && changes);
+            if !watch.reads.iter().any(|(known, _)| known == name) {
+                let values = nested.iter().filter(|counter| is_outside(counter)).map(|counter| counter.value);
+                watch.reads.push((name.clone(), values.collect()));
+            }
+        }
     }
 
     /// Goes on to the children of an element. If that is `contained`, they
@@ -116,6 +169,7 @@ impl<'a> Counters<'a> {
 
     /// The innermost counter that may change here.
     fn changing(&mut self, name: &Rc<str>) -> &mut Counter {
+        self.note(name, true, false);
         let inside = |counter: &Counter| counter.depth >= self.scope;
         if self.scope > 0 && !self.values.get(name).and_then(|nested| nested.last()).is_some_and(inside) {
             self.reset(name, 0, false);
@@ -259,22 +313,25 @@ impl<'a> Counters<'a> {
 
     /// The value of the innermost counter of that name.
     pub fn counter(&mut self, name: &Rc<str>) -> i32 {
+        self.note(name, false, false);
         self.current(name).value
     }
 
     /// The values of all counters of that name, the outermost first.
     pub fn counters(&mut self, name: &Rc<str>) -> Vec<i32> {
+        self.note(name, false, true);
         self.current(name);
         self.values.get(name).into_iter().flatten().map(|counter| counter.value).collect()
     }
 
     /// The number of the current list item.
     pub fn list_item(&mut self) -> i32 {
-        self.current(&LIST_ITEM.into()).value
+        self.counter(&LIST_ITEM.into())
     }
 
     /// Opens or closes a quote, and returns the mark for it.
     pub fn quote(&mut self, open: bool, quotes: Option<&Quotes>) -> Rc<str> {
+        self.watches.iter_mut().for_each(|watch| watch.changes = true);
         let level = if open {
             self.quotes += 1;
             self.quotes - 1

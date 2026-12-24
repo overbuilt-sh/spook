@@ -24,7 +24,7 @@ fn rule(style: &ComputedStyle, width: f32, height: f32) -> Fragment {
         border: Edges::default(),
         ends: [true; 2],
         content: FragmentContent::Box,
-        children: Vec::new(),
+        children: Vec::new().into(),
         cut: None,
         breaking: None,
     }

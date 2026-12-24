@@ -1,13 +1,15 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
+use crate::Pictures;
 use crate::block::Cache;
 use crate::controls::{ControlText, columns, control_text};
 use crate::generated::{Counters, first_letter};
+use crate::math;
 use crate::math::Formula;
 use crate::replaced::{Natural, embedded_size};
+use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
-use crate::{Picture, Pictures, math};
 use spook_css::content::ContentItem;
 use spook_css::math::italic;
 use spook_css::text::TextTransform;
@@ -140,6 +142,7 @@ pub fn build(
     styles: &StyleMap,
     counter_styles: &CounterStyles,
     pictures: Pictures,
+    boxes: &mut Boxes,
 ) -> Option<(BoxNode, bool, bool, [Overflow; 2])> {
     let own;
     let (root, style) = if is_foreign(document, root) {
@@ -192,10 +195,15 @@ pub fn build(
         adjusted,
         writing,
         has_vertical: writing.is_vertical(),
+        is_volatile: false,
         has_foreign: false,
         counters: Counters::new(document, styles),
         counter_styles,
         letter: None,
+        boxes,
+        body: body.map(|(body, _)| body),
+        collapses: false,
+        rtl: false,
     };
     if style.display == Display::None {
         return None;
@@ -254,11 +262,22 @@ struct Builder<'a> {
     /// How the boxes that are being made see the page.
     writing: WritingMode,
     has_vertical: bool,
+    /// Whether some box depends on what nobody keeps track of: how much room
+    /// there is on the screen, if its lines go across those around it, or what
+    /// is in a picture that text flows around.
+    is_volatile: bool,
     has_foreign: bool,
     counters: Counters<'a>,
     counter_styles: &'a CounterStyles,
     /// The style for the first letter of the block around, until it is found.
     letter: Option<Rc<ComputedStyle>>,
+    /// Those from before.
+    boxes: &'a mut Boxes,
+    body: Option<NodeId>,
+    /// Whether the table around changes the styles of its cells.
+    collapses: bool,
+    /// The direction of the block around.
+    rtl: bool,
 }
 
 /// Where the content of a box comes from.
@@ -298,7 +317,56 @@ impl Builder<'_> {
         Some(Item::Inline(InlineItem::Text { text, node: Some(id), style }))
     }
 
+    /// Makes the box of an element, or finds the one from before.
+    #[inline(never)]
+    fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
+        // Tables take their parts apart.
+        let is_part = match style.display {
+            Display::Cell => self.collapses || style.table.collapse || style.table.hide_empty,
+            display => display.is_table_part() && display != Display::Caption,
+        };
+        let id = source.node();
+        let own = self.styles.get(&id);
+        let (Source::Element(_), Some(own)) = (source, own) else {
+            return self.boxed_anew(source, style);
+        };
+        // Those in a formula depend on what is next to them.
+        let is_formula =
+            |id: &NodeId| self.document.element(*id).is_some_and(|e| e.namespace == Namespace::MathMl);
+        let around = |id: &NodeId| self.document.flat_parent(*id);
+        let is_term = is_formula(&id) && std::iter::successors(around(&id), around).any(|id| is_formula(&id));
+        if is_part || is_term || self.letter.is_some() || self.body == Some(id) {
+            return self.boxed_anew(source, style);
+        }
+        if let Some(made) = self.boxes.find(id)
+            && (made.writing, made.depth) == (self.writing, self.counters.depth())
+            && Rc::ptr_eq(&made.style, own)
+            && self.counters.read_again(&made.reads)
+        {
+            self.has_vertical |= made.has_vertical;
+            self.has_foreign |= made.has_foreign;
+            return made.node.clone();
+        }
+        let had_vertical = std::mem::replace(&mut self.has_vertical, false);
+        let had_foreign = std::mem::replace(&mut self.has_foreign, false);
+        let was_volatile = std::mem::replace(&mut self.is_volatile, false);
+        self.counters.watch();
+        let node = self.boxed_anew(source, style);
+        let reads = self.counters.unwatch();
+        if let Some(reads) = reads.filter(|_| !self.is_volatile) {
+            let (style, node) = (own.clone(), node.clone());
+            let (writing, depth) = (self.writing, self.counters.depth());
+            let (has_vertical, has_foreign) = (self.has_vertical, self.has_foreign);
+            self.boxes.keep(Made { id, style, node, writing, has_vertical, has_foreign, depth, reads });
+        }
+        self.has_vertical |= had_vertical;
+        self.has_foreign |= had_foreign;
+        self.is_volatile |= was_volatile;
+        node
+    }
+
     fn container(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
+        self.is_volatile |= style.shape.as_ref().is_some_and(|flow| flow.picture.is_some());
         if style.writing == self.writing && self.adjusted.is_empty() {
             return self.straight(source, style);
         }
@@ -309,6 +377,7 @@ impl Builder<'_> {
     #[inline(never)]
     fn turned(&mut self, source: Source, style: &Rc<ComputedStyle>) -> BoxNode {
         self.has_vertical |= style.writing.is_vertical();
+        self.is_volatile |= style.writing.is_vertical() != self.writing.is_vertical();
         let adjusted = match source {
             Source::Element(id) => self.adjusted.iter().find(|(node, _)| *node == id),
             Source::Generated(_) => None,
@@ -361,7 +430,13 @@ impl Builder<'_> {
             items.push(text);
             flex = false;
         } else if !style.skips_content() {
+            let around = (self.collapses, self.rtl);
+            self.rtl = style.rtl;
+            if style.display.is_table() {
+                self.collapses = style.table.collapse;
+            }
             self.inside(source, style, &mut Vec::new(), &mut items);
+            (self.collapses, self.rtl) = around;
         }
         if has_letter {
             self.letter = None;
@@ -387,12 +462,15 @@ impl Builder<'_> {
         let (mut next, end) = (document.first_child(id), document.next_outside(id));
         while let Some(node) = next.filter(|_| next != end) {
             let is_foreign = is(node, "foreignObject");
-            if is_foreign && let Some(style) = self.styles.get(&node).filter(|s| s.display != Display::None) {
+            let shown = self.styles.get(&node).filter(|style| style.display != Display::None);
+            if is_foreign && let Some(style) = shown {
                 let style = foreign_style(style);
                 found.push(Rc::new(self.container(Source::Element(node), &style)));
             }
-            // What is in one has its own boxes.
-            next = if is_foreign { document.next_outside(node) } else { document.next_in_tree(node) };
+            // What is in one has its own boxes, and other elements show nothing.
+            let is_svg = document.element(node).is_some_and(|e| e.namespace == Namespace::Svg);
+            let has_more = is_svg && !is_foreign && shown.is_some();
+            next = if has_more { document.next_in_tree(node) } else { document.next_outside(node) };
         }
         if !found.is_empty() {
             self.has_foreign = true;
@@ -465,12 +543,12 @@ impl Builder<'_> {
             }
         };
         if let Some([ContentItem::Image(address)]) = style.generated.content.as_deref()
-            && let Some(natural) = (self.pictures)(Picture::Address(address))
+            && let Some(natural) = self.boxes.picture(self.pictures, self.document, id, Some(address))
         {
             return Some((contained(natural), Some(address.clone())));
         }
         let own = || embedded_size(self.document.element(id)?);
-        let natural = (self.pictures)(Picture::Element(id)).or_else(own)?;
+        let natural = self.boxes.picture(self.pictures, self.document, id, None).or_else(own)?;
         Some((contained(natural), None))
     }
 
@@ -588,17 +666,18 @@ impl Builder<'_> {
             // What follows a block is no longer on the first line.
             self.letter = letter;
         }
-        place(node, style, open, items);
+        place(node, style, (open, self.rtl), items);
     }
 
     /// The boxes of elements in each other are made by functions in each other,
     /// so what those have on the stack counts.
     #[inline(never)]
-    fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
+    fn boxed_anew(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
         self.container(source, style).into()
     }
 
     /// Adds text, with a box for the first letter if that has its own style.
+    #[inline(never)]
     fn text(&mut self, text: &str, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
         let slanted;
         let mut text = text;
@@ -615,6 +694,7 @@ impl Builder<'_> {
         };
         if style.text.combines != Combine::None && self.writing.stacks_letters() {
             self.letter = None;
+            self.is_volatile = true;
             return items.extend(combined(text, id, style, self.writing));
         }
         if self.letter.is_none() || text.bytes().all(|b| b.is_ascii_whitespace()) {
@@ -638,6 +718,7 @@ impl Builder<'_> {
     }
 
     /// Adds what a `content` property says.
+    #[inline(never)]
     fn generated(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
         let Some(content) = style.generated.content.clone() else { return };
         let mut whole = String::new();
@@ -676,7 +757,7 @@ impl Builder<'_> {
 
     /// A box for a picture that is not an element of its own.
     fn picture(&self, id: NodeId, address: &Rc<str>, parent: &ComputedStyle) -> Option<BoxNode> {
-        let natural = (self.pictures)(Picture::Address(address))?;
+        let natural = self.boxes.picture(self.pictures, self.document, id, Some(address))?;
         let mut style = ComputedStyle::inheriting(parent);
         style.display = Display::InlineBlock;
         let mut node = BoxNode::new(Some(id), style.into(), BoxContent::Blocks(Vec::new()));
@@ -687,6 +768,7 @@ impl Builder<'_> {
 
     /// Makes the marker of a list item, or adds it to the item's content if it
     /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
+    #[inline(never)]
     fn marker(&mut self, id: NodeId, item: &Rc<ComputedStyle>, items: &mut Vec<Item>) -> Option<Marker> {
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         let mut style = own.cloned().unwrap_or_else(|| ComputedStyle::inheriting(item));
@@ -712,6 +794,7 @@ impl Builder<'_> {
             content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
         } else if let Some(text) = self.counter_styles.marker(&item.list_style, self.counters.list_item()) {
             if style.text.combines != Combine::None && self.writing.stacks_letters() {
+                self.is_volatile = true;
                 content = combined(&text, id, &style, self.writing);
             } else {
                 content.push(Item::Inline(InlineItem::Text { text, node: None, style: style.clone() }));
@@ -752,9 +835,9 @@ fn add(items: &mut Vec<Item>, item: InlineItem) {
 }
 
 /// Adds the box of an element to those around it. `open` are the inline
-/// elements that it is in.
+/// elements that it is in, and `rtl` is about the block around those.
 #[inline(never)]
-fn place(node: Rc<BoxNode>, style: &ComputedStyle, open: &OpenBoxes, items: &mut Vec<Item>) {
+fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, bool), items: &mut Vec<Item>) {
     let item = match style.display {
         _ if style.is_item => Item::Block(node),
         _ if style.position.leaves_flow() => Item::Inline(InlineItem::OutOfFlow(node)),
@@ -763,7 +846,7 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, open: &OpenBoxes, items: &mut
         display if display.is_table_part() => Item::Part(node),
         _ => {
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
-            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style))));
+            items.push(Item::Block(open.iter().rev().fold(node, |node, (_, style)| carry(node, style, rtl))));
             items.extend(open.iter().map(|(node, style)| {
                 Item::Inline(InlineItem::Open { node: *node, style: style.clone(), start: false })
             }));
@@ -796,12 +879,13 @@ fn replacement_text(element: &Element) -> Option<ControlText> {
 }
 
 /// Gives a block the effects of an inline box that it splits.
-fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>) -> Rc<BoxNode> {
+fn carry(block: Rc<BoxNode>, inline: &Rc<ComputedStyle>, rtl: bool) -> Rc<BoxNode> {
     if inline.position == Position::Static && !inline.is_stacking_context() {
         return block;
     }
     let mut style = ComputedStyle::inheriting(inline);
     style.display = Display::Block;
+    style.rtl = rtl;
     style.position = inline.position;
     style.inset = inline.inset.clone();
     style.z_index = inline.z_index;

@@ -545,6 +545,44 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether boxes come out the same with both, though they may look
+    /// different.
+    pub fn takes_same_room(&self, other: &Self) -> bool {
+        let parts = |style: &Self| {
+            let of = |parts: &Parts| {
+                let Parts { before, after, marker, first_letter, placeholder, backdrop } = parts.clone();
+                [before, after, marker, first_letter, placeholder, backdrop]
+            };
+            style.parts.as_deref().map(of).unwrap_or_default()
+        };
+        let is_same = |pair: (Option<Rc<Self>>, Option<Rc<Self>>)| match pair {
+            (Some(one), Some(other)) => Rc::ptr_eq(&one, &other) || one.takes_same_room(&other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        // Text may flow around a gradient with that color.
+        if self.color != other.color && self.shape.as_ref().is_some_and(|flow| flow.picture.is_some()) {
+            return false;
+        }
+        let mut like = self.clone();
+        like.color = other.color;
+        like.background_color = other.background_color;
+        like.background.clone_from(&other.background);
+        like.border_color = other.border_color;
+        like.visible = other.visible;
+        like.opacity = other.opacity;
+        like.z_index = other.z_index;
+        like.cursor = other.cursor;
+        like.pointer_events = other.pointer_events;
+        like.shadows.clone_from(&other.shadows);
+        like.text_shadows.clone_from(&other.text_shadows);
+        like.outline.clone_from(&other.outline);
+        like.decoration.clone_from(&other.decoration);
+        like.decorations.clone_from(&other.decorations);
+        like.custom.clone_from(&other.custom);
+        like.parts.clone_from(&other.parts);
+        like == *other && parts(self).into_iter().zip(parts(other)).all(is_same)
+    }
+
     /// Whether children that only inherit what everything does look the same
     /// in both.
     pub(super) fn passes_on_same(&self, other: &Self) -> bool {
@@ -715,6 +753,7 @@ impl ComputedStyle {
 
     /// The style as text in this writing mode sees it: its lines go from left
     /// to right and from top to bottom. What only matters for painting stays.
+    #[inline(never)]
     pub fn turned(self: &Rc<Self>, writing: WritingMode) -> Rc<Self> {
         let upright = self.upright.as_ref().unwrap_or(self);
         if !writing.is_vertical() {

@@ -1,37 +1,18 @@
+mod fonts;
+
+use fonts::FixedFont;
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
-use spook_layout::{Fragment, FragmentContent, LayoutTree, Natural, Picture, Sources, layout};
-use spook_text::{FontMetrics, FontRequest, ShapedText, TextShaper};
-use std::sync::Arc;
-
-/// Every character is half an em wide; lines are exactly one em tall.
-struct FixedFont;
-
-impl TextShaper for FixedFont {
-    fn metrics(&self, font: &FontRequest) -> FontMetrics {
-        let size = font.size;
-        FontMetrics {
-            ascent: size * 0.75,
-            descent: size * 0.25,
-            line_gap: 0.0,
-            x_height: size / 2.0,
-            cap_height: size * 0.75,
-            underline: [size * 0.1, 1.0],
-            sunk: 0.0,
-        }
-    }
-    fn shape_in(&self, font: &FontRequest, text: &str, _: Option<bool>) -> Arc<ShapedText> {
-        Arc::new(ShapedText {
-            width: text.chars().count() as f32 * (font.size / 2.0 + font.letter_spacing),
-            ..ShapedText::default()
-        })
-    }
-}
+use spook_layout::{Fragment, FragmentContent, Input, LayoutTree, Natural, Picture, Sources, layout};
+use spook_text::TextShaper;
 
 const RESET: &str = "body,p,ul,div{margin:0;padding:0} body{font-size:20px}";
 
 fn run(css: &str, body: &str) -> (Document, LayoutTree) {
-    let doc = spook_html::parse(&format!("<!doctype html>{body}"));
+    lay_out(spook_html::parse(&format!("<!doctype html>{body}")), css)
+}
+
+fn lay_out(doc: Document, css: &str) -> (Document, LayoutTree) {
     let viewport = Viewport::screen(200.0, 100.0);
     let sheets = [parse_stylesheet(RESET), parse_stylesheet(css)];
     let styles = StyleEngine::new(&sheets)
@@ -45,7 +26,14 @@ fn run(css: &str, body: &str) -> (Document, LayoutTree) {
     let foreign =
         |_, [width, height]: [f32; 2]| Some(([width / 2.0, height / 2.0], [1.0, 0.0, 0.0, 1.0, 10.0, 10.0]));
     let sources = Sources { shaper: &FixedFont, pictures: &picture, foreign: &foreign, draw: &|_| None };
-    let tree = layout(&doc, doc.root(), &styles, &Default::default(), viewport, sources);
+    let tree = layout(&Input {
+        document: &doc,
+        root: doc.root(),
+        styles: &styles,
+        counter_styles: &Default::default(),
+        viewport,
+        sources,
+    });
     (doc, tree)
 }
 
@@ -383,6 +371,15 @@ fn columns() {
 }
 
 #[test]
+fn rows_in_columns_know_what_was_taken_out() {
+    let css = "#a{columns:2} #b{display:flex;break-inside:avoid} p{position:absolute;top:0}";
+    for display in ["flex", "grid"] {
+        let css = format!("{css} #b{{display:{display}}}");
+        assert_eq!(texts(&css, "<div id=a><div id=b><p>x</p><i>y</i><i>z</i></div></div>").len(), 3);
+    }
+}
+
+#[test]
 fn absurd_columns_do_no_harm() {
     let deep = format!("{}{}", "<div class=a>x".repeat(100), "</div>".repeat(100));
     let wide = "<div class=a><p></p><p></p></div>".repeat(200);
@@ -601,6 +598,30 @@ fn page_height() {
 fn deep_nesting_is_not_exponential() {
     let html = "<span style='display:inline-block'>".repeat(300) + "x";
     assert_eq!(texts("", &html).len(), 1);
+}
+
+#[test]
+fn what_is_in_too_much_has_no_box() {
+    const DEPTH: usize = 513;
+    let shows = |depth: usize| {
+        let mut document = Document::new();
+        let mut parent = document.root();
+        for _ in 0..depth {
+            let child = document.create_element("html", Vec::new());
+            document.append(parent, child);
+            parent = child;
+        }
+        let text = document.create_text("x");
+        document.append(parent, text);
+        let (_, tree) = lay_out(document, "* { display: contents } :root { display: block }");
+        let is_text = |fragment: &Fragment| matches!(fragment.content, FragmentContent::Text { .. });
+        let mut found = Vec::new();
+        tree.root.iter().for_each(|root| collect(root, 0.0, 0.0, &is_text, &mut found));
+        !found.is_empty()
+    };
+    assert!(shows(DEPTH));
+    assert!(!shows(DEPTH + 1));
+    assert!(!shows(100_000));
 }
 
 /// Boxes of the children `a`, `b` and `c` of a flex container.

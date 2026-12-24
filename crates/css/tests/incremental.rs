@@ -1,8 +1,11 @@
 //! Changes a document at random and compares the styles that are kept in
 //! between to those worked out from nothing.
 
+mod changes;
+
+use changes::{Random, change, element};
 use spook_css::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
-use spook_dom::{Attribute, Document, Interaction, NodeData, NodeId, ShadowOptions};
+use spook_dom::{Document, NodeId};
 use std::rc::Rc;
 
 const CSS: &str = "
@@ -44,168 +47,8 @@ const SHADOW: &str = "
 ";
 const VIEWPORT: Viewport = Viewport::screen(800.0, 600.0);
 
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, end: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 20) as usize % end
-    }
-
-    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
-        all[self.below(all.len())]
-    }
-}
-
-fn attribute(random: &mut Random) -> (&'static str, String) {
-    let name = random.pick(&[
-        "class",
-        "class",
-        "class",
-        "class",
-        "id",
-        "data-k",
-        "style",
-        "dir",
-        "lang",
-        "disabled",
-        "checked",
-        "placeholder",
-        "slot",
-        "name",
-        "part",
-        "type",
-        "width",
-        "exportparts",
-        "value",
-        "contenteditable",
-    ]);
-    let value = match name {
-        "class" => {
-            let count = random.below(4);
-            (0..count).map(|_| random.pick(&["a", "b", "c", "d", "e"])).collect::<Vec<_>>().join(" ")
-        }
-        "id" => random.pick(&["x", "y"]).into(),
-        "style" => random.pick(&["color: red", "--a: 5px", "width: 3em", "font-size: 3em", ""]).into(),
-        "dir" => random.pick(&["rtl", "ltr", "auto"]).into(),
-        "lang" => random.pick(&["ar", "en"]).into(),
-        "type" => random.pick(&["checkbox", "text", "tel"]).into(),
-        "part" | "exportparts" => "p".into(),
-        "width" => "20".into(),
-        _ => random.pick(&["v", "w", ""]).into(),
-    };
-    (name, value)
-}
-
-fn element(document: &mut Document, random: &mut Random) -> NodeId {
-    let name =
-        random.pick(&["p", "div", "span", "input", "fieldset", "slot", "x-a", "x-a", "textarea", "bdi"]);
-    let attributes = (0..random.below(3)).map(|_| attribute(random));
-    let mut attributes: Vec<Attribute> =
-        attributes.map(|(name, value)| Attribute::new(name, value)).collect();
-    attributes.dedup_by(|a, b| a.name == b.name);
-    let id = document.create_element(name, attributes);
-    if name == "x-a" {
-        let root = document.create(NodeData::ShadowRoot { host: id, options: ShadowOptions::default() });
-        document.element_mut(id).unwrap().extra_mut().shadow_root = Some(root);
-        for name in ["p", "slot", "div"] {
-            let child =
-                document.create_element(name, vec![Attribute::new("class", random.pick(&["a", "b", "c"]))]);
-            document.append(root, child);
-        }
-    }
-    for _ in 0..random.below(3) {
-        let child = if random.below(3) == 0 {
-            document.create_text(random.pick(&["", "a", "\u{5d0}"]))
-        } else if random.below(2) == 0 {
-            element(document, random)
-        } else {
-            document.create_element("p", vec![Attribute::new("class", random.pick(&["a", "b", "c", "d"]))])
-        };
-        document.append(id, child);
-    }
-    id
-}
-
-fn change(document: &mut Document, random: &mut Random, top: NodeId, loose: &mut Vec<NodeId>) -> String {
-    let all: Vec<NodeId> = document.shadow_including_descendants(top);
-    let elements: Vec<NodeId> = all.iter().copied().filter(|id| document.element(*id).is_some()).collect();
-    let id = random.pick(&elements);
-    match random.below(12) {
-        0..=3 => {
-            let (name, value) = attribute(random);
-            let what = format!("{name}={value} on {id:?}");
-            let element = document.element_mut(id).unwrap();
-            element.attributes.retain(|a| a.name != name);
-            if random.below(4) != 0 {
-                element.attributes.push(Attribute::new(name, value));
-            }
-            what
-        }
-        4 | 5 if elements.len() < 120 => {
-            let new = if random.below(3) == 0 { loose.pop() } else { None };
-            let new = new.filter(|id| document.contains(*id)).unwrap_or_else(|| element(document, random));
-            let parent = document.element(id).unwrap().extra.as_ref().and_then(|e| e.shadow_root);
-            let parent = parent.filter(|_| random.below(2) == 0).unwrap_or(id);
-            let children: Vec<NodeId> = document.children(parent).collect();
-            let next = (!children.is_empty() && random.below(3) != 0).then(|| random.pick(&children));
-            if !document.is_host_including_ancestor(new, parent) {
-                document.insert_before(parent, new, next);
-            }
-            format!("{new:?} in {parent:?} before {next:?}")
-        }
-        6 | 7 if id != top => {
-            document.detach(id);
-            if random.below(2) == 0 {
-                loose.push(id)
-            } else {
-                document.remove(id)
-            }
-            format!("without {id:?}")
-        }
-        8 => {
-            let parent = random.pick(&elements);
-            if !document.is_host_including_ancestor(id, parent) {
-                document.insert_before(parent, id, None);
-            }
-            format!("{id:?} moved to {parent:?}")
-        }
-        9 => {
-            let texts: Vec<NodeId> = all.iter().copied().filter(|id| document.text(*id).is_some()).collect();
-            if !texts.is_empty() {
-                let text = random.pick(&["", "b", "\u{5d1}"]);
-                *document.data_mut(random.pick(&texts)).unwrap() = NodeData::Text(text.into());
-            }
-            "text".into()
-        }
-        10 => {
-            let extra = document.element_mut(id).unwrap().extra_mut();
-            match random.below(3) {
-                0 => extra.checked = Some(!extra.checked.unwrap_or(false)),
-                1 => extra.value = Some(random.pick(&["", "v"]).into()),
-                _ => extra.indeterminate = !extra.indeterminate,
-            }
-            format!("state of {id:?}")
-        }
-        _ => {
-            let mut one = || (random.below(3) != 0).then(|| random.pick(&elements));
-            let now = Interaction {
-                hovered: one(),
-                active: one(),
-                focused: one(),
-                focus_visible: true,
-                target: one(),
-            };
-            document.set_interaction(now);
-            format!("{now:?}")
-        }
-    }
-}
-
 fn run(seed: u64) -> Result<(), (usize, String)> {
-    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut random = Random::new(seed);
     let mut document = Document::new();
     let top = document.create_element("html", Vec::new());
     document.append(document.root(), top);
@@ -255,10 +98,5 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
 
 #[test]
 fn incremental_styles_are_the_same() {
-    let seeds: u64 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
-    let first = std::env::var("FIRST").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
-    let failures = (first..first + seeds).filter_map(|seed| run(seed).err());
-    if let Some((_, shortest)) = failures.min_by_key(|(count, _)| *count) {
-        panic!("{shortest}");
-    }
+    changes::run_all(run);
 }

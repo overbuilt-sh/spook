@@ -299,7 +299,12 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        for child in &fragment.children {
+        let is_simple = fragment.children.is_simple;
+        if is_simple {
+            let [left, top, right, bottom] = fragment.children.reach;
+            content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
+        }
+        for child in fragment.children.iter().filter(|_| !is_simple) {
             let inner = self.walk(document, child, [rect.x, rect.y], inside, around);
             content = join(content, reachable(inner.flow));
             for (inner, outer, stays) in [

@@ -132,6 +132,7 @@ pub fn columns(items: Vec<Item>) -> BoxContent {
 }
 
 /// Puts tables around parts of one that are not in any.
+#[inline(never)]
 pub fn wrap_parts(document: &Document, items: Vec<Item>, parent: &ComputedStyle, inline: bool) -> Vec<Item> {
     if !items.iter().any(|item| matches!(item, Item::Part(_))) {
         return items;

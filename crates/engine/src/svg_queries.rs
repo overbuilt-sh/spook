@@ -1,6 +1,5 @@
 //! What scripts ask about SVG elements.
 
-use crate::geometry;
 use crate::view::View;
 use spook_bindings::{Rect, Side, SvgLetter};
 use spook_css::{ComputedStyle, LineHeight};
@@ -65,12 +64,11 @@ impl View {
         };
         let mut place = None;
         if needs_box {
-            let frame = self.frame();
-            let found =
-                frame.tree.root.as_ref().and_then(|root| geometry::locate(root, &frame.movers, outer));
+            let laid = self.laid();
+            let found = laid.locate(&self.document.borrow(), outer);
             place = found.and_then(|(fragment, mut matrix, link)| {
                 let FragmentContent::Replaced { area, .. } = &fragment.content else { return None };
-                let [x, y] = frame.movers.on_window(link, self.scroll.get());
+                let [x, y] = laid.movers.on_window(link, self.scroll.get());
                 (matrix[4], matrix[5]) = (matrix[4] + x, matrix[5] + y);
                 Some(([area.x, area.y, area.width, area.height], matrix))
             });
@@ -168,8 +166,7 @@ impl View {
             return Some(size);
         }
         // The outermost one is part of the page.
-        let frame = self.frame();
-        let place = frame.places().get(&node).and_then(|places| places.first());
+        let place = self.laid().place(&self.document.borrow(), node);
         let viewport = self.current_viewport();
         Some([place.map_or(viewport.width, |place| place.around), viewport.height])
     }

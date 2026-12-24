@@ -29,6 +29,7 @@ mod find;
 mod geometry;
 mod hits;
 mod images;
+mod laid;
 mod link_header;
 mod loader;
 mod lookahead;

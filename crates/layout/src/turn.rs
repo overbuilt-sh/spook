@@ -59,7 +59,9 @@ pub fn turn_size([width, height]: [f32; 2], from: WritingMode, to: WritingMode) 
     if from.is_vertical() != to.is_vertical() { [height, width] } else { [width, height] }
 }
 
-/// Changes a style and the one it was turned from.
+/// Changes a style and the one it was turned from. Styles are large, so what
+/// copies them stays out of functions that boxes in boxes need the stack for.
+#[inline(never)]
 pub fn change(style: &Rc<ComputedStyle>, change: impl Fn(&mut ComputedStyle)) -> Rc<ComputedStyle> {
     let mut style = ComputedStyle::clone(style);
     change(&mut style);
@@ -71,6 +73,7 @@ pub fn change(style: &Rc<ComputedStyle>, change: impl Fn(&mut ComputedStyle)) ->
 
 /// The style for the content of a box that is turned. Everything about the box
 /// itself is left to the one around it.
+#[inline(never)]
 pub fn inner_style(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
     let mut inner = ComputedStyle::clone(&style.turned(style.writing));
     inner.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
@@ -90,6 +93,7 @@ pub fn inner_style(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
 
 /// The style of the box around a table that is turned, which keeps its own
 /// margins, borders and sizes.
+#[inline(never)]
 pub fn outer_style(style: &ComputedStyle) -> Rc<ComputedStyle> {
     let mut outer = ComputedStyle::inheriting(style);
     outer.display = match style.display {
@@ -163,11 +167,11 @@ impl Layout<'_> {
                 contents.first_baseline = laid.first_baseline.map(from);
                 contents.last_baseline = laid.last_baseline.map(from);
                 match inner.node {
-                    None => laid.fragment.children,
+                    None => laid.fragment.children.into_vec(),
                     Some(_) => vec![laid.fragment],
                 }
             }
-            None => self.block(inner, inner_space(height, across)).fragment.children,
+            None => self.block(inner, inner_space(height, across)).fragment.children.into_vec(),
             // A table is a box of its own in there.
             Some(_) => {
                 let mut given = table_space(height, across);
@@ -388,8 +392,10 @@ pub fn upright(fragment: &mut Fragment, writing: WritingMode, size: [f32; 2]) {
     let own = [fragment.rect.width, fragment.rect.height];
     let inside = fragment.style.writing;
     let inner = turn_size(own, writing, inside);
-    for child in &mut fragment.children {
-        upright(child, inside, inner);
+    if !fragment.children.is_empty() {
+        fragment.children.edit(|children| {
+            children.iter_mut().for_each(|child| upright(child, inside, inner));
+        });
     }
     match &mut fragment.content {
         FragmentContent::Replaced { area, .. } => *area = area.turned(own, writing, page),
