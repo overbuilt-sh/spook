@@ -1221,4 +1221,110 @@ mod tests {
         assert!(shows([0, 255, 0]));
         assert!(start.elapsed() < Duration::from_secs(2), "it took {:?}", start.elapsed());
     }
+
+    /// `cargo test --release -p spook-browser measure -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints how long things take"]
+    fn measure() {
+        const AREA: Area = Area { width: 1440.0, height: 900.0, scale: 2.0 };
+        fn frame(pages: &Pages) -> bool {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if let Some(News::Frame(pane, Frame { pixels, .. })) = pages.wait(Duration::from_secs(1)) {
+                    pages.give_back(pane, pixels);
+                    return true;
+                }
+            }
+            false
+        }
+        /// Until nothing is drawn for a while.
+        fn rest(pages: &Pages) {
+            let mut last = Instant::now();
+            while last.elapsed() < Duration::from_millis(300) {
+                if let Some(News::Frame(pane, Frame { pixels, .. })) = pages.wait(Duration::from_millis(50)) {
+                    pages.give_back(pane, pixels);
+                    last = Instant::now();
+                }
+            }
+        }
+        let print = |name: &str, mut times: Vec<Duration>| {
+            times.sort();
+            let at = |share: usize| times[(times.len() * share / 100).min(times.len() - 1)];
+            println!("{name:<24} median {:>9.2?}  95% {:>9.2?}  fastest {:>9.2?}", at(50), at(95), times[0]);
+        };
+        let section = "<section><h2>Section</h2><p>The quick brown fox jumps over the lazy dog, then <b>rests</b> \
+            for <i>some</i> minutes before <a href=x>doing it again</a>.</p><ul><li>One<li>Two</ul></section>";
+        let page = |start: &str| {
+            Url::parse(&format!(
+                "data:text/html,<style>body{{font:16px sans-serif}}</style>{start}{}",
+                section.repeat(400)
+            ))
+            .unwrap()
+        };
+        let (long, field) = (page(""), page("<textarea rows=5 cols=80></textarea>"));
+        let mut kept = None;
+        let (mut starts, mut paints) = (Vec::new(), Vec::new());
+        for _ in 0..15 {
+            let start = Instant::now();
+            let pages = Pages::start(Arc::new(|| {}), None).unwrap();
+            let (tab, pane) = (next_id(), next_id());
+            pages.send(Order::Open { tab, is_private: false, history: None });
+            pages.send(Order::Area(pane, AREA));
+            pages.send(Order::Show(pane, Some(tab)));
+            assert!(frame(&pages));
+            starts.push(start.elapsed());
+            rest(&pages);
+            let start = Instant::now();
+            pages.send(Order::Navigate(tab, long.clone(), 0));
+            assert!(frame(&pages));
+            paints.push(start.elapsed());
+            kept = Some((pages, tab, pane));
+        }
+        print("start to first frame", starts);
+        print("address to first frame", paints);
+        let (pages, tab, pane) = kept.unwrap();
+        rest(&pages);
+        let mut turns = Vec::new();
+        for turn in 0..300 {
+            // What is still on its way answers something else.
+            while let Some(news) = pages.wait(Duration::ZERO) {
+                if let News::Frame(pane, Frame { pixels, .. }) = news {
+                    pages.give_back(pane, pixels);
+                }
+            }
+            let start = Instant::now();
+            let by = if turn / 50 % 2 == 0 { 120.0 } else { -120.0 };
+            pages.wheel(pane, Wheel::Turned(700.0, 400.0, [0.0, by]), Modifiers::default());
+            assert!(frame(&pages));
+            turns.push(start.elapsed());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        print("wheel to frame", turns);
+        pages.send(Order::Navigate(tab, field, 0));
+        assert!(frame(&pages));
+        rest(&pages);
+        pages.send(Order::Pressed(pane, 60.0, 40.0, 0, Modifiers::default()));
+        pages.send(Order::Released(pane, 60.0, 40.0, 0, Modifiers::default()));
+        let mut letters = Vec::new();
+        for _ in 0..100 {
+            // The caret blinks as well.
+            rest(&pages);
+            let start = Instant::now();
+            pages.send(Order::Insert(pane, "a".into()));
+            assert!(frame(&pages));
+            letters.push(start.elapsed());
+        }
+        print("letter to frame", letters);
+        let own = std::process::id().to_string();
+        let ps = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,rss="]).output().unwrap();
+        let all: Vec<Vec<u64>> = String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .map(|line| line.split_whitespace().filter_map(|part| part.parse().ok()).collect())
+            .collect();
+        for part in all.iter().filter(|part| part.len() == 3) {
+            if part[0].to_string() == own || part[1].to_string() == own {
+                println!("process {} has {} MB", part[0], part[2] / 1024);
+            }
+        }
+    }
 }
