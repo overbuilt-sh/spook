@@ -58,7 +58,10 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         };
         let with_cors = is_foreign && request.mode == Mode::Cors;
         let origin_text = origin.clone().unwrap_or_default();
-        if is_foreign && request.mode == Mode::NoCors && request.redirect != Redirect::Follow {
+        // CSP has its reports sent like this, so they are not meant. Nobody gets
+        // to know what becomes of them.
+        let tells_page = request.destination != Destination::Report;
+        if is_foreign && request.mode == Mode::NoCors && request.redirect != Redirect::Follow && tells_page {
             return Err(Error::CrossOrigin("a page may not know that another origin redirects".into()));
         }
         let with_credentials = match request.credentials {
