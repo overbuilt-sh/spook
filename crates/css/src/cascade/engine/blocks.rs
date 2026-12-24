@@ -67,7 +67,8 @@ impl StyleEngine {
     /// Replaces all style sheets. Those that were there cost next to nothing.
     pub fn update(&mut self, author: Vec<Owned>, shadows: Vec<(NodeId, Vec<Owned>)>) {
         let known = self.rules.len();
-        let names = (self.names.count(), self.dependencies.sought.len());
+        self.names.settle();
+        self.dependencies.latest_sought.clear();
         let mut news = News::default();
         let (blocks, gone) = self.replace(&author, &mut news.fresh);
         news.is_reordered = self.settle(&blocks, known);
@@ -86,7 +87,7 @@ impl StyleEngine {
                 scope = rule.outer.as_ref();
             }
         }
-        news.has_names = names != (self.names.count(), self.dependencies.sought.len());
+        news.has_names = self.names.has_latest() || !self.dependencies.latest_sought.is_empty();
         self.news = news;
         self.version += 1;
     }

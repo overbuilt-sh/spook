@@ -17,43 +17,79 @@ fn lower(name: &str) -> Cow<'_, str> {
     if name.bytes().any(|b| b.is_ascii_uppercase()) { name.to_ascii_lowercase().into() } else { name.into() }
 }
 
-/// All names in the selectors of a style engine.
 #[derive(Default)]
-pub struct Names {
+struct Tables {
     ids: FastMap<Box<str>, Name>,
     classes: FastMap<Box<str>, Name>,
     tags: FastMap<Box<str>, Name>,
     attributes: FastMap<Box<str>, Name>,
+}
+
+/// All names in the selectors of a style engine.
+#[derive(Default)]
+pub struct Names {
+    all: Tables,
+    /// Those that came with the last style sheets.
+    latest: Tables,
     count: Name,
     /// Selectors of outer rules, which many inner ones share.
     seen: FastSet<*const SelectorList>,
 }
 
-fn number(names: &mut FastMap<Box<str>, Name>, count: &mut Name, name: &str) -> Name {
-    if let Some(known) = names.get(name) {
-        return *known;
+impl Tables {
+    /// The names of an element that are in here.
+    fn of(&self, element: &Element) -> Vec<Name> {
+        let mut names = Vec::new();
+        if !self.tags.is_empty() {
+            names.extend(self.tags.get(&*lower(&element.name)));
+        }
+        if !self.attributes.is_empty() || !self.ids.is_empty() {
+            for attribute in &element.attributes {
+                names.extend(self.attributes.get(&*lower(&attribute.name)));
+                if attribute.name == "id" {
+                    names.extend(self.ids.get(attribute.value.as_str()));
+                }
+            }
+        }
+        // Something may animate these, so attributes do not have them all.
+        if !self.classes.is_empty() {
+            names.extend(element.classes().filter_map(|class| self.classes.get(class)));
+        }
+        names
     }
-    *count += 1;
-    names.insert(name.into(), *count);
-    *count
 }
 
 impl Names {
-    /// How many there are.
-    pub fn count(&self) -> u32 {
+    /// From here on, only names that are not known yet are new.
+    pub fn settle(&mut self) {
+        self.latest = Tables::default();
+    }
+
+    pub fn has_latest(&self) -> bool {
+        let Tables { ids, classes, tags, attributes } = &self.latest;
+        [ids, classes, tags, attributes].iter().any(|names| !names.is_empty())
+    }
+
+    fn number_one(&mut self, table: fn(&mut Tables) -> &mut FastMap<Box<str>, Name>, name: &str) -> Name {
+        if let Some(known) = table(&mut self.all).get(name) {
+            return *known;
+        }
+        self.count += 1;
+        table(&mut self.all).insert(name.into(), self.count);
+        table(&mut self.latest).insert(name.into(), self.count);
         self.count
     }
 
     pub fn attribute(&self, name: &str) -> Option<Name> {
-        self.attributes.get(&*lower(name)).copied()
+        self.all.attributes.get(&*lower(name)).copied()
     }
 
     pub fn id(&self, name: &str) -> Option<Name> {
-        self.ids.get(name).copied()
+        self.all.ids.get(name).copied()
     }
 
     pub fn class(&self, name: &str) -> Option<Name> {
-        self.classes.get(name).copied()
+        self.all.classes.get(name).copied()
     }
 
     /// Gives numbers to all names in a selector.
@@ -102,13 +138,12 @@ impl Names {
     }
 
     fn own(&mut self, compound: &Compound) -> Box<[Name]> {
-        let count = &mut self.count;
         let mut names = Vec::new();
-        names.extend(compound.ids.iter().map(|name| number(&mut self.ids, count, name)));
-        names.extend(compound.classes.iter().map(|name| number(&mut self.classes, count, name)));
-        names
-            .extend(compound.attributes.iter().map(|a| number(&mut self.attributes, count, &lower(&a.name))));
-        names.extend(compound.tag.iter().map(|name| number(&mut self.tags, count, &lower(name))));
+        names.extend(compound.ids.iter().map(|name| self.number_one(|t| &mut t.ids, name)));
+        names.extend(compound.classes.iter().map(|name| self.number_one(|t| &mut t.classes, name)));
+        let attributes = compound.attributes.iter();
+        names.extend(attributes.map(|a| self.number_one(|t| &mut t.attributes, &lower(&a.name))));
+        names.extend(compound.tag.iter().map(|name| self.number_one(|t| &mut t.tags, &lower(name))));
         names.into()
     }
 
@@ -117,10 +152,11 @@ impl Names {
         if let Some(names) = &compound.names {
             return names.to_vec();
         }
-        let ids = compound.ids.iter().filter_map(|name| self.ids.get(name.as_str()));
-        let classes = compound.classes.iter().filter_map(|name| self.classes.get(name.as_str()));
-        let attributes = compound.attributes.iter().filter_map(|a| self.attributes.get(&*lower(&a.name)));
-        let tag = compound.tag.iter().filter_map(|name| self.tags.get(&*lower(name)));
+        let all = &self.all;
+        let ids = compound.ids.iter().filter_map(|name| all.ids.get(name.as_str()));
+        let classes = compound.classes.iter().filter_map(|name| all.classes.get(name.as_str()));
+        let attributes = compound.attributes.iter().filter_map(|a| all.attributes.get(&*lower(&a.name)));
+        let tag = compound.tag.iter().filter_map(|name| all.tags.get(&*lower(name)));
         ids.chain(classes).chain(attributes).chain(tag).copied().collect()
     }
 
@@ -150,17 +186,12 @@ impl Names {
 
     /// The names of an element that selectors ask for.
     pub fn of(&self, element: &Element) -> Box<[Name]> {
-        let mut names = Vec::new();
-        names.extend(self.tags.get(&*lower(&element.name)));
-        for attribute in &element.attributes {
-            names.extend(self.attributes.get(&*lower(&attribute.name)));
-            if attribute.name == "id" {
-                names.extend(self.ids.get(attribute.value.as_str()));
-            }
-        }
-        // Something may animate these, so attributes do not have them all.
-        names.extend(element.classes().filter_map(|class| self.classes.get(class)));
-        names.into()
+        self.all.of(element).into()
+    }
+
+    /// Those that came with the last style sheets.
+    pub fn latest_of(&self, element: &Element) -> Vec<Name> {
+        self.latest.of(element)
     }
 }
 
@@ -177,6 +208,10 @@ impl Filter {
     pub fn join(mut self, other: Self) -> Self {
         self.0.iter_mut().zip(other.0).for_each(|(own, other)| *own |= other);
         self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == [0; 4]
     }
 
     /// Whether all that is in the other one may be in this one.

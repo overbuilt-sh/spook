@@ -73,8 +73,11 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
     }
     let mut styles = Styles::default();
     let shadow: Rc<Stylesheet> = parse_stylesheet(SHADOW).into();
-    let loose_sheets: Vec<Rc<Stylesheet>> = SHEETS.map(|css| parse_stylesheet(css).into()).into();
-    let mut sheets: Vec<Owned> = vec![(parse_stylesheet(CSS).into(), None)];
+    let mut loose_sheets: Vec<Rc<Stylesheet>> = SHEETS.map(|css| parse_stylesheet(css).into()).into();
+    loose_sheets.push(parse_stylesheet(CSS).into());
+    // Some start with next to no names that selectors ask for.
+    let first = loose_sheets[if seed.is_multiple_of(2) { 11 } else { 12 }].clone();
+    let mut sheets: Vec<Owned> = vec![(first, None)];
     let mut engine = Rc::new(StyleEngine::new([sheets[0].0.clone()]));
     let (mut roots, mut loose, mut log) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..60 {

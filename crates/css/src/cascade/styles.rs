@@ -10,7 +10,7 @@ use crate::selectors::PseudoElement;
 use crate::selectors::dependencies::Feature;
 use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
-use crate::selectors::{Facts, Known, State, Tree, having_state};
+use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::content::ContentItem;
 use crate::values::{Color, Declaration, Display};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
@@ -265,7 +265,9 @@ pub struct Styles {
     facts: Vec<Option<Facts>>,
     marks: Marks,
     /// Elements with a name that some `:has()` looks for.
-    sought: FastMap<Name, FastSet<NodeId>>,
+    sought: Sought,
+    /// Answers for the update under way.
+    having: Having,
     shared: Shared,
     substitutions: Substitutions,
     /// Whether the media queries of each rule match.
@@ -308,6 +310,15 @@ struct Events {
     selects: Selects,
 }
 
+/// Where a `:has()` was asked again already, by its number.
+#[derive(Default)]
+struct Looked {
+    /// For these elements and all around them.
+    above: FastSet<(usize, NodeId)>,
+    /// For all children of these.
+    inside: FastSet<(usize, NodeId)>,
+}
+
 impl Styles {
     /// The size that units like `vw` are parts of.
     pub fn window(&self) -> [f32; 2] {
@@ -322,6 +333,7 @@ impl Styles {
     pub fn update(&mut self, input: &StyleInput) -> Changes {
         let StyleInput { engine, document, root, container, viewport, fonts, .. } = *input;
         let changes = document.take_changes(root);
+        self.having = Having::default();
         let margins = ["marginheight", "marginwidth"]
             .map(|name| Some(document.element(container?)?.attr(name)?.to_owned()));
         let now = (engine.id, engine.version);
@@ -349,7 +361,7 @@ impl Styles {
                 events.features.extend(features);
                 if has_news {
                     if engine.news.has_names {
-                        self.learn(engine, document, root);
+                        self.learn_latest(engine, document, root);
                     }
                     let trees = &engine.news.trees;
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
@@ -371,6 +383,7 @@ impl Styles {
                 result.all = true;
             }
         }
+        self.having = Having::default();
         result
     }
 
@@ -638,6 +651,33 @@ impl Styles {
         }
     }
 
+    /// Looks for the names that came with the last style sheets.
+    fn learn_latest(&mut self, engine: &StyleEngine, document: &Document, root: NodeId) {
+        let sought = &engine.dependencies.latest_sought;
+        // With the new names around each.
+        let mut open = vec![(root, Filter::default())];
+        while let Some((id, mut around)) = open.pop() {
+            if let Some(element) = document.element(id)
+                && let Some(facts) = self.facts.get_mut(id.index()).and_then(Option::as_mut)
+            {
+                if !around.is_empty() {
+                    facts.around = facts.around.join(around);
+                }
+                let names = engine.names.latest_of(element);
+                if !names.is_empty() {
+                    around = around.join(names.iter().collect());
+                    facts.names = facts.names.iter().copied().chain(names).collect();
+                }
+                for name in facts.names.iter().filter(|name| sought.contains(name)) {
+                    self.sought.entry((*name, facts.tree)).or_default().insert(id);
+                }
+                open.extend(document.shadow_root(id).map(|root| (root, around)));
+            }
+            let children = document.children(id).filter(|child| document.element(*child).is_some());
+            open.extend(children.map(|child| (child, around)));
+        }
+    }
+
     fn learn_one(&mut self, engine: &StyleEngine, document: &Document, id: NodeId, element: &Element) {
         self.forget_facts(id);
         let parent = document.parent(id);
@@ -645,23 +685,28 @@ impl Styles {
         let outer = outer.and_then(|outer| self.facts_of(outer));
         let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
         let inherited = || parent.and_then(|parent| self.facts_of(parent)).is_some_and(|facts| facts.rtl);
+        let tree = match parent {
+            Some(parent) if document.element(parent).is_none() => parent,
+            Some(parent) => self.facts_of(parent).map_or_else(|| document.root_of(id), |facts| facts.tree),
+            None => id,
+        };
         let rtl = document.own_direction(id, element).unwrap_or_else(inherited);
         let names = engine.names.of(element);
         let is_slot = element.is_html("slot") && document.has_shadow_trees();
         let slot_of = is_slot.then_some(id).and_then(|id| document.host(document.root_of(id)));
         for name in names.iter().filter(|name| engine.dependencies.sought.contains(name)) {
-            self.sought.entry(*name).or_default().insert(id);
+            self.sought.entry((*name, tree)).or_default().insert(id);
         }
         if self.facts.len() <= id.index() {
             self.facts.resize_with(id.index() + 1, || None);
         }
-        self.facts[id.index()] = Some(Facts { node: id, names, around, rtl, slot_of });
+        self.facts[id.index()] = Some(Facts { node: id, tree, names, around, rtl, slot_of });
     }
 
     fn forget_facts(&mut self, id: NodeId) -> Option<Facts> {
         let facts = self.facts.get_mut(id.index())?.take_if(|facts| facts.node == id)?;
         for name in &facts.names {
-            if let Some(nodes) = self.sought.get_mut(name) {
+            if let Some(nodes) = self.sought.get_mut(&(*name, facts.tree)) {
                 nodes.remove(&id);
             }
         }
@@ -1247,7 +1292,7 @@ impl Styles {
         let StyleInput { engine, document, root, container, viewport, units, .. } = *input;
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
         let context = Context {
-            document: &Tree::with(document, known),
+            document: &Tree::sharing(document, known, &self.having),
             container: container.and_then(|container| document.element(container)),
             viewport,
             active: &self.active,
@@ -1283,8 +1328,10 @@ impl Styles {
         places: Vec<(NodeId, Rc<FastSet<Name>>)>,
     ) {
         let dependencies = &engine.dependencies;
-        let mut looked = FastSet::default();
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let mut looked = Looked::default();
         if !dependencies.having.is_empty() {
+            let tree = Tree::sharing(document, known, &self.having);
             let open: Vec<usize> =
                 (0..dependencies.having.len()).filter(|index| dependencies.having[*index].is_open).collect();
             for (place, names) in places {
@@ -1292,32 +1339,27 @@ impl Styles {
                 if !self.is_known(document, place) {
                     continue;
                 }
-                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name)));
+                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
                 let found: FastSet<usize> = named.chain(open.iter().copied()).collect();
                 for index in found {
                     let place = if dependencies.having[index].is_far { root } else { place };
-                    if looked.insert((index, place)) {
-                        self.look_around(engine, document, index, place, &mut features);
-                    }
+                    self.look_around(engine, &tree, (index, place), &mut looked, &mut features);
                 }
             }
         }
         while !features.is_empty() {
             let mut asked: FastMap<NodeId, [Keys; 5]> = FastMap::default();
             let mut next = Vec::new();
-            let mut everywhere = FastSet::default();
+            let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+            let tree = Tree::sharing(document, known, &self.having);
             for (id, feature) in features {
-                for (place, key) in dependencies.targets(feature) {
+                let names = self.facts_of(id).map_or(&[][..], |facts| &facts.names);
+                for (place, key) in dependencies.targets(feature, names) {
                     asked.entry(id).or_default()[place as usize].add(key);
                 }
-                for index in dependencies.having(feature) {
-                    let is_new = match dependencies.having[index].is_far {
-                        true => everywhere.insert(index),
-                        false => looked.insert((index, id)),
-                    };
-                    if is_new {
-                        self.look_around(engine, document, index, id, &mut next);
-                    }
+                for index in dependencies.having(feature, names) {
+                    let place = if dependencies.having[index].is_far { root } else { id };
+                    self.look_around(engine, &tree, (index, place), &mut looked, &mut next);
                 }
             }
             for (id, [same, inside, after, inside_after, around]) in asked {
@@ -1350,45 +1392,43 @@ impl Styles {
     fn look_around(
         &self,
         engine: &StyleEngine,
-        document: &Document,
-        index: usize,
-        place: NodeId,
+        tree: &Tree,
+        (index, place): (usize, NodeId),
+        looked: &mut Looked,
         out: &mut Vec<(NodeId, Feature)>,
     ) {
         let having = &engine.dependencies.having[index];
-        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
-        let tree = Tree::with(document, known);
+        let relative = Rc::as_ptr(&having.relative);
         let ask = |id: NodeId, out: &mut Vec<(NodeId, Feature)>| {
-            for (relative, host, before) in self.marks.answers(id) {
-                if std::ptr::eq(relative, Rc::as_ptr(&having.relative))
-                    && tree.seen_from(host, || tree.has(id, &having.relative)) != before
-                {
+            for (_, host, before) in self.marks.answers(id, relative) {
+                if tree.seen_from(host, || tree.has(id, &having.relative)) != before {
                     out.push((id, Feature::Has(relative)));
                 }
             }
         };
         if having.is_far {
-            self.marks.answered().into_iter().for_each(|id| ask(id, out));
+            if looked.above.insert((index, place)) {
+                self.marks.answered().into_iter().for_each(|id| ask(id, out));
+            }
             return;
         }
-        let mut next = Some(place);
-        if having.has_siblings {
-            document.children(place).for_each(|child| ask(child, out));
+        if having.has_siblings && looked.inside.insert((index, place)) {
+            tree.children(place).for_each(|child| ask(child, out));
         }
-        while let Some(id) = next {
+        let mut next = Some(place);
+        while let Some(id) = next.filter(|id| looked.above.insert((index, *id))) {
             ask(id, out);
+            let parent = tree.parent(id);
             if having.has_siblings && having.is_open {
-                document
-                    .parent(id)
-                    .into_iter()
-                    .flat_map(|parent| document.children(parent))
-                    .for_each(|sibling| ask(sibling, out));
+                if let Some(parent) = parent.filter(|parent| looked.inside.insert((index, *parent))) {
+                    tree.children(parent).for_each(|sibling| ask(sibling, out));
+                }
             } else if having.has_siblings {
                 let before =
-                    std::iter::successors(document.previous_element(id), |id| document.previous_element(*id));
+                    std::iter::successors(tree.previous_element(id), |id| tree.previous_element(*id));
                 before.for_each(|sibling| ask(sibling, out));
             }
-            next = document.host(id).or_else(|| document.parent(id));
+            next = tree.host(id).or(parent);
         }
     }
 
@@ -1399,7 +1439,7 @@ impl Styles {
     fn restyle(&mut self, input: &StyleInput, old: &mut StyleMap, result: &mut Changes) {
         let StyleInput { engine, document, root, container, viewport, units, .. } = *input;
         let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
-        let tree = Tree::with(document, known);
+        let tree = Tree::sharing(document, known, &self.having);
         let context = Context {
             document: &tree,
             container: container.and_then(|container| document.element(container)),

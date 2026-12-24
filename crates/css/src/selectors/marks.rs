@@ -72,9 +72,11 @@ impl Marks {
         self.has.borrow_mut().remove(&node);
     }
 
-    /// What every `:has()` was for an element.
-    pub fn answers(&self, node: NodeId) -> Vec<Answer> {
-        self.has.borrow().get(&node).cloned().unwrap_or_default()
+    /// What a `:has()` was for an element, seen from each host.
+    pub fn answers(&self, node: NodeId, relative: *const Relative) -> Vec<Answer> {
+        let has = self.has.borrow();
+        let answers = has.get(&node).into_iter().flatten();
+        answers.filter(|(other, ..)| std::ptr::eq(*other, relative)).copied().collect()
     }
 
     /// All elements that some `:has()` was asked about.
