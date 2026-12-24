@@ -1204,6 +1204,29 @@ fn scrolling_ends_where_boxes_want_to_be() {
 }
 
 #[test]
+fn what_is_seen_stays_in_its_place() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } p { margin: 0; height: 100px } #box { height: 100px; overflow: auto }</style>
+        <p id=a></p><div><p></p><p id=b></p></div><div id=box><p id=c></p><p></p><p></p></div>
+        <p style='height: 900px'></p>",
+        None,
+    );
+    // The page and a box in it, each for itself.
+    let script = "scrollTo(0, 150); box.scrollTop = 120; a.style.height = '170px'; c.style.height = '110px';
+        const places = () => [scrollY, box.scrollTop].join(); places()";
+    assert_eq!(page.evaluate(script).unwrap(), "220,130");
+    // What is further down does not matter, and at the top nothing moves.
+    assert_eq!(page.evaluate("b.style.height = '500px'; places()").unwrap(), "220,130");
+    assert_eq!(page.evaluate("scrollTo(0, 0); a.style.height = '300px'; places()").unwrap(), "0,130");
+    // Pages can do without.
+    let script = "scrollTo(0, 350); document.body.style.overflowAnchor = 'none';
+        places(); a.style.height = '10px'; places()";
+    assert_eq!(page.evaluate(script).unwrap(), "350,130");
+    assert_eq!(page.evaluate("CSS.supports('overflow-anchor', 'none')").unwrap(), "true");
+}
+
+#[test]
 fn sticky_boxes_scroll_to_where_they_belong() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(

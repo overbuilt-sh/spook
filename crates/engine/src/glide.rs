@@ -37,6 +37,13 @@ impl Glide {
         (self.from, self.speed, self.to, self.start) = (from, speed, to, now);
     }
 
+    /// Goes on somewhere else after everything moved.
+    pub fn shift(&mut self, by: [f32; 2]) {
+        for place in [&mut self.from, &mut self.to] {
+            *place = [place[0] + by[0], place[1] + by[1]];
+        }
+    }
+
     /// Where it is at some time, and how fast it is there.
     fn at(&self, now: Instant) -> ([f32; 2], [f32; 2]) {
         let time = now.saturating_duration_since(self.start).as_secs_f32();

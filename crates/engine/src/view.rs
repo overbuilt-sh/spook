@@ -6,6 +6,7 @@ mod print;
 pub use print::Sheet;
 
 use crate::ahead::Ahead;
+use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
@@ -804,6 +805,7 @@ impl View {
         });
         self.web_fonts.borrow_mut().start();
         let laid = Laid::new(document, tree, self.current_viewport());
+        self.stay(&laid);
         self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
         if self.is_at_rest() {
             self.snap_again(&laid.movers);
@@ -1139,6 +1141,47 @@ impl View {
         true
     }
 
+    /// Has everyone hear that something scrolled.
+    fn note_scroll(&self, node: Option<NodeId>) {
+        self.scrolls.set(self.scrolls.get() + 1);
+        for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
+            list.push(node);
+        }
+        self.signal.wake();
+    }
+
+    /// Scrolls along with what is seen if a new layout moves that.
+    fn stay(&self, new: &Laid) {
+        let old = self.laid.borrow();
+        let Some(old) = &*old else { return };
+        let document = self.document.borrow();
+        let styles = self.styles.borrow();
+        let style_of = |node: NodeId| styles.map().get(&node).cloned();
+        let Viewport { width, height, .. } = self.current_viewport();
+        let mut targets = vec![(None, self.scroll.get())];
+        targets.extend(self.offsets.borrow().iter().map(|(node, offset)| (Some(*node), *offset)));
+        for (node, offset) in targets.into_iter().filter(|(_, offset)| *offset != [0.0; 2]) {
+            let (range, snaps) = match node.map(|node| new.movers.of_node(node)) {
+                Some(Some((_, scroller))) => (scroller.range, &scroller.snaps),
+                Some(None) => continue,
+                None => (new.movers.range, &new.movers.snaps),
+            };
+            let by = anchor::moved([old, new], &document, node, offset, [width, height], &style_of);
+            let Some(by) = by.filter(|_| snaps.is_none()) else { continue };
+            let to = clamp([offset[0] + by[0], offset[1] + by[1]], range);
+            if to == offset {
+                continue;
+            }
+            match node {
+                Some(node) => _ = self.offsets.borrow_mut().insert(node, to),
+                None => self.scroll.set(to),
+            }
+            let glides = &mut *self.glides.borrow_mut();
+            glides.iter_mut().filter(|glide| glide.node == node).for_each(|glide| glide.shift(by));
+            self.note_scroll(node);
+        }
+    }
+
     /// Has everything that scrolls stay with what it snapped to in the layout
     /// before: <https://drafts.csswg.org/css-scroll-snap-1/#re-snap>
     fn snap_again(&self, movers: &Tree) {
@@ -1157,11 +1200,7 @@ impl View {
         let again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
             let to = snaps.again(before, at, range, &rank);
             if to != at {
-                self.scrolls.set(self.scrolls.get() + 1);
-                for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
-                    list.push(node);
-                }
-                self.signal.wake();
+                self.note_scroll(node);
             }
             to
         };
@@ -1234,16 +1273,12 @@ impl View {
             None => self.scroll.set(to),
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
-        self.scrolls.set(self.scrolls.get() + 1);
-        for list in self.scrolled.borrow_mut().iter_mut().filter(|list| !list.contains(&node)) {
-            list.push(node);
-        }
+        self.note_scroll(node);
         let rests_at = by_user.then(|| Instant::now() + REST);
         self.rests_at.set(rests_at);
         if let Some(rests_at) = rests_at {
             self.wake_at(rests_at);
         }
-        self.signal.wake();
         true
     }
 

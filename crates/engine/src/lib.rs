@@ -21,6 +21,7 @@
 //! sensitive.
 
 mod ahead;
+mod anchor;
 mod backgrounds;
 mod bars;
 mod controls;

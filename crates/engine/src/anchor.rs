@@ -1,0 +1,153 @@
+//! Keeps what the user looks at in its place when something above it changes:
+//! <https://drafts.csswg.org/css-scroll-anchoring-1/>
+
+use crate::laid::Laid;
+use crate::scroll::{Bounds, bounds};
+use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Position, WritingMode};
+use spook_dom::{Document, NodeId};
+use spook_layout::{Fragment, FragmentContent};
+use std::rc::Rc;
+
+/// What the user looks at, and all between that and the box that scrolls it,
+/// from the outside in.
+type Path = Vec<(NodeId, Rc<ComputedStyle>)>;
+
+/// How far what one box scrolls has moved since the layout before, along its
+/// blocks. `None` stands for the page, and `offset` is where it is scrolled to.
+pub fn moved(
+    [old, new]: [&Laid; 2],
+    document: &Document,
+    node: Option<NodeId>,
+    offset: [f32; 2],
+    window: [f32; 2],
+    style_of: &dyn Fn(NodeId) -> Option<Rc<ComputedStyle>>,
+) -> Option<[f32; 2]> {
+    let (scroller, port) = match node {
+        Some(node) => {
+            let (fragment, ..) = old.locate(document, node)?;
+            let Edges { top, right, bottom, left } = fragment.border;
+            let (width, height) = (fragment.rect.width, fragment.rect.height);
+            (fragment, [left, top, width - right, height - bottom])
+        }
+        None => (old.tree.root.as_ref()?, [0.0, 0.0, window[0], window[1]]),
+    };
+    let style = &scroller.style;
+    let axis = usize::from(!style.writing.is_vertical());
+    if offset[axis] == 0.0 || !style.scroll.can_anchor {
+        return None;
+    }
+    let [left, top, right, bottom] = port;
+    let of = |length: &Option<LengthPercentage>, size: f32| {
+        length.as_ref().map_or(0.0, |length| length.resolve(size))
+    };
+    let Edges { top: above, right: after, bottom: below, left: before } = &style.scroll.padding;
+    let (width, height) = (right - left, bottom - top);
+    let seen = [
+        left + offset[0] + of(before, width),
+        top + offset[1] + of(above, height),
+        right + offset[0] - of(after, width),
+        bottom + offset[1] - of(below, height),
+    ];
+    // The page starts where its root element is not, if that has a margin.
+    let corner = if node.is_none() { [scroller.rect.x, scroller.rect.y] } else { [0.0; 2] };
+    let mut path = Path::new();
+    if node.is_none() {
+        path.push((scroller.node?, style.clone()));
+    }
+    let holds_absolute = node.is_none() || style.contains_absolute();
+    find(scroller, corner, seen, holds_absolute, &mut path)?;
+    let (anchor, _) = path.last()?;
+    let own = node.and_then(&style_of);
+    let is_same = |(node, old): &(NodeId, Rc<ComputedStyle>)| {
+        style_of(*node).is_some_and(|new| Rc::ptr_eq(old, &new) || stays(old, &new))
+    };
+    if !path.iter().all(is_same) || own.is_some_and(|own| !stays(style, &own)) {
+        return None;
+    }
+    let starts_right = matches!(style.writing, WritingMode::VerticalRl | WritingMode::SidewaysRl);
+    // Both in the page, so what moves the box itself does not count.
+    let place = |laid: &Laid, node: NodeId| {
+        let (fragment, [.., x, y], _) = laid.locate(document, node)?;
+        // Blocks can start at the right.
+        Some([if starts_right { x + fragment.rect.width } else { x }, y])
+    };
+    let by = |node: NodeId| {
+        let ([x, y], [to_x, to_y]) = (place(old, node)?, place(new, node)?);
+        Some([to_x - x, to_y - y])
+    };
+    let inside = by(*anchor)?;
+    let around = node.map_or(Some([0.0; 2]), by)?;
+    let mut moved = [0.0; 2];
+    moved[axis] = inside[axis] - around[axis];
+    (moved != [0.0; 2]).then_some(moved)
+}
+
+/// Whether a new style can only move a box together with what is around it.
+/// Others are up to something, and get what they want.
+fn stays(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    let sizes = |style: &ComputedStyle| {
+        [
+            &style.width,
+            &style.height,
+            &style.min_width,
+            &style.min_height,
+            &style.max_width,
+            &style.max_height,
+        ]
+        .map(Clone::clone)
+    };
+    old.position == new.position
+        && old.inset == new.inset
+        && old.margin == new.margin
+        && old.padding == new.padding
+        && old.transform == new.transform
+        && old.scroll.can_anchor == new.scroll.can_anchor
+        && sizes(old) == sizes(new)
+}
+
+/// Finds the first box in `outer` that is seen, and adds the way to it to
+/// `path`. Returns nothing if there is nothing to be seen.
+fn find(outer: &Fragment, at: [f32; 2], seen: Bounds, holds_absolute: bool, path: &mut Path) -> Option<()> {
+    let holds_absolute = holds_absolute || outer.style.contains_absolute();
+    outer.children.iter().find_map(|child| {
+        let style = &child.style;
+        let is_elsewhere = match style.position {
+            Position::Fixed | Position::Sticky => true,
+            Position::Absolute => !holds_absolute,
+            _ => false,
+        };
+        if is_elsewhere || !style.scroll.can_anchor {
+            return None;
+        }
+        let rect = child.rect.translate(at[0], at[1]);
+        let [left, top, right, bottom] = bounds(rect);
+        let is_seen = |[left, top, right, bottom]: Bounds| {
+            left < seen[2] && right > seen[0] && top < seen[3] && bottom > seen[1]
+        };
+        // What sticks out of a box can be seen without it.
+        let inside = child.children.reach;
+        let reaches = !child.children.is_empty()
+            && (!child.children.is_simple
+                || is_seen([rect.x + inside[0], rect.y + inside[1], rect.x + inside[2], rect.y + inside[3]]));
+        let is_shown = is_seen([left, top, right, bottom]);
+        if !is_shown && !reaches {
+            return None;
+        }
+        let is_block = child.is_box() && style.display != Display::Inline;
+        let Some(node) = child.node.filter(|_| is_block) else {
+            // Text and such have no names, so what is around them has to do.
+            let is_inside = !matches!(child.content, FragmentContent::Text { .. })
+                && find(child, [rect.x, rect.y], seen, holds_absolute, path).is_some();
+            return (is_inside || is_shown).then_some(());
+        };
+        path.push((node, style.clone()));
+        let is_whole = left >= seen[0] && right <= seen[2] && top >= seen[1] && bottom <= seen[3];
+        // Others look after what they scroll.
+        let is_closed = is_whole || style.clips_overflow() || style.transform.is_some();
+        if !is_closed && find(child, [rect.x, rect.y], seen, holds_absolute, path).is_some() || is_shown {
+            return Some(());
+        }
+        path.pop();
+        None
+    })
+}

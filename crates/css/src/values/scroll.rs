@@ -125,8 +125,6 @@ impl Default for ScrollStyle {
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Finds the properties that a name stands for. Names are physical ones.
-///
-/// Known gap: anchoring, whose property has no name until it does something.
 pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
     let sides = |rest: &str, part: fn(u8) -> ScrollPart| match rest {
         "" => Some((0..4).map(part).collect()),
@@ -138,6 +136,7 @@ pub(crate) fn longhands(name: &str) -> Option<Vec<ScrollPart>> {
         }
     };
     Some(match name {
+        "overflow-anchor" => vec![ScrollPart::Anchor],
         "overscroll-behavior" => vec![ScrollPart::Overscroll(0), ScrollPart::Overscroll(1)],
         "overscroll-behavior-x" | "overscroll-behavior-inline" => vec![ScrollPart::Overscroll(0)],
         "overscroll-behavior-y" | "overscroll-behavior-block" => vec![ScrollPart::Overscroll(1)],

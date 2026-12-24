@@ -30,7 +30,7 @@ pub fn join(a: Bounds, b: Bounds) -> Bounds {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
-fn bounds(rect: Rect) -> Bounds {
+pub fn bounds(rect: Rect) -> Bounds {
     [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
 }
 
