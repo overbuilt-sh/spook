@@ -1142,7 +1142,18 @@ impl Layout<'_> {
     /// [`Self::intrinsic`] including margins, borders and padding.
     pub fn outer_intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
         let style = &node.style;
+        // Pictures do not keep a box from getting narrow if they follow its width:
+        // https://drafts.csswg.org/css-sizing/#min-content-zero
+        let basis = (intrinsic == Intrinsic::Min && node.replaced.is_some()).then_some(0.0);
+        let squeezed = |size: &Size, horizontal| {
+            let basis = basis.filter(|_| size.has_percentage())?;
+            content_size(size, Some(basis), horizontal, style)
+        };
         self.outer_width(node, |horizontal| match &style.width {
+            size if let Some(width) = squeezed(size, horizontal) => width,
+            _ if let Some(most) = squeezed(&style.max_width, horizontal) => {
+                self.intrinsic(node, intrinsic).min(most)
+            }
             Size::Fixed(length) if !length.has_percentage() => {
                 content_size(&style.width, None, horizontal, style).unwrap_or(0.0)
             }
