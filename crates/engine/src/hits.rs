@@ -5,6 +5,7 @@ use crate::geometry::invert;
 use spook_css::{Radii, is_in_corners};
 use spook_dom::NodeId;
 use spook_graphics::{Live, Shift};
+use std::ops::Range;
 use std::sync::Arc;
 
 type Rect = [f32; 4];
@@ -16,6 +17,7 @@ pub struct HitMap {
     pub spaces: Vec<Space>,
 }
 
+#[derive(Clone)]
 struct Area {
     rect: Rect,
     /// Set if there are round corners.
@@ -106,6 +108,27 @@ impl HitMap {
         // Buttons are a little round by default, but only here.
         let radii = radii.iter().flatten().any(|radius| *radius > 4.0).then(|| Box::new(radii));
         self.areas.push(Area { rect, radii, node, link, space });
+    }
+
+    pub fn count(&self) -> usize {
+        self.areas.len()
+    }
+
+    /// Adds some areas of another map, which are inside of these now.
+    pub fn copy(&mut self, other: &Self, range: Range<usize>, link: Option<u32>, space: Option<u32>) {
+        self.areas.extend(other.areas[range].iter().map(|area| Area { link, space, ..area.clone() }));
+    }
+
+    /// Whether both have the same areas, to check one that was made in parts.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let look = |area: &Area| (area.rect, area.radii.clone(), area.node, area.link, area.space);
+        self.areas.iter().map(look).eq(other.areas.iter().map(look))
+            && [self.links.len(), self.spaces.len()] == [other.links.len(), other.spaces.len()]
+    }
+
+    /// Makes room for as much as is in another map.
+    pub fn reserve(&mut self, other: &Self) {
+        self.areas.reserve(other.areas.len());
     }
 
     /// Once nothing is missing, as this stays for as long as the drawing.
