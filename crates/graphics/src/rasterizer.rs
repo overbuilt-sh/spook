@@ -4,6 +4,7 @@ use crate::damage::{self, Damage};
 use crate::display_list::text_reach;
 use crate::effects::Effects;
 use crate::filter::{self, Edge};
+use crate::kept::{Kept, Place};
 use crate::line;
 use crate::shadow::blurred;
 use crate::shapes::{Border, rounded};
@@ -53,6 +54,10 @@ pub struct Rasterizer {
     source: Glyphs,
     /// Of the scene that is being drawn.
     moment: Arc<Moment>,
+    /// Pictures of earlier frames, if there will be more of them.
+    kept: Option<Arc<Kept>>,
+    /// Whether one of those is being drawn. What is in there needs none.
+    is_keeping: bool,
     /// By face, glyph, and the size that they are for if it matters.
     glyphs: HashMap<(FaceId, u32, Option<u32>), Option<Path>>,
     /// Those with colors of their own.
@@ -75,13 +80,23 @@ impl Rasterizer {
     /// One that draws on this many threads. Curves at the edges of what each of
     /// them draws can look very slightly different.
     pub fn on_threads(self, count: usize) -> Self {
-        let helpers = (1..count).map(|_| Self::new(self.source.clone())).collect();
+        let helper = || Self { kept: self.kept.clone(), ..Self::new(self.source.clone()) };
+        let helpers = (1..count).map(|_| helper()).collect();
         Self { helpers, ..self }
+    }
+
+    /// One that keeps pictures of what takes long to draw, for many frames of
+    /// the same page. Colors can differ very slightly from those drawn once.
+    pub fn for_frames(self) -> Self {
+        let kept = Some(Arc::<Kept>::default());
+        let helpers = self.helpers.into_iter().map(|helper| Self { kept: kept.clone(), ..helper }).collect();
+        Self { kept, helpers, ..self }
     }
 
     /// One for the same fonts that remembers nothing.
     pub fn fresh(&self) -> Self {
-        Self::new(self.source.clone()).on_threads(self.helpers.len() + 1)
+        let new = Self::new(self.source.clone()).on_threads(self.helpers.len() + 1);
+        if self.kept.is_some() { new.for_frames() } else { new }
     }
 
     /// How many pixels of the last frame were new.
@@ -97,7 +112,8 @@ impl Rasterizer {
             return width > 0 && height > 0;
         }
         let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
-        (self.frame, self.drawn) = (self.frame + 1, u64::from(width) * u64::from(height));
+        self.begin();
+        self.drawn = u64::from(width) * u64::from(height);
         self.moment = scene.moment.clone().into();
         self.part(scene, target, scale, [0; 2]);
         self.moment = Arc::default();
@@ -125,9 +141,16 @@ impl Rasterizer {
         true
     }
 
+    fn begin(&mut self) {
+        self.frame += 1;
+        if let Some(kept) = &self.kept {
+            kept.begin();
+        }
+    }
+
     /// Draws parts of a scene and puts them where they belong.
     fn parts(&mut self, scene: &Scene, parts: &[[u32; 4]], pixels: &mut [u8], width: u32, scale: f32) {
-        self.frame += 1;
+        self.begin();
         self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
         let moment: Arc<Moment> = scene.moment.clone().into();
         let mut put = |[left, top, across, _]: [u32; 4], part: &Pixmap| {
@@ -307,7 +330,9 @@ impl Rasterizer {
                     }
                 }
                 DisplayItem::Gradient { gradient, rect, tiling } => {
-                    draw_gradient(canvas, gradient, *rect, tiling);
+                    if !self.keeps(canvas, &items[index - 1..index]) {
+                        draw_gradient(canvas, gradient, *rect, tiling);
+                    }
                 }
                 DisplayItem::Drawing { items, rect, tiling } => {
                     self.drawing(canvas, items, *rect, tiling);
@@ -323,7 +348,9 @@ impl Rasterizer {
                     }
                 }
                 DisplayItem::Shadow { shape, edge, color, blur, inset } => {
-                    draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
+                    if !self.keeps(canvas, &items[index - 1..index]) {
+                        draw_shadow(canvas, *shape, *edge, *color, *blur, *inset);
+                    }
                 }
                 DisplayItem::PushClip { rect, radii } => canvas.push_clip(*rect, *radii),
                 DisplayItem::PushClipPath { path: outline, even_odd } => {
@@ -337,6 +364,14 @@ impl Rasterizer {
                 DisplayItem::PushOpacity(opacity) => {
                     canvas.push_opacity(*opacity, &items[index..]);
                 }
+                DisplayItem::PushMask(_)
+                    if self.keeps(
+                        canvas,
+                        &items[index - 1..(index + group(&items[index..]) + 1).min(items.len())],
+                    ) =>
+                {
+                    index += group(&items[index..]) + 1;
+                }
                 DisplayItem::PushMask(layers) => {
                     let transform = canvas.transform;
                     canvas.push_mask(&items[index..], |corner, size| {
@@ -346,7 +381,10 @@ impl Rasterizer {
                 DisplayItem::PushBlend(mode) => canvas.push_blend(*mode, &items[index..]),
                 DisplayItem::PushFilters(filters) => {
                     let length = group(&items[index..]);
-                    self.filtered(canvas, &items[index..index + length], filters);
+                    let end = (index + length + 1).min(items.len());
+                    if !self.keeps(canvas, &items[index - 1..end]) {
+                        self.filtered(canvas, &items[index..index + length], filters);
+                    }
                     index += length + 1;
                 }
                 DisplayItem::PushEffects(effects) => {
@@ -372,6 +410,29 @@ impl Rasterizer {
                 }
             }
         }
+    }
+
+    /// Draws items from a picture of theirs, which is made if they were there
+    /// before. Returns whether that is possible.
+    fn keeps(&mut self, canvas: &mut Canvas, items: &[DisplayItem]) -> bool {
+        let Some(kept) = self.kept.as_ref().filter(|_| !self.is_keeping && canvas.depth < MAX_DEPTH) else {
+            return false;
+        };
+        let Some(Place { bounds: [left, top, right, bottom], picture }) = kept.find(canvas, items) else {
+            return false;
+        };
+        let picture = picture.get_or_init(|| {
+            let mut picture = Pixmap::new((right - left) as u32, (bottom - top) as u32)?;
+            let mut inner = canvas.apart(picture.as_mut(), [left, top]);
+            self.is_keeping = true;
+            self.items(&mut inner, items, &[]);
+            self.is_keeping = false;
+            Some(picture)
+        });
+        if let Some(picture) = picture {
+            canvas.draw_pixmap(picture, [left as i32, top as i32]);
+        }
+        picture.is_some()
     }
 
     /// What is behind a rectangle, with filters, and where that is:
@@ -1050,6 +1111,7 @@ fn draw_border(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GradientLine;
 
     /// Pages and windows are on different threads.
     #[test]
@@ -1087,5 +1149,61 @@ mod tests {
         let most = first.data().iter().zip(second.data()).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(most <= Some(2), "{most:?}");
         assert!(first.data().iter().any(|value| *value > 100));
+    }
+
+    #[test]
+    fn what_is_kept_looks_the_same() {
+        let color = |r, g, b| Color { r, g, b, a: 255 };
+        let rect = [10.0, 60.0, 80.0, 60.0];
+        let radii = [[9.0; 2]; 4];
+        let gradient = |line| {
+            let stops = vec![(0.0, color(255, 0, 0)), (0.5, color(0, 200, 0)), (1.0, color(0, 0, 255))];
+            Arc::new(Gradient { line, stops, repeating: false })
+        };
+        let round = GradientLine::Radial { center: [30.0, 30.0], radii: [50.0, 40.0] };
+        let straight = GradientLine::Linear([0.0, 0.0], [80.0, 60.0]);
+        let filled = |line, x: f32| {
+            let rect = [rect[0] + x, rect[1], rect[2], rect[3]];
+            DisplayItem::Gradient { gradient: gradient(line), rect, tiling: Tiling::once(rect) }
+        };
+        let shadow = DisplayItem::Shadow {
+            shape: (rect, radii),
+            edge: (rect, radii),
+            color: Color::BLACK,
+            blur: 20.0,
+            inset: false,
+        };
+        let items = vec![
+            shadow,
+            filled(straight, 0.0),
+            DisplayItem::PushOpacity(0.5),
+            DisplayItem::PushFilters([Filter::Blur(6.0)].into()),
+            filled(round, 90.0),
+            DisplayItem::Pop,
+            filled(round, 100.0),
+            DisplayItem::Pop,
+        ];
+        let mut list = DisplayList::default();
+        list.items = items;
+        list.finish();
+        let list = Arc::new(list);
+        let (width, height) = (420, 200);
+        let draw = |rasterizer: &mut Rasterizer, scroll: f32| {
+            let scene = Scene::new(list.clone(), Color::WHITE, [0.0, scroll]);
+            let mut pixels = vec![0; width as usize * height as usize * 4];
+            assert!(rasterizer.draw(&scene, &mut pixels, width, height, 2.0));
+            pixels
+        };
+        let mut keeping = Rasterizer::default().for_frames();
+        // Part of it is outside at first, and it moves by whole pixels.
+        for scroll in [50.0, 50.0, 20.0, 64.5] {
+            let expected = draw(&mut Rasterizer::default(), scroll);
+            let found = draw(&mut keeping, scroll);
+            let most = expected.iter().zip(&found).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(3), "{most:?} at {scroll}");
+            assert!(expected.iter().any(|value| *value < 60));
+        }
+        let kept = keeping.kept.unwrap();
+        assert_eq!(kept.count(), 4);
     }
 }
