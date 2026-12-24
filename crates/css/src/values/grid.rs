@@ -1,6 +1,6 @@
 //! Values of grid properties: <https://drafts.csswg.org/css-grid/>
 
-use super::property::non_negative_length;
+use super::property::{non_negative_length, number};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -356,16 +356,11 @@ fn subgrid_names(cursor: &mut Cursor) -> Option<LineNames> {
         }
         let mut inner = cursor.block(&Token::CloseParen);
         inner.trim();
-        let times = if word(&mut inner, "auto-fill") {
-            None
-        } else if let Some(Token::Number(n)) = inner.next() {
-            Some(Some(*n).filter(|n| *n >= 1.0 && n.fract() == 0.0)?.min(MAX_TRACKS as f32) as usize)
-        } else {
-            return None;
-        };
+        let count =
+            if word(&mut inner, "auto-fill") { None } else { Some(times(&mut inner)?.min(MAX_TRACKS)) };
         let fills = |part: &NamePart| matches!(part, NamePart::Repeat(None, _));
         inner.skip_whitespace();
-        if !inner.eat(&Token::Comma) || (times.is_none() && all.0.iter().any(fills)) {
+        if !inner.eat(&Token::Comma) || (count.is_none() && all.0.iter().any(fills)) {
             return None;
         }
         let mut lines = Vec::new();
@@ -377,7 +372,7 @@ fn subgrid_names(cursor: &mut Cursor) -> Option<LineNames> {
         if lines.is_empty() {
             return None;
         }
-        all.0.push(NamePart::Repeat(times, lines));
+        all.0.push(NamePart::Repeat(count, lines));
     }
 }
 
@@ -412,21 +407,19 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
         }
         let mut inner = cursor.block(&Token::CloseParen);
         inner.trim();
-        let times = if word(&mut inner, "auto-fill") {
+        let count = if word(&mut inner, "auto-fill") {
             Err(false)
         } else if word(&mut inner, "auto-fit") {
             Err(true)
-        } else if let Some(Token::Number(n)) = inner.next() {
-            Ok(Some(*n).filter(|n| *n >= 1.0 && n.fract() == 0.0)? as usize)
         } else {
-            return None;
+            Ok(times(&mut inner)?)
         };
         inner.skip_whitespace();
         if !inner.eat(&Token::Comma) {
             return None;
         }
         let repeated = simple_tracks(&mut inner)?;
-        match times {
+        match count {
             Ok(times) => section.repeat(&repeated, times),
             Err(_) if template.repeated.is_some() => return None,
             Err(collapses) => template.repeated = Some(Repeated { section: repeated, collapses }),
@@ -613,10 +606,28 @@ pub fn auto_flow(cursor: &mut Cursor) -> Option<bool> {
     Some(dense)
 }
 
+/// An integer, and whether it came out of `calc()` and the like, which are
+/// rounded.
+fn whole_number(cursor: &mut Cursor) -> Option<(f32, bool)> {
+    let mut ahead = *cursor;
+    let is_math = !matches!(ahead.peek()?, Token::Number(_));
+    let number = number(&mut ahead)?;
+    let whole = if is_math { (number + 0.5).floor() } else { number };
+    (whole.fract() == 0.0).then(|| *cursor = ahead)?;
+    Some((whole, is_math))
+}
+
+/// How often something is repeated.
+fn times(cursor: &mut Cursor) -> Option<usize> {
+    let (times, is_math) = whole_number(cursor)?;
+    (times >= 1.0 || is_math).then_some(times.max(1.0) as usize)
+}
+
 /// <https://drafts.csswg.org/css-grid/#typedef-grid-row-start-grid-line>
 pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
     let (mut span, mut number, mut name) = (false, None, None);
     let mut empty = true;
+    let mut is_exact = true;
     // `span` can stand before or after the others, but not between them.
     let mut is_over = false;
     loop {
@@ -632,10 +643,10 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
             span = true;
             is_over = !empty;
         } else if number.is_none()
-            && let Some(Token::Number(n)) = cursor.peek()
+            && let Some((n, is_math)) = whole_number(cursor)
         {
-            cursor.next();
-            number = Some(Some(*n).filter(|n| n.fract() == 0.0 && *n != 0.0)?);
+            number = Some(Some(n).filter(|n| *n != 0.0 || is_math)?);
+            is_exact = !is_math;
         } else if name.is_none()
             && let Some(found) = custom_name(cursor)
         {
@@ -648,8 +659,8 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
     let limit = MAX_TRACKS as f32;
     match (span, number, name) {
         (true, None, None) | (false, None, None) => None,
-        (true, Some(n), _) if n < 0.0 => None,
-        (true, n, name) => Some(GridLine::Span(n.unwrap_or(1.0).min(limit) as u16, name)),
+        (true, Some(n), _) if n < 0.0 && is_exact => None,
+        (true, n, name) => Some(GridLine::Span(n.unwrap_or(1.0).clamp(1.0, limit) as u16, name)),
         (false, None, Some(name)) => Some(GridLine::Name(name)),
         (false, Some(n), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
     }

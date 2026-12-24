@@ -390,8 +390,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "read-only" => PseudoClass::State(State::ReadOnly),
                 "required" => PseudoClass::State(State::Required),
                 "optional" => PseudoClass::State(State::Optional),
-                // No element can fill the screen or have a window of its own yet.
-                "fullscreen" | "-webkit-full-screen" | "picture-in-picture" => PseudoClass::Never,
+                // No film can have a window of its own yet.
+                "picture-in-picture" => PseudoClass::Never,
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "modal" => PseudoClass::State(State::Modal),
                 "open" => PseudoClass::State(State::Open),
