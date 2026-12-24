@@ -38,7 +38,7 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
+    LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit, Picture as PictureState,
     PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request, Response, ScriptSheet,
     Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell,
     TellPermit, TextPlace, TextStep, TextUnit,
@@ -2642,7 +2642,8 @@ impl Embedder for View {
         }
         if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
             let (_, index) = self.history.get();
-            self.history.set((index + 2, index + 1));
+            let count = (index + 2).min(MAX_STEPS);
+            self.history.set((count, count - 1));
         }
         self.navigations.borrow_mut().push(navigation);
         self.signal.wake();

@@ -30,9 +30,9 @@ use crate::view::{FirstLook, Frame, Message, Setup, View, background};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
-    Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, Navigation as Wanted,
-    Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial, open, shown,
-    speculation, traversed,
+    Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, State, World, may_traverse, next_serial,
+    open, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -970,6 +970,17 @@ impl Page {
     fn push_history(&mut self, entry: Entry) {
         self.history.truncate(self.current + 1);
         self.history.push(entry);
+        let over = self.history.len().saturating_sub(MAX_STEPS);
+        if over != 0 {
+            self.history.drain(..over);
+            // Where a page that is loading belongs moves too, or is gone.
+            if let Some(Navigation { kind: NavigationKind::Traverse(index), .. }) = &mut self.loading {
+                match index.checked_sub(over) {
+                    Some(place) => *index = place,
+                    None => self.loading = None,
+                }
+            }
+        }
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
