@@ -9,9 +9,11 @@ mod pixels;
 mod shader;
 mod state;
 pub use state::{Action, Blend, Compare, Equation, Face, Factor, Rect, State, Stencil};
+mod texture;
 mod triangles;
 pub use buffer::{Buffer, Target};
 pub use shader::{Program, Shader, Stage};
+pub use texture::{Filter, Format, Texture, Unpack, Wrap};
 
 pub const MAX_SIZE: usize = 4096;
 pub const MAX_ATTRIBUTES: usize = 8;
