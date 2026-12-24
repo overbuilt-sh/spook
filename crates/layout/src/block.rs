@@ -508,7 +508,9 @@ impl Layout<'_> {
                 contents.groups.move_down(inset.top);
                 std::mem::take(&mut contents.groups)
             },
-            grows: proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+            // The height of a table is only the least it has.
+            grows: matches!(node.content, BoxContent::Table(_))
+                || proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
             limit: (space.exact_height.is_none() && max_height.is_finite())
                 .then_some(max_height.max(min_height) + vertical),
             solid: style.overflow_x.is_user_scrollable()
@@ -528,7 +530,9 @@ impl Layout<'_> {
                         | BoxContent::Inlines(_)
                         | BoxContent::Flex(_)
                         | BoxContent::Grid(_)
-                ),
+                        | BoxContent::Table(_)
+                )
+                && !(style.table.collapse && matches!(node.content, BoxContent::Table(_))),
             columns: contents.columns.take().map(|mut strips| {
                 strips.origin = [inset.left, inset.top];
                 strips

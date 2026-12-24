@@ -1479,3 +1479,58 @@ fn lines_that_fit_nowhere_do_not_stay_together() {
     let html = "<div id=c><div id=g><div></div><div id=t><i></i><i></i></div></div></div>";
     assert_eq!(boxes(css, html, "t"), [[25.0, 10.0, 25.0, 90.0], [75.0, 0.0, 25.0, 60.0]]);
 }
+
+#[test]
+fn tables_repeat_their_borders() {
+    let css = "body{margin:0} #a{box-decoration-break:clone;border:10px solid;border-spacing:0;width:100px} td{padding:0}
+        #t{height:120px;border:5px solid}";
+    let html = "<table id=a><tr><td><div id=t></div></table>";
+    assert_eq!(paged(css, html, "a"), [[[0.0, 0.0, 100.0, 100.0]], [[0.0, 0.0, 100.0, 70.0]]]);
+    let pieces = [[[10.0, 10.0, 80.0, 80.0]], [[10.0, 10.0, 80.0, 50.0]]];
+    assert_eq!(paged(css, html, "t"), pieces);
+    // A height is only the least that it has.
+    assert_eq!(paged(&format!("{css} #a{{height:150px}}"), html, "t"), pieces);
+}
+
+#[test]
+fn forced_breaks_end_what_stays_together() {
+    let css = "body{margin:0} i,b{display:block;height:40px} #t{break-inside:avoid} b{break-before:page}";
+    let pages = paged(css, "<i></i><div id=t><i></i><b></b></div>", "t");
+    assert_eq!(pages, [[[0.0, 40.0, 200.0, 60.0]], [[0.0, 0.0, 200.0, 40.0]]]);
+    // A row that ends with the page is on it.
+    let css = "body{margin:0} table{border-spacing:0} td{padding:0;height:100px} #t{break-before:page}";
+    let pages = paged(css, "<table><tr><td><tr id=t><td></table>", "t");
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+    // Floats can ask for a page as well.
+    let css =
+        "body{margin:0} i{display:block;height:40px} #t{float:left;break-before:page;width:9px;height:9px}";
+    assert_eq!(paged(css, "<i></i><div id=t></div>", "t"), [vec![], vec![[0.0, 0.0, 9.0, 9.0]]]);
+}
+
+#[test]
+fn nothing_makes_no_pages() {
+    let css = "body{margin:0} i{display:block;height:50px;margin-bottom:200px}";
+    assert_eq!(paged(css, "<i></i><div id=t></div>", "t").len(), 1);
+    let next = paged(css, "<i></i><div></div><div id=t>x</div>", "t");
+    assert_eq!(next.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+    // A margin that sticks out of a box does not make that any smaller.
+    let css =
+        "#c{columns:2;column-fill:auto;height:100px} i,b{display:block;height:50px} b{margin-bottom:10px}";
+    let html = "<div id=c><i></i><div id=t><b></b><div></div></div></div>";
+    assert_eq!(boxes(css, html, "t").iter().map(|[.., height]| *height).collect::<Vec<_>>(), [50.0]);
+    // What is clipped does not need any either.
+    let css = "#a{position:absolute;overflow:clip;width:9px;height:9px} #t{position:absolute;height:350px}";
+    assert_eq!(paged(css, "x<div id=a><div id=t></div></div>", "t").len(), 1);
+}
+
+#[test]
+fn floats_after_a_line_go_to_the_next_page() {
+    let css =
+        "body{margin:0;font-size:10px;line-height:20px} div{float:left;clear:left;width:50px;height:45px}
+        .a{break-inside:avoid} .b{break-before:page}";
+    let expected = [vec![[0.0, 20.0, 50.0, 45.0]], vec![[0.0, 0.0, 50.0, 45.0], [0.0, 45.0, 50.0, 45.0]]];
+    for class in ["a", "b"] {
+        let html = format!("<br><div id=t></div><div id=t class={class}></div><div id=t></div>");
+        assert_eq!(paged(css, &html, "t"), expected, "{class}");
+    }
+}
