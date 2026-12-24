@@ -8,10 +8,15 @@ use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
 use std::rc::Weak;
 
+mod types;
+pub use types::TYPE_SET;
+
 const ACTIVE: &str = "activeViewTransition";
 
 struct Transition {
     window: Weak<Window>,
+    types: Value,
+    root: Value,
     ready: Value,
     updated: Value,
     finished: Value,
@@ -21,6 +26,8 @@ struct Transition {
 impl State for Transition {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.ready);
+        tracer.value(self.types);
+        tracer.value(self.root);
         tracer.value(self.updated);
         tracer.value(self.finished);
     }
@@ -43,6 +50,7 @@ impl Transition {
             && active(&window) == Some(object)
         {
             window.platform.cache.borrow_mut().retain(|(name, _)| *name != ACTIVE);
+            types::deactivate(cx, self.types);
             window.view.end_transition();
         }
     }
@@ -107,10 +115,21 @@ pub fn visibility_changed(cx: &mut Cx) {
 
 fn start(cx: &mut Cx) -> JsResult {
     let document = cx.this_node()?;
+    let mut names = Vec::new();
     let callback = if cx.vm.is_function(cx.arg(0)) {
         cx.arg(0)
     } else {
         let options = cx.dict(0)?;
+        if let Some(types) = cx.member(options, "types")?.filter(|v| !v.is_nullish()) {
+            let values = cx.vm.values_of(types)?;
+            cx.hold(&values);
+            for value in values {
+                let name = cx.text(value)?;
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
         cx.member(options, "update")?.unwrap_or(Value::Undefined)
     };
     if callback != Value::Undefined && !cx.vm.is_function(callback) {
@@ -119,12 +138,19 @@ fn start(cx: &mut Cx) -> JsResult {
     let Some(window) = cx.world.window_for(document).filter(|w| w.document.get() == document) else {
         return cx.throw("InvalidStateError", "This document has no window");
     };
+    let root = {
+        let tree = cx.world.document.borrow();
+        tree.children(document).find(|id| tree.element(*id).is_some())
+    };
+    let Some(root) = root else { return cx.throw("InvalidStateError", "This document has no root") };
     if let Some(old) = active(&window)
         && let Some(state) = cx.state_of::<Transition>(old)
     {
         state.skip(cx, old, "AbortError");
     }
     let transition = Transition {
+        root: cx.wrap(root)?,
+        types: types::create(cx, root, names)?,
         window: std::rc::Rc::downgrade(&window),
         ready: new_promise(cx),
         updated: new_promise(cx),
@@ -180,6 +206,8 @@ pub const MEMBERS: &[Member] = &[
 ];
 
 pub const VIEW_TRANSITION: Interface = interface("ViewTransition").members(&[
+    Get("types", |cx| Ok(cx.state::<Transition>()?.types)),
+    Get("transitionRoot", |cx| Ok(cx.state::<Transition>()?.root)),
     Get("ready", |cx| Ok(cx.state::<Transition>()?.ready)),
     Get("updateCallbackDone", |cx| Ok(cx.state::<Transition>()?.updated)),
     Get("finished", |cx| Ok(cx.state::<Transition>()?.finished)),

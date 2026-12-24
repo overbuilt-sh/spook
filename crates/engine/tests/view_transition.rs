@@ -13,6 +13,24 @@ fn run(source: &str) -> String {
 }
 
 #[test]
+fn active_view_transition_types() {
+    let result = run("const root = document.documentElement;
+        const t = document.startViewTransition({types: ['a', 'a', 'none']});
+        log.push(root.matches(':active-view-transition'), t.types.size, [...t.types].join(':'));
+        log.push(root.matches(':active-view-transition-type(b, a)'));
+        t.types.delete('a');
+        log.push(root.matches(':active-view-transition-type(*)'));
+        t.types.add('b');
+        log.push(root.matches(':active-view-transition-type(b)'));
+        t.ready.then(() => t.skipTransition());
+        t.finished.then(() => {
+            t.types.add('c');
+            log.push(root.matches(':active-view-transition'), 'done')
+        })");
+    assert_eq!(result, "true,2,a:none,true,false,true,false,done");
+}
+
+#[test]
 fn view_transition_promises() {
     let result = run("const t = document.startViewTransition(() => {
             log.push('update'); document.documentElement.style.background = 'blue'

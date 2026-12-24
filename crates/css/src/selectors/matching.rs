@@ -453,6 +453,14 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
     match pseudo {
         PseudoClass::Never | PseudoClass::Host(_) | PseudoClass::HostContext(_) => false,
         PseudoClass::State(state) => matches_state(*state, document, id, element),
+        PseudoClass::ViewTypes(wanted) => {
+            let types = element.extra.as_ref().and_then(|extra| extra.view_types.as_ref());
+            types.is_some_and(|types| match wanted {
+                None => true,
+                Some(list) if list.is_empty() => !types.is_empty(),
+                Some(list) => list.iter().any(|name| types.contains(name)),
+            }) && is_root(document, id)
+        }
         PseudoClass::Dir(rtl) => {
             document.facts(id).map_or_else(|| document.is_rtl(id), |facts| facts.rtl) == *rtl
         }
