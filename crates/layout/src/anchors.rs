@@ -368,19 +368,32 @@ impl Anchors {
         moved
     }
 
+    /// How far an anchor had moved when a box was laid out in this round.
+    fn known_way(&self, of: (NodeId, bool), anchor: NodeId) -> [f32; 2] {
+        let remembered = self.remembered.borrow();
+        let known =
+            remembered.get(&of).and_then(|known| known.moved.iter().find(|(node, _)| *node == anchor));
+        known.map_or([0.0; 2], |(_, moved)| *moved)
+    }
+
     /// The same as it is now.
     fn moved_now(&self, anchor: &Anchor, asking: &Asking, outside: usize) -> [f32; 2] {
         let Some(scrolls) = asking.scrolls else { return [0.0; 2] };
         let inside = anchor.around.scrollers.iter().filter(|(depth, ..)| *depth >= outside);
-        let [mut x, mut y] = inside.fold([0.0; 2], |[x, y], (_, node, _)| {
+        let [mut x, mut y] = inside.fold([0.0; 2], |[x, y], (_, node, axes)| {
             let [across, down] = (scrolls.offset)(*node);
-            [x - across, y - down]
+            [if axes[0] { x - across } else { x }, if axes[1] { y - down } else { y }]
         });
         if asking.containing.is_none() {
             let page = f32::from(asking.is_pinned) - f32::from(anchor.around.is_pinned);
             (x, y) = (x - page * scrolls.page[0], y - page * scrolls.page[1]);
         }
         [x, y]
+    }
+
+    /// Whether an anchor stays where it is when the page scrolls.
+    fn is_pinned(&self, node: NodeId) -> bool {
+        self.found.borrow().iter().any(|anchor| anchor.node == node && anchor.around.is_pinned)
     }
 
     /// Whether two anchors scroll with the same box in an axis.
@@ -439,7 +452,7 @@ impl Anchors {
 impl Layout<'_> {
     /// Gives everything on a page its place.
     pub fn settle_all(&self, root: &mut Fragment, mut around: Surroundings) {
-        around.reach([root.rect.x + root.rect.width, root.rect.y + root.rect.height]);
+        around.reach(root.rect);
         for round in 0..=MAX_ROUNDS {
             self.anchors.is_awaited.set(false);
             self.anchors.is_last.set(round == MAX_ROUNDS);
@@ -672,18 +685,31 @@ impl Layout<'_> {
         let mut style = ComputedStyle::clone(upright);
         let mut containing = *containing;
         let mut block = asking.area;
-        // The page is just as wide and high as what is on it.
-        if containing.node.is_none() && upright.position == Position::Absolute {
-            containing.scrolls = [true; 2];
+        if containing.node.is_none() {
+            let (area, page) = (containing.area, containing.reach);
+            containing.scrolls = match upright.position {
+                // The page is just as wide and high as what is on it.
+                Position::Absolute => [true; 2],
+                // This only gets to the rest of the page with its anchor.
+                _ if default.is_some_and(|(anchor, _)| self.anchors.is_pinned(anchor)) => [false; 2],
+                _ => [
+                    page.x < area.x || page.x + page.width > area.x + area.width,
+                    page.y < area.y || page.y + page.height > area.y + area.height,
+                ],
+            };
         }
-        if default.is_some() && containing.scrolls.contains(&true) {
+        if default.is_some()
+            && containing.scrolls.contains(&true)
+            && (containing.node.is_some() || upright.position == Position::Absolute)
+        {
             // All that can be scrolled to is there for it.
-            containing.area.width = containing.area.width.max(containing.reach[0] - containing.area.x);
-            containing.area.height = containing.area.height.max(containing.reach[1] - containing.area.y);
+            containing.area = union(containing.area, containing.reach);
             block = frame.to_page(containing.area);
         }
         let mut follows = [false; 2];
-        let mut hold = Hold { limits: Some(containing.area), ..Hold::default() };
+        // Outside of a grid area it can still be in the grid.
+        let limits = if containing.node.is_some() { containing.reach } else { containing.area };
+        let mut hold = Hold { limits: Some(union(containing.area, limits)), ..Hold::default() };
         let mut area = block;
         if let (Some(tracks), Some((_, anchor))) =
             (asking.style.area.map(|area| area.tracks(asking.around, asking.own)), default)
@@ -726,18 +752,25 @@ impl Layout<'_> {
         // The functions are about the containing block that all this leaves.
         let follow = Cell::new([false; 2]);
         style.resolve_anchors(|of, function| {
-            let (found, anchor) = match &function.name {
+            let (found, mut anchor) = match &function.name {
                 Some(name) => self.anchors.named(self.document, name, asking.tree, asking)?,
                 None => default?,
             };
             if let AnchorUse::Inset(side) = of
                 && matches!(function.ask, AnchorAsk::Place(_))
-                && let axis = usize::from(side % 2 == 0)
-                && default.is_some_and(|(default, _)| self.anchors.scroll_together(default, found, axis))
+                && let Some((default, _)) = default
             {
-                let mut axes = follow.get();
-                axes[axis] = true;
-                follow.set(axes);
+                let axis = usize::from(side % 2 == 0);
+                if self.anchors.scroll_together(default, found, axis) {
+                    let mut axes = follow.get();
+                    axes[axis] = true;
+                    follow.set(axes);
+                } else if let Some(key) = asking.key {
+                    // It does not go along with this one, so that has to be
+                    // where it is without any scrolling.
+                    let [x, y] = self.anchors.known_way(key, found);
+                    anchor = if axis == 0 { anchor.translate(-x, 0.0) } else { anchor.translate(0.0, -y) };
+                }
             }
             measure(of, function, asking, area, anchor)
         });
@@ -772,12 +805,9 @@ impl Layout<'_> {
             used.push(anchor);
         }
         let around = [area.width, area.height];
-        let moved = default.zip(asking.key).map_or([0.0; 2], |((anchor, _), key)| {
-            let remembered = self.anchors.remembered.borrow();
-            let known =
-                remembered.get(&key).and_then(|known| known.moved.iter().find(|(node, _)| *node == anchor));
-            known.map_or([0.0; 2], |(_, moved)| *moved)
-        });
+        let moved = default
+            .zip(asking.key)
+            .map_or([0.0; 2], |((anchor, _), key)| self.anchors.known_way(key, anchor));
         let room = Room::new(&style, area, frame.to_page(fragment.rect), self.shift(asking, follows, moved));
         let has_tries = asking.style.tries.is_some();
         let room_left = has_tries.then_some(room.left);
@@ -785,6 +815,12 @@ impl Layout<'_> {
             Some(Anchored { anchor, axes: follows, moved, style, around, room: room_left });
         (fragment, room)
     }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (right, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+    Rect { x, y, width: right - x, height: bottom - y }
 }
 
 /// More options than this are not tried.

@@ -320,7 +320,9 @@ impl Tree {
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
-        if fragment.is_box() && style.display != Display::Inline {
+        // Blocks around lines that no element makes contain nothing.
+        let is_anonymous = fragment.node.is_none() && style.display == Display::Block;
+        if fragment.is_box() && style.display != Display::Inline && !is_anonymous {
             let padding = |length: &LengthPercentage| length.resolve(around.content.width);
             let Edges { top, right, bottom, left } = style.padding.map(padding);
             around.fills = scroller;
@@ -542,7 +544,7 @@ impl Tree {
                     Kind::Scroller(_) => continue,
                     Kind::Sticky(sticky) => self.stuck(sticky, mover.around, page, &shifts),
                     Kind::Anchored(anchor, axes, moved) => {
-                        self.along((*anchor, *axes, *moved), mover.around, page, &shifts)
+                        self.along((*anchor, *axes, *moved), mover, page, &shifts)
                     }
                 };
                 is_same &= shifts[index] == shift;
@@ -568,11 +570,32 @@ impl Tree {
         [has_moved, rooms.any(|(room, shift)| !has_room(room, shift))]
     }
 
+    /// Whether something moves when the page scrolls, by itself or because it
+    /// stays next to something that does.
+    pub fn follows_page(&self, link: Link) -> bool {
+        let mut link = link;
+        for _ in 0..=MAX_CHAIN {
+            if !link.is_pinned {
+                return true;
+            }
+            let mut around =
+                std::iter::successors(link.mover, |index| self.movers[*index as usize].around.mover);
+            let anchor = around.find_map(|index| match &self.movers[index as usize].kind {
+                Kind::Anchored(anchor, ..) => Some(*anchor),
+                _ => None,
+            });
+            let known = self.anchors.iter().find(|(node, _)| Some(*node) == anchor);
+            let Some((_, Some(next))) = known else { return false };
+            link = *next;
+        }
+        false
+    }
+
     /// How far a box moves to stay next to its anchor.
     fn along(
         &self,
         (anchor, axes, moved): (NodeId, [bool; 2], [f32; 2]),
-        own: Link,
+        own: &Mover,
         page: [f32; 2],
         shifts: &[[f32; 2]],
     ) -> [f32; 2] {
@@ -582,8 +605,13 @@ impl Tree {
             let [x, y] = self.total(link, false, |index| shifts[index as usize]);
             if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }
         };
-        let (anchor, own) = (on_window(*anchor), on_window(own));
-        [0, 1].map(|axis| if axes[axis] { anchor[axis] - own[axis] - moved[axis] } else { 0.0 })
+        let (anchor, around) = (on_window(*anchor), on_window(own.around));
+        let [x, y] = [anchor[0] - around[0], anchor[1] - around[1]];
+        // Its own way is one that transforms still change.
+        let [a, b, c, d] = own.linear;
+        let area = a * d - b * c;
+        let way = if area == 0.0 { [x, y] } else { [(d * x - c * y) / area, (a * y - b * x) / area] };
+        [0, 1].map(|axis| if axes[axis] { way[axis] - moved[axis] } else { 0.0 })
     }
 
     /// The innermost box from `mover` outwards that the user can still scroll

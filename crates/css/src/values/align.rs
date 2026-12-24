@@ -97,6 +97,7 @@ impl Alignment {
             }
         }
         let anchor = [("anchor-center", Place::AnchorCenter)];
+        let normal = [("normal", Place::Normal)];
         let safe = keyword(cursor, &[("safe", true), ("unsafe", false)]);
         cursor.skip_whitespace();
         let positions = if kind.content { &POSITIONS[..7] } else { &POSITIONS[..] };
@@ -104,6 +105,7 @@ impl Alignment {
         let mut place = keyword(cursor, positions).or_else(|| side(cursor));
         if !kind.content {
             place = place.or_else(|| keyword(cursor, &anchor));
+            place = place.or_else(|| keyword(cursor, &normal).filter(|_| safe.is_some()));
         }
         let place = place?;
         Some(Self { place, safe, legacy: false })

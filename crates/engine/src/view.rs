@@ -1948,7 +1948,7 @@ impl View {
         loop {
             let scroller = laid.movers.scroller_around(next);
             let target = scroller.and_then(|index| laid.movers.movers[index as usize].node);
-            if scroller.is_none() && link.is_pinned {
+            if scroller.is_none() && !laid.movers.follows_page(link) {
                 return;
             }
             let (port, style) = match target {

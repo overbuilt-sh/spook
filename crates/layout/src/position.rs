@@ -62,8 +62,8 @@ pub struct Containing {
     pub area: Rect,
     /// How text runs in it, on the page.
     pub flow: Flow,
-    /// Where the content ends that it scrolls to.
-    pub reach: [f32; 2],
+    /// All that it scrolls to, if anything asked for that.
+    pub reach: Rect,
     /// Whether lines in it start on the right, and blocks at the bottom.
     ends: [bool; 2],
     /// Whether it scrolls to what is after its end.
@@ -94,8 +94,8 @@ impl Surroundings {
             node: None,
             area: window,
             flow,
-            reach: [0.0; 2],
-            ends: [false; 2],
+            reach: window,
+            ends: [flow.rtl, false],
             scrolls: [false; 2],
             writing,
             is_known: true,
@@ -123,9 +123,10 @@ impl Surroundings {
     }
 
     /// Notes how far the page goes for boxes that are not in any other.
-    pub fn reach(&mut self, end: [f32; 2]) {
-        self.absolute.reach = end;
-        self.window.reach = end;
+    pub fn reach(&mut self, page: Rect) {
+        for containing in [&mut self.absolute, &mut self.fixed, &mut self.window] {
+            containing.reach = page;
+        }
     }
 
     pub fn frame(&self) -> Option<Frame> {
@@ -134,7 +135,7 @@ impl Surroundings {
 
     /// Makes a box the containing block. `is_same` is whether its own writing
     /// mode is the one here.
-    fn contain(&mut self, (area, reach): (Rect, [f32; 2]), fragment: &Fragment, is_same: bool) {
+    fn contain(&mut self, (area, reach): (Rect, Rect), fragment: &Fragment, is_same: bool) {
         let style = &fragment.style;
         let (ends, writing) = match is_same {
             true => ([style.rtl, false], self.writing),
@@ -155,8 +156,10 @@ impl Surroundings {
         let from = self.writing;
         let is_across = from.is_vertical() != writing.is_vertical();
         let turned = |mut containing: Containing| {
-            let area = containing.area.translate(-corner.x, -corner.y);
-            containing.area = area.turned([corner.width, corner.height], from, writing);
+            for area in [&mut containing.area, &mut containing.reach] {
+                let own = area.translate(-corner.x, -corner.y);
+                *area = own.turned([corner.width, corner.height], from, writing);
+            }
             containing.ends = turn_ends(containing.ends, from, writing);
             if is_across {
                 containing.scrolls.reverse();
@@ -192,20 +195,34 @@ impl Default for Reach {
     }
 }
 
-/// Where the blocks in a box end that it scrolls to, before anything moves them.
-fn flow_end(fragment: &Fragment) -> f32 {
+/// All that a box scrolls to, before anything moves what is in it. This leaves
+/// out what is positioned.
+fn reach(fragment: &Fragment, area: Rect, [x, y]: [f32; 2]) -> Rect {
     let (width, style) = (fragment.rect.width, &fragment.style);
-    let end = |child: &Fragment| {
-        let [moved, _] = relative_offset(&child.style, width, None, style.rtl);
-        let margin =
-            if child.is_box() { child.style.margin.right.resolve(width).unwrap_or(0.0) } else { 0.0 };
-        child.rect.x + child.rect.width + margin - moved
-    };
-    let in_flow = |child: &&Fragment| {
-        !child.style.position.leaves_flow() && !matches!(child.content, FragmentContent::OutOfFlow(_))
-    };
-    let last = fragment.children.iter().filter(in_flow).map(end).fold(0.0, f32::max);
-    last + style.padding.right.resolve(width)
+    let padding = style.padding.map(|side| side.resolve(width));
+    let mut all = [area.x, area.y, area.x + area.width, area.y + area.height];
+    for child in &fragment.children {
+        if child.style.position.leaves_flow() || matches!(child.content, FragmentContent::OutOfFlow(_)) {
+            continue;
+        }
+        let rect = child.rect.translate(x, y);
+        let margin = match child.is_box() {
+            true => child.style.margin.map(|side| side.resolve(width).unwrap_or(0.0)),
+            false => Edges::all(0.0),
+        };
+        let [right, down] = relative_offset(&child.style, width, None, style.rtl);
+        all[0] = all[0].min(rect.x - right - margin.left - padding.left);
+        all[1] = all[1].min(rect.y - down - margin.top - padding.top);
+        all[2] = all[2].max(rect.x + rect.width - right + margin.right + padding.right);
+        all[3] = all[3].max(rect.y + rect.height - down + margin.bottom + padding.bottom);
+    }
+    // Nobody can scroll to what is before the start.
+    let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
+    let is_reversed = is_flex && style.flex.reverse;
+    let ends = [style.rtl != (is_reversed && !style.flex.column), is_reversed && style.flex.column];
+    let [left, right] = if ends[0] { [all[0], area.x + area.width] } else { [area.x, all[2]] };
+    let [top, bottom] = if ends[1] { [all[1], area.y + area.height] } else { [area.y, all[3]] };
+    Rect { x: left, y: top, width: right - left, height: bottom - top }
 }
 
 /// How far down the page anything in a fragment goes, whose parent is at `x`,
@@ -318,11 +335,8 @@ impl Layout<'_> {
         }
         if fragment.is_box() && fragment.style.contains_absolute() {
             let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
-            let end = fragment.scrolling.as_ref().map_or([0.0; 2], |scrolling| scrolling.end);
-            let mut reach = [rect.x + end[0], rect.y + end[1]];
-            if self.anchors.is_known() && fragment.scrolling.is_some() {
-                reach[0] = reach[0].max(rect.x + flow_end(fragment));
-            }
+            let is_asked = self.anchors.is_known() && fragment.scrolling.is_some();
+            let reach = if is_asked { reach(fragment, area, [rect.x, rect.y]) } else { area };
             around.contain((area, reach), fragment, fragment.style.writing == around.writing);
         }
         let mut corner = [rect.x, rect.y];
@@ -459,9 +473,11 @@ impl Layout<'_> {
             let part = hold.parts[axis].filter(|_| is_usual);
             let is_centered = aligned.how.place == Place::AnchorCenter || is_usual && hold.is_centered[axis];
             let center = hold.centers.filter(|_| is_centered).map(|centers| centers[axis]);
-            let is_unsafe = part.map_or(aligned.how.safe == Some(false), |(_, is_unsafe)| is_unsafe);
+            let is_unsafe = aligned.how.safe == Some(false) || part.is_some_and(|(_, is_unsafe)| is_unsafe);
             (part.map(|(part, _)| part).or_else(|| aligned.part()), is_unsafe, center)
         };
+        // What an area says is safe in all of the containing block.
+        let is_strict = |aligned: &Aligned| aligned.how.safe == Some(true) && !is_usual(aligned.how.place);
         let limits = |axis: usize| {
             let limits = hold.limits.unwrap_or(containing);
             if axis == 0 { [limits.x, limits.x + limits.width] } else { [limits.y, limits.y + limits.height] }
@@ -480,10 +496,10 @@ impl Layout<'_> {
             reverse: ends[0],
             part,
             is_unsafe,
-            is_safe: across.how.safe == Some(true),
+            is_safe: is_strict(&across),
             center,
             limits: limits(0),
-            scrolls: containing_block.scrolls[0],
+            scrolls: containing_block.scrolls[0] && across.how.safe != Some(true),
         };
         let (part, is_unsafe, center) = held(1, &down);
         let y = Line {
@@ -499,10 +515,10 @@ impl Layout<'_> {
             reverse: ends[1],
             part,
             is_unsafe,
-            is_safe: down.how.safe == Some(true),
+            is_safe: is_strict(&down),
             center,
             limits: limits(1),
-            scrolls: containing_block.scrolls[1],
+            scrolls: containing_block.scrolls[1] && down.how.safe != Some(true),
         };
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment

@@ -2065,12 +2065,17 @@ fn display(mut cursor: Cursor) -> Option<Value> {
             _ => return None,
         }
     }
+    // What goes on outside of the box comes first, but nobody has to know.
+    let is_outside = |word: &String| matches!(word.as_str(), "block" | "inline");
+    if words.len() == 2 && is_outside(&words[1]) {
+        words.swap(0, 1);
+    }
     Some(Value::Display(match words.join(" ").as_str() {
         "-webkit-box" => return Some(Value::LegacyBox { inline: false }),
         "-webkit-inline-box" => return Some(Value::LegacyBox { inline: true }),
         "none" => Display::None,
         "contents" => Display::Contents,
-        "inline" => Display::Inline,
+        "inline" | "inline flow" => Display::Inline,
         "flex" | "block flex" => Display::Flex,
         "inline-flex" | "inline flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
@@ -2078,11 +2083,11 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "inline-block" | "inline flow-root" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "flow-root" | "block flow-root" => Display::FlowRoot,
-        "block" | "block flow" => Display::Block,
+        "block" | "flow" | "block flow" => Display::Block,
         "table" | "block table" => Display::Table,
         "inline-table" | "inline table" => Display::InlineTable,
-        "math" | "inline math" | "math inline" => Display::InlineMath,
-        "block math" | "math block" => Display::Math,
+        "math" | "inline math" => Display::InlineMath,
+        "block math" => Display::Math,
         "table-row-group" => Display::RowGroup,
         "table-header-group" => Display::HeaderGroup,
         "table-footer-group" => Display::FooterGroup,
