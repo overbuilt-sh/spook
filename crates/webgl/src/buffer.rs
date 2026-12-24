@@ -25,10 +25,14 @@ impl Context {
         if self.buffers.objects.len() >= 4096 {
             return Err(Error::OutOfMemory);
         }
-        let id = Buffer(
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .map_err(|_| Error::OutOfMemory)?,
-        );
+        let mut next = NEXT.load(Ordering::Relaxed);
+        let id = loop {
+            let after = next.checked_add(1).ok_or(Error::OutOfMemory)?;
+            match NEXT.compare_exchange_weak(next, after, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(id) => break Buffer(id),
+                Err(actual) => next = actual,
+            }
+        };
         self.buffers.objects.insert(id, (None, self.color.budget.allocate(0)?));
         Ok(id)
     }
