@@ -61,6 +61,7 @@ pub mod structured_clone;
 pub mod tabs;
 pub mod timers;
 pub mod trusted_types;
+mod undo;
 pub mod user_activation;
 pub mod validity;
 pub mod websocket;

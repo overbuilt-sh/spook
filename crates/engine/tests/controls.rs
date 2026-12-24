@@ -462,3 +462,69 @@ fn styles_say_what_controls_look_like() {
     assert_eq!(computed("base-select"), "button");
     assert_eq!(computed("none"), "none");
 }
+
+fn press_with(page: &mut Page, name: &str, modifiers: Modifiers) {
+    page.key_pressed(&Key { key: name.into(), modifiers, ..Key::default() });
+}
+
+/// What undoes, here.
+const COMMAND: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers { meta: true, ..NONE }
+} else {
+    Modifiers { control: true, ..NONE }
+};
+
+#[test]
+fn what_was_typed_can_be_undone() {
+    let mut page = page("<input id=i value=x><textarea id=t></textarea>");
+    let kinds = "kinds = []; i.addEventListener('beforeinput', e => kinds.push(e.inputType))";
+    page.evaluate(&format!("{kinds}; i.focus(); i.select()")).unwrap();
+    ["a", "b", "Backspace"].iter().for_each(|key| press(&mut page, key));
+    assert_eq!(page.evaluate("i.value").unwrap(), "a");
+    let value = |page: &mut Page| page.evaluate("i.value + i.selectionStart + i.selectionEnd").unwrap();
+    press_with(&mut page, "z", COMMAND);
+    assert_eq!(value(&mut page), "ab22");
+    press_with(&mut page, "z", COMMAND);
+    assert_eq!(value(&mut page), "x01");
+    press_with(&mut page, "z", COMMAND);
+    assert_eq!(value(&mut page), "x01");
+    press_with(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
+    assert_eq!(value(&mut page), "ab22");
+    assert_eq!(page.evaluate("document.execCommand('redo') + i.value").unwrap(), "truea");
+    assert_eq!(
+        page.evaluate("kinds.slice(3) + ''").unwrap(),
+        "historyUndo,historyUndo,historyRedo,historyRedo"
+    );
+    // Scripts have the last word.
+    page.evaluate("i.value = 'new'").unwrap();
+    press_with(&mut page, "z", COMMAND);
+    assert_eq!(page.evaluate("i.value").unwrap(), "new");
+}
+
+#[test]
+fn carets_go_along_the_lines_that_are_seen() {
+    let mut page = page(
+        "<style>textarea{display:block;width:60px;height:90px;border:0;padding:0;font:10px/10px monospace}</style>\
+         <textarea id=t></textarea>",
+    );
+    // The first line goes on in the next one, and one is empty.
+    page.evaluate("t.value = 'aaaa bbbb cccc\\n\\ndd'; t.focus(); t.setSelectionRange(3, 3)").unwrap();
+    let mut after = |key: &str| {
+        press(&mut page, key);
+        page.evaluate("t.selectionStart").unwrap()
+    };
+    assert_eq!(after("ArrowDown"), "8");
+    assert_eq!(after("ArrowDown"), "13");
+    assert_eq!(after("ArrowDown"), "15");
+    // It remembers where it was.
+    assert_eq!(after("ArrowDown"), "18");
+    assert_eq!(after("ArrowUp"), "15");
+    assert_eq!(after("ArrowUp"), "13");
+    assert_eq!(after("Home"), "10");
+    assert_eq!(after("End"), "14");
+    page.click(30.0, 35.0);
+    assert_eq!(page.evaluate("t.selectionStart").unwrap(), "15");
+    // Three clicks take a line, not everything.
+    (0..3).for_each(|_| _ = page.click(5.0, 45.0));
+    assert_eq!(page.evaluate("[t.selectionStart, t.selectionEnd] + ''").unwrap(), "16,18");
+}

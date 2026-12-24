@@ -6,10 +6,12 @@ use crate::laid::around;
 use crate::scroll::Tree;
 use crate::selecting::ends;
 use spook_accessibility::{Shown, Way};
+use spook_bindings::Row;
 use spook_css::{ComputedStyle, LineHeight, TextAlign};
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, FragmentContent, control_text, end_room, shown_offset, value_offset};
 use spook_text::{FontUnit, Fonts, TextShaper};
+use std::ops::Range;
 
 /// `[x, y, width, height]` from the corner of the control's border box.
 type Area = [f32; 4];
@@ -45,6 +47,16 @@ struct Control<'a> {
     runs: Vec<Run<'a>>,
     /// What something else has of the end.
     room: f32,
+}
+
+/// A line as it is seen.
+struct Line {
+    start: usize,
+    end: usize,
+    y: f32,
+    height: f32,
+    /// Which runs are on it, or none if it is empty.
+    runs: Range<usize>,
 }
 
 impl<'a> Control<'a> {
@@ -143,16 +155,51 @@ impl<'a> Control<'a> {
 
     /// The left and top of the caret at a place in the text, and its height.
     fn caret(&self, offset: usize) -> [f32; 3] {
-        let [left, top, ..] = self.inside();
-        let Some(run) = self.runs.iter().rev().find(|run| run.start <= offset) else {
-            return [left, top, self.line_height()];
-        };
-        if offset <= run.end {
+        if let Some(run) = self.runs.iter().rev().find(|run| (run.start..=run.end).contains(&offset)) {
             return [self.place(run, offset), run.y, run.height];
         }
-        // An empty line, some way below.
-        let lines = self.text[run.end..offset].matches('\n').count();
-        [left, run.y + lines as f32 * self.line_height(), run.height]
+        match self.lines().iter().rfind(|line| line.start <= offset) {
+            Some(line) => [self.start(), line.y, line.height],
+            None => [self.start(), self.inside()[1], self.line_height()],
+        }
+    }
+
+    /// All lines, also those without anything on them.
+    fn lines(&self) -> Vec<Line> {
+        let mut lines: Vec<Line> = Vec::with_capacity(self.runs.len());
+        let Some(first) = self.runs.first() else { return lines };
+        let step = self.line_height();
+        for (index, run) in self.runs.iter().enumerate() {
+            if let Some(line) = lines.last_mut().filter(|line| line.y == run.y && !line.runs.is_empty()) {
+                (line.start, line.end) = (line.start.min(run.start), line.end.max(run.end));
+                line.runs.end = index + 1;
+                continue;
+            }
+            // The break after a line is still a part of that.
+            let (from, mut y) = match lines.last() {
+                Some(line) => (line.end + 1, line.y + step),
+                None => (0, self.inside()[1] + (step - first.height) / 2.0),
+            };
+            let between = self.text.get(from..run.start).unwrap_or_default();
+            for (at, _) in between.match_indices('\n') {
+                let start = between[..at].rfind('\n').map_or(from, |before| from + before + 1);
+                lines.push(Line { start, end: start, y, height: first.height, runs: 0..0 });
+                y += step;
+            }
+            let (start, end, y, height) = (run.start, run.end, run.y, run.height);
+            lines.push(Line { start, end, y, height, runs: index..index + 1 });
+        }
+        lines
+    }
+
+    /// The place on a line that is nearest to one along it.
+    fn nearest(&self, line: &Line, x: f32) -> usize {
+        let runs = &self.runs[line.runs.clone()];
+        let Some(run) = runs.iter().rfind(|run| run.x <= x).or(runs.first()) else { return line.start };
+        let text = &self.text[run.start..run.end];
+        let distance = |at: usize| (self.place(run, run.start + at) - x).abs();
+        let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        run.start + places.min_by(|a, b| distance(*a).total_cmp(&distance(*b))).unwrap_or(0)
     }
 
     fn shift(&self, caret: usize) -> [f32; 2] {
@@ -248,15 +295,46 @@ pub fn offset_at(document: &Document, fragment: &Fragment, fonts: &Fonts, [x, y]
     let is_focused = document.interaction().focused == Some(node);
     let shift = if is_focused { control.shift(shown_offset(document, node, &value, end)) } else { [0.0; 2] };
     let (x, y) = (x + shift[0], y + shift[1]);
-    // The last line that starts above, and in it the last run that starts before.
-    let first = control.runs.first()?;
-    let line = control.runs.iter().map(|run| run.y).filter(|top| *top <= y).fold(first.y, f32::max);
-    let on_line = || control.runs.iter().filter(|run| run.y == line);
-    let run = on_line().rfind(|run| run.x <= x).or(on_line().next())?;
-    let text = &control.text[run.start..run.end];
-    let distance = |at: usize| (control.place(run, run.start + at) - x).abs();
-    let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
-    let nearest = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
-    let at = value_offset(document, node, &value, run.start + nearest);
+    let lines = control.lines();
+    let line = lines.iter().rfind(|line| line.y <= y).or(lines.first())?;
+    let at = value_offset(document, node, &value, control.nearest(line, x));
     Some(value.get(..at)?.encode_utf16().count() as u32)
+}
+
+/// Where a caret in the text of a control gets to, and how far along its line it
+/// wants to be. See `View::control_step`.
+pub fn step(
+    document: &Document,
+    fragment: &Fragment,
+    fonts: &Fonts,
+    at: u32,
+    to: Row,
+    along: Option<f32>,
+) -> Option<(u32, f32)> {
+    let node = fragment.node?;
+    let (value, ..) = selection(document, node)?;
+    let control = Control::new(document, fonts, fragment, node)?;
+    let from = shown_offset(document, node, &value, byte(&value, at));
+    let lines = control.lines();
+    let index = lines.iter().rposition(|line| line.start <= from)?;
+    let along = along.unwrap_or_else(|| control.caret(from)[0]);
+    // What is at the end of a line that goes on below would be seen there.
+    let within = |index: usize, at: usize| {
+        let goes_on = lines.get(index + 1).is_some_and(|next| next.start == lines[index].end);
+        if !goes_on || at < lines[index].end {
+            return at;
+        }
+        let line = &control.text[lines[index].start..at];
+        at - line.chars().next_back().map_or(0, char::len_utf8)
+    };
+    let found = match to {
+        Row::Start => lines[index].start,
+        Row::End => within(index, lines[index].end),
+        Row::Above if index == 0 => 0,
+        Row::Above => within(index - 1, control.nearest(&lines[index - 1], along)),
+        Row::Below if index + 1 == lines.len() => control.text.len(),
+        Row::Below => within(index + 1, control.nearest(&lines[index + 1], along)),
+    };
+    let found = value_offset(document, node, &value, found);
+    Some((value.get(..found)?.encode_utf16().count() as u32, along))
 }
