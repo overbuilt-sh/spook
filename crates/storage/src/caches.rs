@@ -1,22 +1,17 @@
 //! The caches of <https://w3c.github.io/ServiceWorker/#cache-objects>, without
 //! scripts.
-//!
-//! Every storage key has a file and a queue. One thread at a time does what is
-//! in the queue, in order, so nothing here needs to care about others.
 
-use crate::lock;
+use crate::keeper::{self, Keeper, Kept, Place};
 use crate::record::{self, Answer, Asked, List};
 use redb::{
     Database, Durability, Error, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
     WriteTransaction,
 };
-use spook_databases::{Name, file_name, key_of};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use spook_databases::Name;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use url::Url;
 
 /// The names of caches by their numbers, which grow.
@@ -36,9 +31,6 @@ const NUMBERS: TableDefinition<&str, u64> = TableDefinition::new("numbers");
 /// How long a part of a body is. With what the file adds, this fills pages of
 /// 64 KiB, while a long value would take up to twice its size.
 const PART: usize = 65_000;
-
-/// How long to wait for more to do before everything is saved and closed.
-const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Responses of others count for a multiple of this.
 const STEP: u64 = 4 << 20;
@@ -63,40 +55,13 @@ pub enum Refusal {
     Gone,
 }
 
-type Work = Box<dyn FnOnce(&mut Store) + Send>;
-
 /// The caches of everyone, by storage key.
-#[derive(Default)]
-pub struct Caches {
-    directory: Option<PathBuf>,
-    origins: Mutex<HashMap<String, Arc<Origin>>>,
-    /// Nobody can guess what this makes of anything.
-    secret: Arc<RandomState>,
-}
-
-/// The caches of one storage key.
-pub struct Origin {
-    /// None if they are only in memory.
-    path: Option<PathBuf>,
-    queue: Mutex<Queue>,
-    changed: Condvar,
-    store: Mutex<Store>,
-    charged: Arc<AtomicU64>,
-    is_clearing: AtomicBool,
-}
-
-#[derive(Default)]
-struct Queue {
-    work: VecDeque<Work>,
-    is_running: bool,
-    /// Whether someone waits until everything is saved.
-    is_urgent: bool,
-}
+pub type Caches = Keeper<Store>;
 
 /// A cache that a script has. It stays, even without a name, until this is
 /// dropped.
 pub struct Cache {
-    pub origin: Arc<Origin>,
+    pub origin: Arc<keeper::Origin<Store>>,
     pub id: u64,
 }
 
@@ -107,155 +72,9 @@ impl Drop for Cache {
     }
 }
 
-impl Caches {
-    pub fn new(directory: Option<PathBuf>) -> Self {
-        Self { directory, ..Self::default() }
-    }
-
-    pub fn origin(&self, key: &str) -> Arc<Origin> {
-        let mut origins = lock(&self.origins);
-        if let Some(origin) = origins.get(key) {
-            return origin.clone();
-        }
-        let path = self.directory.as_ref().zip(file_name(key)).map(|(directory, file)| directory.join(file));
-        let charged = Arc::<AtomicU64>::default();
-        let store = Store {
-            path: path.clone(),
-            disk: None,
-            is_dirty: false,
-            next: 1,
-            held: HashMap::new(),
-            doomed: HashSet::new(),
-            charged: charged.clone(),
-            secret: self.secret.clone(),
-        };
-        let origin = Arc::new(Origin {
-            path,
-            queue: Mutex::default(),
-            changed: Condvar::new(),
-            store: Mutex::new(store),
-            charged,
-            is_clearing: AtomicBool::new(false),
-        });
-        if origin.path.as_ref().is_some_and(|path| path.exists()) {
-            // How much there is counts for everything that is stored.
-            origin.run(|store| _ = store.open_file());
-        }
-        origins.insert(key.to_owned(), origin.clone());
-        origin
-    }
-
-    /// See [`crate::Stores::sizes`].
-    pub fn sizes(&self) -> BTreeMap<String, u64> {
-        let files = self.directory.as_ref().and_then(|directory| std::fs::read_dir(directory).ok());
-        let known = |file: std::fs::DirEntry| {
-            Some((key_of(file.file_name().to_str()?)?, file.metadata().ok()?.len()))
-        };
-        let mut sizes: BTreeMap<String, u64> =
-            files.into_iter().flatten().flatten().filter_map(known).collect();
-        for (key, origin) in lock(&self.origins).iter() {
-            if origin.is_clearing.load(Ordering::Acquire) {
-                sizes.remove(key);
-            } else if origin.path.is_none() {
-                sizes.insert(key.clone(), origin.charged());
-            }
-        }
-        sizes.retain(|_, size| *size > 0);
-        sizes
-    }
-
-    /// Waits until everything that is done so far would survive a crash.
-    pub fn finish(&self) {
-        let origins: Vec<_> = lock(&self.origins).values().cloned().collect();
-        origins.iter().for_each(|origin| origin.finish());
-    }
-}
-
-impl Origin {
-    /// Does something with the caches in another thread, after everything that
-    /// was asked for before.
-    pub fn run(self: &Arc<Self>, work: impl FnOnce(&mut Store) + Send + 'static) {
-        let mut queue = lock(&self.queue);
-        queue.work.push_back(Box::new(work));
-        if queue.is_running {
-            self.changed.notify_all();
-            return;
-        }
-        let own = self.clone();
-        let thread = std::thread::Builder::new().name("caches".to_owned());
-        queue.is_running = thread.spawn(move || own.work()).is_ok();
-        if !queue.is_running {
-            // Slow is better than never.
-            let work = std::mem::take(&mut queue.work);
-            drop(queue);
-            let mut store = lock(&self.store);
-            work.into_iter().for_each(|work| work(&mut store));
-            store.close();
-        }
-    }
-
-    fn work(&self) {
-        let mut store = lock(&self.store);
-        let mut queue = lock(&self.queue);
-        let mut last = Instant::now();
-        loop {
-            if let Some(work) = queue.work.pop_front() {
-                drop(queue);
-                // One that fails must not stop the others.
-                let work = std::panic::AssertUnwindSafe(|| work(&mut store));
-                _ = std::panic::catch_unwind(work);
-                queue = lock(&self.queue);
-                last = Instant::now();
-                continue;
-            }
-            let rest = PATIENCE.saturating_sub(last.elapsed());
-            if rest.is_zero() || queue.is_urgent {
-                drop(queue);
-                store.close();
-                queue = lock(&self.queue);
-                if queue.work.is_empty() {
-                    break;
-                }
-                continue;
-            }
-            queue = self.changed.wait_timeout(queue, rest).unwrap_or_else(PoisonError::into_inner).0;
-        }
-        // Whoever starts the next thread has to wait for the store.
-        queue.is_running = false;
-        queue.is_urgent = false;
-        self.changed.notify_all();
-    }
-
-    fn finish(&self) {
-        let mut queue = lock(&self.queue);
-        while queue.is_running {
-            queue.is_urgent = true;
-            self.changed.notify_all();
-            queue = self.changed.wait(queue).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    /// Removes everything. Caches that scripts still have are empty then and
-    /// take nothing any more.
-    pub fn clear(self: &Arc<Self>) {
-        self.is_clearing.store(true, Ordering::Release);
-        self.charged.store(0, Ordering::Release);
-        let own = self.clone();
-        self.run(move |store| {
-            store.remove();
-            own.is_clearing.store(false, Ordering::Release);
-        });
-    }
-
-    /// What [`Store::size`] was last.
-    pub fn charged(&self) -> u64 {
-        self.charged.load(Ordering::Acquire)
-    }
-}
-
 /// The file of a storage key, while it is open, and what scripts have of it.
 pub struct Store {
-    path: Option<PathBuf>,
+    place: Place,
     disk: Option<Arc<Database>>,
     is_dirty: bool,
     /// Numbers are never used again, not even after everything was cleared.
@@ -264,8 +83,6 @@ pub struct Store {
     held: HashMap<u64, usize>,
     /// Those of them that have no name any more.
     doomed: HashSet<u64>,
-    charged: Arc<AtomicU64>,
-    secret: Arc<RandomState>,
 }
 
 /// An address without its fragment, and that without its query.
@@ -366,7 +183,7 @@ impl Store {
         if let Some(disk) = &self.disk {
             return Ok(disk.clone());
         }
-        let disk = Arc::new(spook_databases::open_file(self.path.as_deref())?);
+        let disk = Arc::new(spook_databases::open_file(self.place.path.as_deref())?);
         let writes = disk.begin_write()?;
         let doomed: Vec<u64> = {
             // Nobody can read a table before it is there.
@@ -389,7 +206,7 @@ impl Store {
             }
         }
         let size = self.size()?;
-        self.charged.store(size, Ordering::Release);
+        self.place.charged.store(size, Ordering::Release);
         Ok(disk)
     }
 
@@ -424,7 +241,7 @@ impl Store {
         };
         writes.commit()?;
         (self.next, self.is_dirty) = (next, true);
-        self.charged.store(size, Ordering::Release);
+        self.place.charged.store(size, Ordering::Release);
         Ok(Ok(()))
     }
 
@@ -432,7 +249,7 @@ impl Store {
     /// nothing about how large the responses of others are.
     pub fn size(&mut self) -> Result<u64, Error> {
         // It is not worth a file.
-        if self.disk.is_none() && self.path.as_ref().is_none_or(|path| !path.exists()) {
+        if self.disk.is_none() && self.place.is_missing() {
             return Ok(0);
         }
         Ok(self.reads()?.open_table(NUMBERS)?.get("size")?.map_or(0, |size| size.value()))
@@ -440,7 +257,7 @@ impl Store {
 
     /// The caches in the order in which they were made.
     pub fn names(&mut self) -> Result<Vec<(u64, Name)>, Error> {
-        if self.disk.is_none() && self.path.as_ref().is_none_or(|path| !path.exists()) {
+        if self.disk.is_none() && self.place.is_missing() {
             return Ok(Vec::new());
         }
         let names = self.reads()?.open_table(NAMES)?;
@@ -584,7 +401,7 @@ impl Store {
                 return Ok(Err(Refusal::Twice));
             }
         }
-        let (secret, size) = (self.secret.clone(), self.size()?);
+        let (secret, size) = (self.place.secret.clone(), self.size()?);
         self.write(|writes, next| {
             let (mut more, mut less) = (0, 0);
             for (asked, answer) in items {
@@ -629,18 +446,40 @@ impl Store {
         Ok(!found.is_empty())
     }
 
-    /// Saves everything and closes the file, which goes away if it has nothing.
-    fn close(&mut self) {
-        if self.path.is_none() {
-            return;
+    fn remove_file(&self) {
+        if let Some(path) = &self.place.path
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("could not remove {}: {error}", path.display());
         }
-        let Some(disk) = self.disk.take() else { return };
-        if self.is_dirty
+    }
+}
+
+impl Kept for Store {
+    fn new(place: Place) -> Self {
+        Self { place, disk: None, is_dirty: false, next: 1, held: HashMap::new(), doomed: HashSet::new() }
+    }
+
+    fn open(&mut self) -> Result<(), Error> {
+        self.open_file().map(|_| ())
+    }
+
+    fn save(&mut self) {
+        if let Some(disk) = self.disk.as_ref().filter(|_| std::mem::take(&mut self.is_dirty))
             && let Err(error) = disk.begin_write().map_err(Error::from).and_then(|w| Ok(w.commit()?))
         {
             eprintln!("could not save caches: {error}");
         }
-        self.is_dirty = false;
+    }
+
+    /// The file goes away if it has nothing.
+    fn close(&mut self) {
+        self.save();
+        if self.place.path.is_none() {
+            return;
+        }
+        let Some(disk) = self.disk.take() else { return };
         let is_empty = |disk: &Database| {
             let reads = disk.begin_read()?;
             let (names, doomed) = (reads.open_table(NAMES)?, reads.open_table(DOOMED)?);
@@ -657,17 +496,8 @@ impl Store {
         self.held.clear();
         self.doomed.clear();
         self.is_dirty = false;
-        self.charged.store(0, Ordering::Release);
+        self.place.charged.store(0, Ordering::Release);
         self.remove_file();
-    }
-
-    fn remove_file(&self) {
-        if let Some(path) = &self.path
-            && let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", path.display());
-        }
     }
 }
 
@@ -697,6 +527,8 @@ fn charge(secret: &RandomState, asked: &Asked, answer: &Answer) -> u64 {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    type Origin = keeper::Origin<Store>;
 
     fn asked(url: &str) -> Asked {
         Asked { method: "GET".into(), url: url.into(), ..Asked::default() }

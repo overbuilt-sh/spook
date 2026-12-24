@@ -4,6 +4,7 @@ use super::{Object, Part, Stored, Text};
 use crate::cssom::geometry;
 use crate::dom::exception::{DomException, Limits};
 use crate::fetch::blob::Blob;
+use crate::files::Locator;
 use crate::html::canvas::Bitmap;
 use spook_crypto::Key;
 use spook_graphics::surface::Picture;
@@ -198,6 +199,12 @@ impl Writer {
                 self.0.push(15);
                 self.bytes(&key.to_bytes().unwrap_or_default());
             }
+            Object::File(file) => {
+                self.0.extend([16, file.is_directory.into()]);
+                self.bytes(file.key.as_bytes());
+                self.count(file.path.len());
+                file.path.iter().for_each(|name| self.bytes(name.as_bytes()));
+            }
             // These cannot be stored.
             Object::Shared(..) | Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
         }
@@ -323,6 +330,10 @@ impl<'a> Reader<'a> {
                 Object::Geometry(geometry::Stored::from_parts(interface, &numbers, is_flat)?)
             }
             15 => Object::Key(Key::from_bytes(self.bytes()?)?.into()),
+            16 => {
+                let is_directory = self.flag()?;
+                Object::File(Locator { is_directory, key: self.string()?, path: self.list(Self::string)? })
+            }
             _ => return None,
         })
     }

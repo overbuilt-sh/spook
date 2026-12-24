@@ -210,7 +210,7 @@ pub fn start(cx: &mut Cx, tx: &Rc<Tx>) {
     };
     // Everything that a site stores has the same limit.
     let window = cx.world.window_of(tx.realm);
-    let others = window.storage_key().map_or(0, |key| window.view.stores().caches.origin(&key).charged());
+    let others = window.storage_key().map_or(0, |key| window.view.stores().beside_databases(&key));
     let result = held.origin.transaction(&held.name, schema).and_then(|data| {
         let size =
             if tx.mode == Mode::ReadOnly { 0 } else { others + data.size().map_err(|e| e.to_string())? };

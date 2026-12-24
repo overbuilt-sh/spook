@@ -10,6 +10,7 @@ mod cssom;
 mod dom;
 mod embedder;
 mod fetch;
+mod files;
 mod html;
 mod indexed_db;
 mod jobs;
@@ -319,6 +320,11 @@ const MAIN: &[&Interface] = &[
     &streams::reader::DEFAULT_READER,
     &streams::reader::BYOB_READER,
     &streams::writable::WRITABLE_STREAM,
+    &files::HANDLE,
+    &files::FILE_HANDLE,
+    &files::DIRECTORY_HANDLE,
+    &files::WRITABLE_FILE_STREAM,
+    &files::ACCESS_HANDLE,
     &streams::writable::WRITABLE_CONTROLLER,
     &streams::writer::WRITER,
     &streams::transform::TRANSFORM_STREAM,

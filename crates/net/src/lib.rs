@@ -26,6 +26,7 @@ mod types;
 
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
+pub use file::kind_of;
 pub use http::trust_only;
 pub use message::{Credentials, Load, Mode, Redirect, Request, Response, ResponseKind, Times};
 pub use site::{Place, is_same_site, site, site_of};

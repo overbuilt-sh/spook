@@ -205,7 +205,7 @@ fn profiles_outlive_the_browser() {
     };
     let mut files = everything(&directory);
     files.extend(everything(&directory.join("storage")));
-    assert_eq!(files.len(), 6);
+    assert_eq!(files.len(), 7);
     #[cfg(unix)]
     for file in files {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());

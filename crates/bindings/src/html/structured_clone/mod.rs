@@ -11,6 +11,7 @@ use crate::crypto::CryptoKey;
 use crate::cssom::geometry;
 use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
+use crate::files;
 use crate::wasm::ModuleState;
 use crate::webidl::Cx;
 use spook_js::{JsResult, JsString, ObjectId, Shape, SharedMemory, Value};
@@ -82,6 +83,8 @@ enum Object {
     Exception(DomException),
     Blob(Blob),
     Key(Arc<spook_crypto::Key>),
+    /// A handle of a file or directory.
+    File(files::Locator),
     /// Width, height and pixels.
     Image(u32, u32, Vec<u8>),
     Bitmap(canvas::Bitmap),
@@ -242,6 +245,8 @@ impl Writer {
                     Object::Blob((*blob).clone())
                 } else if let Some(key) = cx.state_of::<CryptoKey>(value) {
                     Object::Key(key.0.clone())
+                } else if let Some(file) = files::locator(cx, value) {
+                    Object::File(file)
                 } else if let Some((width, height, bytes)) = pixels::read(cx, value) {
                     Object::Image(width, height, bytes)
                 } else if let Some(bitmap) = canvas::bitmap_of(cx, value).filter(|bitmap| bitmap.is_clean) {
@@ -327,6 +332,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Exception(exception) => exception.clone().make(cx)?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
             Object::Key(key) => key_object(cx, key)?,
+            Object::File(file) => files::restore(cx, file)?,
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,

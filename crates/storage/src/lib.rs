@@ -3,21 +3,27 @@
 //! See `docs/decisions/0010-indexed-db.md` and `docs/decisions/0012-caches.md`.
 
 mod caches;
+mod content;
+mod files;
+mod keeper;
 mod record;
 
-pub use caches::{Cache, Caches, Origin, Query, Refusal, Store};
+pub use caches::{Cache, Caches, Query, Refusal, Store};
+pub use content::{Content, Unwritten};
+pub use files::{Fault, Files, Lock, Open, Path as FilePath, Tree};
+pub use keeper::{Keeper, Kept, Origin};
 pub use record::{Answer, Asked, List};
 
 use spook_databases::Databases;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// How many bytes a storage key may have in everything together.
 pub const QUOTA: u64 = 10 << 30;
 
 /// The directories in a profile that this keeps files in.
-pub const DIRECTORIES: [&str; 2] = ["databases", "caches"];
+pub const DIRECTORIES: [&str; 3] = ["databases", "caches", "files"];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -30,27 +36,61 @@ pub struct Stores {
     pub databases: Databases,
     /// What `caches` has.
     pub caches: Caches,
+    /// What `navigator.storage.getDirectory()` has.
+    pub files: Files,
 }
 
 impl Stores {
     /// Keeps everything in a directory that has [`DIRECTORIES`], or without one
     /// in memory.
     pub fn new(directory: Option<&Path>) -> Self {
-        let [databases, caches] = DIRECTORIES.map(|name| directory.map(|directory| directory.join(name)));
-        Self { databases: Databases::new(databases.as_deref()), caches: Caches::new(caches) }
+        let [databases, caches, files] =
+            DIRECTORIES.map(|name| directory.map(|directory| directory.join(name)));
+        Self {
+            databases: Databases::new(databases.as_deref()),
+            caches: Caches::new(caches),
+            files: Files::new(files),
+        }
+    }
+
+    /// How much a storage key has besides its databases.
+    pub fn beside_databases(&self, key: &str) -> u64 {
+        self.caches.origin(key).charged() + self.files.origin(key).charged()
+    }
+
+    /// Tells how many bytes everything of a storage key counts for, by the names
+    /// that `estimate()` has for it, after everything that was asked for before.
+    /// Scripts may know this, as it hides how large the responses of others are.
+    pub fn usages(self: &Arc<Self>, key: &str, tell: impl FnOnce(Vec<(&'static str, u64)>) + Send + 'static) {
+        let (own, key) = (self.clone(), key.to_owned());
+        self.files.origin(&key).run(move |_| {
+            let caches = own.caches.origin(&key);
+            caches.run(move |_| {
+                tell(vec![
+                    ("indexedDB", own.databases.origin(&key).size()),
+                    ("caches", own.caches.origin(&key).charged()),
+                    ("fileSystem", own.files.origin(&key).charged()),
+                ]);
+            });
+        });
     }
 
     /// How many bytes the caches of a storage key may have, with its databases as
     /// they are now.
     pub fn most_for_caches(&self, key: &str) -> u64 {
-        QUOTA.saturating_sub(self.databases.origin(key).size())
+        QUOTA.saturating_sub(self.databases.origin(key).size() + self.files.origin(key).charged())
+    }
+
+    /// The same for the files.
+    pub fn most_for_files(&self, key: &str) -> u64 {
+        QUOTA.saturating_sub(self.databases.origin(key).size() + self.caches.origin(key).charged())
     }
 
     /// How many bytes of the disk or memory every storage key takes, about. This
     /// is for people: scripts must not learn it, see [`Store::size`].
     pub fn sizes(&self) -> BTreeMap<String, u64> {
         let mut sizes = self.databases.sizes();
-        for (key, size) in self.caches.sizes() {
+        for (key, size) in self.caches.sizes().into_iter().chain(self.files.sizes()) {
             *sizes.entry(key).or_default() += size;
         }
         sizes
@@ -60,11 +100,13 @@ impl Stores {
     pub fn clear(&self, key: &str) {
         drop(self.databases.origin(key).clear());
         self.caches.origin(key).clear();
+        self.files.origin(key).clear();
     }
 
     /// Waits until everything that is done so far would survive a crash.
     pub fn finish(&self) {
         self.databases.finish();
         self.caches.finish();
+        self.files.finish();
     }
 }

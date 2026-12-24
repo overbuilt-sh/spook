@@ -59,7 +59,7 @@ fn reject(cx: &mut Cx, promise: Value, reason: Value) {
     }
 }
 
-fn resolved(cx: &mut Cx, value: Value) -> Value {
+pub fn resolved(cx: &mut Cx, value: Value) -> Value {
     let promise = new_promise(cx);
     resolve(cx, promise, value);
     promise
@@ -77,7 +77,7 @@ fn rejected_type(cx: &mut Cx, message: &str) -> Value {
 }
 
 /// A promise for a result. It stays pending if the script was stopped.
-fn promise_of(cx: &mut Cx, result: JsResult) -> Value {
+pub fn promise_of(cx: &mut Cx, result: JsResult) -> Value {
     match result {
         Ok(value) => resolved(cx, value),
         Err(Error::Exception(error)) => rejected(cx, error),
@@ -85,7 +85,7 @@ fn promise_of(cx: &mut Cx, result: JsResult) -> Value {
     }
 }
 
-fn is_pending(cx: &mut Cx, promise: Value) -> bool {
+pub fn is_pending(cx: &mut Cx, promise: Value) -> bool {
     promise.as_object().is_some_and(|promise| cx.vm.promise_result(promise).is_none())
 }
 
@@ -97,7 +97,7 @@ fn set_handled(cx: &mut Cx, promise: Value) {
 }
 
 /// Runs `f` once a promise is settled, with values that are kept until then.
-fn react(
+pub fn react(
     cx: &mut Cx,
     promise: Value,
     values: &[Value],
@@ -141,7 +141,7 @@ fn range_error<T>(cx: &mut Cx, message: &str) -> JsResult<T> {
 }
 
 /// `{ value, done }`
-fn new_result(cx: &mut Cx, value: Value, done: bool) -> Value {
+pub fn new_result(cx: &mut Cx, value: Value, done: bool) -> Value {
     let result = cx.vm.new_object();
     cx.put(result, "value", value);
     cx.put(result, "done", done.into());

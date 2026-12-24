@@ -10,7 +10,7 @@ use crate::webidl::Member::Async;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_databases::{Error as Problem, Name};
 use spook_js::{Error, JsResult, ObjectId, Value};
-use spook_storage::{Answer, Asked, Cache, Origin, Query, Refusal, Store};
+use spook_storage::{Answer, Asked, Cache, Kept, Origin, Query, Refusal, Store};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ struct Opened {
 impl State for Opened {}
 
 /// The caches of this window's origin, by its storage key.
-fn origin(cx: &mut Cx) -> JsResult<(String, Arc<Origin>)> {
+fn origin(cx: &mut Cx) -> JsResult<(String, Arc<Origin<Store>>)> {
     let window = cx.window();
     match window.storage_key() {
         Some(key) => {
@@ -36,11 +36,11 @@ fn origin(cx: &mut Cx) -> JsResult<(String, Arc<Origin>)> {
 }
 
 /// A promise for what `make` makes of the result of `work`, which happens in the
-/// thread of the caches.
-pub fn ask<T: Send + 'static>(
+/// thread of what is stored.
+pub fn ask<S: Kept, T: Send + 'static>(
     cx: &mut Cx,
-    origin: &Arc<Origin>,
-    work: impl FnOnce(&mut Store) -> Result<T, Problem> + Send + 'static,
+    origin: &Arc<Origin<S>>,
+    work: impl FnOnce(&mut S) -> Result<T, Problem> + Send + 'static,
     make: impl FnOnce(&mut Cx, T) -> JsResult + 'static,
 ) -> JsResult {
     let promise = cx.vm.new_host_promise().into();
@@ -49,11 +49,11 @@ pub fn ask<T: Send + 'static>(
 }
 
 /// The same for a promise that there is already.
-fn settle_with<T: Send + 'static>(
+pub fn settle_with<S: Kept, T: Send + 'static>(
     cx: &mut Cx,
     promise: Value,
-    origin: &Arc<Origin>,
-    work: impl FnOnce(&mut Store) -> Result<T, Problem> + Send + 'static,
+    origin: &Arc<Origin<S>>,
+    work: impl FnOnce(&mut S) -> Result<T, Problem> + Send + 'static,
     make: impl FnOnce(&mut Cx, T) -> JsResult + 'static,
 ) {
     let tell = jobs::expect(cx, vec![promise], |cx, values, result: Result<T, String>| {

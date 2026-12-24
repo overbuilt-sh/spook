@@ -8,11 +8,13 @@ use super::{
     resolved, transform,
 };
 use crate::dom::abort;
+use crate::files::Writing;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{Error, JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Status {
@@ -99,12 +101,14 @@ pub enum Sink {
     Script { object: Value, write: Value, close: Value, abort: Value },
     /// The readable side of a `TransformStream`.
     Transform(Value),
+    /// A file of the site.
+    File(Rc<Writing>),
 }
 
 impl Sink {
     fn trace(&self, tracer: &mut Tracer) {
         match self {
-            Self::None => {}
+            Self::None | Self::File(_) => {}
             Self::Script { object, write, close, abort } => {
                 [object, write, close, abort].into_iter().for_each(|v| tracer.value(*v));
             }
@@ -117,6 +121,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, write, .. } => invoke(cx, *write, *object, &[chunk, controller]),
             Self::Transform(stream) => transform::write(cx, *stream, chunk),
+            Self::File(file) => file.write(cx, chunk),
         }
     }
 
@@ -125,6 +130,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, close, .. } => invoke(cx, *close, *object, &[]),
             Self::Transform(stream) => transform::close(cx, *stream),
+            Self::File(file) => file.close(cx),
         }
     }
 
@@ -133,6 +139,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, abort, .. } => invoke(cx, *abort, *object, &[reason]),
             Self::Transform(stream) => transform::abort(cx, *stream, reason),
+            Self::File(file) => file.abort(cx),
         }
     }
 }
@@ -187,7 +194,19 @@ pub fn desired_size(cx: &Cx, stream: Value) -> Option<f64> {
 
 /// A stream whose chunks go to the browser. It is ready once `start` is settled.
 pub fn create(cx: &mut Cx, sink: Sink, high_water_mark: f64, size: Value, started: Value) -> JsResult {
-    let stream = cx.create("WritableStream", Writable::default())?;
+    create_as(cx, "WritableStream", sink, high_water_mark, size, started)
+}
+
+/// The same for an interface that extends `WritableStream`.
+pub fn create_as(
+    cx: &mut Cx,
+    interface: &str,
+    sink: Sink,
+    high_water_mark: f64,
+    size: Value,
+    started: Value,
+) -> JsResult {
+    let stream = cx.create(interface, Writable::default())?;
     let controller = create_controller(cx, stream, sink, high_water_mark, size)?;
     start(cx, controller, started);
     Ok(stream)

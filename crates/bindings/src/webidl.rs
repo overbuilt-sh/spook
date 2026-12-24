@@ -47,10 +47,15 @@ pub enum Member {
     Iterable(Pairs),
     /// `for await` works on it, by calling this as `values`.
     AsyncIterable(Op),
+    /// The same with the methods `entries`, `keys` and `values`, of which it calls
+    /// the first.
+    AsyncPairs(Op, Op, Op),
     /// Like `Iterable`, but of single values.
     SetLike(Pairs),
     /// A member that workers do not have.
     InWindows(&'static Member),
+    /// A member that only dedicated workers have.
+    InDedicatedWorkers(&'static Member),
     /// A member that only secure contexts have.
     Secure(&'static Member),
 }
@@ -60,6 +65,9 @@ impl Member {
     fn unwrap(&'static self, scope: &str, is_secure: bool) -> Option<&'static Self> {
         match self {
             Self::InWindows(inside) => inside.unwrap(scope, is_secure).filter(|_| scope == "Window"),
+            Self::InDedicatedWorkers(inside) => {
+                inside.unwrap(scope, is_secure).filter(|_| scope == "DedicatedWorkerGlobalScope")
+            }
             Self::Secure(inside) => inside.unwrap(scope, is_secure).filter(|_| is_secure),
             member => Some(member),
         }
@@ -138,6 +146,7 @@ pub struct Interface {
 pub enum Exposed {
     Window,
     Worker,
+    DedicatedWorker,
     /// Only where it is the interface of the global object.
     Itself,
     Everywhere,
@@ -204,6 +213,10 @@ impl Interface {
 
     pub const fn in_workers(self) -> Self {
         Self { exposed: Exposed::Worker, ..self }
+    }
+
+    pub const fn in_dedicated_workers(self) -> Self {
+        Self { exposed: Exposed::DedicatedWorker, ..self }
     }
 
     pub const fn factory(self, name: &'static str, op: Op) -> Self {
@@ -401,6 +414,7 @@ pub fn install(
         let is_hidden = match interface.exposed {
             Exposed::Window => scope != "Window",
             Exposed::Worker => scope == "Window",
+            Exposed::DedicatedWorker => scope != "DedicatedWorkerGlobalScope",
             Exposed::Itself => scope != interface.name,
             Exposed::Everywhere => false,
             Exposed::Namespace(_) => true,
@@ -448,6 +462,15 @@ pub fn accessor(
     });
     let key = vm.key(name);
     vm.define_accessor(target, key, getter.into(), setter, flags);
+}
+
+/// Lets `for await` call one of the methods.
+fn iterate_with(vm: &mut Vm, target: ObjectId, name: &str) {
+    let key = vm.key(name);
+    if let Ok(function) = vm.get(target, key) {
+        let key = vm.symbol_async_iterator();
+        vm.define_value(target, key, function, Flags::HIDDEN);
+    }
 }
 
 fn install_member(
@@ -562,14 +585,16 @@ fn install_member(
         }
         Member::AsyncIterable(op) => {
             define(vm, target, "values", 0, move |vm, call| invoke(vm, call, id, 0, op));
-            let key = vm.key("values");
-            if let Ok(function) = vm.get(target, key) {
-                let key = vm.symbol_async_iterator();
-                vm.define_value(target, key, function, Flags::HIDDEN);
+            iterate_with(vm, target, "values");
+        }
+        Member::AsyncPairs(entries, keys, values) => {
+            for (name, op) in [("entries", entries), ("keys", keys), ("values", values)] {
+                define(vm, target, name, 0, move |vm, call| invoke(vm, call, id, 0, op));
             }
+            iterate_with(vm, target, "entries");
         }
         // Unwrapped before.
-        Member::InWindows(_) | Member::Secure(_) => {}
+        Member::InWindows(_) | Member::InDedicatedWorkers(_) | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
         }
