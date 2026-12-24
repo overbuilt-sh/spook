@@ -576,9 +576,9 @@ pub fn transform_attribute(value: &str) -> Option<[f32; 6]> {
     Some(functions.iter().fold([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], |all, (_, _, own)| multiply(all, *own)))
 }
 
-/// The name of a function, its arguments and what it does.
 pub use crate::cascade::is_attribute;
 
+/// The name of a function, its arguments and what it does.
 pub type TransformFunction<'a> = (&'a str, Vec<f32>, [f32; 6]);
 
 /// The single functions of a `transform` attribute. `None` if one is wrong.

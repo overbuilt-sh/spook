@@ -82,18 +82,23 @@ pub fn offset(picture: &Picture, [x, y]: [f32; 2]) -> Picture {
     out
 }
 
-pub fn tile(picture: &Picture, area: Area) -> Picture {
+/// Repeats a part of a picture, given as where it starts and ends along each
+/// axis. Nothing is in what is outside of the picture.
+pub fn tile(picture: &Picture, [across, down]: [[isize; 2]; 2]) -> Picture {
     let mut out = Picture::empty([picture.width, picture.height], picture.linear);
-    if area.right <= area.left || area.bottom <= area.top {
+    if across[1] <= across[0] || down[1] <= down[0] {
         return out;
     }
-    let source = |at: usize, start: usize, end: usize| {
-        start + (at as isize - start as isize).rem_euclid((end - start) as isize) as usize
+    let source = |at: usize, [start, end]: [isize; 2], limit: usize| {
+        let at = start + (at as isize - start).rem_euclid(end - start);
+        usize::try_from(at).ok().filter(|at| *at < limit)
     };
     for (index, pixel) in out.pixels.iter_mut().enumerate() {
-        let x = source(index % picture.width, area.left, area.right);
-        let y = source(index / picture.width, area.top, area.bottom);
-        *pixel = picture.pixels[y * picture.width + x];
+        let x = source(index % picture.width, across, picture.width);
+        let y = source(index / picture.width, down, picture.height);
+        if let (Some(x), Some(y)) = (x, y) {
+            *pixel = picture.pixels[y * picture.width + x];
+        }
     }
     out
 }

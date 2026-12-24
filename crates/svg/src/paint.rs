@@ -123,7 +123,9 @@ impl<'a> Scene<'a> {
 
     /// The child of a `<switch>` that shows.
     pub fn chosen(&self, node: NodeId) -> Option<NodeId> {
-        self.document.children(node).find(|child| self.svg(*child).is_some_and(is_wanted))
+        self.document
+            .children(node)
+            .find(|child| self.svg(*child).is_some_and(|e| is_drawn(&e.name) && is_wanted(e)))
     }
 }
 
@@ -519,7 +521,7 @@ impl<'a, 's> Painter<'a, 's> {
                 Part::Markers if has_markers && style.visible => {
                     let found = Default::default();
                     let own = Paints { node, style, view, area: &area, outer: paints, found };
-                    self.markers(node, element, style, &path, view, &own);
+                    self.markers(element, &path, &own);
                 }
                 Part::Markers => {}
             }

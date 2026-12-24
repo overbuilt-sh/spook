@@ -195,7 +195,13 @@ impl Effects {
                         Some(Input::Step(index)) => self.steps[*index].region,
                         _ => self.region,
                     };
-                    spatial::tile(&next(), area(tile))
+                    let [x, y, width, height] = tile;
+                    let axis = |start: f32, length: f32, scale: f32, shift: f32| {
+                        [start, start + length].map(|at| (at * scale + shift).round() as isize)
+                    };
+                    let across = axis(x, width, transform.sx, transform.tx);
+                    let down = axis(y, height, transform.sy, transform.ty);
+                    spatial::tile(&next(), [across, down])
                 }
                 Effect::Turbulence(turbulence) => {
                     turbulence.draw(size, own, transform.invert()?, step.region, step.linear)
@@ -297,5 +303,15 @@ mod tests {
         let mut same = step(Effect::Offset([0.0; 2]), &[Input::Source]);
         same.linear = true;
         assert_eq!(at(&run(vec![same]), 7, 7), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn tiles_can_start_outside_of_the_picture() {
+        // Five of its ten pixels are there, so that every other five are filled.
+        let mut flood = step(Effect::Flood(Color::rgb(0, 0, 255)), &[]);
+        flood.region = [-5.0, 0.0, 10.0, 20.0];
+        let out = run(vec![flood, step(Effect::Tile, &[Input::Step(0)])]);
+        let alpha = [2, 7, 12, 17].map(|x| at(&out, x, 10)[3]);
+        assert_eq!(alpha, [255, 0, 255, 0]);
     }
 }

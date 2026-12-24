@@ -4,9 +4,8 @@ use crate::matrix::{Matrix, invert, multiply, rotation, translation};
 use crate::measure::raise;
 use crate::paint::{Painter, Paints, unit};
 use crate::scene::{View, Viewport, diagonal, view_box};
-use spook_css::ComputedStyle;
 use spook_css::svg::{SvgProperty as P, leading_number};
-use spook_dom::{Element, NodeId};
+use spook_dom::Element;
 use spook_text::OutlineCommand;
 
 type Point = [f32; 2];
@@ -82,15 +81,9 @@ fn vertices(path: &[OutlineCommand]) -> Vec<Vertex> {
 }
 
 impl Painter<'_, '_> {
-    pub fn markers(
-        &mut self,
-        node: NodeId,
-        element: &Element,
-        style: &ComputedStyle,
-        path: &[OutlineCommand],
-        view: View,
-        paints: &Paints,
-    ) {
+    /// `paints` are those of the element that they are on.
+    pub fn markers(&mut self, element: &Element, path: &[OutlineCommand], paints: &Paints) {
+        let Paints { style, view, .. } = paints;
         if matches!(element.name.as_str(), "rect" | "circle" | "ellipse") {
             return;
         }
@@ -99,7 +92,7 @@ impl Painter<'_, '_> {
         let last = vertices.len().saturating_sub(1);
         let mut show = |property: P, vertex: &Vertex, is_start: bool| {
             if let Some(address) = style.svg.url(property) {
-                self.marker(node, address, vertex, is_start, width, view, paints);
+                self.marker(address, vertex, is_start, width, paints);
             }
         };
         if let Some(first) = vertices.first() {
@@ -113,17 +106,8 @@ impl Painter<'_, '_> {
         }
     }
 
-    fn marker(
-        &mut self,
-        from: NodeId,
-        address: &str,
-        vertex: &Vertex,
-        is_start: bool,
-        width: f32,
-        view: View,
-        paints: &Paints,
-    ) {
-        let scene = self.scene;
+    fn marker(&mut self, address: &str, vertex: &Vertex, is_start: bool, width: f32, paints: &Paints) {
+        let (scene, view, from) = (self.scene, paints.view, paints.node);
         let Some((node, element)) = scene.refer(from, address, "marker") else { return };
         let Some(style) = scene.styles.get(&node) else { return };
         let size = |name, basis| scene.length(element, style, name, basis).unwrap_or(3.0);

@@ -4,7 +4,7 @@ use crate::matrix::{IDENTITY, Matrix, invert, multiply, translation};
 use crate::measure::Area;
 use crate::paint::Painter;
 use crate::scene::{Scene, View, by_box, fit, href, of_box, view_box};
-use spook_css::svg::{SvgProperty as P, leading_number};
+use spook_css::svg::{SvgProperty as P, leading_number, transform_attribute};
 use spook_css::{Color, ComputedStyle};
 use spook_dom::{Element, NodeId};
 use spook_graphics::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
@@ -40,17 +40,30 @@ impl<'a> Chain<'a> {
         self.0.iter().find(|link| link.1.shown_attr(name).is_some()).map(|link| (link.1, link.2))
     }
 
+    /// The same for those that only one kind of gradient has.
+    fn place(&self, name: &str) -> Option<(&'a Element, &'a Rc<ComputedStyle>)> {
+        let kind = &self.0.first()?.1.name;
+        let mut links = self.0.iter().filter(|link| link.1.name == *kind);
+        links.find(|link| link.1.shown_attr(name).is_some()).map(|link| (link.1, link.2))
+    }
+
     fn attr(&self, name: &str) -> Option<&'a str> {
         self.with(name)?.0.shown_attr(name)
     }
 
     fn length(&self, scene: &Scene, name: &str, basis: f32) -> Option<f32> {
-        let (element, style) = self.with(name)?;
+        let (element, style) = self.place(name)?;
         scene.length(element, style, name, basis)
     }
 
     fn transform(&self, size: [f32; 2]) -> Matrix {
-        let own = self.0.iter().find_map(|link| link.2.transform.as_ref().filter(|t| !t.is_none()));
+        // Attributes that are empty count, but not those that are wrong.
+        let own = self.0.iter().find(|(_, element, style)| {
+            let name = if element.name == "pattern" { "patternTransform" } else { "gradientTransform" };
+            style.transform.as_ref().is_some_and(|own| !own.is_none())
+                || element.shown_attr(name).is_some_and(|own| transform_attribute(own).is_some())
+        });
+        let own = own.and_then(|link| link.2.transform.as_ref().filter(|own| !own.is_none()));
         own.map_or(IDENTITY, |own| own.shape_matrix([0.0, 0.0, size[0], size[1]]))
     }
 }
@@ -88,6 +101,8 @@ impl Painter<'_, '_> {
         let stops = chain.0.iter().find_map(|link| Some(stops(self.scene, link.0)).filter(|s| !s.is_empty()));
         // Without any stops it is like `none`.
         let Some(stops) = stops else { return Some(None) };
+        let is_linear = chain.0[0].2.svg.word(P::ColorInterpolation) == "linearrgb";
+        let stops = if is_linear { in_linear_light(stops) } else { stops };
         Some(gradient(self.scene, name, &chain, stops, area, viewport))
     }
 
@@ -160,6 +175,33 @@ fn stops(scene: &Scene, gradient: NodeId) -> Vec<(f32, Color)> {
     stops
 }
 
+/// Stops between which colors change as light does and not as their numbers.
+fn in_linear_light(stops: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
+    const STEPS: usize = 24;
+    let light = |n: u8| {
+        let n = f32::from(n) / 255.0;
+        if n <= 0.04045 { n / 12.92 } else { ((n + 0.055) / 1.055).powf(2.4) }
+    };
+    let number = |n: f32| {
+        let n = if n <= 0.003_130_8 { n * 12.92 } else { 1.055 * n.powf(1.0 / 2.4) - 0.055 };
+        (n * 255.0).round() as u8
+    };
+    let mut out: Vec<_> = stops.first().copied().into_iter().collect();
+    for pair in stops.windows(2) {
+        let [(from, a), (to, b)] = [pair[0], pair[1]];
+        for step in 1..if from == to || a == b { 1 } else { STEPS } {
+            let share = step as f32 / STEPS as f32;
+            let mix = |a: f32, b: f32| a + (b - a) * share;
+            let [r, g, b_] =
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b)].map(|(a, b)| number(mix(light(a), light(b))));
+            let alpha = mix(f32::from(a.a), f32::from(b.a)).round() as u8;
+            out.push((mix(from, to), Color { r, g, b: b_, a: alpha }));
+        }
+        out.push(pair[1]);
+    }
+    out
+}
+
 fn gradient(
     scene: &Scene,
     name: &str,
@@ -203,4 +245,17 @@ fn gradient(
         _ => Spread::Pad,
     };
     Some(Brush::Gradient(ShapeGradient { shape, stops, spread, transform, opacity: 1.0 }.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_change_like_light() {
+        let stops = in_linear_light(vec![(0.0, Color::BLACK), (1.0, Color::rgb(255, 255, 255))]);
+        let middle = stops.iter().find(|(at, _)| *at == 0.5).unwrap().1;
+        assert_eq!(middle, Color::rgb(188, 188, 188));
+        assert_eq!((stops[0], stops[stops.len() - 1].0), ((0.0, Color::BLACK), 1.0));
+    }
 }
