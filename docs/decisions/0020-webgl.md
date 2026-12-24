@@ -11,8 +11,15 @@ readback and publish a snapshot in canvas order when presenting. The compositor 
 handle that like any other canvas. Clear discarded buffers before reuse. Reject
 uploads from images the origin may not read.
 
-Parse GLSL ES ourselves into typed instructions that we can interpret without a
-driver or executable memory. Reject unsupported constructs at compile time. Bound
+Parse GLSL ES ourselves. [Naga's GLSL front end](https://docs.rs/naga/latest/naga/front/glsl/)
+targets Vulkan GLSL 440–460. Rewriting ES 1.00 into that language first would still
+require checking ES types, precision, loop restrictions and stage interfaces, and
+keeping the original source locations for diagnostics. Khronos glslang understands
+ES, but introduces a C++ compiler library into the site process and its SPIR-V
+output requires a newer shader language. Instead lower expressions to scalar
+register instructions. One dispatch computes four fragments together. This keeps
+shader execution independent of drivers and executable memory.
+Reject unsupported constructs at compile time. Bound
 source, nesting, instructions and loop iterations, and charge the whole draw for
 work across all vertices and fragments. Check attribute ranges against current
 buffer lengths on each draw, including indices read from element buffers. Limit

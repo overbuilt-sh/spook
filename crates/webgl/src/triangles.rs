@@ -1,4 +1,4 @@
-use super::{Context, Error, Program, Target};
+use super::{Context, Error, Program, Stage, Target};
 
 type Point = [f64; 2];
 
@@ -9,32 +9,41 @@ fn edge(a: Point, b: Point, p: Point) -> f64 {
 impl Context {
     /// Tightly packed floats in the array buffer, full drawing buffer viewport.
     pub fn draw_triangles(&mut self, program: &Program, first: usize, count: usize) -> Result<(), Error> {
-        let stride = program.components * 4;
+        let [(_, inputs)] = program.attributes.as_slice() else {
+            return Err(Error::InvalidOperation);
+        };
+        let stride = inputs.len() * 4;
         let end =
             first.checked_add(count).and_then(|n| n.checked_mul(stride)).ok_or(Error::InvalidOperation)?;
         if count > 300_000 || end > self.bound(Target::Array)?.bytes.len() {
             return Err(Error::InvalidOperation);
         }
         let mut remaining = 32_000_000usize;
-        let mut color = program.color;
-        if !self.attributes.alpha {
-            color[3] = 255;
-        }
+        let mut vertex = program.machine(Stage::Vertex);
+        let mut fragment = program.machine(Stage::Fragment);
+        let mut fuel = 128_000_000usize;
         let (width, height) = self.size();
         for i in 0..count / 3 {
             let mut points = [[0.; 2]; 3];
+            let mut inv = [0.; 3];
+            let mut values = [[0.; 32]; 3];
             let bytes = &self.bound(Target::Array)?.bytes;
             for (j, point) in points.iter_mut().enumerate() {
                 let start = (first + i * 3 + j) * stride;
-                let mut clip = program.tail;
-                for (lane, word) in clip.iter_mut().zip(bytes[start..start + stride].as_chunks::<4>().0) {
-                    *lane = f32::from_ne_bytes(*word);
+                for (&reg, word) in inputs.iter().zip(bytes[start..start + stride].as_chunks::<4>().0) {
+                    vertex.set(reg, [f32::from_ne_bytes(*word); 4]);
                 }
+                vertex.run(&mut fuel)?;
+                let clip = vertex.output(0);
                 let [x, y, z, w] = clip.map(f64::from);
                 if !clip.iter().all(|n| n.is_finite()) || w <= 0. || z.abs() > w {
                     return Err(Error::InvalidOperation);
                 }
                 *point = [(x / w + 1.) * 0.5 * width as f64, (y / w + 1.) * 0.5 * height as f64];
+                inv[j] = 1. / w;
+                for (k, &(r, _)) in program.varyings.iter().enumerate() {
+                    values[j][k] = vertex.get(r)[0] as f64;
+                }
             }
             let [a, mut b, mut c] = points;
             let area = edge(a, b, c);
@@ -43,6 +52,8 @@ impl Context {
             }
             if area < 0. {
                 std::mem::swap(&mut b, &mut c);
+                inv.swap(1, 2);
+                values.swap(1, 2);
             }
             let bounds = |axis: usize, limit: usize| {
                 let lo = a[axis].min(b[axis]).min(c[axis]).floor() as usize;
@@ -54,13 +65,41 @@ impl Context {
             remaining = remaining.checked_sub(xs.len() * ys.len()).ok_or(Error::OutOfMemory)?;
             let edges = [(a, b), (b, c), (c, a)];
             for y in ys {
-                for x in xs.clone() {
-                    let p = [x as f64 + 0.5, y as f64 + 0.5];
-                    if edges.iter().all(|&(u, v)| {
-                        let e = edge(u, v, p);
-                        e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
-                    }) {
-                        let pos = (y * width + x) * 4;
+                for x in xs.clone().step_by(4) {
+                    let mut mask = [false; 4];
+                    let mut weights = [[0.; 3]; 4];
+                    for lane in 0..4 {
+                        let p = [(x + lane) as f64 + 0.5, y as f64 + 0.5];
+                        mask[lane] = x + lane < xs.end
+                            && edges.iter().all(|&(u, v)| {
+                                let e = edge(u, v, p);
+                                e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
+                            });
+                        let q = [edge(b, c, p) * inv[0], edge(c, a, p) * inv[1], edge(a, b, p) * inv[2]];
+                        let sum = q.iter().sum::<f64>();
+                        weights[lane] = q.map(|w| w / sum);
+                    }
+                    if !mask.contains(&true) {
+                        continue;
+                    }
+                    for (k, &(_, r)) in program.varyings.iter().enumerate() {
+                        fragment.set(
+                            r,
+                            weights.map(|[u, v, w]| {
+                                (u * values[0][k] + v * values[1][k] + w * values[2][k]) as f32
+                            }),
+                        );
+                    }
+                    fragment.run(&mut fuel)?;
+                    for (lane, covered) in mask.into_iter().enumerate() {
+                        if !covered || fragment.discarded(lane) {
+                            continue;
+                        }
+                        let mut color = fragment.output(lane).map(|n| (n.clamp(0., 1.) * 255.).round() as u8);
+                        if !self.attributes.alpha {
+                            color[3] = 255;
+                        }
+                        let pos = (y * width + x + lane) * 4;
                         self.color.bytes[pos..pos + 4].copy_from_slice(&color);
                     }
                 }

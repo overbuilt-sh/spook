@@ -6,7 +6,7 @@ mod pixels;
 mod shader;
 mod triangles;
 pub use buffer::{Buffer, Target};
-pub use shader::Program;
+pub use shader::{Program, Shader, Stage};
 
 pub const MAX_SIZE: usize = 4096;
 pub const MAX_ATTRIBUTES: usize = 8;
