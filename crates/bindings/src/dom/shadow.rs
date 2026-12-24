@@ -162,25 +162,138 @@ pub fn assigned_nodes(cx: &Cx, slot: NodeId, flatten: bool) -> Vec<NodeId> {
 #[derive(Default)]
 pub struct Signals(RefCell<Vec<NodeId>>);
 
-/// Notes that the children of a host changed, or one's `slot` attribute.
-pub fn content_changed(cx: &mut Cx, host: NodeId, slot_name: Option<&str>) {
-    let slots: Vec<NodeId> = {
+/// Notes that a slot has to hear about its content.
+fn signal(cx: &mut Cx, slot: NodeId) {
+    let mut signals = cx.world.slot_signals.0.borrow_mut();
+    if !signals.contains(&slot) {
+        signals.push(slot);
+    }
+    drop(signals);
+    super::observer::schedule(cx);
+}
+
+/// The slots of a tree with a name, in order. Only the first gets anything.
+fn slots_named(document: &Document, root: NodeId, name: &str) -> Vec<NodeId> {
+    let is_named = |n: &NodeId| {
+        document.element(*n).is_some_and(|e| e.is_html("slot") && e.attr("name").unwrap_or("") == name)
+    };
+    document.descendants(root).filter(is_named).collect()
+}
+
+/// The name of the slot that a node goes to, if it can go to one.
+fn wanted_slot(document: &Document, node: NodeId) -> Option<&str> {
+    match document.data(node)? {
+        NodeData::Element(element) => Some(element.attr("slot").unwrap_or("")),
+        NodeData::Text(_) | NodeData::CData(_) => Some(""),
+        _ => None,
+    }
+}
+
+/// The shadow tree that a node is in, with its host, if slots there are filled
+/// by name.
+fn tree_with_names(document: &Document, node: NodeId) -> Option<(NodeId, NodeId)> {
+    if !document.has_shadow_trees() {
+        return None;
+    }
+    let root = document.root_of(node);
+    match document.data(root) {
+        Some(NodeData::ShadowRoot { host, options }) if !options.manual_slots => Some((root, *host)),
+        _ => None,
+    }
+}
+
+/// Notes that something for the slot with a name came to a host or left it.
+pub fn content_changed(cx: &mut Cx, host: NodeId, slot_name: &str) {
+    let slot = {
         let document = cx.world.document.borrow();
         let Some(root) = document.shadow_root(host) else { return };
-        let is_named = |n: &NodeId| {
-            document.element(*n).is_some_and(|e| {
-                e.is_html("slot") && slot_name.is_none_or(|name| e.attr("name").unwrap_or("") == name)
-            })
-        };
-        document.descendants(root).filter(is_named).collect()
-    };
-    for slot in slots {
-        let mut signals = cx.world.slot_signals.0.borrow_mut();
-        if !signals.contains(&slot) {
-            signals.push(slot);
+        match document.data(root) {
+            Some(NodeData::ShadowRoot { options, .. }) if !options.manual_slots => {
+                slots_named(&document, root, slot_name).first().copied()
+            }
+            _ => None,
         }
-        drop(signals);
-        super::observer::schedule(cx);
+    };
+    if let Some(slot) = slot {
+        signal(cx, slot);
+    }
+}
+
+/// Notes that nodes came to a parent or left it: the slots around them hear
+/// about it.
+pub fn children_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId]) {
+    let (names, is_fallback) = {
+        let document = cx.world.document.borrow();
+        if !document.has_shadow_trees() {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        if document.shadow_root(parent).is_some() {
+            for name in nodes.iter().filter_map(|node| wanted_slot(&document, *node)) {
+                if !names.iter().any(|known| known == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        // What a slot shows by itself, as long as nothing is put in it.
+        let is_fallback = document.element(parent).is_some_and(|e| e.is_html("slot"))
+            && document.host(document.root_of(parent)).is_some()
+            && document.slotted(parent).is_empty();
+        (names, is_fallback)
+    };
+    for name in names {
+        content_changed(cx, parent, &name);
+    }
+    if is_fallback {
+        signal(cx, parent);
+    }
+}
+
+/// Notes that the slots in `node` came to a shadow tree, or are about to leave
+/// it. What was in others with their names goes to them, or back.
+pub fn slots_moved(cx: &mut Cx, node: NodeId) {
+    let told: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let Some((root, host)) = tree_with_names(&document, node) else { return };
+        if document.first_child(host).is_none() {
+            return;
+        }
+        let is_slot = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("slot"));
+        let moving: Vec<NodeId> =
+            std::iter::once(node).chain(document.descendants(node)).filter(is_slot).collect();
+        let mut told = Vec::new();
+        for slot in &moving {
+            let name = document.element(*slot).and_then(|e| e.attr("name")).unwrap_or("");
+            let named = slots_named(&document, root, name);
+            let is_filled = document.children(host).any(|n| wanted_slot(&document, n) == Some(name));
+            if is_filled && named.first() == Some(slot) {
+                told.push(*slot);
+                told.extend(named.iter().find(|other| !moving.contains(other)));
+            }
+        }
+        told
+    };
+    for slot in told {
+        signal(cx, slot);
+    }
+}
+
+/// Notes that a slot has another name.
+pub fn slot_renamed(cx: &mut Cx, slot: NodeId, old: &str, new: &str) {
+    let told: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let Some((root, host)) = tree_with_names(&document, slot) else { return };
+        let is_filled = |name: &str| document.children(host).any(|n| wanted_slot(&document, n) == Some(name));
+        let mut told = Vec::new();
+        for name in [old, new].into_iter().filter(|name| old != new && is_filled(name)) {
+            // The one that had the content, or gets it, and this one.
+            told.extend(slots_named(&document, root, name).into_iter().find(|other| *other != slot));
+            told.push(slot);
+        }
+        told
+    };
+    for slot in told {
+        signal(cx, slot);
     }
 }
 
@@ -208,6 +321,23 @@ pub fn assigned(cx: &mut Cx, only_elements: bool) -> JsResult {
 pub fn assign(cx: &mut Cx) -> JsResult {
     let slot = cx.this_node()?;
     let nodes = (0..cx.arg_count()).map(|index| cx.node(index)).collect::<JsResult<Vec<_>>>()?;
-    cx.world.document.borrow_mut().assign(slot, nodes);
+    let changed: Vec<NodeId> = {
+        let mut document = cx.world.document.borrow_mut();
+        let root = document.root_of(slot);
+        let slots: Vec<NodeId> = match document.host(root) {
+            Some(_) => document
+                .descendants(root)
+                .filter(|n| document.element(*n).is_some_and(|e| e.is_html("slot")))
+                .collect(),
+            None => Vec::new(),
+        };
+        let before: Vec<_> = slots.iter().map(|slot| document.slotted(*slot)).collect();
+        document.assign(slot, nodes);
+        let pairs = slots.into_iter().zip(before);
+        pairs.filter(|(slot, before)| document.slotted(*slot) != *before).map(|(slot, _)| slot).collect()
+    };
+    for slot in changed {
+        signal(cx, slot);
+    }
     Ok(Value::Undefined)
 }

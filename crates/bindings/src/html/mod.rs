@@ -270,7 +270,6 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
         "audio" | "video" => media::children_changed(cx, node),
         _ => {}
     }
-    shadow::content_changed(cx, node, None);
 }
 
 pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new: Option<&str>) {
@@ -291,9 +290,12 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         let host = cx.world.document.borrow().parent(node);
         if let Some(host) = host {
             for slot in [old, new] {
-                shadow::content_changed(cx, host, Some(slot.unwrap_or("")));
+                shadow::content_changed(cx, host, slot.unwrap_or(""));
             }
         }
+    }
+    if name == "name" && html_name(cx, node) == "slot" {
+        shadow::slot_renamed(cx, node, old.unwrap_or(""), new.unwrap_or(""));
     }
 }
 
