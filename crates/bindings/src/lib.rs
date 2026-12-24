@@ -26,6 +26,7 @@ mod svg;
 mod url_api;
 mod url_pattern;
 mod wasm;
+mod webaudio;
 mod webidl;
 mod window;
 mod workers;
@@ -430,5 +431,15 @@ const MAIN: &[&Interface] = &[
     &wasm::TAG,
     &wasm::EXCEPTION,
     &wasm::SUSPENDING,
+    &webaudio::AUDIO_BUFFER,
+    &webaudio::AUDIO_PARAM,
+    &webaudio::BASE_AUDIO_CONTEXT,
+    &webaudio::OFFLINE_AUDIO_CONTEXT,
+    &webaudio::OFFLINE_COMPLETION_EVENT,
+    &webaudio::AUDIO_NODE,
+    &webaudio::AUDIO_DESTINATION_NODE,
+    &webaudio::AUDIO_SCHEDULED_SOURCE_NODE,
+    &webaudio::GAIN_NODE,
+    &webaudio::CONSTANT_SOURCE_NODE,
     &window::WINDOW,
 ];
