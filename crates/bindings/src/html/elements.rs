@@ -579,6 +579,10 @@ pub const TRACK: Interface = html(
 
 fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
     let node = cx.this_node()?;
+    let has = |name| mutation::attr(cx, node, name).is_some_and(|value| !value.is_empty());
+    if !has("src") && !has("srcset") && !super::loads::has_choice(cx, node) {
+        return Ok(None);
+    }
     // Asking for it now would be too early.
     if cx.world.window_for(node).is_some_and(|window| window.loads.is_planned(node)) {
         return Ok(Some(crate::embedder::Picture::Loading));
@@ -589,22 +593,26 @@ fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
 /// An image's size as shown, as its attributes say, or its own.
 fn image_size(cx: &mut Cx, axis: usize) -> JsResult {
     let node = cx.this_node()?;
-    if let Some(rect) = cx.view_of(node).boxes(node).first() {
-        return Ok([rect.width, rect.height][axis].round().into());
+    if !cx.view_of(node).boxes(node).is_empty() {
+        return Ok(crate::cssom::observers::content_size(cx, node)[axis].round().into());
     }
     let set =
         mutation::attr(cx, node, ["width", "height"][axis]).and_then(|v| super::reflect::parse_integer(&v));
     match set {
-        Some(size) => Ok((size.max(0) as f64).into()),
-        None => natural_size(cx, axis),
+        Some(size) if size >= 0 => Ok((size as f64).into()),
+        _ => natural_size(cx, axis),
     }
 }
 
 fn natural_size(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(match picture(cx)? {
-        Some(crate::embedder::Picture::Loaded(width, height)) => f64::from([width, height][axis]).into(),
-        _ => 0.0.into(),
-    })
+    let node = cx.this_node()?;
+    let is_there = matches!(picture(cx)?, Some(crate::embedder::Picture::Loaded(..)));
+    let source = super::loads::image_source(cx, node).filter(|_| is_there);
+    let size = source.and_then(|source| {
+        let view = cx.view_of(node);
+        view.picture_size(&source, super::loads::density(cx, node))
+    });
+    Ok(size.map_or(0.0, |size| size[axis]).into())
 }
 
 fn set_number(cx: &mut Cx, attribute: &str) -> JsResult {
@@ -628,8 +636,12 @@ pub const IMAGE: Interface = html(
         Get("complete", |cx| Ok((picture(cx)? != Some(crate::embedder::Picture::Loading)).into())),
         Get("currentSrc", |cx| {
             let node = cx.this_node()?;
-            let source = super::loads::image_source(cx, node);
-            cx.new_string(source.as_ref().map_or("", |source| source.url.as_str()))
+            let address = match super::loads::image_source(cx, node) {
+                Some(source) => source.url.into(),
+                // As it is, if that is no address.
+                None => super::loads::address(cx, node).unwrap_or_default(),
+            };
+            cx.new_string(&address)
         }),
         REFERRER_POLICY,
         Reflect("decoding", "decoding", Enum(&["sync", "async", "auto"], "auto", "auto")),

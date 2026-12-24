@@ -10,6 +10,7 @@ mod cascade;
 mod cssom;
 pub mod hash;
 mod selectors;
+mod source_set;
 mod syntax;
 mod values;
 
@@ -26,6 +27,7 @@ pub use cssom::{
     value_text, write_declarations, write_rule,
 };
 pub use selectors::{PseudoElement, SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
+pub use source_set::{SourceChoice, choose_source};
 pub use syntax::{
     Import, Stylesheet, imports, parse_font_face, parse_stylesheet, parse_stylesheet_at, supports,
 };

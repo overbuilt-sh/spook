@@ -1041,6 +1041,11 @@ impl World {
         if self.document.borrow().interaction().focused.is_some() {
             self.task(vm, crate::html::focus::fix);
         }
+        for window in self.open_windows() {
+            if window.loads.has_lazy() {
+                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::loads::look_around);
+            }
+        }
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }
@@ -1060,6 +1065,11 @@ impl World {
     /// wait for them.
     pub fn may_block_wheel(&self) -> bool {
         self.blocks_wheel.get()
+    }
+
+    /// Whether windows have to hear that they were resized or scrolled.
+    pub fn has_view_changed(&self) -> bool {
+        self.open_windows().iter().any(|window| window.has_view_changed())
     }
 
     /// Whether a new frame matters to scripts even if nothing changed.

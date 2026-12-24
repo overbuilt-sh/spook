@@ -330,13 +330,7 @@ async fn send(
         }
     }
     if !headers.contains_key(header::ACCEPT) {
-        // What is loaded for later may be a page.
-        let accept = if request.mode == Mode::Navigate || request.is_prefetch() {
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        } else {
-            "*/*"
-        };
-        headers.insert(header::ACCEPT, HeaderValue::from_static(accept));
+        headers.insert(header::ACCEPT, HeaderValue::from_static(request.usual_accept()));
     }
     if request.mode == Mode::Navigate {
         headers.insert(header::UPGRADE_INSECURE_REQUESTS, HeaderValue::from_static("1"));
@@ -552,7 +546,7 @@ fn urgency(request: &Request) -> u8 {
         // Text does not show without its font, which is known late.
         Destination::Font => 1,
         Destination::Script if request.can_wait => 3,
-        Destination::Script | Destination::Json => 2,
+        Destination::Script | Destination::Json | Destination::Text => 2,
         // What scripts ask for themselves.
         Destination::Empty => 2,
         Destination::Image | Destination::Track => 4,

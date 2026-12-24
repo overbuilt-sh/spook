@@ -1,28 +1,55 @@
 //! Pictures and style sheets that elements load. The engine loads them; this
 //! only tells the elements once it is done.
 
+use super::navigable::FrameLoad;
+use crate::cssom::observers;
 use crate::dom::{events, mutation};
-use crate::embedder::{Picture, PictureSource, Request};
+use crate::embedder::{Picture, PictureChoice, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
+use crate::window::Window;
 use spook_dom::{Element, Namespace, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use url::Url;
 
 enum What {
     /// Not asked for yet, as the script may still change other attributes.
-    Planned(Cause),
-    Picture(PictureSource),
+    Planned(Cause, bool),
+    /// Whether the page is not complete without it.
+    Picture(PictureSource, bool),
+    /// One that an image shows as soon as it is there, instead of another.
+    Next(PictureSource),
     Sheet,
     Module(Url),
     Preload(Box<Request>),
 }
 
+/// What an element with `loading=lazy` loads once the user may soon see it.
+pub enum Lazy {
+    Image,
+    /// Of a video.
+    Poster(PictureSource),
+    Frame(FrameLoad),
+}
+
+/// How close to the visible part that has to be, in pixels of CSS. Someone who
+/// scrolls should not have to wait.
+const NEAR: f64 = 1250.0;
+
 /// Elements that will get a `load` or `error` event.
 #[derive(Default)]
-pub struct Loads(RefCell<Vec<(NodeId, What)>>, RefCell<Vec<Decoding>>);
+pub struct Loads {
+    waiting: RefCell<Vec<(NodeId, What)>>,
+    decoding: RefCell<Vec<Decoding>>,
+    lazy: RefCell<Vec<(NodeId, Lazy, Cause)>>,
+    /// Images that were asked for before, and are not again if they move.
+    started: RefCell<HashSet<NodeId>>,
+    /// The layouts and scroll positions that `lazy` was looked at in.
+    seen: Cell<[[u64; 2]; 2]>,
+}
 
 /// Someone who waits until the picture of an element can be drawn.
 struct Decoding {
@@ -33,43 +60,63 @@ struct Decoding {
 
 impl Loads {
     pub fn nodes(&self) -> Vec<NodeId> {
-        let decoding = self.1.borrow();
-        let nodes = decoding.iter().map(|waiting| waiting.node);
-        self.0.borrow().iter().map(|(node, _)| *node).chain(nodes).collect()
+        let (decoding, lazy) = (self.decoding.borrow(), self.lazy.borrow());
+        let nodes = decoding.iter().map(|waiting| waiting.node).chain(lazy.iter().map(|(node, ..)| *node));
+        self.waiting.borrow().iter().map(|(node, _)| *node).chain(nodes).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty() && self.1.borrow().is_empty()
+        self.waiting.borrow().is_empty() && self.decoding.borrow().is_empty()
+    }
+
+    pub fn has_lazy(&self) -> bool {
+        !self.lazy.borrow().is_empty()
+    }
+
+    /// Whether an element waits for the user to come near.
+    fn is_lazy(&self, node: NodeId) -> bool {
+        self.lazy.borrow().iter().any(|(known, ..)| *known == node)
+    }
+
+    /// An element does not load anything anymore, or something else.
+    fn forget(&self, node: NodeId) {
+        self.waiting.borrow_mut().retain(|(known, _)| *known != node);
+        self.lazy.borrow_mut().retain(|(known, ..)| *known != node);
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
-        self.1.borrow().iter().for_each(|waiting| tracer.object(waiting.promise));
+        self.decoding.borrow().iter().for_each(|waiting| tracer.object(waiting.promise));
     }
 
     /// Whether the page is not complete without one of them.
     pub fn delay_load(&self) -> bool {
-        self.0.borrow().iter().any(|(_, what)| !matches!(what, What::Preload(_) | What::Module(_)))
+        self.waiting.borrow().iter().any(|(_, what)| match what {
+            What::Planned(_, is_needed) | What::Picture(_, is_needed) => *is_needed,
+            What::Sheet => true,
+            What::Preload(_) | What::Module(_) | What::Next(_) => false,
+        })
     }
 
-    /// Whether a picture will be asked for soon.
+    /// Whether a picture will be asked for soon, or when the user comes near.
     pub fn is_planned(&self, node: NodeId) -> bool {
-        self.0.borrow().iter().any(|(known, what)| *known == node && matches!(what, What::Planned(_)))
+        let waiting = self.waiting.borrow();
+        self.is_lazy(node)
+            || waiting.iter().any(|(known, what)| *known == node && matches!(what, What::Planned(..)))
     }
 
     fn take_planned(&self, node: NodeId) -> Option<Cause> {
-        let mut waiting = self.0.borrow_mut();
-        let is_it = |(known, what): &(NodeId, What)| *known == node && matches!(what, What::Planned(_));
+        let mut waiting = self.waiting.borrow_mut();
+        let is_it = |(known, what): &(NodeId, What)| *known == node && matches!(what, What::Planned(..));
         let at = waiting.iter().position(is_it)?;
         match waiting.remove(at).1 {
-            What::Planned(cause) => Some(cause),
+            What::Planned(cause, _) => Some(cause),
             _ => None,
         }
     }
 
     fn wait(&self, node: NodeId, what: What) {
-        let mut waiting = self.0.borrow_mut();
-        waiting.retain(|(known, _)| *known != node);
-        waiting.push((node, what));
+        self.forget(node);
+        self.waiting.borrow_mut().push((node, what));
     }
 }
 
@@ -90,15 +137,93 @@ pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
         let url = cx.world.resolve(node, &address)?;
         return Some(PictureSource::of(cx.world.document.borrow().element(node)?, url));
     }
-    let own = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty());
-    let is_from_set = own.is_none();
-    let source = own.or_else(|| {
-        let set = mutation::attr(cx, node, "srcset")?;
-        set.split_ascii_whitespace().next().map(|s| s.trim_end_matches(',').to_owned())
-    })?;
-    let url = cx.world.resolve(node, &source)?;
-    let source = PictureSource::of(cx.world.document.borrow().element(node)?, url);
-    Some(PictureSource { is_from_set, ..source })
+    if has_choice(cx, node) {
+        let choice = cx.view_of(node).picture_choice(node)?;
+        return source_of(cx, node, &choice);
+    }
+    let address = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty())?;
+    let url = cx.world.resolve(node, &address)?;
+    Some(PictureSource::of(cx.world.document.borrow().element(node)?, url))
+}
+
+fn source_of(cx: &Cx, node: NodeId, choice: &PictureChoice) -> Option<PictureSource> {
+    let url = cx.world.resolve(node, &choice.address)?;
+    Some(PictureSource::chosen(cx.world.document.borrow().element(node)?, url, choice))
+}
+
+/// The address of the picture that an `<img>` shows, as the page gives it.
+pub fn address(cx: &Cx, node: NodeId) -> Option<String> {
+    match has_choice(cx, node) {
+        true => cx.view_of(node).picture_choice(node).map(|choice| choice.address),
+        false => mutation::attr(cx, node, "src"),
+    }
+}
+
+/// Whether an element has more to choose from than its `src`.
+pub fn has_choice(cx: &Cx, node: NodeId) -> bool {
+    let document = cx.world.document.borrow();
+    let Some(element) = document.element(node).filter(|element| element.is_html("img")) else { return false };
+    let is_picture = |parent| document.element(parent).is_some_and(|parent| parent.is_html("picture"));
+    element.attr("srcset").is_some() || document.parent(node).is_some_and(is_picture)
+}
+
+/// How many of the pixels of its picture are as wide as one of CSS.
+pub fn density(cx: &Cx, node: NodeId) -> f64 {
+    if !has_choice(cx, node) {
+        return 1.0;
+    }
+    cx.view_of(node).picture_choice(node).map_or(1.0, |choice| choice.density)
+}
+
+/// Children came to a `<picture>`, or left it from before `next`.
+pub fn offers_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId], next: Option<NodeId>) {
+    if super::html_name(cx, parent) != "picture" {
+        return;
+    }
+    for node in nodes {
+        match super::html_name(cx, *node).as_str() {
+            "source" => {
+                let is_child = cx.world.document.borrow().parent(*node) == Some(parent);
+                if let Some(start) = if is_child { Some(*node) } else { next } {
+                    offers_changed(cx, parent, start);
+                }
+            }
+            "img" => image_changed(cx, *node),
+            _ => {}
+        }
+    }
+}
+
+/// What a `<picture>` offers to the images from `start` on changed.
+pub fn offers_changed(cx: &mut Cx, picture: NodeId, start: NodeId) {
+    let images: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        if !document.element(picture).is_some_and(|element| element.is_html("picture")) {
+            return;
+        }
+        let after = document.children(picture).skip_while(|node| *node != start);
+        after.filter(|node| document.element(*node).is_some_and(|e| e.is_html("img"))).collect()
+    };
+    images.into_iter().for_each(|image| image_changed(cx, image));
+}
+
+/// The screen changed, and images may show something else on it:
+/// <https://html.spec.whatwg.org/multipage/images.html#reacting-to-environment-changes>
+pub fn screen_changed(cx: &mut Cx) {
+    let window = cx.window();
+    let images: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        let all = document.descendants(window.document.get());
+        all.filter(|node| document.element(*node).is_some_and(|e| e.is_html("img"))).collect()
+    };
+    for image in images.into_iter().filter(|image| has_choice(cx, *image)) {
+        if let Some(next) = window.view.next_choice(image)
+            && !window.loads.is_planned(image)
+            && let Some(source) = source_of(cx, image, &next)
+        {
+            window.loads.wait(image, What::Next(source));
+        }
+    }
 }
 
 /// The window that waits for what an element loads.
@@ -111,19 +236,138 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
     if cx.world.window_for(node).is_none() {
         return;
     }
-    if image_source(cx, node).is_some() {
+    cx.view_of(node).choices_changed(node);
+    let window = loads_of(cx, node);
+    window.loads.forget(node);
+    window.loads.started.borrow_mut().insert(node);
+    // What is there already shows at once.
+    if !has_choice(cx, node)
+        && let Some(source) = image_source(cx, node)
+        && cx.view_of(node).has_picture(&source)
+    {
+        let cause = super::policy::cause(cx, None);
+        return ask(cx, node, source, cause, !is_lazy(cx, node));
+    }
+    // Whether that is a valid address shows later.
+    if image_source(cx, node).is_some() || mutation::attr(cx, node, "src").is_some() {
         let Ok(target) = cx.wrap(node) else { return };
-        loads_of(cx, node).loads.wait(node, What::Planned(super::policy::cause(cx, None)));
+        window.loads.wait(node, What::Planned(super::policy::cause(cx, None), !is_lazy(cx, node)));
         queue_microtask(cx, vec![target], |cx, values| {
             if let Some(node) = cx.node_of(values[0]) {
                 start_picture(cx, node);
             }
         });
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
-    } else if mutation::attr(cx, node, "src").is_some()
+    }
+}
+
+/// An image came to a document. That alone does not load it again.
+pub fn image_connected(cx: &mut Cx, node: NodeId) {
+    let is_known = loads_of(cx, node).loads.started.borrow().contains(&node);
+    if !is_known {
+        image_changed(cx, node);
+    }
+}
+
+/// Tells an element soon that it has nothing to load.
+fn fail(cx: &mut Cx, node: NodeId) {
+    if mutation::attr(cx, node, "src").is_some()
         && let Ok(target) = cx.wrap(node)
     {
         cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+    }
+}
+
+/// Whether what an element shows can wait until the user comes near.
+/// <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#will-lazy-load-element-steps>
+fn is_lazy(cx: &Cx, node: NodeId) -> bool {
+    let is_wanted = mutation::attr(cx, node, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"));
+    // Without scripts, it would tell the server how far someone scrolled.
+    is_wanted && cx.world.window_for(node).is_some_and(|window| window.scripts_run())
+}
+
+/// Remembers a lazy element. Returns false if it is not one.
+pub fn put_off(cx: &Cx, node: NodeId, what: Lazy) -> bool {
+    let window = loads_of(cx, node);
+    window.loads.lazy.borrow_mut().retain(|(known, ..)| *known != node);
+    if !is_lazy(cx, node) {
+        return false;
+    }
+    window.loads.lazy.borrow_mut().push((node, what, super::policy::cause(cx, None)));
+    window.loads.seen.take();
+    cx.world.embedder.wake_for_frame();
+    true
+}
+
+/// Loads what lazy elements show, for those that the user may soon see.
+pub fn look_around(cx: &mut Cx) {
+    let window = cx.window();
+    // A frame may move together with what is around it.
+    let around = window.navigable.around().last().and_then(|top| top.window());
+    let outer = around.map_or([0; 2], |top| top.view.layout_number());
+    let now = [window.view.layout_number(), outer];
+    if window.loads.seen.replace(now) == now {
+        return;
+    }
+    let nodes: Vec<NodeId> = window.loads.lazy.borrow().iter().map(|(node, ..)| *node).collect();
+    for node in nodes {
+        if observers::is_near(cx, node, NEAR) {
+            come_near(cx, node);
+        }
+    }
+}
+
+/// A frame goes elsewhere before it was near.
+pub fn forget_frame(cx: &Cx, node: NodeId) {
+    loads_of(cx, node).loads.lazy.borrow_mut().retain(|(known, ..)| *known != node);
+}
+
+/// A video has another poster, or came to a document. Without `loading=lazy`,
+/// it is loaded once it is laid out.
+pub fn poster_changed(cx: &mut Cx, node: NodeId) {
+    if cx.world.window_for(node).is_none() {
+        return;
+    }
+    loads_of(cx, node).loads.forget(node);
+    let address = mutation::attr(cx, node, "poster").filter(|poster| !poster.trim().is_empty());
+    let Some(url) = address.and_then(|address| cx.world.resolve(node, &address)) else { return };
+    let source = cx.world.document.borrow().element(node).map(|element| PictureSource::of(element, url));
+    if let Some(source) = source {
+        let is_marked = cx.world.document.borrow().element(node).is_some_and(|e| e.attr("loading").is_some());
+        if !put_off(cx, node, Lazy::Poster(source.clone())) && is_marked {
+            // Where no scripts run, nothing waits.
+            cx.view_of(node).picture_for(&source, super::policy::cause(cx, None));
+        }
+    }
+}
+
+/// An element is not lazy anymore.
+pub fn hurry(cx: &mut Cx, node: NodeId) {
+    if !is_lazy(cx, node) {
+        come_near(cx, node);
+    }
+}
+
+fn come_near(cx: &mut Cx, node: NodeId) {
+    let window = loads_of(cx, node);
+    let found = window.loads.lazy.borrow().iter().position(|(known, ..)| *known == node);
+    let Some(at) = found else { return };
+    let (_, what, cause) = window.loads.lazy.borrow_mut().remove(at);
+    if has_choice(cx, node) {
+        let [width, _] = observers::content_size(cx, node);
+        if width > 0.0 {
+            cx.view_of(node).fit_picture(node, width);
+        }
+    }
+    match what {
+        Lazy::Image => match image_source(cx, node) {
+            Some(source) => ask(cx, node, source, cause, false),
+            None => fail(cx, node),
+        },
+        Lazy::Poster(source) => {
+            cx.view_of(node).picture_for(&source, cause);
+        }
+        Lazy::Frame(load) => super::navigable::come_near(cx, node, load),
     }
 }
 
@@ -131,11 +375,22 @@ pub fn image_changed(cx: &mut Cx, node: NodeId) {
 fn start_picture(cx: &mut Cx, node: NodeId) {
     let window = loads_of(cx, node);
     let Some(cause) = window.loads.take_planned(node) else { return };
-    if let Some(source) = image_source(cx, node) {
-        cx.view_of(node).picture_for(&source, cause);
-        window.loads.wait(node, What::Picture(source));
-        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+    let source = image_source(cx, node);
+    let is_known = source.as_ref().is_some_and(|source| cx.view_of(node).has_picture(source));
+    let can_fail = source.is_none() && super::is_shown(cx, node);
+    if !is_known && !can_fail && put_off(cx, node, Lazy::Image) {
+        return;
     }
+    match source {
+        Some(source) => ask(cx, node, source, cause, !is_lazy(cx, node)),
+        None => fail(cx, node),
+    }
+}
+
+fn ask(cx: &Cx, node: NodeId, source: PictureSource, cause: Cause, is_needed: bool) {
+    cx.view_of(node).picture_for(&source, cause);
+    loads_of(cx, node).loads.wait(node, What::Picture(source, is_needed));
+    cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
 
 pub fn is_stylesheet(cx: &Cx, node: NodeId) -> bool {
@@ -193,14 +448,22 @@ pub fn decode(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let window = loads_of(cx, node);
     let promise = cx.vm.new_host_promise();
-    match image_source(cx, node) {
+    let is_shown = cx.world.window_for(node).is_some_and(|window| !window.navigable.is_gone());
+    match image_source(cx, node).filter(|_| is_shown) {
         Some(source) => {
-            window.loads.1.borrow_mut().push(Decoding { node, source, promise });
+            window.loads.decoding.borrow_mut().push(Decoding { node, source, promise });
             cx.world.embedder.wake_after(std::time::Duration::ZERO);
         }
         None => settle(cx, promise, false),
     }
     Ok(promise.into())
+}
+
+/// Nothing is decoded for a window anymore.
+pub fn give_up(cx: &mut Cx, window: &Window) {
+    for waiting in window.loads.decoding.take() {
+        settle(cx, waiting.promise, false);
+    }
 }
 
 fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
@@ -214,7 +477,7 @@ fn settle(cx: &mut Cx, promise: ObjectId, has_worked: bool) {
 /// Tells those who wait for a picture, unless it still loads.
 fn decoded(cx: &mut Cx) {
     let window = cx.window();
-    for waiting in window.loads.1.take() {
+    for waiting in window.loads.decoding.take() {
         let source = image_source(cx, waiting.node);
         let state = match &source {
             _ if window.loads.is_planned(waiting.node) => Picture::Loading,
@@ -223,7 +486,7 @@ fn decoded(cx: &mut Cx) {
             _ => Picture::Failed,
         };
         match state {
-            Picture::Loading => window.loads.1.borrow_mut().push(waiting),
+            Picture::Loading => window.loads.decoding.borrow_mut().push(waiting),
             _ => settle(cx, waiting.promise, state != Picture::Failed),
         }
     }
@@ -234,23 +497,29 @@ pub fn progress(cx: &mut Cx) {
     let planned = cx.window().loads.nodes();
     planned.into_iter().for_each(|node| start_picture(cx, node));
     decoded(cx);
-    let waiting = cx.window().loads.0.take();
+    let waiting = cx.window().loads.waiting.take();
     let mut done = Vec::new();
     for (node, what) in waiting {
         let result = match &what {
-            What::Picture(source) => match cx.view().picture(source) {
+            What::Picture(source, _) => match cx.view().picture(source) {
                 Picture::Loading => None,
                 Picture::Failed => Some(false),
                 Picture::Loaded(..) => Some(true),
             },
-            What::Planned(_) => None,
+            What::Next(source) => match cx.view().picture(source) {
+                Picture::Loading => None,
+                // It keeps the one that it has.
+                Picture::Failed => continue,
+                Picture::Loaded(..) => Some(true),
+            },
+            What::Planned(..) => None,
             What::Module(url) => super::script::module_state(cx, url),
             What::Preload(request) => cx.view_of(node).preload_state(request),
             What::Sheet => cx.view_of(node).sheet_state(node),
         };
         match result {
             Some(ok) => done.push((node, ok)),
-            None => cx.window().loads.0.borrow_mut().push((node, what)),
+            None => cx.window().loads.waiting.borrow_mut().push((node, what)),
         }
     }
     for (node, ok) in done {

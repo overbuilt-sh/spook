@@ -1978,3 +1978,40 @@ fn frames_in_frames_know_their_size_at_once() {
     page.resize(400.0, 300.0);
     assert_eq!(page.evaluate("all()").unwrap(), "200,100,50,7,true");
 }
+
+#[test]
+fn frames_find_their_own_elements_at_a_point() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<body style='margin:0'><b id=outer style='display:block;height:100px'></b>
+         <iframe srcdoc=\"<!doctype html><body style='margin:0'><p id=inner style='margin:0;height:50px'>text\"></iframe>",
+        None,
+    );
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| {
+        page.evaluate("!!frames[0].document.getElementById('inner')").as_deref() == Ok("true")
+    });
+    let found = page.evaluate(
+        "const inside = frames[0].document;
+         [document, inside].map(d => d.elementFromPoint(5, 5).id)
+             + ' ' + inside.caretPositionFromPoint(1, 5).offsetNode.data",
+    );
+    assert_eq!(found.as_deref(), Ok("outer,inner text"));
+}
+
+#[test]
+fn frames_of_the_same_origin_have_the_encoding_of_the_page() {
+    let page_text = "<meta charset=utf-8><iframe src='/plain'></iframe><iframe src='/plain' sandbox=allow-scripts></iframe>
+        <script>onmessage = e => (window.seen ??= []).push(e.data)</script>";
+    let inside = "<script>parent.postMessage(document.characterSet, '*')</script>";
+    let url = serve(Box::leak(Box::new([
+        ("/", "200 OK\r\nContent-Type: text/html", page_text),
+        ("/plain", "200 OK\r\nContent-Type: text/html", inside),
+    ])));
+    let mut page = Page::new(200.0, 200.0);
+    page.navigate(url);
+    // The other one is a stranger.
+    page.run_until(std::time::Duration::from_secs(5), &mut |page| {
+        page.evaluate("window.seen?.toSorted().join()").as_deref() == Ok("UTF-8,windows-1252")
+    });
+    assert_eq!(page.evaluate("window.seen?.toSorted().join()").as_deref(), Ok("UTF-8,windows-1252"));
+}

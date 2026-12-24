@@ -31,15 +31,16 @@ fn lift(document: &Document, mut point: Point, is_open: &dyn Fn(NodeId) -> bool)
 
 fn place(cx: &mut Cx, is_open: &dyn Fn(NodeId) -> bool) -> JsResult<Option<Point>> {
     let (root, x, y) = (cx.this_node()?, cx.double(0)?, cx.double(1)?);
-    let [width, height] = cx.view().viewport();
+    let view = cx.view_of(root);
+    let [width, height] = view.viewport();
     if cx.world.window_for(root).is_none() || x < 0.0 || y < 0.0 || x > width || y > height {
         return Ok(None);
     }
-    let hit = cx.world.embedder.element_at(x, y);
+    let hit = view.element_at(x, y);
     let control = hit.filter(|node| is_text_control(cx, *node));
     let point = match control {
-        Some(node) => cx.view().control_text_at(node, x, y).map(|at| (node, at)),
-        None => cx.view().text_at(x, y).map(|place| place.nearest),
+        Some(node) => view.control_text_at(node, x, y).map(|at| (node, at)),
+        None => view.text_at(x, y).map(|place| place.nearest),
     };
     let point = point.or(hit.map(|node| (node, 0)));
     let document = cx.world.document.borrow();

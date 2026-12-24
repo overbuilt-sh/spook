@@ -3,6 +3,7 @@
 use crate::page::Waker;
 use crate::parsed::ParsedSheets;
 use crate::profile::INTERVAL;
+use crate::responsive::Screen;
 use crate::services::Services;
 use spook_bindings::{
     BlobLoader, Connect, Home, Post, Region, Reserved, ServiceWorkers, SessionAreas, StorageArea,
@@ -130,6 +131,8 @@ pub struct Network {
     /// What the document allows itself, which every request is held to.
     pub policies: Arc<Policies>,
     pub place: Place,
+    /// Where the document is going to be shown, if that is known already.
+    pub screen: Option<Screen>,
     accept_language: Arc<str>,
     /// The address of the document, which scripts may change.
     url: Arc<Mutex<Option<Url>>>,
@@ -187,6 +190,7 @@ impl Network {
             cookies,
             policies,
             place,
+            screen: None,
             accept_language,
             url: Arc::default(),
             controller: Arc::default(),
@@ -203,6 +207,7 @@ impl Network {
         let (outside, accept_language) =
             ((self.outside.clone(), self.cookies.clone()), self.accept_language.clone());
         let mut network = Self::made(outside, accept_language, policies, self.place.clone());
+        network.screen = self.screen;
         if let Some(reserved) = &self.reserved {
             // It is known by now who controls the document.
             network.controller = Arc::new(Mutex::new(reserved.control()));

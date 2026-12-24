@@ -2,6 +2,7 @@
 //! what scripts hear of when the view changes.
 
 use crate::dom::events;
+use crate::html::loads;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Value};
@@ -18,6 +19,7 @@ impl State for Query {}
 
 pub fn match_media(cx: &mut Cx) -> JsResult {
     let media = spook_css::media_text(&cx.string(0)?);
+    cx.window().watch_view();
     let matched = Cell::new(cx.view().matches_media(&media));
     let list = cx.create("MediaQueryList", Query { media, matched, realm: cx.vm.current_realm() })?;
     cx.world.watchers.add_query(cx.vm, list);
@@ -53,11 +55,14 @@ pub const MEDIA_QUERY_LIST: Interface = interface("MediaQueryList").extends("Eve
 /// media queries have other answers.
 pub fn view_changed(cx: &mut Cx) {
     let window = cx.window();
-    let (resized, mut scrolled) = window.take_view_change();
+    let (resized, mut scrolled, other_screen) = window.take_view_change();
     let [moved, ended] = window.view.take_scrolled();
     scrolled |= moved.contains(&None);
     if resized {
         events::fire(cx, window.this.into(), "resize", false, false);
+    }
+    if other_screen {
+        loads::screen_changed(cx);
     }
     if scrolled {
         events::fire_at(cx, window.document.get(), "scroll", true, false);

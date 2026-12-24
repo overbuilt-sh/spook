@@ -54,21 +54,36 @@ fn is_private(kind: &str) -> bool {
 
 /// Whether a type is one of files that no page can show or run.
 fn is_file(kind: &str) -> bool {
+    const STARTS: [&str; 7] = [
+        "application/vnd.ces-quick",
+        "application/vnd.ms-",
+        "application/vnd.msword",
+        "application/vnd.openxmlformats-officedocument.",
+        "application/vnd.presentation-openxml",
+        "application/vnd.spreadsheet-openxml",
+        "application/vnd.wordprocessing-openxml",
+    ];
     matches!(
         kind,
-        "application/gzip"
+        "application/dash+xml"
+            | "application/gzip"
             | "application/msexcel"
             | "application/mspowerpoint"
             | "application/msword"
+            | "application/msword-template"
             | "application/pdf"
+            | "application/vnd.apple.mpegurl"
             | "application/x-gzip"
             | "application/x-protobuf"
+            | "application/x-protobuffer"
             | "application/zip"
+            | "audio/mpegurl"
             | "multipart/byteranges"
+            | "multipart/signed"
             | "text/csv"
             | "text/event-stream"
-    ) || kind.starts_with("application/vnd.ms-")
-        || kind.starts_with("application/vnd.openxmlformats-officedocument.")
+            | "text/vtt"
+    ) || STARTS.iter().any(|start| kind.starts_with(start))
 }
 
 /// Whether something is a page or data by what is in it, so neither a script
@@ -183,6 +198,7 @@ mod tests {
         assert!(!opaque("application/json", "{ \"a\\\"\" : 1 }"));
         assert!(!opaque("text/plain", ")]}'\n[1]"));
         assert!(!opaque("application/pdf", ""));
+        assert!(!opaque("application/vnd.apple.mpegurl", ""));
         // Many servers have wrong types for scripts and pictures.
         assert!(opaque("text/html", "run()"));
         assert!(opaque("text/html", "<!-- old\nrun()"));

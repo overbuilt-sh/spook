@@ -610,8 +610,11 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     let mut request = Request::get(url, client);
     request.cause = policy::cause(cx, None);
     request.mode = Mode::Cors;
-    request.destination =
-        if kind.as_deref() == Some("json") { Destination::Json } else { Destination::Script };
+    request.destination = match kind.as_deref() {
+        Some("json") => Destination::Json,
+        Some("text") => Destination::Text,
+        _ => Destination::Script,
+    };
     let options = cx.window().scripts.options_for(&address, &mut request);
     request.credentials = options.credentials.unwrap_or(Credentials::SameOrigin);
     request.referrer_policy = options.referrer_policy;
@@ -1025,6 +1028,7 @@ fn finish(cx: &mut Cx) {
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
     window.timeline.reached(performance::Step::LoadStart, window.now());
+    window.watch_view();
     let is_leaving = window.navigable.is_leaving();
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);

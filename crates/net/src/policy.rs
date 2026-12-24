@@ -27,6 +27,22 @@ impl Request {
         self.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("sec-purpose"))
     }
 
+    /// What it says about the kinds that are wanted if nobody else does, by
+    /// <https://fetch.spec.whatwg.org/#concept-fetch>
+    pub fn usual_accept(&self) -> &'static str {
+        match self.destination {
+            // What is loaded for later may be a page.
+            _ if self.mode == Mode::Navigate || self.is_prefetch() => {
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            }
+            Destination::Image => "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+            Destination::Json => "application/json,*/*;q=0.5",
+            Destination::Style => "text/css,*/*;q=0.1",
+            Destination::Text => "text/plain,*/*;q=0.5",
+            _ => "*/*",
+        }
+    }
+
     /// Whether this is only to be in the cache later:
     /// <https://html.spec.whatwg.org/multipage/links.html#link-type-prefetch>
     pub fn is_prefetch(&self) -> bool {

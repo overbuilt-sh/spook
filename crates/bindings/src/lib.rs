@@ -38,8 +38,8 @@ pub use editing::host_of as editing_host;
 pub use embedder::FontState;
 pub use embedder::{
     Alignment, Behavior, BlobLoader, Connect, Credentials, Embedder, Loader, Mode, Navigation, Picture,
-    PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind, Scrolling, Side, State,
-    SvgLetter, credentials,
+    PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response, ResponseKind,
+    Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use html::canvas::SharedSurface;
@@ -47,7 +47,7 @@ pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
-pub use html::hints::preload_request;
+pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;

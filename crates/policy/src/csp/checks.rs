@@ -76,7 +76,7 @@ fn directive(destination: Destination) -> Option<&'static str> {
         Destination::Style => "style-src-elem",
         Destination::Script | Destination::AudioWorklet => "script-src-elem",
         Destination::ServiceWorker | Destination::SharedWorker | Destination::Worker => "worker-src",
-        Destination::Empty | Destination::Json => "connect-src",
+        Destination::Empty | Destination::Json | Destination::Text => "connect-src",
         Destination::Document | Destination::Report => return None,
     })
 }

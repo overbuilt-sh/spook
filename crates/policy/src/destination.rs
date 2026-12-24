@@ -24,13 +24,14 @@ pub enum Destination {
     ServiceWorker,
     SharedWorker,
     Style,
+    Text,
     Track,
     Video,
     Worker,
 }
 
 impl Destination {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Empty,
         Self::Audio,
         Self::AudioWorklet,
@@ -48,6 +49,7 @@ impl Destination {
         Self::ServiceWorker,
         Self::SharedWorker,
         Self::Style,
+        Self::Text,
         Self::Track,
         Self::Video,
         Self::Worker,
@@ -72,6 +74,7 @@ impl Destination {
             Self::ServiceWorker => "serviceworker",
             Self::SharedWorker => "sharedworker",
             Self::Style => "style",
+            Self::Text => "text",
             Self::Track => "track",
             Self::Video => "video",
             Self::Worker => "worker",

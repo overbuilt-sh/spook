@@ -82,8 +82,6 @@ const CACHE_MODES: &[(&str, CacheMode)] = &[
     ("force-cache", CacheMode::ForceCache),
     ("only-if-cached", CacheMode::OnlyIfCached),
 ];
-/// What asking for a page usually says.
-const ACCEPT_PAGES: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const PRIORITIES: &[(&str, Priority)] =
     &[("high", Priority::High), ("low", Priority::Low), ("auto", Priority::Auto)];
 const REDIRECTS: &[(&str, Redirect)] =
@@ -283,12 +281,12 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
 
 /// The object for a request that someone else makes, as a service worker sees it.
 pub fn seen(cx: &mut Cx, request: Request, signal: Value) -> JsResult {
+    let accept = request.usual_accept();
     let mut headers = request.headers;
     if let Some(id) = request.events.filter(|id| !id.is_empty()) {
         headers.push(("last-event-id".to_owned(), id.bytes().map(char::from).collect()));
     }
     if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
-        let accept = if request.mode == Mode::Navigate { ACCEPT_PAGES } else { "*/*" };
         headers.push(("Accept".to_owned(), accept.to_owned()));
     }
     let mut way = request.way;

@@ -357,11 +357,12 @@ pub const HTML_GEOMETRY: &[Member] = &[
 
 fn at_point(cx: &mut Cx) -> JsResult<Option<NodeId>> {
     let (root, x, y) = (cx.this_node()?, cx.double(0)?, cx.double(1)?);
-    let [width, height] = cx.view().viewport();
+    let view = cx.view_of(root);
+    let [width, height] = view.viewport();
     if cx.world.window_for(root).is_none() || x < 0.0 || y < 0.0 || x > width || y > height {
         return Ok(None);
     }
-    let found = cx.world.embedder.element_at(x, y);
+    let found = view.element_at(x, y);
     let found = found.map(|node| events::retarget(cx, node, Some(root)));
     let document = cx.world.document.borrow();
     let is_root = |n: NodeId| document.kind(n).mode != spook_dom::Mode::Quirks;

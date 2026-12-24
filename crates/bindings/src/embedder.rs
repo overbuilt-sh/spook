@@ -173,6 +173,16 @@ pub enum Connect {
     OnlyName,
 }
 
+/// Which of the pictures that it names an `<img>` shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureChoice {
+    pub address: String,
+    /// How many of its pixels are as wide as one of CSS.
+    pub density: f64,
+    /// Whether it had others to choose from.
+    pub is_from_set: bool,
+}
+
 impl From<Url> for PictureSource {
     fn from(url: Url) -> Self {
         Self {
@@ -215,6 +225,13 @@ impl PictureSource {
                 .and_then(ReferrerPolicy::from_name)
                 .unwrap_or_default(),
         }
+    }
+
+    /// One that an element shows out of several.
+    pub fn chosen(element: &Element, url: Url, choice: &PictureChoice) -> Self {
+        // For others it makes no difference, and they are the same picture.
+        let is_from_set = choice.is_from_set && url.scheme() == "http";
+        Self { is_from_set, ..Self::of(element, url) }
     }
 
     /// `from` says where it is asked for.
@@ -738,7 +755,45 @@ pub trait Embedder {
         [false; 2]
     }
 
+    /// The picture that an `<img>` shows.
+    fn picture_choice(&self, _node: NodeId) -> Option<PictureChoice> {
+        None
+    }
+
+    /// Another one that it shows as soon as it is there, because the screen
+    /// changed. It is only told once.
+    fn next_choice(&self, _node: NodeId) -> Option<PictureChoice> {
+        None
+    }
+
+    /// The best picture of a `srcset`.
+    fn choose_picture(&self, _set: &str, _sizes: &str, _fallback: Option<&str>) -> Option<PictureChoice> {
+        None
+    }
+
+    /// How wide an `<img>` is, which may decide which picture is the best.
+    fn fit_picture(&self, _node: NodeId, _width: f64) {}
+
+    /// An `<img>` has something else to choose from.
+    fn choices_changed(&self, _node: NodeId) {}
+
     fn picture(&self, source: &PictureSource) -> Picture;
+
+    /// Whether a picture has loaded already. This does not ask for it.
+    fn has_picture(&self, _source: &PictureSource) -> bool {
+        false
+    }
+
+    /// How large it is where nothing else is said, if it has loaded and that
+    /// many of its pixels are as wide as one of CSS.
+    fn picture_size(&self, source: &PictureSource, density: f64) -> Option<[f64; 2]> {
+        match self.picture(source) {
+            Picture::Loaded(width, height) => {
+                Some([width, height].map(|length| (f64::from(length) / density).round()))
+            }
+            _ => None,
+        }
+    }
 
     /// The same, if it is known what wants it.
     fn picture_for(&self, source: &PictureSource, _: Cause) -> Picture {

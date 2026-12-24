@@ -88,7 +88,8 @@ impl Calc {
         finite(self.compute(leaf))
     }
 
-    fn compute(&self, leaf: &impl Fn(&Length) -> f32) -> f32 {
+    /// The same, but it may not be finite.
+    pub fn compute(&self, leaf: &impl Fn(&Length) -> f32) -> f32 {
         let all = |list: &[Self]| list.iter().map(|c| c.compute(leaf)).collect::<Vec<_>>();
         match self {
             Self::Length(length) => leaf(length),
@@ -103,7 +104,7 @@ impl Calc {
 }
 
 /// Overflow and division by zero must not spread through layout.
-fn finite(value: f32) -> f32 {
+pub fn finite(value: f32) -> f32 {
     if value.is_nan() { 0.0 } else { value.clamp(-1e9, 1e9) }
 }
 

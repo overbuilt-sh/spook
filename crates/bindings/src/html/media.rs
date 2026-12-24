@@ -78,6 +78,7 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     Reflect("loop", "loop", Bool),
     Reflect("controls", "controls", Bool),
     Reflect("defaultMuted", "muted", Bool),
+    Reflect("loading", "loading", Enum(&["lazy", "eager"], "eager", "eager")),
     Attr(
         "volume",
         |cx| one(cx, "volume"),

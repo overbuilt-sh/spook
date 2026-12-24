@@ -309,9 +309,10 @@ pub fn source_at(cx: &mut Cx, value: Value, scale: &dyn Fn([f64; 2]) -> f64) -> 
                 return cx.throw("InvalidStateError", "The picture is broken");
             }
             let pixels = cx.view().pixels(&source, scale);
+            let density = super::loads::density(cx, node);
             return Ok(pixels.map(|Pixels { picture, size, is_shared }| Source {
                 picture,
-                size,
+                size: size.map(|length| length / density),
                 is_clean: is_shared,
             }));
         }

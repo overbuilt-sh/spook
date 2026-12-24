@@ -21,6 +21,7 @@ use crate::network::{Network, Session, Signal};
 use crate::page::Tabs;
 use crate::paint::{self, Painting};
 use crate::prefetch::Prefetched;
+use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, clamp};
 use crate::selecting::Shown;
 use crate::sheets::{LoadedSheet, Sheets};
@@ -32,9 +33,9 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Target};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureSource, Pixels, Point, Post, Rect,
-    Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas, SharedSurface, Side,
-    StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
+    LiveRange, Loader, Navigation, NewTab, Picture as PictureState, PictureChoice, PictureSource, Pixels,
+    Point, Post, Rect, Region, Request, Response, ScriptSheet, Scrolling, ServiceWorkers, SessionAreas,
+    SharedSurface, Side, StorageArea, SvgLetter, Tab, Tell, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -164,6 +165,8 @@ pub struct View {
     /// Those that text flows around.
     flow_pictures: RefCell<FlowPictures>,
     images: RefCell<Images>,
+    /// Which of their pictures elements show.
+    choices: RefCell<Choices>,
     web_fonts: RefCell<WebFonts>,
     surfaces: RefCell<HashMap<NodeId, Weak<Mutex<Surface>>>>,
     /// Counts changes to surfaces.
@@ -294,6 +297,7 @@ impl View {
             is_parsing: Cell::new(false),
             flow_pictures: RefCell::default(),
             images: RefCell::new(Images::new(network.clone(), given, signal.clone(), fonts.clone())),
+            choices: RefCell::default(),
             signal,
             network,
             url: RefCell::new(url),
@@ -1142,15 +1146,28 @@ impl View {
                 Picture::Document(address) => (address, true, true),
                 Picture::Element(_) => return None,
             };
+            let choice = match element {
+                Some((node, element)) if responsive::has_choice(document, node, element) => {
+                    Some(self.choice(document, base.as_ref(), node, images)?)
+                }
+                _ => None,
+            };
+            let address = choice.as_ref().map_or(address, |choice| &choice.address);
             let (plain, ..) = link::split(address);
             let url = loader::resolve(base.as_ref(), plain)?;
-            let mut source =
-                element.map_or_else(|| url.clone().into(), |(_, e)| PictureSource::of(e, url.clone()));
+            let mut source = match (element, &choice) {
+                (Some((_, element)), Some(choice)) => PictureSource::chosen(element, url, choice),
+                (Some((_, element)), None) => PictureSource::of(element, url),
+                (None, _) => url.into(),
+            };
             if is_shared {
                 source.cors = Some(Default::default());
             }
             source.is_document = is_document;
-            match images.get(&source) {
+            // Scripts ask for it once the user is near.
+            let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
+            let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
+            let image = match status.unwrap_or(Status::Loading) {
                 Status::Loaded(image, _) if is_document || !matches!(image, Image::Vector(_)) => Some(image),
                 Status::Loaded(image, _) => {
                     let Some((node, _)) = element else {
@@ -1169,6 +1186,12 @@ impl View {
                     Some(Image::Awaited)
                 }
                 _ => None,
+            };
+            match choice {
+                Some(choice) if choice.density != 1.0 => {
+                    image.map(|image| Image::Dense(image.into(), choice.density as f32))
+                }
+                _ => image,
             }
         });
         let surfaces = self.surfaces.borrow();
@@ -1190,6 +1213,25 @@ impl View {
             address: url.as_ref().and_then(|url| url.as_str().split('#').next()),
         };
         run(&Scene::new(document, detached.unwrap_or(styles.map()), &self.fonts, &host), &find)
+    }
+
+    fn screen(&self) -> Screen {
+        Screen { viewport: self.current_viewport(), scale: self.scale.get() }
+    }
+
+    /// See [`Embedder::picture_choice`].
+    fn choice(
+        &self,
+        document: &Document,
+        base: Option<&Url>,
+        node: NodeId,
+        images: &mut Images,
+    ) -> Option<PictureChoice> {
+        let source = |choice: &PictureChoice| {
+            let url = loader::resolve(base, link::split(&choice.address).0)?;
+            Some(PictureSource::chosen(document.element(node)?, url, choice))
+        };
+        self.choices.borrow_mut().of(document, node, self.screen(), images, source)
     }
 
     /// The topmost element at a point of the viewport that has a box there.
@@ -2627,16 +2669,48 @@ impl Embedder for View {
         [dark, less_motion]
     }
 
+    fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
+        let document = self.document.borrow();
+        let base = loader::base(&document, self.root, self.url.borrow().as_ref());
+        self.choice(&document, base.as_ref(), node, &mut self.images.borrow_mut())
+    }
+
+    fn next_choice(&self, node: NodeId) -> Option<PictureChoice> {
+        self.picture_choice(node)?;
+        self.choices.borrow_mut().take_next(node)
+    }
+
+    fn choose_picture(&self, set: &str, sizes: &str, fallback: Option<&str>) -> Option<PictureChoice> {
+        responsive::choose_set(set, sizes, fallback, self.screen())
+    }
+
+    fn fit_picture(&self, node: NodeId, width: f64) {
+        self.choices.borrow_mut().fit(node, width);
+    }
+
+    fn choices_changed(&self, node: NodeId) {
+        self.choices.borrow_mut().forget(node);
+    }
+
     fn picture(&self, source: &PictureSource) -> PictureState {
         match self.images.borrow_mut().get(source) {
             Status::Loading => PictureState::Loading,
             Status::Failed => PictureState::Failed,
             Status::Loaded(image, _) => {
-                let size = image.natural_size();
-                let whole = |length: Option<f32>| length.unwrap_or(0.0).round() as u32;
-                PictureState::Loaded(whole(size.width), whole(size.height))
+                let [width, height] = image.default_size().map(|length| length.round() as u32);
+                PictureState::Loaded(width, height)
             }
         }
+    }
+
+    fn has_picture(&self, source: &PictureSource) -> bool {
+        matches!(self.images.borrow().known(source), Some(Status::Loaded(..)))
+    }
+
+    fn picture_size(&self, source: &PictureSource, density: f64) -> Option<[f64; 2]> {
+        let Some(Status::Loaded(image, _)) = self.images.borrow().known(source) else { return None };
+        let size = Image::Dense(image.into(), density as f32).default_size();
+        Some(size.map(|length| f64::from(length).round()))
     }
 
     fn picture_for(&self, source: &PictureSource, cause: Cause) -> PictureState {
@@ -2658,7 +2732,7 @@ impl Embedder for View {
                 (picture, size)
             }
             Image::Vector(vector) => vector.pixels(scale)?,
-            Image::Surface(_) | Image::Awaited => return None,
+            Image::Surface(_) | Image::Dense(..) | Image::Awaited => return None,
         };
         Some(Pixels { picture, size, is_shared })
     }
