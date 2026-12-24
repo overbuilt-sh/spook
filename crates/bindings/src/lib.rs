@@ -62,7 +62,7 @@ pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
-pub use html::{input, speculation, user_activation};
+pub use html::{access_keys, input, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};

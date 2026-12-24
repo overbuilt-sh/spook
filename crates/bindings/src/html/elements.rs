@@ -187,7 +187,10 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             Ok(Value::Undefined)
         }),
         Reflect("accessKey", "accesskey", Str),
-        Get("accessKeyLabel", |cx| cx.new_string("")),
+        Get("accessKeyLabel", |cx| {
+            let label = element::with(cx, |element| element.access_key_label())?;
+            cx.new_string(&label)
+        }),
         Attr(
             "draggable",
             |cx| {

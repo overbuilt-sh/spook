@@ -2141,3 +2141,59 @@ fn what_scrolling_leads_to_does_not_wait() {
     // Pages that nothing wakes are given up on after a minute.
     assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
 }
+
+#[test]
+fn links_that_skip_something_do_so_for_the_keyboard() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = "<a id=skip href=#main>Skip</a><a id=menu href=x>Menu</a><div id=main><p>Text</p>
+        <a id=first href=y>First</a></div><a id=last href=z>Last</a><h2 id=end tabindex=-1>End</h2>";
+    page.load_html(html, Some(Url::parse("http://a.test/").unwrap()));
+    let press = |page: &mut Page, key: &str, shift: bool| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() });
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    assert_eq!(press(&mut page, "Tab", false), "skip");
+    press(&mut page, "Enter", false);
+    page.wait();
+    // The part itself cannot have the focus, but what comes after it can.
+    assert_eq!(page.evaluate("[location.hash, document.activeElement.id].join()").unwrap(), "#main,");
+    assert_eq!(press(&mut page, "Tab", false), "first");
+    // Where something had the focus is also a place to go on from.
+    page.evaluate("document.activeElement.blur(); ''").unwrap();
+    assert_eq!(press(&mut page, "Tab", false), "last");
+    page.evaluate("location.hash = 'end'; ''").unwrap();
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "end");
+    assert_eq!(press(&mut page, "Tab", true), "last");
+}
+
+#[test]
+fn pages_have_keys_for_what_is_in_them() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = "<button accesskey='s x' onclick='this.title += 1'>Save</button><input id=q accesskey=Q>
+        <a id=one href=#1 accesskey=m>1</a><a id=two href=#2 accesskey=m>2</a>
+        <button accesskey=h hidden onclick='document.title = 1'>Hidden</button><p accesskey=long id=p>";
+    page.load_html(html, None);
+    page.wait();
+    let is_mac = cfg!(target_os = "macos");
+    let press = |page: &mut Page, letter: &str| {
+        let modifiers = Modifiers { alt: true, control: is_mac, ..Modifiers::default() };
+        let code = format!("Key{}", letter.to_uppercase());
+        page.key_pressed(&Key { key: letter.into(), code, modifiers, ..Key::default() })
+    };
+    assert!(!press(&mut page, "s"));
+    let script =
+        "const save = document.querySelector('button'); save.title + (document.activeElement == save)";
+    assert_eq!(page.evaluate(script).unwrap(), "1true");
+    press(&mut page, "q");
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "q");
+    // One key for more than one thing only goes from one to the next.
+    for id in ["one", "two", "one"] {
+        press(&mut page, "m");
+        assert_eq!(page.evaluate("document.activeElement.id + location.hash").unwrap(), id);
+    }
+    // Others are still for the browser.
+    assert!(press(&mut page, "h") && press(&mut page, "z"));
+    let labels = page.evaluate("[q.accessKeyLabel, p.accessKeyLabel].join()").unwrap();
+    assert_eq!(labels, if is_mac { "⌃⌥Q," } else { "Alt+Q," });
+}

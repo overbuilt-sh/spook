@@ -293,6 +293,22 @@ impl Element {
                 ))
     }
 
+    /// The key that the page has for this, in lower case:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#assigned-access-key>
+    pub fn access_key(&self) -> Option<char> {
+        let mut words = self.attr("accesskey")?.split_ascii_whitespace();
+        words.find_map(|word| {
+            let mut letters = word.chars();
+            letters.next().filter(|_| letters.next().is_none())?.to_lowercase().next()
+        })
+    }
+
+    /// What to press for that, as people write it, or nothing.
+    pub fn access_key_label(&self) -> String {
+        let held = if cfg!(target_os = "macos") { "⌃⌥" } else { "Alt+" };
+        self.access_key().map(|letter| format!("{held}{}", letter.to_uppercase())).unwrap_or_default()
+    }
+
     /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:
     /// <https://html.spec.whatwg.org/multipage/input.html#attr-input-type>
     pub fn input_type(&self) -> &'static str {

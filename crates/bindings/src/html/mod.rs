@@ -1,5 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
+pub mod access_keys;
 pub mod activation;
 pub mod assist;
 pub mod autofocus;
