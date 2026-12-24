@@ -22,7 +22,7 @@ use spook_media::Picture;
 use spook_text::{ColorGlyph, FaceId, Glyphs, Layer, OutlineCommand, ShapedText, Step, Tint};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use tiny_skia::{
     FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
@@ -62,6 +62,10 @@ pub struct Rasterizer {
     source: Glyphs,
     /// Of the scene that is being drawn.
     moment: Arc<Moment>,
+    /// Whether something else is more urgent, and whether the last frame was not
+    /// finished because of that.
+    stop: Option<Arc<AtomicBool>>,
+    was_stopped: bool,
     /// Pictures of earlier frames, if there will be more of them.
     kept: Option<Arc<Kept>>,
     /// Whether one of those is being drawn. What is in there needs none.
@@ -113,6 +117,17 @@ impl Rasterizer {
         if self.kept.is_some() { new.for_frames() } else { new }
     }
 
+    /// Frames are not finished once this is set, if there are several threads. What
+    /// was in their pixels stays there then.
+    pub fn stop_if(&mut self, stop: Option<Arc<AtomicBool>>) {
+        self.stop = stop;
+    }
+
+    /// Whether that happened to the last frame.
+    pub fn was_stopped(&self) -> bool {
+        self.was_stopped
+    }
+
     /// How many pixels of the last frame were new.
     pub fn drawn(&self) -> u64 {
         self.drawn
@@ -122,7 +137,8 @@ impl Rasterizer {
     /// pixel. Returns false if the buffer has the wrong size.
     pub fn draw(&mut self, scene: &Scene, pixels: &mut [u8], width: u32, height: u32, scale: f32) -> bool {
         if !self.helpers.is_empty() && pixels.len() == width as usize * height as usize * 4 {
-            self.parts(scene, &[[0, 0, width, height]], pixels, width, scale);
+            let all = Damage { by: [0; 2], parts: vec![[0, 0, width, height]] };
+            self.parts(scene, &all, pixels, width, scale);
             return width > 0 && height > 0;
         }
         let Some(target) = PixmapMut::from_bytes(pixels, width, height) else { return false };
@@ -147,11 +163,10 @@ impl Rasterizer {
     ) -> bool {
         let is_whole = pixels.len() == width as usize * height as usize * 4;
         let damage = is_whole.then(|| damage::between(old, scene, scale, [width, height])).flatten();
-        let Some(Damage { by, parts }) = damage else {
+        let Some(damage) = damage else {
             return self.draw(scene, pixels, width, height, scale);
         };
-        damage::scroll(pixels, [width, height], by);
-        self.parts(scene, &parts, pixels, width, scale);
+        self.parts(scene, &damage, pixels, width, scale);
         true
     }
 
@@ -162,48 +177,59 @@ impl Rasterizer {
     }
 
     fn begin(&mut self) {
+        self.was_stopped = false;
         self.frame += 1;
         if let Some(kept) = &self.kept {
             kept.begin();
         }
     }
 
-    /// Draws parts of a scene and puts them where they belong.
-    fn parts(&mut self, scene: &Scene, parts: &[[u32; 4]], pixels: &mut [u8], width: u32, scale: f32) {
+    /// Moves what is there, draws parts of a scene and puts them where they belong.
+    fn parts(&mut self, scene: &Scene, damage: &Damage, pixels: &mut [u8], width: u32, scale: f32) {
+        let Damage { by, parts } = damage;
         self.begin();
         self.drawn = parts.iter().map(|[_, _, width, height]| u64::from(*width) * u64::from(*height)).sum();
         let moment: Arc<Moment> = scene.moment.clone().into();
-        let mut put = |[left, top, across, _]: [u32; 4], part: &Pixmap| {
+        let put = |pixels: &mut [u8], [left, top, across, _]: [u32; 4], part: &Pixmap| {
             let length = across as usize * 4;
             for (index, row) in part.data().chunks_exact(length).enumerate() {
                 let start = ((top as usize + index) * width as usize + left as usize) * 4;
                 pixels[start..start + length].copy_from_slice(row);
             }
         };
+        let scroll = |pixels: &mut [u8]| {
+            let height = (pixels.len() / 4 / width.max(1) as usize) as u32;
+            damage::scroll(pixels, [width, height], *by);
+        };
         let bands = match self.helpers.len() {
-            0 => parts.to_vec(),
+            0 => parts.clone(),
             _ => damage::bands(parts, &damage::backdrops(scene, scale)),
         };
         if self.helpers.is_empty() || bands.len() < 2 {
+            scroll(pixels);
             for band in bands {
                 if let Some(part) = self.band(scene, &moment, band, scale) {
-                    put(band, &part);
+                    put(pixels, band, &part);
                 }
             }
             return;
         }
         let (frame, next) = (self.frame, AtomicUsize::new(0));
         let mut helpers = std::mem::take(&mut self.helpers);
+        let stop = self.stop.clone();
+        let is_stopped = || stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed));
         let work = |rasterizer: &mut Self, done: Sender<([u32; 4], Pixmap)>| {
             rasterizer.frame = frame;
-            while let Some(band) = bands.get(next.fetch_add(1, Ordering::Relaxed)) {
+            while !is_stopped()
+                && let Some(band) = bands.get(next.fetch_add(1, Ordering::Relaxed))
+            {
                 if let Some(part) = rasterizer.band(scene, &moment, *band, scale) {
                     // Whoever waits for it is there until the end.
                     let _ = done.send((*band, part));
                 }
             }
         };
-        std::thread::scope(|scope| {
+        let drawn: Vec<_> = std::thread::scope(|scope| {
             let (done, drawn) = channel();
             for helper in &mut helpers {
                 let (work, done) = (&work, done.clone());
@@ -213,11 +239,17 @@ impl Rasterizer {
                 let _ = thread.spawn_scoped(scope, move || work(helper, done));
             }
             work(self, done);
-            for (band, part) in drawn {
-                put(band, &part);
-            }
+            drawn.into_iter().collect()
         });
         self.helpers = helpers;
+        if drawn.len() < bands.len() && is_stopped() {
+            self.was_stopped = true;
+            return;
+        }
+        scroll(pixels);
+        for (band, part) in drawn {
+            put(pixels, band, &part);
+        }
     }
 
     fn band(
@@ -1216,6 +1248,31 @@ mod tests {
     use crate::GradientLine;
 
     /// Pages and windows are on different threads.
+    #[test]
+    fn stopped_frames_change_nothing() {
+        let list = |color| {
+            let mut list = DisplayList::default();
+            list.items =
+                vec![DisplayItem::Rect { rect: [0.0, 0.0, 50.0, 900.0], radii: Radii::default(), color }];
+            list.finish();
+            Scene::new(Arc::new(list), Color::WHITE, [0.0; 2])
+        };
+        let (old, new) =
+            (list(Color { r: 255, g: 0, b: 0, a: 255 }), list(Color { r: 0, g: 255, b: 0, a: 255 }));
+        let (width, height) = (60, 600);
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        let mut rasterizer = Rasterizer::default().on_threads(3);
+        assert!(rasterizer.draw(&old, &mut pixels, width, height, 1.0));
+        let before = pixels.clone();
+        let stop = Arc::new(AtomicBool::new(true));
+        rasterizer.stop_if(Some(stop.clone()));
+        rasterizer.redraw(&old, &new, &mut pixels, width, height, 1.0);
+        assert!(rasterizer.was_stopped() && pixels == before);
+        stop.store(false, Ordering::Relaxed);
+        rasterizer.redraw(&old, &new, &mut pixels, width, height, 1.0);
+        assert!(!rasterizer.was_stopped() && pixels[..4] == [0, 255, 0, 255]);
+    }
+
     #[test]
     fn drawing_works_on_any_thread() {
         fn check<T: Send>() {}
