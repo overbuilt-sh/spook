@@ -1105,7 +1105,7 @@ impl Styles {
             names.push("class");
         }
         for name in &names {
-            features.extend(engine.names.attribute(name).map(Feature::Name));
+            features.extend(engine.names.changed_attribute(name, old, new).map(Feature::Name));
             match *name {
                 "id" => {
                     let ids = [old, new].into_iter().filter_map(|e| engine.names.id(e.attr("id")?));

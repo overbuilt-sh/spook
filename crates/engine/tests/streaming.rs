@@ -352,7 +352,9 @@ fn load_style_later(link: &'static str, loads: &str) {
         page.render(&mut pixels, 100, 100, 1.0) && pixels.chunks(4).any(|pixel| pixel[..3] == [0; 3])
     });
     let color = "getComputedStyle(document.body).backgroundColor";
-    assert_eq!(run(&mut page, &format!("{color} + loads + ran")), "rgba(0, 0, 0, 0)0true", "{link}");
+    // The script may wait until this was seen, but not for the style sheet.
+    wait_for(&mut page, |page| run(page, "typeof ran") == "boolean");
+    assert_eq!(run(&mut page, &format!("{color} + loads")), "rgba(0, 0, 0, 0)0", "{link}");
     wait_for(&mut page, |page| run(page, color) == "rgb(0, 255, 0)");
     wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
     // Nor does it start all over again.
@@ -419,6 +421,7 @@ fn scripts_that_can_wait_let_the_page_show_first() {
         "<script type=module src=a.js></script>",
         "<script async src=a.js></script>",
         "<script src=a.js></script>",
+        "<script>var ran = 1</script>",
     ] {
         let server = serve("");
         let mut page = Page::new(100.0, 100.0);
@@ -432,7 +435,7 @@ fn scripts_that_can_wait_let_the_page_show_first() {
         server.page.send("<!doctype html><link rel=stylesheet href=a.css><p>text</p>").unwrap();
         server.page.send(script).unwrap();
         // All of it is there before the page gets to run.
-        while !server.has_seen("/a.js") {
+        while !server.has_seen(if script.contains("src") { "/a.js" } else { "/a.css" }) {
             std::thread::sleep(Duration::from_millis(5));
         }
         server.page.send("").unwrap();

@@ -427,7 +427,7 @@ fn matches_host(compound: &Compound, document: &Tree, id: NodeId) -> bool {
         })
 }
 
-fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
+pub(super) fn matches_attribute(selector: &AttributeSelector, element: &Element) -> bool {
     let Some(actual) = element.attr(&named(&selector.name, element)) else { return false };
     let lower = |text: &str| text.to_ascii_lowercase();
     let (lower_actual, lower_expected);
