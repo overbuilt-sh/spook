@@ -22,6 +22,8 @@ pub struct Buffer {
     group: Option<Group>,
     /// Whether frames are thrown away until decoding can start.
     needs_key: bool,
+    /// Counts groups.
+    runs: u64,
 }
 
 /// Frames that came one after the other.
@@ -61,15 +63,28 @@ impl Buffer {
     pub fn start_group(&mut self) {
         self.group = None;
         self.needs_key = true;
+        self.runs += 1;
+    }
+
+    /// Decoding starts anew with what comes next, which still follows what came
+    /// before.
+    pub fn need_key(&mut self) {
+        self.needs_key = true;
+        self.runs += 1;
+    }
+
+    /// Whether a frame does not follow the last one:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
+    pub fn is_apart(&self, order: Nanos) -> bool {
+        self.group.as_ref().is_some_and(|group| {
+            order < group.order || order - group.order > (2 * group.duration).max(SECOND / 5)
+        })
     }
 
     /// Adds a frame, in place of those at the same time:
     /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
     pub fn add(&mut self, mut frame: Coded) {
-        let is_apart = |group: &Group| {
-            frame.order < group.order || frame.order - group.order > (2 * group.duration).max(SECOND / 5)
-        };
-        if self.group.as_ref().is_some_and(is_apart) {
+        if self.is_apart(frame.order) {
             self.start_group();
         }
         if self.needs_key && !frame.is_key {
@@ -92,6 +107,7 @@ impl Buffer {
         let last = self.group.as_ref().map_or(end, |group| group.end);
         self.group = Some(Group { order: frame.order, duration: frame.duration, end: last.max(end) });
         self.longest = self.longest.max(frame.duration.min(SECOND));
+        frame.run = self.runs;
         self.widen([frame.time, end]);
         self.bytes += frame.data.len();
         if let Some(old) = self.frames.insert(frame.order, frame) {
@@ -124,6 +140,10 @@ impl Buffer {
         let Some(last) = gone.last().copied() else { return };
         let after = self.frames.range((Excluded(last), Unbounded));
         gone.extend(after.take_while(|(_, frame)| !frame.is_key).map(|(order, _)| *order));
+        if self.group.as_ref().is_some_and(|group| gone.contains(&group.order)) {
+            // What comes next cannot be decoded without it.
+            self.start_group();
+        }
         for order in gone {
             if let Some(frame) = self.frames.remove(&order) {
                 self.bytes -= frame.data.len();
@@ -160,6 +180,34 @@ impl Buffer {
         between.rev().map(|(_, frame)| frame).find(|frame| frame.is_key)
     }
 
+    /// When the last frame begins.
+    pub fn last(&self) -> Nanos {
+        let near = self.frames.values().rev().take(20);
+        near.map(|frame| frame.time).max().unwrap_or(0)
+    }
+
+    /// Throws away what was played, or else what is played last, until no more
+    /// than so many bytes are left. What is around `time` stays:
+    /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-eviction>
+    pub fn shrink(&mut self, bytes: usize, time: Nanos) {
+        if self.bytes <= bytes {
+            return;
+        }
+        let key = self.key_before(time).map_or(time, |key| key.time);
+        // A little stays, as users go back by some seconds.
+        for back in [10, 0] {
+            if self.bytes > bytes {
+                self.remove(Nanos::MIN, key.min(time - back * SECOND));
+            }
+        }
+        while self.bytes > bytes
+            && let Some([start, end]) = self.ranges.last().copied()
+            && start > time + SECOND
+        {
+            self.remove(start, end);
+        }
+    }
+
     /// When the last frame ends.
     pub fn end(&self) -> Nanos {
         self.ranges.last().map_or(0, |[_, end]| *end)
@@ -181,6 +229,7 @@ mod tests {
             duration: 40 * MS,
             is_key,
             discard: 0,
+            run: 0,
             data: [name].into(),
         }
     }
@@ -223,6 +272,21 @@ mod tests {
         assert_eq!(buffer.bytes(), 10);
         buffer.remove(0, 100 * MS);
         assert_eq!(names(&buffer), "bbaaaa");
+    }
+
+    #[test]
+    fn what_was_played_goes_first() {
+        let mut buffer = filled((0..32_000).step_by(40), b'a');
+        assert_eq!((buffer.bytes(), buffer.last()), (800, 31_960 * MS));
+        buffer.shrink(600, 20_000 * MS);
+        assert_eq!(buffer.ranges(), [[10_080 * MS, 32_000 * MS]]);
+        buffer.shrink(400, 20_000 * MS);
+        assert_eq!(buffer.ranges(), [[20_000 * MS, 32_000 * MS]]);
+        // Only what is elsewhere can go then.
+        buffer.shrink(100, 20_000 * MS);
+        assert_eq!(buffer.bytes(), 300);
+        buffer.shrink(100, 0);
+        assert_eq!(buffer.bytes(), 0);
     }
 
     #[test]

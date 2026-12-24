@@ -3,6 +3,7 @@
 //! threads reads and decodes. This asks for files, and tells scripts.
 
 use super::Failure as Error;
+use super::source::{self, Source};
 use crate::cssom::observers;
 use crate::dom::{events, mutation};
 use crate::embedder::{Destination, Mode, Request, credentials};
@@ -13,7 +14,7 @@ use crate::webidl::Cx;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Tracer, Value};
-use spook_media::{Answer, Failure, News, Picture, Player, Ready, SECOND};
+use spook_media::{Answer, Append, Failure, News, Picture, Player, Ready, SECOND};
 use spook_net::{Event, Loading, Response, ResponseKind};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -85,6 +86,13 @@ pub struct Media {
     run: Cell<u64>,
     player: RefCell<Option<Arc<Player>>>,
     file: RefCell<Option<File>>,
+    /// The `MediaSource` that gives it what it plays, instead of a file.
+    source: RefCell<Option<(Value, Rc<Source>)>>,
+    /// What the address in `src` stood for when that was set. It may be gone
+    /// before it is time to load.
+    found: Cell<Option<Value>>,
+    /// What `srcObject` is.
+    pub given: Cell<Option<Value>>,
     is_clean: Cell<bool>,
     /// Whether it shows pictures at all.
     is_seen: Cell<bool>,
@@ -100,13 +108,29 @@ struct File {
     is_complete: bool,
 }
 
-/// The players of a page.
+/// The players of a page, and the addresses of `MediaSource`s, with the windows
+/// that made them.
 #[derive(Default)]
-pub struct Players(RefCell<HashMap<NodeId, Rc<Media>>>);
+pub struct Players(RefCell<HashMap<NodeId, Rc<Media>>>, RefCell<HashMap<String, (Value, u32)>>);
 
 impl Players {
     pub fn of(&self, node: NodeId) -> Option<Rc<Media>> {
         self.0.borrow().get(&node).cloned()
+    }
+
+    /// Makes a `MediaSource` known by an address.
+    pub fn name(&self, address: String, source: Value, realm: u32) {
+        self.1.borrow_mut().insert(address, (source, realm));
+    }
+
+    pub fn forget(&self, address: &str) {
+        self.1.borrow_mut().remove(address);
+    }
+
+    fn named(&self, address: &Url) -> Option<Value> {
+        let mut address = address.clone();
+        address.set_fragment(None);
+        self.1.borrow().get(address.as_str()).map(|(source, _)| *source)
     }
 
     /// Those that play stay, even if nothing refers to them:
@@ -118,6 +142,7 @@ impl Players {
             }
             media.promises.borrow().iter().for_each(|promise| tracer.value(*promise));
         }
+        self.1.borrow().values().for_each(|(source, _)| tracer.value(*source));
     }
 
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
@@ -127,6 +152,7 @@ impl Players {
     /// Ends those in windows that `is_over` finds.
     pub fn close(&self, is_over: impl Fn(u32) -> bool) {
         self.0.borrow_mut().retain(|_, media| !is_over(media.realm));
+        self.1.borrow_mut().retain(|_, (_, realm)| !is_over(*realm));
     }
 
     /// Whether the load event of a window waits for one.
@@ -148,8 +174,11 @@ impl Players {
 
     pub fn rest(&self) -> Rest {
         let rest = |media: &Rc<Media>| {
-            let is_loading = media.network.get() == LOADING && media.ready.get() < Ready::Current;
-            if is_loading || media.is_seeking.get() {
+            let is_loading = match &*media.source.borrow() {
+                Some((_, source)) => source.is_busy(),
+                None => media.network.get() == LOADING && media.ready.get() < Ready::Current,
+            };
+            if is_loading || media.is_seeking.get() || media.with(Player::is_busy) == Some(true) {
                 Rest::Never
             } else if media.is_paused.get() {
                 Rest::Forever
@@ -161,16 +190,16 @@ impl Players {
     }
 }
 
-fn seconds(time: i64) -> f64 {
+pub fn seconds(time: i64) -> f64 {
     time as f64 / SECOND as f64
 }
 
-fn nanos(time: f64) -> i64 {
+pub fn nanos(time: f64) -> i64 {
     (time * SECOND as f64).round() as i64
 }
 
 impl Media {
-    fn with<T>(&self, use_it: impl FnOnce(&Player) -> T) -> Option<T> {
+    pub fn with<T>(&self, use_it: impl FnOnce(&Player) -> T) -> Option<T> {
         self.player.borrow().as_deref().map(use_it)
     }
 
@@ -192,10 +221,27 @@ impl Media {
 
     pub fn seekable(&self) -> Vec<[f64; 2]> {
         let duration = self.duration.get();
+        let has_live = self.source.borrow().as_ref().is_some_and(|(_, source)| source.live().is_some());
         match self.ready.get() {
-            Ready::Nothing => Vec::new(),
+            Ready::Nothing if !(has_live && duration == f64::INFINITY) => Vec::new(),
             _ if duration.is_finite() => vec![[0.0, duration]],
-            _ => self.buffered(),
+            _ => {
+                let there = self.buffered();
+                let [start, end] = [there.first().map(|range| range[0]), there.last().map(|range| range[1])];
+                match &*self.source.borrow() {
+                    // <https://w3c.github.io/media-source/#htmlmediaelement-extensions-seekable>
+                    Some((_, source)) => match source.live() {
+                        Some(live) => {
+                            vec![[
+                                start.map_or(live[0], |at| at.min(live[0])),
+                                end.map_or(live[1], |at| at.max(live[1])),
+                            ]]
+                        }
+                        None => end.map(|end| [0.0, end]).into_iter().collect(),
+                    },
+                    None => there,
+                }
+            }
         }
     }
 
@@ -291,6 +337,9 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         run: Cell::new(0),
         player: RefCell::default(),
         file: RefCell::default(),
+        source: RefCell::default(),
+        found: Cell::new(None),
+        given: Cell::new(None),
         is_clean: Cell::new(true),
         is_seen: Cell::new(false),
     });
@@ -469,6 +518,10 @@ pub fn load(cx: &mut Cx, media: &Rc<Media>) {
     media.wants_source.set(false);
     media.is_lazy.set(false);
     media.file.take();
+    let source = media.source.take();
+    if let Some((source, _)) = source {
+        source::closed(cx, source);
+    }
     let had_player = media.player.take().is_some();
     if had_player {
         cx.view_of(media.node).show_film(media.node, None);
@@ -508,6 +561,12 @@ fn select(cx: &mut Cx, media: &Rc<Media>) {
     media.shows_poster.set(true);
     media.is_near.set(false);
     media.delays_load.set(!may_wait(cx, media));
+    let address = attribute(cx, media.node, "src").and_then(|address| cx.world.resolve(media.node, &address));
+    let found = address.and_then(|address| cx.world.players.named(&address));
+    if let Some(source) = found {
+        cx.set_cached_in(media.object.into(), "mediaSource", source);
+    }
+    media.found.set(found);
     let run = media.run.get();
     queue_microtask(cx, vec![media.object.into()], move |cx, values| {
         let media = cx.node_of(values[0]).and_then(|node| cx.world.players.of(node));
@@ -561,8 +620,9 @@ fn select_now(cx: &mut Cx, media: &Rc<Media>) {
         media.delays_load.set(false);
         return;
     }
+    let given = media.given.get();
     let address = attribute(cx, media.node, "src");
-    if address.is_none() && first_source(cx, media.node, None).is_none() {
+    if given.is_none() && address.is_none() && first_source(cx, media.node, None).is_none() {
         media.network.set(EMPTY);
         media.delays_load.set(false);
         return;
@@ -571,6 +631,10 @@ fn select_now(cx: &mut Cx, media: &Rc<Media>) {
     fire_soon(cx, media, "loadstart");
     media.candidate.set(None);
     media.is_candidate_gone.set(false);
+    if let Some(source) = given {
+        media.address.borrow_mut().clear();
+        return attach(cx, media, source);
+    }
     let Some(address) = address else { return next_source(cx, media) };
     let url = cx.world.resolve(media.node, &address).filter(|_| !address.is_empty());
     match url {
@@ -622,6 +686,35 @@ fn source_failed(cx: &mut Cx, media: &Rc<Media>, source: NodeId) {
 /// Starts to play the file at an address.
 fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
     url.as_str().clone_into(&mut media.address.borrow_mut());
+    if let Some(source) = media.found.take().or_else(|| cx.world.players.named(&url)) {
+        return attach(cx, media, source);
+    }
+    if !start_player(cx, media, true) {
+        return;
+    }
+    let file = File { url, loading: None, size: Arc::default(), is_complete: false };
+    media.file.replace(Some(file));
+    fetch_on(cx, media);
+}
+
+/// Starts to play what a script gives:
+/// <https://w3c.github.io/media-source/#mediasource-attach>
+fn attach(cx: &mut Cx, media: &Rc<Media>, source: Value) {
+    let state = cx.state_of::<Source>(source).filter(|state| state.is_closed());
+    let Some(state) = state else {
+        return fail_soon(cx, media, NOT_SUPPORTED, "Something else plays that already");
+    };
+    if start_player(cx, media, false) {
+        media.delays_load.set(false);
+        // It stays for as long as the element does.
+        cx.set_cached_in(media.object.into(), "mediaSource", source);
+        media.source.replace(Some((source, state)));
+        source::opened(cx, source, media.node);
+    }
+}
+
+/// Starts the player. Returns whether that worked.
+fn start_player(cx: &mut Cx, media: &Rc<Media>, is_file: bool) -> bool {
     let (post, run, node) = (cx.world.post.clone(), media.run.get(), media.node);
     let tell = move |news| {
         post.send(move |world, _| {
@@ -636,8 +729,9 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
         });
     };
     // Threads can run out.
-    let Ok(player) = Player::new(true, Arc::new(tell)) else {
-        return fail_soon(cx, media, DECODE, "There are too many players");
+    let Ok(player) = Player::new(is_file, Arc::new(tell)) else {
+        fail_soon(cx, media, DECODE, "There are too many players");
+        return false;
     };
     player.set_rate(media.rate.get());
     player.set_volume(media.volume.get() as f32);
@@ -648,15 +742,17 @@ fn open(cx: &mut Cx, media: &Rc<Media>, url: Url) {
         player.play();
     }
     media.player.replace(Some(player.into()));
-    let file = File { url, loading: None, size: Arc::default(), is_complete: false };
-    media.file.replace(Some(file));
     media.is_clean.set(true);
-    fetch_on(cx, media);
+    true
 }
 
 /// How much to load: <https://html.spec.whatwg.org/multipage/media.html#attr-media-preload>
 fn wants_more(cx: &Cx, media: &Media) -> bool {
     if !media.is_paused.get() || has_attribute(cx, media.node, "autoplay") {
+        return true;
+    }
+    // Those are here already, or nowhere.
+    if media.file.borrow().as_ref().is_some_and(|file| file.url.scheme() == "blob") {
         return true;
     }
     match mutation::attr(cx, media.node, "preload").unwrap_or_default().to_ascii_lowercase().as_str() {
@@ -719,7 +815,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
             let body = std::mem::take(&mut response.body);
             count.store(body.len() as u64, Ordering::Relaxed);
             told(Progress::Start(response.into()));
-            player.append(0, body);
+            player.append(0, body, Append::default());
             player.finish();
             told(Progress::End(Ok(())));
         });
@@ -740,7 +836,7 @@ fn fetch_on(cx: &mut Cx, media: &Rc<Media>) {
             let new = &bytes[skip.min(bytes.len())..];
             skip -= bytes.len() - new.len();
             let before = count.fetch_add(new.len() as u64, Ordering::Relaxed);
-            player.append(0, new.to_vec());
+            player.append(0, new.to_vec(), Append::default());
             if last.elapsed() > PROGRESS || before <= MAX_FILE && before + new.len() as u64 > MAX_FILE {
                 last = Instant::now();
                 told(Progress::More);
@@ -848,6 +944,39 @@ fn fail(cx: &mut Cx, media: &Rc<Media>, code: u8, why: &'static str) {
     fire(cx, media, "error");
 }
 
+/// A script gave something broken, or could not load more:
+/// <https://w3c.github.io/media-source/#end-of-stream-algorithm>
+pub fn source_broke(cx: &mut Cx, media: &Rc<Media>, is_broken: bool, why: &'static str) {
+    if media.ready.get() == Ready::Nothing {
+        media.player.take();
+        media.run.set(media.run.get() + 1);
+        if let Some((source, _)) = media.source.take() {
+            source::closed(cx, source);
+        }
+        fail_now(cx, media, NOT_SUPPORTED, why);
+    } else {
+        fail(cx, media, if is_broken { DECODE } else { NETWORK }, why);
+    }
+}
+
+pub fn has_failed(cx: &mut Cx, media: &Media) -> bool {
+    let this = std::mem::replace(&mut cx.this, media.object.into());
+    let error = cx.cached("error", |_| Ok(Value::Null));
+    cx.this = this;
+    error.is_ok_and(|error| error != Value::Null)
+}
+
+/// <https://html.spec.whatwg.org/multipage/media.html#durationChange>
+pub fn duration_changed(cx: &mut Cx, media: &Rc<Media>, duration: f64) {
+    media.duration.set(duration);
+    if media.ready.get() > Ready::Nothing {
+        fire_soon(cx, media, "durationchange");
+        if media.position() > duration {
+            seek(cx, media, duration);
+        }
+    }
+}
+
 fn set_error(cx: &mut Cx, media: &Media, code: u8, why: &'static str) {
     if let Ok(error) = cx.create("MediaError", Error(code, why)) {
         cx.set_cached_in(media.object.into(), "error", error);
@@ -857,6 +986,17 @@ fn set_error(cx: &mut Cx, media: &Media, code: u8, why: &'static str) {
 // What the player tells.
 
 fn hear(cx: &mut Cx, media: &Rc<Media>, news: News) {
+    let source = media.source.borrow().as_ref().map(|(source, _)| *source);
+    match (news, source) {
+        (News::Duration(duration), Some(source)) => {
+            source::duration_found(cx, media, source, duration.map_or(f64::INFINITY, seconds));
+        }
+        (News::Done(done), Some(source)) => source::done(cx, media, source, &done),
+        (news, _) => hear_player(cx, media, news),
+    }
+}
+
+fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
     match news {
         News::Duration(duration) => {
             let duration = duration.map_or(f64::INFINITY, seconds);
@@ -881,10 +1021,15 @@ fn hear(cx: &mut Cx, media: &Rc<Media>, news: News) {
             }
             hear_it(cx, media);
         }
+        News::Size(size) => {
+            media.size.set(Some(size));
+            show(cx, media);
+            fire(cx, media, "resize");
+        }
         News::Ready(ready) => set_ready(cx, media, ready),
         News::Picture => cx.view_of(media.node).surface_changed(),
         News::Time => fire(cx, media, "timeupdate"),
-        News::Read(..) => {}
+        News::Done(..) => {}
         News::Seeked => {
             media.is_seeking.set(false);
             media.note_played(media.is_playing());

@@ -1,7 +1,7 @@
 # 17. Video and audio
 
-`<video>` and `<audio>` play WebM files. This says with what, in which order we build the rest, and what stays out. What is
-marked as open is not decided.
+`<video>` and `<audio>` play WebM, from files and piece by piece from scripts. This says with what, in which order we build
+the rest, and what stays out.
 
 ## What we play
 
@@ -15,7 +15,7 @@ marked as open is not decided.
 | | MP3 | `nanomp3` | MIT or Apache-2.0 | none |
 | | FLAC | `claxon` | Apache-2.0 | little |
 | | WAV | ours | | none |
-| Both | H.264, AAC | open, see below | | |
+| Both | H.264, AAC | those of macOS, see below | | |
 
 Containers are WebM, MP4, Ogg, and the bare files of MP3, FLAC and WAV. We write the readers for WebM and MP4: Media Source
 Extensions hand over pieces that end anywhere, with rules of their own about what may be in them, while
@@ -36,45 +36,57 @@ they get right to the last bit:
 | `filmcraft-vp9` 0.9.0 | MIT or Apache-2.0 | none | 5.0 ms | 12.9 ms | 8.3 ms | 311 |
 | `fabric_vp9` 0.1.3 | MIT or Apache-2.0 | none | 11.9 ms | 25.4 ms | | 311 |
 
-A picture is due every 16.7 ms. This was measured on a server with an AMD EPYC, on one core, while nothing else ran. The
+A picture is due every 16.7 ms at 60 a second. This was measured on a server with an AMD EPYC, on one core, while nothing else ran. The
 one film that all of them miss may be our own mistake in taking it out of its file.
 
 We take `rusty_vp9`. Those without unsafe code are too slow for 1080p60, or have little left on slower computers.
 `vp9dec` was written without looking at others, has limits of its own and would be the safer one, but is fast only with
-AVX2, which no computer with ARM has. `rusty_vp9` has code for ARM at least for moving blocks. **How fast it is on ARM is
-not measured yet.** libvpx is not needed: it takes about as long, and is C.
+AVX2, which no computer with ARM has. `rusty_vp9` has code for ARM at least for moving blocks. libvpx is not needed: it is up to twice
+as fast, but C.
 
-- **What it is made of:** no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
+On a Mac with ARM that was busy with other things, `rusty_vp9` takes 6.4 ms a frame at 1080p and 3.1 ms at 720p, and
+gets the same pictures. The slowest frame took 30 ms, which the 4 pictures that wait make up for. With such frames, none
+came too late in 1080p60, even after 40 jumps and on half a processor. Two things are slow:
+
+- **Jumps** decode everything since the last frame that needs no other. That can be 4 seconds of film, and then takes a second.
+- **4K60** needs about 4 times as long as 1080p60, so 26 ms a frame on that Mac. It needs a thread for each column of
+  tiles, of which films of that size can have up to 16, and NEON for the transforms and the loop filter.
+
+What else we know of it and the others:
+
+- **What it is made of:** `rusty_vp9` has no dependencies, build scripts or macros, and the published source is that of its repository. Parts of it
   follow libvpx, but it does not come with its licence, so [we add that](../../crates/media/NOTICE.md).
-- **Fuzzing** with the address sanitizer found no access outside of memory so far. A few bytes could make `lewton` take
-  gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
+- **Fuzzing** with the address sanitizer found no access outside of memory in any of them. A few bytes could make
+  `lewton` take gigabytes for the code books of Vorbis, so we look at their sizes first. It found additions that overflow in
   the inverse transform with broken films, which wrap in a release build, as in C.
 - **Limits:** no pictures larger than 4096x2304, which is checked for every frame before the decoder sees it. A film fails if
   a frame takes longer than 5 seconds. Files stop loading after 150 MB, so longer ones only play their start for now.
 
-It is young, as all of them are, so each decoder is behind a trait of ours and can be replaced.
+`rusty_vp9` is young, as all of them are, so each decoder is behind a trait of ours and can be replaced.
 
 **Not taken.** `rav1d` has only the C interface of dav1d, so calling it is unsafe, and needs `nasm`. Symphonia has most
 sound formats, but its licence, MPL-2.0, is not in `deny.toml`, and we do not need it. `libvpx`, `dav1d` and FFmpeg are
 C, and stay the way out if nothing in Rust is fast enough.
 
-## Open: H.264 and AAC
+## H.264 and AAC come from the system
 
-Much of the web outside of YouTube is H.264 with AAC. The code is no problem, but patents are, whatever language a decoder
-is written in and however free its licence:
+Much of the web outside of YouTube is MP4 with H.264 and AAC. **On macOS, the system decodes both**, with VideoToolbox and
+AudioToolbox. Spook ships no decoder for them, and the graphics card saves power. Apple's are closed-source, but part of the
+system, like its windows. **On Linux, `canPlayType` and `isTypeSupported` say no**, until there is a way there as well.
 
-- **H.264:** expired in Europe and Japan. For the United States, sources name dates from 2027 to 2030.
-- **AAC:** those on the simple form, AAC-LC, seem to have expired everywhere. HE-AAC has some in the United States until late
-  2027. Via LA still sells licences for all of them.
+We ship none because of patents, which apply whatever language a decoder is written in and however free its licence. Those on
+H.264 expired in Europe and Japan, and sources name dates from 2027 to 2030 for the United States. Those on the simple form of
+AAC seem to have expired everywhere, but Via LA still sells licences. This is what we read, not legal advice.
 
-This is what we read, not legal advice. The ways are:
+These decoders are written in C and C++, get data from strangers, and had faults that were used for attacks. So:
 
-1. **The decoders of the system:** VideoToolbox and AudioToolbox on macOS, and FFmpeg on Linux if it is installed. Spook
-   ships no decoder, and the graphics card saves power. Apple's are closed-source, but part of the system, like its windows.
-2. **Decoders in Rust** inside of Spook. The same everywhere, but we would be the ones who ship them.
-3. **Neither.** Films in these formats do not play, as in Chromium without Google's additions.
-
-Ladybird does the first. Until this is decided, `canPlayType` and `isTypeSupported` say no to both.
+- **Our reader checks everything first:** the sizes of boxes, samples and parameter sets, and that each unit lies within its
+  sample. Pictures have the same limit in size as all others. The system never sees a file, only single frames.
+- **Pages must not reach them.** They are behind the same traits as the other decoders. Once pages have processes of their
+  own ([0015](0015-process-isolation.md)), the sandbox of those allows neither framework, and frames go to a process that
+  only decodes.
+- **`unsafe` stays in one small module**, as both have only a C interface. It says for each call why it is right, and has no
+  logic of its own.
 
 ## No protected films
 
@@ -116,12 +128,14 @@ allocated.
 
 ## Order
 
-1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files.
-2. Media Source Extensions for WebM, with throwing away from the start, then YouTube.
-3. MP4 with AV1, then MP3, Ogg, FLAC and WAV.
-4. Controls, sound and muting for tabs, media keys, full screen.
-5. H.264 and AAC, as decided.
-6. Web Audio.
+1. `spook-media` with WebM, VP9, Opus, VP8 and Vorbis, and `<video>` and `<audio>` with files. Done.
+2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
+3. MP4, then H.264 and AAC on macOS.
+4. Simple controls.
+5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
+6. Sound and muting for tabs, media keys, full screen.
+
+Web Audio is built next to this and uses the same way to the sound card.
 
 ## What others taught us
 

@@ -107,14 +107,22 @@ pub const URL: Interface = interface("URL")
         }),
         Static("canParse", 1, |cx| Ok(parse(cx)?.is_some().into())),
         Lasting(&Static("createObjectURL", 1, |cx| {
-            let Some(blob) = cx.state_of::<Blob>(cx.arg(0)) else {
-                return cx.type_error("The argument is not a Blob");
+            let (object, window) = (cx.arg(0), cx.window());
+            let is_source = cx.is(object, "MediaSource");
+            let blob = match cx.state_of::<Blob>(object) {
+                Some(blob) => (*blob).clone(),
+                // The address of nothing, which only players know better.
+                None if is_source => Blob::default(),
+                None => return cx.type_error("The argument is not a Blob or a MediaSource"),
             };
-            let window = cx.window();
             let policies = cx.world.info(window.document.get()).policies().inherit();
-            match cx.world.commons.shared.blobs.add(&cx.world.post, window.owner(), policies, (*blob).clone())
-            {
-                Some(address) => cx.new_string(&address),
+            match cx.world.commons.shared.blobs.add(&cx.world.post, window.owner(), policies, blob) {
+                Some(address) => {
+                    if is_source {
+                        cx.world.players.name(address.clone(), object, window.realm);
+                    }
+                    cx.new_string(&address)
+                }
                 None => cx.throw("OperationError", "The system has no random numbers"),
             }
         })),
@@ -122,6 +130,7 @@ pub const URL: Interface = interface("URL")
             let address = cx.string(0)?;
             let owner = cx.window().owner();
             cx.world.commons.shared.blobs.remove(&address, &owner);
+            cx.world.players.forget(&address);
             Ok(Value::Undefined)
         })),
         Attr(
