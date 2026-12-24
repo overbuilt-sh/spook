@@ -1,6 +1,8 @@
 //! Software drawing for WebGL 1.
 
 use std::{cell::Cell, rc::Rc};
+mod buffer;
+pub use buffer::{Buffer, Target};
 
 pub const MAX_SIZE: usize = 4096;
 pub const MAX_ATTRIBUTES: usize = 8;
@@ -71,6 +73,7 @@ pub struct Context {
     width: usize,
     height: usize,
     color: Storage,
+    buffers: buffer::Buffers,
 }
 
 impl Context {
@@ -88,7 +91,13 @@ impl Context {
         attributes.stencil = false;
         let width = width.max(1);
         let height = height.max(1);
-        let mut context = Self { attributes, width, height, color: budget.allocate(width * height * 4)? };
+        let mut context = Self {
+            attributes,
+            width,
+            height,
+            color: budget.allocate(width * height * 4)?,
+            buffers: Default::default(),
+        };
         if !attributes.alpha {
             context.clear([0; 4]);
         }
