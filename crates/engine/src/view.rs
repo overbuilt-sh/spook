@@ -80,6 +80,8 @@ use std::time::{Duration, Instant};
 /// any other font may be one of them.
 const MAX_UNIT_FONTS: usize = 100;
 
+/// The most nodes to look at for where scripts may stop the wheel.
+const MAX_INSIDE: usize = 4096;
 /// Console messages kept until the host asks for them.
 const MAX_MESSAGES: usize = 1000;
 
@@ -1942,7 +1944,7 @@ impl View {
     }
 
     /// What scrolls a picture of this document without the document.
-    pub fn ahead(&self, gesture: Option<Gesture<Option<NodeId>>>) -> Ahead {
+    pub fn ahead(&self, gesture: Option<Gesture<Option<NodeId>>>, blocked: HashSet<NodeId>) -> Ahead {
         let frame = self.frame();
         Ahead {
             hits: frame.painting.hits.clone(),
@@ -1951,8 +1953,35 @@ impl View {
             offsets: self.offsets.borrow().clone(),
             scroll: self.scroll.get(),
             embedded: self.children.borrow().iter().filter_map(|(node, _)| *node).collect(),
+            blocked: blocked.into(),
             gesture,
         }
+    }
+
+    /// These nodes of this document and all in them. `None` if that is all of
+    /// it, too much, or hard to tell.
+    pub fn inside(&self, nodes: &[Option<NodeId>]) -> Option<HashSet<NodeId>> {
+        let mut found = HashSet::new();
+        let document = self.document.borrow();
+        for node in nodes {
+            let mut waiting = vec![(*node)?];
+            if !document.is_connected(waiting[0]) {
+                continue;
+            }
+            // What is in slots is also in what is around them.
+            if document.host(document.root_of(waiting[0])).is_some() {
+                return None;
+            }
+            while let Some(node) = waiting.pop() {
+                if found.insert(node) {
+                    waiting.extend(document.children(node).chain(document.shadow_root(node)));
+                }
+                if found.len() > MAX_INSIDE {
+                    return None;
+                }
+            }
+        }
+        Some(found)
     }
 
     /// Whether scripts have to hear about scrolling, here or further inside.
