@@ -1,7 +1,7 @@
 //! Functions and classes as objects: creation, names, `super` and private members.
 
 use super::*;
-use crate::heap::{Atom, AtomKind, Closure, PropertyKey};
+use crate::heap::{Atom, AtomKind, Closure, Layout, PropertyKey};
 use crate::syntax::ast::{FunctionKind, MethodKind};
 
 impl Vm {
@@ -13,25 +13,25 @@ impl Vm {
 
     pub(crate) fn new_function(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> ObjectId {
         let intrinsics = self.intrinsics();
-        let prototype = match (code.is_generator, code.is_async) {
-            (false, false) => intrinsics.function_prototype,
-            (false, true) => intrinsics.async_function_prototype,
-            (true, false) => intrinsics.generator_function_prototype,
-            (true, true) => intrinsics.async_generator_function_prototype,
+        let (prototype, layout) = match (code.is_generator, code.is_async) {
+            (false, false) if code.is_constructor() => (intrinsics.function_prototype, Layout::Constructor),
+            (false, false) => (intrinsics.function_prototype, Layout::Function),
+            (false, true) => (intrinsics.async_function_prototype, Layout::AsyncFunction),
+            (true, false) => (intrinsics.generator_function_prototype, Layout::Generator),
+            (true, true) => (intrinsics.async_generator_function_prototype, Layout::AsyncGenerator),
         };
         let has_prototype = code.is_generator || code.is_constructor();
         let (length, name) = (code.length, code.name);
         let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
-        let function = self.heap.new_object(Some(prototype), Kind::Closure(Box::new(closure)));
-        let names = self.names;
-        self.heap.add_property(function, names.length, Value::from(length), Flags::CONFIGURABLE);
         let name = self.heap.key_value(name.into());
-        self.heap.add_property(function, names.name, name, Flags::CONFIGURABLE);
-        if has_prototype {
+        let properties = [
+            (self.names.length, Value::from(length), Flags::CONFIGURABLE),
+            (self.names.name, name, Flags::CONFIGURABLE),
             // Most functions never need it, so it is made on first use.
-            self.heap.add_property(function, names.prototype, Value::Empty, Flags::WRITABLE);
-        }
-        function
+            (self.names.prototype, Value::Empty, Flags::WRITABLE),
+        ];
+        let properties = &properties[..if has_prototype { 3 } else { 2 }];
+        self.heap.new_object_of(layout, prototype, Kind::Closure(Box::new(closure)), properties)
     }
 
     /// Creates a class from its constructor. Returns it and its `prototype`.

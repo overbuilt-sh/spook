@@ -267,6 +267,8 @@ impl Heap {
         }
         self.undetectable.retain(|id| objects.contains(*id));
         self.root_shapes.retain(|_, shape| shapes.contains(*shape));
+        self.recent_roots = Default::default();
+        self.layouts = Default::default();
         self.atom_table.retain(|_, atom| atoms.contains(*atom));
         for shape in self.shapes.values_mut() {
             shape.transitions.retain(|(key, _), next| atoms.contains(*key) && shapes.contains(*next));

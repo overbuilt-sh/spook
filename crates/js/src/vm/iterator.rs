@@ -1,7 +1,7 @@
 //! The iteration protocols.
 
 use super::*;
-use crate::heap::{ArrayIterator, IterationKind};
+use crate::heap::{ArrayIterator, IterationKind, Layout};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct IteratorRecord {
@@ -162,10 +162,9 @@ impl Vm {
 
     /// An object `{ value, done }`.
     pub(crate) fn iterator_object(&mut self, value: Value, done: bool) -> Value {
-        let object = self.new_object();
-        self.heap.add_property(object, self.names.value, value, Flags::ALL);
-        self.heap.add_property(object, self.names.done, done.into(), Flags::ALL);
-        object.into()
+        let prototype = self.intrinsics().object_prototype;
+        let properties = [(self.names.value, value, Flags::ALL), (self.names.done, done.into(), Flags::ALL)];
+        self.heap.new_object_of(Layout::IteratorResult, prototype, Kind::Ordinary, &properties).into()
     }
 
     pub(crate) fn new_array_iterator(&mut self, target: ObjectId, kind: IterationKind) -> Value {

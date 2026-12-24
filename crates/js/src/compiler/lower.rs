@@ -586,8 +586,8 @@ impl Lowering<'_> {
                 return (true, self.assigned(2));
             }
 
-            Op::NewObject => self.define(Op::NewObjectTo),
-            Op::NewArray => self.define(Op::NewArrayTo),
+            Op::NewObject(count) => self.define(|to| Op::NewObjectTo { to, count }),
+            Op::NewArray(count) => self.define(|to| Op::NewArrayTo { to, count }),
             Op::DefineField(site) if let Ok(site) = u16::try_from(site) => {
                 let (object, value) = (self.operand(1), self.operand(0));
                 self.pop();

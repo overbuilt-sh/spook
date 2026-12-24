@@ -248,7 +248,9 @@ impl Vm {
                 return self.not_callable(function.into(), new_target);
             }
             if code.kind != FunctionKind::DerivedConstructor {
-                let this = self.create_from(new_target, |i| i.object_prototype, Kind::Ordinary);
+                let slots = Vec::with_capacity(code.instance_slots.get() as usize);
+                let prototype = self.prototype_for(new_target, |i| i.object_prototype);
+                let this = prototype.map(|p| self.heap.new_object_with(Some(p), Kind::Ordinary, slots));
                 match this {
                     Ok(this) => self.stack[base - 1] = Packed::object(this),
                     Err(error) => {

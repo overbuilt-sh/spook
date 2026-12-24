@@ -159,7 +159,7 @@ impl Compiler<'_> {
         self.at(function.start);
         if let Some(vars) = function.eval_vars {
             self.enter_scope(vars)?;
-            self.emit(Op::NewObject);
+            self.emit(Op::NewObject(0));
             self.emit(Op::Null);
             self.emit(Op::SetPrototype);
             self.emit(Op::StoreEnv { depth: 0, slot: 0 });
@@ -355,6 +355,7 @@ impl Compiler<'_> {
             keeps_arguments: uses_arguments || reads_arguments,
             mapped_params: unit.mapped_params,
             globals: unit.globals,
+            instance_slots: Cell::new(0),
             marked: Cell::new(0),
         };
         if super::lower::lower(&mut code).is_err() {

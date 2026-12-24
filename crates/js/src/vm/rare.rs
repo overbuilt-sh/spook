@@ -88,7 +88,7 @@ impl Vm {
                 }
             }
             Op::ResolveDynamic(index) => {
-                push!(self.resolve_dynamic(&code, index as usize, environment)?);
+                push!(self.resolve_dynamic(code, index as usize, environment)?);
             }
             Op::LoadDynamic(index) => {
                 let object = self.pop();
@@ -653,14 +653,7 @@ impl Vm {
             Op::Await => {
                 let value = self.peek();
                 // Fails only before suspending.
-                let before = self.frames.len();
-                match self.await_awaited(value) {
-                    Ok(result) => {
-                        debug_assert!(self.frames.len() < before);
-                        return Ok(Flow::Deliver(result));
-                    }
-                    Err(error) => return Err(error),
-                }
+                return self.await_awaited(value).map(Flow::Deliver);
             }
             Op::DelegateCall(slot) => {
                 let result = self.delegate_call(base + slot as usize, code.is_async)?;
@@ -690,7 +683,7 @@ impl Vm {
                 let rest = arguments.get(from as usize..).unwrap_or_default().to_vec();
                 push!(self.new_packed_array(rest).into());
             }
-            Op::TemplateObject(index) => push!(self.template_object(&code, index as usize)),
+            Op::TemplateObject(index) => push!(self.template_object(code, index as usize)),
             Op::RegExp(index) => {
                 let (source, flags, program) = &code.regexps[index as usize];
                 let regexp = self.new_regexp(source.clone(), flags.clone(), Rc::clone(program));

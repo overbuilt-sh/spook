@@ -5,6 +5,11 @@ use super::*;
 use crate::numeric;
 use crate::syntax::scope::ScopeKind;
 
+/// How much room a literal gets in advance.
+fn room_for(count: usize) -> u16 {
+    count.min(1024) as u16
+}
+
 fn has_spread(arguments: &[Element]) -> bool {
     arguments.iter().any(|a| matches!(a, Element::Spread(_)))
 }
@@ -660,7 +665,7 @@ impl Compiler<'_> {
     }
 
     fn array(&mut self, elements: &[Element]) -> Result<()> {
-        self.emit(Op::NewArray);
+        self.emit(Op::NewArray(room_for(elements.len())));
         for element in elements {
             match element {
                 Element::Hole => self.emit(Op::ArrayHole),
@@ -679,7 +684,7 @@ impl Compiler<'_> {
     }
 
     fn object(&mut self, properties: &[Property]) -> Result<()> {
-        self.emit(Op::NewObject);
+        self.emit(Op::NewObject(room_for(properties.len())));
         for property in properties {
             match property {
                 Property::Value { name: PropertyName::Static(name), value, .. } => {

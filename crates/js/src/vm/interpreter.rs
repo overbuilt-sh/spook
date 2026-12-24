@@ -440,8 +440,16 @@ impl Vm {
                     }
 
                     // Literals.
-                    Op::NewObjectTo(to) => set!(to, Packed::object(self.new_object())),
-                    Op::NewArrayTo(to) => set!(to, Packed::object(self.new_packed_array(Vec::new()))),
+                    Op::NewObjectTo { to, count } => {
+                        let prototype = self.intrinsics().object_prototype;
+                        let slots = Vec::with_capacity(count.into());
+                        let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
+                        set!(to, Packed::object(object));
+                    }
+                    Op::NewArrayTo { to, count } => {
+                        let array = self.new_packed_array(Vec::with_capacity(count.into()));
+                        set!(to, Packed::object(array));
+                    }
                     Op::DefineNamed { object, value, site } => {
                         let (object, value) = (get!(object), get!(value));
                         self.define_field(object, &code.sites[usize::from(site)], value);
@@ -484,8 +492,14 @@ impl Vm {
                         let frame = frame!();
                         let (coroutine, returns_promise) = (frame.coroutine, frame.returns_promise);
                         let (is_construct, caller_realm) = (frame.is_construct, frame.caller_realm);
-                        if is_construct && value.as_object().is_none() {
-                            value = self.stack[base - 1];
+                        if is_construct {
+                            if value.as_object().is_none() {
+                                value = self.stack[base - 1];
+                            }
+                            // The next instance will need as much room.
+                            if let Some(instance) = value.as_object() {
+                                code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
+                            }
                         }
                         self.realm = caller_realm;
                         self.stack.truncate(base - 2);
@@ -531,7 +545,7 @@ impl Vm {
                     }
                     Op::TypeofRegister { to, from } => {
                         let name = self.typeof_value(get!(from).get());
-                        set!(to, self.typeof_string(name).into());
+                        set!(to, self.heap.key_value(name.into()).into());
                     }
                     Op::ToNumberRegister { to, from } => {
                         let value = get!(from);
@@ -729,11 +743,6 @@ impl Vm {
         self.throw_reference(
             "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
         )
-    }
-
-    fn typeof_string(&mut self, name: &'static str) -> Value {
-        let atom = self.heap.intern(&JsString::from_latin1(name.as_bytes()));
-        self.heap.key_value(atom.into())
     }
 
     // Property access with caches.

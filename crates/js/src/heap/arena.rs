@@ -133,6 +133,10 @@ impl<T: Default> Arena<T> {
         Handle { index, generation: FIRST, kind: PhantomData }
     }
 
+    pub fn get(&self, handle: Handle<T>) -> Option<&T> {
+        self.slots.get(handle.index()).filter(|s| s.generation == handle.generation).map(|s| &s.value)
+    }
+
     pub fn contains(&self, handle: Handle<T>) -> bool {
         self.slots.get(handle.index()).is_some_and(|s| s.live && s.generation == handle.generation)
     }

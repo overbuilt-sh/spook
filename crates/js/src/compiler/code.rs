@@ -202,6 +202,8 @@ pub struct Code {
     /// For `arguments` that share storage with parameters: their slots.
     pub mapped_params: Option<Vec<Option<u32>>>,
     pub globals: GlobalDeclarations,
+    /// How many properties the last object that this constructed had.
+    pub instance_slots: Cell<u32>,
     /// The last collection that visited this.
     pub marked: Cell<u32>,
 }

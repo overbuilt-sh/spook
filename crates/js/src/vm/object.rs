@@ -1096,6 +1096,9 @@ impl Vm {
             return Ok(());
         }
         let source = self.to_object(source)?;
+        if excluded.is_empty() && self.heap.copy_layout(target, source) {
+            return Ok(());
+        }
         for key in self.own_keys(source)? {
             if excluded.contains(&key) {
                 continue;

@@ -202,18 +202,19 @@ impl Vm {
         }
     }
 
-    pub(crate) fn typeof_value(&self, value: Value) -> &'static str {
+    pub(crate) fn typeof_value(&self, value: Value) -> crate::heap::Atom {
+        let names = &self.names;
         match value {
-            Value::Undefined | Value::Empty => "undefined",
-            Value::Null => "object",
-            Value::Bool(_) => "boolean",
-            Value::Number(_) => "number",
-            Value::String(_) => "string",
-            Value::Symbol(_) => "symbol",
-            Value::BigInt(_) => "bigint",
-            Value::Object(id) if self.heap.is_undetectable(id) => "undefined",
-            Value::Object(id) if self.heap[id].is_callable() => "function",
-            Value::Object(_) => "object",
+            Value::Undefined | Value::Empty => names.undefined,
+            Value::Null => names.object,
+            Value::Bool(_) => names.boolean,
+            Value::Number(_) => names.number,
+            Value::String(_) => names.string,
+            Value::Symbol(_) => names.symbol,
+            Value::BigInt(_) => names.bigint,
+            Value::Object(id) if self.heap.is_undetectable(id) => names.undefined,
+            Value::Object(id) if self.heap[id].is_callable() => names.function,
+            Value::Object(_) => names.object,
         }
     }
 }

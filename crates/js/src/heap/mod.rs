@@ -108,6 +108,19 @@ pub struct Environment {
     pub slots: Vec<Packed>,
 }
 
+/// Objects that are always made with the same properties.
+#[derive(Clone, Copy, Debug)]
+pub enum Layout {
+    Function,
+    Constructor,
+    AsyncFunction,
+    Generator,
+    AsyncGenerator,
+    IteratorResult,
+}
+
+const LAYOUTS: usize = Layout::IteratorResult as usize + 1;
+
 #[derive(Debug, Default)]
 pub struct Heap {
     pub objects: Arena<Object>,
@@ -123,6 +136,10 @@ pub struct Heap {
     /// objects. Those never share shapes with others, so what is remembered
     /// about a shape never applies to them.
     root_shapes: FastMap<(Option<ObjectId>, bool), ShapeId>,
+    /// Some of these again, without an exotic one, where a new object finds them faster.
+    recent_roots: [Option<(ObjectId, ShapeId)>; 16],
+    /// Shapes that new functions start with, by what properties they have.
+    layouts: [Option<(ObjectId, ShapeId)>; LAYOUTS],
     /// One-unit Latin-1 strings.
     units: Vec<StringId>,
     /// Everything allocated since the last safe point of the running code.
@@ -345,12 +362,94 @@ impl Heap {
     }
 
     pub fn new_object(&mut self, prototype: Option<ObjectId>, kind: Kind) -> ObjectId {
+        self.new_object_with(prototype, kind, Vec::new())
+    }
+
+    /// Creates an object with room for its properties.
+    pub fn new_object_with(
+        &mut self,
+        prototype: Option<ObjectId>,
+        kind: Kind,
+        slots: Vec<Packed>,
+    ) -> ObjectId {
         let mut object = Object::new(ShapeId::DANGLING, kind);
-        object.shape = self.root_shape(prototype, object.is_exotic());
+        object.shape = match prototype {
+            Some(prototype) if !object.is_exotic() => {
+                let place = prototype.index() % self.recent_roots.len();
+                match self.recent_roots[place] {
+                    Some((known, shape)) if known == prototype => shape,
+                    _ => {
+                        let shape = self.root_shape(Some(prototype), false);
+                        self.recent_roots[place] = Some((prototype, shape));
+                        shape
+                    }
+                }
+            }
+            _ => self.root_shape(prototype, object.is_exotic()),
+        };
+        object.slots = slots;
+        self.insert_object(object)
+    }
+
+    fn insert_object(&mut self, object: Object) -> ObjectId {
         self.allocated += size_of::<Object>() + 32;
         let id = self.objects.insert(object);
         self.recent.push(Value::Object(id));
         id
+    }
+
+    /// Creates an object with the same properties as all others of a layout.
+    pub fn new_object_of(
+        &mut self,
+        layout: Layout,
+        prototype: ObjectId,
+        kind: Kind,
+        properties: &[(Atom, Value, Flags)],
+    ) -> ObjectId {
+        if let Some((known, shape)) = self.layouts[layout as usize]
+            && known == prototype
+        {
+            let mut object = Object::new(shape, kind);
+            object.slots = properties.iter().map(|(_, value, _)| Packed::new(*value)).collect();
+            self.allocated += properties.len() * size_of::<Packed>();
+            return self.insert_object(object);
+        }
+        let slots = Vec::with_capacity(properties.len());
+        let object = self.new_object_with(Some(prototype), kind, slots);
+        for (key, value, flags) in properties {
+            self.add_property(object, *key, *value, *flags);
+        }
+        self.layouts[layout as usize] = Some((prototype, self.objects[object].shape));
+        object
+    }
+
+    /// Gives an object without properties those of another one, if both are
+    /// ordinary and it takes no more than a copy. Says whether it did.
+    pub fn copy_layout(&mut self, target: ObjectId, source: ObjectId) -> bool {
+        let (to, from) = (&self.objects[target], &self.objects[source]);
+        let (Some(old), Some(new)) = (self.shapes.get(to.shape), self.shapes.get(from.shape)) else {
+            return false;
+        };
+        let is_plain =
+            |object: &Object| matches!(object.kind, Kind::Ordinary) && object.elements.dense_len() == 0;
+        if !is_plain(to)
+            || !is_plain(from)
+            || matches!(from.elements, Elements::Sparse(_))
+            || !old.entries.is_empty()
+            || !old.is_shared
+            || !new.is_shared
+            || old.prototype != new.prototype
+            || to.is_prototype
+            || !to.extensible
+            || new.entries.iter().any(|(key, flags)| *flags != Flags::ALL || key.is_none())
+        {
+            return false;
+        }
+        let (shape, slots) = (from.shape, from.slots.clone());
+        self.allocated += slots.len() * size_of::<Packed>();
+        let target = &mut self.objects[target];
+        (target.shape, target.slots) = (shape, slots);
+        true
     }
 
     pub fn prototype(&self, id: ObjectId) -> Option<ObjectId> {

@@ -142,8 +142,10 @@ pub enum Op {
     DefinePrivateMethod(MethodKind),
     NewPrivateName(u32),
 
-    NewObject,
-    NewArray,
+    /// With room for this many properties.
+    NewObject(u16),
+    /// With room for this many elements.
+    NewArray(u16),
     /// `object value -> object`
     DefineField(u32),
     /// `object key value -> object`
@@ -463,8 +465,14 @@ pub enum Op {
         name: u16,
         value: u16,
     },
-    NewObjectTo(u16),
-    NewArrayTo(u16),
+    NewObjectTo {
+        to: u16,
+        count: u16,
+    },
+    NewArrayTo {
+        to: u16,
+        count: u16,
+    },
     DefineNamed {
         object: u16,
         value: u16,
@@ -670,8 +678,8 @@ impl Op {
             | Self::GetPosition { to, .. }
             | Self::GetElement { to, .. }
             | Self::GetPrivateTo { to, .. }
-            | Self::NewObjectTo(to)
-            | Self::NewArrayTo(to)
+            | Self::NewObjectTo { to, .. }
+            | Self::NewArrayTo { to, .. }
             | Self::NewFunction { to, .. }
             | Self::NotRegister { to, .. }
             | Self::NegateRegister { to, .. }

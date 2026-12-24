@@ -51,7 +51,9 @@ names! {
     default = "default", promise = "promise", reject = "reject", status = "status", reason = "reason",
     with = "with", type_ = "type", max_byte_length = "maxByteLength", mode = "mode", padding = "padding",
     undefined = "undefined", star_default = "*default*", raw_json = "rawJSON",
-    proto = "__proto__", object = "object", async_ = "async", iterator = "iterator";
+    proto = "__proto__", object = "object", async_ = "async", iterator = "iterator",
+    boolean = "boolean", number = "number", string = "string", symbol = "symbol", bigint = "bigint",
+    function = "function";
     symbols: sym_iterator = "Symbol.iterator", sym_async_iterator = "Symbol.asyncIterator",
     sym_has_instance = "Symbol.hasInstance", sym_to_primitive = "Symbol.toPrimitive",
     sym_to_string_tag = "Symbol.toStringTag", sym_species = "Symbol.species",
