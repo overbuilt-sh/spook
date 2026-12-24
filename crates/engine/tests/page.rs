@@ -659,12 +659,31 @@ fn text_controls_are_edited() {
     assert_ne!(drawn(&mut page, 300, 200), before);
 }
 
-/// A WOFF file, percent-encoded, in which `a` is a black square of one em.
+/// A WOFF file, percent-encoded, in which `a` is a black square of one em. `0`
+/// is as wide but empty, and has half an em after it due to kerning.
 fn square_font() -> String {
     let words = |words: &[i32]| words.iter().flat_map(|w| (*w as i16).to_be_bytes()).collect::<Vec<u8>>();
-    let tables: [(&str, Vec<u8>); 7] = [
-        // One segment, which maps `a` to glyph 1, and the last one.
-        ("cmap", words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 97, -1, 0, 97, -1, -96, 1, 0, 0])),
+    let tables: [(&str, Vec<u8>); 8] = [
+        (
+            "GPOS",
+            [
+                words(&[1, 0, 10, 30, 44]),
+                // For any script, use the only feature.
+                words(&[1, 0x4446, 0x4c54, 8, 4, 0, 0, -1, 1, 0]),
+                // It is `kern`, and uses the only lookup.
+                words(&[1, 0x6b65, 0x726e, 8, 0, 1, 0]),
+                // That one makes glyph 2 wider by 50.
+                words(&[1, 4, 1, 0, 1, 8, 1, 8, 4, 50, 1, 1, 2]),
+            ]
+            .concat(),
+        ),
+        // Two segments, which map `0` to glyph 2 and `a` to 1, and the last one.
+        (
+            "cmap",
+            words(&[
+                0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, 48, 97, -1, 0, 48, 97, -1, -46, -96, 1, 0, 0, 0,
+            ]),
+        ),
         ("glyf", words(&[1, 0, 0, 100, 100, 3, 0, 0x0101, 0x0101, 0, 100, 0, -100, 0, 0, 100, 0])),
         (
             "head",
@@ -674,9 +693,9 @@ fn square_font() -> String {
             ]),
         ),
         ("hhea", words(&[1, 0, 100, 0, 0, 100, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 1])),
-        ("hmtx", words(&[100, 0, 0])),
-        ("loca", words(&[0, 0, 17])),
-        ("maxp", words(&[1, 0, 2, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ("hmtx", words(&[100, 0, 0, 0])),
+        ("loca", words(&[0, 0, 17, 17])),
+        ("maxp", words(&[1, 0, 3, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
     ];
     let long = |n: usize| (n as u32).to_be_bytes();
     let mut directory = Vec::new();
@@ -715,6 +734,20 @@ fn loads_web_fonts() {
     assert_eq!(drawn("size-adjust:50%;ascent-override:200%", ""), [false, false, false]);
     assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
+}
+
+#[test]
+fn the_width_of_a_zero_leaves_kerning_out() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{font:20px/1 square}}#u{{width:10ch}}</style><span id=a>0</span><div id=u></div>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let widths = page.evaluate("[a, u].map(e => e.getBoundingClientRect().width).join()");
+    assert_eq!(widths.as_deref(), Ok("30,200"));
 }
 
 #[test]

@@ -24,6 +24,8 @@ pub use glyphs::Glyphs;
 pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use spook_css::{FontRequest, FontUnit};
 
+use spook_css::font::FeatureGroup;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 pub use web::{WebFace, chooses};
 
@@ -149,7 +151,13 @@ pub trait TextShaper {
         let metrics = self.metrics(font);
         match unit {
             FontUnit::X => metrics.x_height,
-            FontUnit::Zero => self.shape(font, "0").width,
+            FontUnit::Zero => {
+                // As wide as the font says, whatever its features add to that.
+                let mut plain = font.options.as_deref().cloned().unwrap_or_default();
+                plain.features = Default::default();
+                plain.features[FeatureGroup::Settings as usize] = vec![(*b"kern", 0), (*b"vkrn", 0)];
+                self.shape(&FontRequest { options: Some(Rc::new(plain)), ..font.clone() }, "0").width
+            }
             FontUnit::Capital => metrics.cap_height,
             FontUnit::Ideograph => {
                 let shaped = self.shape(font, "水");
