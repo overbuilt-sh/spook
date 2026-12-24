@@ -104,6 +104,8 @@ impl Face {
 /// A font to try.
 enum Candidate {
     Ready(FaceId),
+    /// One of the system that nothing needed yet.
+    System(usize),
     Web(Rc<WebFace>, Option<FaceId>),
 }
 
@@ -292,7 +294,13 @@ impl Cache {
                 && !system.contains(&index)
             {
                 system.push(index);
-                faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
+                // Metrics may come from the first one. The others only matter
+                // for characters that it lacks.
+                if faces.iter().any(|face| matches!(face, Candidate::Ready(_))) {
+                    faces.push(Candidate::System(index));
+                } else {
+                    faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
+                }
             }
         }
         if system.is_empty()
@@ -318,6 +326,7 @@ impl Cache {
     pub(crate) fn primary(&self, selection: usize) -> Option<FaceId> {
         self.selections[selection].faces.iter().find_map(|candidate| match candidate {
             Candidate::Ready(face) => Some(*face),
+            Candidate::System(_) => None,
             Candidate::Web(web, face) => {
                 if !web.rule.is_for(' ') {
                     return None;
@@ -331,9 +340,11 @@ impl Cache {
     /// The first face with a glyph for `c`.
     fn face_for(&mut self, database: &FontDatabase, selection: usize, c: char) -> Option<FaceId> {
         let chosen = &self.selections[selection];
+        let (look, options) = (chosen.look, chosen.options.clone());
         let covering = chosen.faces.iter().find_map(|candidate| {
             let face = match candidate {
                 Candidate::Ready(face) => Some(*face),
+                Candidate::System(index) => return database.covers(*index, c).then_some(Err(*index)),
                 Candidate::Web(web, face) => {
                     if !web.rule.is_for(c) {
                         return None;
@@ -342,18 +353,18 @@ impl Cache {
                     *face
                 }
             };
-            face.filter(|face| self.covers(*face, c))
+            face.filter(|face| self.covers(*face, c)).map(Ok)
         });
-        if covering.is_some() {
-            return covering;
+        match covering {
+            Some(Ok(face)) => return Some(face),
+            Some(Err(index)) => return self.system_face(database, index, look, &options),
+            None => {}
         }
         if let Some(face) = chosen.fallbacks.get(&c) {
             return *face;
         }
-        let (look, options) = (chosen.look, chosen.options.clone());
-        let found = database.fallbacks(look).find_map(|face| {
-            self.system_face(database, face, look, &options).filter(|id| self.covers(*id, c))
-        });
+        let found = database.fallbacks(look).find(|face| database.covers(*face, c));
+        let found = found.and_then(|face| self.system_face(database, face, look, &options));
         self.selections[selection].fallbacks.insert(c, found);
         found
     }
@@ -379,9 +390,8 @@ impl Cache {
                 // Followed by the request for a picture.
                 _ if text[at + c.len_utf8()..].starts_with('\u{fe0f}') => {
                     let look = self.selections[selection].look;
-                    let picture =
-                        database.pictures(look).and_then(|i| self.system_face(database, i, look, &None));
-                    let found = picture.filter(|face| self.covers(*face, c));
+                    let picture = database.pictures(look).filter(|face| database.covers(*face, c));
+                    let found = picture.and_then(|face| self.system_face(database, face, look, &None));
                     found.or_else(|| self.face_for(database, selection, c)).unwrap_or(primary)
                 }
                 _ => self.face_for(database, selection, c).unwrap_or(primary),
@@ -535,7 +545,7 @@ fn load(
         settings.push((name, value));
     }
     let font = font.instance_builder().variations(settings).build();
-    let colors = color::has_colors(&font).then(|| {
+    let colors = (color::has_colors(&font) || data.has_pictures()).then(|| {
         let page = match &key.palette {
             Palette::Named(name) => palettes.iter().rev().find(|palette| {
                 let family = rule.as_ref().map(|rule| &rule.family);
@@ -554,6 +564,7 @@ fn load(
     let drawn = Drawn {
         scaler: ScalerFont::unhinted(font.clone(), None),
         font: font.clone(),
+        data: data.clone(),
         is_bold,
         is_slanted: leans,
         substitutes: data.substitutes(),

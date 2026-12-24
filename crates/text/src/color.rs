@@ -70,6 +70,11 @@ pub fn glyph(font: &Font, scaler: &ScalerFont, colors: &[Color], glyph: u32) -> 
         glyph.paint(&mut sink).ok()?;
         return Some(ColorGlyph::Layers(sink.layers));
     }
+    picture(font, id)
+}
+
+/// The picture that a font has instead of a glyph.
+pub fn picture(font: &Font, id: GlyphId) -> Option<ColorGlyph> {
     // The largest picture looks best when it is made smaller.
     let strikes = font.bitmap_strikes();
     let bitmap = strikes.select_bitmap(id, None)?;

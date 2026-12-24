@@ -2,7 +2,7 @@
 
 use crate::color::{self, ColorGlyph};
 use crate::fonts::outline;
-use crate::{FaceId, OutlineCommand};
+use crate::{FaceId, FontData, OutlineCommand};
 use skrifa::raw::types::Matrix;
 use skrifa::{Font, GlyphId, HintOptions, RasterTarget, ScalerFont};
 use spook_css::Color;
@@ -18,6 +18,7 @@ const BOLD: f32 = 1.0 / 32.0;
 
 pub struct Drawn {
     pub font: Font,
+    pub data: FontData,
     pub scaler: ScalerFont,
     /// Changes to the letters that the font cannot do itself.
     pub is_bold: bool,
@@ -114,6 +115,10 @@ impl Glyphs {
     /// A glyph with colors of its own, if it is one.
     pub fn color_glyph(&self, face: FaceId, glyph: u32) -> Option<ColorGlyph> {
         let face = self.get(face)?;
-        color::glyph(&face.font, &face.scaler, face.colors.as_ref()?, glyph)
+        let colors = face.colors.as_ref()?;
+        if face.data.has_pictures() {
+            return color::picture(&face.data.picture(glyph)?, GlyphId::new(glyph));
+        }
+        color::glyph(&face.font, &face.scaler, colors, glyph)
     }
 }

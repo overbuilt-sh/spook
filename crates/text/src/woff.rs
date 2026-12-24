@@ -10,9 +10,9 @@ const MAX_SIZE: usize = 1 << 26;
 
 type Tag = [u8; 4];
 
-struct Table {
-    tag: Tag,
-    data: Vec<u8>,
+pub struct Table {
+    pub tag: Tag,
+    pub data: Vec<u8>,
 }
 
 /// Reads numbers off the front of some bytes.
@@ -433,7 +433,7 @@ fn metrics(data: &[u8], count: usize, lefts: &[i16]) -> Option<Vec<u8>> {
 }
 
 /// Makes a plain font file. Nothing here reads its checksums.
-fn assemble(flavor: Tag, mut tables: Vec<Table>) -> Vec<u8> {
+pub fn assemble(flavor: Tag, mut tables: Vec<Table>) -> Vec<u8> {
     tables.sort_by_key(|table| table.tag);
     let count = tables.len() as u16;
     let mut out = flavor.to_vec();

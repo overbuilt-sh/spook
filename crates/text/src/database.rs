@@ -1,32 +1,44 @@
 //! The process-wide font index and its loaded faces.
 
+use crate::files::{self, Characters, Pictures};
 use crate::woff;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, Tag};
 use spook_css::{FontFamily, FontStyle};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-type SharedData = Arc<dyn AsRef<[u8]> + Send + Sync>;
+pub type SharedData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// A font in memory, ready to use on any thread.
 #[derive(Clone)]
 pub struct FontData {
     data: SharedData,
     index: u32,
+    /// Those that are not in `data`.
+    pictures: Option<Pictures>,
 }
 
 impl FontData {
     /// Reads a font from the web in any format. `None` if it is broken.
     pub fn unpack(data: Vec<u8>) -> Option<Self> {
-        let font = Self { data: Arc::new(woff::unpack(data)?), index: 0 };
+        let font = Self { data: Arc::new(woff::unpack(data)?), index: 0, pictures: None };
         let has_glyphs = Font::new(font.data.clone(), 0)?.num_glyphs() > 0;
         has_glyphs.then_some(font)
     }
 
     pub fn font(&self) -> Option<Font> {
         Font::new(self.data.clone(), self.index)
+    }
+
+    /// Whether there are pictures of glyphs that [`Self::font`] lacks.
+    pub fn has_pictures(&self) -> bool {
+        self.pictures.as_ref().is_some_and(|pictures| !pictures.is_empty())
+    }
+
+    /// A font with one of those.
+    pub fn picture(&self, glyph: u32) -> Option<Font> {
+        self.pictures.as_ref()?.font((*self.data).as_ref(), glyph)
     }
 
     /// Whether some letters can have other glyphs than their usual ones.
@@ -50,7 +62,8 @@ pub struct FontDatabase {
     faces: Vec<fontdb::FaceInfo>,
     /// Lowercase family name to indices into `faces`.
     families: HashMap<String, Vec<usize>>,
-    files: Mutex<HashMap<PathBuf, SharedData>>,
+    loaded: Mutex<HashMap<usize, FontData>>,
+    characters: Mutex<HashMap<usize, Option<Characters>>>,
 }
 
 /// Concrete families to try for each generic one, on macOS and then Linux.
@@ -118,7 +131,7 @@ impl FontDatabase {
                     }
                 }
             }
-            Self { faces, families, files: Mutex::default() }
+            Self { faces, families, loaded: Mutex::default(), characters: Mutex::default() }
         })
     }
 
@@ -178,21 +191,41 @@ impl FontDatabase {
 
     pub fn data(&self, face: usize) -> Option<FontData> {
         let info = self.faces.get(face)?;
-        let data: SharedData = match &info.source {
-            fontdb::Source::Binary(data) => data.clone(),
-            fontdb::Source::File(path) => {
-                let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-                match files.get(path) {
-                    Some(data) => data.clone(),
-                    None => {
-                        let data: SharedData = Arc::new(std::fs::read(path).ok()?);
-                        files.insert(path.clone(), data.clone());
-                        data
-                    }
-                }
+        let path = match &info.source {
+            fontdb::Source::Binary(data) => {
+                return Some(FontData { data: data.clone(), index: info.index, pictures: None });
             }
+            fontdb::Source::File(path) => path,
         };
-        Some(FontData { data, index: info.index })
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(font) = loaded.get(&face) {
+            return Some(font.clone());
+        }
+        let (data, pictures) = files::load(path, info.index)?;
+        let font = FontData { data: Arc::new(data), index: 0, pictures };
+        loaded.insert(face, font.clone());
+        Some(font)
+    }
+
+    /// Files to test with: those of all fallbacks.
+    #[cfg(test)]
+    pub fn some_files(&self) -> Vec<(std::path::PathBuf, u32)> {
+        let place = |face: usize| match &self.faces[face].source {
+            fontdb::Source::File(path) => Some((path.clone(), self.faces[face].index)),
+            fontdb::Source::Binary(_) => None,
+        };
+        self.fallbacks(Look::default()).filter_map(place).collect()
+    }
+
+    /// Whether a face has a glyph for a character. This does not load it.
+    pub fn covers(&self, face: usize, c: char) -> bool {
+        let Some(info) = self.faces.get(face) else { return false };
+        let read = || match &info.source {
+            fontdb::Source::Binary(_) => None,
+            fontdb::Source::File(path) => Characters::read(path, info.index),
+        };
+        let mut characters = self.characters.lock().unwrap_or_else(PoisonError::into_inner);
+        characters.entry(face).or_insert_with(read).as_ref().is_some_and(|known| known.contains(c))
     }
 }
 

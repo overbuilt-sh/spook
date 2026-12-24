@@ -6,6 +6,7 @@
 mod baselines;
 mod color;
 mod database;
+mod files;
 mod fonts;
 mod glyphs;
 mod math;
