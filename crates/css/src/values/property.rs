@@ -542,6 +542,15 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     let parsed = match name {
         "inset" => sides(cursor, Longhand::Inset, length_or_auto),
         "border-radius" => border_radius(cursor),
+        "corner-top-left"
+        | "corner-top-right"
+        | "corner-bottom-right"
+        | "corner-bottom-left"
+        | "corner-top"
+        | "corner-right"
+        | "corner-bottom"
+        | "corner-left"
+        | "corner" => corner_shorthand(cursor, &targets),
         "corner-shape"
         | "corner-top-shape"
         | "corner-right-shape"
@@ -705,6 +714,7 @@ fn is_logical(name: &str, value: &[Token]) -> bool {
     }
     ["-inline", "-block", "inline-size", "block-size"].iter().any(|part| has(name, part))
         || ((has(name, "-radius") || has(name, "-shape")) && (has(name, "-start-") || has(name, "-end-")))
+        || (has(name, "corner-") && (has(name, "-start-") || has(name, "-end-")))
 }
 
 /// Maps flow-relative names to physical ones, for text that runs from left to
@@ -719,6 +729,10 @@ fn physical(name: &str) -> Cow<'_, str> {
         "corner-start-end-shape" => "corner-top-right-shape",
         "corner-end-start-shape" => "corner-bottom-left-shape",
         "corner-end-end-shape" => "corner-bottom-right-shape",
+        "corner-start-start" => "corner-top-left",
+        "corner-start-end" => "corner-top-right",
+        "corner-end-start" => "corner-bottom-left",
+        "corner-end-end" => "corner-bottom-right",
         _ if name.contains("inline") || name.contains("block") => {
             let name = name
                 .replace("inline-start", "left")
@@ -883,6 +897,15 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "corner-right-shape" => vec![Longhand::CornerShape(1), Longhand::CornerShape(2)],
         "corner-bottom-shape" => vec![Longhand::CornerShape(3), Longhand::CornerShape(2)],
         "corner-left-shape" => vec![Longhand::CornerShape(0), Longhand::CornerShape(3)],
+        "corner-top-left" => vec![Longhand::BorderRadius(0), Longhand::CornerShape(0)],
+        "corner-top-right" => vec![Longhand::BorderRadius(1), Longhand::CornerShape(1)],
+        "corner-bottom-right" => vec![Longhand::BorderRadius(2), Longhand::CornerShape(2)],
+        "corner-bottom-left" => vec![Longhand::BorderRadius(3), Longhand::CornerShape(3)],
+        "corner-top" => corner_longhands(&[0, 1]),
+        "corner-right" => corner_longhands(&[1, 2]),
+        "corner-bottom" => corner_longhands(&[3, 2]),
+        "corner-left" => corner_longhands(&[0, 3]),
+        "corner" => corner_longhands(&[0, 1, 2, 3]),
         "overflow" => vec![Longhand::OverflowX, Longhand::OverflowY],
         "overflow-x" | "overflow-inline" => vec![Longhand::OverflowX],
         "overflow-y" | "overflow-block" => vec![Longhand::OverflowY],
@@ -1684,6 +1707,281 @@ pub(super) fn corner_radii(mut cursor: Cursor) -> Option<[[Length; 2]; 4]> {
     let vertical = if cursor.next().is_some() { corners(cursor)? } else { horizontal.clone() };
     let pairs: Vec<_> = horizontal.into_iter().zip(vertical).map(|(h, v)| [h, v]).collect();
     pairs.try_into().ok()
+}
+
+fn corner_longhands(corners: &[u8]) -> Vec<Longhand> {
+    corners
+        .iter()
+        .flat_map(|corner| [Longhand::BorderRadius(*corner), Longhand::CornerShape(*corner)])
+        .collect()
+}
+
+pub(crate) fn corner_shorthand_count(name: &str) -> Option<usize> {
+    if name == "corner" {
+        return Some(4);
+    }
+    match name.strip_prefix("corner-")? {
+        "top" | "right" | "bottom" | "left" | "block-start" | "block-end" | "inline-start" | "inline-end" => {
+            Some(2)
+        }
+        "top-left" | "top-right" | "bottom-right" | "bottom-left" | "start-start" | "start-end"
+        | "end-start" | "end-end" => Some(1),
+        _ => None,
+    }
+}
+
+/// The pieces a `corner`, `corner-top`, `corner-top-left` and the like were
+/// written from: shapes and radii, one for each corner in value order.
+pub(crate) struct CornerParts<'a> {
+    pub(crate) shapes: Vec<&'a [Token]>,
+    pub(crate) horizontal: Vec<&'a [Token]>,
+    pub(crate) vertical: Vec<&'a [Token]>,
+}
+
+fn corner_shape_start(token: Option<&Token>) -> bool {
+    match token {
+        Some(Token::Ident(word)) => matches!(
+            word.to_ascii_lowercase().as_str(),
+            "round" | "scoop" | "bevel" | "notch" | "square" | "squircle"
+        ),
+        Some(Token::Function(name)) => name.eq_ignore_ascii_case("superellipse"),
+        _ => false,
+    }
+}
+
+fn take_corner_length<'a>(cursor: &mut Cursor<'a>) -> Option<&'a [Token]> {
+    cursor.skip_whitespace();
+    let from = cursor.tokens();
+    radius(cursor)?;
+    let used = from.len() - cursor.tokens().len();
+    Some(&from[..used])
+}
+
+fn repeat_parts(values: Vec<&[Token]>, n: usize) -> Option<Vec<&[Token]>> {
+    let pick: &[usize] = match (values.len(), n) {
+        (1, _) => return Some(vec![values[0]; n]),
+        (2, 2) => &[0, 1],
+        (2, 4) => &[0, 1, 0, 1],
+        (3, 4) => &[0, 1, 2, 1],
+        (4, 4) => &[0, 1, 2, 3],
+        _ => return None,
+    };
+    Some(pick.iter().map(|at| values[*at]).collect())
+}
+
+fn scan_corner<'a>(mut cursor: Cursor<'a>, n: usize, leading: bool) -> Option<CornerParts<'a>> {
+    cursor.trim();
+    let mut shapes: Vec<&[Token]> = Vec::new();
+    if leading {
+        loop {
+            cursor.skip_whitespace();
+            if !corner_shape_start(cursor.peek()) {
+                break;
+            }
+            let from = cursor.tokens();
+            shape::corner_shape(&mut cursor)?;
+            shapes.push(&from[..from.len() - cursor.tokens().len()]);
+        }
+        if shapes.is_empty() || shapes.len() > n {
+            return None;
+        }
+        cursor.skip_whitespace();
+        if cursor.is_empty() {
+            return Some(CornerParts {
+                shapes: repeat_parts(shapes, n)?,
+                horizontal: Vec::new(),
+                vertical: Vec::new(),
+            });
+        }
+    }
+    let mut horizontal = Vec::new();
+    let mut vertical = Vec::new();
+    if n == 1 {
+        let h = take_corner_length(&mut cursor)?;
+        horizontal.push(h);
+        cursor.skip_whitespace();
+        if matches!(cursor.peek(), Some(Token::Delim('/'))) {
+            cursor.next();
+            vertical.push(take_corner_length(&mut cursor)?);
+        } else {
+            let mut probe = cursor;
+            if let Some(v) = take_corner_length(&mut probe) {
+                vertical.push(v);
+                cursor = probe;
+            } else {
+                vertical.push(h);
+            }
+        }
+    } else {
+        while horizontal.len() < n {
+            let mut probe = cursor;
+            match take_corner_length(&mut probe) {
+                Some(slice) => {
+                    horizontal.push(slice);
+                    cursor = probe;
+                }
+                None => break,
+            }
+        }
+        if horizontal.is_empty() {
+            return None;
+        }
+        cursor.skip_whitespace();
+        if matches!(cursor.peek(), Some(Token::Delim('/'))) {
+            cursor.next();
+            while vertical.len() < n {
+                let mut probe = cursor;
+                match take_corner_length(&mut probe) {
+                    Some(slice) => {
+                        vertical.push(slice);
+                        cursor = probe;
+                    }
+                    None => break,
+                }
+            }
+            if vertical.is_empty() {
+                return None;
+            }
+        } else {
+            vertical = horizontal.clone();
+        }
+    }
+    if !leading {
+        loop {
+            cursor.skip_whitespace();
+            if !corner_shape_start(cursor.peek()) {
+                break;
+            }
+            let from = cursor.tokens();
+            shape::corner_shape(&mut cursor)?;
+            shapes.push(&from[..from.len() - cursor.tokens().len()]);
+        }
+        if shapes.len() > n {
+            return None;
+        }
+    }
+    cursor.skip_whitespace();
+    if !cursor.is_empty() {
+        return None;
+    }
+    let shapes = if shapes.is_empty() { Vec::new() } else { repeat_parts(shapes, n)? };
+    Some(CornerParts {
+        shapes,
+        horizontal: repeat_parts(horizontal, n)?,
+        vertical: repeat_parts(vertical, n)?,
+    })
+}
+
+pub(crate) fn corner_parts<'a>(cursor: Cursor<'a>, n: usize) -> Option<CornerParts<'a>> {
+    scan_corner(cursor, n, true).or_else(|| scan_corner(cursor, n, false))
+}
+
+impl CornerParts<'_> {
+    pub(crate) fn shape_text(&self, corner: usize) -> Option<String> {
+        match self.shapes.get(corner) {
+            Some(slice) => Some(crate::cssom::write_tokens(slice)),
+            None => Some("round".to_owned()),
+        }
+    }
+
+    pub(crate) fn radius_text(&self, corner: usize) -> Option<String> {
+        if self.horizontal.is_empty() {
+            return Some("0px".to_owned());
+        }
+        let h = corner_length_text(self.horizontal.get(corner)?);
+        let v = corner_length_text(self.vertical.get(corner)?);
+        Some(if h == v { h } else { format!("{h} {v}") })
+    }
+
+    fn shape_values(&self, n: usize) -> Option<Vec<f32>> {
+        if self.shapes.is_empty() {
+            return Some(vec![1.0; n]);
+        }
+        self.shapes
+            .iter()
+            .map(|slice| {
+                let mut cursor = Cursor::new(slice);
+                let k = shape::corner_shape(&mut cursor)?;
+                cursor.is_empty().then_some(k)
+            })
+            .collect()
+    }
+
+    fn radius_values(&self, n: usize) -> Option<(Vec<Length>, Vec<Length>)> {
+        if self.horizontal.is_empty() {
+            return Some((vec![Length::Px(0.0); n], vec![Length::Px(0.0); n]));
+        }
+        let parse = |slice: &&[Token]| {
+            let mut cursor = Cursor::new(slice);
+            let length = radius(&mut cursor)?;
+            cursor.is_empty().then_some(length)
+        };
+        let horizontal = self.horizontal.iter().map(parse).collect::<Option<Vec<_>>>()?;
+        let vertical = self.vertical.iter().map(parse).collect::<Option<Vec<_>>>()?;
+        Some((horizontal, vertical))
+    }
+}
+
+fn corner_length_text(tokens: &[Token]) -> String {
+    if let [Token::Number(0.0)] = tokens {
+        return "0px".to_owned();
+    }
+    crate::cssom::write_tokens(tokens)
+}
+
+/// `corner`, `corner-top`, `corner-top-left` and their logical forms, as a
+/// script wrote them, with the shapes first and what is initial left out.
+pub(crate) fn corner_shorthand_text(name: &str, tokens: &[Token]) -> Option<String> {
+    let n = corner_shorthand_count(name)?;
+    let parts = corner_parts(Cursor::new(tokens), n)?;
+    let shapes = parts.shape_values(n)?;
+    let (horizontal, vertical) = parts.radius_values(n)?;
+    let mut written: Vec<String> = Vec::new();
+    if shapes.iter().any(|k| *k != 1.0) {
+        let list = parts.shapes.iter().map(|slice| crate::cssom::write_tokens(slice)).collect();
+        written.push(crate::cssom::compress(list));
+    }
+    let is_zero = |length: &Length| *length == Length::Px(0.0);
+    if !horizontal.iter().chain(&vertical).all(is_zero) {
+        let across =
+            crate::cssom::compress(parts.horizontal.iter().map(|slice| corner_length_text(slice)).collect());
+        let down =
+            crate::cssom::compress(parts.vertical.iter().map(|slice| corner_length_text(slice)).collect());
+        if n == 1 {
+            written.push(if across == down { across } else { format!("{across} {down}") });
+        } else if across == down {
+            written.push(across);
+        } else {
+            written.push(format!("{across} / {down}"));
+        }
+    }
+    if written.is_empty() {
+        written.push("0px".to_owned());
+    }
+    Some(written.join(" "))
+}
+
+fn corner_shorthand(cursor: Cursor, targets: &[Longhand]) -> Parsed {
+    let corners: Vec<u8> = targets
+        .iter()
+        .filter_map(|target| match target {
+            Longhand::CornerShape(corner) => Some(*corner),
+            _ => None,
+        })
+        .collect();
+    let n = corners.len();
+    let parts = corner_parts(cursor, n)?;
+    let shapes = parts.shape_values(n)?;
+    let (horizontal, vertical) = parts.radius_values(n)?;
+    let out = corners.into_iter().zip(shapes).zip(horizontal.into_iter().zip(vertical)).flat_map(
+        |((corner, shape), (horizontal, vertical))| {
+            [
+                (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)),
+                (Longhand::CornerShape(corner), Value::CornerShape(shape)),
+            ]
+        },
+    );
+    Some(out.collect())
 }
 
 /// One value for every target, or two, or up to four corners in order.

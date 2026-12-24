@@ -215,6 +215,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some(text);
     }
+    if let Some(text) = crate::values::corner_shorthand_text(own, &tokens) {
+        return Some(text);
+    }
     if let Some(count) = corner_shape_shorthand(own) {
         let words = parts::words(&text);
         let values: Vec<String> = match (words.len(), count) {
@@ -291,6 +294,50 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     Some(text)
+}
+
+fn corner_shorthand_corners(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "corner-top-left" => &[0],
+        "corner-top-right" => &[1],
+        "corner-bottom-right" => &[2],
+        "corner-bottom-left" => &[3],
+        "corner-top" => &[0, 1],
+        "corner-right" => &[1, 2],
+        "corner-bottom" => &[3, 2],
+        "corner-left" => &[0, 3],
+        "corner" => &[0, 1, 2, 3],
+        _ => return None,
+    })
+}
+
+fn corner_computed_text(style: &ComputedStyle, corners: &[u8]) -> String {
+    let n = corners.len();
+    let shapes: Vec<f32> = corners.iter().map(|corner| style.corner_shape(usize::from(*corner))).collect();
+    let across: Vec<String> =
+        corners.iter().map(|corner| length(&style.border_radius[usize::from(*corner)][0])).collect();
+    let down: Vec<String> =
+        corners.iter().map(|corner| length(&style.border_radius[usize::from(*corner)][1])).collect();
+    let mut written: Vec<String> = Vec::new();
+    if shapes.iter().any(|k| *k != 1.0) {
+        written.push(compress(shapes.iter().map(|k| shape::corner_shape_text(*k)).collect::<Vec<_>>()));
+    }
+    let initial = |text: &str| text == "0px";
+    if !across.iter().chain(&down).all(|text| initial(text)) {
+        let across = compress(across);
+        let down = compress(down);
+        if n == 1 {
+            written.push(if across == down { across } else { format!("{across} {down}") });
+        } else if across == down {
+            written.push(across);
+        } else {
+            written.push(format!("{across} / {down}"));
+        }
+    }
+    if written.is_empty() {
+        written.push("0px".to_owned());
+    }
+    written.join(" ")
 }
 
 /// How many corner shapes a shorthand sets, if it is one.
@@ -687,6 +734,19 @@ fn break_text(at: Break) -> String {
 
 fn two(first: String, second: String) -> String {
     if first == second { first } else { format!("{first} {second}") }
+}
+
+/// Two or four values written as briefly as the copy rules allow.
+pub(crate) fn compress(values: Vec<String>) -> String {
+    if let [one] = values.as_slice() {
+        return one.clone();
+    }
+    match <[String; 4]>::try_from(values) {
+        Ok(all) => four(all),
+        Err(values) => {
+            two(values.first().cloned().unwrap_or_default(), values.get(1).cloned().unwrap_or_default())
+        }
+    }
 }
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
@@ -1174,6 +1234,9 @@ impl ComputedStyle {
             }
             return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
         }
+        if let Some(corners) = corner_shorthand_corners(name) {
+            return Some(corner_computed_text(self, corners));
+        }
         if name == "corner-shape" {
             let one = |corner: usize| shape::corner_shape_text(self.corner_shape(corner));
             return Some(four([0, 1, 2, 3].map(one)));
@@ -1295,6 +1358,26 @@ mod tests {
             computed("corner-bottom-shape").as_deref(),
             Some("superellipse(-infinity) superellipse(-1)")
         );
+    }
+
+    #[test]
+    fn corners_are_shaped_and_rounded_together() {
+        assert_eq!(value_text("corner-top-left", "10px bevel").as_deref(), Some("bevel 10px"));
+        assert_eq!(value_text("corner-top-left", "round").as_deref(), Some("0px"));
+        assert_eq!(value_text("corner-top-left", "10px / 5px notch").as_deref(), Some("notch 10px 5px"));
+        assert_eq!(value_text("corner", "0").as_deref(), Some("0px"));
+        assert_eq!(value_text("corner", "bevel").as_deref(), Some("bevel"));
+        assert_eq!(
+            value_text("corner-top", "10px 20px / 5px bevel scoop").as_deref(),
+            Some("bevel scoop 10px 20px / 5px")
+        );
+        let style = lone_style(&declarations_for("corner-top", "10px 20px / 5px bevel scoop"));
+        assert_eq!(
+            style.value_text("corner-top").as_deref(),
+            Some("superellipse(0) superellipse(-1) 10px 20px / 5px")
+        );
+        let style = lone_style(&declarations_for("corner-top-left", "4px 2% squircle"));
+        assert_eq!(style.value_text("corner-top-left").as_deref(), Some("superellipse(2) 4px 2%"));
     }
 
     #[test]

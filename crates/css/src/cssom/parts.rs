@@ -2,6 +2,8 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, four, layers, motion, two, value_text};
+use crate::syntax::{Cursor, tokenize};
+use crate::values::corner_parts as shorthand_parts;
 use crate::values::inline::write as inline;
 
 /// The properties that a shorthand for sides sets, in the order of its values:
@@ -60,8 +62,85 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
     })
 }
 
+/// The longhands of a shorthand that sets radius and shape together, in value
+/// order, radii then shapes for each corner.
+fn corner_longhands(shorthand: &str) -> Option<&'static [&'static str]> {
+    Some(match shorthand {
+        "corner-top-left" => &["border-top-left-radius", "corner-top-left-shape"],
+        "corner-top-right" => &["border-top-right-radius", "corner-top-right-shape"],
+        "corner-bottom-right" => &["border-bottom-right-radius", "corner-bottom-right-shape"],
+        "corner-bottom-left" => &["border-bottom-left-radius", "corner-bottom-left-shape"],
+        "corner-top" => &[
+            "border-top-left-radius",
+            "corner-top-left-shape",
+            "border-top-right-radius",
+            "corner-top-right-shape",
+        ],
+        "corner-right" => &[
+            "border-top-right-radius",
+            "corner-top-right-shape",
+            "border-bottom-right-radius",
+            "corner-bottom-right-shape",
+        ],
+        "corner-bottom" => &[
+            "border-bottom-left-radius",
+            "corner-bottom-left-shape",
+            "border-bottom-right-radius",
+            "corner-bottom-right-shape",
+        ],
+        "corner-left" => &[
+            "border-top-left-radius",
+            "corner-top-left-shape",
+            "border-bottom-left-radius",
+            "corner-bottom-left-shape",
+        ],
+        "corner" => &[
+            "border-top-left-radius",
+            "corner-top-left-shape",
+            "border-top-right-radius",
+            "corner-top-right-shape",
+            "border-bottom-right-radius",
+            "corner-bottom-right-shape",
+            "border-bottom-left-radius",
+            "corner-bottom-left-shape",
+        ],
+        "corner-block-start" => &[
+            "border-start-start-radius",
+            "corner-start-start-shape",
+            "border-start-end-radius",
+            "corner-start-end-shape",
+        ],
+        "corner-block-end" => &[
+            "border-end-start-radius",
+            "corner-end-start-shape",
+            "border-end-end-radius",
+            "corner-end-end-shape",
+        ],
+        "corner-inline-start" => &[
+            "border-start-start-radius",
+            "corner-start-start-shape",
+            "border-end-start-radius",
+            "corner-end-start-shape",
+        ],
+        "corner-inline-end" => &[
+            "border-start-end-radius",
+            "corner-start-end-shape",
+            "border-end-end-radius",
+            "corner-end-end-shape",
+        ],
+        "corner-start-start" => &["border-start-start-radius", "corner-start-start-shape"],
+        "corner-start-end" => &["border-start-end-radius", "corner-start-end-shape"],
+        "corner-end-start" => &["border-end-start-radius", "corner-end-start-shape"],
+        "corner-end-end" => &["border-end-end-radius", "corner-end-end-shape"],
+        _ => return None,
+    })
+}
+
 /// The properties that a shorthand sets, if its value can be taken apart.
 pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
+    if let Some(names) = corner_longhands(shorthand) {
+        return Some(names.iter().map(|name| (*name).to_owned()).collect());
+    }
     let names: &[&str] = match shorthand {
         "text-box" => &["text-box-trim", "text-box-edge"],
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
@@ -285,6 +364,18 @@ impl DeclarationText {
             };
             return Some(self.with(if at == 0 { trim } else { &edge }));
         }
+        if let Some(names) = corner_longhands(&self.name)
+            && let Some(at) = names.iter().position(|longhand| *longhand == name)
+        {
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            let tokens = tokenize(&self.value);
+            let parts = shorthand_parts(Cursor::new(&tokens), names.len() / 2)?;
+            let corner = at / 2;
+            let text = if at % 2 == 0 { parts.radius_text(corner)? } else { parts.shape_text(corner)? };
+            return Some(self.with(&text));
+        }
         if let Some(candidates) = corner_parts(name)
             && let Some((shorthand, part)) = candidates.iter().find(|(shorthand, _)| *shorthand == self.name)
         {
@@ -387,6 +478,10 @@ mod tests {
         is("border: 2px solid red", "border-left-style", "solid");
         is("border-block: 2px solid rgb(1, 2, 3)", "border-block-end-color", "rgb(1, 2, 3)");
         is("border-inline-start: solid", "border-inline-start-width", "medium");
+        is("corner-top: 10px bevel", "border-top-left-radius", "10px");
+        is("corner-top: 10px bevel", "corner-top-right-shape", "bevel");
+        is("corner-block-start: bevel 10px 20px", "border-start-end-radius", "20px");
+        is("corner-inline-start: scoop 10px / 5px", "border-end-start-radius", "10px 5px");
         is("padding-block: var(--a)", "padding-block-start", "");
         assert_eq!(find("margin-block: 1px", "margin-inline-start"), None);
         assert_eq!(find("margin-inline-start: 1px", "margin-inline"), None);
