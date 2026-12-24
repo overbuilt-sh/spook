@@ -344,10 +344,17 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
             _ => return if double { None } else { Some(None) },
         },
         Token::Function(name) if double => {
-            ahead.block(&Token::CloseParen);
+            let body = ahead.block(&Token::CloseParen);
             match name.to_ascii_lowercase().as_str() {
                 "highlight" | "cue" => PseudoElement::Other,
-                name if name.starts_with("view-transition") => PseudoElement::Other,
+                "view-transition-group"
+                | "view-transition-group-children"
+                | "view-transition-image-pair"
+                | "view-transition-old"
+                | "view-transition-new" => {
+                    transition_selector(body)?;
+                    PseudoElement::Other
+                }
                 _ => return None,
             }
         }
@@ -355,6 +362,37 @@ fn parse_pseudo_element(cursor: &mut Cursor) -> Option<Option<PseudoElement>> {
     };
     *cursor = ahead;
     Some(Some(element))
+}
+
+fn transition_selector(mut body: Cursor) -> Option<()> {
+    fn ident(cursor: &mut Cursor) -> Option<()> {
+        let Token::Ident(name) = cursor.next()? else { return None };
+        (!matches!(
+            name.to_ascii_lowercase().as_str(),
+            "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+        ))
+        .then_some(())
+    }
+
+    body.trim();
+    if !body.eat(&Token::Delim('*')) && !matches!(body.peek(), Some(Token::Delim('.'))) {
+        ident(&mut body)?;
+    }
+    while body.eat(&Token::Delim('.')) {
+        ident(&mut body)?;
+    }
+    body.is_empty().then_some(())
+}
+
+#[test]
+fn view_transition_selectors() {
+    for arg in ["*", " root ", ".card", "*.card.large", "name.card"] {
+        assert!(parse_selector_list(&format!("::view-transition-old({arg})")).is_some());
+    }
+    for arg in ["", ".", "foo .bar", ". bar", "a,b", "initial", "a.DEFAULT", "**", "#id"] {
+        assert!(parse_selector_list(&format!("::view-transition-new({arg})")).is_none());
+    }
+    assert!(parse_selector_list("::view-transition-unknown(*)").is_none());
 }
 
 fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
