@@ -843,7 +843,8 @@ impl Layout<'_> {
             BoxContent::Blocks(blocks) if !isolated && inset.top == 0.0 => {
                 let available = (width - inset.left - inset.right).max(0.0);
                 let inner = self.content_width(node, (width, height), available, Sizing::Stretch);
-                let inner_height = content_size(&style.height, height, 0.0, style);
+                let inner_height =
+                    if self.is_open(node) { height } else { content_size(&style.height, height, 0.0, style) };
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
                         // How tall it is remains to be seen.

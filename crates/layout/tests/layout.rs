@@ -173,6 +173,15 @@ fn blocks_inside_inlines() {
     let html = "<div>a<span>b<div id=t>c</div>d</span>e</div>";
     assert_eq!(boxes("", html, "t"), [[0.0, 20.0, 200.0, 20.0]]);
     assert_eq!(texts("", html).last(), Some(&[10.0, 40.0, 10.0, 20.0]));
+    // The block is part of the box of the element around it.
+    let parts = [[10.0, 0.0, 10.0, 20.0], [0.0, 20.0, 200.0, 20.0], [0.0, 40.0, 10.0, 20.0]];
+    assert_eq!(boxes("", "<div>a<span id=t>b<div>c</div>d</span>e</div>", "t"), parts);
+    let css = "p{margin:0;width:30px;height:50%}#o{height:60px}";
+    for inline in ["", "position:relative", "opacity:.5"] {
+        let html = format!("<div id=o><a id=t style='{inline}'><b><p></p></b></a></div>");
+        let whole = boxes(css, &html, "t").into_iter().filter(|part| part[3] > 0.0);
+        assert_eq!(whole.collect::<Vec<_>>(), [[0.0, 0.0, 200.0, 30.0]], "{inline}");
+    }
 }
 
 #[test]
@@ -294,7 +303,8 @@ fn absolute_boxes_in_inline_boxes_that_are_split() {
     // A block splits it as well, and what is in that still belongs to it.
     assert_eq!(place("<div>aa <s>b<p>c</p>ddddd<i id=t></i></s></div>"), [30.0, 0.0, 20.0, 60.0]);
     assert_eq!(place("<div>aa <s>b<p>c<i id=t></i></p>ddddd</s></div>"), [30.0, 0.0, 20.0, 60.0]);
-    assert_eq!(place("<div><s><p>c</p><i id=t></i></s></div>"), [0.0, 0.0, 0.0, 40.0]);
+    // The line after the block is empty and has no height.
+    assert_eq!(place("<div><s><p>c</p><i id=t></i></s></div>"), [0.0, 0.0, 0.0, 20.0]);
     // Boxes in the split one have their own.
     let css = "s{position:relative} #t{position:absolute;inset:0} s::before{content:'';display:block;height:7px;position:relative}";
     assert_eq!(
