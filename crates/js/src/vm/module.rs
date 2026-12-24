@@ -78,6 +78,8 @@ pub(crate) struct Module {
     deferred_namespace: Option<ObjectId>,
     meta: Option<ObjectId>,
     error: Option<Value>,
+    /// Whether the host could not load it.
+    is_missing: bool,
     // State of the depth-first walks.
     index: u32,
     ancestor: u32,
@@ -88,6 +90,15 @@ pub(crate) struct Module {
     pending_dependencies: u32,
     async_parents: Vec<ModuleId>,
     capability: Option<Capability>,
+}
+
+struct GraphState {
+    /// Whether everything has loaded or failed.
+    is_complete: bool,
+    /// Whether the host could not load something.
+    is_missing: bool,
+    /// The first in the order of the imports, once all is complete.
+    error: Option<Value>,
 }
 
 impl Module {
@@ -112,6 +123,7 @@ impl Module {
             deferred_namespace: None,
             meta: None,
             error: None,
+            is_missing: false,
             index: 0,
             ancestor: 0,
             has_await: false,
@@ -252,7 +264,12 @@ impl Vm {
 
     /// Whether a module, or one that it imports, is still on its way.
     pub fn is_module_loading(&self, id: ModuleId) -> bool {
-        matches!(self.graph_state(id, Phase::Evaluation), Ok(false))
+        !self.graph_state(id, Phase::Evaluation).is_complete
+    }
+
+    /// Whether a module, or one that it imports, could not be loaded.
+    pub fn is_module_missing(&self, id: ModuleId) -> bool {
+        self.graph_state(id, Phase::Evaluation).is_missing
     }
 
     /// Whether any module here has an `await` outside of functions.
@@ -398,6 +415,7 @@ impl Vm {
             ModuleSource::Pending => return,
             ModuleSource::Failed(message) => {
                 let error = self.new_error(ErrorKind::Type, &message);
+                self.modules[id].is_missing = true;
                 return self.fail_module(id, error.into());
             }
             ModuleSource::Ready(text) => text,
@@ -495,29 +513,28 @@ impl Vm {
     fn settle_waiting(&mut self) {
         let waiting = std::mem::take(&mut self.modules.waiting);
         for (module, phase, capability) in waiting {
-            let error = match self.graph_state(module, phase) {
-                Ok(true) => None,
-                Ok(false) => {
-                    self.modules.waiting.push((module, phase, capability));
-                    continue;
-                }
-                Err(error) => Some(error),
-            };
-            self.jobs.push_back(Job::Import { module, phase, capability, error });
+            let state = self.graph_state(module, phase);
+            if state.is_complete {
+                self.jobs.push_back(Job::Import { module, phase, capability, error: state.error });
+            } else {
+                self.modules.waiting.push((module, phase, capability));
+            }
         }
     }
 
-    /// Whether everything reachable has loaded, or the first error in the order
-    /// of the imports, which is only known in the end.
-    fn graph_state(&self, root: ModuleId, phase: Phase) -> Result<bool, Value> {
+    /// Looks at everything reachable from a module.
+    fn graph_state(&self, root: ModuleId, phase: Phase) -> GraphState {
         let mut seen = vec![false; self.modules.list.len()];
         let mut pending = vec![(root, phase)];
-        let (mut complete, mut failure) = (true, None);
+        let mut state = GraphState { is_complete: true, is_missing: false, error: None };
         while let Some((id, phase)) = pending.pop() {
             let module = &self.modules[id];
             match module.status {
-                Status::Loading => complete = false,
-                Status::Failed => _ = failure.get_or_insert(module.error.unwrap_or_default()),
+                Status::Loading => state.is_complete = false,
+                Status::Failed => {
+                    state.is_missing |= module.is_missing;
+                    state.error.get_or_insert(module.error.unwrap_or_default());
+                }
                 Status::Unlinked if phase != Phase::Source && !seen[id.0 as usize] => {
                     seen[id.0 as usize] = true;
                     let requests = module.requests.iter().rev();
@@ -526,7 +543,7 @@ impl Vm {
                 _ => {}
             }
         }
-        failure.filter(|_| complete).map_or(Ok(complete), Err)
+        state
     }
 
     /// `ContinueDynamicImport`

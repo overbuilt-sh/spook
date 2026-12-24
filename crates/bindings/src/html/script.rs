@@ -63,8 +63,6 @@ struct Script {
     /// Whether a module is on its way or has run.
     imported: Cell<bool>,
     module: Cell<Option<ModuleId>>,
-    /// How many modules had failed to load before.
-    failures: Cell<u32>,
     /// Whether it, or something it imports, could not be loaded.
     has_failed: Cell<bool>,
     options: Options,
@@ -101,7 +99,6 @@ pub struct Scripts {
     /// they are on the way.
     preloaded: RefCell<HashMap<String, Option<Result<Fetched, String>>>>,
     failed: RefCell<HashSet<String>>,
-    failures: Cell<u32>,
     import_map: RefCell<ImportMap>,
     /// How the modules that a script imports are loaded, by its address.
     options: RefCell<HashMap<String, Options>>,
@@ -220,7 +217,6 @@ impl Scripts {
             Some(Some(Ok(source))) => source.for_runtime(address.to_owned()),
             Some(Some(Err(error))) => {
                 self.failed.borrow_mut().insert(address.to_owned());
-                self.failures.set(self.failures.get() + 1);
                 ModuleSource::Failed(error)
             }
             Some(None) => {
@@ -411,7 +407,6 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         }),
         imported: Cell::new(false),
         module: Cell::default(),
-        failures: Cell::default(),
         has_failed: Cell::default(),
         options: options.clone(),
         place: RefCell::new(Place { start, ..Place::default() }),
@@ -527,7 +522,6 @@ fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
     };
     let Some(window) = cx.world.window_for(script.node) else { return true };
     if !script.imported.replace(true) {
-        script.failures.set(window.scripts.failures.get());
         window.scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
         let result = cx.vm.in_realm(window.realm, |vm| {
             if script.is_external {
@@ -563,7 +557,7 @@ fn watch(cx: &mut Cx, promise: spook_js::ObjectId, script: Rc<Script>) {
         if let Some(world) = crate::webidl::world_of(vm) {
             let mut cx = Cx::new(vm, &world);
             // The element tells of what could not be loaded.
-            if cx.window().scripts.failures.get() > script.failures.get() {
+            if script.module.get().is_some_and(|module| cx.vm.is_module_missing(module)) {
                 script.has_failed.set(true);
             } else {
                 cx.report(error);
@@ -691,7 +685,6 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
             }
             Err(error) => {
                 scripts.failed.borrow_mut().insert(address.clone());
-                scripts.failures.set(scripts.failures.get() + 1);
                 ModuleSource::Failed(error)
             }
         };
