@@ -21,6 +21,8 @@ const MAX_AREA: f32 = 8e6;
 /// In how many frames something was there before it gets a picture. What changes
 /// all the time is often drawn twice, as there are two buffers.
 const OFTEN: u32 = 2;
+/// What has no picture yet is forgotten after this many frames without it.
+const SOON: u64 = 8;
 /// How long they stay without being drawn.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -58,7 +60,10 @@ impl Kept {
     pub fn begin(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.frame += 1;
-        state.all.retain(|_, entry| entry.used.elapsed() < PATIENCE);
+        let frame = state.frame;
+        // Most of what changes all the time never comes back.
+        let is_hopeful = |entry: &Entry| entry.size > 0 || entry.last + SOON >= frame;
+        state.all.retain(|_, entry| is_hopeful(entry) && entry.used.elapsed() < PATIENCE);
         let mut size: usize = state.all.values().map(|entry| entry.size).sum();
         while size > BUDGET {
             let oldest = state.all.iter().filter(|(_, entry)| entry.size > 0);

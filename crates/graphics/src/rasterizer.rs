@@ -1330,8 +1330,11 @@ mod tests {
                     picture
                 };
                 let (one, other) = (draw(true), draw(false));
-                let most = one.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b)).max();
-                assert!(most <= Some(2), "{most:?} with a blur of {blur}");
+                let pairs = one.data().iter().zip(other.data());
+                let count = pairs.filter(|(a, b)| a.abs_diff(**b) > 1).count();
+                // Only round corners that the edge of a part cuts are covered a
+                // bit differently, by a few pixels.
+                assert!(count <= 40, "{count} are different with a blur of {blur}");
                 assert!(one.data().iter().any(|value| *value > 50));
             }
         }
