@@ -207,7 +207,7 @@ impl Vm {
         let recent = self.heap.recent.len();
         while !self.jobs.is_empty() {
             self.heap.recent.truncate(recent);
-            self.heap.recent.extend(&uncaught);
+            self.heap.recent.extend(uncaught.iter().map(|v| Packed::new(*v)));
             match self.enter(Self::run_job) {
                 Ok(()) => {}
                 Err(Error::Exception(value)) => uncaught.push(value),
@@ -245,7 +245,7 @@ impl Vm {
             } => {
                 self.keep(argument);
                 if let Some(c) = &capability {
-                    self.heap.recent.extend([c.promise, c.resolve, c.reject]);
+                    self.heap.recent.extend([c.promise, c.resolve, c.reject].map(Packed::new));
                 }
                 let handler = if state == PromiseState::Rejected { on_rejected } else { on_fulfilled };
                 let result = if self.is_callable(handler) {
@@ -295,11 +295,13 @@ impl Vm {
             }
             Job::Call { function, arguments } => {
                 self.keep(function);
-                self.heap.recent.extend(&arguments);
+                self.heap.recent.extend(arguments.iter().map(|v| Packed::new(*v)));
                 self.call(function, Value::Undefined, &arguments)?;
             }
             Job::Import { module, phase, capability, error } => {
-                self.heap.recent.extend([capability.promise, capability.resolve, capability.reject]);
+                self.heap
+                    .recent
+                    .extend([capability.promise, capability.resolve, capability.reject].map(Packed::new));
                 self.finish_import(module, phase, capability, error)?;
             }
             Job::Finalize(registry) => {

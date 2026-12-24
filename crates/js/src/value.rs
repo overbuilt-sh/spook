@@ -221,6 +221,17 @@ impl Packed {
         self == Self::EMPTY
     }
 
+    #[inline(always)]
+    pub fn is_undefined(self) -> bool {
+        self == Self::UNDEFINED
+    }
+
+    /// Objects, strings, symbols and BigInts, which the collector has to see.
+    #[inline(always)]
+    pub fn is_in_heap(self) -> bool {
+        (OBJECT..CONSTANT).contains(&(self.0 >> TAG_SHIFT))
+    }
+
     /// Undefined or null.
     #[inline(always)]
     pub fn is_nullish(self) -> bool {
@@ -286,6 +297,8 @@ mod tests {
         let object = ObjectId::DANGLING;
         assert_eq!(Packed::object(object).as_object(), Some(object));
         assert!(Packed::NULL.is_nullish() && Packed::UNDEFINED.is_nullish());
+        assert!(Packed::object(object).is_in_heap() && !Packed::NULL.is_in_heap());
+        assert!(!Packed::number(f64::NAN).is_in_heap() && !Packed::number(f64::NEG_INFINITY).is_in_heap());
         assert!(!Packed::EMPTY.is_nullish() && !Packed::FALSE.is_nullish());
     }
 }

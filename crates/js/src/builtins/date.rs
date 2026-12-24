@@ -107,7 +107,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 Ok(vm.new_string(&iso_text(time)))
             }),
             ("toJSON", 1, |vm, call| {
-                let object = vm.to_object(call.this)?;
+                let object = vm.to_object(call.this())?;
                 if let Value::Number(n) = vm.to_primitive(object.into(), PreferredType::Number)?
                     && !n.is_finite()
                 {
@@ -146,8 +146,8 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.heap.put(prototype, name, to_utc_string.into(), Flags::HIDDEN);
     let symbol = vm.names.sym_to_primitive;
     let to_primitive = vm.method(prototype, symbol, 1, |vm, call| {
-        let Value::Object(object) = call.this else {
-            return vm.wrong_receiver("Date.prototype[Symbol.toPrimitive]", call.this);
+        let Value::Object(object) = call.this() else {
+            return vm.wrong_receiver("Date.prototype[Symbol.toPrimitive]", call.this());
         };
         let preferred = hint(vm, call.arg(vm, 0))?;
         let preferred = if preferred == PreferredType::Default { PreferredType::String } else { preferred };
@@ -187,7 +187,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
             time_clip(to_utc(vm, make_time(parts)))
         }
     };
-    Ok(vm.create_from(call.new_target, |i| i.date_prototype, Kind::Date(time))?.into())
+    Ok(vm.create_from(call.new_target(), |i| i.date_prototype, Kind::Date(time))?.into())
 }
 
 /// Years 0 to 99 mean the twentieth century.
@@ -206,7 +206,7 @@ fn parts_from_arguments(vm: &mut Vm, call: &Call) -> JsResult<Parts> {
 }
 
 fn this_time(vm: &mut Vm, call: &Call) -> JsResult<f64> {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Kind::Date(time) = vm.heap[id].kind
     {
         return Ok(time);
@@ -215,7 +215,7 @@ fn this_time(vm: &mut Vm, call: &Call) -> JsResult<f64> {
 }
 
 fn set_time(vm: &mut Vm, call: &Call, time: f64) -> Value {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Kind::Date(slot) = &mut vm.heap[id].kind
     {
         *slot = time;

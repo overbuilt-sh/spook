@@ -16,26 +16,26 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("any", 1, |vm, call| combine(vm, call, Combinator::Any)),
             ("race", 1, |vm, call| combine(vm, call, Combinator::Race)),
             ("reject", 1, |vm, call| {
-                require_object(vm, call.this)?;
-                let capability = vm.new_capability(call.this)?;
+                require_object(vm, call.this())?;
+                let capability = vm.new_capability(call.this())?;
                 vm.call(capability.reject, Value::Undefined, &[call.arg(vm, 0)])?;
                 Ok(capability.promise)
             }),
             ("try", 1, |vm, call| {
-                require_object(vm, call.this)?;
-                let constructor = vm.to_object(call.this)?;
+                require_object(vm, call.this())?;
+                let constructor = vm.to_object(call.this())?;
                 let arguments = call.args_from(vm, 1);
                 match vm.call(call.arg(vm, 0), Value::Undefined, &arguments) {
                     Ok(value) => Ok(vm.promise_resolve(constructor, value)?.into()),
                     error => {
-                        let capability = vm.new_capability(call.this)?;
+                        let capability = vm.new_capability(call.this())?;
                         vm.or_reject(&capability, error)?;
                         Ok(capability.promise)
                     }
                 }
             }),
             ("withResolvers", 0, |vm, call| {
-                let capability = vm.new_capability(call.this)?;
+                let capability = vm.new_capability(call.this())?;
                 let result = vm.new_object();
                 for (name, value) in [
                     (vm.names.promise, capability.promise),
@@ -49,7 +49,7 @@ pub(super) fn set_up(vm: &mut Vm) {
         ],
     );
     let resolve = vm.method(promise, "resolve", 1, |vm, call| {
-        let constructor = require_object(vm, call.this)?;
+        let constructor = require_object(vm, call.this())?;
         Ok(vm.promise_resolve(constructor, call.arg(vm, 0))?.into())
     });
     let then = vm.method(prototype, "then", 2, then);
@@ -58,7 +58,7 @@ pub(super) fn set_up(vm: &mut Vm) {
         &[
             ("catch", 1, |vm, call| {
                 let name = vm.names.then;
-                vm.invoke(call.this, name, &[Value::Undefined, call.arg(vm, 0)])
+                vm.invoke(call.this(), name, &[Value::Undefined, call.arg(vm, 0)])
             }),
             ("finally", 1, finally),
         ],
@@ -85,7 +85,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
         let what = vm.describe(executor);
         return vm.throw_type(&format!("Promise resolver {what} is not a function"));
     }
-    let promise = vm.create_from(call.new_target, |i| i.promise_prototype, Vm::pending_promise())?;
+    let promise = vm.create_from(call.new_target(), |i| i.promise_prototype, Vm::pending_promise())?;
     let (resolve, reject) = vm.resolving_functions(promise);
     if let Err(error) = vm.call(executor, Value::Undefined, &[resolve, reject]) {
         let Error::Exception(value) = error else { return Err(error) };
@@ -96,7 +96,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn then(vm: &mut Vm, call: &Call) -> JsResult {
-    let promise = match call.this {
+    let promise = match call.this() {
         Value::Object(id) if vm.promise(id).is_some() => id,
         this => return vm.wrong_receiver("Promise.prototype.then", this),
     };
@@ -109,8 +109,8 @@ fn then(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn finally(vm: &mut Vm, call: &Call) -> JsResult {
-    let Value::Object(promise) = call.this else {
-        return vm.wrong_receiver("Promise.prototype.finally", call.this);
+    let Value::Object(promise) = call.this() else {
+        return vm.wrong_receiver("Promise.prototype.finally", call.this());
     };
     let default = vm.intrinsics().promise;
     let constructor = vm.species(promise, default)?;
@@ -123,7 +123,7 @@ fn finally(vm: &mut Vm, call: &Call) -> JsResult {
             vm.new_closure(|vm, call| settle_finally(vm, call, true), 1, vec![constructor, callback]);
     }
     let name = vm.names.then;
-    vm.invoke(call.this, name, &[on_fulfilled, on_rejected])
+    vm.invoke(call.this(), name, &[on_fulfilled, on_rejected])
 }
 
 /// Runs a `finally` callback, waits for its result, then carries on with the
@@ -152,14 +152,14 @@ enum Combinator {
 }
 
 fn combine(vm: &mut Vm, call: &Call, combinator: Combinator) -> JsResult {
-    let capability = vm.new_capability(call.this)?;
+    let capability = vm.new_capability(call.this())?;
     let result = combine_inner(vm, call, combinator, &capability);
     vm.or_reject(&capability, result)
 }
 
 /// `Promise.allKeyed` and `Promise.allSettledKeyed`
 fn combine_keyed(vm: &mut Vm, call: &Call, combinator: Combinator) -> JsResult {
-    let capability = vm.new_capability(call.this)?;
+    let capability = vm.new_capability(call.this())?;
     let result = combine_keyed_inner(vm, call, combinator, &capability);
     vm.or_reject(&capability, result)
 }
@@ -170,7 +170,7 @@ fn combine_keyed_inner(
     combinator: Combinator,
     capability: &Capability,
 ) -> JsResult {
-    let constructor = require_object(vm, call.this)?;
+    let constructor = require_object(vm, call.this())?;
     let resolve = vm.get(constructor, vm.names.resolve)?;
     vm.require_callable(resolve)?;
     let Value::Object(promises) = call.arg(vm, 0) else {
@@ -187,7 +187,7 @@ fn combine_keyed_inner(
         }
         let value = vm.get(promises, key)?;
         vm.heap.put(values, key, Value::Undefined, Flags::ALL);
-        let promise = vm.call(resolve, call.this, &[value])?;
+        let promise = vm.call(resolve, call.this(), &[value])?;
         let key = vm.heap.key_value(key);
         let handlers = handlers(vm, combinator, capability, [values.into(), remaining.into(), key]);
         add_remaining(vm, remaining, 1.0);
@@ -210,7 +210,7 @@ const INDEX: usize = 3;
 const CALLED: usize = 4;
 
 fn combine_inner(vm: &mut Vm, call: &Call, combinator: Combinator, capability: &Capability) -> JsResult {
-    let constructor = require_object(vm, call.this)?;
+    let constructor = require_object(vm, call.this())?;
     let resolve = vm.get(constructor, vm.names.resolve)?;
     vm.require_callable(resolve)?;
     let record = vm.get_iterator(call.arg(vm, 0))?;
@@ -219,7 +219,7 @@ fn combine_inner(vm: &mut Vm, call: &Call, combinator: Combinator, capability: &
     let finish = if combinator == Combinator::Any { capability.reject } else { capability.resolve };
     let mut index = 0u32;
     vm.iterate(record, |vm, value| {
-        let promise = vm.call(resolve, call.this, &[value])?;
+        let promise = vm.call(resolve, call.this(), &[value])?;
         let name = vm.names.then;
         if combinator == Combinator::Race {
             vm.invoke(promise, name, &[capability.resolve, capability.reject])?;

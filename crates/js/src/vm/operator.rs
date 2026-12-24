@@ -178,6 +178,9 @@ impl Vm {
             return self.throw_type("Right-hand side of 'instanceof' is not an object");
         }
         let method = self.get_method(target, self.names.sym_has_instance)?;
+        if method == Value::Object(self.intrinsics().function_has_instance) {
+            return Ok(self.ordinary_has_instance(target, value)?.into());
+        }
         if !method.is_undefined() {
             let result = self.call(method, target, &[value])?;
             return Ok(self.to_boolean(result).into());
@@ -213,14 +216,26 @@ impl Vm {
 
     pub(crate) fn strict_equals(&mut self, left: Value, right: Value) -> bool {
         match (left, right) {
-            (Value::String(a), Value::String(b)) => {
-                a == b
-                    || (self.heap.string_len(a) == self.heap.string_len(b)
-                        && self.heap.string(a) == self.heap.string(b))
-            }
+            (Value::String(a), Value::String(b)) => self.heap.equal_strings(a, b),
             (Value::BigInt(a), Value::BigInt(b)) => self.heap[a] == self.heap[b],
             _ => left == right,
         }
+    }
+
+    /// Comparisons that need no conversion.
+    #[inline(never)]
+    pub(crate) fn compare_directly(&mut self, op: BinaryOp, left: Packed, right: Packed) -> Option<bool> {
+        let is_equal = match op {
+            BinaryOp::StrictEq | BinaryOp::StrictNe => self.strict_equals(left.get(), right.get()),
+            BinaryOp::Eq | BinaryOp::Ne => match (left.is_nullish(), right.is_nullish()) {
+                (true, true) => true,
+                (true, false) => right.as_object().is_some_and(|id| self.heap.is_undetectable(id)),
+                (false, true) => left.as_object().is_some_and(|id| self.heap.is_undetectable(id)),
+                (false, false) => return None,
+            },
+            _ => return None,
+        };
+        Some(is_equal == matches!(op, BinaryOp::Eq | BinaryOp::StrictEq))
     }
 
     pub(crate) fn same_value_zero(&mut self, left: Value, right: Value) -> bool {
@@ -345,7 +360,7 @@ pub(crate) fn number_op(op: BinaryOp, a: f64, b: f64) -> f64 {
         BinaryOp::Sub => a - b,
         BinaryOp::Mul => a * b,
         BinaryOp::Div => a / b,
-        BinaryOp::Rem => a % b,
+        BinaryOp::Rem => remainder(a, b),
         BinaryOp::Exp => power(a, b),
         BinaryOp::BitAnd => f64::from(to_int32(a) & to_int32(b)),
         BinaryOp::BitOr => f64::from(to_int32(a) | to_int32(b)),
@@ -355,6 +370,15 @@ pub(crate) fn number_op(op: BinaryOp, a: f64, b: f64) -> f64 {
         BinaryOp::UShr => f64::from((to_int32(a) as u32).wrapping_shr(to_int32(b) as u32)),
         _ => f64::NAN,
     }
+}
+
+/// `a % b`. Processors have nothing for this, except for whole numbers.
+fn remainder(a: f64, b: f64) -> f64 {
+    let (whole_a, whole_b) = (a as u32, b as u32);
+    if f64::from(whole_a) == a && f64::from(whole_b) == b && whole_b != 0 && a.is_sign_positive() {
+        return f64::from(whole_a % whole_b);
+    }
+    a % b
 }
 
 /// `Number::exponentiate`, which differs from IEEE for 1 to the infinity.

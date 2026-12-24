@@ -19,7 +19,7 @@ impl Vm {
         );
         let tag = self.names.sym_to_string_tag;
         self.getter(prototype, tag, |vm, call| {
-            let name = call.this.as_object().and_then(|object| match &vm.heap[object].kind {
+            let name = call.this().as_object().and_then(|object| match &vm.heap[object].kind {
                 Kind::Host(host) => host.data.as_ref()?.module_source_name(),
                 _ => None,
             });

@@ -56,13 +56,13 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn this_rules(vm: &mut Vm, call: &Call) -> JsResult<Rc<PluralRules>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::PluralRules(rules) => Some(rules),
         _ => None,
     });
     match found {
         Some(rules) => Ok(rules),
-        None => vm.wrong_receiver("Intl.PluralRules.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.PluralRules.prototype method", call.this()),
     }
 }
 

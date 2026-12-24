@@ -75,13 +75,13 @@ fn create(vm: &mut Vm, locales: Value, options: Value) -> JsResult<DurationForma
 }
 
 fn this_format(vm: &mut Vm, call: &Call) -> JsResult<Rc<DurationFormat>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::DurationFormat(format) => Some(format),
         _ => None,
     });
     match found {
         Some(format) => Ok(format),
-        None => vm.wrong_receiver("Intl.DurationFormat.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.DurationFormat.prototype method", call.this()),
     }
 }
 

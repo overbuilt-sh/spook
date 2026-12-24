@@ -146,7 +146,7 @@ pub fn install(vm: &mut Vm, world: &World, (prototypes, constructors): &(Vec<Obj
     for (name, is_async, op) in OPERATIONS {
         define(vm, namespace, name, 1, move |vm, call| {
             let Some(world) = world_of(vm) else { return vm.throw_type("The document is gone") };
-            let result = enter(vm, world, call, call.this, 0, 1, *op);
+            let result = enter(vm, world, call, call.this(), 0, 1, *op);
             if *is_async { promise_for(vm, result) } else { result }
         });
     }

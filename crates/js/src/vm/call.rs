@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::compiler::{NESTED_TOO_DEEPLY, compile_function};
-use crate::heap::{Coroutine, CoroutineKind, CoroutineState, MappedArguments, Native, Slots};
+use crate::heap::{
+    Coroutine, CoroutineKind, CoroutineState, Forwards, Layout, MappedArguments, Native, Slots,
+};
 use crate::syntax::ast::FunctionKind;
 use crate::value::unpack;
 
@@ -23,15 +25,25 @@ pub enum NativeFunction {
 /// stack, so they are safe from collection.
 #[derive(Clone, Copy, Debug)]
 pub struct Call {
-    pub this: Value,
-    /// Undefined unless called with `new`.
-    pub new_target: Value,
+    this: Packed,
+    new_target: Packed,
     pub callee: ObjectId,
     first: usize,
     count: usize,
 }
 
 impl Call {
+    #[inline(always)]
+    pub fn this(&self) -> Value {
+        self.this.get()
+    }
+
+    /// Undefined unless called with `new`.
+    #[inline(always)]
+    pub fn new_target(&self) -> Value {
+        self.new_target.get()
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }
@@ -86,8 +98,23 @@ impl Vm {
         self.push(function);
         self.push(this);
         self.stack.extend(arguments.iter().map(|v| Packed::new(*v)));
-        let result = self.call_on_stack(arguments.len(), Value::Undefined)?;
-        Ok(self.keep(result))
+        let result = self.call_on_stack(arguments.len(), Packed::UNDEFINED)?;
+        Ok(self.keep_packed(result).get())
+    }
+
+    /// The same for values as they are kept.
+    pub(crate) fn call_packed(
+        &mut self,
+        function: Packed,
+        this: Packed,
+        arguments: &[Packed],
+    ) -> JsResult<Packed> {
+        self.check_native_stack()?;
+        self.stack.push(function);
+        self.stack.push(this);
+        self.stack.extend_from_slice(arguments);
+        let result = self.call_on_stack(arguments.len(), Packed::UNDEFINED)?;
+        Ok(self.keep_packed(result))
     }
 
     /// `new function(...arguments)`, with a separate `new.target`.
@@ -96,11 +123,11 @@ impl Vm {
         self.push(function);
         self.push(Value::Empty);
         self.stack.extend(arguments.iter().map(|v| Packed::new(*v)));
-        let result = self.call_on_stack(arguments.len(), new_target)?;
-        Ok(self.keep(result))
+        let result = self.call_on_stack(arguments.len(), new_target.into())?;
+        Ok(self.keep_packed(result).get())
     }
 
-    fn call_on_stack(&mut self, count: usize, new_target: Value) -> JsResult {
+    fn call_on_stack(&mut self, count: usize, new_target: Packed) -> JsResult<Packed> {
         let depth = self.frames.len();
         let height = self.stack.len() - count - 2;
         let result = match self.begin_call(count, new_target) {
@@ -115,31 +142,30 @@ impl Vm {
     /// Starts the call whose function, `this` and `count` arguments are on the
     /// stack. Returns the result of a native function and removes them, or
     /// pushes a frame for the interpreter to run.
-    pub(crate) fn begin_call(&mut self, mut count: usize, new_target: Value) -> JsResult<Option<Value>> {
+    pub(crate) fn begin_call(&mut self, mut count: usize, new_target: Packed) -> JsResult<Option<Packed>> {
         loop {
             let first = self.stack.len() - count;
-            let callee = self.stack[first - 2].get();
-            let Value::Object(function) = callee else { return self.not_callable(callee, new_target) };
+            let Some(function) = self.stack[first - 2].as_object() else {
+                return self.begin_other_call(count, new_target);
+            };
             match &self.heap[function].kind {
-                Kind::Closure(_) => {
+                Kind::Closure { .. } | Kind::Method { .. } => {
                     self.push_frame(function, count, new_target)?;
                     return Ok(None);
                 }
-                Kind::Native(native) => {
-                    let Native { function: native_function, is_constructor, realm, .. } = &**native;
-                    if !new_target.is_undefined() && !is_constructor {
-                        return self.not_callable(callee, new_target);
+                Kind::Native(native) if new_target.is_undefined() || native.is_constructor => {
+                    if native.forwards != Forwards::No
+                        && let Some(forwarded) = self.forward(native.forwards, first, count)
+                    {
+                        count = forwarded;
+                        continue;
                     }
-                    let call = Call {
-                        this: self.stack[first - 1].get(),
-                        new_target,
-                        callee: function,
-                        first,
-                        count,
-                    };
-                    let outer = std::mem::replace(&mut self.realm, *realm);
+                    let Kind::Native(native) = &self.heap[function].kind else { continue };
+                    let call =
+                        Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                    let outer = std::mem::replace(&mut self.realm, native.realm);
                     let outer_caller = std::mem::replace(&mut self.caller, outer);
-                    let result = match native_function {
+                    let result = match &native.function {
                         NativeFunction::Pointer(f) => f(self, &call),
                         NativeFunction::Shared(f) => {
                             let f = Rc::clone(f);
@@ -148,64 +174,98 @@ impl Vm {
                     };
                     self.realm = outer;
                     self.caller = outer_caller;
-                    let result = result?;
+                    let result = Packed::new(result?);
                     self.stack.truncate(first - 2);
                     return Ok(Some(result));
                 }
-                Kind::Bound(bound) => {
-                    let target = Value::Object(bound.target);
-                    self.stack[first - 2] = target.into();
-                    if new_target.is_undefined() {
-                        self.stack[first - 1] = bound.this.into();
-                    }
-                    let arguments = pack(&bound.arguments);
-                    count += arguments.len();
-                    self.stack.splice(first..first, arguments);
-                    // `new` on the bound function itself means `new` on the target.
-                    if new_target == callee {
-                        return self.begin_call(count, target);
-                    }
-                }
-                Kind::Proxy(proxy) if proxy.callable => {
-                    if !new_target.is_undefined() && !proxy.constructor {
-                        return self.not_callable(callee, new_target);
-                    }
-                    self.check_native_stack()?;
-                    let this = self.stack[first - 1].get();
-                    let arguments = unpack(&self.stack[first..]);
-                    let result = if new_target.is_undefined() {
-                        self.proxy_call(function, this, &arguments)?
-                    } else {
-                        self.proxy_construct(function, &arguments, new_target)?
-                    };
-                    self.stack.truncate(first - 2);
-                    return Ok(Some(result));
-                }
-                Kind::Host(host)
-                    if let Some(class) = &host.class
-                        && class.is_callable()
-                        && new_target.is_undefined() =>
-                {
-                    let class = Rc::clone(class);
-                    let call = Call {
-                        this: self.stack[first - 1].get(),
-                        new_target,
-                        callee: function,
-                        first,
-                        count,
-                    };
-                    let result = class.call(self, &call)?;
-                    self.stack.truncate(first - 2);
-                    return Ok(Some(result));
-                }
-                _ => return self.not_callable(callee, new_target),
+                _ => return self.begin_other_call(count, new_target),
             }
         }
     }
 
+    /// Turns a call of `call` or `apply` into one of the function they are to
+    /// call, without another interpreter. Returns the number of its arguments,
+    /// or `None` if they have to see to it themselves.
+    fn forward(&mut self, how: Forwards, first: usize, count: usize) -> Option<usize> {
+        let target = self.stack[first - 1].as_object()?;
+        if !matches!(self.heap[target].kind, Kind::Closure { .. } | Kind::Method { .. } | Kind::Native(_)) {
+            return None;
+        }
+        if how == Forwards::Apply && count > 1 {
+            let list = self.stack[first + 1];
+            let height = self.stack.len();
+            if let Some(list) = list.as_object() {
+                let Self { heap, stack, names, .. } = self;
+                if !heap.append_list(list, names.length, stack, MAX_ARGUMENTS) {
+                    return None;
+                }
+            } else if !list.is_nullish() {
+                return None;
+            }
+            let given = self.stack.len() - height;
+            self.stack.drain(first + 1..height);
+            self.stack.remove(first - 2);
+            return Some(given);
+        }
+        if count == 0 {
+            self.stack.push(Packed::UNDEFINED);
+        }
+        self.stack.remove(first - 2);
+        Some(count.saturating_sub(1))
+    }
+
+    /// The kinds of functions that are called less often.
+    #[inline(never)]
+    fn begin_other_call(&mut self, mut count: usize, new_target: Packed) -> JsResult<Option<Packed>> {
+        let first = self.stack.len() - count;
+        let callee = self.stack[first - 2];
+        let Some(function) = callee.as_object() else { return self.not_callable(callee, new_target) };
+        match &self.heap[function].kind {
+            Kind::Bound(bound) => {
+                let target = Packed::object(bound.target);
+                self.stack[first - 2] = target;
+                if new_target.is_undefined() {
+                    self.stack[first - 1] = bound.this.into();
+                }
+                let arguments = pack(&bound.arguments);
+                count += arguments.len();
+                self.stack.splice(first..first, arguments);
+                // `new` on the bound function itself means `new` on the target.
+                self.begin_call(count, if new_target == callee { target } else { new_target })
+            }
+            Kind::Proxy(proxy) if proxy.callable => {
+                if !new_target.is_undefined() && !proxy.constructor {
+                    return self.not_callable(callee, new_target);
+                }
+                self.check_native_stack()?;
+                let this = self.stack[first - 1].get();
+                let arguments = unpack(&self.stack[first..]);
+                let result = if new_target.is_undefined() {
+                    self.proxy_call(function, this, &arguments)?
+                } else {
+                    self.proxy_construct(function, &arguments, new_target.get())?
+                };
+                self.stack.truncate(first - 2);
+                Ok(Some(result.into()))
+            }
+            Kind::Host(host)
+                if let Some(class) = &host.class
+                    && class.is_callable()
+                    && new_target.is_undefined() =>
+            {
+                let class = Rc::clone(class);
+                let call = Call { this: self.stack[first - 1], new_target, callee: function, first, count };
+                let result = class.call(self, &call)?;
+                self.stack.truncate(first - 2);
+                Ok(Some(result.into()))
+            }
+            _ => self.not_callable(callee, new_target),
+        }
+    }
+
     #[cold]
-    fn not_callable<T>(&mut self, callee: Value, new_target: Value) -> JsResult<T> {
-        let what = self.describe(callee);
+    fn not_callable<T>(&mut self, callee: Packed, new_target: Packed) -> JsResult<T> {
+        let what = self.describe(callee.get());
         let kind = if new_target.is_undefined() { "function" } else { "constructor" };
         self.throw_type(&format!("{what} is not a {kind}"))
     }
@@ -220,23 +280,23 @@ impl Vm {
         loop {
             let Value::Object(function) = callee else { return false };
             match &self.heap[function].kind {
-                Kind::Closure(_) => break,
+                Kind::Closure { .. } | Kind::Method { .. } => break,
                 Kind::Bound(bound) => callee = bound.target.into(),
                 _ => return false,
             }
         }
         let Some(frame) = self.frames.last() else { return false };
-        if frame.is_construct || frame.coroutine.is_some() || !frame.handlers.is_empty() {
+        if frame.is_construct() || frame.coroutine.is_some() || !frame.handlers.is_empty() {
             return false;
         }
         self.stack.drain(frame.base - 2..from);
-        self.realm = frame.caller_realm;
-        self.frames.pop();
+        self.realm = frame.caller_realm as u32;
+        self.frames.leave();
         true
     }
 
-    fn push_frame(&mut self, function: ObjectId, count: usize, new_target: Value) -> JsResult<()> {
-        let Kind::Closure(closure) = &self.heap[function].kind else { return Ok(()) };
+    fn push_frame(&mut self, function: ObjectId, count: usize, new_target: Packed) -> JsResult<()> {
+        let Some(closure) = self.heap[function].kind.closure() else { return Ok(()) };
         let (environment, realm) = (closure.environment, closure.realm);
         let code = match closure.code.get() {
             Some(code) => Rc::clone(code),
@@ -251,11 +311,11 @@ impl Vm {
         if is_construct {
             if !code.is_constructor() {
                 self.realm = caller_realm;
-                return self.not_callable(function.into(), new_target);
+                return self.not_callable(Packed::object(function), new_target);
             }
             if code.kind != FunctionKind::DerivedConstructor {
                 let slots = Slots::with_capacity(code.instance_slots.get() as usize);
-                let prototype = self.prototype_for(new_target, |i| i.object_prototype);
+                let prototype = self.prototype_for(new_target.get(), |i| i.object_prototype);
                 let this = prototype.map(|p| self.heap.new_object_with(Some(p), Kind::Ordinary, slots));
                 match this {
                     Ok(this) => self.stack[base - 1] = Packed::object(this),
@@ -271,45 +331,33 @@ impl Vm {
             self.realm = caller_realm;
             return error;
         } else if !code.strict {
-            match self.stack[base - 1].get() {
-                Value::Object(_) => {}
-                this if this.is_nullish() => {
-                    self.stack[base - 1] = Packed::object(self.realms[realm as usize].global_this);
-                }
-                this => self.stack[base - 1] = Packed::object(self.to_object(this)?),
+            let this = self.stack[base - 1];
+            if this.is_nullish() {
+                self.stack[base - 1] = Packed::object(self.realms[realm as usize].global_this);
+            } else if this.as_object().is_none() {
+                self.stack[base - 1] = Packed::object(self.to_object(this.get())?);
             }
         }
 
-        let mut arguments = Vec::new();
-        if code.keeps_arguments {
-            arguments = self.stack[base..].to_vec();
-        }
-        self.stack.truncate(base + code.param_count as usize);
-        self.stack.resize(base + code.local_count as usize, Packed::UNDEFINED);
         let coroutine = (code.is_async && !code.is_generator).then(|| self.new_async_coroutine());
-        self.frames.push(Frame {
-            code,
-            pc: 0,
-            base,
-            environment,
-            new_target,
-            arguments,
-            handlers: Vec::new(),
-            coroutine,
-            returns_promise: coroutine.is_some(),
-            is_construct,
-            caller_realm,
-        });
+        let size = (code.param_count as usize, code.frame_size as usize, code.keeps_arguments);
+        let (param_count, frame_size, keeps_arguments) = size;
+        self.frames.enter(code, base, environment, new_target, coroutine, caller_realm);
+        if keeps_arguments && let Some(frame) = self.frames.last_mut() {
+            frame.arguments.extend_from_slice(&self.stack[base..]);
+        }
+        self.stack.truncate(base + param_count);
+        self.stack.resize(base + frame_size, Packed::UNDEFINED);
         Ok(())
     }
 
     #[cold]
     fn compile_function(&mut self, function: ObjectId) -> JsResult<Rc<Code>> {
         self.check_native_stack()?;
-        let Kind::Closure(closure) = &self.heap[function].kind else {
+        let Some(closure) = self.heap[function].kind.closure() else {
             unreachable!("only closures have code")
         };
-        let function = Rc::clone(&closure.code);
+        let function = Rc::clone(closure.code);
         match compile_function(&function, &mut self.heap, self.native_stack) {
             Ok(code) => Ok(code),
             // The function itself is fine, it was only called too deep in others.
@@ -329,6 +377,7 @@ impl Vm {
                 state: CoroutineState::Running,
                 frame: None,
                 promise: Some(promise),
+                returns_promise: true,
                 queue: VecDeque::new(),
             })),
         )
@@ -345,7 +394,7 @@ impl Vm {
         captures: Vec<Value>,
     ) -> ObjectId {
         let prototype = self.intrinsics().function_prototype;
-        let native = Native { function, is_constructor, captures, realm: self.realm };
+        let native = Native { function, is_constructor, captures, realm: self.realm, forwards: Forwards::No };
         let object = self.heap.new_object(Some(prototype), Kind::Native(Box::new(native)));
         self.heap.add_property(object, self.names.length, Value::from(length), Flags::CONFIGURABLE);
         self.heap.add_property(object, self.names.name, name, Flags::CONFIGURABLE);
@@ -377,18 +426,20 @@ impl Vm {
             }
             _ => None,
         };
-        let prototype = self.intrinsics().object_prototype;
-        let object = self.heap.new_object(Some(prototype), Kind::Arguments(mapped));
-        self.heap[object].elements = crate::heap::Elements::from_vec(arguments);
-        self.heap.put(object, self.names.length, Value::from(count), Flags::HIDDEN);
-        let values = self.intrinsics().array_values;
-        self.heap.put(object, self.names.sym_iterator, values.into(), Flags::HIDDEN);
-        if code.mapped_params.is_some() {
-            self.heap.put(object, self.names.callee, callee, Flags::HIDDEN);
+        let intrinsics = self.intrinsics();
+        let (layout, callee, callee_flags) = if code.mapped_params.is_some() {
+            (Layout::SloppyArguments, callee, Flags::HIDDEN)
         } else {
-            let thrower = self.intrinsics().throw_type_error.into();
-            self.put_accessor(object, self.names.callee, thrower, thrower, Flags::NONE);
-        }
+            (Layout::StrictArguments, intrinsics.no_callee.into(), Flags::ACCESSOR)
+        };
+        let properties = [
+            (self.names.length, Value::from(count), Flags::HIDDEN),
+            (self.names.sym_iterator, intrinsics.array_values.into(), Flags::HIDDEN),
+            (self.names.callee, callee, callee_flags),
+        ];
+        let (prototype, kind) = (intrinsics.object_prototype, Kind::Arguments(mapped));
+        let object = self.heap.new_object_of(layout, prototype, kind, &properties);
+        self.heap[object].elements = crate::heap::Elements::from_vec(arguments);
         object.into()
     }
 }

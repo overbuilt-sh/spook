@@ -14,7 +14,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.methods(regexp, &[("escape", 1, escape)]);
     set_up_legacy(vm, regexp);
     let exec = vm.method(prototype, "exec", 1, |vm, call| {
-        let regexp = this_regexp(vm, call.this, "exec")?;
+        let regexp = this_regexp(vm, call.this(), "exec")?;
         let text = vm.to_js_string(call.arg(vm, 0))?;
         builtin_exec(vm, regexp, &text)
     });
@@ -23,7 +23,7 @@ pub(super) fn set_up(vm: &mut Vm) {
         &[
             ("compile", 2, compile),
             ("test", 1, |vm, call| {
-                let regexp = this_object(vm, call.this, "test")?;
+                let regexp = this_object(vm, call.this(), "test")?;
                 let text = vm.to_js_string(call.arg(vm, 0))?;
                 if is_pristine(vm, regexp) {
                     return Ok(find(vm, regexp, &text)?.is_some().into());
@@ -31,7 +31,7 @@ pub(super) fn set_up(vm: &mut Vm) {
                 Ok((exec_object(vm, regexp, &text)? != Value::Null).into())
             }),
             ("toString", 0, |vm, call| {
-                let regexp = this_object(vm, call.this, "toString")?;
+                let regexp = this_object(vm, call.this(), "toString")?;
                 let mut out = StringBuilder::new();
                 out.push_str("/");
                 let source = vm.get(regexp, vm.names.source)?;
@@ -46,14 +46,14 @@ pub(super) fn set_up(vm: &mut Vm) {
     macro_rules! flag {
         ($($name:literal => $flag:ident),*) => {$(
             vm.getter(prototype, $name, |vm, call| {
-                let Value::Object(id) = call.this else { return vm.wrong_receiver($name, call.this) };
+                let Value::Object(id) = call.this() else { return vm.wrong_receiver($name, call.this()) };
                 if let Kind::RegExp(regexp) = &vm.heap[id].kind {
                     return Ok(regexp.program.flags.$flag.into());
                 }
                 if vm.is_regexp_prototype(id) {
                     return Ok(Value::Undefined);
                 }
-                vm.wrong_receiver($name, call.this)
+                vm.wrong_receiver($name, call.this())
             });
         )*};
     }
@@ -138,7 +138,7 @@ pub(super) fn create(vm: &mut Vm, pattern: Value, flags: &str) -> JsResult {
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     let (pattern, flags) = (call.arg(vm, 0), call.arg(vm, 1));
     let pattern_is_regexp = is_regexp(vm, pattern)?;
-    let mut new_target = call.new_target;
+    let mut new_target = call.new_target();
     if !call.is_construct() {
         new_target = call.callee.into();
         if pattern_is_regexp
@@ -177,7 +177,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn compile(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_regexp(vm, call.this, "compile")?;
+    let regexp = this_regexp(vm, call.this(), "compile")?;
     if vm.function_realm(call.callee)? != vm.realm
         || vm.heap.prototype(regexp) != Some(vm.intrinsics().regexp_prototype)
     {
@@ -200,7 +200,7 @@ fn compile(vm: &mut Vm, call: &Call) -> JsResult {
     let program = program(vm, &source, &flags)?;
     vm.heap[regexp].kind = Kind::RegExp(Box::new(RegExp { source, flags, program }));
     vm.set(regexp, vm.names.last_index, Value::Number(0.0))?;
-    Ok(call.this)
+    Ok(call.this())
 }
 
 /// `RegExp.escape`
@@ -238,7 +238,7 @@ fn escape(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn flags(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "flags")?;
+    let regexp = this_object(vm, call.this(), "flags")?;
     let names = vm.names;
     let mut text = String::new();
     for (name, letter) in [
@@ -261,12 +261,12 @@ fn flags(vm: &mut Vm, call: &Call) -> JsResult {
 
 /// The pattern written so that it could stand between slashes.
 fn source(vm: &mut Vm, call: &Call) -> JsResult {
-    let id = this_object(vm, call.this, "source")?;
+    let id = this_object(vm, call.this(), "source")?;
     let Kind::RegExp(regexp) = &vm.heap[id].kind else {
         if vm.is_regexp_prototype(id) {
             return Ok(vm.new_string("(?:)"));
         }
-        return vm.wrong_receiver("RegExp.prototype.source", call.this);
+        return vm.wrong_receiver("RegExp.prototype.source", call.this());
     };
     let source = regexp.source.clone();
     if source.is_empty() {
@@ -389,7 +389,7 @@ fn set_up_legacy(vm: &mut Vm, regexp: ObjectId) {
 }
 
 fn check_legacy_receiver(vm: &mut Vm, call: &Call) -> JsResult<()> {
-    if call.this == Value::Object(vm.intrinsics().regexp) {
+    if call.this() == Value::Object(vm.intrinsics().regexp) {
         return Ok(());
     }
     vm.throw_type("This property of RegExp only works on RegExp itself")
@@ -530,7 +530,7 @@ fn find_all(vm: &mut Vm, regexp: ObjectId, text: &JsString) -> JsResult<Vec<Capt
 }
 
 fn symbol_match(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "[Symbol.match]")?;
+    let regexp = this_object(vm, call.this(), "[Symbol.match]")?;
     let text = vm.to_js_string(call.arg(vm, 0))?;
     let flags = read_flags(vm, regexp)?;
     if !has_flag(&flags, "g") {
@@ -562,13 +562,13 @@ fn symbol_match(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn symbol_match_all(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "[Symbol.matchAll]")?;
+    let regexp = this_object(vm, call.this(), "[Symbol.matchAll]")?;
     let string = vm.to_string_id(call.arg(vm, 0))?;
     let default = vm.intrinsics().regexp;
     let constructor = vm.species(regexp, default)?;
     let flags = read_flags(vm, regexp)?;
     let flags_value = vm.new_js_string(flags.clone());
-    let matcher = vm.construct(constructor, &[call.this, flags_value], constructor)?;
+    let matcher = vm.construct(constructor, &[call.this(), flags_value], constructor)?;
     let matcher = vm.to_object(matcher)?;
     let last_index = vm.get(regexp, vm.names.last_index)?;
     let last_index = vm.to_length(last_index)?;
@@ -585,14 +585,14 @@ fn symbol_match_all(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn string_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
-    let state = match call.this {
+    let state = match call.this() {
         Value::Object(id) => match &vm.heap[id].kind {
             Kind::RegExpStringIterator(state) => Some((id, **state)),
             _ => None,
         },
         _ => None,
     };
-    let Some((id, state)) = state else { return vm.wrong_receiver("next", call.this) };
+    let Some((id, state)) = state else { return vm.wrong_receiver("next", call.this()) };
     if state.done {
         return Ok(vm.iterator_object(Value::Undefined, true));
     }
@@ -613,7 +613,7 @@ fn string_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn symbol_search(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "[Symbol.search]")?;
+    let regexp = this_object(vm, call.this(), "[Symbol.search]")?;
     let text = vm.to_js_string(call.arg(vm, 0))?;
     let previous = vm.get(regexp, vm.names.last_index)?;
     if !vm.same_value(previous, Value::Number(0.0)) {
@@ -631,7 +631,7 @@ fn symbol_search(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn symbol_split(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "[Symbol.split]")?;
+    let regexp = this_object(vm, call.this(), "[Symbol.split]")?;
     let text = vm.to_js_string(call.arg(vm, 0))?;
     let default = vm.intrinsics().regexp;
     let constructor = vm.species(regexp, default)?;
@@ -642,7 +642,7 @@ fn symbol_split(vm: &mut Vm, call: &Call) -> JsResult {
         new_flags.push('y');
     }
     let new_flags = vm.new_string(&new_flags);
-    let splitter = vm.construct(constructor, &[call.this, new_flags], constructor)?;
+    let splitter = vm.construct(constructor, &[call.this(), new_flags], constructor)?;
     let splitter = vm.to_object(splitter)?;
     let limit = call.arg(vm, 1);
     let limit = if limit.is_undefined() { u32::MAX } else { vm.to_uint32(limit)? } as usize;
@@ -736,7 +736,7 @@ fn split_directly(vm: &mut Vm, splitter: ObjectId, text: &JsString, limit: usize
 }
 
 fn symbol_replace(vm: &mut Vm, call: &Call) -> JsResult {
-    let regexp = this_object(vm, call.this, "[Symbol.replace]")?;
+    let regexp = this_object(vm, call.this(), "[Symbol.replace]")?;
     let text = vm.to_js_string(call.arg(vm, 0))?;
     let replacement = call.arg(vm, 1);
     let template = if vm.is_callable(replacement) { None } else { Some(vm.to_js_string(replacement)?) };

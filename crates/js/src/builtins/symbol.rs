@@ -12,18 +12,18 @@ pub(super) fn set_up(vm: &mut Vm) {
         prototype,
         &[
             ("toString", 0, |vm, call| {
-                let symbol = this_symbol(vm, call.this)?;
+                let symbol = this_symbol(vm, call.this())?;
                 let mut out = crate::string::StringBuilder::new();
                 out.push_str("Symbol(");
                 out.push(&vm.heap[symbol].text);
                 out.push_str(")");
                 Ok(vm.new_js_string(out.finish()))
             }),
-            ("valueOf", 0, |vm, call| this_symbol(vm, call.this).map(Value::Symbol)),
+            ("valueOf", 0, |vm, call| this_symbol(vm, call.this()).map(Value::Symbol)),
         ],
     );
     vm.getter(prototype, "description", |vm, call| {
-        let symbol = this_symbol(vm, call.this)?;
+        let symbol = this_symbol(vm, call.this())?;
         if !matches!(vm.heap[symbol].kind, AtomKind::Symbol { has_description: true, .. }) {
             return Ok(Value::Undefined);
         }
@@ -32,7 +32,7 @@ pub(super) fn set_up(vm: &mut Vm) {
     });
     let to_primitive = vm.names.sym_to_primitive;
     let function =
-        vm.method(prototype, to_primitive, 1, |vm, call| this_symbol(vm, call.this).map(Value::Symbol));
+        vm.method(prototype, to_primitive, 1, |vm, call| this_symbol(vm, call.this()).map(Value::Symbol));
     vm.heap.put(prototype, to_primitive, function.into(), Flags::CONFIGURABLE);
     vm.tag(prototype, "Symbol");
     let intrinsics = vm.intrinsics_mut();

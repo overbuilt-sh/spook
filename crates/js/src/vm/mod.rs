@@ -8,6 +8,7 @@ pub(crate) mod decorator;
 mod embed;
 mod error;
 mod eval;
+mod frames;
 mod function;
 mod host_module;
 mod interpreter;
@@ -22,6 +23,7 @@ mod rare;
 mod realm;
 mod scope;
 
+use frames::Frames;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -123,17 +125,20 @@ pub(crate) struct Frame {
     pub pc: usize,
     pub base: usize,
     pub environment: Option<EnvironmentId>,
-    pub new_target: Value,
+    pub new_target: Packed,
     /// All arguments, if the function needs more than its parameters.
     pub arguments: Vec<Packed>,
     pub handlers: Vec<Handler>,
     /// The generator or async function this is a part of.
     pub coroutine: Option<ObjectId>,
-    /// An async function that has not suspended yet: its caller gets the promise.
-    pub returns_promise: bool,
-    pub is_construct: bool,
-    /// The realm to go back to.
-    pub caller_realm: u32,
+    /// The realm to go back to. As large as the rest, see `Handle`.
+    pub caller_realm: usize,
+}
+
+impl Frame {
+    pub fn is_construct(&self) -> bool {
+        !self.new_target.is_undefined()
+    }
 }
 
 /// Gives a buffer over memory of the host's another length.
@@ -146,7 +151,7 @@ pub struct Vm {
     pub(crate) heap: Heap,
     pub(crate) names: Names,
     pub(crate) stack: Vec<Packed>,
-    pub(crate) frames: Vec<Frame>,
+    pub(crate) frames: Frames,
     pub(crate) realms: Vec<Realm>,
     /// The realm of the running function.
     pub(crate) realm: u32,
@@ -197,7 +202,7 @@ impl Vm {
             heap,
             names,
             stack: Vec::with_capacity(1024),
-            frames: Vec::with_capacity(64),
+            frames: Frames::default(),
             realms: Vec::new(),
             realm: 0,
             caller: 0,
@@ -373,6 +378,7 @@ impl Vm {
             hooks,
             ..
         } = self;
+        frames.trim();
         let mut released: Vec<u32> = Vec::new();
         let registries = heap.collect(self.collections, |m| {
             m.packed(stack);
@@ -453,7 +459,7 @@ impl Trace for Frame {
     fn trace(&self, m: &mut Marker<'_>) {
         m.code(&self.code);
         self.environment.iter().for_each(|e| m.environment(*e));
-        m.value(self.new_target);
+        m.packed(&[self.new_target]);
         m.packed(&self.arguments);
         self.handlers.iter().filter_map(|h| h.environment).for_each(|e| m.environment(e));
         self.coroutine.iter().for_each(|c| m.object(*c));

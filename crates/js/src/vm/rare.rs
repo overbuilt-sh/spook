@@ -11,7 +11,7 @@ fn call_or_tail_call(code: &Code, pc: usize, count: usize, register: usize) -> F
     if code.is_tail_call(pc, register) {
         Flow::TailCall(count)
     } else {
-        Flow::Call { count, new_target: Value::Undefined }
+        Flow::Call { count, new_target: Packed::UNDEFINED }
     }
 }
 
@@ -128,7 +128,7 @@ impl Vm {
                 };
                 push!(deleted.into());
             }
-            Op::LoadNewTarget => push!(frame!().new_target),
+            Op::LoadNewTarget => push!(frame!().new_target.get()),
             Op::LoadGlobalThis => {
                 push!(self.realms[self.realm as usize].global_this.into());
             }
@@ -360,10 +360,8 @@ impl Vm {
                 let init = self.pop();
                 let (class, prototype) = (self.peek_at(1), self.peek());
                 self.set_home(init, prototype);
-                if let Value::Object(class) = class
-                    && let Kind::Closure(closure) = &mut self.heap[class].kind
-                {
-                    closure.instance_init = init.as_object();
+                if let Value::Object(class) = class {
+                    self.heap[class].kind.set_method(|method| method.instance_init = init.as_object());
                 }
             }
             Op::SetHome => {
@@ -386,7 +384,7 @@ impl Vm {
                 let count = self.unpack_arguments()?;
                 let at = self.stack.len() - count;
                 self.stack.insert(at, Packed::EMPTY);
-                return Ok(Flow::Call { count, new_target: function });
+                return Ok(Flow::Call { count, new_target: function.into() });
             }
             Op::SuperConstructor => {
                 let function = self.peek();
@@ -395,7 +393,7 @@ impl Vm {
                 self.push(parent);
             }
             Op::SuperCall => {
-                let (parent, new_target) = (self.peek_at(2), self.peek_at(1));
+                let (parent, new_target) = (self.peek_at(2), Packed::new(self.peek_at(1)));
                 self.check_super_constructor(parent)?;
                 let len = self.stack.len();
                 self.stack[len - 2] = Packed::new(Value::Empty);
@@ -422,10 +420,7 @@ impl Vm {
             Op::LoadFieldInit(target) => {
                 let function = self.pop();
                 let init = match function {
-                    Value::Object(f) => match &self.heap[f].kind {
-                        Kind::Closure(closure) => closure.instance_init,
-                        _ => None,
-                    },
+                    Value::Object(f) => self.heap[f].kind.closure().and_then(|c| c.method.instance_init),
                     _ => None,
                 };
                 match init {
@@ -477,9 +472,9 @@ impl Vm {
                 let this = self.pop();
                 let value = self.pop();
                 // What is wrong with the result is an error of the caller.
-                self.realm = frame!().caller_realm;
+                self.realm = frame!().caller_realm as u32;
                 self.stack.truncate(base - 2);
-                self.frames.pop();
+                self.frames.leave();
                 let result = if value.is_object() {
                     Ok(value)
                 } else if !value.is_undefined() {

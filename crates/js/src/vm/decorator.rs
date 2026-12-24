@@ -95,7 +95,7 @@ impl Vm {
         let decorators = std::mem::take(&mut self.decorations(record).elements[index].decorators);
         // Nothing else holds them while they run.
         for (decorator, this) in &decorators {
-            self.heap.recent.extend([*decorator, *this]);
+            self.heap.recent.extend([*decorator, *this].map(Packed::new));
         }
         for (decorator, this) in decorators.into_iter().rev() {
             let element = &self.decorations(record).elements[index];
@@ -152,7 +152,7 @@ impl Vm {
             let name = self.heap[name].text.to_string();
             return self.throw_type(&format!("'{name}' of a decorated accessor must be a function"));
         }
-        self.heap.recent.push(value);
+        self.heap.recent.push(value.into());
         Ok(Some(value))
     }
 
@@ -167,7 +167,7 @@ impl Vm {
         // From now on, its `addInitializer` throws.
         self.decorations(record).applied += 1;
         let result = result?;
-        self.heap.recent.push(result);
+        self.heap.recent.push(result.into());
         Ok(result)
     }
 
@@ -297,7 +297,7 @@ impl Vm {
         let record = self.peek();
         let decorators = std::mem::take(&mut self.decorations(record).class);
         for (decorator, this) in &decorators {
-            self.heap.recent.extend([*decorator, *this]);
+            self.heap.recent.extend([*decorator, *this].map(Packed::new));
         }
         let place = self.stack.len() - 3;
         for (decorator, this) in decorators.into_iter().rev() {

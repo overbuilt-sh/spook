@@ -26,19 +26,19 @@ pub(super) fn set_up(vm: &mut Vm) {
     ]);
     vm.methods(prototype, &[("toString", 0, to_string)]);
     vm.getter(prototype, "stack", |vm, call| {
-        let Value::Object(error) = call.this else {
-            return vm.wrong_receiver("Error.prototype.stack", call.this);
+        let Value::Object(error) = call.this() else {
+            return vm.wrong_receiver("Error.prototype.stack", call.this());
         };
         let Kind::Error(trace) = &vm.heap[error].kind else { return Ok(Value::Undefined) };
         let trace = Rc::clone(trace);
         Ok(vm.new_string(&trace))
     });
     vm.setter(prototype, "stack", |vm, call| {
-        let (Value::Object(_), Value::String(_)) = (call.this, call.arg(vm, 0)) else {
+        let (Value::Object(_), Value::String(_)) = (call.this(), call.arg(vm, 0)) else {
             return vm.throw_type("Error.prototype.stack can only be set to a string on an object");
         };
         let home = vm.intrinsics().error_prototype;
-        vm.set_unless_home(call.this, home, vm.names.stack.into(), call.arg(vm, 0))?;
+        vm.set_unless_home(call.this(), home, vm.names.stack.into(), call.arg(vm, 0))?;
         Ok(Value::Undefined)
     });
     let intrinsics = vm.intrinsics_mut();
@@ -81,7 +81,7 @@ fn finish(vm: &mut Vm, name: &'static str, prototype: ObjectId) {
 
 /// `first` arguments come before the message.
 fn construct(vm: &mut Vm, call: &Call, default: Default, first: usize) -> JsResult {
-    let new_target = if call.is_construct() { call.new_target } else { call.callee.into() };
+    let new_target = if call.is_construct() { call.new_target() } else { call.callee.into() };
     let trace = vm.stack_trace().into();
     let error = vm.create_from(new_target, default, Kind::Error(trace))?;
     let message = call.arg(vm, first);
@@ -109,8 +109,8 @@ fn construct(vm: &mut Vm, call: &Call, default: Default, first: usize) -> JsResu
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
-    let Value::Object(error) = call.this else {
-        return vm.wrong_receiver("Error.prototype.toString", call.this);
+    let Value::Object(error) = call.this() else {
+        return vm.wrong_receiver("Error.prototype.toString", call.this());
     };
     let name = vm.get(error, vm.names.name)?;
     let name = if name.is_undefined() { JsString::from("Error") } else { vm.to_js_string(name)? };

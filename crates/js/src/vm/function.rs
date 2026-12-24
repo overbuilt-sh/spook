@@ -2,15 +2,15 @@
 
 use super::*;
 use crate::compiler::LazyCode;
-use crate::heap::{Atom, AtomKind, Closure, Layout, PropertyKey};
+use crate::heap::{Atom, AtomKind, Layout, Method, PropertyKey};
 use crate::syntax::ast::{FunctionKind, MethodKind};
 
 impl Vm {
     /// A function object without any properties, to run a program's top level.
     pub(crate) fn bare_closure(&mut self, code: Rc<Code>, environment: Option<EnvironmentId>) -> Value {
         let code = Rc::new(LazyCode::from(code));
-        let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
-        self.heap.new_object(None, Kind::Closure(Box::new(closure))).into()
+        let kind = Kind::Closure { realm: self.realm, code, environment };
+        self.heap.new_object(None, kind).into()
     }
 
     pub(crate) fn new_function(
@@ -28,7 +28,7 @@ impl Vm {
         };
         let has_prototype = code.is_generator || code.is_constructor();
         let (length, name) = (code.length, code.name);
-        let closure = Closure { code, environment, home: None, instance_init: None, realm: self.realm };
+        let kind = Kind::Closure { realm: self.realm, code, environment };
         let name = self.heap.key_value(name.into());
         let properties = [
             (self.names.length, Value::from(length), Flags::CONFIGURABLE),
@@ -37,7 +37,7 @@ impl Vm {
             (self.names.prototype, Value::Empty, Flags::WRITABLE),
         ];
         let properties = &properties[..if has_prototype { 3 } else { 2 }];
-        self.heap.new_object_of(layout, prototype, Kind::Closure(Box::new(closure)), properties)
+        self.heap.new_object_of(layout, prototype, kind, properties)
     }
 
     /// Creates a class from its constructor. Returns it and its `prototype`.
@@ -51,9 +51,9 @@ impl Vm {
         let names = self.names;
         let prototype = self.heap.new_object(prototype_parent.as_object(), Kind::Ordinary);
         let (length, name) = (code.length, code.name);
-        let closure =
-            Closure { code, environment, home: Some(prototype), instance_init: None, realm: self.realm };
-        let class = self.heap.new_object(parent.as_object(), Kind::Closure(Box::new(closure)));
+        let rest = Box::new((environment, Method { home: Some(prototype), instance_init: None }));
+        let kind = Kind::Method { realm: self.realm, code, rest };
+        let class = self.heap.new_object(parent.as_object(), kind);
         self.heap.add_property(class, names.length, Value::from(length), Flags::CONFIGURABLE);
         let name = self.heap.key_value(name.into());
         self.heap.add_property(class, names.name, name, Flags::CONFIGURABLE);
@@ -118,10 +118,8 @@ impl Vm {
 
     /// Sets the object whose prototype `super` refers to.
     pub(crate) fn set_home(&mut self, function: Value, home: Value) {
-        if let Value::Object(function) = function
-            && let Kind::Closure(closure) = &mut self.heap[function].kind
-        {
-            closure.home = home.as_object();
+        if let Value::Object(function) = function {
+            self.heap[function].kind.set_method(|method| method.home = home.as_object());
         }
     }
 
@@ -129,7 +127,7 @@ impl Vm {
     /// reads. Their getter is `%ThrowTypeError%` for all functions.
     pub(crate) fn legacy_property(&mut self, get: Value, key: PropertyKey, function: Value) -> Option<Value> {
         let is_thrower = |realm: &Realm| get == Value::Object(realm.intrinsics.throw_type_error);
-        let Kind::Closure(closure) = &self.heap[function.as_object()?].kind else { return None };
+        let closure = self.heap[function.as_object()?].kind.closure()?;
         if !closure.code.has_legacy_properties() || !self.realms.iter().any(is_thrower) {
             return None;
         }
@@ -150,8 +148,8 @@ impl Vm {
         let caller = callers.find(|frame| frame.code.kind != FunctionKind::Eval);
         let realm = closure.realm;
         let caller = caller.map(function_of).filter(|caller| {
-            let kind = caller.as_object().map(|caller| &self.heap[caller].kind);
-            matches!(kind, Some(Kind::Closure(c)) if c.realm == realm && c.code.can_be_caller())
+            let closure = caller.as_object().and_then(|caller| self.heap[caller].kind.closure());
+            closure.is_some_and(|c| c.realm == realm && c.code.can_be_caller())
         });
         Some(caller.unwrap_or(Value::Null))
     }
@@ -172,10 +170,7 @@ impl Vm {
     /// `GetSuperBase`
     pub(crate) fn home_prototype(&mut self, function: Value) -> JsResult<Option<ObjectId>> {
         let home = match function {
-            Value::Object(f) => match &self.heap[f].kind {
-                Kind::Closure(closure) => closure.home,
-                _ => None,
-            },
+            Value::Object(f) => self.heap[f].kind.closure().and_then(|c| c.method.home),
             _ => None,
         };
         home.map_or(Ok(None), |home| self.get_prototype_of(home))
@@ -339,8 +334,8 @@ impl Vm {
 
     fn set_home_if_unset(&mut self, function: Value, home: Value) {
         if let Value::Object(id) = function
-            && let Kind::Closure(closure) = &self.heap[id].kind
-            && closure.home.is_none()
+            && let Some(closure) = self.heap[id].kind.closure()
+            && closure.method.home.is_none()
         {
             self.set_home(function, home);
         }
@@ -371,11 +366,11 @@ impl Vm {
 }
 
 fn accessor_get(vm: &mut Vm, call: &Call) -> JsResult {
-    vm.get_private(call.this, call.capture(vm, 0))
+    vm.get_private(call.this(), call.capture(vm, 0))
 }
 
 fn accessor_set(vm: &mut Vm, call: &Call) -> JsResult {
     let value = call.arg(vm, 0);
-    vm.set_private(call.this, call.capture(vm, 0), value)?;
+    vm.set_private(call.this(), call.capture(vm, 0), value)?;
     Ok(Value::Undefined)
 }

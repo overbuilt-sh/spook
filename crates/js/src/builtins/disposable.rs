@@ -13,13 +13,13 @@ pub(super) fn set_up(vm: &mut Vm) {
             |vm, call| {
                 vm.require_new(call, "AsyncDisposableStack")?;
                 let kind = new_stack(true);
-                Ok(vm.create_from(call.new_target, |i| i.async_disposable_stack_prototype, kind)?.into())
+                Ok(vm.create_from(call.new_target(), |i| i.async_disposable_stack_prototype, kind)?.into())
             }
         } else {
             |vm, call| {
                 vm.require_new(call, "DisposableStack")?;
                 Ok(vm
-                    .create_from(call.new_target, |i| i.disposable_stack_prototype, new_stack(false))?
+                    .create_from(call.new_target(), |i| i.disposable_stack_prototype, new_stack(false))?
                     .into())
             }
         };
@@ -44,9 +44,9 @@ pub(super) fn set_up(vm: &mut Vm) {
         let symbol = if is_async { vm.names.sym_async_dispose } else { vm.names.sym_dispose };
         vm.heap.put(prototype, symbol, dispose.into(), Flags::HIDDEN);
         let is_disposed: Native = if is_async {
-            |vm, call| Ok(stack(vm, call.this, true)?.disposed.into())
+            |vm, call| Ok(stack(vm, call.this(), true)?.disposed.into())
         } else {
-            |vm, call| Ok(stack(vm, call.this, false)?.disposed.into())
+            |vm, call| Ok(stack(vm, call.this(), false)?.disposed.into())
         };
         vm.getter(prototype, "disposed", is_disposed);
         vm.tag(prototype, name);
@@ -85,33 +85,33 @@ fn pending(vm: &mut Vm, this: Value, is_async: bool) -> JsResult<&mut Disposable
 }
 
 fn use_value(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
-    pending(vm, call.this, is_async)?;
+    pending(vm, call.this(), is_async)?;
     let value = call.arg(vm, 0);
-    vm.add_disposable(call.this, value, is_async)?;
+    vm.add_disposable(call.this(), value, is_async)?;
     Ok(value)
 }
 
 fn adopt(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
-    pending(vm, call.this, is_async)?;
+    pending(vm, call.this(), is_async)?;
     let (value, method) = (call.arg(vm, 0), call.arg(vm, 1));
     vm.require_callable(method)?;
     let resource = Resource { value, method, is_async, as_argument: true, ignores_result: false };
-    pending(vm, call.this, is_async)?.resources.push(resource);
+    pending(vm, call.this(), is_async)?.resources.push(resource);
     Ok(value)
 }
 
 fn defer(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
-    pending(vm, call.this, is_async)?;
+    pending(vm, call.this(), is_async)?;
     let method = call.arg(vm, 0);
     vm.require_callable(method)?;
     let resource =
         Resource { value: Value::Undefined, method, is_async, as_argument: false, ignores_result: false };
-    pending(vm, call.this, is_async)?.resources.push(resource);
+    pending(vm, call.this(), is_async)?.resources.push(resource);
     Ok(Value::Undefined)
 }
 
 fn move_all(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
-    let old = pending(vm, call.this, is_async)?;
+    let old = pending(vm, call.this(), is_async)?;
     old.disposed = true;
     let resources = std::mem::take(&mut old.resources);
     let intrinsics = vm.intrinsics();
@@ -135,12 +135,12 @@ fn run(vm: &mut Vm, resource: Resource) -> JsResult {
 }
 
 fn dispose(vm: &mut Vm, call: &Call) -> JsResult {
-    let state = stack(vm, call.this, false)?;
+    let state = stack(vm, call.this(), false)?;
     if std::mem::replace(&mut state.disposed, true) {
         return Ok(Value::Undefined);
     }
     let mut failure = None;
-    while let Some(resource) = stack(vm, call.this, false)?.resources.pop() {
+    while let Some(resource) = stack(vm, call.this(), false)?.resources.pop() {
         vm.tick()?;
         match run(vm, resource) {
             Ok(_) => {}
@@ -181,7 +181,7 @@ const DISPOSE_ASYNC: &str = "(async function (step, suppress) {
 
 fn dispose_async(vm: &mut Vm, call: &Call) -> JsResult {
     let constructor = vm.intrinsics().promise.into();
-    let state = match stack(vm, call.this, true) {
+    let state = match stack(vm, call.this(), true) {
         Ok(state) => state,
         Err(error) => {
             let capability = vm.new_capability(constructor)?;
@@ -204,7 +204,7 @@ fn dispose_async(vm: &mut Vm, call: &Call) -> JsResult {
         let result = if resource.ignores_result { Value::Undefined } else { result };
         Ok(vm.new_closure(|vm, call| Ok(call.capture(vm, 0)), 0, vec![result]))
     };
-    let step = vm.new_closure(step, 0, vec![call.this]);
+    let step = vm.new_closure(step, 0, vec![call.this()]);
     let suppress: Native = |vm, call| Ok(vm.suppressed_error(call.arg(vm, 0), call.arg(vm, 1)).into());
     let suppress = vm.new_closure(suppress, 2, Vec::new());
     vm.call(function, Value::Undefined, &[step, suppress])

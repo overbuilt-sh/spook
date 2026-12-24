@@ -195,7 +195,7 @@ impl Vm {
 }
 
 fn return_this(_: &mut Vm, call: &Call) -> JsResult {
-    Ok(call.this)
+    Ok(call.this())
 }
 
 /// Fills the current realm with its global object and everything on it.

@@ -87,6 +87,10 @@ impl Vm {
     /// `ToIntegerOrInfinity`
     pub fn to_integer(&mut self, value: Value) -> JsResult<f64> {
         let n = self.to_number(value)?;
+        let whole = n as i32;
+        if f64::from(whole) == n {
+            return Ok(f64::from(whole));
+        }
         // Adding zero turns -0 into 0.
         Ok(if n.is_nan() { 0.0 } else { n.trunc() + 0.0 })
     }
@@ -126,9 +130,9 @@ impl Vm {
         let text = match value {
             Value::String(s) => return Ok(s),
             Value::Number(n) => {
-                if (0.0..10.0).contains(&n) && n.fract() == 0.0 {
-                    let text = JsString::from_latin1(&[b'0' + n as u8]);
-                    return Ok(self.heap.new_string(text));
+                let digit = n as u8;
+                if digit < 10 && f64::from(digit) == n {
+                    return Ok(self.heap.unit_string(u16::from(b'0' + digit)));
                 }
                 numeric::number_to_string(n)
             }

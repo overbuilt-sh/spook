@@ -52,13 +52,13 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn this_format(vm: &mut Vm, call: &Call) -> JsResult<Rc<RelativeTimeFormat>> {
-    let found = slots(vm, call.this, |service| match service {
+    let found = slots(vm, call.this(), |service| match service {
         Service::RelativeTimeFormat(format) => Some(format),
         _ => None,
     });
     match found {
         Some(format) => Ok(format),
-        None => vm.wrong_receiver("Intl.RelativeTimeFormat.prototype method", call.this),
+        None => vm.wrong_receiver("Intl.RelativeTimeFormat.prototype method", call.this()),
     }
 }
 

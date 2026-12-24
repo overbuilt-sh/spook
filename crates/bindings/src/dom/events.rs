@@ -265,7 +265,7 @@ fn add_is_trusted(cx: &mut Cx, object: Value) {
         None => {
             let getter = cx.vm.new_function_from("get isTrusted", 0, |vm, call| {
                 let world = crate::webidl::world_of(vm);
-                let trusted = world.and_then(|world| Cx::new(vm, &world).state_of::<Event>(call.this));
+                let trusted = world.and_then(|world| Cx::new(vm, &world).state_of::<Event>(call.this()));
                 Ok(trusted.is_some_and(|event| event.trusted.get()).into())
             });
             window.iterators.borrow_mut().insert(u16::MAX, getter);

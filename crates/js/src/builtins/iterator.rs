@@ -66,9 +66,9 @@ pub(super) fn set_up(vm: &mut Vm) {
     vm.method(prototype, names.sym_iterator, 0, return_this);
     vm.method(prototype, names.sym_dispose, 0, |vm, call| {
         let name = vm.names.return_;
-        let method = vm.get_method(call.this, name)?;
+        let method = vm.get_method(call.this(), name)?;
         if !method.is_undefined() {
-            vm.call(method, call.this, &[])?;
+            vm.call(method, call.this(), &[])?;
         }
         Ok(Value::Undefined)
     });
@@ -93,11 +93,11 @@ pub(super) fn set_up(vm: &mut Vm) {
         wrapped,
         &[
             ("next", 0, |vm, call| {
-                let record = this_wrapped(vm, call.this)?;
+                let record = this_wrapped(vm, call.this())?;
                 vm.call(record.next, record.iterator, &[])
             }),
             ("return", 0, |vm, call| {
-                let record = this_wrapped(vm, call.this)?;
+                let record = this_wrapped(vm, call.this())?;
                 let name = vm.names.return_;
                 let method = vm.get_method(record.iterator, name)?;
                 if method.is_undefined() {
@@ -128,7 +128,7 @@ fn weird_accessor(vm: &mut Vm, prototype: ObjectId, key: Atom, name: &str, get: 
     let set: Native = |vm, call| {
         let key = vm.to_property_key(call.capture(vm, 0))?;
         let home = vm.intrinsics().iterator_prototype;
-        vm.set_unless_home(call.this, home, key, call.arg(vm, 0))?;
+        vm.set_unless_home(call.this(), home, key, call.arg(vm, 0))?;
         Ok(Value::Undefined)
     };
     let key_value = vm.heap.key_value(key.into());
@@ -137,14 +137,14 @@ fn weird_accessor(vm: &mut Vm, prototype: ObjectId, key: Atom, name: &str, get: 
 }
 
 fn construct(vm: &mut Vm, call: &Call) -> JsResult {
-    if !call.is_construct() || call.new_target == Value::Object(call.callee) {
+    if !call.is_construct() || call.new_target() == Value::Object(call.callee) {
         return vm.throw_type("Iterator cannot be constructed directly");
     }
-    Ok(vm.create_from(call.new_target, |i| i.iterator_prototype, Kind::Ordinary)?.into())
+    Ok(vm.create_from(call.new_target(), |i| i.iterator_prototype, Kind::Ordinary)?.into())
 }
 
 fn this_iterator(vm: &mut Vm, call: &Call) -> JsResult<ObjectId> {
-    match call.this {
+    match call.this() {
         Value::Object(object) => Ok(object),
         this => vm.wrong_receiver("Iterator.prototype method", this),
     }
@@ -601,7 +601,7 @@ fn helper(vm: &mut Vm, id: ObjectId) -> Option<&mut IteratorHelper> {
 
 /// Marks the receiver as running. `None` if it is finished.
 fn enter_helper(vm: &mut Vm, call: &Call) -> JsResult<(ObjectId, bool)> {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Some(helper) = helper(vm, id)
     {
         if helper.running {
@@ -611,7 +611,7 @@ fn enter_helper(vm: &mut Vm, call: &Call) -> JsResult<(ObjectId, bool)> {
         helper.running = !done;
         return Ok((id, done));
     }
-    vm.wrong_receiver("%IteratorHelperPrototype%.next", call.this)
+    vm.wrong_receiver("%IteratorHelperPrototype%.next", call.this())
 }
 
 fn helper_next(vm: &mut Vm, call: &Call) -> JsResult {
@@ -848,7 +848,7 @@ fn step_zip(vm: &mut Vm, id: ObjectId) -> JsResult<Option<Value>> {
 // Arrays and strings.
 
 fn array_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
-    let state = match call.this {
+    let state = match call.this() {
         Value::Object(id) => match &vm.heap[id].kind {
             Kind::ArrayIterator(state) => Some((id, **state)),
             _ => None,
@@ -856,7 +856,7 @@ fn array_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
         _ => None,
     };
     let Some((id, state)) = state else {
-        return vm.wrong_receiver("%ArrayIteratorPrototype%.next", call.this);
+        return vm.wrong_receiver("%ArrayIteratorPrototype%.next", call.this());
     };
     let Some(target) = state.target else { return Ok(vm.iterator_object(Value::Undefined, true)) };
     let length = if let Kind::TypedArray(_) = vm.heap[target].kind {
@@ -891,7 +891,7 @@ fn array_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn string_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
-    if let Value::Object(id) = call.this
+    if let Value::Object(id) = call.this()
         && let Kind::StringIterator { string, position } = vm.heap[id].kind
     {
         let text = vm.heap.string(string);
@@ -904,7 +904,7 @@ fn string_iterator_next(vm: &mut Vm, call: &Call) -> JsResult {
         let part = vm.new_js_string(text.slice(position, position + size));
         return Ok(vm.iterator_object(part, false));
     }
-    vm.wrong_receiver("%StringIteratorPrototype%.next", call.this)
+    vm.wrong_receiver("%StringIteratorPrototype%.next", call.this())
 }
 
 // `Array.fromAsync`, which is much easier to write in JavaScript.
@@ -987,7 +987,7 @@ pub(super) fn array_from_async(vm: &mut Vm, call: &Call) -> JsResult {
             1,
         ),
     ];
-    let mut arguments = vec![call.this, call.arg(vm, 0), call.arg(vm, 1), call.arg(vm, 2)];
+    let mut arguments = vec![call.this(), call.arg(vm, 0), call.arg(vm, 1), call.arg(vm, 2)];
     for (helper, length) in helpers {
         let helper = vm.new_closure(helper, length, Vec::new());
         arguments.push(helper);

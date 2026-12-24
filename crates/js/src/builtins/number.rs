@@ -41,12 +41,12 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("toExponential", 1, to_exponential),
             ("toFixed", 1, to_fixed),
             ("toLocaleString", 0, |vm, call| {
-                let n = this_number(vm, call.this)?;
+                let n = this_number(vm, call.this())?;
                 intl::number_to_locale_string(vm, call, &n.into())
             }),
             ("toPrecision", 1, to_precision),
             ("toString", 1, to_string),
-            ("valueOf", 0, |vm, call| this_number(vm, call.this).map(Value::Number)),
+            ("valueOf", 0, |vm, call| this_number(vm, call.this()).map(Value::Number)),
         ],
     );
     let intrinsics = vm.intrinsics_mut();
@@ -70,7 +70,7 @@ fn construct(vm: &mut Vm, call: &Call) -> JsResult {
     if !call.is_construct() {
         return Ok(Value::Number(number));
     }
-    Ok(vm.create_from(call.new_target, |i| i.number_prototype, Kind::Number(number))?.into())
+    Ok(vm.create_from(call.new_target(), |i| i.number_prototype, Kind::Number(number))?.into())
 }
 
 /// Rounds to the nearest number, ties to even.
@@ -99,7 +99,7 @@ fn this_number(vm: &mut Vm, this: Value) -> JsResult<f64> {
 }
 
 fn to_string(vm: &mut Vm, call: &Call) -> JsResult {
-    let n = this_number(vm, call.this)?;
+    let n = this_number(vm, call.this())?;
     let radix = radix(vm, call.arg(vm, 0))?;
     if radix == 10 {
         return Ok(vm.to_string_id(Value::Number(n))?.into());
@@ -123,7 +123,7 @@ fn digits(vm: &mut Vm, digits: f64, min: f64, method: &str) -> JsResult<usize> {
 }
 
 fn to_fixed(vm: &mut Vm, call: &Call) -> JsResult {
-    let n = this_number(vm, call.this)?;
+    let n = this_number(vm, call.this())?;
     let places = vm.to_integer(call.arg(vm, 0))?;
     let places = digits(vm, places, 0.0, "toFixed")?;
     if !n.is_finite() || n.abs() >= 1e21 {
@@ -133,7 +133,7 @@ fn to_fixed(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn to_exponential(vm: &mut Vm, call: &Call) -> JsResult {
-    let n = this_number(vm, call.this)?;
+    let n = this_number(vm, call.this())?;
     let argument = call.arg(vm, 0);
     let places = vm.to_integer(argument)?;
     if !n.is_finite() {
@@ -145,7 +145,7 @@ fn to_exponential(vm: &mut Vm, call: &Call) -> JsResult {
 }
 
 fn to_precision(vm: &mut Vm, call: &Call) -> JsResult {
-    let n = this_number(vm, call.this)?;
+    let n = this_number(vm, call.this())?;
     let argument = call.arg(vm, 0);
     if argument.is_undefined() {
         return Ok(vm.to_string_id(Value::Number(n))?.into());
@@ -181,7 +181,7 @@ fn set_up_boolean(vm: &mut Vm) {
             if !call.is_construct() {
                 return Ok(value.into());
             }
-            Ok(vm.create_from(call.new_target, |i| i.boolean_prototype, Kind::Boolean(value))?.into())
+            Ok(vm.create_from(call.new_target(), |i| i.boolean_prototype, Kind::Boolean(value))?.into())
         },
         prototype,
     );
@@ -189,10 +189,10 @@ fn set_up_boolean(vm: &mut Vm) {
         prototype,
         &[
             ("toString", 0, |vm, call| {
-                let value = this_boolean(vm, call.this)?;
+                let value = this_boolean(vm, call.this())?;
                 Ok(vm.new_string(if value { "true" } else { "false" }))
             }),
-            ("valueOf", 0, |vm, call| this_boolean(vm, call.this).map(Value::Bool)),
+            ("valueOf", 0, |vm, call| this_boolean(vm, call.this()).map(Value::Bool)),
         ],
     );
     let intrinsics = vm.intrinsics_mut();
@@ -213,17 +213,17 @@ fn set_up_bigint(vm: &mut Vm) {
         prototype,
         &[
             ("toLocaleString", 0, |vm, call| {
-                let value = this_bigint(vm, call.this)?;
+                let value = this_bigint(vm, call.this())?;
                 let value = (&vm.heap[value]).into();
                 intl::number_to_locale_string(vm, call, &value)
             }),
             ("toString", 0, |vm, call| {
-                let value = this_bigint(vm, call.this)?;
+                let value = this_bigint(vm, call.this())?;
                 let radix = radix(vm, call.arg(vm, 0))?;
                 let text = vm.heap[value].to_str_radix(radix);
                 Ok(vm.new_string(&text))
             }),
-            ("valueOf", 0, |vm, call| this_bigint(vm, call.this).map(Value::BigInt)),
+            ("valueOf", 0, |vm, call| this_bigint(vm, call.this()).map(Value::BigInt)),
         ],
     );
     vm.tag(prototype, "BigInt");
