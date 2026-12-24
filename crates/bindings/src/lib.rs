@@ -270,6 +270,8 @@ const MAIN: &[&Interface] = &[
     &html::canvas::OFFSCREEN_CANVAS,
     &html::canvas::OFFSCREEN_CONTEXT,
     &html::canvas::BITMAP_CONTEXT,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::CONTEXT,
     &html::canvas::IMAGE_BITMAP,
     &html::canvas::CANVAS_GRADIENT,
     &html::canvas::CANVAS_PATTERN,

@@ -160,6 +160,8 @@ pub struct World {
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub surfaces: Surfaces,
+    #[cfg(feature = "webgl")]
+    pub webgl: std::cell::OnceCell<spook_webgl::Budget>,
     pub input: Input,
     pub overlays: Overlays,
     pub linked: Linked,
@@ -298,6 +300,8 @@ impl World {
             slot_signals: Signals::default(),
             iterators_over: RefCell::default(),
             surfaces: Surfaces::default(),
+            #[cfg(feature = "webgl")]
+            webgl: Default::default(),
             input: Input::default(),
             overlays: Overlays::default(),
             linked: Linked::default(),
