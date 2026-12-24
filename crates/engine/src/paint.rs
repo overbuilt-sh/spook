@@ -148,6 +148,7 @@ pub fn paint(
         blends: false,
         backdrops: false,
         page_color,
+        filled: false,
         outlines: Vec::new(),
         drawings: Vec::new(),
         editing: controls::editing(document, root, fonts),
@@ -162,13 +163,13 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, hits, page_color, drawings, .. } = painter;
+    let Painter { mut list, hits, page_color, drawings, filled, .. } = painter;
     list.finish();
     Painting {
         background: page_color,
         // A page of another kind would not fit to what is around it, unless there
         // is nothing in it yet.
-        is_clear: source.is_none() && (root.style.dark == viewport.dark || is_empty),
+        is_clear: (source.is_none() || filled) && (root.style.dark == viewport.dark || is_empty),
         list: list.into(),
         hits: hits.into(),
         drawings,
@@ -303,6 +304,8 @@ struct Painter<'a, 's> {
     backdrops: bool,
     /// What the page is filled with at first.
     page_color: Color,
+    /// Whether that is in the list instead, as part of a group.
+    filled: bool,
     /// These go on top of the group they are found in, each with its clip.
     outlines: Vec<(Option<u32>, DisplayItem)>,
     drawings: Vec<Drawing>,
@@ -683,6 +686,7 @@ impl<'a> Painter<'a, '_> {
     fn fill_page(&mut self) -> Option<DisplayItem> {
         self.canvas?;
         let color = std::mem::replace(&mut self.page_color, Color::WHITE);
+        self.filled = true;
         Some(DisplayItem::Rect { rect: sides(EVERYTHING), radii: Radii::default(), color })
     }
 
