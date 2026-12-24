@@ -23,11 +23,12 @@ pub fn blurred(
     let deviation = deviation * scale;
     // What is just outside bleeds in.
     let margin = (deviation * 3.0).ceil() + 1.0;
-    let side = |length: u32| (length as f32 * scale + 2.0 * margin).ceil() as u32;
+    let side = |length: u32| (length as f32 * scale + 2.0 * margin).ceil() as u32 + u32::from(scale < 1.0);
+    // The larger pixels are at the same places for every part, so that these fit.
+    let corner = [left, top].map(|at| at as f32 * scale);
+    let [from_x, from_y] = corner.map(f32::floor);
     let mut small = Mask::new(side(width), side(height))?;
-    let place = Transform::from_translate(-(left as f32), -(top as f32))
-        .post_scale(scale, scale)
-        .post_translate(margin, margin);
+    let place = Transform::from_scale(scale, scale).post_translate(margin - from_x, margin - from_y);
     for (path, transform) in paths {
         small.fill_path(path, FillRule::Winding, true, transform.post_concat(place));
     }
@@ -46,18 +47,18 @@ pub fn blurred(
         return Some(out);
     }
     // Back to full size, in between the nearest four values.
-    let between = |index: usize, last: usize| {
-        let at = (index as f32 + 0.5) * scale + margin - 0.5;
+    let between = |index: usize, start: f32, last: usize| {
+        let at = (index as f32 + 0.5) * scale + start + margin - 0.5;
         ((at as usize).min(last), (at as usize + 1).min(last), at.fract())
     };
-    let columns: Vec<_> = (0..width as usize).map(|x| between(x, across - 1)).collect();
+    let columns: Vec<_> = (0..width as usize).map(|x| between(x, corner[0] - from_x, across - 1)).collect();
     let mut line = vec![0.0; across];
     for (y, out) in out.data_mut().chunks_exact_mut(width as usize).enumerate() {
         let hidden = hidden.map(|mask| &mask.data()[y * width as usize..][..width as usize]);
         if hidden.is_some_and(|hidden| hidden.iter().all(|cover| *cover == 255)) {
             continue;
         }
-        let (upper, lower, dy) = between(y, down - 1);
+        let (upper, lower, dy) = between(y, corner[1] - from_y, down - 1);
         let (upper, lower) = (&values[upper * across..][..across], &values[lower * across..][..across]);
         for ((value, upper), lower) in line.iter_mut().zip(upper).zip(lower) {
             *value = upper * (1.0 - dy) + lower * dy;
@@ -165,11 +166,13 @@ mod tests {
         let deviation = deviation * scale;
         // What is just outside bleeds in.
         let margin = (deviation * 3.0).ceil() + 1.0;
-        let side = |length: u32| (length as f32 * scale + 2.0 * margin).ceil() as u32;
+        let side =
+            |length: u32| (length as f32 * scale + 2.0 * margin).ceil() as u32 + u32::from(scale < 1.0);
+        // The larger pixels are at the same places for every part, so that these fit.
+        let corner = [left, top].map(|at| at as f32 * scale);
+        let [from_x, from_y] = corner.map(f32::floor);
         let mut small = Mask::new(side(width), side(height))?;
-        let place = Transform::from_translate(-(left as f32), -(top as f32))
-            .post_scale(scale, scale)
-            .post_translate(margin, margin);
+        let place = Transform::from_scale(scale, scale).post_translate(margin - from_x, margin - from_y);
         for (path, transform) in paths {
             small.fill_path(path, FillRule::Winding, true, transform.post_concat(place));
         }
@@ -198,7 +201,8 @@ mod tests {
         let at = |x: usize, y: usize| values[y.min(down - 1) * across + x.min(across - 1)];
         for (index, out) in out.data_mut().iter_mut().enumerate() {
             let (x, y) = ((index % width as usize) as f32, (index / width as usize) as f32);
-            let (x, y) = ((x + 0.5) * scale + margin - 0.5, (y + 0.5) * scale + margin - 0.5);
+            let (x, y) = ((x + 0.5) * scale + corner[0] - from_x, (y + 0.5) * scale + corner[1] - from_y);
+            let (x, y) = (x + margin - 0.5, y + margin - 0.5);
             let (column, row) = (x as usize, y as usize);
             let (dx, dy) = (x.fract(), y.fract());
             let upper = at(column, row) * (1.0 - dx) + at(column + 1, row) * dx;
