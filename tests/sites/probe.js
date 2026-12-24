@@ -36,7 +36,7 @@
   };
   // Nothing that sends, buys, agrees or signs in.
   const isHarmless = element =>
-    !/sign|log ?[io]n|submit|send|buy|cart|accept|agree|allow|subscri|install|download|delete|checkout/i.test(label(element)) &&
+    !/sign|log ?[io]n|submit|send|buy|cart|accept|agree|allow|subscri|install|download|delete|checkout|account|register|join|donate|get started|start (now|free)/i.test(label(element)) &&
     !(element.localName === "button" && element.type === "submit" && element.form);
   const isOwnLink = link => {
     const url = new URL(link.href, location.href);
@@ -48,7 +48,7 @@
     menu: () => all("button[aria-haspopup], button[aria-expanded], summary, [role=button][aria-haspopup]").filter(isHarmless),
     tab: () => all("[role=tab]").filter(isHarmless),
     search: () => all("input[type=search], input[name=q], input[name=search], input[name=search_query], input[role=combobox], textarea[name=q], input[placeholder*=earch]"),
-    link: () => all("main a[href], [role=main] a[href], article a[href], a[href]").filter(isHarmless).filter(isOwnLink),
+    link: () => [...all("main a[href], [role=main] a[href], article a[href]"), ...all("a[href]")].filter(isHarmless).filter(isOwnLink),
   };
   const targets = kind => kinds[kind]().flatMap(element => {
     const at = place(element);
