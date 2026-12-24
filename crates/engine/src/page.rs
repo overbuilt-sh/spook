@@ -1,11 +1,13 @@
+mod asks;
 mod host;
 mod tabs;
 
+pub use asks::{Asker, SignIn, realm};
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 pub use tabs::{Tabs, Wish};
 
 use crate::bars::{self, Bar};
-use crate::loader::{self, Content, Loaded};
+use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::profile::Profile;
 use crate::site_data::SiteData;
@@ -54,6 +56,8 @@ pub struct Page {
     tabs: Rc<Tabs>,
     wishes: Vec<Wish>,
     wants_icons: bool,
+    /// The control that files are chosen for, and the document that has it.
+    wants_files: Option<(u64, NodeId)>,
 
     shown: Shown,
     /// What to draw until the new document has something to show.
@@ -115,6 +119,7 @@ struct Shown {
     titled: u64,
     title: String,
     failure: Option<Failure>,
+    sign_in: Option<SignIn>,
     icon: host::Icon,
     started: Instant,
     /// Where to scroll to as soon as the page is long enough.
@@ -153,7 +158,7 @@ struct Navigation {
     url: Url,
     kind: NavigationKind,
     started: Instant,
-    result: Receiver<Loaded>,
+    result: Receiver<Found>,
 }
 
 #[derive(Clone, Copy)]
@@ -232,6 +237,7 @@ impl Page {
             tabs,
             wishes: Vec::new(),
             wants_icons: false,
+            wants_files: None,
             shown: Shown::new(0, view, None),
             previous: None,
             drawn: None,
@@ -254,9 +260,7 @@ impl Page {
     pub fn sibling(&self) -> Self {
         let Viewport { width, height } = self.viewport;
         let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
-        page.set_scale(self.scale);
-        page.set_shows_scrollbars(self.shows_bars);
-        page.signal.set_host(self.signal.host());
+        page.inherit(self);
         if self.tabs.is_on.get() {
             page.set_opens_tabs(true);
         }
@@ -269,10 +273,17 @@ impl Page {
         let mut session = Session::default();
         session.region.clone_from(&self.session.region);
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
-        page.set_scale(self.scale);
-        page.set_shows_scrollbars(self.shows_bars);
-        page.signal.set_host(self.signal.host());
+        page.inherit(self);
         page
+    }
+
+    /// Has the same host as another page.
+    pub(crate) fn inherit(&mut self, other: &Self) {
+        self.set_scale(other.scale);
+        self.set_shows_scrollbars(other.shows_bars);
+        self.signal.set_host(other.signal.host());
+        self.set_asker(other.tabs.asks.asker.borrow().clone());
+        self.set_saves_files(other.tabs.asks.saves_files.get());
     }
 
     /// The cookies that this page has, also those that scripts do not see.
@@ -389,6 +400,9 @@ impl Page {
         if document != self.shown.id && kept.is_none() {
             return self.start(navigation_to(url), NavigationKind::Traverse(index));
         }
+        if document != self.shown.id && !self.may_leave() {
+            return;
+        }
         self.loading = None;
         self.save_scroll();
         self.current = index;
@@ -414,7 +428,11 @@ impl Page {
         self.signal.wake();
     }
 
-    fn start(&mut self, request: Request, kind: NavigationKind) {
+    fn start(&mut self, mut request: Request, kind: NavigationKind) {
+        if !self.may_leave() {
+            return;
+        }
+        request.is_file = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
         let url = request.url.clone();
@@ -435,9 +453,16 @@ impl Page {
         self.session.clear_as_asked();
         if let Some(navigation) = &self.loading {
             match navigation.result.try_recv() {
-                Ok(loaded) => {
+                Ok(found) => {
                     self.session.clear_as_asked();
-                    self.finish(loaded);
+                    match found {
+                        Found::Page(loaded) => self.finish(*loaded),
+                        Found::File(download) => {
+                            self.loading = None;
+                            self.add_download(download);
+                        }
+                        Found::Nothing => self.loading = None,
+                    }
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.loading = None,
@@ -668,6 +693,7 @@ impl Page {
             network,
             before,
             failure,
+            realm,
         } = loaded;
         for (url, headers) in &before {
             self.tabs.enter(&Policies::from_response(url, 0, headers), Some(url));
@@ -719,6 +745,7 @@ impl Page {
         }
         shown.view.shows_bars.set(self.shows_bars);
         self.replace(shown);
+        self.note_challenge(realm);
         self.signal.wake();
     }
 
@@ -1155,6 +1182,7 @@ impl Shown {
             titled: u64::MAX,
             title: String::new(),
             failure: None,
+            sign_in: None,
             icon: host::Icon::default(),
             started: Instant::now(),
             goal,

@@ -13,7 +13,7 @@ pub use parse::default_path;
 
 use crate::site::{self, Place};
 use crate::{Mode, Request, StrictHosts};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -108,6 +108,8 @@ pub struct Cookies {
     cleared: Mutex<Vec<String>>,
     /// What hosts said that is not a cookie, but kept in the same way.
     pub strict: StrictHosts,
+    /// What to send to servers that asked who the user is, by origin.
+    logins: Mutex<HashMap<url::Origin, String>>,
 }
 
 /// Who wants to see or set cookies, and from where.
@@ -252,6 +254,26 @@ impl Cookies {
 
     pub fn clear_storage(&self, key: String) {
         self.cleared.lock().unwrap_or_else(PoisonError::into_inner).push(key);
+    }
+
+    fn logins(&self) -> MutexGuard<'_, HashMap<url::Origin, String>> {
+        self.logins.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells a server from now on who the user is, for as long as the browser
+    /// runs: <https://www.rfc-editor.org/rfc/rfc7617>
+    pub fn set_login(&self, url: &Url, name: &str, password: &str) {
+        let login =
+            format!("Basic {}", spook_policy::base64::encode(format!("{name}:{password}").as_bytes()));
+        self.logins().insert(url.origin(), login);
+    }
+
+    pub fn forget_login(&self, url: &Url) {
+        self.logins().remove(&url.origin());
+    }
+
+    pub fn login(&self, url: &Url) -> Option<String> {
+        self.logins().get(&url.origin()).cloned()
     }
 
     /// The origins that asked to clear what they stored besides cookies, for

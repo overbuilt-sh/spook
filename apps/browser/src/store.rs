@@ -25,6 +25,24 @@ pub fn profile() -> Option<PathBuf> {
     Some(directory.join("Profile"))
 }
 
+/// Where files go that are downloaded, unless the user wants them elsewhere.
+pub fn downloads() -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    if cfg!(any(target_os = "macos", windows)) {
+        return Some(home.join("Downloads"));
+    }
+    // <https://www.freedesktop.org/wiki/Software/xdg-user-dirs/>
+    let configuration =
+        std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let list = fs::read_to_string(configuration.join("user-dirs.dirs")).unwrap_or_default();
+    let named = list.lines().find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="));
+    let named = named.map(|value| value.trim_matches('"')).map(|value| match value.strip_prefix("$HOME/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(value),
+    });
+    Some(named.filter(|path| path.is_absolute()).unwrap_or_else(|| home.join("Downloads")))
+}
+
 /// Reads and writes files by name. Writing happens on a thread of its own.
 #[derive(Default)]
 pub struct Store {

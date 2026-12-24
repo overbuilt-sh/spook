@@ -1,16 +1,17 @@
 //! The event loop, and the system's windows.
 
-use crate::browser::{Browser, Effect, Shared};
+use crate::browser::{Browser, Effect, Exit, Shared};
 use crate::commands::Command;
+use crate::downloads::Status;
 use crate::frames::{Frames, Next};
-use crate::pages::{LINE, News, Order};
+use crate::pages::{LINE, News, Order, TabId};
 use crate::platform::{self, Request, title_bar};
 use crate::session::{Place, SavedWindow, Session};
 use crate::store::Store;
 use crate::ui::Theme;
-use crate::{bookmarks, history, keys, settings, tabs};
+use crate::{bookmarks, files, history, keys, settings, tabs};
 use rfd::{AsyncFileDialog, FileHandle};
-use spook_engine::{Modifiers, MouseCursor, parse_address};
+use spook_engine::{ChosenFile, FileRequest, Modifiers, MouseCursor, parse_address};
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ pub enum Wake {
     Request(Request),
     /// The user chose a file for something.
     Chosen(Purpose, PathBuf),
+    /// The same for a page, which gets what is in them.
+    Files(TabId, Result<Vec<ChosenFile>, String>),
 }
 
 /// What a file is for.
@@ -225,7 +228,7 @@ impl App {
         for effect in effects {
             let Some(Window { window, browser, .. }) = self.windows.get_mut(index) else { return };
             match effect {
-                Effect::Quit => return event_loop.exit(),
+                Effect::Quit => return self.quit(event_loop),
                 Effect::Close => return self.close(index, event_loop),
                 Effect::NewWindow { is_private } => {
                     if let Err(error) = self.open(event_loop, is_private, None) {
@@ -263,6 +266,20 @@ impl App {
                         .add_filter("Bookmarks", &["html", "htm"]);
                     self.choose(Purpose::ImportBookmarks, dialog.pick_file());
                 }
+                Effect::ChooseFiles(tab, request) => {
+                    let dialog = AsyncFileDialog::new().set_parent(&**window);
+                    self.choose_files(tab, &request, dialog);
+                }
+                Effect::OpenFile(path) => {
+                    if let Err(error) = platform::open(&path) {
+                        browser.say(format!("This could not be opened: {error}"));
+                    }
+                }
+                Effect::ShowFile(path) => {
+                    if let Err(error) = platform::reveal(&path) {
+                        browser.say(format!("This could not be shown: {error}"));
+                    }
+                }
                 Effect::ExportBookmarks(html) => {
                     let dialog = AsyncFileDialog::new().set_parent(&**window).set_file_name("Bookmarks.html");
                     self.choose(Purpose::Write(html), dialog.save_file());
@@ -284,6 +301,50 @@ impl App {
         if let Err(error) = std::thread::Builder::new().name("choose".into()).spawn(wait) {
             eprintln!("could not ask for a file: {error}");
         }
+    }
+
+    fn choose_files(&self, tab: TabId, request: &FileRequest, dialog: AsyncFileDialog) {
+        let endings = files::endings(&request.accept);
+        let endings: Vec<&str> = endings.iter().map(String::as_str).collect();
+        let dialog = if endings.is_empty() { dialog } else { dialog.add_filter("Files", &endings) };
+        let (proxy, is_multiple) = (self.proxy.clone(), request.is_multiple);
+        type Chosen = std::pin::Pin<Box<dyn Future<Output = Option<Vec<FileHandle>>> + Send>>;
+        let chosen: Chosen = if is_multiple {
+            Box::pin(dialog.pick_files())
+        } else {
+            let file = dialog.pick_file();
+            Box::pin(async { file.await.map(|file| vec![file]) })
+        };
+        let wait = move || {
+            if let Some(list) = platform::block_on(chosen) {
+                let paths: Vec<PathBuf> = list.iter().map(|file| file.path().to_owned()).collect();
+                // This only fails once the event loop is gone.
+                let _ = proxy.send_event(Wake::Files(tab, files::read(&paths)));
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("choose".into()).spawn(wait) {
+            eprintln!("could not ask for files: {error}");
+        }
+    }
+
+    /// Ends the browser, unless a page or a download is in the way and the user
+    /// wants to go on then. Windows are asked one after the other.
+    fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        let may_quit = self.shared.may_quit.borrow().clone();
+        if let Some(index) = self.windows.iter().position(|window| !may_quit.contains(&window.browser.id)) {
+            self.windows[index].browser.close_all(Exit::Quit);
+            return self.act(index, event_loop);
+        }
+        if self.shared.downloads.borrow().running() > 0
+            && !self.shared.may_lose_downloads.get()
+            && let Some(front) = self.front()
+        {
+            let Window { browser, window, .. } = &mut self.windows[front];
+            browser.warn_of_downloads();
+            window.focus_window();
+            return self.settle(front);
+        }
+        event_loop.exit();
     }
 
     fn chosen(&mut self, purpose: Purpose, path: &Path) {
@@ -311,6 +372,9 @@ impl App {
         }
         let mut window = self.windows.remove(index);
         window.browser.close();
+        if self.windows.iter().all(|window| !window.browser.is_private) {
+            self.shared.downloads.borrow_mut().forget_private();
+        }
         if self.windows.is_empty() {
             event_loop.exit();
         } else {
@@ -364,6 +428,7 @@ impl App {
     }
 
     fn take_news(&mut self) {
+        self.take_downloads();
         while let Some(news) = self.shared.next_news() {
             let mut news = Some(news);
             for window in &mut self.windows {
@@ -372,6 +437,27 @@ impl App {
             // Its window was closed in the meantime.
             if let Some(News::Opened { tab, .. }) = news {
                 self.shared.pages.send(Order::Close(tab));
+            }
+        }
+    }
+
+    /// Tells the user which files are there now.
+    fn take_downloads(&mut self) {
+        let mut downloads = self.shared.downloads.borrow_mut();
+        for item in downloads.ended() {
+            let text = match item.status() {
+                Status::Done(path) => {
+                    format!("“{}” is downloaded", path.file_name().unwrap_or_default().to_string_lossy())
+                }
+                Status::Failed(error) => format!("“{}” failed: {error}", item.name),
+                _ => continue,
+            };
+            let is_its = |window: &&mut Window| window.browser.is_private == item.is_private;
+            // The one in front, or any other of its kind.
+            let mut windows: Vec<_> = self.windows.iter_mut().filter(is_its).collect();
+            windows.sort_by_key(|window| !window.is_focused);
+            if let Some(window) = windows.first_mut() {
+                window.browser.say(text);
             }
         }
     }
@@ -485,7 +571,12 @@ impl ApplicationHandler<Wake> for App {
                 self.waiting.extend(addresses);
                 self.open_waiting();
             }
-            Wake::Request(Request::Run(Command::Quit)) => event_loop.exit(),
+            Wake::Files(tab, Ok(files)) => self.shared.pages.send(Order::Files(tab, files)),
+            Wake::Files(_, Err(error)) => {
+                if let Some(front) = self.front() {
+                    self.windows[front].browser.say(error);
+                }
+            }
             Wake::Request(request) => {
                 let Some(front) = self.front() else { return };
                 let browser = &mut self.windows[front].browser;
@@ -517,6 +608,7 @@ impl ApplicationHandler<Wake> for App {
 
     /// Some systems end the process right after this.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.shared.downloads.borrow().stop_all();
         self.shared.pages.save();
         self.take_news();
         self.save(false);
@@ -561,7 +653,7 @@ impl ApplicationHandler<Wake> for App {
         let window = &mut self.windows[index];
         let browser = &mut window.browser;
         match event {
-            WindowEvent::CloseRequested => return self.close(index, event_loop),
+            WindowEvent::CloseRequested => browser.close_all(Exit::Window),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => window.resize(),
             WindowEvent::Moved(_) => window.note_place(),
             WindowEvent::Focused(is_focused) => {

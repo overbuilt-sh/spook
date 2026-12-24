@@ -12,6 +12,7 @@ pub mod elements;
 pub mod encoding;
 pub mod error;
 mod factories;
+pub mod files;
 pub mod focus;
 pub mod form_data;
 pub mod forms;

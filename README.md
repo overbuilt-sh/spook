@@ -27,7 +27,7 @@ Spook starts from the standards rather than from someone else's code:
 - **Independent.** Nothing from Blink, WebKit or Gecko, and no borrowed JavaScript engine. CI
   [enforces it](deny.toml).
 - **Written in Rust.** Browsers run strangers' code all day, so memory safety is where we begin. Unsafe code is denied
-  across the workspace, with a single exception in the browser's window code.
+  across the workspace, with a single exception in the browser's code for macOS.
 - **Honest about progress.** The public suites that other browsers use decide what works. Every automated test counts,
   even those for features we have not started, and no test is ever special-cased.
 - **Easy to embed.** The engine is a library, and the browser is just one application that uses it.
@@ -103,7 +103,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
   caches, private files (OPFS), WebSockets, Web Crypto
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
-  restart
+  restart; search from the address field, history, bookmarks, downloads, uploads and zoom
 
 ## Not yet
 

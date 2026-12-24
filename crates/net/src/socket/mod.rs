@@ -200,6 +200,7 @@ async fn open(
     let protocol = protocols.join(", ");
     let login = (!url.username().is_empty() || url.password().is_some()).then(|| login(url));
     let distance = request.client.as_ref().map(|client| Distance::between(client, url));
+    let login = login.or_else(|| cookies.login(url));
     let mut headers =
         vec![("Origin", origin), ("User-Agent", crate::USER_AGENT), ("Sec-WebSocket-Key", &key)];
     headers.extend(metadata::headers(&request, "websocket", distance.unwrap_or_default()));

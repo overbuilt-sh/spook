@@ -98,6 +98,8 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
         (
             "Window",
             vec![
+                command("Downloads", C::Screen(Screen::Downloads)),
+                Line,
                 command("Minimize", C::Minimize),
                 S("Zoom", System::Zoom),
                 Line,

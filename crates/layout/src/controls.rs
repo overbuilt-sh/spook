@@ -67,7 +67,14 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         "submit" => value().unwrap_or_else(|| "Submit".into()),
         "reset" => value().unwrap_or_else(|| "Reset".into()),
         "button" => value().unwrap_or_default(),
-        "file" => "Choose File  No file chosen".into(),
+        "file" => {
+            let files = element.extra.as_ref().map_or(&[] as &[String], |extra| &extra.files);
+            match files {
+                [] => "Choose File  No file chosen".into(),
+                [name] => format!("Choose File  {name}"),
+                files => format!("Choose File  {} files", files.len()),
+            }
+        }
         _ => String::new(),
     })
 }

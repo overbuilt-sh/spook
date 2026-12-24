@@ -5,12 +5,14 @@
 //! thread, run no scripts and have no address. What the mouse is over is found
 //! by element id, see [`crate::browser::Browser::control`].
 
+pub mod downloads;
 pub mod header;
 mod html;
 pub mod library;
 pub mod menu;
 pub mod panel;
 pub mod screens;
+pub mod sheet;
 pub mod start;
 pub mod strip;
 pub mod suggestions;
@@ -43,6 +45,7 @@ pub mod icons {
     pub const STAR: &str = "M8 2.4l1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 11.2l-3.5 1.9.8-3.9L2.4 6.5 6.3 6z";
     pub const FOLDER: &str = "M2.5 12.2V4.3a.8.8 0 0 1 .8-.8h3l1.5 1.7h4.9a.8.8 0 0 1 .8.8v6.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8z";
     pub const TABS: &str = "M5.5 5.5v-2h7v7h-2M3.5 5.5h7v7h-7z";
+    pub const DOWNLOAD: &str = "M8 2.8v7M5 7l3 3 3-3M3.2 12.8h9.6";
     /// A part of a circle, which is turned while something loads.
     pub const ARC: &str = "M8 2.6a5.4 5.4 0 1 1-5 3.4";
 }

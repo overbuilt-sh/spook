@@ -2,7 +2,9 @@
 
 use crate::Place;
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
-use std::sync::Arc;
+use std::fmt;
+use std::io::Read;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use url::Url;
 
@@ -84,6 +86,9 @@ pub struct Request {
     pub policies: Option<Arc<Policies>>,
     /// What the document allows that will show the answer inside.
     pub around: Option<Arc<Policies>>,
+    /// Which answers are files to save. Their body is left in
+    /// [`Response::rest`], as it can be of any size.
+    pub is_file: Option<fn(&Response) -> bool>,
 }
 
 impl Request {
@@ -111,6 +116,7 @@ impl Request {
             is_form: false,
             policies: None,
             around: None,
+            is_file: None,
             client,
         }
     }
@@ -199,6 +205,27 @@ impl Load {
     }
 }
 
+/// A body that is still on its way.
+#[derive(Clone)]
+pub struct Rest(Arc<Mutex<Option<Box<dyn Read + Send>>>>);
+
+impl Rest {
+    pub fn new(body: impl Read + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Some(Box::new(body)))))
+    }
+
+    /// It can only be read once.
+    pub fn take(&self) -> Option<Box<dyn Read + Send>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl fmt::Debug for Rest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Rest")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Response {
     pub url: Url,
@@ -215,6 +242,8 @@ pub struct Response {
     pub before: Vec<(Url, Vec<(String, String)>)>,
     /// Where the server is.
     pub space: Space,
+    /// The body, if this is a file that the request left to be read later.
+    pub rest: Option<Rest>,
 }
 
 impl Response {
@@ -234,6 +263,7 @@ impl Response {
             times: Times::default(),
             before: Vec::new(),
             space: Space::default(),
+            rest: None,
         }
     }
 

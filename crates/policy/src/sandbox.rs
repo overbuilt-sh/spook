@@ -34,6 +34,7 @@ impl Sandbox {
     pub const TOP_NAVIGATION_BY_USER: Self = Self(1 << 6);
     pub const TOP_NAVIGATION_TO_CUSTOM: Self = Self(1 << 7);
     pub const MODALS: Self = Self(1 << 8);
+    pub const DOWNLOADS: Self = Self(1 << 9);
 
     /// No sandbox.
     pub const OPEN: Self = Self(u16::MAX);

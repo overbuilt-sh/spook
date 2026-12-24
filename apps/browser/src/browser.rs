@@ -2,27 +2,34 @@
 
 use crate::bookmarks::{BookmarkId, Bookmarks};
 use crate::commands::{Command, Shortcut};
+use crate::downloads::{Downloads, Status};
 use crate::draw::{Canvas, Corners};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
-    Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id, site_key, system_region,
+    Answer, Area, Frame, LINE, News, Order, Pages, PaneId, State, TabId, next_id, site_key, system_region,
 };
 use crate::platform::title_bar::TitleBar;
 use crate::settings::Settings;
 use crate::tabs::{Saved, Tab, Tabs};
 use crate::ui::menu::Menu;
-use crate::ui::{Html, Panel, Screen, Theme, escape, header, icon, icons, screens, strip, suggestions};
-use spook_engine::{Key, Modifiers, MouseCursor, Page, Url};
-use std::cell::{OnceCell, RefCell};
+use crate::ui::{
+    Html, Panel, Screen, Theme, downloads, escape, header, icon, icons, screens, strip, suggestions,
+};
+use spook_engine::{Download, FileRequest, Key, Modifiers, MouseCursor, Page, Url};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod asking;
 mod library;
 mod menus;
 mod typing;
 
+pub use asking::Exit;
+use asking::{Closing, Sheet};
 use library::Library;
 pub use typing::Field;
 use typing::Typing;
@@ -54,6 +61,11 @@ pub struct Shared {
     pub settings: RefCell<Settings>,
     pub history: RefCell<History>,
     pub bookmarks: RefCell<Bookmarks>,
+    pub downloads: RefCell<Downloads>,
+    /// The windows whose pages are fine with quitting.
+    pub may_quit: RefCell<Vec<PaneId>>,
+    /// Whether the user wants to quit although files are not complete.
+    pub may_lose_downloads: Cell<bool>,
     offset: OnceCell<i64>,
     /// Closed tabs, the last one at the end, with where they were.
     closed: RefCell<Vec<(Saved, usize)>>,
@@ -70,6 +82,9 @@ impl Shared {
             settings: RefCell::new(settings),
             history: RefCell::new(history),
             bookmarks: RefCell::new(bookmarks),
+            downloads: RefCell::default(),
+            may_quit: RefCell::default(),
+            may_lose_downloads: Cell::default(),
             offset: OnceCell::new(),
             closed: RefCell::default(),
             early: RefCell::default(),
@@ -120,6 +135,11 @@ pub enum Effect {
     ImportBookmarks,
     /// Has the user choose where to put a file.
     ExportBookmarks(String),
+    /// Has the user choose files for a page.
+    ChooseFiles(TabId, FileRequest),
+    /// Has the system open a file, or show where it is.
+    OpenFile(PathBuf),
+    ShowFile(PathBuf),
 }
 
 /// What the main button of the mouse was pressed on.
@@ -144,6 +164,8 @@ enum Held {
 enum Overlay {
     Notice,
     Bookmark,
+    Downloads,
+    Sheet(Sheet),
     Suggestions,
 }
 
@@ -194,6 +216,14 @@ pub struct Browser {
     /// The bookmark that is being changed, and whether it was just made.
     editing: Option<BookmarkId>,
     is_new_bookmark: bool,
+    shows_downloads: bool,
+    /// What the user types to answer a script, or to sign in: the name and the
+    /// password.
+    answer: String,
+    login: (String, String),
+    closing: Option<Closing>,
+    /// The question that was drawn last.
+    asked: Option<u64>,
     /// Something that is said for a moment, and until when.
     notice: Option<(String, Instant)>,
     /// Whether the user asked for less movement.
@@ -237,6 +267,11 @@ impl Browser {
             library: Library::default(),
             editing: None,
             is_new_bookmark: false,
+            shows_downloads: false,
+            answer: String::new(),
+            login: Default::default(),
+            closing: None,
+            asked: None,
             notice: None,
             reduces_motion: false,
             is_stale: true,
@@ -295,7 +330,8 @@ impl Browser {
     }
 
     pub fn select(&mut self, id: TabId) {
-        (self.typing, self.editing, self.menu) = (None, None, None);
+        (self.typing, self.editing, self.menu, self.closing) = (None, None, None, None);
+        (self.shows_downloads, self.login) = (false, Default::default());
         self.tabs.select(id);
         self.show();
     }
@@ -314,6 +350,7 @@ impl Browser {
         }
         let shown = self.shows_page().then_some(id);
         self.send(Order::Show(self.id, shown));
+        self.start_sign_in();
     }
 
     /// Whether the page itself is seen, and not something of the browser.
@@ -323,6 +360,10 @@ impl Browser {
     }
 
     fn close_tab(&mut self, id: TabId) {
+        self.close_all(Exit::Tabs(vec![id]));
+    }
+
+    fn close_tab_now(&mut self, id: TabId) {
         let Some(place) = self.tabs.position(id) else { return };
         if self.tabs.len() == 1 {
             self.effects.push(Effect::Close);
@@ -376,6 +417,7 @@ impl Browser {
                 }
                 let is_active = self.tabs.active().id == id;
                 let shown = self.shows_page();
+                let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
                     if state.icon != tab.state.icon {
                         let name = state.icon.as_ref().map(|_| format!("icon-{}", next_id()));
@@ -390,6 +432,8 @@ impl Browser {
                     if state.url != tab.state.url {
                         tab.blocked.clear();
                     }
+                    wants_name = state.sign_in.is_some() && state.sign_in != tab.state.sign_in;
+                    tab.refuses_sign_in &= !wants_name;
                     let since = tab.loading_since.or_else(|| Some(Instant::now()));
                     tab.loading_since = since.filter(|_| state.is_loading);
                     tab.state = *state;
@@ -399,6 +443,9 @@ impl Browser {
                 }
                 if is_active && shown != self.shows_page() {
                     self.show();
+                }
+                if is_active && wants_name {
+                    self.start_sign_in();
                 }
                 self.is_stale = true;
             }
@@ -428,7 +475,16 @@ impl Browser {
                 }
                 self.is_stale = true;
             }
-            News::Closes(id) if self.tabs.get(id).is_some() => self.close_tab(id),
+            News::Closes(id) if self.tabs.get(id).is_some() => self.close_tab_now(id),
+            News::Asks(id, question) if self.tabs.get(id).is_some() => self.take_question(id, question),
+            News::Objects(id, objects) if self.tabs.get(id).is_some() => self.take_objection(id, objects),
+            News::WantsFiles(id, request) if self.tabs.get(id).is_some() => {
+                // Nobody would know what a file is for in a tab that is not seen.
+                if self.tabs.active().id == id {
+                    self.effects.push(Effect::ChooseFiles(id, request));
+                }
+            }
+            News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Focuses(id) if self.tabs.get(id).is_some() => self.select(id),
             news => return Some(news),
         }
@@ -461,9 +517,9 @@ impl Browser {
             Command::CloseOtherTabs(id) => {
                 let others: Vec<_> =
                     self.tabs.iter().filter(|tab| tab.id != id && !tab.is_pinned).map(|tab| tab.id).collect();
-                others.into_iter().for_each(|id| self.close_tab(id));
+                self.close_all(Exit::Tabs(others));
             }
-            Command::CloseWindow => self.effects.push(Effect::Close),
+            Command::CloseWindow => self.close_all(Exit::Window),
             Command::ReopenTab => {
                 let closed = self.shared.closed.borrow_mut().pop();
                 if let Some((saved, place)) = closed {
@@ -526,7 +582,7 @@ impl Browser {
             Command::ShowBlocked => self.open_blocked_menu(),
             Command::Menu => self.open_menu(),
             Command::Quit => self.effects.push(Effect::Quit),
-            Command::Done => (self.typing, self.editing) = (None, None),
+            Command::Done => (self.typing, self.editing, self.shows_downloads) = (None, None, false),
             command => self.run_library(command),
         }
     }
@@ -657,8 +713,14 @@ impl Browser {
         if let Some(command) = command.clone().filter(Command::is_reserved) {
             return self.run(command);
         }
+        if self.sheet().is_some() && !self.is_typing_elsewhere() {
+            return self.sheet_key(key, text, command);
+        }
         if self.typing.is_some() {
             return self.key_typed(key, text, command);
+        }
+        if key.key == "Escape" && self.shows_downloads {
+            return self.run(Command::Done);
         }
         if self.shows_page() {
             return self.send(Order::KeyPressed(self.id, key.clone()));
@@ -763,7 +825,8 @@ impl Browser {
             _ => {}
         }
         let is_covered = self.overlays.iter().any(|(_, panel)| panel.contains(x, y));
-        let is_over_page = !is_covered && self.is_in_page(x, y) && self.shows_page();
+        let is_over_page =
+            !is_covered && self.is_in_page(x, y) && self.shows_page() && self.sheet().is_none();
         // A page keeps the mouse for as long as a button is pressed.
         if is_over_page || self.pressed != 0 {
             let (x, y) = self.to_page(x, y);
@@ -845,6 +908,13 @@ impl Browser {
         }
         if self.editing.take().is_some() {
             self.typing = None;
+        }
+        if self.shows_downloads && self.control_at(x, y).as_deref() != Some("downloads") {
+            self.shows_downloads = false;
+        }
+        if self.is_in_page(x, y) && self.sheet().is_some() {
+            // The page waits for an answer.
+            return;
         }
         if self.has_bar() && self.bar.contains(x, y) {
             let command = self.bar.command_at(x, y);
@@ -967,6 +1037,7 @@ impl Browser {
             "stop" => Command::Stop,
             "star" => Command::BookmarkPage,
             "zoom" => Command::ZoomReset,
+            "downloads" => Command::ToggleDownloads,
             "reload" | "retry" => Command::Reload,
             _ => match id.strip_prefix("close-").and_then(|id| id.parse().ok()) {
                 Some(id) => Command::CloseTab(Some(id)),
@@ -994,7 +1065,7 @@ impl Browser {
         } else if let Some(over) = self.overlay_at(x, y) {
             self.overlays[over].1.scroll_by(by[1]);
             self.is_stale = true;
-        } else if self.is_in_page(x, y) {
+        } else if self.is_in_page(x, y) && self.sheet().is_none() {
             if self.shows_page() {
                 let (x, y) = self.to_page(x, y);
                 self.send(Order::Wheel(self.id, x, y, by, modifiers));
@@ -1054,7 +1125,7 @@ impl Browser {
     }
 
     pub fn needs_drawing(&self) -> bool {
-        self.is_stale
+        self.is_stale || self.asked != self.question_id()
     }
 
     /// When the window has to be drawn again even if nothing happens.
@@ -1064,10 +1135,15 @@ impl Browser {
         }
         let turning = !self.reduces_motion && self.tabs.iter().any(Tab::is_loading);
         let notice = self.notice.as_ref().map(|(_, end)| end.saturating_duration_since(Instant::now()));
-        turning.then_some(Duration::from_millis(80)).or(notice)
+        let left = |time: Instant| time.saturating_duration_since(Instant::now());
+        let progress = self.shared.downloads.borrow().seen(self.is_private).any(|item| item.is_running());
+        let progress = progress.then_some(Duration::from_millis(250));
+        let turning = turning.then_some(Duration::from_millis(80));
+        [turning, notice, progress, self.closing_until().map(left)].into_iter().flatten().min()
     }
 
     pub fn go_on(&mut self) {
+        self.check_closing();
         self.is_stale = true;
     }
 
@@ -1102,6 +1178,7 @@ impl Browser {
         self.notice.take_if(|(_, end)| *end <= Instant::now());
         self.prepare_library();
         self.is_stale = false;
+        self.asked = self.question_id();
         let scale = self.scale;
         let mut canvas = Canvas { pixels, width: width as usize, height: height as usize };
         let top = self.title_bar.height;
@@ -1172,6 +1249,26 @@ impl Browser {
                 Overlay::Bookmark,
                 html,
                 [left + x + field - wide, self.header.rect[1] + 40.0, wide, 400.0],
+            ));
+        }
+        if self.shows_downloads {
+            let mut html = self.new_html();
+            downloads::few(&mut html, self.theme, &self.shared.downloads.borrow(), self.is_private);
+            let wide = 340.0_f32.min(width - 16.0);
+            wanted.push((
+                Overlay::Downloads,
+                html,
+                [left + width - wide - 6.0, self.header.rect[1] + 40.0, wide, height - 8.0],
+            ));
+        }
+        if let Some(sheet) = self.sheet() {
+            let mut html = self.new_html();
+            self.sheet_html(&mut html, sheet);
+            let wide = 400.0_f32.min(width - 24.0);
+            wanted.push((
+                Overlay::Sheet(sheet),
+                html,
+                [(left + (width - wide) / 2.0).round(), top + 10.0, wide, height - 20.0],
             ));
         }
         if let Some((text, _)) = &self.notice {
@@ -1278,11 +1375,62 @@ impl Browser {
             down: self.down(),
             zoom: self.zoom(),
             is_kept,
+            downloads: self.downloads_progress(),
         };
         let html = header::html(&look);
         let top = self.title_bar.height + BORDER;
         self.header.set(html, [MARGIN + BORDER, top, width, header::HEIGHT], self.scale);
         self.header.draw(canvas, Corners { top: (RADIUS - BORDER) * self.scale, bottom: 0.0 });
+    }
+
+    /// Whether there are downloads, and how far they are if any goes on.
+    fn downloads_progress(&self) -> Option<Option<f32>> {
+        let downloads = self.shared.downloads.borrow();
+        downloads.seen(self.is_private).next()?;
+        let running: Vec<_> = downloads.seen(self.is_private).filter(|item| item.is_running()).collect();
+        // Without a size, there is only something to see.
+        let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
+        Some((!running.is_empty()).then(|| progress / running.len() as f32))
+    }
+
+    fn save_file(&mut self, id: TabId, download: Result<Download, String>) {
+        // A tab that was only opened for a file has nothing else to show.
+        let is_empty = |tab: &Tab| tab.opener.is_some() && tab.state.visits.is_empty();
+        if self.tabs.get(id).is_some_and(is_empty) {
+            self.close_tab_now(id);
+        }
+        let download = match download {
+            Ok(download) => download,
+            Err(error) => return self.say(format!("The download failed: {error}")),
+        };
+        let chosen = self.shared.settings.borrow().downloads.clone();
+        let Some(directory) = chosen.or_else(crate::store::downloads) else {
+            return self.say("There is no directory for downloads".to_owned());
+        };
+        self.say(format!("Downloading “{}”", download.name));
+        let wake = self.shared.pages.wake.clone();
+        self.shared.downloads.borrow_mut().start(download, directory, self.is_private, wake);
+    }
+
+    fn run_downloads(&mut self, command: Command) {
+        let done = |id| match self.shared.downloads.borrow().get(id)?.status() {
+            Status::Done(path) => Some(path),
+            _ => None,
+        };
+        match command {
+            Command::Answer(is_yes) => self.answer(is_yes),
+            Command::BlockDialogs => self.shared.pages.answer(Answer::Block),
+            Command::Download(url) => self.send(Order::Download(self.tabs.active().id, url)),
+            Command::ToggleDownloads => self.shows_downloads = !self.shows_downloads,
+            Command::OpenDownload(id) => self.effects.extend(done(id).map(Effect::OpenFile)),
+            Command::ShowDownload(id) => self.effects.extend(done(id).map(Effect::ShowFile)),
+            Command::StopDownload(id) => self.shared.downloads.borrow().stop(id),
+            Command::ClearDownloads => {
+                self.shared.downloads.borrow_mut().clear(self.is_private);
+                self.shows_downloads = false;
+            }
+            _ => {}
+        }
     }
 
     fn draw_bar(&mut self, canvas: &mut Canvas) {

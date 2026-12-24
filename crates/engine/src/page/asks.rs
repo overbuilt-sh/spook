@@ -1,0 +1,202 @@
+//! What pages want from the user, or from the host for them.
+
+use super::{NavigationKind, Page, navigation_to};
+use crate::downloads::{self, Download};
+use crate::network::{Network, Signal, lock};
+use spook_bindings::{ChosenFile, Dialog, FileRequest, give_files, may_object, objects};
+use spook_dom::NodeId;
+use spook_net::{Request, Response, Url};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+/// Shows a dialog and waits for the answer, which is `None` for a no.
+pub type Asker = Rc<dyn Fn(&Dialog, Option<&Url>) -> Option<String>>;
+
+/// The part that views share with their page.
+#[derive(Default)]
+pub struct Asks {
+    pub asker: RefCell<Option<Asker>>,
+    pub saves_files: Cell<bool>,
+    pub files: RefCell<Option<FileRequest>>,
+    /// Also filled by other threads.
+    pub downloads: Arc<Mutex<Vec<Result<Download, String>>>>,
+}
+
+impl Asks {
+    /// The same host, for another page.
+    pub fn inherit(&self) -> Self {
+        Self { asker: self.asker.clone(), saves_files: self.saves_files.clone(), ..Self::default() }
+    }
+
+    pub fn download(
+        &self,
+        mut request: Request,
+        name: Option<String>,
+        network: Network,
+        signal: Arc<Signal>,
+    ) {
+        request.is_file = Some(|_| true);
+        let downloads = self.downloads.clone();
+        std::thread::spawn(move || {
+            let result = match network.fetch(&request) {
+                Ok(response) if !response.is_ok() => {
+                    Err(format!("The server answered with an error ({}).", response.status))
+                }
+                Ok(response) => Ok(Download::new(response, name.as_deref())),
+                Err(error) => Err(error.to_string()),
+            };
+            lock(&downloads).push(result);
+            signal.wake();
+        });
+    }
+}
+
+/// A server that wants to know who the user is before it shows a page:
+/// <https://www.rfc-editor.org/rfc/rfc7617>
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    pub url: Url,
+    /// What the server calls the area that this is about. It can say anything
+    /// there.
+    pub realm: String,
+    /// Whether it did not accept what it was told before.
+    pub is_again: bool,
+}
+
+/// What a server asks for that did not show a page. Only "Basic" is known.
+pub fn realm(response: &Response) -> Option<String> {
+    if response.status != 401 {
+        return None;
+    }
+    let is_challenge = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("www-authenticate");
+    response.headers.iter().filter(is_challenge).find_map(|(_, value)| {
+        // Lower case letters are as long as others in ASCII.
+        let at = value.to_ascii_lowercase().find("basic")?;
+        let rest = &value[at + "basic".len()..];
+        let start = rest.to_ascii_lowercase().find("realm=").map(|at| &rest[at + "realm=".len()..]);
+        let realm = match start.map(|text| (text, text.strip_prefix('"'))) {
+            Some((_, Some(quoted))) => quoted.split('"').next().unwrap_or(""),
+            Some((text, None)) => text.split([',', ' ']).next().unwrap_or(""),
+            None => "",
+        };
+        Some(realm.to_owned())
+    })
+}
+
+impl Page {
+    /// Lets scripts show dialogs, for which everything on this thread waits.
+    /// Without this, nobody hears them, and the answer is always no.
+    pub fn set_asker(&mut self, asker: Option<Asker>) {
+        self.tabs.asks.asker.replace(asker);
+    }
+
+    /// Has files that cannot be shown go to [`Page::downloads`].
+    pub fn set_saves_files(&mut self, saves_files: bool) {
+        self.tabs.asks.saves_files.set(saves_files);
+    }
+
+    /// The files to save since the last call, or why there are none.
+    pub fn downloads(&mut self) -> Vec<Result<Download, String>> {
+        std::mem::take(&mut lock(&self.tabs.asks.downloads))
+    }
+
+    /// Saves something as if the user had followed a link to it on this page.
+    pub fn download(&mut self, url: Url) {
+        let network = Network::new(&self.session);
+        let request = Request { client: self.url().cloned(), ..Request::get(url, None) };
+        self.tabs.asks.download(request, None, network, self.signal.clone());
+    }
+
+    /// The control that the user wants to give files to, once. The answer goes
+    /// to [`Page::give_files`].
+    pub fn file_request(&mut self) -> Option<FileRequest> {
+        let request = self.tabs.asks.files.take()?;
+        self.wants_files = Some((self.shown.id, request.node));
+        Some(request)
+    }
+
+    /// Gives the files that the user chose to the control that asked last.
+    pub fn give_files(&mut self, files: Vec<ChosenFile>) {
+        let wanted: Option<(u64, NodeId)> = self.wants_files.take();
+        // The page may show another document by now.
+        if let Some((_, node)) = wanted.filter(|(id, _)| *id == self.shown.id) {
+            let scripts = self.shown.scripts();
+            give_files(&mut scripts.vm, &scripts.world, node, files);
+            self.after_scripts();
+        }
+    }
+
+    /// Whether a script may want to keep the user from leaving. This is quick.
+    pub fn may_object(&mut self) -> bool {
+        self.shown.scripts.as_mut().is_some_and(|scripts| may_object(&mut scripts.vm, &scripts.world))
+    }
+
+    /// Asks the page whether something is lost when it is closed now.
+    pub fn objects(&mut self) -> bool {
+        self.may_object() && {
+            let scripts = self.shown.scripts();
+            objects(&mut scripts.vm, &scripts.world)
+        }
+    }
+
+    /// Whether to go elsewhere, which the user is asked if the page objects.
+    pub(super) fn may_leave(&mut self) -> bool {
+        !self.objects() || self.shown.scripts().world.ask(&Dialog::Leave).is_some()
+    }
+
+    /// Whom the server of the current page wants to know.
+    pub fn sign_in(&self) -> Option<&SignIn> {
+        self.shown.sign_in.as_ref()
+    }
+
+    /// Tells the server who the user is, and loads the page again. It is told
+    /// so with every request, until the last page with the same cookies is gone.
+    pub fn sign_in_as(&mut self, name: &str, password: &str) {
+        if let Some(SignIn { url, .. }) = self.shown.sign_in.take() {
+            self.session.cookies.set_login(&url, name, password);
+            if self.history.is_empty() {
+                self.start(navigation_to(url), NavigationKind::New);
+            } else {
+                self.reload();
+            }
+        }
+    }
+
+    pub(super) fn note_challenge(&mut self, realm: Option<String>) {
+        let (Some(realm), Some(url)) = (realm, self.shown.url.clone()) else { return };
+        let is_again = self.session.cookies.login(&url).is_some();
+        self.session.cookies.forget_login(&url);
+        self.shown.sign_in = Some(SignIn { url, realm, is_again });
+    }
+
+    pub(super) fn add_download(&self, download: Download) {
+        lock(&self.tabs.asks.downloads).push(Ok(download));
+    }
+
+    pub(super) fn files_of_navigations(&self) -> Option<fn(&Response) -> bool> {
+        self.tabs.asks.saves_files.get().then_some(downloads::is_file as fn(&Response) -> bool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_say_what_for() {
+        let answer = |status, value: &str| {
+            let mut response = Response::found(Url::parse("https://a.example/").unwrap(), "", Vec::new());
+            (response.status, response.headers) = (status, vec![("WWW-Authenticate".into(), value.into())]);
+            realm(&response)
+        };
+        assert_eq!(
+            answer(401, "Basic realm=\"The \\ door\", charset=\"UTF-8\"").as_deref(),
+            Some("The \\ door")
+        );
+        assert_eq!(answer(401, "Digest realm=\"a\", basic Realm=b").as_deref(), Some("b"));
+        assert_eq!(answer(401, "Basic").as_deref(), Some(""));
+        assert_eq!(answer(401, "Bearer realm=\"x\""), None);
+        assert_eq!(answer(200, "Basic realm=\"x\""), None);
+    }
+}

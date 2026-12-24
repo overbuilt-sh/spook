@@ -23,6 +23,27 @@ fn is_xml(mime_type: &str) -> bool {
     matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
 }
 
+/// Whether something is shown, instead of saved as a file.
+pub fn is_shown(kind: &str) -> bool {
+    matches!(kind, "" | "text/html") || is_xml(kind) || is_shown_as_text(kind) || is_picture(kind)
+}
+
+fn is_picture(kind: &str) -> bool {
+    matches!(
+        kind,
+        "image/png"
+            | "image/apng"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+            | "image/avif"
+    )
+}
+
 /// The document that a response is shown as.
 pub fn read(response: &Response) -> Markup {
     let kind = response.mime_type();
@@ -34,16 +55,24 @@ pub fn read(response: &Response) -> Markup {
     let text = spook_encoding::decode(&response.body, encoding);
     let text = match kind.as_str() {
         "" | "text/html" => text,
-        kind if kind.starts_with("text/") || is_shown_as_text(kind) => {
+        kind if is_shown_as_text(kind) => {
             format!("<pre>\n{}</pre>", escape(&text))
         }
+        kind if is_picture(kind) => format!(
+            "<style>body{{margin:0;min-height:100vh;display:flex;background:#16161a}}\
+             img{{margin:auto;max-width:100%}}</style><img src=\"{}\">",
+            escape(response.url.as_str())
+        ),
         kind => format!("<p>Spook can’t show this kind of file yet ({}).", escape(kind)),
     };
     Markup { text, encoding, ..Markup::default() }
 }
 
 fn is_shown_as_text(kind: &str) -> bool {
-    kind == "application/json" || kind.ends_with("+json") || spook_net::is_javascript(kind)
+    kind.starts_with("text/")
+        || kind == "application/json"
+        || kind.ends_with("+json")
+        || spook_net::is_javascript(kind)
 }
 
 fn encoding_of(response: &Response) -> Encoding {

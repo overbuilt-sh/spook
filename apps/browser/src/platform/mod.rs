@@ -8,6 +8,8 @@ pub mod title_bar;
 
 use crate::commands::Command;
 use spook_engine::Key;
+use std::path::Path;
+use std::process;
 
 /// Waits for something that a system does in the background.
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -41,13 +43,43 @@ pub enum Request {
     Open(Vec<String>),
 }
 
+/// Has the system open a file with whatever is meant for it.
+pub fn open(path: &Path) -> std::io::Result<()> {
+    let program = match () {
+        () if cfg!(target_os = "macos") => "/usr/bin/open",
+        () if cfg!(windows) => "explorer",
+        () => "xdg-open",
+    };
+    run(process::Command::new(program).arg(path))
+}
+
+/// Shows a file in its directory.
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    if cfg!(target_os = "macos") {
+        return run(process::Command::new("/usr/bin/open").arg("-R").arg(path));
+    }
+    if cfg!(windows) {
+        return run(process::Command::new("explorer").arg("/select,").arg(path));
+    }
+    open(path.parent().unwrap_or(path))
+}
+
+/// Starts something, and waits for it elsewhere so that nothing is left of it.
+fn run(command: &mut process::Command) -> std::io::Result<()> {
+    let mut child = command.stdin(process::Stdio::null()).spawn()?;
+    // Whether it worked is up to the system to show.
+    std::thread::spawn(move || _ = child.wait());
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
-pub use macos::{listen, menu_bar, reduces_motion, set_up};
+pub use macos::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
 
 /// Other systems pass addresses as arguments, and have no menu bar.
 #[cfg(not(target_os = "macos"))]
 mod other {
     use super::Request;
+    use std::path::Path;
     use winit::event_loop::EventLoopBuilder;
 
     pub fn set_up<T>(_: &mut EventLoopBuilder<T>) {}
@@ -59,7 +91,19 @@ mod other {
     pub fn reduces_motion() -> bool {
         false
     }
+
+    /// Windows asks before it runs a file with this next to it, see
+    /// <https://learn.microsoft.com/openspecs/windows_protocols/ms-fscc/6e3f7352-d11c-4d76-8c39-2516a9df36e8>.
+    /// Linux has nothing like it, but files cannot be run right away there.
+    pub fn mark_as_foreign(path: &Path) -> std::io::Result<()> {
+        if cfg!(windows) {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{listen, menu_bar, reduces_motion, set_up};
+pub use other::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};

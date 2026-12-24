@@ -6,10 +6,15 @@
 //! stored data.
 
 use crate::frames::{Frames, Next};
-use spook_engine::{Context, Failure, Key, Modifiers, MouseCursor, Page, Picture, Region, Url, Visit, Wish};
+use spook_engine::{
+    ChosenFile, Context, Dialog, Download, Failure, FileRequest, Key, Modifiers, MouseCursor, Page, Picture,
+    Region, SignIn, Url, Visit, Wish,
+};
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -37,6 +42,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 const STACK: usize = 256 << 20;
 /// How many frames of a window can be under way.
 const FRAMES: usize = 2;
+/// How many files a page can save until the user does something with it again.
+const MAX_FILES: usize = 10;
 
 pub enum Order {
     /// Makes a page.
@@ -70,6 +77,14 @@ pub enum Order {
         pane: PaneId,
         cut: bool,
     },
+    /// The files that the user chose for what the page asked last.
+    Files(TabId, Vec<ChosenFile>),
+    /// Saves something as a file.
+    Download(TabId, Url),
+    /// The name and the password that the user has on a server.
+    SignIn(TabId, String, String),
+    /// Asks whether something is lost if the tab closes, see [`News::Objects`].
+    AskToClose(TabId),
     /// Memory of a frame that is not needed anymore.
     Return(PaneId, Vec<u8>),
     /// Something happened in the background.
@@ -77,6 +92,43 @@ pub enum Order {
     /// Writes everything to disk, and says where all tabs are.
     Save(Sender<()>),
     Quit,
+}
+
+impl Order {
+    /// Whether the user waits for this to happen. A script that waits for an
+    /// answer of the user does not get to be in the way then.
+    fn is_urgent(&self) -> bool {
+        !matches!(
+            self,
+            Self::Area(..)
+                | Self::Zooms(..)
+                | Self::Moved(..)
+                | Self::Left(_)
+                | Self::Released(..)
+                | Self::KeyReleased(..)
+                | Self::Return(..)
+                | Self::Wake(_)
+        )
+    }
+}
+
+/// A question of a script. Everything on the thread of the pages waits for the
+/// answer, and letting go of this is a no.
+pub struct Question {
+    pub id: u64,
+    pub dialog: Dialog,
+    pub url: Option<Url>,
+    /// Whether the page asked before, so the user may have enough of it.
+    pub can_block: bool,
+    pub(crate) answer: Sender<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes(String),
+    No,
+    /// No, and also to all others until the page is left.
+    Block,
 }
 
 /// The part of a window that shows a page.
@@ -120,6 +172,13 @@ pub enum News {
     /// The page wants its tab to be closed, or to be in front.
     Closes(TabId),
     Focuses(TabId),
+    Asks(TabId, Question),
+    /// A control of the page wants files.
+    WantsFiles(TabId, FileRequest),
+    /// A file to save, or why there is none.
+    Download(TabId, Result<Download, String>),
+    /// Whether the page wants to keep its tab open.
+    Objects(TabId, bool),
 }
 
 pub struct Frame {
@@ -141,6 +200,9 @@ pub struct State {
     pub failure: Option<Failure>,
     pub visits: Vec<Visit>,
     pub current: usize,
+    pub sign_in: Option<SignIn>,
+    /// Whether the page may not want to be closed.
+    pub may_object: bool,
 }
 
 impl State {
@@ -149,7 +211,7 @@ impl State {
     }
 }
 
-type Waker = Arc<dyn Fn() + Send + Sync>;
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The window's side.
 pub struct Pages {
@@ -158,6 +220,10 @@ pub struct Pages {
     thread: Option<JoinHandle<()>>,
     /// Whether anything will be there after a restart.
     pub keeps_data: bool,
+    /// Tells the window that something happened, from any thread.
+    pub wake: Waker,
+    /// What a script waits for, and in which tab.
+    asking: RefCell<Option<(TabId, Question)>>,
 }
 
 /// The languages and time zone that the system is set to.
@@ -175,6 +241,7 @@ impl Pages {
         let (outbox, news) = channel();
         let (ready, is_ready) = channel();
         let own = orders.clone();
+        let waker = wake.clone();
         let run = move || {
             let page = profile.map(|path| Page::with_profile(800.0, 600.0, &path));
             let mut first = match page {
@@ -203,12 +270,36 @@ impl Pages {
         };
         let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run)?;
         let keeps_data = is_ready.recv().unwrap_or(false);
-        Ok(Self { orders, news, thread: Some(thread), keeps_data })
+        let asking = RefCell::default();
+        Ok(Self { orders, news, thread: Some(thread), keeps_data, wake: waker, asking })
     }
 
     pub fn send(&self, order: Order) {
+        if order.is_urgent() {
+            self.asking.take();
+        }
         // This only fails once the thread is gone, and nobody is left to tell.
         let _ = self.orders.send(order);
+    }
+
+    /// Notes what a script waits for.
+    pub fn ask(&self, tab: TabId, question: Question) {
+        self.asking.replace(Some((tab, question)));
+    }
+
+    /// The question of a script in a tab.
+    pub fn asks(&self, tab: TabId) -> Option<Ref<'_, Question>> {
+        Ref::filter_map(self.asking.borrow(), |asking| {
+            asking.as_ref().filter(|(id, _)| *id == tab).map(|(_, question)| question)
+        })
+        .ok()
+    }
+
+    pub fn answer(&self, answer: Answer) {
+        if let Some((_, question)) = self.asking.take() {
+            // This only fails if the page is gone.
+            let _ = question.answer.send(answer);
+        }
     }
 
     pub fn next(&self) -> Option<News> {
@@ -267,6 +358,8 @@ struct Tab {
     /// When it last had its turn, and whether it wants another one.
     turn: Instant,
     is_waiting: bool,
+    /// Files that it saved since the user did something with it.
+    files: usize,
 }
 
 struct Pane {
@@ -290,7 +383,7 @@ struct Pane {
 impl Tab {
     fn new(page: Page, is_private: bool) -> Self {
         let turn = Instant::now();
-        Self { page, is_private, zoom: 1.0, told: None, is_touched: true, turn, is_waiting: false }
+        Self { page, is_private, zoom: 1.0, told: None, is_touched: true, turn, is_waiting: false, files: 0 }
     }
 }
 
@@ -432,6 +525,7 @@ impl Host {
             }
             Order::Left(pane) => self.leave(pane),
             Order::Pressed(pane, x, y, button, modifiers) => {
+                self.noticed(pane);
                 self.in_pane(pane, |page, zoom| page.mouse_pressed(x / zoom, y / zoom, button, modifiers));
             }
             Order::Released(pane, x, y, button, modifiers) => {
@@ -451,6 +545,7 @@ impl Host {
                 });
             }
             Order::KeyPressed(pane, key) => {
+                self.noticed(pane);
                 if self.in_pane(pane, |page, _| page.key_pressed(&key) && !scroll(page, &key)) != Some(false)
                 {
                     self.send(News::FreeKey(pane, key));
@@ -469,6 +564,20 @@ impl Host {
                 if let Some(text) = text.flatten() {
                     self.send(News::Copied(pane, text));
                 }
+            }
+            Order::Files(tab, files) => _ = self.with(tab, |tab| tab.page.give_files(files)),
+            Order::Download(tab, url) => {
+                self.with(tab, |tab| {
+                    tab.files = 0;
+                    tab.page.download(url);
+                });
+            }
+            Order::SignIn(tab, name, password) => {
+                self.with(tab, |tab| tab.page.sign_in_as(&name, &password));
+            }
+            Order::AskToClose(tab) => {
+                let objects = self.with(tab, |tab| tab.page.objects()).unwrap_or(false);
+                self.send(News::Objects(tab, objects));
             }
             Order::Return(pane, buffer) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -502,10 +611,7 @@ impl Host {
         } else {
             self.first.sibling()
         };
-        let own = self.own.clone();
-        // This only fails once the thread is gone.
-        page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
-        page.set_wants_icons(true);
+        self.links().prepare(&mut page, id);
         page.set_opens_tabs(true);
         page.set_shows_scrollbars(true);
         if let Some((visits, current)) = history {
@@ -514,27 +620,43 @@ impl Host {
         self.tabs.insert(id, Tab::new(page, is_private));
     }
 
+    fn links(&self) -> Links {
+        Links { own: self.own.clone(), outbox: self.outbox.clone(), wake: self.wake.clone() }
+    }
+
+    /// The user did something with the page in a pane.
+    fn noticed(&mut self, pane: PaneId) {
+        let tab = self.panes.get(&pane).and_then(|pane| pane.tab);
+        if let Some(tab) = tab.and_then(|tab| self.tabs.get_mut(&tab)) {
+            tab.files = 0;
+        }
+    }
+
     /// Opens the tabs that pages want, and tells what else they want.
     fn open_tabs(&mut self) -> Vec<News> {
         let mut news = Vec::new();
         let touched: Vec<TabId> =
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for opener in touched {
-            let own = self.own.clone();
+            let links = self.links();
             let found = self.with(opener, |tab| {
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
                 let open = |new| {
-                    let (mut page, id, own) = (tab.page.open(&new), next_id(), own.clone());
-                    // This only fails once the thread is gone.
-                    page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
-                    page.set_wants_icons(true);
+                    let (mut page, id) = (tab.page.open(&new), next_id());
+                    links.prepare(&mut page, id);
                     (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(page, tab.is_private) })
                 };
                 let opened: Vec<_> = wanted.into_iter().map(open).collect();
-                (opened, blocked, tab.page.wishes())
+                let request = tab.page.file_request();
+                let mut files = tab.page.downloads();
+                files.truncate(MAX_FILES.saturating_sub(tab.files));
+                tab.files += files.len();
+                (opened, blocked, tab.page.wishes(), request, files)
             });
-            let Some((opened, blocked, wishes)) = found else { continue };
+            let Some((opened, blocked, wishes, request, files)) = found else { continue };
+            news.extend(request.map(|request| News::WantsFiles(opener, request)));
+            news.extend(files.into_iter().map(|file| News::Download(opener, file)));
             for (tab, is_in_front, held) in opened {
                 self.tabs.insert(tab, held);
                 self.follow(Order::Wake(tab));
@@ -637,7 +759,7 @@ impl Host {
         for id in touched {
             let state = self.with(id, |tab| {
                 tab.is_touched = false;
-                state(&tab.page, tab.told.as_ref())
+                state(&mut tab.page, tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
@@ -706,6 +828,51 @@ impl Host {
     }
 }
 
+/// What a page needs to reach the rest of the browser.
+struct Links {
+    own: Sender<Order>,
+    outbox: Sender<News>,
+    wake: Waker,
+}
+
+impl Links {
+    fn prepare(&self, page: &mut Page, id: TabId) {
+        let own = self.own.clone();
+        // This only fails once the thread is gone.
+        page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
+        page.set_wants_icons(true);
+        page.set_saves_files(true);
+        let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
+        // Where the page was that asked last, how often, and whether the user
+        // has enough of it.
+        let asked = RefCell::new((None::<Url>, 0, false));
+        page.set_asker(Some(Rc::new(move |dialog, url| {
+            let mut asked = asked.borrow_mut();
+            if asked.0.as_ref() != url {
+                *asked = (url.cloned(), 0, false);
+            }
+            // Whoever wants to leave has to be asked by the browser.
+            if asked.2 && *dialog != Dialog::Leave {
+                return None;
+            }
+            let can_block = asked.1 > 0 && *dialog != Dialog::Leave;
+            asked.1 += 1;
+            let (sender, answer) = channel();
+            let question = Question::new(dialog.clone(), url.cloned(), can_block, sender);
+            outbox.send(News::Asks(id, question)).ok()?;
+            wake();
+            match answer.recv().ok()? {
+                Answer::Yes(text) => Some(text),
+                Answer::No => None,
+                Answer::Block => {
+                    asked.2 = true;
+                    None
+                }
+            }
+        })));
+    }
+}
+
 /// What settings for a site are kept by.
 pub fn site_key(url: &Url) -> &str {
     url.host_str().filter(|host| !host.is_empty()).unwrap_or(url.scheme())
@@ -720,7 +887,9 @@ fn replaces(next: &Order, order: &Order) -> bool {
 }
 
 /// What to tell about a page, or nothing if that did not change.
-fn state(page: &Page, told: Option<&State>) -> Option<State> {
+fn state(page: &mut Page, told: Option<&State>) -> Option<State> {
+    let may_object = page.may_object();
+    let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
     if let Some(told) = told
@@ -730,6 +899,8 @@ fn state(page: &Page, told: Option<&State>) -> Option<State> {
         && told.target.as_ref() == target
         && told.icon.as_ref() == page.icon()
         && told.failure.as_ref() == page.failure()
+        && told.sign_in.as_ref() == page.sign_in()
+        && told.may_object == may_object
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -744,6 +915,8 @@ fn state(page: &Page, told: Option<&State>) -> Option<State> {
         failure: page.failure().cloned(),
         visits,
         current,
+        sign_in: page.sign_in().cloned(),
+        may_object,
     })
 }
 

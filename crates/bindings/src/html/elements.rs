@@ -3,7 +3,7 @@
 
 use super::overlays::{self, popover};
 use super::trusted_types::{self, Kind};
-use super::{activation, custom_elements, factories, focus, forms, handlers, navigable};
+use super::{activation, custom_elements, factories, files, focus, forms, handlers, navigable};
 use crate::cssom::{declaration, sheets, view};
 use crate::dom::{collection, element, mutation, node, shadow, token_list};
 use crate::webidl::Member::{self, Attr, Const, Get, Method, Reflect, Static};
@@ -1523,7 +1523,7 @@ pub const INPUT: Interface = html(
         Reflect("dirName", "dirname", Str),
         DISABLED,
         FORM_OWNER,
-        Get("files", |_| Ok(Value::Null)),
+        Attr("files", files::files, files::set_files),
         Reflect("height", "height", ULong(0)),
         Attr(
             "indeterminate",
@@ -1575,7 +1575,16 @@ pub const INPUT: Interface = html(
         Method("stepUp", 0, |cx| forms::step(cx, 1.0)),
         Method("stepDown", 0, |cx| forms::step(cx, -1.0)),
         LABELS,
-        Method("showPicker", 0, |_| Ok(Value::Undefined)),
+        Method("showPicker", 0, |cx| {
+            let node = cx.this_node()?;
+            if element::with(cx, Element::input_type)? == "file" {
+                if !cx.window().user.is_active() {
+                    return cx.throw("NotAllowedError", "The user did nothing to ask for this");
+                }
+                files::choose(cx, node);
+            }
+            Ok(Value::Undefined)
+        }),
         Reflect("useMap", "usemap", Str),
     ],
 )

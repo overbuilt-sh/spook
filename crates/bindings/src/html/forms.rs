@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html>
 
-use super::{form_data, navigable, reflect};
+use super::{files, form_data, navigable, reflect};
 use crate::dom::collection;
 use crate::dom::text::{byte, length, replace};
 use crate::dom::{events, mutation};
@@ -573,7 +573,11 @@ fn step_base(element: &Element) -> f64 {
 
 pub fn input_value(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
-    let value = value(&cx.world.document.borrow(), node);
+    let is_file = cx.world.document.borrow().element(node).is_some_and(|e| e.input_type() == "file");
+    let value = match is_file {
+        true => files::fake_path(cx, node),
+        false => value(&cx.world.document.borrow(), node),
+    };
     cx.new_string(&value)
 }
 
@@ -582,7 +586,7 @@ pub fn set_input_value(cx: &mut Cx) -> JsResult {
     let kind = cx.world.document.borrow().element(node).map_or("text", Element::input_type);
     match access(kind) {
         Access::Value => set_value(cx, node, &text),
-        Access::File if text.is_empty() => {}
+        Access::File if text.is_empty() => files::set(cx, node, Vec::new()),
         Access::File => return cx.throw("InvalidStateError", "Scripts cannot choose files"),
         _ => mutation::set_attr(cx, node, "value", &text),
     }
@@ -1276,7 +1280,7 @@ fn flaws(cx: &mut Cx, node: NodeId) -> Vec<Flaw> {
                 group.iter().any(|n| is(*n, |e| e.attr("required").is_some()))
                     && !group.iter().any(|n| is(*n, Element::is_checked))
             }
-            "file" => is_required,
+            "file" => is_required && element.extra.as_ref().is_none_or(|extra| extra.files.is_empty()),
             "select" => is_required && text.is_empty(),
             "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button" | "output"
             | "fieldset" | "object" => false,

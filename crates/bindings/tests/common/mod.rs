@@ -185,6 +185,7 @@ impl Resources {
             referrer: request.referrer.clone(),
             times: Default::default(),
             space: Default::default(),
+            rest: None,
         }
     }
 }

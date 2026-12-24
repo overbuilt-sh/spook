@@ -2,8 +2,8 @@
 
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
-use crate::dom::range;
-use crate::embedder::{Embedder, Policies, Request, State};
+use crate::dom::{events, range};
+use crate::embedder::{Dialog, Embedder, Policies, Request, State};
 use crate::fetch;
 use crate::html::canvas;
 use crate::html::loads::Loads;
@@ -491,6 +491,46 @@ pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
     });
 }
 
+/// Shows a dialog, unless the window may not do that:
+/// <https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#cannot-show-simple-dialogs>
+fn ask(cx: &Cx, dialog: &Dialog) -> Option<String> {
+    let window = cx.window();
+    // Others in frames would look as if the page itself was asking.
+    let is_own = cx.world.open_windows().first().is_some_and(|top| top.origin == window.origin);
+    if is_own && window.sandbox.allows(Sandbox::MODALS) { cx.world.ask(dialog) } else { None }
+}
+
+/// Whether the user did something with a window that wants to know before it is
+/// left, so that it may have something to say.
+pub fn may_object(vm: &mut Vm, world: &Rc<World>) -> bool {
+    let cx = Cx::new(vm, world);
+    let listens = |window: &Rc<Window>| {
+        window.user.has_been_active()
+            && cx.listeners(window.this.into()).iter().any(|listener| *listener.kind == *"beforeunload")
+    };
+    world.open_windows().iter().any(listens)
+}
+
+/// Asks the windows of a page whether leaving it now loses something:
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#checking-if-unloading-is-canceled>
+pub fn objects(vm: &mut Vm, world: &Rc<World>) -> bool {
+    let mut any = false;
+    for window in world.open_windows() {
+        any |= world.task(vm, |cx| {
+            cx.in_realm(window.realm, |cx| {
+                let cancelable = [false, true, false];
+                let event = events::create(cx, "BeforeUnloadEvent", "beforeunload", cancelable, &[]);
+                let goes_on = events::dispatch_as(cx, window.this.into(), event, true);
+                let answer = cx.state_of::<events::Event>(event).map(|event| event.field("returnValue"));
+                let answer = answer.filter(|text| *text != Value::Null);
+                let has_text = answer.is_some_and(|text| cx.text(text).is_ok_and(|text| !text.is_empty()));
+                (!goes_on || has_text) && window.user.has_been_active()
+            })
+        });
+    }
+    any
+}
+
 /// `window.name` for elements:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object>
 struct Named;
@@ -755,14 +795,20 @@ pub const WINDOW: Interface = interface("Window")
         // Prompts and the window itself
         Method("alert", 0, |cx| {
             let text = cx.string_or(0, "")?;
-            cx.world.embedder.alert(&text);
+            ask(cx, &Dialog::Alert(text));
             Ok(Value::Undefined)
         }),
         Method("confirm", 0, |cx| {
             let text = cx.string_or(0, "")?;
-            Ok(cx.world.embedder.confirm(&text).into())
+            Ok(ask(cx, &Dialog::Confirm(text)).is_some().into())
         }),
-        Method("prompt", 0, |_| Ok(Value::Null)),
+        Method("prompt", 0, |cx| {
+            let (text, start) = (cx.string_or(0, "")?, cx.string_or(1, "")?);
+            match ask(cx, &Dialog::Prompt(text, start)) {
+                Some(answer) => cx.new_string(&answer),
+                None => Ok(Value::Null),
+            }
+        }),
         Method("print", 0, |_| Ok(Value::Undefined)),
         Method("open", 0, navigable::open),
         Method("close", 0, cross_origin::close),

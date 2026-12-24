@@ -29,13 +29,14 @@ mod world;
 pub use cssom::sheets::ScriptSheet;
 pub use cssom::view::union;
 pub use embedder::FontState;
-pub use embedder::NewTab;
 pub use embedder::{
     Alignment, BlobLoader, Credentials, Embedder, Loader, Mode, Navigation, Picture, PictureSource, Policies,
     Rect, Redirect, Request, Response, ResponseKind, Side, State, SvgLetter, credentials,
 };
+pub use embedder::{Dialog, NewTab};
 pub use html::canvas::SharedSurface;
-pub use html::markup::{Markup, escape, read as read_markup};
+pub use html::files::{ChosenFile, FileRequest, give as give_files};
+pub use html::markup::{Markup, escape, is_shown as is_shown_kind, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
@@ -45,7 +46,7 @@ pub use html::{input, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use webidl::Cx;
-pub use window::{Origin, open, shown, traversed};
+pub use window::{Origin, may_object, objects, open, shown, traversed};
 pub use world::World;
 
 use std::sync::LazyLock;
@@ -299,6 +300,7 @@ const MAIN: &[&Interface] = &[
     &cssom::geometry::MATRIX_READ_ONLY,
     &cssom::geometry::MATRIX,
     &cssom::view::RECT_LIST,
+    &html::files::FILE_LIST,
     &cssom::observers::RESIZE_OBSERVER,
     &cssom::observers::RESIZE_ENTRY,
     &cssom::observers::RESIZE_SIZE,

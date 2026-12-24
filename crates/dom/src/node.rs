@@ -159,6 +159,8 @@ pub struct Extra {
     /// once that was changed.
     pub checked: Option<bool>,
     pub indeterminate: bool,
+    /// The names of the files that were chosen.
+    pub files: Vec<String>,
     /// The value of `nonce`, once it differs from the attribute.
     pub nonce: Option<String>,
     /// How much larger a script made what is in an `<svg>`, and how far it

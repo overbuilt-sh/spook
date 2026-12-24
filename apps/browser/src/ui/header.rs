@@ -32,6 +32,9 @@ const STYLE: &str = "\
            border-radius:14px;background:var(--field);justify-content:center;padding:0 14px;cursor:text}\
     .field:hover{background:var(--field-hover);border-color:var(--field-hover)}\
     .field.focused{background:var(--pane);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}\
+    .right .track{position:absolute;left:6px;top:25px;width:18px;height:3px;border-radius:2px;\
+                  background:var(--down);overflow:hidden}\
+    .right .part{height:3px;background:var(--accent)}\
     .name{color:var(--text)}\
     .sign{margin-right:6px;color:var(--dim);flex:none}\
     .sign svg{width:12px;height:12px}\
@@ -56,6 +59,8 @@ pub struct Look<'a> {
     pub zoom: f32,
     /// Whether there is a bookmark for this page.
     pub is_kept: bool,
+    /// How far the downloads are, if there are any: from 0 to 1, or done.
+    pub downloads: Option<Option<f32>>,
 }
 
 pub fn html(look: &Look) -> String {
@@ -85,6 +90,16 @@ pub fn html(look: &Look) -> String {
         }
     }
     html += "</div><div class='row right'>";
+    if let Some(progress) = look.downloads {
+        button(&mut html, "downloads", icons::DOWNLOAD, true);
+        if let Some(part) = progress {
+            let _ = write!(
+                html,
+                "<div class=track><div class=part style='width:{:.0}px'></div></div>",
+                part * 18.0
+            );
+        }
+    }
     button(&mut html, "menu", icons::DOTS, true);
     html + "</div></div>"
 }

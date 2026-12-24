@@ -28,6 +28,8 @@ pub struct Tab {
     pub noted: Option<Url>,
     pub is_typed: bool,
     pub icon_name: Option<String>,
+    /// The user does not want to tell the server who they are.
+    pub refuses_sign_in: bool,
 }
 
 impl Tab {
@@ -46,6 +48,7 @@ impl Tab {
             noted: None,
             is_typed: false,
             icon_name: None,
+            refuses_sign_in: false,
         }
     }
 

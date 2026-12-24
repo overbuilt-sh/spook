@@ -26,6 +26,7 @@ impl Browser {
             Item::Line,
             Item::new("History", Command::Screen(Screen::History)),
             Item::new("Bookmarks", Command::Screen(Screen::Bookmarks)),
+            Item::new("Downloads", Command::Screen(Screen::Downloads)),
             Item::new(bar, Command::ToggleBookmarks),
             Item::Line,
             Item::new("Quit Spook", Command::Quit),
@@ -59,6 +60,7 @@ impl Browser {
         if let Some(link) = link {
             items.extend([
                 Item::new("Open Link in New Tab", Command::Open(link.clone(), false)),
+                Item::new("Download Link", Command::Download(link.clone())),
                 Item::new("Copy Link", Command::CopyText(link.into())),
                 Item::Line,
             ]);
@@ -66,6 +68,7 @@ impl Browser {
         if let Some(picture) = picture.filter(|url| url.scheme() != "data") {
             items.extend([
                 Item::new("Open Picture in New Tab", Command::Open(picture.clone(), false)),
+                Item::new("Download Picture", Command::Download(picture.clone())),
                 Item::new("Copy Address of Picture", Command::CopyText(picture.into())),
                 Item::Line,
             ]);

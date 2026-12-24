@@ -178,6 +178,15 @@ fn read(cx: &mut Cx, form: NodeId, submitter: Option<NodeId>) -> Entries {
                 let value = element.attr("value").unwrap_or("on").to_owned();
                 entries.push((name, Entry::Text(value)));
             }
+            "file" if element.extra.as_ref().is_some_and(|extra| !extra.files.is_empty()) => {
+                drop(document);
+                for file in super::files::of(cx, node) {
+                    if let Ok(file) = blob::object(cx, file) {
+                        cx.hold(&[file]);
+                        entries.push((name.clone(), Entry::File(file)));
+                    }
+                }
+            }
             "file" => {
                 drop(document);
                 let empty = Blob {

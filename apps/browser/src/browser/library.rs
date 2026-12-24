@@ -6,7 +6,7 @@ use crate::commands::Command;
 use crate::edit::Edit;
 use crate::history::{self, Seen};
 use crate::ui::menu::{Item, Menu};
-use crate::ui::{Html, Screen, library, start};
+use crate::ui::{Html, Screen, downloads, library, start};
 use spook_engine::Url;
 
 /// How many rows the history shows at first, and with each "Show more".
@@ -71,6 +71,9 @@ impl Browser {
                     offset: self.shared.offset(),
                 };
                 library::history(out, self.theme, &look);
+            }
+            Screen::Downloads => {
+                downloads::page(out, self.theme, &self.shared.downloads.borrow(), self.is_private);
             }
             Screen::Bookmarks => {
                 let words = history::words(&library.bookmarks_query);
@@ -237,7 +240,7 @@ impl Browser {
                 self.shared.settings.borrow_mut().knows_risks = true;
                 self.effects.push(Effect::SettingsChanged);
             }
-            _ => {}
+            command => self.run_downloads(command),
         }
     }
 }

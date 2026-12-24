@@ -16,9 +16,9 @@ use crate::timing::{Stage, measure};
 use crate::vector::{Instances, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_bindings::{
-    Alignment, BlobLoader, Embedder, FontState, Loader, Navigation, NewTab, Picture as PictureState,
-    PictureSource, Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas, SharedSurface, Side,
-    StorageArea, SvgLetter, Tab,
+    Alignment, BlobLoader, Dialog, Embedder, FileRequest, FontState, Loader, Navigation, NewTab,
+    Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response, ScriptSheet, SessionAreas,
+    SharedSurface, Side, StorageArea, SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -1308,8 +1308,31 @@ impl Embedder for View {
         self.signal.wake();
     }
 
-    fn alert(&self, message: &str) {
-        self.console("alert", message);
+    fn ask(&self, dialog: &Dialog) -> Option<String> {
+        let asker = self.tabs.asks.asker.borrow().clone();
+        match (asker, dialog) {
+            (Some(asker), _) => asker(dialog, self.url.borrow().as_ref()),
+            // Without a user, nobody minds.
+            (None, Dialog::Leave) => Some(String::new()),
+            (None, Dialog::Alert(message)) => {
+                self.console("alert", message);
+                None
+            }
+            (None, _) => None,
+        }
+    }
+
+    fn choose_files(&self, request: FileRequest) {
+        self.tabs.asks.files.replace(Some(request));
+        self.signal.wake();
+    }
+
+    fn download(&self, request: Request, name: Option<String>) -> bool {
+        let saves_files = self.tabs.asks.saves_files.get();
+        if saves_files {
+            self.tabs.asks.download(request, name, self.network.clone(), self.signal.clone());
+        }
+        saves_files
     }
 
     fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2]) {

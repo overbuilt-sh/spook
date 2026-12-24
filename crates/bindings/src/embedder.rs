@@ -1,5 +1,6 @@
 //! What the engine around the document provides.
 
+use crate::html::files::FileRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
 use crate::post::Post;
@@ -55,6 +56,17 @@ pub enum Navigation {
         replace: bool,
         state: Option<State>,
     },
+}
+
+/// What scripts can ask, while everything on the page waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Alert(String),
+    Confirm(String),
+    /// Asks for a text, and has one to start with.
+    Prompt(String, String),
+    /// Whether the user wants to leave although something may get lost.
+    Leave,
 }
 
 /// A tab that a page wants to open.
@@ -225,11 +237,18 @@ pub trait Embedder {
 
     fn open_tab(&self, _: NewTab) {}
 
-    /// Shows a message, and returns once the user dismissed it.
-    fn alert(&self, _message: &str) {}
+    /// Shows a dialog and waits for the user, who can say nothing but no with
+    /// `None`. What else there is to say depends on the dialog.
+    fn ask(&self, _: &Dialog) -> Option<String> {
+        None
+    }
 
-    /// Asks a question, which without anyone to answer is a no.
-    fn confirm(&self, _message: &str) -> bool {
+    /// Has the user choose files for a control.
+    fn choose_files(&self, _: FileRequest) {}
+
+    /// Saves something as a file, maybe with a name for it. Returns whether that
+    /// is possible.
+    fn download(&self, _: Request, _name: Option<String>) -> bool {
         false
     }
 

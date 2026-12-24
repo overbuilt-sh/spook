@@ -16,6 +16,10 @@ use objc2_foundation::{
 };
 use spook_engine::{Key, Modifiers};
 use std::cell::RefCell;
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 use winit::event_loop::EventLoopBuilder;
 use winit::platform::macos::EventLoopBuilderExtMacOS;
 
@@ -111,6 +115,32 @@ fn key(shortcut: Shortcut) -> Key {
 
 pub fn set_up<T>(builder: &mut EventLoopBuilder<T>) {
     builder.with_default_menu(false);
+}
+
+/// Has macOS check a file before it is opened for the first time, and ask the
+/// user, as it is from the internet.
+#[allow(unsafe_code)]
+pub fn mark_as_foreign(path: &Path) -> std::io::Result<()> {
+    unsafe extern "C" {
+        fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> c_int;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    // Flags, the time and the application, as other browsers write them.
+    let value = format!("0081;{now:08x};Spook;");
+    // SAFETY: This is how <sys/xattr.h> declares it. Both texts end with a
+    // zero, and the value is as long as it says.
+    let result = unsafe {
+        setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
+    };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Whether the user asked for less movement.

@@ -8,6 +8,7 @@ use crate::search;
 use crate::ui::suggestions::{Kind, Suggestion};
 use crate::ui::{FIELD_PADDING, Typed, header};
 use spook_engine::{Key, Modifiers, Url};
+use std::borrow::Cow;
 
 /// Most that are offered at once.
 const MOST: usize = 8;
@@ -22,10 +23,22 @@ pub enum Field {
     History,
     Bookmarks,
     BookmarkName,
+    /// The answer to a script.
+    Answer,
+    UserName,
+    Password,
 }
 
 impl Field {
-    const ALL: [Self; 4] = [Self::Address, Self::History, Self::Bookmarks, Self::BookmarkName];
+    const ALL: [Self; 7] = [
+        Self::Address,
+        Self::History,
+        Self::Bookmarks,
+        Self::BookmarkName,
+        Self::Answer,
+        Self::UserName,
+        Self::Password,
+    ];
 
     /// The id of its element.
     pub fn id(self) -> &'static str {
@@ -34,6 +47,9 @@ impl Field {
             Self::History => "history",
             Self::Bookmarks => "bookmarks",
             Self::BookmarkName => "bookmark-name",
+            Self::Answer => "answer",
+            Self::UserName => "user-name",
+            Self::Password => "password",
         }
     }
 
@@ -70,9 +86,15 @@ impl Typing {
         }
     }
 
+    /// A part of the text, as it is shown.
+    fn part(&self, range: std::ops::Range<usize>) -> Cow<'_, str> {
+        let text = &self.edit.text()[range];
+        if self.field == Field::Password { "•".repeat(text.chars().count()).into() } else { text.into() }
+    }
+
     /// The text up to a place, as it is shown.
-    fn shown(&self, at: usize) -> &str {
-        &self.edit.text()[..at]
+    fn shown(&self, at: usize) -> Cow<'_, str> {
+        self.part(0..at)
     }
 }
 
@@ -93,6 +115,9 @@ impl Browser {
             Field::Address => String::new(),
             Field::History => self.library.history_query.clone(),
             Field::Bookmarks => self.library.bookmarks_query.clone(),
+            Field::Answer => self.answer.clone(),
+            Field::UserName => self.login.0.clone(),
+            Field::Password => self.login.1.clone(),
             Field::BookmarkName => {
                 let bookmarks = self.shared.bookmarks.borrow();
                 self.editing.and_then(|id| bookmarks.get(id)).map(|one| one.title.clone()).unwrap_or_default()
@@ -121,8 +146,8 @@ impl Browser {
         let Some(field) = self.typing.as_ref().map(|typing| typing.field) else { return };
         let Some((_, room)) = self.text_area(field) else { return };
         let Some(typing) = &mut self.typing else { return };
-        let caret = self.shared.text_width(typing.shown(typing.edit.caret()));
-        let whole = self.shared.text_width(typing.shown(typing.edit.text().len()));
+        let caret = self.shared.text_width(&typing.shown(typing.edit.caret()));
+        let whole = self.shared.text_width(&typing.shown(typing.edit.text().len()));
         let scroll = typing.scroll.min(caret - 2.0).max(caret + 2.0 - room);
         typing.scroll = scroll.min((whole + 2.0 - room).max(0.0)).max(0.0);
     }
@@ -131,12 +156,11 @@ impl Browser {
     pub(super) fn typed(&self) -> Option<(Field, Typed)> {
         let typing = self.typing.as_ref()?;
         let (start, end) = typing.edit.selection();
-        let text = typing.edit.text();
         let typed = Typed {
-            before: text[..start].to_owned(),
-            selected: text[start..end].to_owned(),
-            after: text[end..].to_owned(),
-            caret: self.shared.text_width(typing.shown(typing.edit.caret())),
+            before: typing.part(0..start).into_owned(),
+            selected: typing.part(start..end).into_owned(),
+            after: typing.part(end..typing.edit.text().len()).into_owned(),
+            caret: self.shared.text_width(&typing.shown(typing.edit.caret())),
             scroll: typing.scroll,
         };
         Some((typing.field, typed))
@@ -150,6 +174,9 @@ impl Browser {
             Some(Field::Address) => self.suggest(completes),
             Some(Field::History) => self.library.history_query = text,
             Some(Field::Bookmarks) => self.library.bookmarks_query = text,
+            Some(Field::Answer) => self.answer = text,
+            Some(Field::UserName) => self.login.0 = text,
+            Some(Field::Password) => self.login.1 = text,
             Some(Field::BookmarkName) => {
                 if let Some(id) = self.editing {
                     self.shared.bookmarks.borrow_mut().change(id, Some(&text), None);
@@ -268,7 +295,7 @@ impl Browser {
                 self.tabs.active_mut().is_typed = kind == Kind::Address;
             }
             Field::BookmarkName => self.run(Command::Done),
-            Field::History | Field::Bookmarks => {}
+            Field::History | Field::Bookmarks | Field::Answer | Field::UserName | Field::Password => {}
         }
     }
 
@@ -281,10 +308,16 @@ impl Browser {
         let text = typing.edit.text();
         let places: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
         // Widths grow along with the text.
-        let width = |at: usize| self.shared.text_width(typing.shown(at));
+        let width = |at: usize| self.shared.text_width(&typing.shown(at));
         let after = places.partition_point(|at| width(*at) < x).min(places.len() - 1);
         let before = after.saturating_sub(1);
         if x - width(places[before]) < width(places[after]) - x { places[before] } else { places[after] }
+    }
+
+    /// Starts typing in another field of a form.
+    pub(super) fn focus_field(&mut self, field: Field) {
+        let text = self.value_of(field);
+        self.start_typing(field, &text);
     }
 
     pub(super) fn press_field(&mut self, field: Field, x: f32, count: u32, extends: bool) {
@@ -312,7 +345,7 @@ impl Browser {
 
     /// Does something with the text of a field, if there is one.
     pub(super) fn edit_field(&mut self, command: &Command) {
-        let Some(Typing { edit, .. }) = &mut self.typing else { return };
+        let Some(Typing { edit, field, .. }) = &mut self.typing else { return };
         match command {
             Command::Undo => edit.undo(),
             Command::Redo => edit.redo(),
@@ -321,7 +354,7 @@ impl Browser {
                 return self.keep_caret_in_view();
             }
             Command::Paste => return self.effects.push(super::Effect::Paste),
-            _ if !edit.has_selection() => return,
+            _ if !edit.has_selection() || *field == Field::Password => return,
             command => {
                 self.effects.push(super::Effect::Copy(edit.selected_text().to_owned()));
                 if *command != Command::Cut {

@@ -1,0 +1,240 @@
+//! What pages want from the user: dialogs, files, and names with passwords.
+
+use spook_engine::{ChosenFile, Dialog, FileRequest, Modifiers, Page, Url};
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::rc::Rc;
+
+/// Answers with a status line and headers, and a body, by path. Those below
+/// `/secret` want a password first.
+fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines = reader.by_ref().lines().map_while(Result::ok);
+            let lines: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let Some(path) = lines.first().and_then(|line| line.split(' ').nth(1)) else { continue };
+            // This is "me:right".
+            let is_known = lines.iter().any(|line| line.ends_with("Basic bWU6cmlnaHQ="));
+            let (head, body) = match routes.iter().find(|(route, ..)| *route == path) {
+                _ if path.starts_with("/secret") && !is_known => (
+                    "401 No\r\nWWW-Authenticate: Basic realm=\"The door\"\r\nContent-Type: text/html",
+                    "who?",
+                ),
+                Some((_, head, body)) => (*head, *body),
+                None => ("404 No\r\nContent-Type: text/html", "missing"),
+            };
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Url::parse(&format!("http://{address}/")).unwrap()
+}
+
+const HTML: &str = "200 OK\r\nContent-Type: text/html";
+
+type Asked = Rc<RefCell<Vec<Dialog>>>;
+
+/// A page whose user answers all dialogs the same.
+fn page(answer: Option<&'static str>) -> (Page, Asked) {
+    let asked = Asked::default();
+    let mut page = Page::new(300.0, 200.0);
+    let list = asked.clone();
+    page.set_asker(Some(Rc::new(move |dialog, _| {
+        list.borrow_mut().push(dialog.clone());
+        answer.map(str::to_owned)
+    })));
+    page.set_saves_files(true);
+    (page, asked)
+}
+
+fn text(page: &mut Page) -> String {
+    page.evaluate("document.body.textContent").unwrap()
+}
+
+#[test]
+fn scripts_ask_the_user() {
+    let (mut page, asked) = page(Some("Ann"));
+    page.load_html("<body>", None);
+    page.wait();
+    assert_eq!(page.evaluate("alert('Hi'); confirm('Sure?') + prompt('Name?', 'Bob')").unwrap(), "trueAnn");
+    let all = [Dialog::Alert("Hi".into()), Dialog::Confirm("Sure?".into())];
+    assert_eq!(asked.borrow()[..2], all);
+    assert_eq!(asked.borrow()[2], Dialog::Prompt("Name?".into(), "Bob".into()));
+    // Nobody hears those of others in frames.
+    page.load_html("<iframe srcdoc='<script>alert(1)</script>' sandbox=allow-scripts></iframe>", None);
+    page.wait();
+    assert_eq!(asked.borrow().len(), 3);
+}
+
+#[test]
+fn waiting_for_the_user_is_not_the_fault_of_a_script() {
+    let mut page = Page::new(300.0, 200.0);
+    page.set_asker(Some(Rc::new(|_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(5300));
+        None
+    })));
+    page.load_html("<body>", None);
+    page.wait();
+    let source = "alert(1); let sum = 0; for (let i = 0; i < 1e5; i++) sum += i; sum";
+    assert_eq!(page.evaluate(source).unwrap(), "4999950000");
+}
+
+const OBJECTS: &str = "<body style='height:200px'>first<script>
+    addEventListener('beforeunload', event => { if (window.dirty) event.preventDefault(); })</script>";
+
+#[test]
+fn pages_can_object_to_being_left_but_the_user_decides() {
+    let url = serve(&[("/", HTML, OBJECTS), ("/b", HTML, "second")]);
+    let (mut page, asked) = page(None);
+    page.navigate(url.clone());
+    page.wait();
+    page.evaluate("dirty = true").unwrap();
+    assert!(!page.may_object(), "the user did nothing here yet");
+    page.click(50.0, 50.0);
+    assert!(page.may_object() && page.objects());
+    page.navigate(url.join("b").unwrap());
+    page.wait();
+    assert_eq!(*asked.borrow(), [Dialog::Leave]);
+    assert_eq!(text(&mut page).lines().next(), Some("first"));
+    page.evaluate("dirty = false").unwrap();
+    page.navigate(url.join("b").unwrap());
+    page.wait();
+    assert_eq!(text(&mut page), "second");
+    assert_eq!(asked.borrow().len(), 1);
+}
+
+#[test]
+fn chosen_files_are_read_and_sent() {
+    const SOURCE: &str = "<body style=margin:0><form><input type=file name=f multiple accept='.TXT, image/*'
+        style='display:block;width:200px;height:40px'></form><script>
+        const input = document.querySelector('input'), log = [];
+        for (const kind of ['input', 'change']) input.addEventListener(kind, () => log.push(kind));</script>";
+    let (mut page, _) = page(None);
+    page.load_html(SOURCE, None);
+    page.wait();
+    assert_eq!(page.file_request(), None);
+    // Without the user, nothing asks.
+    page.evaluate("input.click()").unwrap();
+    assert_eq!(page.file_request(), None);
+    page.click(100.0, 20.0);
+    let FileRequest { accept, is_multiple, .. } = page.file_request().unwrap();
+    assert_eq!((accept, is_multiple), (vec![".txt".to_owned(), "image/*".to_owned()], true));
+    let file = |name: &str, text: &str| ChosenFile {
+        name: name.into(),
+        kind: "text/plain".into(),
+        bytes: text.into(),
+        modified: 5.0,
+    };
+    page.give_files(vec![file("a.txt", "one"), file("b.txt", "three")]);
+    page.evaluate(
+        "const files = input.files, data = new FormData(document.querySelector('form'));
+         (async () => document.title = [log, files.length, files[1].name, files.item(0).size,
+            await files[1].text(), files[0].lastModified, input.value, data.getAll('f').length,
+            input.files === files, [...files].length, files instanceof FileList].join('|'))()",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.title(), "input,change|2|b.txt|3|three|5|C:\\fakepath\\a.txt|2|true|2|true");
+    // It takes them once.
+    page.give_files(vec![file("c.txt", "")]);
+    assert_eq!(page.evaluate("input.files.length").unwrap(), "2");
+    assert_eq!(page.evaluate("input.value = ''; input.files.length").unwrap(), "0");
+}
+
+fn wait_for_download(page: &mut Page) -> spook_engine::Download {
+    let mut found = Vec::new();
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        found.extend(page.downloads());
+        !found.is_empty()
+    });
+    assert_eq!(found.len(), 1);
+    found.remove(0).unwrap()
+}
+
+#[test]
+fn files_are_saved_while_the_page_stays() {
+    const ATTACHED: &str =
+        "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=\"../a b.html\"";
+    const LINKS: &str =
+        "<body><a id=named href=own download=mine.txt>own</a><a id=blob download=x.txt>blob</a>
+        <script>blob.href = URL.createObjectURL(new Blob(['from a script']))</script>";
+    let url = serve(&[
+        ("/", HTML, LINKS),
+        ("/attached", ATTACHED, "<b>saved</b>"),
+        ("/archive.zip", "200 OK\r\nContent-Type: application/zip", "PK"),
+        ("/own", HTML, "own"),
+        ("/nothing", "204 None", ""),
+    ]);
+    let (mut page, _) = page(None);
+    page.navigate(url.clone());
+    page.wait();
+    let check = |page: &mut Page, name: &str, text: &str| {
+        let mut download = wait_for_download(page);
+        let mut got = String::new();
+        download.body.read_to_string(&mut got).unwrap();
+        assert_eq!(
+            (download.name.as_str(), download.size, got.as_str()),
+            (name, Some(text.len() as u64), text)
+        );
+        assert_eq!(page.url(), Some(&url));
+        assert!(!page.is_loading());
+    };
+    page.navigate(url.join("attached").unwrap());
+    check(&mut page, "a b.html", "<b>saved</b>");
+    page.navigate(url.join("archive.zip").unwrap());
+    check(&mut page, "archive.zip", "PK");
+    page.evaluate("named.click()").unwrap();
+    check(&mut page, "mine.txt", "own");
+    page.evaluate("blob.click()").unwrap();
+    check(&mut page, "x.txt", "from a script");
+    page.navigate(url.join("nothing").unwrap());
+    page.wait();
+    assert_eq!(page.url(), Some(&url));
+    page.download(url.join("missing").unwrap());
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.downloads().first().is_some_and(|download| download.is_err())
+    });
+}
+
+#[test]
+fn servers_can_ask_for_a_password() {
+    let url = serve(&[("/secret", HTML, "welcome"), ("/secret/b", HTML, "inside"), ("/", HTML, "open")]);
+    let (mut page, _) = page(None);
+    page.navigate(url.join("secret").unwrap());
+    page.wait();
+    let ask = page.sign_in().unwrap().clone();
+    assert_eq!((ask.realm.as_str(), ask.is_again), ("The door", false));
+    assert_eq!(text(&mut page), "who?");
+    page.sign_in_as("me", "wrong");
+    page.wait();
+    assert!(page.sign_in().unwrap().is_again);
+    page.sign_in_as("me", "right");
+    page.wait();
+    assert_eq!(text(&mut page), "welcome");
+    assert!(page.sign_in().is_none() && !page.can_go_back());
+    // Other pages of the server get it too, but not those in private.
+    let mut private = page.private_sibling();
+    private.navigate(url.join("secret/b").unwrap());
+    private.wait();
+    assert!(private.sign_in().is_some());
+    page.navigate(url.join("secret/b").unwrap());
+    page.wait();
+    assert_eq!(text(&mut page), "inside");
+}
+
+#[test]
+fn pictures_are_shown_on_their_own() {
+    let mut page = Page::new(100.0, 100.0);
+    page.mouse_pressed(1.0, 1.0, 0, Modifiers::default());
+    let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/browser/assets/spook.svg");
+    page.navigate(Url::from_file_path(std::fs::canonicalize(icon).unwrap()).unwrap());
+    page.wait();
+    assert!(page.failure().is_none() && !page.is_loading());
+}

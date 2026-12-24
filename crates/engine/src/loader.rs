@@ -1,7 +1,8 @@
 //! Loading a document, off the page's thread.
 
+use crate::downloads::Download;
 use crate::network::Network;
-use crate::page::Failure;
+use crate::page::{Failure, realm};
 use crate::sheets::{self, LoadedSheet};
 use spook_bindings::{Markup, escape, read_markup};
 use spook_dom::{Document, Element, NodeId};
@@ -24,6 +25,16 @@ pub struct Loaded {
     pub before: Vec<(Url, Vec<(String, String)>)>,
     /// Why this is an error instead of the document.
     pub failure: Option<Failure>,
+    /// What the server wants a name and a password for.
+    pub realm: Option<String>,
+}
+
+/// Where a navigation led.
+pub enum Found {
+    Page(Box<Loaded>),
+    File(Download),
+    /// The server has nothing to show, so the old page stays.
+    Nothing,
 }
 
 pub enum Content {
@@ -33,12 +44,17 @@ pub enum Content {
     Scripted(String),
 }
 
-pub fn load(request: &Request, network: Network) -> Loaded {
+pub fn load(request: &Request, network: Network) -> Found {
     let url = &request.url;
     if url.scheme() == "about" {
-        return parse(String::new(), Some(url.clone()), Encoding::Utf8, network);
+        return Found::Page(parse(String::new(), Some(url.clone()), Encoding::Utf8, network).into());
     }
-    match network.fetch(request) {
+    let loaded = match network.fetch(request) {
+        // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
+        Ok(response) if matches!(response.status, 204 | 205) => return Found::Nothing,
+        Ok(response) if request.is_file.is_some_and(|is_file| response.is_ok() && is_file(&response)) => {
+            return Found::File(Download::new(response, None));
+        }
         Ok(response) => {
             let Markup { text, content_type, encoding } = read_markup(&response);
             let network = network.with(Arc::new(response.policies()));
@@ -49,6 +65,7 @@ pub fn load(request: &Request, network: Network) -> Loaded {
             loaded.referrer = response.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
             loaded.before = response.before.clone();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
+            loaded.realm = realm(&response);
             loaded
         }
         Err(error) => {
@@ -62,7 +79,8 @@ pub fn load(request: &Request, network: Network) -> Loaded {
             let failure = Some(Failure::new(url.clone(), &error));
             Loaded { failure, ..parse(page, Some(url.clone()), Encoding::Utf8, network) }
         }
-    }
+    };
+    Found::Page(loaded.into())
 }
 
 const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 24px;\
@@ -109,6 +127,7 @@ fn parse_as(
         network,
         before,
         failure,
+        realm: None,
     }
 }
 

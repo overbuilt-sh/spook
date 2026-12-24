@@ -2,12 +2,13 @@
 //! <https://dom.spec.whatwg.org/#eventtarget-activation-behavior>
 
 use super::overlays::{command, popover};
-use super::{focus, forms, html_name, navigable};
+use super::{files, focus, forms, html_name, navigable};
 use crate::dom::{events, mutation};
-use crate::embedder::ReferrerPolicy;
+use crate::embedder::{ReferrerPolicy, Request};
 use crate::webidl::Cx;
 use spook_dom::NodeId;
 use spook_js::Value;
+use spook_net::policies::Sandbox;
 
 /// What a click changed before anyone was told, to take it back.
 pub enum Undo {
@@ -133,6 +134,7 @@ pub fn run(cx: &mut Cx, node: NodeId, event: Value) {
                 }
                 popover::activate(cx, node, clicked);
             }
+            "file" => files::choose(cx, node),
             "checkbox" | "radio" => {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {
@@ -192,11 +194,24 @@ pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
         let policy =
             if has("noreferrer") { ReferrerPolicy::NoReferrer } else { navigable::referrer_policy(cx, node) };
         let has_opener = !is_apart && (has("opener") || !target.eq_ignore_ascii_case("_blank"));
+        let download = mutation::attr(cx, node, "download");
         cx.in_realm(realm, |cx| {
             if let Some(is_in_front) = beside
                 && navigable::open_beside(cx, url.clone(), is_in_front, policy)
             {
                 return;
+            }
+            if let Some(name) = &download {
+                // What another site has is only a file if it says so.
+                let is_own = matches!(url.scheme(), "blob" | "data") || url.origin() == cx.window().origin;
+                let may = is_own && cx.window().sandbox.allows(Sandbox::DOWNLOADS);
+                let name = Some(name.clone()).filter(|name| !name.is_empty());
+                let mut request =
+                    Request::get(url.clone(), cx.world.info(cx.window().document.get()).client());
+                request.referrer_policy = policy;
+                if may && cx.world.embedder.download(request, name) {
+                    return;
+                }
             }
             if let Some((navigable, _)) = navigable::choose(cx, &target, has_opener, Some(&url)) {
                 navigable::navigate_with(cx, &navigable, url, false, policy);

@@ -1,5 +1,6 @@
 use super::*;
 use spook_engine::parse_address;
+use std::io::Read as _;
 use std::sync::Arc;
 
 const BAR: TitleBar = TitleBar { height: 46.0, inset: 90.0 };
@@ -509,6 +510,55 @@ fn pictures() {
     browser.navigate(Url::parse("https://does-not-exist.invalid/").unwrap());
     until(&mut browser, |browser| browser.tabs.active().state.failure.is_some());
     save(&mut browser, "failure", &usual);
+    let text = "<h1 style='font:700 32px system-ui'>A page</h1><p>With some text on it.";
+    let button = format!(
+        "<button {BUTTON} onclick='confirm(1); confirm(\"Do you want to delete “Summer 2026”? \
+        All 214 pictures in it are deleted as well.\"); prompt(\"What should it be called?\", \"Summer\")'>"
+    );
+    open_page(&mut browser, "asking.html", &format!("{text}{button}"));
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    browser.run(Command::Answer(true));
+    until(&mut browser, is_asked);
+    save(&mut browser, "confirm", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.run(Command::Answer(true));
+    until(&mut browser, |b| b.answer == "Summer");
+    save(&mut browser, "prompt", &usual);
+    browser.run(Command::Answer(true));
+    browser.navigate(locked_server());
+    until(&mut browser, is_asked);
+    save(&mut browser, "sign-in", &usual);
+    browser.run(Command::Answer(false));
+    let files = directory.join("downloads");
+    let mut downloads = browser.shared.downloads.borrow_mut();
+    let mut add = |name: &str, size: u64, body: Box<dyn std::io::Read + Send>| {
+        let url = Url::parse("https://files.example.org/x").unwrap();
+        let download = Download { url, name: name.into(), size: Some(size), body };
+        downloads.start(download, files.clone(), false, Arc::new(|| {}));
+    };
+    let body = |size: u64| Box::new(std::io::Read::take(std::io::repeat(1), size));
+    add("Report about ghosts 2026.pdf", 2_400_000, body(2_400_000));
+    add("holiday-pictures.zip", 48_000_000, body(1_000_000));
+    struct Slow;
+    impl std::io::Read for Slow {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_secs(60));
+            Ok(0)
+        }
+    }
+    let slow = std::io::Read::chain(std::io::repeat(1).take(31_000_000), Slow);
+    add("a-very-long-name-of-a-disk-image-that-does-not-fit-here-26.04.iso", 74_000_000, Box::new(slow));
+    drop(downloads);
+    std::thread::sleep(Duration::from_millis(500));
+    browser.shows_downloads = true;
+    save(&mut browser, "downloads", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    browser.warn_of_downloads();
+    browser.shows_downloads = false;
+    save(&mut browser, "quit", &usual);
+    browser.run(Command::Answer(false));
+    browser.run(Command::Screen(Screen::Downloads));
+    save(&mut browser, "all-downloads", &usual);
+    browser.shared.downloads.borrow().stop_all();
     for _ in 0..40 {
         browser.new_tab();
     }
@@ -577,7 +627,7 @@ fn links_open_tabs_and_have_a_menu() {
     click(&mut browser, 2);
     until(&mut browser, |browser| browser.menu.is_some());
     assert!(browser.link.as_ref().unwrap().path().ends_with("target.html"));
-    self::click(&mut browser, "item-1");
+    self::click(&mut browser, "item-2");
     assert!(matches!(&browser.effects[..], [Effect::Copy(link)] if link.ends_with("target.html")));
 }
 
@@ -592,4 +642,185 @@ fn pop_ups_wait_to_be_allowed() {
     click(&mut browser, "blocked");
     click(&mut browser, "item-0");
     until(&mut browser, |browser| browser.tabs.active().title() == "Ad");
+}
+
+/// Loads a page made up for a test, and has the user click on it.
+fn open_page(browser: &mut Browser, name: &str, html: &str) {
+    go(browser, &page(name, &format!("<title>{name}</title><body>{html}")), name);
+}
+
+fn click_page(browser: &mut Browser) {
+    let [x, y, ..] = browser.page_rect();
+    browser.mouse_moved(x + 30.0, y + 30.0, Modifiers::default());
+    browser.mouse_pressed(0, Modifiers::default());
+    browser.mouse_released(0, Modifiers::default());
+}
+
+fn is_asked(browser: &Browser) -> bool {
+    browser.sheet().is_some()
+}
+
+const BUTTON: &str = "style='position:absolute;left:0;top:0;width:200px;height:100px'";
+
+#[test]
+fn scripts_ask_and_the_user_answers() {
+    let mut browser = browser();
+    let script = "document.title = [prompt('Who?', 'me'), confirm('Sure?')].join()";
+    open_page(&mut browser, "ask.html", &format!("<button {BUTTON} onclick=\"{script}\">Go</button>"));
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    assert_eq!(typed(&browser), "me");
+    type_text(&mut browser, "Ann");
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |b| b.shared.pages.asks(b.tabs.active().id).is_some_and(|q| q.can_block));
+    // The page does not get clicks meanwhile, and a held key is no answer.
+    click_page(&mut browser);
+    browser.key_pressed(&Key { repeat: true, ..key("Enter") }, None);
+    assert!(is_asked(&browser));
+    choose(&mut browser, &Command::Answer(true));
+    until(&mut browser, |b| b.tabs.active().title() == "Ann,true");
+    assert!(!is_asked(&browser));
+}
+
+#[test]
+fn scripts_cannot_trap_the_user() {
+    let mut browser = browser();
+    open_page(
+        &mut browser,
+        "trap.html",
+        &format!(
+            "<button {BUTTON} onclick='for (let i = 0; i < 1e4; i++) alert(i); document.title = \"out\"'>"
+        ),
+    );
+    let trap = browser.tabs.active().id;
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    // Another tab is there right away.
+    browser.new_tab();
+    assert!(!is_asked(&browser));
+    open_page(&mut browser, "beside-trap.html", "fine");
+    until(&mut browser, |b| b.tabs.get(trap).unwrap().title() == "out");
+    // So is an end to it.
+    browser.select(trap);
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    browser.key_pressed(&key("Escape"), None);
+    until(&mut browser, is_asked);
+    choose(&mut browser, &Command::BlockDialogs);
+    browser.send(Order::Reload(trap));
+    until(&mut browser, |b| b.tabs.active().title() == "trap.html");
+    assert!(!is_asked(&browser));
+}
+
+const OBJECTS: &str =
+    "<script>onbeforeunload = () => window.dirty ? 1 : null; onclick = () => dirty = true</script>";
+
+#[test]
+fn pages_object_to_being_closed_once() {
+    let mut browser = browser();
+    open_page(&mut browser, "objects.html", OBJECTS);
+    let id = browser.tabs.active().id;
+    browser.new_tab();
+    browser.select(id);
+    // Nothing was entered.
+    click_page(&mut browser);
+    until(&mut browser, |b| b.tabs.active().state.may_object);
+    browser.new_tab();
+    browser.run(Command::CloseTab(Some(id)));
+    until(&mut browser, is_asked);
+    assert_eq!(browser.tabs.active().id, id);
+    choose(&mut browser, &Command::Answer(false));
+    assert!(browser.tabs.get(id).is_some() && !is_asked(&browser));
+    browser.run(Command::CloseWindow);
+    until(&mut browser, is_asked);
+    assert!(browser.effects.is_empty());
+    browser.key_pressed(&key("Enter"), None);
+    assert_eq!(browser.effects, [Effect::Close]);
+    // Who asks twice does not wait.
+    browser.run(Command::CloseTab(Some(id)));
+    browser.run(Command::CloseTab(Some(id)));
+    assert!(browser.tabs.get(id).is_none());
+}
+
+#[test]
+fn files_are_downloaded_and_shown() {
+    let directory = std::env::temp_dir().join(format!("spook-browser-downloads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut browser = browser();
+    browser.shared.settings.borrow_mut().downloads = Some(directory.clone());
+    let link = format!("<a {BUTTON} download='hello.txt' href='data:text/plain,Hello%20there'>get</a>");
+    open_page(&mut browser, "download.html", &link);
+    click_page(&mut browser);
+    until(&mut browser, |b| b.shared.downloads.borrow().list.len() == 1);
+    until(&mut browser, |b| b.shared.downloads.borrow().running() == 0);
+    let path = directory.join("hello.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello there");
+    #[cfg(target_os = "macos")]
+    {
+        let marks = std::process::Command::new("/usr/bin/xattr").arg(&path).output().unwrap();
+        assert!(String::from_utf8_lossy(&marks.stdout).contains("com.apple.quarantine"));
+    }
+    click(&mut browser, "downloads");
+    let id = browser.shared.downloads.borrow().list[0].id;
+    choose(&mut browser, &Command::OpenDownload(id));
+    assert_eq!(browser.effects.pop(), Some(Effect::OpenFile(path)));
+    click(&mut browser, "downloads");
+    assert!(!browser.shows_downloads);
+    browser.run(Command::Screen(Screen::Downloads));
+    choose(&mut browser, &Command::ClearDownloads);
+    assert!(browser.shared.downloads.borrow().list.is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A server that shows its page only to "me" with the password "right".
+fn locked_server() -> Url {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            let is_known = lines.take_while(|l| !l.is_empty()).any(|l| l.ends_with("Basic bWU6cmlnaHQ="));
+            let (status, body) = if is_known {
+                ("200 OK", "<title>inside</title>")
+            } else {
+                ("401 No", "<title>closed</title>")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"Door\"\r\nContent-Type: text/html\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+#[test]
+fn servers_get_a_name_and_a_password() {
+    let mut browser = browser();
+    browser.navigate(locked_server());
+    until(&mut browser, is_asked);
+    type_text(&mut browser, "me");
+    browser.key_pressed(&key("Tab"), None);
+    type_text(&mut browser, "wrong");
+    // It is neither shown nor copied.
+    let (_, shown) = browser.typed().unwrap();
+    assert_eq!(shown.before, "•••••");
+    browser.run(Command::SelectAll);
+    browser.run(Command::Copy);
+    assert!(browser.effects.is_empty());
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |b| b.tabs.active().state.sign_in.as_ref().is_some_and(|ask| ask.is_again));
+    type_text(&mut browser, "right");
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |b| b.tabs.active().title() == "inside");
+    assert!(!is_asked(&browser));
+    // Whoever does not want to say it sees what the server has for others.
+    browser.new_tab();
+    browser.navigate(locked_server());
+    until(&mut browser, is_asked);
+    browser.key_pressed(&key("Escape"), None);
+    assert!(!is_asked(&browser) && browser.shows_page());
 }

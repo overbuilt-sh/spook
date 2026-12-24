@@ -5,7 +5,7 @@ use crate::cssom::observers::Watchers;
 use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
-use crate::embedder::{BlobLoader, Embedder, Policies, Request, Response};
+use crate::embedder::{BlobLoader, Dialog, Embedder, Policies, Request, Response};
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
@@ -804,6 +804,14 @@ impl World {
     pub fn blob_loader(&self, origin: url::Origin) -> BlobLoader {
         let commons = self.commons.clone();
         Arc::new(move |request| open_blob(&commons, Some(&origin), request.clone()))
+    }
+
+    /// Asks the user something. The time does not count as the script's own.
+    pub fn ask(&self, dialog: &Dialog) -> Option<String> {
+        let start = Instant::now();
+        let answer = self.embedder.ask(dialog);
+        self.deadline.set(self.deadline.get().map(|deadline| deadline + start.elapsed()));
+        answer
     }
 
     /// Sends a request and waits for the answer. The time does not count as the

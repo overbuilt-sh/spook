@@ -1,6 +1,7 @@
 //! What the browser can be told to do, by its menus, controls and shortcuts.
 
 use crate::bookmarks::BookmarkId;
+use crate::downloads::DownloadId;
 use crate::pages::TabId;
 use crate::ui::Screen;
 use spook_engine::{Key, Url};
@@ -72,6 +73,19 @@ pub enum Command {
     /// Shows or hides the bar.
     ToggleBookmarks,
     KnowRisks,
+    /// Answers the question that is in front of the page.
+    Answer(bool),
+    /// Has the page ask nothing anymore.
+    BlockDialogs,
+    /// Saves what is at an address.
+    Download(Url),
+    /// Shows or hides the newest ones.
+    ToggleDownloads,
+    OpenDownload(DownloadId),
+    /// Shows it in its directory.
+    ShowDownload(DownloadId),
+    StopDownload(DownloadId),
+    ClearDownloads,
     /// Closes what is open over the page.
     Done,
     /// Opens the menu of the toolbar.
@@ -172,6 +186,7 @@ fn table() -> Vec<(Shortcut, Command)> {
             (Shortcut { control: true, ..primary("f") }, Command::FullScreen),
             (primary("m"), Command::Minimize),
             (primary("y"), Command::Screen(Screen::History)),
+            (Shortcut { alt: true, ..primary("l") }, Command::Screen(Screen::Downloads)),
             (Shortcut { alt: true, ..primary("b") }, Command::Screen(Screen::Bookmarks)),
         ]);
     } else {
@@ -181,6 +196,7 @@ fn table() -> Vec<(Shortcut, Command)> {
             (primary("pagedown"), Command::NextTab),
             (primary("pageup"), Command::PreviousTab),
             (primary("h"), Command::Screen(Screen::History)),
+            (primary("j"), Command::Screen(Screen::Downloads)),
             (shifted("o"), Command::Screen(Screen::Bookmarks)),
             (plain("f5"), Command::Reload),
             (plain("f6"), Command::EditAddress),

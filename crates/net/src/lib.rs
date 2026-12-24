@@ -6,7 +6,7 @@
 //!
 //! Reference: <https://fetch.spec.whatwg.org/>
 //!
-//! Not supported yet: caching, streaming.
+//! Not supported yet: caching, and streaming of anything but files.
 
 mod clear;
 mod cookies;
@@ -28,7 +28,7 @@ pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, regis
 pub use cors::is_simple;
 pub use file::kind_of;
 pub use http::trust_only;
-pub use message::{Credentials, Load, Mode, Redirect, Request, Response, ResponseKind, Times};
+pub use message::{Credentials, Load, Mode, Redirect, Request, Response, ResponseKind, Rest, Times};
 pub use policy::may_use;
 pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};

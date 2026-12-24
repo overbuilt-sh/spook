@@ -1,5 +1,6 @@
 //! Pages that open others, in the tabs of a browser.
 
+use super::asks::Asks;
 use super::{NavigationKind, Page};
 use crate::network::Signal;
 use spook_bindings::{Errand, NewTab, Post, Tab};
@@ -26,6 +27,7 @@ pub struct Tabs {
     new: RefCell<Vec<NewTab>>,
     /// Whether the host opens any.
     pub is_on: Cell<bool>,
+    pub asks: Asks,
 }
 
 impl Tabs {
@@ -119,11 +121,11 @@ impl Page {
             opened: RefCell::default(),
             new: RefCell::default(),
             is_on: Cell::default(),
+            asks: self.tabs.asks.inherit(),
         });
         let storage = self.storage.open(new.has_opener);
         let mut page = Self::for_tab(self.viewport, self.fonts.clone(), self.session.clone(), storage, tabs);
-        page.set_scale(self.scale);
-        page.signal.set_host(self.signal.host());
+        page.inherit(self);
         page.set_opens_tabs(true);
         page
     }

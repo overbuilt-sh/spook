@@ -4,7 +4,7 @@ use crate::clear::clear;
 use crate::metadata::{self, Distance};
 use crate::slots::{MAX as MOST_AT_ONCE, Slot};
 use crate::{
-    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, Times, cors,
+    Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, Rest, Times, cors,
     is_same_site, policy, read_bounded,
 };
 use spook_policy::Space;
@@ -308,9 +308,13 @@ fn send(
         builder = builder.header("Referer", referrer.as_str());
     }
     if let Some(access) = credentials {
+        let login = cookies.login(url);
         let cookies = cookies.get(url, access);
         if !cookies.is_empty() {
             builder = builder.header("Cookie", cookies.into_bytes());
+        }
+        if let Some(login) = login.filter(|_| !has("authorization")) {
+            builder = builder.header("Authorization", login);
         }
     }
     let invalid = |e: http::Error| Error::Network(e.to_string());
@@ -318,13 +322,16 @@ fn send(
     let _slot = Slot::take(url);
     let end = end + waiting.elapsed();
     let asked = Instant::now();
+    let can_be_file = request.is_file.is_some();
     let answer = match (&request.body, is_get) {
-        (Some(body), false) => ask(&agents, builder.body(body.as_slice()).map_err(invalid)?, is_get, end),
+        (Some(body), false) => {
+            ask(&agents, builder.body(body.as_slice()).map_err(invalid)?, is_get, can_be_file, end)
+        }
         // Without a body, these say that it is empty.
         (None, false) if matches!(request.method.as_str(), "POST" | "PUT") => {
-            ask(&agents, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, end)
+            ask(&agents, builder.body(&[] as &[u8]).map_err(invalid)?, is_get, can_be_file, end)
         }
-        _ => ask(&agents, builder.body(()).map_err(invalid)?, is_get, end),
+        _ => ask(&agents, builder.body(()).map_err(invalid)?, is_get, can_be_file, end),
     };
     let (space, answer) = answer.map_err(|error| match IS_ELSEWHERE.get() {
         true => Error::Blocked("a page from the internet may not reach into this network"),
@@ -348,19 +355,29 @@ fn send(
         cookies.strict.hear(url, value);
     }
     let is_empty = request.method == "HEAD" || matches!(parts.status.as_u16(), 101 | 204 | 205 | 304);
-    Ok(Response {
+    let mut response = Response {
         url: url.clone(),
         redirected: false,
         status: parts.status.as_u16(),
         status_text: parts.status.canonical_reason().unwrap_or("").to_owned(),
         headers,
-        body: if is_empty { Vec::new() } else { read_bounded(body.into_reader())? },
+        body: Vec::new(),
         kind: ResponseKind::Basic,
         referrer: None,
         times,
         before: Vec::new(),
         space,
-    })
+        rest: None,
+    };
+    if is_empty {
+        return Ok(response);
+    }
+    if response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response)) {
+        response.rest = Some(Rest::new(body.into_reader()));
+    } else {
+        response.body = read_bounded(body.into_reader())?;
+    }
+    Ok(response)
 }
 
 /// Looks for a server in some parts of the network, and says where it was.
@@ -368,11 +385,12 @@ fn ask<B: AsSendBody + Clone>(
     agents: &[(Space, &ureq::Agent)],
     message: http::Request<B>,
     is_get: bool,
+    can_be_file: bool,
     end: Instant,
 ) -> Result<(Space, http::Response<ureq::Body>), ureq::Error> {
     let mut last = Err(ureq::Error::HostNotFound);
     for (space, agent) in agents {
-        last = ask_here(agent, &message, is_get, end).map(|answer| (*space, answer));
+        last = ask_here(agent, &message, is_get, can_be_file, end).map(|answer| (*space, answer));
         if !IS_ELSEWHERE.get() {
             break;
         }
@@ -385,13 +403,26 @@ fn ask_here<B: AsSendBody + Clone>(
     agent: &ureq::Agent,
     message: &http::Request<B>,
     is_get: bool,
+    can_be_file: bool,
     end: Instant,
 ) -> Result<http::Response<ureq::Body>, ureq::Error> {
     let run = || {
         IS_NEW.set(false);
         IS_ELSEWHERE.set(false);
         let timeout = Some(end.saturating_duration_since(Instant::now()));
-        agent.run(agent.configure_request(message.clone()).timeout_global(timeout).build())
+        let config = agent.configure_request(message.clone());
+        // Files take as long as they take.
+        let config = if can_be_file {
+            config
+                .timeout_resolve(timeout)
+                .timeout_connect(timeout)
+                .timeout_send_request(timeout)
+                .timeout_send_body(timeout)
+                .timeout_recv_response(timeout)
+        } else {
+            config.timeout_global(timeout)
+        };
+        agent.run(config.build())
     };
     let mut answer = run();
     for _ in 0..MAX_RETRIES {
@@ -441,6 +472,57 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// Answers one request on this machine, and returns it.
+    fn server(answer: Vec<u8>) -> (Url, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/file", listener.local_addr().unwrap())).unwrap();
+        let run = move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            while !got.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                got.push(byte[0]);
+            }
+            // Whoever does not want all of it hangs up.
+            let _ = stream.write_all(&answer);
+            String::from_utf8(got).unwrap()
+        };
+        (url, std::thread::spawn(run))
+    }
+
+    #[test]
+    fn files_can_be_larger_than_other_answers() {
+        let size = crate::MAX_BODY as usize + 10;
+        let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+        answer.resize(answer.len() + size, 7);
+        let (url, server) = server(answer);
+        let request = Request { is_file: Some(|_| true), ..Request::get(url, None) };
+        let response = fetch(&request, &Cookies::default()).unwrap();
+        assert!(response.body.is_empty());
+        let mut body = response.rest.as_ref().unwrap().take().unwrap();
+        assert_eq!(std::io::copy(&mut body, &mut std::io::sink()).unwrap(), size as u64);
+        assert!(response.rest.unwrap().take().is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn logins_go_to_their_origin_only() {
+        let cookies = Cookies::default();
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let (url, first) = server(ok.to_vec());
+        cookies.set_login(&url, "Aladdin", "open sesame");
+        fetch(&Request::get(url.clone(), None), &cookies).unwrap();
+        let sent = first.join().unwrap().to_ascii_lowercase();
+        // From RFC 7617.
+        assert!(sent.contains("authorization: basic qwxhzgrpbjpvcgvuihnlc2ftzq=="), "{sent}");
+        let (other, second) = server(ok.to_vec());
+        fetch(&Request::get(other, None), &cookies).unwrap();
+        assert!(!second.join().unwrap().to_ascii_lowercase().contains("authorization"));
+        cookies.forget_login(&url);
+        assert!(cookies.login(&url).is_none());
+    }
 
     #[test]
     fn kept_connections_may_be_over() {

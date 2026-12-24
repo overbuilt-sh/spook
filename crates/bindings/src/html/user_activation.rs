@@ -27,6 +27,11 @@ impl User {
         self.last.get().is_some_and(|last| last.elapsed() < TRANSIENT) && !self.is_used_up.get()
     }
 
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#sticky-activation>
+    pub fn has_been_active(&self) -> bool {
+        self.last.get().is_some()
+    }
+
     /// <https://html.spec.whatwg.org/multipage/interaction.html#history-action-activation>
     pub fn has_unused(&self) -> bool {
         self.last.get() != self.used.get()
@@ -68,7 +73,7 @@ pub fn use_up_history(cx: &Cx) {
 }
 
 pub const USER_ACTIVATION: Interface = interface("UserActivation").members(&[
-    Get("hasBeenActive", |cx| Ok(cx.window().user.last.get().is_some().into())),
+    Get("hasBeenActive", |cx| Ok(cx.window().user.has_been_active().into())),
     Get("isActive", |cx| Ok(cx.window().user.is_active().into())),
 ]);
 

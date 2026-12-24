@@ -1,0 +1,337 @@
+//! Questions that the user has to answer before the page goes on, or goes away.
+
+use super::{Browser, Effect, Field, Typing};
+use crate::commands::Command;
+use crate::edit::Edit;
+use crate::pages::{Answer, Order, Question, TabId, next_id};
+use crate::tabs::name_of;
+use crate::ui::{Html, sheet};
+use spook_engine::{Dialog, Key, Url, is_local};
+use std::time::{Duration, Instant};
+
+/// How long pages have to object to being closed. One that is stuck does not
+/// get to keep its window open.
+const PATIENCE: Duration = Duration::from_millis(1500);
+
+/// What the user wants to close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Tabs(Vec<TabId>),
+    Window,
+    Quit,
+}
+
+/// Something that closes once all pages in it had a chance to object.
+pub struct Closing {
+    what: Exit,
+    waiting: Vec<TabId>,
+    objecting: Vec<TabId>,
+    until: Instant,
+}
+
+/// The kinds of questions, the most important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sheet {
+    Close,
+    Script,
+    SignIn,
+}
+
+impl Browser {
+    /// The question that is in front of the active tab.
+    pub(super) fn sheet(&self) -> Option<Sheet> {
+        let tab = self.tabs.active();
+        if self.closing.as_ref().is_some_and(|closing| closing.waiting.is_empty()) {
+            Some(Sheet::Close)
+        } else if self.shared.pages.asks(tab.id).is_some() {
+            Some(Sheet::Script)
+        } else if tab.state.sign_in.is_some() && !tab.refuses_sign_in && self.shows_page() {
+            Some(Sheet::SignIn)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn sheet_html(&self, out: &mut Html, sheet: Sheet) {
+        let tab = self.tabs.active();
+        match sheet {
+            Sheet::Close => {
+                let Some(closing) = &self.closing else { return };
+                let running = self.shared.downloads.borrow().running();
+                let text = match closing.objecting.len() {
+                    0 if running == 1 => "A download is not finished. It will be lost.".to_owned(),
+                    0 => format!("{running} downloads are not finished. They will be lost."),
+                    1 => "What you entered on the page may not be saved.".to_owned(),
+                    count => format!("What you entered on {count} pages may not be saved."),
+                };
+                let (title, yes) = match &closing.what {
+                    Exit::Tabs(tabs) if tabs.len() == 1 => ("Close this tab?", "Close"),
+                    Exit::Tabs(_) => ("Close these tabs?", "Close"),
+                    Exit::Window => ("Close this window?", "Close"),
+                    Exit::Quit => ("Quit Spook?", "Quit"),
+                };
+                let look = sheet::Look {
+                    title: title.into(),
+                    text: &text,
+                    no: Some("Keep open"),
+                    yes,
+                    ..Default::default()
+                };
+                sheet::html(out, self.theme, &look);
+            }
+            Sheet::Script => {
+                let Some(question) = self.shared.pages.asks(tab.id) else { return };
+                let title = format!("{} says", question.url.as_ref().map_or("This page", name_of));
+                let look = sheet::Look { title, yes: "OK", ..Default::default() };
+                let look = match &question.dialog {
+                    Dialog::Alert(text) => sheet::Look { text, ..look },
+                    Dialog::Confirm(text) => sheet::Look { text, no: Some("Cancel"), ..look },
+                    Dialog::Prompt(text, _) => sheet::Look {
+                        text,
+                        no: Some("Cancel"),
+                        fields: vec![(Field::Answer, self.answer.clone(), "")],
+                        ..look
+                    },
+                    Dialog::Leave => sheet::Look {
+                        title: "Leave this page?".into(),
+                        text: "What you entered may not be saved.",
+                        no: Some("Stay"),
+                        yes: "Leave",
+                        ..look
+                    },
+                };
+                let other = question.can_block.then_some(("Stop asking", Command::BlockDialogs));
+                sheet::html(out, self.theme, &sheet::Look { other, ..look });
+            }
+            Sheet::SignIn => {
+                let Some(ask) = &tab.state.sign_in else { return };
+                let is_open = ask.url.scheme() != "https" && !is_local(&ask.url);
+                let warning = match () {
+                    () if ask.is_again => "That was not right. Please try again.",
+                    () if is_open => "This connection is not secure. Others can read what you send.",
+                    () => "",
+                };
+                let text = if ask.realm.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("The site says: “{}”", ask.realm.trim())
+                };
+                let (name, password) = &self.login;
+                let look = sheet::Look {
+                    title: format!("Sign in to {}", place(&ask.url)),
+                    text: &text,
+                    warning,
+                    fields: vec![
+                        (Field::UserName, name.clone(), "Name"),
+                        (Field::Password, "•".repeat(password.chars().count()), "Password"),
+                    ],
+                    no: Some("Cancel"),
+                    yes: "Sign in",
+                    ..Default::default()
+                };
+                sheet::html(out, self.theme, &look);
+            }
+        }
+    }
+
+    /// Takes in a question of a script, for which its page waits. It is a no if
+    /// nobody could see it.
+    pub(super) fn take_question(&mut self, id: TabId, question: Question) {
+        if self.tabs.active().id != id || !self.shows_page() || self.closing.is_some() {
+            return;
+        }
+        self.menu = None;
+        self.is_stale = true;
+        if let Dialog::Prompt(_, start) = &question.dialog {
+            self.answer.clone_from(start);
+            if self.typing.is_none() {
+                self.typing = Some(Typing::new(Field::Answer, Edit::selected(start)));
+            }
+        }
+        self.shared.pages.ask(id, question);
+    }
+
+    /// Has the user sign in where the active tab is, if it wants that.
+    pub(super) fn start_sign_in(&mut self) {
+        if self.sheet() == Some(Sheet::SignIn) {
+            self.login.1.clear();
+            if self.typing.is_none() {
+                let field = if self.login.0.is_empty() { Field::UserName } else { Field::Password };
+                self.typing = Some(Typing::new(field, Edit::default()));
+            }
+        }
+    }
+
+    /// A key while there is a question, and no other field has the focus.
+    pub(super) fn sheet_key(&mut self, key: &Key, text: Option<&str>, command: Option<Command>) {
+        let fields = match self.sheet() {
+            Some(Sheet::SignIn) => &[Field::UserName, Field::Password][..],
+            Some(Sheet::Script) if self.is_prompt() => &[Field::Answer][..],
+            _ => &[],
+        };
+        match key.key.as_str() {
+            // Whoever holds a key down did not read this yet.
+            "Enter" | "Escape" if key.repeat => {}
+            "Enter" if self.sheet() == Some(Sheet::SignIn) && self.login.1.is_empty() => {
+                self.focus_field(Field::Password);
+            }
+            "Enter" => self.run(Command::Answer(true)),
+            "Escape" => self.run(Command::Answer(false)),
+            "Tab" if !fields.is_empty() => {
+                let now =
+                    self.typing.as_ref().and_then(|t| fields.iter().position(|field| *field == t.field));
+                self.focus_field(fields[now.map_or(0, |at| (at + 1) % fields.len())]);
+            }
+            _ if self.typing.is_some() => self.key_typed(key, text, command),
+            _ => {}
+        }
+    }
+
+    fn is_prompt(&self) -> bool {
+        let question = self.shared.pages.asks(self.tabs.active().id);
+        question.is_some_and(|question| matches!(question.dialog, Dialog::Prompt(..)))
+    }
+
+    /// Whether what is typed belongs to the question.
+    pub(super) fn is_typing_elsewhere(&self) -> bool {
+        let field = self.typing.as_ref().map(|typing| typing.field);
+        field.is_some_and(|field| !matches!(field, Field::Answer | Field::UserName | Field::Password))
+    }
+
+    pub(super) fn answer(&mut self, is_yes: bool) {
+        self.is_stale = true;
+        let sheet = self.sheet();
+        if !self.is_typing_elsewhere() {
+            self.typing = None;
+        }
+        let id = self.tabs.active().id;
+        match sheet {
+            Some(Sheet::Close) => match self.closing.take() {
+                Some(closing) if is_yes => {
+                    if closing.what == Exit::Quit && closing.objecting.is_empty() {
+                        self.shared.may_lose_downloads.set(true);
+                    }
+                    self.exit(closing.what);
+                }
+                _ => self.shared.may_quit.borrow_mut().clear(),
+            },
+            Some(Sheet::Script) => {
+                let answer = std::mem::take(&mut self.answer);
+                self.shared.pages.answer(if is_yes { Answer::Yes(answer) } else { Answer::No });
+            }
+            Some(Sheet::SignIn) if is_yes => {
+                let (name, password) = (self.login.0.clone(), std::mem::take(&mut self.login.1));
+                self.shared.pages.send(Order::SignIn(id, name, password));
+                self.tabs.active_mut().state.sign_in = None;
+            }
+            Some(Sheet::SignIn) => {
+                self.tabs.active_mut().refuses_sign_in = true;
+                self.login = Default::default();
+            }
+            None => {}
+        }
+    }
+
+    // Closing.
+
+    /// Closes something, unless a page in it objects and the user wants to
+    /// keep it then. Who asks twice does not want to wait.
+    pub fn close_all(&mut self, what: Exit) {
+        let is_again = self.closing.take().is_some_and(|closing| closing.what == what);
+        let may_object = |id: &TabId| {
+            self.tabs.get(*id).is_some_and(|tab| tab.state.may_object && !tab.is_broken && tab.is_loaded)
+        };
+        let ids = match &what {
+            Exit::Tabs(ids) => ids.clone(),
+            _ => self.tabs.iter().map(|tab| tab.id).collect(),
+        };
+        let waiting: Vec<TabId> = ids.into_iter().filter(may_object).collect();
+        if is_again || waiting.is_empty() {
+            return self.exit(what);
+        }
+        waiting.iter().for_each(|id| self.shared.pages.send(Order::AskToClose(*id)));
+        let until = Instant::now() + PATIENCE;
+        self.closing = Some(Closing { what, waiting, objecting: Vec::new(), until });
+    }
+
+    /// Has the user decide whether to quit although files are not complete.
+    pub fn warn_of_downloads(&mut self) {
+        let (waiting, objecting, until) = (Vec::new(), Vec::new(), Instant::now());
+        self.closing = Some(Closing { what: Exit::Quit, waiting, objecting, until });
+        self.is_stale = true;
+    }
+
+    pub(super) fn take_objection(&mut self, id: TabId, objects: bool) {
+        let Some(closing) = &mut self.closing else { return };
+        if closing.waiting.contains(&id) {
+            closing.waiting.retain(|waiting| *waiting != id);
+            if objects {
+                closing.objecting.push(id);
+            }
+            self.go_on_closing();
+        }
+    }
+
+    /// Gives up on pages that do not answer.
+    pub(super) fn check_closing(&mut self) {
+        if let Some(closing) =
+            self.closing.as_mut().filter(|c| !c.waiting.is_empty() && c.until <= Instant::now())
+        {
+            closing.waiting.clear();
+            self.go_on_closing();
+        }
+    }
+
+    pub(super) fn closing_until(&self) -> Option<Instant> {
+        self.closing.as_ref().filter(|closing| !closing.waiting.is_empty()).map(|closing| closing.until)
+    }
+
+    fn go_on_closing(&mut self) {
+        self.is_stale = true;
+        let Some(closing) = self.closing.take_if(|closing| closing.waiting.is_empty()) else { return };
+        match closing.objecting.first().copied() {
+            None => self.exit(closing.what),
+            Some(first) => {
+                // The user should see what this is about.
+                if self.tabs.active().id != first {
+                    self.select(first);
+                }
+                self.typing = None;
+                self.closing = Some(closing);
+            }
+        }
+    }
+
+    fn exit(&mut self, what: Exit) {
+        match what {
+            Exit::Tabs(ids) => ids.into_iter().for_each(|id| self.close_tab_now(id)),
+            Exit::Window => self.effects.push(Effect::Close),
+            Exit::Quit => {
+                self.shared.may_quit.borrow_mut().push(self.id);
+                self.effects.push(Effect::Quit);
+            }
+        }
+    }
+
+    /// For the picture of a question that another window may have answered.
+    pub(super) fn question_id(&self) -> Option<u64> {
+        self.shared.pages.asks(self.tabs.active().id).map(|question| question.id)
+    }
+}
+
+impl Question {
+    pub fn new(
+        dialog: Dialog,
+        url: Option<Url>,
+        can_block: bool,
+        answer: std::sync::mpsc::Sender<Answer>,
+    ) -> Self {
+        Self { id: next_id(), dialog, url, can_block, answer }
+    }
+}
+
+/// The host and the port, which say who gets a password.
+fn place(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    url.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+}
