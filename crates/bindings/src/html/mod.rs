@@ -46,6 +46,7 @@ pub mod reporting;
 pub mod script;
 pub mod speculation;
 pub mod storage;
+pub mod storage_access;
 pub mod storage_manager;
 pub mod structured_clone;
 pub mod tabs;

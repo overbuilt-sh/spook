@@ -5,7 +5,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sandbox(u16);
 
-const WORDS: [&str; 13] = [
+const WORDS: [&str; 14] = [
     "allow-scripts",
     "allow-same-origin",
     "allow-forms",
@@ -19,6 +19,7 @@ const WORDS: [&str; 13] = [
     "allow-orientation-lock",
     "allow-pointer-lock",
     "allow-presentation",
+    "allow-storage-access-by-user-activation",
 ];
 
 impl Sandbox {
@@ -35,6 +36,7 @@ impl Sandbox {
     pub const TOP_NAVIGATION_TO_CUSTOM: Self = Self(1 << 7);
     pub const MODALS: Self = Self(1 << 8);
     pub const DOWNLOADS: Self = Self(1 << 9);
+    pub const STORAGE_ACCESS: Self = Self(1 << 13);
 
     /// No sandbox.
     pub const OPEN: Self = Self(u16::MAX);

@@ -17,7 +17,9 @@ pub fn site_of(origin: &Origin) -> Option<String> {
     let host = match host {
         Host::Domain(name) => {
             let name = name.to_ascii_lowercase();
-            psl::domain_str(&name).unwrap_or(&name).to_owned()
+            let own = psl::domain_str(&name).unwrap_or(&name);
+            // With a dot at the end, it is another name for the same.
+            if name.ends_with('.') { format!("{}.", own.trim_end_matches('.')) } else { own.to_owned() }
         }
         address => address.to_string(),
     };
@@ -98,6 +100,7 @@ mod tests {
         assert!(is_same_site(&url("https://a.example.co.uk/"), &url("wss://b.example.co.uk:8443/")));
         assert!(!is_same_site(&url("https://a.co.uk/"), &url("https://b.co.uk/")));
         assert!(!is_same_site(&url("https://example.org/"), &url("http://example.org/")));
+        assert!(!is_same_site(&url("https://a.org./"), &url("https://a.org/")));
         assert!(!is_same_site(&url("data:,"), &url("data:,")));
         let page = Place::top(&url("https://a.org/"));
         let other = page.inside(&url("https://b.org/"));

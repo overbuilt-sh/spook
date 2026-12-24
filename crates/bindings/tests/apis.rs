@@ -327,3 +327,24 @@ fn track_elements_have_tracks() {
         "1 true captions en English disabled null\n0 undefined\ncaptions subtitles chapters"
     );
 }
+
+#[test]
+fn documents_can_ask_for_their_cookies() {
+    let source = "document.hasStorageAccess().then(has => {
+            console.log(has);
+            return document.requestStorageAccess();
+        }).then(given => {
+            console.log(given);
+            return navigator.permissions.query({ name: 'storage-access' });
+        }).then(({ state }) => {
+            console.log(state);
+            return document.requestStorageAccess({ all: true });
+        }).catch(error => {
+            console.log(error.name);
+            return document.implementation.createHTMLDocument('').hasStorageAccess();
+        }).catch(error => console.log(error.name));";
+    assert_eq!(
+        Page::new("", &[]).run(source),
+        "true\nundefined\ngranted\nNotAllowedError\nInvalidStateError"
+    );
+}

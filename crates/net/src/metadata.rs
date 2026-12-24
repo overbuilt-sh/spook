@@ -1,7 +1,7 @@
 //! What servers are told about why something is asked for:
 //! <https://w3c.github.io/webappsec-fetch-metadata/>
 
-use crate::{Mode, Request, is_same_site};
+use crate::{Credentials, Mode, Request, is_same_site};
 use serde::{Deserialize, Serialize};
 use spook_policy::{Destination, is_trustworthy};
 use url::Url;
@@ -52,12 +52,19 @@ pub fn headers(
     if request.mode == Mode::Navigate && (request.is_by_user || request.client.is_none()) {
         headers.push(("Sec-Fetch-User", "?1"));
     }
+    // Nobody has to ask for the cookies that other sites may have.
+    // <https://privacycg.github.io/storage-access-headers/>
+    let is_foreign = request.place.as_ref().is_some_and(|place| !place.is_same_site(&request.url));
+    if request.credentials == Credentials::Include && is_foreign {
+        headers.push(("Sec-Fetch-Storage-Access", "active"));
+    }
     headers
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Place;
 
     #[test]
     fn servers_know_who_asks() {
@@ -71,6 +78,12 @@ mod tests {
         let expected =
             [("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Site", "same-site")];
         assert_eq!(headers(&request, "cors", Distance::SameSite), expected);
+        request.credentials = Credentials::Include;
+        request.place = Some(Place::top(&page));
+        assert_eq!(headers(&request, "cors", Distance::SameSite), expected);
+        request.place = Some(Place::top(&url("https://b.org/")));
+        let to_others = headers(&request, "cors", Distance::CrossSite);
+        assert!(to_others.contains(&("Sec-Fetch-Storage-Access", "active")));
         request.client = None;
         request.mode = Mode::Navigate;
         let headers_of_user = headers(&request, "navigate", Distance::default());

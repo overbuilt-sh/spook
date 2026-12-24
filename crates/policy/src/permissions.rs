@@ -8,11 +8,12 @@ use url::{Origin, Url};
 
 /// What policies decide about, out of what Spook can do, and whether documents
 /// of other origins may do it unless something says otherwise.
-const FEATURES: [(&str, bool); 4] = [
+const FEATURES: [(&str, bool); 5] = [
     ("cross-origin-isolated", false),
     ("sync-xhr", true),
     ("clipboard-read", false),
     ("clipboard-write", false),
+    ("storage-access", true),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ impl Feature {
     pub const SYNC_XHR: Self = Self(1);
     pub const CLIPBOARD_READ: Self = Self(2);
     pub const CLIPBOARD_WRITE: Self = Self(3);
+    pub const STORAGE_ACCESS: Self = Self(4);
 
     pub fn all() -> impl Iterator<Item = Self> {
         (0..FEATURES.len()).map(Self)
