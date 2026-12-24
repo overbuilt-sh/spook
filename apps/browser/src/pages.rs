@@ -761,7 +761,9 @@ impl Host {
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
             Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
             Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
-            Order::RelativeMotion(tab, delta, modifiers) => _ = self.with(tab, |tab| tab.page.relative_motion(delta, modifiers)),
+            Order::RelativeMotion(tab, delta, modifiers) => {
+                _ = self.with(tab, |tab| tab.page.relative_motion(delta, modifiers))
+            }
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
                     for _ in 0..by.unsigned_abs() {

@@ -73,9 +73,13 @@ pub fn request(cx: &mut Cx) -> JsResult {
     let window = cx.world.window_for(document);
     let error = match window {
         None => Some("WrongDocumentError"),
-        Some(ref w) if !super::is_shown(cx, node) || w.document.get() != document => Some("WrongDocumentError"),
+        Some(ref w) if !super::is_shown(cx, node) || w.document.get() != document => {
+            Some("WrongDocumentError")
+        }
         Some(ref w) if !w.user.is_active() && pointer.target().is_none() => Some("NotAllowedError"),
-        Some(ref w) if !w.sandbox.allows(Sandbox::POINTER_LOCK) || w.navigable.container.is_some() => Some("SecurityError"),
+        Some(ref w) if !w.sandbox.allows(Sandbox::POINTER_LOCK) || w.navigable.container.is_some() => {
+            Some("SecurityError")
+        }
         _ if raw => Some("NotSupportedError"),
         _ if matches!(pointer, Pointer::Waiting(..)) => Some("InvalidStateError"),
         _ => None,
@@ -102,7 +106,11 @@ fn finish(cx: &mut Cx, grant: bool) {
     let (Pointer::Waiting(node, x, y) | Pointer::Locked(node, x, y)) = pointer else { return };
     let document = cx.world.info_document(node);
     let granted = grant && super::is_shown(cx, node);
-    cx.world.input.pointer.set(if granted { Pointer::Locked(node, x, y) } else { Pointer::At(x.into(), y.into()) });
+    cx.world.input.pointer.set(if granted {
+        Pointer::Locked(node, x, y)
+    } else {
+        Pointer::At(x.into(), y.into())
+    });
     if matches!(pointer, Pointer::Waiting(..)) {
         let Ok(owner) = cx.wrap(document) else { return };
         let Some(platform) = cx.world.platform(cx.vm, owner) else { return };
@@ -110,7 +118,11 @@ fn finish(cx: &mut Cx, grant: bool) {
         let Some(index) = cache.iter().position(|(name, _)| *name == PROMISE) else { return };
         let (_, Value::Object(promise)) = cache.swap_remove(index) else { return };
         drop(cache);
-        let result = if granted { Ok(Value::Undefined) } else { Err(cx.new_exception("NotAllowedError", "Pointer lock was refused")) };
+        let result = if granted {
+            Ok(Value::Undefined)
+        } else {
+            Err(cx.new_exception("NotAllowedError", "Pointer lock was refused"))
+        };
         cx.vm.settle_promise(promise, result);
         if !granted {
             return event(cx, document, "pointerlockerror");

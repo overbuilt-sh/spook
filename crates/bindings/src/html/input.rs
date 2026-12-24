@@ -140,12 +140,21 @@ pub fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
     place
 }
 
-fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)], delta: Option<(f64, f64)>) -> bool {
+fn send_here(
+    cx: &mut Cx,
+    target: NodeId,
+    kind: &str,
+    mouse: Mouse,
+    extra: &[(&'static str, Value)],
+    delta: Option<(f64, f64)>,
+) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
     let Ok(object) = cx.wrap(target) else { return true };
     let moved = cx.world.input.pointer.get().position().unwrap_or((mouse.x, mouse.y));
-    let (dx, dy) = delta.unwrap_or_else(|| if kind.ends_with("move") { (mouse.x - moved.0, mouse.y - moved.1) } else { (0.0, 0.0) });
+    let (dx, dy) = delta.unwrap_or_else(|| {
+        if kind.ends_with("move") { (mouse.x - moved.0, mouse.y - moved.1) } else { (0.0, 0.0) }
+    });
     let mut fields: Vec<(&'static str, Value)> = vec![
         ("view", cx.window().this.into()),
         ("clientX", mouse.x.into()),

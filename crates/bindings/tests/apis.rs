@@ -33,7 +33,10 @@ fn fullscreen_requires_input_and_escape_always_exits() {
 fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();
-    assert_eq!(page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"), "NotAllowedError");
+    assert_eq!(
+        page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"),
+        "NotAllowedError"
+    );
     page.run("onkeydown = () => document.body.requestPointerLock(); let moves = []; document.body.onmousemove = e => moves.push(e.clientX, e.movementX)");
     input::key_pressed(&mut page.vm, &world, &Key { key: "a".into(), ..Key::default() });
     assert_eq!(page.eval("document.pointerLockElement"), "null");
