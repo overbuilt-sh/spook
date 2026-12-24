@@ -39,6 +39,7 @@ socket2.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 libc = "0.2"
-mimalloc = "=3.7.3"
+mimalloc = "=0.1.52"
+libmimalloc-sys = { version = "=0.1.49", features = ["extended"] }
 tikv-jemallocator = "=0.8.0"
 tikv-jemalloc-sys = "0.8"

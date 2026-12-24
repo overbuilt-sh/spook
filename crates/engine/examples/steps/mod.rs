@@ -30,6 +30,7 @@ const STACK: usize = 256 << 20;
 pub static LIVE: AtomicIsize = AtomicIsize::new(0);
 
 /// Counts what is in use, the same way for every allocator.
+#[allow(dead_code)]
 pub struct Counted<A>(pub A);
 
 #[allow(unsafe_code)]

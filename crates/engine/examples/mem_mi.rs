@@ -5,7 +5,7 @@ static ALLOCATOR: steps::Counted<mimalloc::MiMalloc> = steps::Counted(mimalloc::
 
 #[allow(unsafe_code)]
 fn relief() {
-    mimalloc::collect(true);
+    unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
 fn main() {
