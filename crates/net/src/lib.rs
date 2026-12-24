@@ -82,6 +82,26 @@ pub enum Error {
     TooLarge,
     File(#[serde(with = "wire::io_error")] std::io::Error),
     Network(String),
+    /// The server may be another one than it should be, so it was told nothing.
+    Insecure(Distrust, String),
+}
+
+/// Why a server is not trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Distrust {
+    /// Its certificate is too old.
+    Expired,
+    /// Its certificate is for a time that has yet to come.
+    NotYetValid,
+    /// Its certificate is for other names.
+    WrongName,
+    /// Nobody that is trusted has signed its certificate.
+    UnknownIssuer,
+    /// Whoever signed its certificate took that back.
+    Revoked,
+    /// It only knows ways to encrypt that are not safe anymore.
+    OldEncryption,
+    Other,
 }
 
 impl fmt::Display for Error {
@@ -92,7 +112,7 @@ impl fmt::Display for Error {
             Self::CrossOrigin(reason) | Self::Blocked(reason) => f.write_str(reason),
             Self::TooLarge => f.write_str("the response is too large"),
             Self::File(error) => error.fmt(f),
-            Self::Network(message) => f.write_str(message),
+            Self::Network(message) | Self::Insecure(_, message) => f.write_str(message),
         }
     }
 }

@@ -11,7 +11,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use spook_net::policies::Space;
-use spook_net::{Client, Credentials, Error, Limits, Message, News, Place, Request, Socket, Url, trust_only};
+use spook_net::{
+    Client, Credentials, Distrust, Error, Limits, Message, News, Place, Request, Socket, Url, trust_only,
+};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -165,7 +167,7 @@ fn a_connection_also_serves_other_names_of_the_certificate() {
     assert_eq!(hosts, [(0, "a.localhost".to_owned()), (0, "b.localhost".to_owned())]);
     // This name has no certificate, wherever it leads.
     let other = client.fetch(&Request::get(url("c.localhost", port), page()));
-    assert!(matches!(other, Err(Error::Network(_))));
+    assert!(matches!(other, Err(Error::Insecure(Distrust::WrongName, _))));
 }
 
 #[test]
