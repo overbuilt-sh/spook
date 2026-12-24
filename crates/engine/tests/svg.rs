@@ -547,3 +547,83 @@ fn animations_begin_on_time_after_the_page_was_woken_for_something_else() {
         assert!(start.elapsed().as_secs() < 20);
     }
 }
+
+#[test]
+fn style_sheets_in_svg_that_scripts_make_apply_at_once() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = r##"<!DOCTYPE html><body><script>
+        const SVG = 'http://www.w3.org/2000/svg';
+        const CSS = 'svg { max-width: 77px }';
+        const results = [];
+        const width = svg => svg.ownerDocument.defaultView.getComputedStyle(svg).maxWidth;
+        const check = (name, svg, wanted = '77px') => {
+            if (width(svg) !== wanted) results.push(`${name}: ${width(svg)}`);
+        };
+        const make = (text, namespace = SVG) => {
+            const svg = document.createElementNS(SVG, 'svg');
+            const style = svg.appendChild(document.createElementNS(namespace, 'style'));
+            if (text) style.textContent = text;
+            return svg;
+        };
+        const test = (name, svg, change = () => {}, wanted) => {
+            document.body.append(svg);
+            width(svg);
+            change(svg.firstChild, svg);
+            check(name, svg, wanted);
+            svg.remove();
+        };
+        test('filled before', make(CSS));
+        test('filled after', make(), style => style.textContent = CSS);
+        test('text added', make(), style => style.append(CSS));
+        test('text changed', make('svg { color: red }'), style => style.firstChild.data = CSS);
+        test('text removed', make(CSS), style => style.firstChild.remove(), 'none');
+        test('sheet inserted', make(), (style, svg) => svg.replaceChildren(make(CSS).firstChild));
+        test('sheet removed', make(CSS), style => style.remove(), 'none');
+        test('sheet moved', make(CSS), (style, svg) => svg.append(document.createElementNS(SVG, 'g'), style));
+        test('cloned', make(CSS).cloneNode(true));
+        test('innerHTML', make(), (style, svg) => svg.innerHTML = `<style>${CSS}</style>`);
+        test('type', make(CSS), style => style.type = 'text/other', 'none');
+        test('media', make(CSS), style => style.media = 'print', 'none');
+        test('disabled', make(CSS), style => style.disabled = true, 'none');
+        test('rule', make(' '), style => style.sheet.insertRule(CSS));
+        test('MathML', make(CSS, 'http://www.w3.org/1998/Math/MathML'), () => {}, 'none');
+
+        const parsed = new DOMParser().parseFromString(`<svg xmlns='${SVG}'><style>${CSS}</style></svg>`, 'image/svg+xml');
+        test('parsed elsewhere', document.importNode(parsed.documentElement, true));
+
+        const div = document.body.appendChild(document.createElement('div'));
+        const inside = make();
+        div.attachShadow({ mode: 'open' }).append(inside);
+        width(inside);
+        inside.firstChild.textContent = CSS;
+        check('shadow tree', inside);
+        const outside = document.body.appendChild(document.createElementNS(SVG, 'svg'));
+        check('outside of the shadow tree', outside, 'none');
+
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const moved = make(CSS);
+        document.body.append(moved);
+        check('before the frame', outside);
+        frame.contentDocument.body.append(moved);
+        check('moved to a frame', moved);
+        check('left behind', outside, 'none');
+        document.title = results.join('; ') || 'fine';
+    </script>"##;
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.evaluate("document.title").as_deref(), Ok("fine"));
+}
+
+#[test]
+fn style_sheets_in_svg_say_that_they_loaded() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = "<body><script>
+        const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+        style.addEventListener('load', () => document.title += 'loaded');
+        style.textContent = 'svg { color: red }';
+        document.body.appendChild(document.createElementNS(style.namespaceURI, 'svg')).append(style);
+    </script>";
+    page.load_html(html, None);
+    page.wait();
+    assert_eq!(page.evaluate("document.title").as_deref(), Ok("loaded"));
+}
