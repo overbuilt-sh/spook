@@ -218,6 +218,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if let Some(text) = crate::values::corner_shorthand_text(own, &tokens) {
         return Some(text);
     }
+    if let Some(text) = crate::values::border_side_radius_text(own, &tokens) {
+        return Some(text);
+    }
     if let Some(count) = corner_shape_shorthand(own) {
         let words = parts::words(&text);
         let values: Vec<String> = match (words.len(), count) {
@@ -294,6 +297,16 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     Some(text)
+}
+
+fn border_side_radius_corners(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "border-top-radius" => &[0, 1],
+        "border-right-radius" => &[1, 2],
+        "border-bottom-radius" => &[3, 2],
+        "border-left-radius" => &[0, 3],
+        _ => return None,
+    })
 }
 
 fn corner_shorthand_corners(name: &str) -> Option<&'static [u8]> {
@@ -1232,7 +1245,18 @@ impl ComputedStyle {
             if corner.is_empty() {
                 return Some(four([0, 1, 2, 3].map(one)));
             }
-            return CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')).map(one);
+            if let Some(index) = CORNERS.iter().position(|c| *c == corner.trim_end_matches('-')) {
+                return Some(one(index));
+            }
+        }
+        if let Some(corners) = border_side_radius_corners(name) {
+            let across: Vec<String> =
+                corners.iter().map(|corner| length(&self.border_radius[usize::from(*corner)][0])).collect();
+            let down: Vec<String> =
+                corners.iter().map(|corner| length(&self.border_radius[usize::from(*corner)][1])).collect();
+            let across = compress(across);
+            let down = compress(down);
+            return Some(if across == down { across } else { format!("{across} / {down}") });
         }
         if let Some(corners) = corner_shorthand_corners(name) {
             return Some(corner_computed_text(self, corners));
@@ -1378,6 +1402,9 @@ mod tests {
         );
         let style = lone_style(&declarations_for("corner-top-left", "4px 2% squircle"));
         assert_eq!(style.value_text("corner-top-left").as_deref(), Some("superellipse(2) 4px 2%"));
+        assert_eq!(value_text("border-top-radius", "1px 2% / 3%").as_deref(), Some("1px 2% / 3%"));
+        let style = lone_style(&declarations_for("border-top-radius", "10px 10px / 5px 5px"));
+        assert_eq!(style.value_text("border-top-radius").as_deref(), Some("10px / 5px"));
     }
 
     #[test]

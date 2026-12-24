@@ -38,7 +38,7 @@ pub use inline::VerticalAlign;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
 };
-pub(crate) use property::{corner_parts, corner_shorthand_text};
+pub(crate) use property::{border_side_radius_text, corner_parts, corner_shorthand_text};
 pub use text::{TextStyle, WhiteSpace};
 pub use writing::WritingMode;
 
