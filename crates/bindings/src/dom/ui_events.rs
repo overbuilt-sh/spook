@@ -123,7 +123,13 @@ pub const POINTER_EVENT: Interface = event(
         Field("pointerType", Str("")),
         Field("isPrimary", Bool),
         Field("persistentDeviceId", Long(0)),
-        Method("getCoalescedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
+        // Each move is told by itself, so it stands for no others.
+        Method("getCoalescedEvents", 0, |cx| {
+            let event = cx.state::<Event>()?;
+            let is_move = event.trusted.get() && *event.kind.borrow() == "pointermove";
+            let events = if is_move { vec![cx.this] } else { Vec::new() };
+            Ok(cx.vm.new_array(events).into())
+        }),
         Method("getPredictedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
     ],
 )
