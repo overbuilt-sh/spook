@@ -7,11 +7,11 @@
 
 use crate::pages::{
     self, Answer, Answering, Area, Frame, Group, News, Order, PaneId, Question, SpaceId, TabId, Told, Waker,
-    system_region,
+    Whose, system_region,
 };
 use crate::painter::{Canvas, Job};
 use crate::platform;
-use crate::powers::{Agreed, Power, Reply, Terms};
+use crate::powers::{Agreed, Power, Reply};
 use crate::sound::{self, Remote};
 use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,8 @@ const MAX_NOTICE: usize = 2000;
 const PAUSE: Duration = Duration::from_secs(1);
 /// How long the process has to end on its own.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// How long after the user did something a page can have the screen or the mouse.
+const RECENT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
 enum ToPages {
@@ -463,7 +465,7 @@ struct Slots {
 struct Tab {
     /// The files that were in its history when it came here.
     files: HashSet<Url>,
-    terms: Terms,
+    whose: Whose,
 }
 
 /// What the browser knows of the pages in the process.
@@ -477,6 +479,10 @@ struct Known {
     shown: HashMap<TabId, Url>,
     /// How many files each saved since the user did something with it.
     saved: HashMap<TabId, usize>,
+    /// When the user last did something with each.
+    acted: HashMap<TabId, Instant>,
+    /// Which have the whole screen, and which the mouse.
+    holds: HashMap<TabId, [bool; 2]>,
     slots: HashMap<PaneId, Slots>,
     /// Whether the user wants to copy something.
     copies: bool,
@@ -576,12 +582,25 @@ impl Process {
         {
             known.saved.remove(&tab);
         }
+        if let Order::Pressed(pane, ..) | Order::Released(pane, ..) | Order::KeyPressed(pane, _) = &order
+            && let Some(tab) = known.panes.get(pane).copied()
+        {
+            known.acted.insert(tab, Instant::now());
+        }
         let order = match order {
+            Order::ExitFullscreen(tab) => {
+                known.let_go(tab, 0);
+                Order::ExitFullscreen(tab)
+            }
+            Order::PointerLock(tab, false) => {
+                known.let_go(tab, 1);
+                Order::PointerLock(tab, false)
+            }
             Order::Open { tab, space, is_private, history } => {
                 let visits = history.iter().flat_map(|(visits, _)| visits);
                 let files = visits.map(|visit| &visit.url).filter(|url| is_file(url)).cloned();
-                let terms = Terms { space, is_private };
-                known.tabs.insert(tab, Tab { files: files.collect(), terms });
+                let whose = if is_private { Whose::Private } else { Whose::Space(space) };
+                known.tabs.insert(tab, Tab { files: files.collect(), whose });
                 Order::Open { tab, space, is_private, history }
             }
             Order::Show(pane, Some(tab)) => {
@@ -662,8 +681,26 @@ impl Known {
         self.sign_ins.remove(&tab);
         self.shown.remove(&tab);
         self.saved.remove(&tab);
+        self.acted.remove(&tab);
+        self.holds.remove(&tab);
         self.located.retain(|(of, _)| *of != tab);
         self.stop_seeking(|_, of| of == tab);
+    }
+
+    /// It only gets that back if the user does something there again.
+    fn let_go(&mut self, tab: TabId, which: usize) {
+        self.acted.remove(&tab);
+        if let Some(holds) = self.holds.get_mut(&tab) {
+            holds[which] = false;
+        }
+    }
+
+    /// Which of the screen and the mouse a page can have of those that it wants.
+    fn can_hold(&mut self, tab: TabId, wants: [bool; 2]) -> [bool; 2] {
+        let is_recent = self.acted.get(&tab).is_some_and(|acted| acted.elapsed() < RECENT);
+        let holds = self.holds.entry(tab).or_default();
+        *holds = std::array::from_fn(|which| wants[which] && (holds[which] || is_recent));
+        *holds
     }
 
     fn stop_seeking(&mut self, is_over: impl Fn(u64, TabId) -> bool) {
@@ -681,8 +718,8 @@ impl Known {
     }
 
     fn may_locate(&self, tab: TabId, url: &Url) -> bool {
-        let Some(Tab { terms, .. }) = self.tabs.get(&tab) else { return false };
-        match self.agreed.permit(*terms, Permission::Location, url) {
+        let Some(Tab { whose, .. }) = self.tabs.get(&tab) else { return false };
+        match self.agreed.permit(*whose, Permission::Location, url) {
             Permit::Granted => true,
             Permit::Ask => self.located.contains(&(tab, url.clone())),
             Permit::Denied => false,
@@ -1013,11 +1050,11 @@ impl Ear {
                 if *tab >> NUMBERS != self.number || known.tabs.contains_key(tab) {
                     return Err(Error::Broken("a tab has the number of another one"));
                 }
-                let Some(Tab { terms, .. }) = known.tabs.get(opener) else {
+                let Some(Tab { whose, .. }) = known.tabs.get(opener) else {
                     self.voice.say(ToPages::Order(Order::Close(*tab)));
                     return Ok(None);
                 };
-                let new = Tab { files: HashSet::new(), terms: *terms };
+                let new = Tab { files: HashSet::new(), whose: *whose };
                 known.tabs.insert(*tab, new);
             }
             News::State(tab, state) if known.tabs.contains_key(tab) => {
@@ -1030,6 +1067,15 @@ impl Ear {
                     Some(url) => known.shown.insert(*tab, url.clone()),
                     None => known.shown.remove(tab),
                 };
+                let wants = [state.fullscreen, state.pointer_lock];
+                let holds = known.can_hold(*tab, wants);
+                [state.fullscreen, state.pointer_lock] = holds;
+                if wants[0] && !holds[0] {
+                    self.voice.say(ToPages::Order(Order::ExitFullscreen(*tab)));
+                }
+                if wants[1] && !holds[1] {
+                    self.voice.say(ToPages::Order(Order::PointerLock(*tab, false)));
+                }
                 let is_told = state.sign_in.is_some() && known.sign_ins.get(tab) == state.sign_in.as_ref();
                 let has_asked = |ask: &SignIn| self.challenges.has(&ask.url, Some(&ask.realm));
                 if !is_told && !state.sign_in.as_ref().is_some_and(has_asked) {
@@ -1081,9 +1127,9 @@ impl Ear {
                 match &mut news {
                     News::Blocked(_, url) if is_led(url) => return Ok(None),
                     News::Notices(tab, url, NoticeOrder::Show(notice)) => {
-                        let terms = known.tabs.get(tab).map(|tab| tab.terms);
-                        let permit = |terms| known.agreed.permit(terms, Permission::Notifications, url);
-                        if terms.map(permit) != Some(Permit::Granted) || !known.shows(*tab, url) {
+                        let whose = known.tabs.get(tab).map(|tab| tab.whose);
+                        let permit = |whose| known.agreed.permit(whose, Permission::Notifications, url);
+                        if whose.map(permit) != Some(Permit::Granted) || !known.shows(*tab, url) {
                             let no = Order::Noticed(*tab, notice.id, Noticed::Failed);
                             self.voice.say(ToPages::Order(no));
                             return Ok(None);

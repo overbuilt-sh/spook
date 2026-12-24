@@ -26,6 +26,55 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn white_space_and_wrapping() {
+    let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
+    let text = |css: &str, name: &str| style(css).value_text(name).unwrap();
+    assert_eq!(text("white-space: preserve nowrap discard-inner", "white-space-collapse"), "preserve");
+    assert_eq!(text("white-space: preserve nowrap discard-inner", "text-wrap-mode"), "nowrap");
+    assert_eq!(text("white-space: preserve nowrap discard-inner", "white-space-trim"), "discard-inner");
+    assert_eq!(
+        text("white-space: preserve nowrap discard-inner", "white-space"),
+        "preserve nowrap discard-inner"
+    );
+    assert_eq!(text("white-space: normal", "white-space"), "normal");
+    assert_eq!(text("white-space: pre", "text-wrap-mode"), "nowrap");
+    assert_eq!(text("white-space: pre-line", "white-space-collapse"), "preserve-breaks");
+    assert_eq!(text("white-space: break-spaces nowrap", "white-space"), "break-spaces nowrap");
+    assert_eq!(
+        text("white-space: discard-after discard-before", "white-space"),
+        "discard-before discard-after"
+    );
+    assert_eq!(text("text-wrap: pretty nowrap", "text-wrap"), "nowrap pretty");
+    assert_eq!(text("text-wrap: stable wrap", "text-wrap-style"), "stable");
+    assert_eq!(text("text-wrap: wrap auto", "text-wrap"), "wrap");
+    assert_eq!(text("white-space: nowrap; text-wrap: balance", "text-wrap"), "balance");
+    assert_eq!(text("text-wrap: balance; white-space: normal", "text-wrap"), "balance");
+    assert_eq!(text("white-space: collapse wrap discard-before", "white-space-trim"), "discard-before");
+    assert_eq!(
+        value_text("white-space", "wrap collapse discard-after discard-before").as_deref(),
+        Some("discard-before discard-after")
+    );
+    assert_eq!(value_text("white-space", "pre discard-before"), None);
+    assert_eq!(value_text("white-space", "discard-before discard-before"), None);
+    assert_eq!(value_text("text-wrap", "pretty nowrap").as_deref(), Some("nowrap pretty"));
+    assert_eq!(value_text("white-space-collapse", "preserve-spaces").as_deref(), Some("preserve-spaces"));
+    assert_eq!(
+        value_text("white-space-trim", "discard-inner discard-before").as_deref(),
+        Some("discard-before discard-inner")
+    );
+    use spook_css::text::Spaces;
+    let pre = style("white-space: pre-wrap");
+    assert_eq!(pre.white_space.spaces, Spaces::Preserve);
+    assert!(pre.white_space.wraps);
+    let break_spaces = style("white-space: break-spaces");
+    assert_eq!(break_spaces.white_space.spaces, Spaces::BreakSpaces);
+    assert!(break_spaces.white_space.wraps);
+    let preserve_breaks = style("white-space: preserve-breaks nowrap");
+    assert_eq!(preserve_breaks.white_space.spaces, Spaces::PreserveBreaks);
+    assert!(!preserve_breaks.white_space.wraps);
+}
+
+#[test]
 fn content_can_have_other_words() {
     let content = |value: &str| {
         let style = style_of(&format!("#t{{content:'a';content:{value}}}"), "<p id=t>");

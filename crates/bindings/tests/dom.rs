@@ -14,6 +14,45 @@ fn check(body: &str, cases: &[(&str, &str)]) {
     }
 }
 
+/// Old pages send their forms with `document.name.submit()`.
+#[test]
+fn documents_know_elements_by_name() {
+    check(
+        "<form name=one id=f><input name=field value=v></form><img name=twice><form name=twice></form>
+         <img id=picture name=p><img id=plain><a name=link></a><form name=title></form><form name=''></form>",
+        &[
+            ("document.one === document.forms[0]", "true"),
+            ("document.one.field.value + document['one'].id", "vf"),
+            ("'one' in document && document.hasOwnProperty('one')", "true"),
+            ("document.twice.length + String(document.twice)", "2[object HTMLCollection]"),
+            ("document.picture === document.p && document.p.id", "picture"),
+            ("[document.f, document.plain, document.link, document['']].join()", ",,,"),
+            // What documents have themselves stays.
+            ("document.title + typeof document.body", "tobject"),
+            ("Object.keys(document).filter(name => ['one', 'twice', 'p', 'picture', 'title'].includes(name)).join()", "one,twice,picture,p"),
+            // The same place in a script asks before and after there is one.
+            (
+                "(() => { const ask = () => typeof document.late; const log = [ask(), ask()];
+                    const form = document.createElement('form'); form.name = 'late';
+                    document.body.append(form); log.push(ask(), document.late === form);
+                    form.remove(); log.push(ask()); return log.join() })()",
+                "undefined,undefined,object,true,undefined",
+            ),
+            (
+                "(() => { const ask = () => document.own; const log = [ask()]; document.own = 5; log.push(ask());
+                    document.body.insertAdjacentHTML('beforeend', '<form name=own></form>');
+                    log.push(ask(), document.own); return log.join() })()",
+                ",5,5,5",
+            ),
+            (
+                "(() => { const other = new DOMParser().parseFromString('<form name=x></form>', 'text/html');
+                    return [other.x === other.forms[0], document.x].join() })()",
+                "true,",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn every_name_in_the_tables_exists() {
     let mut page = page("");
@@ -116,6 +155,27 @@ fn a_node_keeps_the_tree_around_it() {
     assert_eq!(page.eval("deep.parentNode.parentNode.mark"), "1");
     page.run("deep = null");
     for _ in 0..3 {
+        page.vm.collect_garbage();
+    }
+    let left = page.world.document.borrow().loose_roots().count();
+    assert!(left <= 1, "{left} trees are left");
+}
+
+#[test]
+fn the_content_of_a_template_outlives_it() {
+    let mut page = page("");
+    page.run(
+        "{ const make = markup => { const t = document.createElement('template'); t.innerHTML = markup; return t.content };
+            globalThis.whole = make('<p>a<template><i>b</i></template></p>'); globalThis.inner = make('<svg><g/></svg>').firstChild }",
+    );
+    for _ in 0..4 {
+        page.vm.collect_garbage();
+    }
+    let source = "[whole.cloneNode(true).firstChild.firstChild.data, inner.cloneNode(true).outerHTML,
+        whole.querySelector('template').content.textContent].join(' ')";
+    assert_eq!(page.eval(source), "a <svg><g></g></svg> b");
+    page.run("whole = inner = null");
+    for _ in 0..4 {
         page.vm.collect_garbage();
     }
     let left = page.world.document.borrow().loose_roots().count();

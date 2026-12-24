@@ -9,6 +9,7 @@ mod cookies;
 mod fetch;
 mod global;
 mod lifecycle;
+mod notices;
 mod preload;
 mod routes;
 mod saved;
@@ -21,13 +22,15 @@ pub use control::{Reserved, reserve, sign};
 pub use cookies::{EVENT as COOKIE_EVENT, MANAGER as COOKIE_MANAGER};
 pub use fetch::FETCH_EVENT;
 pub use global::{
-    CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, SCOPE, Service,
-    WINDOW_CLIENT, cache_mode, import, keep_module, kept_module, left, ready, rested,
+    CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, NOTIFICATION_EVENT,
+    SCOPE, Service, WINDOW_CLIENT, cache_mode, import, keep_module, kept_module, left, ready, rested,
 };
+pub use notices::{noticed, permit_inside, permits_changed, tell_permit};
 pub use preload::MANAGER as PRELOAD_MANAGER;
 
 use crate::embedder::{Loader, Policies, Request};
 use crate::html::messaging::Message;
+use crate::html::permission_status::Permit;
 use crate::post::{Commons, Post, Rest, Shared, lock};
 use crate::region::Region;
 use crate::world::World;
@@ -76,6 +79,9 @@ struct Inside {
     held: Vec<(u64, Asked)>,
     /// The registrations that are updated soon, and when.
     updating: HashMap<u64, Instant>,
+    notices: Vec<notices::Kept>,
+    /// What the user said about notifications, by storage key.
+    permits: HashMap<String, Permit>,
     last: u64,
 }
 
@@ -448,6 +454,7 @@ impl ServiceWorkers {
             inside.client_came(id);
             if let Some(before) = replaces {
                 inside.navigated(before, Some(id));
+                inside.hand_notices(before, id);
             }
             inside.life.wake(&key);
             self.watch_cookies(inside);
@@ -638,7 +645,7 @@ impl ServiceWorkers {
     /// What all workers wait for.
     pub fn rest(&self) -> Rest {
         let inside = self.inside();
-        if !inside.tickets.is_empty() || inside.life.has_jobs() || self.cookies.has_news() {
+        if !inside.tickets.is_empty() || inside.life.has_jobs() || self.cookies.is_busy() {
             return Rest::Never;
         }
         let updates = inside.updating.values().map(|due| Rest::Until(*due));
@@ -656,6 +663,7 @@ impl ServiceWorkers {
             // What is in the file goes with it.
             inside.known.entry(key.to_owned()).or_insert(Space::Public);
             inside.life.clear(key);
+            inside.forget_notices(key);
         });
     }
 

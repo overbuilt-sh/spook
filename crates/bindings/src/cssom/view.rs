@@ -300,6 +300,16 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
         Ok(is_visible.into())
     }),
     Method("scrollIntoView", 0, scroll_into_view),
+    // Not in any standard, but in all browsers except Firefox.
+    Method("scrollIntoViewIfNeeded", 0, |cx| {
+        let node = cx.this_node()?;
+        let centers = matches!(cx.arg(0), Value::Undefined) || cx.vm.to_boolean(cx.arg(0));
+        let place = if centers { Alignment::CenterIfHidden } else { Alignment::Nearest };
+        if crate::html::is_shown(cx, node) {
+            cx.view_of(node).scroll_into_view(node, [place; 2], Behavior::Auto);
+        }
+        Ok(Value::Undefined)
+    }),
     Method("scroll", 0, |cx| scroll_element(cx, false)),
     Method("scrollTo", 0, |cx| scroll_element(cx, false)),
     Method("scrollBy", 0, |cx| scroll_element(cx, true)),

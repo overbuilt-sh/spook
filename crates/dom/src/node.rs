@@ -182,7 +182,8 @@ pub struct Extra {
     /// The text that this `<script>` may run, if a script set it or changed
     /// what the parser is still reading.
     pub trusted_text: Option<Box<str>>,
-    /// Whether the parser made this `<script>` and so decides when it runs.
+    /// Whether the parser of its document made this `<script>`, `<link>` or
+    /// `<style>`, and so decides when a script runs.
     pub parser_inserted: bool,
     /// Whether its tag had two attributes of the same name.
     pub had_duplicates: bool,
@@ -192,6 +193,7 @@ pub struct Extra {
     pub popover_open: bool,
     /// Whether this is a dialog that blocks the rest of the page.
     pub modal: bool,
+    pub fullscreen: bool,
 }
 
 impl Element {
@@ -291,6 +293,22 @@ impl Element {
                         | "section"
                         | "span"
                 ))
+    }
+
+    /// The key that the page has for this, in lower case:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#assigned-access-key>
+    pub fn access_key(&self) -> Option<char> {
+        let mut words = self.attr("accesskey")?.split_ascii_whitespace();
+        words.find_map(|word| {
+            let mut letters = word.chars();
+            letters.next().filter(|_| letters.next().is_none())?.to_lowercase().next()
+        })
+    }
+
+    /// What to press for that, as people write it, or nothing.
+    pub fn access_key_label(&self) -> String {
+        let held = if cfg!(target_os = "macos") { "⌃⌥" } else { "Alt+" };
+        self.access_key().map(|letter| format!("{held}{}", letter.to_uppercase())).unwrap_or_default()
     }
 
     /// The kind of an `<input>`, in lower case, or "text" if there is no such kind:

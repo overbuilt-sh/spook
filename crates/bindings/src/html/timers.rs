@@ -74,12 +74,15 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
     let first = world.timers.borrow().keys().next().copied().filter(|(due, _)| *due as f64 <= now);
     let Some(timer) = first.and_then(|key| world.timers.borrow_mut().remove(&key)) else { return false };
     let id = first.map_or(0, |(_, id)| id);
-    world.task(vm, |cx| {
-        cx.hold(&timer.arguments);
-        cx.hold(&[timer.callback]);
-        world.timer_nesting.set(timer.nesting);
-        world.running_timer.set(id);
-        cx.in_realm(timer.realm, |cx| {
+    if world.window_of(timer.realm).is_stopped() {
+        return true;
+    }
+    vm.in_realm(timer.realm, |vm| {
+        world.task(vm, |cx| {
+            cx.hold(&timer.arguments);
+            cx.hold(&[timer.callback]);
+            world.timer_nesting.set(timer.nesting);
+            world.running_timer.set(id);
             let window: Value = cx.vm.global_this().into();
             if let Value::String(_) = timer.callback {
                 let source = cx.text(timer.callback).unwrap_or_default();
@@ -88,13 +91,13 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
             } else {
                 cx.call_back(timer.callback, window, &timer.arguments);
             }
+            world.timer_nesting.set(0);
+            if let Some(interval) = timer.interval.filter(|_| world.running_timer.get() == id) {
+                let nesting = timer.nesting + 1;
+                schedule(world, id, Timer { nesting, ..timer }, interval);
+            }
+            world.running_timer.set(0);
         });
-        world.timer_nesting.set(0);
-        if let Some(interval) = timer.interval.filter(|_| world.running_timer.get() == id) {
-            let nesting = timer.nesting + 1;
-            schedule(world, id, Timer { nesting, ..timer }, interval);
-        }
-        world.running_timer.set(0);
     });
     true
 }
@@ -120,7 +123,12 @@ pub fn cancel_frame(cx: &mut Cx) -> JsResult {
 /// Runs what waits for the next frame:
 /// <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#run-the-animation-frame-callbacks>
 pub fn run_frames(cx: &mut Cx) {
-    let mut frames = cx.world.frames.take();
+    let (mut frames, waiting): (Vec<_>, Vec<_>) =
+        cx.world.frames.take().into_iter().partition(|(_, callback)| {
+            let window = cx.vm.realm_of(*callback).map(|realm| cx.world.window_of(realm));
+            window.is_none_or(|window| window.rendering.has_begun() || window.is_closed.get())
+        });
+    *cx.world.frames.borrow_mut() = waiting;
     frames.reverse();
     cx.hold(&frames.iter().map(|(_, v)| *v).collect::<Vec<_>>());
     *cx.world.running_frames.borrow_mut() = frames;
@@ -130,6 +138,8 @@ pub fn run_frames(cx: &mut Cx) {
         let Some((_, callback)) = next else { return };
         // Each window has its own time.
         let window = cx.vm.realm_of(callback).map_or_else(|| cx.window(), |realm| cx.world.window_of(realm));
-        cx.call_back(callback, Value::Undefined, &[window.timeline.time_of(now).into()]);
+        if !window.is_stopped() {
+            cx.call_back(callback, Value::Undefined, &[window.timeline.time_of(now).into()]);
+        }
     }
 }

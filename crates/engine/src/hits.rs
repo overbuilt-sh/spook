@@ -101,6 +101,13 @@ impl HitMap {
         self.areas.push(Area { rect, radii, node, link, space });
     }
 
+    /// Once nothing is missing, as this stays for as long as the drawing.
+    pub fn finish(&mut self) {
+        self.areas.shrink_to_fit();
+        self.links.shrink_to_fit();
+        self.spaces.shrink_to_fit();
+    }
+
     /// The innermost mover among a link and those around it.
     pub fn mover(&self, mut link: Option<u32>) -> Option<u32> {
         while let Some(index) = link {

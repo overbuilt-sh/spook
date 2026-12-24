@@ -48,7 +48,7 @@ pub fn assist(vm: &mut Vm, world: &Rc<World>, node: NodeId, what: &Assist) {
     });
 }
 
-fn take_focus(cx: &mut Cx, node: NodeId) {
+pub(super) fn take_focus(cx: &mut Cx, node: NodeId) {
     if let Some(node) = focus::delegate(cx, node) {
         focus::set(cx, Some(node), true);
         cx.view_of(node).reveal(node);

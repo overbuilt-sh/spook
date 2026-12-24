@@ -49,6 +49,7 @@ pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
 pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
+pub use html::filled::{Filled, Spot, fill_in, filled};
 pub use html::focus::takes_focus;
 pub use html::forms::{labeled as labeled_control, value as control_value};
 pub use html::geolocation::{NoPlace, Place, Seeker};
@@ -58,11 +59,12 @@ pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
+pub use html::rendering::blocks as blocks_rendering;
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;
 pub use html::storage::{SessionAreas, StorageArea};
 pub use html::tabs::{Errand, Tab};
-pub use html::{input, speculation, user_activation};
+pub use html::{access_keys, input, pointer_lock, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
@@ -178,6 +180,9 @@ const MAIN: &[&Interface] = &[
     &html::media::AUDIO,
     &html::media::VIDEO,
     &html::media::TIME_RANGES,
+    &html::media::source::SOURCE,
+    &html::media::source::BUFFERS,
+    &html::media::source::BUFFER,
     &html::media::ERROR,
     &html::media::QUALITY,
     &html::media::tracks::TRACKS,
@@ -265,6 +270,22 @@ const MAIN: &[&Interface] = &[
     &html::canvas::OFFSCREEN_CANVAS,
     &html::canvas::OFFSCREEN_CONTEXT,
     &html::canvas::BITMAP_CONTEXT,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::CONTEXT,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::SHADER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::PROGRAM,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::LOCATION,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::BUFFER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::TEXTURE,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::FRAMEBUFFER,
+    #[cfg(feature = "webgl")]
+    &html::canvas::webgl::RENDERBUFFER,
     &html::canvas::IMAGE_BITMAP,
     &html::canvas::CANVAS_GRADIENT,
     &html::canvas::CANVAS_PATTERN,
@@ -279,7 +300,10 @@ const MAIN: &[&Interface] = &[
     &html::location::LOCATION,
     &html::history::HISTORY,
     &html::navigator::NAVIGATOR,
+    &html::plugins::PLUGIN_ARRAY,
+    &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &cssom::visual_viewport::VISUAL_VIEWPORT,
     &caches::CACHE,
     &caches::CACHE_STORAGE,
     &crypto::CRYPTO,
@@ -389,6 +413,7 @@ const MAIN: &[&Interface] = &[
     &service_workers::CLIENT,
     &service_workers::WINDOW_CLIENT,
     &service_workers::EXTENDABLE_EVENT,
+    &service_workers::NOTIFICATION_EVENT,
     &service_workers::PRELOAD_MANAGER,
     &service_workers::FETCH_EVENT,
     &service_workers::COOKIE_MANAGER,

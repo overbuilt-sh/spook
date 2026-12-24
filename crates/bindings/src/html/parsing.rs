@@ -5,11 +5,13 @@ use super::policy;
 use super::script::{self, AnyParser};
 use super::trusted_types::{self, Kind};
 use crate::dom::{document::new_document, mutation};
+use crate::embedder::Navigation;
 use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Element, NodeData, NodeId};
 use spook_html::Options;
 use spook_js::{JsResult, Value};
+use std::rc::Rc;
 
 /// The document of the window that made a parser.
 struct MadeBy(NodeId);
@@ -91,9 +93,11 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
             tree.set_owner(node, owner);
             let content = tree.element(node).and_then(|e| e.extra.as_ref()?.content);
             roots.extend(content);
-            if let Some(element) = tree.element_mut(node).filter(|e| e.name == "script") {
-                let extra = element.extra_mut();
-                extra.already_started = true;
+            let Some(element) = tree.element_mut(node) else { continue };
+            if element.name == "script" {
+                element.extra_mut().already_started = true;
+            }
+            if let Some(extra) = element.extra.as_deref_mut() {
                 extra.parser_inserted = false;
             }
         }
@@ -378,6 +382,30 @@ fn open(cx: &mut Cx, node: NodeId) {
         window.navigable.is_initial.set(false);
     }
     cx.world.info(node).ready.set(script::ReadyState::Loading);
+    take_address(cx, node);
+}
+
+/// Gives a document that was opened the address of the one whose script did
+/// it.
+fn take_address(cx: &mut Cx, node: NodeId) {
+    let opener = cx.world.window_of(cx.vm.caller_realm()).document.get();
+    let Some(window) = cx.world.window_for(node) else { return };
+    let is_shown = window.navigable.window().is_some_and(|shown| Rc::ptr_eq(&shown, &window));
+    if opener == node || !is_shown || window.navigable.is_closed.get() {
+        return;
+    }
+    let mut url = cx.world.info(opener).url.borrow().clone();
+    url.set_fragment(None);
+    let info = cx.world.info(node);
+    if *info.url.borrow() != url {
+        *info.url.borrow_mut() = url.clone();
+        // Relative addresses start from its own one now.
+        *info.base.borrow_mut() = None;
+        let state = info.state.borrow().clone();
+        cx.in_realm(window.realm, |cx| {
+            cx.view().navigate(Navigation::SameDocument { url, replace: true, state });
+        });
+    }
 }
 
 pub fn document_close(cx: &mut Cx) -> JsResult {

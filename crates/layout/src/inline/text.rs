@@ -3,7 +3,7 @@
 
 use super::{Event, OBJECT_REPLACEMENT, transform};
 use crate::boxes::InlineItem;
-use spook_css::text::{OverflowWrap, Spaces, TextStyle, TextTransform, WordBreak};
+use spook_css::text::{OverflowWrap, Spaces, TextStyle, TextTransform, WhiteSpaceTrim, WordBreak};
 use spook_css::{Clear, ComputedStyle, WhiteSpace};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
@@ -30,42 +30,273 @@ impl Steps {
         let next = self.0.partition_point(|(from, _)| *from <= at);
         next.checked_sub(1).map_or(0, |last| self.0[last].1 + (at - self.0[last].0) as u32)
     }
+
+    /// A byte was removed from the joined text, which was not a new source.
+    fn removed(&mut self, at: usize, len: usize) {
+        for (from, _) in &mut self.0 {
+            if *from > at {
+                *from -= len;
+            }
+        }
+    }
+}
+
+/// The units that white-space trimming looks at, before collapsing.
+enum Unit {
+    Char {
+        item: usize,
+        index: usize,
+        c: char,
+        whitespace: bool,
+        collapsible: bool,
+    },
+    /// Inline box boundaries and boxes out of flow do not separate white space.
+    Transparent,
+    /// A line break or a box in the line separates white space.
+    Opaque,
+}
+
+/// White space after trimming, for each item that changed: the new text and how
+/// many bytes came before the part that is kept.
+type Trimmed = Vec<Option<(String, u32)>>;
+
+/// Applies `white-space-trim` before collapsing:
+/// <https://drafts.csswg.org/css-text-4/#white-space-trim>
+fn trimmed_texts(items: &[InlineItem], block: &ComputedStyle) -> Option<Trimmed> {
+    let has_trim = !block.white_space_trim.is_none()
+        || items.iter().any(|item| match item {
+            InlineItem::Open { style, .. } => !style.white_space_trim.is_none(),
+            _ => false,
+        });
+    if !has_trim {
+        return None;
+    }
+    let mut units: Vec<Unit> = Vec::new();
+    let mut removed: Vec<Vec<bool>> = items.iter().map(|_| Vec::new()).collect();
+    let mut frames: Vec<(usize, WhiteSpaceTrim, bool)> = Vec::new();
+    let mut actions: Vec<(usize, usize, WhiteSpaceTrim, bool, bool)> = Vec::new();
+    for (item_index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Text { text, style, .. } => {
+                let space = style.white_space;
+                let flags = &mut removed[item_index];
+                flags.resize(text.chars().count(), false);
+                for (index, c) in text.chars().enumerate() {
+                    let whitespace = matches!(c, ' ' | '\t' | '\n' | '\r');
+                    let collapsible = whitespace
+                        && match space.spaces {
+                            Spaces::Collapse | Spaces::Discard => true,
+                            Spaces::PreserveBreaks => c != '\n',
+                            Spaces::Preserve | Spaces::PreserveSpaces | Spaces::BreakSpaces => false,
+                        };
+                    units.push(Unit::Char { item: item_index, index, c, whitespace, collapsible });
+                }
+            }
+            InlineItem::Open { style, start, .. } => {
+                let at = units.len();
+                units.push(Unit::Transparent);
+                frames.push((at, style.white_space_trim, *start));
+            }
+            InlineItem::Close { end } => {
+                let close = units.len();
+                units.push(Unit::Transparent);
+                if let Some((open, trim, start)) = frames.pop() {
+                    actions.push((open + 1, close, trim, start, *end));
+                }
+            }
+            InlineItem::OutOfFlow(_) | InlineItem::Float(_) => units.push(Unit::Transparent),
+            InlineItem::LineBreak { .. } | InlineItem::Atomic(_) => units.push(Unit::Opaque),
+        }
+    }
+
+    let mark = |at: usize, removed: &mut [Vec<bool>]| {
+        if let Unit::Char { item, index, .. } = &units[at] {
+            removed[*item][*index] = true;
+        }
+    };
+    // Under a block container, discard-inner keeps the indentation after the
+    // last segment break at the start, and the spaces before the first segment
+    // break at the end.
+    if block.white_space_trim.contains(WhiteSpaceTrim::INNER) {
+        let first_solid = units.iter().position(|unit| match unit {
+            Unit::Transparent => false,
+            Unit::Char { whitespace, .. } => !*whitespace,
+            Unit::Opaque => true,
+        });
+        match first_solid {
+            None => {
+                for (at, unit) in units.iter().enumerate() {
+                    if matches!(unit, Unit::Char { whitespace: true, .. }) {
+                        mark(at, &mut removed);
+                    }
+                }
+            }
+            Some(first) => {
+                let last_break = (0..first).rev().find(|at| matches!(units[*at], Unit::Char { c: '\n', .. }));
+                if let Some(last) = last_break {
+                    for (at, unit) in units.iter().enumerate().take(last + 1) {
+                        if matches!(unit, Unit::Char { whitespace: true, .. }) {
+                            mark(at, &mut removed);
+                        }
+                    }
+                }
+                let last_solid = units.iter().rposition(|unit| match unit {
+                    Unit::Transparent => false,
+                    Unit::Char { whitespace, .. } => !*whitespace,
+                    Unit::Opaque => true,
+                });
+                if let Some(last) = last_solid {
+                    let first_break =
+                        (last + 1..units.len()).find(|at| matches!(units[*at], Unit::Char { c: '\n', .. }));
+                    if let Some(first) = first_break {
+                        for (at, unit) in units.iter().enumerate().skip(first) {
+                            if matches!(unit, Unit::Char { whitespace: true, .. }) {
+                                mark(at, &mut removed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (start, end, trim, is_start, is_end) in actions {
+        if trim.is_none() {
+            continue;
+        }
+        if is_start && trim.contains(WhiteSpaceTrim::BEFORE) {
+            let mut at = start;
+            while at > 0 {
+                at -= 1;
+                match &units[at] {
+                    Unit::Transparent => {}
+                    Unit::Char { collapsible: true, .. } => mark(at, &mut removed),
+                    _ => break,
+                }
+            }
+        }
+        if is_end && trim.contains(WhiteSpaceTrim::AFTER) {
+            let mut at = end;
+            while at < units.len() {
+                match &units[at] {
+                    Unit::Transparent => {}
+                    Unit::Char { collapsible: true, .. } => mark(at, &mut removed),
+                    _ => break,
+                }
+                at += 1;
+            }
+        }
+        if trim.contains(WhiteSpaceTrim::INNER) {
+            if is_start {
+                let mut at = start;
+                while at < end {
+                    match &units[at] {
+                        Unit::Transparent => {}
+                        Unit::Char { whitespace: true, .. } => mark(at, &mut removed),
+                        _ => break,
+                    }
+                    at += 1;
+                }
+            }
+            if is_end {
+                let mut at = end;
+                while at > start {
+                    at -= 1;
+                    match &units[at] {
+                        Unit::Transparent => {}
+                        Unit::Char { whitespace: true, .. } => mark(at, &mut removed),
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out: Trimmed = vec![None; items.len()];
+    for (item_index, item) in items.iter().enumerate() {
+        let InlineItem::Text { text, .. } = item else { continue };
+        if !removed[item_index].iter().any(|gone| *gone) {
+            continue;
+        }
+        let mut kept = String::with_capacity(text.len());
+        let mut prefix = 0u32;
+        let mut skipped = 0u32;
+        let mut started = false;
+        for (c, gone) in text.chars().zip(&removed[item_index]) {
+            if *gone {
+                skipped += c.len_utf8() as u32;
+            } else {
+                if !started {
+                    prefix = skipped;
+                    started = true;
+                }
+                kept.push(c);
+            }
+        }
+        out[item_index] = Some((kept, prefix));
+    }
+    Some(out)
+}
+
+/// Whether a character is a bidi formatting character, which white-space
+/// processing ignores: <https://drafts.csswg.org/css-text-4/#white-space-phase-1>
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Collapses white space and joins the text of `items` into one string.
-pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>, Steps) {
+pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, Vec<Event<'a>>, Steps) {
+    let trimmed = trimmed_texts(items, block);
     let mut text = String::new();
     let mut events = Vec::new();
     let mut steps = Steps::default();
     // Spaces at the start of a line are dropped, so begin as if after one.
     let mut after_space = true;
     let mut in_word = false;
-    for item in items {
+    for (item_index, item) in items.iter().enumerate() {
         let start = text.len();
         match item {
-            InlineItem::Text { text: source, node, style, origin } => {
+            InlineItem::Text { text: original, node, style, origin } => {
+                let (source, prefix) = match trimmed.as_ref().and_then(|all| all[item_index].as_ref()) {
+                    Some((text, prefix)) => (text.as_str(), *prefix),
+                    None => (original.as_str(), 0),
+                };
                 let space = style.white_space;
                 let transform = style.text.transform;
                 // Where the last line break of the source became a space.
                 let mut line_break = None;
+                let mut last_space = None;
                 let plain = transform == TextTransform::default();
-                let first = origin.map_or(0, |origin| origin.at as usize);
+                let first = origin.map_or(0, |origin| origin.at as usize + prefix as usize);
                 for (at, c) in source.char_indices() {
                     if origin.is_some() {
                         steps.note(text.len(), first + at);
                     }
                     match c {
+                        ' ' | '\t' | '\n' | '\r' if space.spaces == Spaces::Discard => {
+                            (after_space, in_word) = (true, false);
+                        }
+                        ' ' | '\t' | '\n' | '\r' if space.spaces == Spaces::PreserveSpaces => {
+                            text.push(' ');
+                            line_break = None;
+                            last_space = None;
+                            (after_space, in_word) = (false, false);
+                        }
                         '\n' if space.preserves_newlines() => {
                             text.push('\n');
+                            line_break = None;
+                            last_space = None;
                             (after_space, in_word) = (true, false);
                         }
                         ' ' | '\t' | '\n' | '\r' if space.collapses_spaces() => {
                             if !after_space {
                                 line_break = None;
+                                let at = text.len();
                                 text.push(if transform.full_width { '\u{3000}' } else { ' ' });
+                                last_space = Some(at);
                             }
-                            if c == '\n' && text.len() > start {
-                                line_break = Some(text.len());
+                            if c == '\n' {
+                                line_break = last_space;
                             }
                             (after_space, in_word) = (true, false);
                         }
@@ -78,11 +309,20 @@ pub fn collect<'a>(items: &'a [InlineItem]) -> (String, Vec<Event<'a>>, Steps) {
                             (after_space, in_word) = (false, false);
                         }
                         '\u{7f}' => text.push('\u{2421}'),
+                        c if is_bidi_control(c) => text.push(c),
                         _ => {
-                            if line_break == Some(text.len()) && drops_break(&text, c) {
-                                text.pop();
-                                steps.note(text.len(), first + at);
+                            if let Some(at) = line_break
+                                && drops_break(&text[..=at], c)
+                            {
+                                if at + 1 == text.len() {
+                                    text.pop();
+                                } else {
+                                    text.remove(at);
+                                    steps.removed(at, 1);
+                                }
                             }
+                            line_break = None;
+                            last_space = None;
                             if plain {
                                 text.push(c);
                             } else {
@@ -151,6 +391,39 @@ pub fn hangs(c: char) -> bool {
 pub fn cuts_words(style: &ComputedStyle) -> bool {
     let TextStyle { overflow_wrap, word_break, .. } = &style.text;
     style.white_space.wraps && (*overflow_wrap != OverflowWrap::Normal || *word_break == WordBreak::BreakWord)
+}
+
+/// For each text and each box in the line, whether the innermost element around
+/// both that and what follows lets lines end between them. Only set if one of
+/// the two is a box: <https://drafts.csswg.org/css-text/#line-break-details>
+pub fn joints(events: &[Event], block: &ComputedStyle) -> Vec<Option<bool>> {
+    let mut around = vec![block.white_space.wraps];
+    let mut joints = Vec::new();
+    // How many elements are around both, and whether the first is a box.
+    let mut last: Option<(usize, bool)> = None;
+    for event in events {
+        let is_box = match event {
+            Event::Open { style, .. } => {
+                around.push(style.white_space.wraps);
+                continue;
+            }
+            Event::Close { .. } => {
+                if around.len() > 1 {
+                    around.pop();
+                }
+                last = last.map(|(both, is_box)| (both.min(around.len()), is_box));
+                continue;
+            }
+            Event::Text { .. } => false,
+            Event::Atomic { .. } => true,
+            _ => continue,
+        };
+        if let Some((both, was_box)) = last {
+            joints.push((is_box || was_box).then(|| around[both - 1]));
+        }
+        last = Some((around.len(), is_box));
+    }
+    joints
 }
 
 /// What the line breaking rules of Unicode do not know about a text.

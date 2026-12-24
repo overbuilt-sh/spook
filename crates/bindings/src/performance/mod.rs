@@ -13,6 +13,7 @@ use entries::{Entry, Kind};
 use spook_js::{JsResult, Tracer, Value};
 use spook_net::{Load, Navigated, Revisit};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// How many loads are kept at first, and how much of anything at most.
@@ -58,6 +59,9 @@ pub struct Timeline {
     is_full: Cell<bool>,
     /// How many of the first paints there are entries for.
     paints: Cell<usize>,
+    /// What the first frame had to wait for, by address. Something else may have
+    /// asked for it before.
+    blocking: RefCell<HashSet<String>>,
 }
 
 impl Default for Timeline {
@@ -75,6 +79,7 @@ impl Default for Timeline {
             second: RefCell::default(),
             is_full: Cell::default(),
             paints: Cell::default(),
+            blocking: RefCell::default(),
         }
     }
 }
@@ -123,7 +128,7 @@ impl Timeline {
     /// Something that a script of the window loaded.
     pub fn heard(&self, load: Load) {
         let mut loads = self.loads.borrow_mut();
-        if load.is_told() && loads.len() < MOST {
+        if load.has_news() && loads.len() < MOST {
             loads.push(load);
         }
     }
@@ -152,6 +157,8 @@ pub fn painted(cx: &mut Cx) {
     for (name, at) in PAINTS.iter().zip(painted).skip(timeline.paints.get()) {
         let Some(at) = at else { return };
         timeline.paints.update(|count| count + 1);
+        // What was only drawn to find out about pictures and fonts was not seen.
+        let at = window.rendering.begun().map_or(at, |begun| at.max(begun));
         let entry = Entry::of_paint(name, timeline.time_of(at));
         if let Ok(object) = cx.create("PerformancePaintTiming", entry) {
             add(cx, object);
@@ -166,6 +173,12 @@ pub fn collect(cx: &mut Cx) {
     loads.extend(window.view.take_loads());
     loads.sort_by_key(|load| load.ended);
     for load in loads {
+        if load.blocks_rendering {
+            window.timeline.blocking.borrow_mut().insert(load.url.to_string());
+        }
+        if !load.is_told() {
+            continue;
+        }
         let entry = Entry::of_load(cx, load);
         let Ok(object) = cx.create("PerformanceResourceTiming", entry) else { return };
         tell(cx, object);

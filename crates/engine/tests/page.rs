@@ -1,4 +1,4 @@
-use spook_engine::{Key, Modifiers, MouseCursor, Page, Url, parse_address};
+use spook_engine::{Key, Modifiers, MouseCursor, Needs, Page, Url, parse_address};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -659,12 +659,31 @@ fn text_controls_are_edited() {
     assert_ne!(drawn(&mut page, 300, 200), before);
 }
 
-/// A WOFF file, percent-encoded, in which `a` is a black square of one em.
+/// A WOFF file, percent-encoded, in which `a` is a black square of one em. `0`
+/// is as wide but empty, and has half an em after it due to kerning.
 fn square_font() -> String {
     let words = |words: &[i32]| words.iter().flat_map(|w| (*w as i16).to_be_bytes()).collect::<Vec<u8>>();
-    let tables: [(&str, Vec<u8>); 7] = [
-        // One segment, which maps `a` to glyph 1, and the last one.
-        ("cmap", words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 97, -1, 0, 97, -1, -96, 1, 0, 0])),
+    let tables: [(&str, Vec<u8>); 8] = [
+        (
+            "GPOS",
+            [
+                words(&[1, 0, 10, 30, 44]),
+                // For any script, use the only feature.
+                words(&[1, 0x4446, 0x4c54, 8, 4, 0, 0, -1, 1, 0]),
+                // It is `kern`, and uses the only lookup.
+                words(&[1, 0x6b65, 0x726e, 8, 0, 1, 0]),
+                // That one makes glyph 2 wider by 50.
+                words(&[1, 4, 1, 0, 1, 8, 1, 8, 4, 50, 1, 1, 2]),
+            ]
+            .concat(),
+        ),
+        // Two segments, which map `0` to glyph 2 and `a` to 1, and the last one.
+        (
+            "cmap",
+            words(&[
+                0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, 48, 97, -1, 0, 48, 97, -1, -46, -96, 1, 0, 0, 0,
+            ]),
+        ),
         ("glyf", words(&[1, 0, 0, 100, 100, 3, 0, 0x0101, 0x0101, 0, 100, 0, -100, 0, 0, 100, 0])),
         (
             "head",
@@ -674,9 +693,9 @@ fn square_font() -> String {
             ]),
         ),
         ("hhea", words(&[1, 0, 100, 0, 0, 100, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 1])),
-        ("hmtx", words(&[100, 0, 0])),
-        ("loca", words(&[0, 0, 17])),
-        ("maxp", words(&[1, 0, 2, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ("hmtx", words(&[100, 0, 0, 0])),
+        ("loca", words(&[0, 0, 17, 17])),
+        ("maxp", words(&[1, 0, 3, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
     ];
     let long = |n: usize| (n as u32).to_be_bytes();
     let mut directory = Vec::new();
@@ -715,6 +734,20 @@ fn loads_web_fonts() {
     assert_eq!(drawn("size-adjust:50%;ascent-override:200%", ""), [false, false, false]);
     assert_eq!(drawn("unicode-range:u+62", ""), [false, false, false]);
     assert_eq!(drawn("", "font-family:other"), [false, false, false]);
+}
+
+#[test]
+fn the_width_of_a_zero_leaves_kerning_out() {
+    let mut page = Page::new(400.0, 200.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         body{{font:20px/1 square}}#u{{width:10ch}}</style><span id=a>0</span><div id=u></div>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let widths = page.evaluate("[a, u].map(e => e.getBoundingClientRect().width).join()");
+    assert_eq!(widths.as_deref(), Ok("30,200"));
 }
 
 #[test]
@@ -1181,7 +1214,7 @@ fn smooth_scrolling_takes_a_moment() {
     assert_eq!(places(&mut page), [300.0]);
     assert!(page.evaluate("scrollTo({ behavior: 'fast' })").is_err());
     let mut page = load();
-    page.set_less_motion(true);
+    page.set_needs(Needs { less_motion: true, ..Needs::default() });
     let script = "scrollTo(0, 700); [scrollY, matchMedia('(prefers-reduced-motion)').matches].join()";
     assert_eq!(page.evaluate(script).unwrap(), "700,true");
     page.load_html("<iframe id=f srcdoc=\"<body style='height: 900px'>\"></iframe>", None);
@@ -1270,6 +1303,21 @@ fn sticky_boxes_scroll_to_where_they_belong() {
         None,
     );
     assert_eq!(page.evaluate("a.scrollIntoView(); scrollY").unwrap(), "320");
+}
+
+#[test]
+fn elements_come_into_view_if_needed() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0; height: 5000px } p { position: absolute; margin: 0; height: 20px }</style>
+        <p id=a style='top: 1000px'></p><p id=b style='top: 1095px'></p>",
+        None,
+    );
+    let script = "const log = []; for (const [node, center] of [[a], [a], [b], [a, false], [b, false]]) {
+        node.scrollIntoViewIfNeeded(center); log.push(scrollY); } log.join()";
+    // To the middle if it is out of sight, or else as far as it takes.
+    assert_eq!(page.evaluate(script).unwrap(), "910,910,915,915,915");
+    assert_eq!(page.evaluate("scrollTo(0, 0); a.scrollIntoViewIfNeeded(false); scrollY").unwrap(), "820");
 }
 
 #[test]
@@ -1966,6 +2014,32 @@ fn printed_pages_change_like_others() {
     assert_eq!(run(true), run(false));
 }
 
+/// Cards are often links that cover all of it with their `::after`.
+#[test]
+fn boxes_of_elements_leave_their_pseudo_elements_out() {
+    let mut page = Page::new(400.0, 400.0);
+    page.load_html(
+        "<style>body{margin:0;font:20px/20px monospace} div{position:relative;width:300px;height:50px}
+        a::after{content:'x'} .all::after{position:absolute;inset:0} .side::after{float:right}
+        .block{display:block;height:30px} .block::after{display:block;height:45px}</style>
+        <div><a class=all>link</a></div><div><a class=side>link</a></div><div><a class=block>link</a></div>
+        <div><b>link</b></div>",
+        None,
+    );
+    page.wait();
+    let sizes = |page: &mut Page, of: &str| {
+        let each =
+            "(e => [e.getBoundingClientRect().width, e.offsetHeight, e.getClientRects().length].join())";
+        page.evaluate(&format!("[...document.querySelectorAll('{of}')].map{each}.join(' ')")).unwrap()
+    };
+    let text = sizes(&mut page, "b");
+    assert_eq!(sizes(&mut page, ".all, .side"), format!("{text} {text}"));
+    assert_eq!(sizes(&mut page, ".block"), "300,30,1");
+    // They still belong to the element where it matters.
+    let hit = "[[290, 45], [299, 55]].map(at => document.elementFromPoint(...at).className).join()";
+    assert_eq!(page.evaluate(hit).as_deref(), Ok("all,side"));
+}
+
 /// Text must not jump when a picture comes.
 #[test]
 fn pictures_have_their_room_before_they_come() {
@@ -2140,4 +2214,60 @@ fn what_scrolling_leads_to_does_not_wait() {
     assert_eq!(page.evaluate("document.title").unwrap(), "heard");
     // Pages that nothing wakes are given up on after a minute.
     assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+}
+
+#[test]
+fn links_that_skip_something_do_so_for_the_keyboard() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = "<a id=skip href=#main>Skip</a><a id=menu href=x>Menu</a><div id=main><p>Text</p>
+        <a id=first href=y>First</a></div><a id=last href=z>Last</a><h2 id=end tabindex=-1>End</h2>";
+    page.load_html(html, Some(Url::parse("http://a.test/").unwrap()));
+    let press = |page: &mut Page, key: &str, shift: bool| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        page.key_pressed(&Key { key: key.into(), modifiers, ..Key::default() });
+        page.evaluate("document.activeElement.id").unwrap()
+    };
+    assert_eq!(press(&mut page, "Tab", false), "skip");
+    press(&mut page, "Enter", false);
+    page.wait();
+    // The part itself cannot have the focus, but what comes after it can.
+    assert_eq!(page.evaluate("[location.hash, document.activeElement.id].join()").unwrap(), "#main,");
+    assert_eq!(press(&mut page, "Tab", false), "first");
+    // Where something had the focus is also a place to go on from.
+    page.evaluate("document.activeElement.blur(); ''").unwrap();
+    assert_eq!(press(&mut page, "Tab", false), "last");
+    page.evaluate("location.hash = 'end'; ''").unwrap();
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "end");
+    assert_eq!(press(&mut page, "Tab", true), "last");
+}
+
+#[test]
+fn pages_have_keys_for_what_is_in_them() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = "<button accesskey='s x' onclick='this.title += 1'>Save</button><input id=q accesskey=Q>
+        <a id=one href=#1 accesskey=m>1</a><a id=two href=#2 accesskey=m>2</a>
+        <button accesskey=h hidden onclick='document.title = 1'>Hidden</button><p accesskey=long id=p>";
+    page.load_html(html, None);
+    page.wait();
+    let is_mac = cfg!(target_os = "macos");
+    let press = |page: &mut Page, letter: &str| {
+        let modifiers = Modifiers { alt: true, control: is_mac, ..Modifiers::default() };
+        let code = format!("Key{}", letter.to_uppercase());
+        page.key_pressed(&Key { key: letter.into(), code, modifiers, ..Key::default() })
+    };
+    assert!(!press(&mut page, "s"));
+    let script =
+        "const save = document.querySelector('button'); save.title + (document.activeElement == save)";
+    assert_eq!(page.evaluate(script).unwrap(), "1true");
+    press(&mut page, "q");
+    assert_eq!(page.evaluate("document.activeElement.id").unwrap(), "q");
+    // One key for more than one thing only goes from one to the next.
+    for id in ["one", "two", "one"] {
+        press(&mut page, "m");
+        assert_eq!(page.evaluate("document.activeElement.id + location.hash").unwrap(), id);
+    }
+    // Others are still for the browser.
+    assert!(press(&mut page, "h") && press(&mut page, "z"));
+    let labels = page.evaluate("[q.accessKeyLabel, p.accessKeyLabel].join()").unwrap();
+    assert_eq!(labels, if is_mac { "⌃⌥Q," } else { "Alt+Q," });
 }

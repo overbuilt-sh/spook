@@ -187,8 +187,8 @@ pub struct Vm {
     collect_at: usize,
     stress: u32,
     terminated: bool,
-    /// What ran when that happened.
-    stopped_at: Option<String>,
+    /// The realm and the functions that ran when that happened.
+    stopped_at: Option<(u32, String)>,
     /// Whether that was because of memory, for whoever asks.
     ran_out: bool,
     pub(crate) waiters: Vec<AsyncWaiter>,
@@ -325,7 +325,7 @@ impl Vm {
         self.terminated |= self.hooks.should_interrupt();
         if self.terminated {
             if !was_terminated {
-                self.stopped_at = Some(self.stack_trace());
+                self.stopped_at = Some((self.current_realm(), self.stack_trace()));
             }
             self.ticks = 1;
             return Err(Error::Terminated);
@@ -333,9 +333,9 @@ impl Vm {
         Ok(())
     }
 
-    /// The functions that ran when a script had to stop, innermost first, one
-    /// per line. Only tells once.
-    pub fn take_stopped_at(&mut self) -> Option<String> {
+    /// The realm in which a script had to stop, and the functions that ran,
+    /// innermost first, one per line. Only tells once.
+    pub fn take_stopped_at(&mut self) -> Option<(u32, String)> {
         self.stopped_at.take()
     }
 
@@ -346,7 +346,7 @@ impl Vm {
 
     fn run_out(&mut self) {
         if !self.terminated {
-            self.stopped_at = Some(self.stack_trace());
+            self.stopped_at = Some((self.current_realm(), self.stack_trace()));
         }
         self.terminated = true;
         self.ran_out = true;
@@ -387,6 +387,11 @@ impl Vm {
             return Err(self.terminate());
         }
         Ok(())
+    }
+
+    /// About how many bytes the heap has, with garbage.
+    pub fn memory(&self) -> usize {
+        self.heap.live + self.heap.allocated
     }
 
     /// Frees all unreachable memory.

@@ -14,6 +14,39 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn fullscreen_requires_input_and_escape_always_exits() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(page.run("document.body.requestFullscreen().catch(e => console.log(e.name))"), "TypeError");
+    page.run("onkeydown = e => { e.preventDefault(); document.body.requestFullscreen() }");
+    let key = |name: &str| Key { key: name.to_owned(), ..Key::default() };
+    input::key_pressed(&mut page.vm, &world, &key("a"));
+    assert_eq!(
+        page.eval("document.fullscreenElement === document.body && document.body.matches(':fullscreen')"),
+        "true"
+    );
+    input::key_pressed(&mut page.vm, &world, &key("Escape"));
+    assert_eq!(page.eval("document.fullscreenElement"), "null");
+}
+
+#[test]
+fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
+    let mut page = Page::new("<!doctype html><body>", &[]);
+    let world = page.world.clone();
+    assert_eq!(
+        page.run("document.body.requestPointerLock().catch(e => console.log(e.name))"),
+        "NotAllowedError"
+    );
+    page.run("onkeydown = () => document.body.requestPointerLock(); let moves = []; document.body.onmousemove = e => moves.push(e.clientX, e.movementX)");
+    input::key_pressed(&mut page.vm, &world, &Key { key: "a".into(), ..Key::default() });
+    assert_eq!(page.eval("document.pointerLockElement"), "null");
+    spook_bindings::pointer_lock::answer(&mut page.vm, &world, true);
+    input::relative_motion(&mut page.vm, &world, (7.0, 0.0), Default::default());
+    assert_eq!(page.eval("moves"), "0,7");
+    assert_eq!(page.eval("(document.exitPointerLock(), document.pointerLockElement)"), "null");
+}
+
+#[test]
 fn addresses_and_queries() {
     check(&[
         ("new URL('../x?a=1#h', location).href", "https://example.org/x?a=1#h"),
@@ -135,14 +168,15 @@ fn observers_hear_of_changes() {
         "new ResizeObserver(e => console.log('resize', e[0].contentRect.width)).observe(p);
         new IntersectionObserver(e => console.log('seen', e[0].isIntersecting, e[0].intersectionRatio)).observe(p);
         matchMedia('(min-width: 700px)').onchange = e => console.log('media', e.matches);
-        onresize = () => console.log('window', innerWidth)",
+        onresize = () => console.log('window', innerWidth);
+        visualViewport.onresize = e => console.log('visual', e.target.width, visualViewport.scale, visualViewport.offsetTop)",
     );
     assert_eq!(log, "resize 398\nseen true 1");
     page.host.log.borrow_mut().clear();
     page.host.width.set(600.0);
     page.vm.collect_garbage();
     page.settle();
-    assert_eq!(page.log(), "window 600\nmedia false\nresize 298");
+    assert_eq!(page.log(), "window 600\nvisual 600 1 0\nmedia false\nresize 298");
 }
 
 #[test]
@@ -194,6 +228,48 @@ fn the_user_clicks_and_types() {
         pointerdown c true\nmousedown c true\nchange i true\nfocus c true\nmouseup c true\nclick c true\ninput c true\nchange c true";
     assert_eq!(page.log(), expected);
     assert_eq!(page.eval("i.value + c.checked + document.activeElement.id"), "atruec");
+}
+
+#[test]
+fn elements_capture_the_mouse() {
+    let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up'].flatMap(k => ['pointer' + k, 'mouse' + k])
+                .concat('gotpointercapture', 'lostpointercapture', 'click'))
+            document.addEventListener(type, e => log.push(type + ':' + (e.target.id || e.target.localName)), true);
+        const log = [], told = () => log.splice(0).join(' ');
+        const name = f => { try { f(); return 'none' } catch (e) { return e.name } };",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    assert_eq!(
+        page.eval("name(() => a.setPointerCapture(7)) + name(() => a.setPointerCapture(1))"),
+        "NotFoundErrornone"
+    );
+    assert_eq!(page.eval("a.hasPointerCapture(1)"), "false");
+    page.run("a.onpointerdown = e => { a.setPointerCapture(e.pointerId); log.push(a.hasPointerCapture(1)) }");
+    point(&page, "a");
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    assert_eq!(page.eval("told()"), "pointerdown:a true mousedown:a");
+    point(&page, "b");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "gotpointercapture:a pointermove:a mousemove:a");
+    input::mouse_released(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "pointerup:a lostpointercapture:a mouseup:a click:a");
+    assert_eq!(page.eval("a.hasPointerCapture(1)"), "false");
+
+    // Without that, a page still hears of a pressed mouse that leaves it, and
+    // of no mouse events if it takes those of the pointer.
+    page.run("b.onpointerdown = e => e.preventDefault()");
+    input::mouse_pressed(&mut page.vm, &world, at(2.0), None);
+    page.host.under_mouse.set(None);
+    input::mouse_moved(&mut page.vm, &world, at(-5.0));
+    input::mouse_released(&mut page.vm, &world, at(-5.0));
+    assert_eq!(page.eval("told()"), "pointerdown:b pointermove:html pointerup:html");
 }
 
 #[test]

@@ -28,6 +28,16 @@ fn scripts_run_in_the_order_of_the_document() {
 }
 
 #[test]
+fn promises_right_after_a_script_belong_to_it() {
+    let markup = "<script id=one>
+            Promise.resolve().then(() => console.log(document.currentScript.id));
+            queueMicrotask(() => queueMicrotask(() => console.log(document.currentScript.id)));
+            setTimeout(() => console.log(document.currentScript));
+        </script><script id=two>console.log(document.currentScript.id)</script>";
+    assert_eq!(output(markup, &[]), "one\none\ntwo\nnull");
+}
+
+#[test]
 fn modules_import_each_other() {
     let markup = "<script type=importmap>{\"imports\": {\"b\": \"./b.js\"}}</script>
         <script type=module src=a.js></script>";
@@ -127,6 +137,17 @@ fn tasks_and_microtasks_take_turns() {
     let at = |text: &str| lines.iter().position(|l| *l == text).unwrap_or_else(|| panic!("{text}: {log}"));
     assert!(at("timeout") < at("then") && at("then") < at("second 3"));
     assert!(at("message 1") > 1 && at("frame number") > 1);
+}
+
+#[test]
+fn what_came_first_is_heard_first() {
+    let mut page = Page::new("<p>", &[("a.txt", "a")]);
+    // The answer is there at once, but nobody looks before the script ends.
+    let ask =
+        "const x = new XMLHttpRequest(); x.open('GET', 'a.txt'); x.onload = () => console.log('answer');";
+    page.run(&format!("onmessage = () => console.log('message'); {ask}"));
+    assert_eq!(page.run("x.send(); postMessage(1)"), "answer\nmessage");
+    assert_eq!(page.run("postMessage(1); x.open('GET', 'a.txt'); x.send()"), "message\nanswer");
 }
 
 #[test]

@@ -255,7 +255,7 @@ impl Layout<'_> {
         smallest: bool,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
     ) -> Vec<Chunk> {
-        let (text, events, steps) = text::collect(items);
+        let (text, events, steps) = text::collect(items, block);
         if events.is_empty() {
             return Vec::new();
         }
@@ -283,6 +283,8 @@ impl Layout<'_> {
         let order = Order::new(&text, &events, block);
         let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
         let mut breaks = text::breaks(&text, &events, smallest).into_iter().peekable();
+        let joints = if atomics.len() > 0 { text::joints(&events, block) } else { Vec::new() };
+        let mut joints = joints.into_iter();
         // Words are about this long.
         let mut chunks = Vec::with_capacity(text.len() / 5 + 1);
         let mut chunk = Chunk::default();
@@ -304,6 +306,8 @@ impl Layout<'_> {
                 Event::Text { range, node, style, origin } => {
                     let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
+                    // A space only depends on the element that it is in.
+                    let joint = joints.next().flatten().filter(|_| !text[..range.end].ends_with(text::hangs));
                     while start < range.end {
                         if broken {
                             chunks.push(std::mem::take(&mut chunk));
@@ -315,7 +319,8 @@ impl Layout<'_> {
                         self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
                         chunk.solid = true;
                         chunk.forced |= forced;
-                        broken = forced || (next.is_some() && style.white_space.wraps);
+                        let wraps = joint.filter(|_| end == range.end).unwrap_or(style.white_space.wraps);
+                        broken = forced || (next.is_some() && wraps);
                         start = end;
                     }
                 }
@@ -353,7 +358,8 @@ impl Layout<'_> {
                     chunk.solid = true;
                     chunk.pieces.push(Piece::Atomic(atomic.into()));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
-                    broken = breaks.peek().is_some_and(|(at, _)| *at == end);
+                    let wraps = joints.next().flatten().unwrap_or(true);
+                    broken = wraps && breaks.peek().is_some_and(|(at, _)| *at == end);
                 }
                 Event::OutOfFlow(node) => {
                     chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
@@ -768,10 +774,11 @@ impl Layout<'_> {
         let mut trailing = 0.0;
         let mut tall = line_height;
         let mut solid = false;
-        let limit = match block.text.balance && flow.is_clear(0.0) {
-            true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
-            false => f32::INFINITY,
-        };
+        let limit =
+            match block.text.wrap_style == spook_css::text::TextWrapStyle::Balance && flow.is_clear(0.0) {
+                true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
+                false => f32::INFINITY,
+            };
         let mut chunks = chunks.into_iter().peekable();
         // What is left of a word that was cut.
         let mut rest = None;
@@ -1347,7 +1354,7 @@ impl Lines<'_> {
                         content: FragmentContent::Text {
                             text: text.into(),
                             shaped,
-                            metrics,
+                            ascent: metrics.ascent,
                             lines,
                             rtl: level % 2 == 1,
                             origin,

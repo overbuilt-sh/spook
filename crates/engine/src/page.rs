@@ -2,14 +2,17 @@ mod asks;
 mod borders;
 mod find;
 mod host;
+mod kept;
 mod print;
 mod tabs;
 
+pub use accessible::ReadFrom;
 pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
 use borders::Way;
 pub use borders::{Borders, Departure, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
+use kept::{Remains, Shelf};
 use print::Printing;
 pub use tabs::{Tabs, Wish};
 
@@ -31,7 +34,7 @@ use spook_bindings::{
     Behavior, Clip, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
     State, World, open, shown, speculation, traversed,
 };
-use spook_css::{MouseCursor, Viewport};
+use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{Rasterizer, Scene};
@@ -40,6 +43,7 @@ use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies};
 use spook_net::{CacheMode, Cookie, Mode, Request, Revisit, Url, registrable};
 use spook_text::Fonts;
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -47,8 +51,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-/// Documents kept for going back and forward without loading them again.
-const MAX_KEPT: usize = 8;
 /// Time between two frames of an animation.
 const FRAME: Duration = Duration::from_millis(16);
 /// How long scripts may go on before the host gets its turn.
@@ -99,8 +101,8 @@ pub struct Page {
     selecting: Option<Selecting>,
 
     history: Vec<Entry>,
-    /// Documents that history entries refer to, oldest first.
-    kept: Vec<Shown>,
+    /// Documents that history entries refer to.
+    kept: kept::Place,
     next_id: u64,
     current: usize,
     loading: Option<Navigation>,
@@ -161,6 +163,10 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
+    /// What was left of it, if it was here before. Its history entries have the same.
+    remains: Rc<RefCell<Remains>>,
+    /// Whether some of that is in its place again.
+    is_filled: bool,
 }
 
 struct Scripts {
@@ -187,7 +193,7 @@ struct Entry {
     scroll: [f32; 2],
     state: Option<State>,
     /// Of the document, once that is gone.
-    title: String,
+    remains: Rc<RefCell<Remains>>,
 }
 
 struct Navigation {
@@ -216,7 +222,7 @@ fn limits() -> Limits {
 impl Page {
     /// Creates an empty page of the given size in CSS pixels.
     pub fn new(width: f32, height: f32) -> Self {
-        Self::with(width, height, Rc::new(Fonts::new()), Rc::default())
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::default(), &Rc::default())
     }
 
     /// Creates a page that keeps cookies and stored data in a directory. Pages
@@ -228,7 +234,7 @@ impl Page {
     /// Creates a page that has cookies, stored data and the network from
     /// somewhere else.
     pub fn with_services(width: f32, height: f32, services: Services) -> Self {
-        Self::with(width, height, Rc::new(Fonts::new()), Rc::new(Session::new(services)))
+        Self::with(width, height, Rc::new(Fonts::new()), Rc::new(Session::new(services)), &Rc::default())
     }
 
     /// Whether what sites store now will be there after a restart. It will not
@@ -251,8 +257,8 @@ impl Page {
         self.session.services.browser.finish();
     }
 
-    fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>) -> Self {
-        Self::for_tab(Viewport::screen(width, height), fonts, session, Rc::default(), Rc::default())
+    fn with(width: f32, height: f32, fonts: Rc<Fonts>, session: Rc<Session>, shelf: &Rc<Shelf>) -> Self {
+        Self::for_tab(Viewport::screen(width, height), fonts, session, Rc::default(), Rc::default(), shelf)
     }
 
     fn for_tab(
@@ -261,6 +267,7 @@ impl Page {
         session: Rc<Session>,
         storage: Rc<SessionAreas>,
         tabs: Rc<Tabs>,
+        shelf: &Rc<Shelf>,
     ) -> Self {
         let signal = Arc::<Signal>::default();
         session.tabs.borrow_mut().push(Rc::downgrade(&storage));
@@ -303,7 +310,7 @@ impl Page {
             is_selecting: false,
             selecting: None,
             history: Vec::new(),
-            kept: Vec::new(),
+            kept: shelf.place(),
             next_id: 1,
             current: 0,
             loading: None,
@@ -319,7 +326,8 @@ impl Page {
     /// stored data.
     pub fn sibling(&self) -> Self {
         let Viewport { width, height, .. } = self.viewport;
-        let mut page = Self::with(width, height, self.fonts.clone(), self.session.clone());
+        let mut page =
+            Self::with(width, height, self.fonts.clone(), self.session.clone(), &self.kept.shelf());
         page.inherit(self);
         if self.tabs.is_on.get() {
             page.set_opens_tabs(true);
@@ -344,7 +352,7 @@ impl Page {
         let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
         session.mixer.replace(self.session.mixer.borrow().clone());
-        let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));
+        let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session), &self.kept.shelf());
         page.inherit(self);
         page
     }
@@ -354,7 +362,7 @@ impl Page {
         self.set_scale(other.scale);
         self.set_prefers_dark(other.viewport.dark);
         self.set_shows_scrollbars(other.shows_bars);
-        self.set_less_motion(other.viewport.less_motion);
+        self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
         self.borders = other.borders;
         self.is_awaited = other.is_awaited.clone();
@@ -428,9 +436,9 @@ impl Page {
         self.keys_glide = glide;
     }
 
-    /// Whether the user asked for less movement.
-    pub fn set_less_motion(&mut self, less_motion: bool) {
-        self.set_viewport(Viewport { less_motion, ..self.viewport });
+    /// What the user asked the system for.
+    pub fn set_needs(&mut self, needs: Needs) {
+        self.set_viewport(Viewport { needs, ..self.viewport });
     }
 
     /// Shows scrollbars while something scrolls. Without this there are none.
@@ -511,8 +519,8 @@ impl Page {
     fn traverse(&mut self, index: usize) {
         let Entry { url, document, scroll, state, .. } = &self.history[index];
         let (url, document, scroll, state) = (url.clone(), *document, *scroll, state.clone());
-        let kept = self.kept.iter().position(|shown| shown.id == document);
-        if document != self.shown.id && kept.is_none() {
+        let is_kept = self.kept.has(document);
+        if document != self.shown.id && !is_kept {
             // This should look as it did, and not as it does now.
             let request =
                 Request { cache: CacheMode::ForceCache, revisit: Revisit::History, ..navigation_to(url) };
@@ -524,8 +532,7 @@ impl Page {
         self.loading = None;
         self.save_scroll();
         self.current = index;
-        if let Some(kept) = kept {
-            let shown = self.kept.remove(kept);
+        if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown);
             self.shown.view.viewport.set(self.viewport);
@@ -536,7 +543,7 @@ impl Page {
         self.shown.view.set_url(url.clone());
         self.shown.update();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
-            if kept.is_some() {
+            if is_kept {
                 world.post.set_asleep(false);
                 measure(Stage::Script, || shown(vm, world, true));
             }
@@ -594,6 +601,7 @@ impl Page {
         self.shown.view.woken();
         self.shown.view.glide();
         self.session.clear_as_asked();
+        self.kept.shelf().tidy(Instant::now());
         if let Some(navigation) = &self.loading {
             match navigation.result.try_recv() {
                 Ok(found) => {
@@ -674,6 +682,9 @@ impl Page {
                 self.signal.wake();
                 break;
             }
+        }
+        if let Some(due) = world.rendering_due() {
+            view.wake_at(due);
         }
         match measure(Stage::Script, || world.run(vm, limit())) {
             Some(Duration::ZERO) => {
@@ -761,8 +772,13 @@ impl Page {
             self.shown.view.wake_at(later);
         }
         let is_complete = self.shown.is_complete();
+        if self.shown.wants_filling() && !self.shown.view.is_parsing.get() {
+            self.shown.fill_in(is_complete);
+        }
         if self.previous.is_some() {
-            let has_content = !self.shown.view.has_pending_sheets()
+            let is_blocked = || self.shown.scripts.as_ref().is_some_and(|s| s.world.is_render_blocked());
+            let has_content = !is_blocked()
+                && !self.shown.view.has_pending_sheets()
                 && !self.shown.view.frame().painting.list.items.is_empty();
             let waited = self.shown.started.elapsed();
             if has_content || is_complete || waited >= PATIENCE {
@@ -800,7 +816,11 @@ impl Page {
             let due = self.shown.view.due().map_or(end, |due| due.min(end));
             // Some pictures and fonts are only asked for once something shows them,
             // as a browser does whenever there is time.
-            if due.saturating_duration_since(Instant::now()) > FRAME && self.loading.is_none() {
+            let is_blocked = || self.shown.scripts.as_ref().is_some_and(|s| s.world.is_render_blocked());
+            if due.saturating_duration_since(Instant::now()) > FRAME
+                && self.loading.is_none()
+                && !is_blocked()
+            {
                 self.shown.view.prepare();
             }
             self.signal.wait(due.saturating_duration_since(Instant::now()));
@@ -855,17 +875,24 @@ impl Page {
             (_, Some(index)) => {
                 // Entries for other parts of this document now mean the new one.
                 let old = self.history[index].document;
+                // What the user left there is for this one now.
+                self.shown.remains = self.history[index].remains.clone();
                 for entry in self.history.iter_mut().filter(|e| e.document == old) {
                     entry.document = self.shown.id;
                 }
-                self.kept.retain(|shown| shown.id != old);
+                self.kept.retain(|document| document != old);
                 self.current = index;
                 self.shown.goal = Some(Goal::Position(self.history[index].scroll));
             }
             (NavigationKind::Replace, _) if !self.history.is_empty() => {
                 let document = self.shown.id;
-                self.history[self.current] =
-                    Entry { url, document, scroll: [0.0; 2], state: None, title: String::new() };
+                self.history[self.current] = Entry {
+                    url,
+                    document,
+                    scroll: [0.0; 2],
+                    state: None,
+                    remains: self.shown.remains.clone(),
+                };
                 self.forget_unused();
             }
             _ => self.push_history(url, None),
@@ -875,15 +902,15 @@ impl Page {
 
     fn push_history(&mut self, url: Url, state: Option<State>) {
         self.history.truncate(self.current + 1);
-        let (document, title) = (self.shown.id, String::new());
-        self.history.push(Entry { url, document, scroll: [0.0; 2], state, title });
+        let (document, remains) = (self.shown.id, self.shown.remains.clone());
+        self.history.push(Entry { url, document, scroll: [0.0; 2], state, remains });
         self.current = self.history.len() - 1;
         self.forget_unused();
     }
 
     fn forget_unused(&mut self) {
         let history = &self.history;
-        self.kept.retain(|shown| history.iter().any(|entry| entry.document == shown.id));
+        self.kept.retain(|document| history.iter().any(|entry| entry.document == document));
     }
 
     fn update_history(&self) {
@@ -985,12 +1012,10 @@ impl Page {
             world.post.set_asleep(true);
             old.view.navigations();
         }
-        if self.history.iter().any(|entry| entry.document == old.id) {
-            if self.kept.len() == MAX_KEPT {
-                let forgotten = self.kept.remove(0);
-                self.remember_title(&forgotten);
-            }
-            self.kept.push(old);
+        if self.history.iter().any(|entry| entry.document == old.id)
+            && let Some(due) = self.kept.put(old)
+        {
+            self.signal.wake_at(due);
         }
     }
 
@@ -1438,6 +1463,44 @@ impl Page {
         self.after_scripts();
     }
 
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        let document = self.shown.view.document.borrow();
+        document.fullscreen_element(document.root())
+    }
+
+    pub fn wants_pointer_lock(&self) -> bool {
+        self.shown.scripts.as_ref().is_some_and(|s| spook_bindings::pointer_lock::requested(&s.world))
+    }
+
+    pub fn set_pointer_lock(&mut self, granted: bool) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            spook_bindings::pointer_lock::answer(vm, world, granted);
+            self.after_scripts();
+        }
+    }
+
+    pub fn relative_motion(&mut self, delta: (f64, f64), modifiers: Modifiers) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::relative_motion(vm, world, delta, modifiers);
+            self.after_scripts();
+        }
+    }
+
+    /// A click on the fullscreen button of a video.
+    pub fn toggle_fullscreen(&mut self, node: NodeId) {
+        let target = (self.fullscreen_element() != Some(node)).then_some(node);
+        let Scripts { vm, world } = self.shown.scripts();
+        input::fullscreen(vm, world, target);
+        self.after_scripts();
+    }
+
+    pub fn exit_fullscreen(&mut self) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            input::fullscreen(vm, world, None);
+            self.after_scripts();
+        }
+    }
+
     /// Something used up that the user did something with the page. Returns
     /// whether that was still recent.
     pub fn use_up_activation(&mut self) -> bool {
@@ -1449,7 +1512,15 @@ impl Page {
     pub fn key_pressed(&mut self, key: &Key) -> bool {
         let is_command = key.modifiers.control || key.modifiers.meta;
         let selects_all = is_command && key.key.eq_ignore_ascii_case("a");
-        let needs_scripts = selects_all || (key.key == "Tab" && !is_command);
+        let has_access_key = || {
+            key.modifiers.alt
+                && spook_bindings::access_keys::is_one(
+                    &self.shown.view.document.borrow(),
+                    self.shown.view.root,
+                    key,
+                )
+        };
+        let needs_scripts = selects_all || (key.key == "Tab" && !is_command) || has_access_key();
         if self.shown.scripts.is_none() && !needs_scripts {
             return true;
         }
@@ -1606,6 +1677,8 @@ impl Shown {
             started: Instant::now(),
             goal,
             last_frame: None,
+            remains: Rc::default(),
+            is_filled: false,
         };
         shown.update();
         shown

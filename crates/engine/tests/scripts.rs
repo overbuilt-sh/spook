@@ -595,6 +595,108 @@ fn old_encodings() {
     assert_eq!(load(url.join("plain").unwrap()).evaluate("document.charset").as_deref(), Ok("windows-1252"));
 }
 
+/// Many pages have most of their style from scripts, and change their address
+/// without loading anything.
+#[test]
+fn styles_of_scripts_outlive_the_address_of_the_page() {
+    let url = serve(&[
+        (
+            "/",
+            "text/html",
+            "<link rel=stylesheet href=own.css><style id=s>p { color: red }</style><p>a</p><script>
+            const made = document.createElement('style'), adopted = new CSSStyleSheet();
+            document.head.append(made);
+            made.sheet.insertRule('p { color: rgb(1, 1, 1) }');
+            s.sheet.insertRule('p { margin-left: 1px }', 1);
+            adopted.replaceSync('p { padding-left: 2px }');
+            adopted.insertRule('p { padding-right: 3px }');
+            document.adoptedStyleSheets = [adopted];
+            const link = document.querySelector('link'), p = document.querySelector('p');
+            const all = () => [link, s, made].map(e => e.sheet);
+            let before;
+            function look() {
+                // Any other sheet makes the page look at all of them again.
+                document.head.append(document.createElement('style'));
+                const c = getComputedStyle(p);
+                before ??= all();
+                return [c.color.slice(4, -1), c.marginLeft, c.paddingLeft, c.paddingRight, c.textIndent,
+                    all().every((sheet, i) => sheet && sheet === before[i])].join('; ');
+            }
+            </script>",
+        ),
+        ("/own.css", "text/css", "p { text-indent: 4px }"),
+    ]);
+    let mut page = load(url);
+    let expected = "1, 1, 1; 1px; 2px; 3px; 4px; true";
+    let mut after = |change: &str, path: &str| {
+        page.evaluate(change).unwrap();
+        page.run_until(Duration::from_secs(5), &mut |page| {
+            page.evaluate("location.pathname + location.hash").as_deref() == Ok(path)
+        });
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(expected), "{change}");
+        page.wait();
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(expected), "later after {change}");
+    };
+    after("0", "/");
+    after("history.pushState(0, '', '/deep/page')", "/deep/page");
+    after("history.replaceState(0, '', '/deeper/still/page')", "/deeper/still/page");
+    after("location.hash = 'part'", "/deeper/still/page#part");
+    after("history.back()", "/deeper/still/page");
+    after("history.back()", "/");
+    after("history.forward()", "/deeper/still/page");
+    after("history.go(1)", "/deeper/still/page#part");
+}
+
+#[test]
+fn sheets_stay_the_same_for_other_media() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<style id=s>p { color: red }</style><p>a</p>", None);
+    let change = "const p = document.querySelector('p'), sheet = s.sheet;
+        sheet.insertRule('p { color: rgb(1, 1, 1) }', 1);
+        look = () => getComputedStyle(p).color.slice(4, -1) + ' ' + (s.sheet === sheet); look()";
+    assert_eq!(page.evaluate(change).as_deref(), Ok("1, 1, 1 true"));
+    let mut after = |change: &str| page.evaluate(&format!("{change}; look()")).unwrap();
+    assert_eq!(after("s.media = 'all'"), "1, 1, 1 true");
+    assert_eq!(after("s.media = 'print'"), "0, 0, 0 true");
+    assert_eq!(after("s.media = ''"), "1, 1, 1 true");
+    assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
+}
+
+/// Google makes sure of its rules like this before it uses them.
+#[test]
+fn documents_without_a_window_have_style_sheets() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<style>p { color: red }</style><p>x", None);
+    let run = "const other = document.implementation.createHTMLDocument('');
+        const style = other.createElement('style'); const log = [style.sheet];
+        other.head.append(style); const { sheet } = style; sheet.insertRule('a { color: blue }', 0);
+        log.push(sheet.cssRules.length, sheet.cssRules[0] instanceof CSSStyleRule, sheet.cssRules[0].cssText);
+        log.push(style.sheet === sheet, sheet.ownerNode === style, other.styleSheets.length, other.styleSheets[0] === sheet);
+        style.disabled = true; log.push(sheet.disabled);
+        style.textContent = 'b { top: 0 } i { top: 0 }'; log.push(style.sheet === sheet, style.sheet.cssRules.length);
+        style.type = 'text/plain'; log.push(style.sheet, other.styleSheets.length);
+        const parsed = new DOMParser().parseFromString('<style media=print>u { top: 0 }</style>', 'text/html');
+        log.push(parsed.styleSheets[0].media.mediaText, document.styleSheets.length,
+            getComputedStyle(document.querySelector('p')).color);
+        log.map(String).join('|')";
+    let expected =
+        "null|1|true|a { color: blue; }|true|true|1|true|true|false|2|null|0|print|1|rgb(255, 0, 0)";
+    assert_eq!(page.evaluate(run).as_deref(), Ok(expected));
+}
+
+/// Scripts of many sites walk through the plugins without a second thought.
+#[test]
+fn plugins_can_be_counted() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html("<p>x", None);
+    let run = "const names = []; for (const plugin of navigator.plugins) names.push(plugin.name);
+        [navigator.plugins.length, navigator.mimeTypes.length, names.length, navigator.plugins[0],
+         navigator.plugins.item(0), navigator.mimeTypes.namedItem('application/pdf'), navigator.plugins.refresh(),
+         navigator.plugins === navigator.plugins, String(navigator.plugins), String(navigator.mimeTypes)].join()";
+    let expected = "0,0,0,,,,,true,[object PluginArray],[object MimeTypeArray]";
+    assert_eq!(page.evaluate(run).as_deref(), Ok(expected));
+}
+
 #[test]
 fn scripts_change_style_sheets() {
     let mut page = Page::new(200.0, 100.0);
@@ -1171,6 +1273,19 @@ fn elements_animate() {
         page.evaluate("log.join(' ')").as_deref(),
         Ok("running true x 0 true true 1 0 ready true true finished finished 0.5 finish 100 0")
     );
+}
+
+#[test]
+fn interpolate_size_uses_the_current_contents() {
+    let url = serve(&[(
+        "/",
+        HTML,
+        "<body style='interpolate-size:allow-keywords'><div><p style='height:80px;margin:0'></p></div>",
+    )]);
+    let mut page = load(url);
+    page.evaluate("const box = document.querySelector('div'); const grow = box.animate({height:['0px','auto']},1000); grow.pause(); grow.currentTime = 500").unwrap();
+    assert_eq!(page.evaluate("box.offsetHeight").as_deref(), Ok("40"));
+    assert_eq!(page.evaluate("box.firstChild.style.height = '120px'; box.offsetHeight").as_deref(), Ok("60"));
 }
 
 #[test]

@@ -176,6 +176,7 @@ fn elements(cx: &mut Cx, name: &'static str, filter: fn(&Element) -> bool) -> Js
 pub const DOCUMENT: Interface = interface("Document")
     .aliases(&["HTMLDocument"])
     .extends("Node")
+    .class(|| std::rc::Rc::new(super::document_names::Named))
     .constructor(0, |cx| {
         let from = cx.window().document.get();
         let document = new_document(cx, true, "application/xml", Some(from));
@@ -553,8 +554,22 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Method("caretPositionFromPoint", 2, crate::cssom::caret::position_from_point),
         Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
-        Get("fullscreenElement", |_| Ok(Value::Null)),
-        Get("fullscreenEnabled", |_| Ok(Value::FALSE)),
+        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
+        Get("fullscreenEnabled", |cx| {
+            let document = cx.this_node()?;
+            Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
+        }),
+        Get("fullscreen", |cx| {
+            let document = cx.this_node()?;
+            Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
+        }),
+        crate::webidl::Member::Async("exitFullscreen", 0, crate::html::overlays::fullscreen::exit),
+        Handler("onfullscreenchange"),
+        Handler("onfullscreenerror"),
+        Get("pointerLockElement", crate::html::pointer_lock::element),
+        Method("exitPointerLock", 0, crate::html::pointer_lock::exit),
+        Handler("onpointerlockchange"),
+        Handler("onpointerlockerror"),
         Handler("onreadystatechange"),
         Handler("onvisibilitychange"),
         Handler("onselectionchange"),

@@ -117,6 +117,14 @@ pub fn parent(cx: &Cx, navigable: &Rc<Navigable>) -> Value {
     navigable.parent.as_ref().unwrap_or(navigable).value(cx)
 }
 
+/// Shows the tab that a window is in, as the user asked a service worker for it.
+pub fn bring_forward(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    super::focus::focus_window(cx, navigable);
+    if let Some(tab) = cx.world.embedder.own_tab() {
+        tab.send(Errand::Focus);
+    }
+}
+
 /// `window.focus()`, for frames and for tabs that scripts opened.
 pub fn focus(cx: &mut Cx) -> JsResult {
     let navigable = navigable_of(cx, cx.this);

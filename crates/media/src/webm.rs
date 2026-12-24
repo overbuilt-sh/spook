@@ -38,6 +38,7 @@ mod id {
     pub const FILE: u32 = 0x1A45_DFA3;
     pub const DOC_TYPE: u32 = 0x4282;
     pub const VOID: u32 = 0xEC;
+    pub const CHECKSUM: u32 = 0xBF;
 
     pub const SEGMENT: u32 = 0x1853_8067;
     pub const PLACES: u32 = 0x114D_9B74;
@@ -82,6 +83,10 @@ mod id {
     pub const COMPRESSED_WITH: u32 = 0x4255;
 
     pub const TIME: u32 = 0xE7;
+    pub const PLACE: u32 = 0xA7;
+    pub const LAST_SIZE: u32 = 0xAB;
+    pub const SILENT: u32 = 0x5854;
+    pub const LOCKED_BLOCK: u32 = 0xAF;
     pub const SIMPLE_BLOCK: u32 = 0xA3;
     pub const GROUP: u32 = 0xA0;
     pub const BLOCK: u32 = 0xA1;
@@ -115,6 +120,9 @@ pub struct Reader {
     /// The time of the cluster, in ticks.
     cluster: Option<i64>,
     lanes: HashMap<u64, Lane>,
+    /// Whether anything unknown is a mistake. Files may have it, but what scripts
+    /// add must not: <https://w3c.github.io/mse-byte-stream-format-webm/>
+    is_strict: bool,
 }
 
 struct Level {
@@ -243,6 +251,12 @@ fn is_large(id: u32) -> bool {
     matches!(id, FILE | SEGMENT | PLACES | INFO | TRACKS | CUES | CLUSTER | CHAPTERS | TAGS | ATTACHMENTS)
 }
 
+/// Whether an element is directly in a cluster, or anywhere.
+fn is_small(id: u32) -> bool {
+    use id::{CHECKSUM, GROUP, LAST_SIZE, LOCKED_BLOCK, PLACE, SILENT, SIMPLE_BLOCK, TIME, VOID};
+    matches!(id, VOID | CHECKSUM | TIME | SIMPLE_BLOCK | GROUP | PLACE | LAST_SIZE | SILENT | LOCKED_BLOCK)
+}
+
 impl Default for Reader {
     fn default() -> Self {
         Self {
@@ -257,11 +271,17 @@ impl Default for Reader {
             duration: None,
             cluster: None,
             lanes: HashMap::new(),
+            is_strict: false,
         }
     }
 }
 
 impl Reader {
+    /// One that takes nothing unknown.
+    pub fn strict() -> Self {
+        Self { is_strict: true, ..Self::default() }
+    }
+
     /// Reads on. What is not all there waits for the next bytes.
     pub fn push(&mut self, bytes: &[u8], tell: &mut dyn FnMut(Event)) -> Result<(), Broken> {
         let mut bytes = bytes;
@@ -345,6 +365,9 @@ impl Reader {
             }
             if level.is_none() && !is_large(id) && id != id::VOID {
                 return broken("something does not belong there");
+            }
+            if self.is_strict && !is_large(id) && !is_small(id) {
+                return broken("there is something unknown");
             }
             match (id, size) {
                 (id::SEGMENT | id::CLUSTER, _) => {
@@ -603,7 +626,9 @@ impl Reader {
         let time = self.ticks(ticks);
         let frames = laced(frames, flags >> 1 & 3)?;
         // Those of other kinds of tracks, or of none.
-        let Some(lane) = self.lanes.get_mut(&track) else { return Ok(()) };
+        let Some(lane) = self.lanes.get_mut(&track) else {
+            return if self.is_strict { broken("a block is of no known track") } else { Ok(()) };
+        };
         let is_sound = matches!(lane.track.kind, Use::Sound { .. });
         let is_key = is_sound || group.as_ref().map_or(flags & 0x80 != 0, |group| group.is_key);
         let discard = group.as_ref().map_or(0, |group| group.discard);
@@ -621,6 +646,7 @@ impl Reader {
                 duration: exact.unwrap_or(0),
                 is_key,
                 discard: if is_last { discard } else { 0 },
+                run: 0,
                 data: data.into(),
             };
             if let Some(mut held) = lane.held.take() {
@@ -851,6 +877,20 @@ pub mod tests {
         assert_eq!(frames_of(0x82, &[2, 2]), expected);
         assert_eq!(frames_of(0x84, &[]), expected);
         assert_eq!(frames_of(0x86, &[0x82, 0xBF]), expected);
+    }
+
+    #[test]
+    fn what_scripts_append_has_to_be_right() {
+        let begin = file(&[start(&[film(1, "V_VP8", [8, 8])])]);
+        for (wrong, is_right) in [
+            (block(1, 0, 0x80, b"a"), true),
+            (block(2, 0, 0x80, b"a"), false),
+            (element(0x4242, b"a"), false),
+        ] {
+            let all = [begin.clone(), cluster(0, &[wrong])].concat();
+            assert_eq!(Reader::strict().push(&all, &mut |_| {}).is_ok(), is_right);
+            assert!(read(&all, 100).is_ok());
+        }
     }
 
     #[test]

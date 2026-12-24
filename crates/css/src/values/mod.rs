@@ -17,6 +17,7 @@ pub mod font;
 pub mod grid;
 pub mod image;
 pub mod inline;
+mod language;
 pub mod link;
 pub mod math;
 pub mod mix;
@@ -35,10 +36,11 @@ pub mod writing;
 
 pub use color::Color;
 pub use inline::VerticalAlign;
+pub use language::Language;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
 };
-pub use text::{TextStyle, WhiteSpace};
+pub use text::{TextStyle, WhiteSpace, WhiteSpaceTrim};
 pub use writing::WritingMode;
 
 use crate::syntax::Cursor;
@@ -169,6 +171,9 @@ pub enum Size {
     /// All the space there is, margins included.
     Stretch,
     Fixed(LengthPercentage),
+    /// The keyword, the length, and the share of the length. Only layout knows
+    /// what the keyword is worth, and that can change while animating.
+    Interpolated(std::rc::Rc<(Size, Size, f32)>),
 }
 
 /// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>

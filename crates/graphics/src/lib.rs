@@ -14,6 +14,7 @@ mod filter;
 mod gradient;
 mod kept;
 mod line;
+mod painted;
 mod rasterizer;
 mod scene;
 mod shadow;
@@ -31,6 +32,6 @@ pub use display_list::{
 };
 pub use gradient::{Gradient, GradientLine};
 pub use rasterizer::Rasterizer;
-pub use scene::{Moment, Scene};
+pub use scene::{Moment, Scene, Snapshot};
 pub use stroke::outline as stroke_outline;
 pub use surface::Surface;

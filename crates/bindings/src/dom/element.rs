@@ -189,8 +189,10 @@ pub const ELEMENT: Interface = interface("Element")
             insert_adjacent(cx, node, &place, text)?;
             Ok(Value::Undefined)
         }),
+        crate::webidl::Member::Async("requestFullscreen", 0, crate::html::overlays::fullscreen::request),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),
+        crate::webidl::Member::Async("requestPointerLock", 0, crate::html::pointer_lock::request),
     ])
     .mixins(&[
         super::aria::ARIA,
@@ -199,6 +201,7 @@ pub const ELEMENT: Interface = interface("Element")
         parent_node::SIBLINGS,
         crate::html::parsing::ELEMENT_MARKUP,
         crate::cssom::view::ELEMENT_GEOMETRY,
+        crate::html::capture::ELEMENT_CAPTURE,
         crate::animations::ANIMATABLE,
     ])
     .unscopable(parent_node::ELEMENT_UNSCOPABLE);

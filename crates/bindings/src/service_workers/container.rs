@@ -2,11 +2,12 @@
 
 use super::lifecycle::{Failure, News, Snapshot, State as Stage, Task, ViaCache, WorkerInfo};
 use super::{
-    ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, control, cookies, preload,
+    ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, control, cookies, notices, preload,
 };
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
+use crate::html::permission_status::Permission;
 use crate::html::{focus, location, navigable, trusted_types};
 use crate::jobs;
 use crate::webidl::Member::{self, Async, AsyncGet, Attr, Get, Handler, Method, Secure, WithServiceWorkers};
@@ -70,6 +71,12 @@ pub struct Registration {
 
 impl State for Registration {}
 
+impl Registration {
+    pub fn is_active(&self) -> bool {
+        self.workers.borrow()[2].is_some()
+    }
+}
+
 /// Makes a window or worker known as a client, if it can have service workers.
 ///
 /// If it was announced as `reserved`, that decided what controls it.
@@ -104,6 +111,9 @@ pub fn enter(world: &Rc<World>, window: &Rc<Window>, reserved: Option<&Reserved>
         kind,
         ancestors: window.ancestors.clone(),
     };
+    if matches!(kind, ClientKind::Window { is_nested: false, .. }) {
+        notices::tell_permit(window, window.view.permit(Permission::Notifications));
+    }
     let all = window.view.service_workers();
     // What has no address of its own is like whoever made it.
     let is_local = matches!(reach.url.scheme(), "about" | "blob");
@@ -140,7 +150,7 @@ pub fn focus_moved(world: &World) {
     world.embedder.service_workers().focus(clients.collect());
 }
 
-fn window_of(world: &World, client: &str) -> Option<Rc<Window>> {
+pub fn window_of(world: &World, client: &str) -> Option<Rc<Window>> {
     let is_it = |window: &Rc<Window>| window.services.client.get().is_some_and(|own| own == client);
     world.open_windows().into_iter().find(is_it)
 }
@@ -531,6 +541,8 @@ pub const REGISTRATION: Interface =
         }),
         Get("navigationPreload", |cx| cx.cached("navigationPreload", preload::manager)),
         WithServiceWorkers(&Get("cookies", |cx| cx.cached("cookies", cookies::manager))),
+        WithServiceWorkers(&Async("showNotification", 1, notices::show)),
+        WithServiceWorkers(&Async("getNotifications", 0, notices::list)),
         Handler("onupdatefound"),
     ]);
 

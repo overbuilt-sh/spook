@@ -8,7 +8,7 @@ use crate::settings::{Appearance, Settings};
 use crate::store;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::{Html, Theme, settings};
-use spook_engine::Url;
+use spook_engine::{Needs, Url};
 use std::path::{Path, PathBuf};
 
 /// A path as people write it.
@@ -48,11 +48,12 @@ impl Browser {
         self.update_theme();
     }
 
-    /// Whether the user asked the system for less movement.
-    pub fn set_reduces_motion(&mut self, reduces: bool) {
-        if self.reduces_motion != reduces {
-            (self.reduces_motion, self.is_stale) = (reduces, true);
-            self.send(Order::LessMotion(reduces));
+    /// What the user asked the system for.
+    pub fn set_needs(&mut self, needs: Needs) {
+        if self.needs != needs {
+            (self.needs, self.is_stale) = (needs, true);
+            self.send(Order::Needs(needs));
+            self.update_theme();
         }
     }
 
@@ -62,6 +63,7 @@ impl Browser {
             Appearance::Light => Theme::Light,
             Appearance::Dark => Theme::Dark,
         };
+        let theme = if self.needs.more_contrast { theme.sharp() } else { theme };
         if self.theme != theme {
             (self.theme, self.is_stale) = (theme, true);
             self.send(Order::PrefersDark(theme.is_dark()));

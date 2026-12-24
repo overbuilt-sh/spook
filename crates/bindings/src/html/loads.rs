@@ -444,6 +444,7 @@ pub fn link_changed(cx: &mut Cx, node: NodeId) {
         return;
     }
     cx.view_of(node).sheets_changed();
+    super::rendering::sheet_added(cx, node, false);
     if is_stylesheet(cx, node) && mutation::attr(cx, node, "href").is_some_and(|h| !h.is_empty()) {
         loads_of(cx, node).loads.wait(node, What::Sheet);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -479,6 +480,7 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
             return;
         }
         cx.view_of(node).sheets_changed();
+        super::rendering::sheet_added(cx, node, false);
         loads_of(cx, node).loads.wait(node, What::Sheet);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }

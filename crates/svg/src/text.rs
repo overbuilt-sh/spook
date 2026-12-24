@@ -805,10 +805,15 @@ fn part(shaped: &ShapedText, origins: &[Cluster], text: Range<usize>, [left, rig
     let runs = shaped.runs.iter().filter_map(|run| {
         let mut glyphs = run.glyphs.clone();
         glyphs.retain(|_| origins.next().is_some_and(|origin| text.contains(&origin.start)));
-        glyphs.iter_mut().for_each(|glyph| glyph.x -= left);
+        for glyph in &mut glyphs {
+            glyph.x -= left;
+            glyph.start -= text.start as u32;
+        }
         (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
     });
-    ShapedText { width: right - left, runs: runs.collect(), ..ShapedText::default() }
+    let runs = runs.collect();
+    let letters = shaped.text.get(text).unwrap_or_default().into();
+    ShapedText { text: letters, width: right - left, runs, ..ShapedText::default() }
 }
 
 /// Moves text that starts together to the place it has around its start, which

@@ -1,8 +1,8 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Input, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest,
-    ServiceWorkers, SessionAreas, StorageArea, World, open,
+    Embedder, Input, Loader, Navigation, Notice, Origin, Permission, Permit, Picture, Rect, Request,
+    Response, ResponseKind, Rest, ServiceWorkers, SessionAreas, StorageArea, World, open,
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
@@ -86,12 +86,26 @@ pub struct Host {
     pub scroll: Cell<[f64; 2]>,
     pub width: Cell<f64>,
     pub under_mouse: Cell<Option<NodeId>>,
+    /// What the user says to anything that pages want.
+    pub permit: Cell<Permit>,
+    /// The notifications that are shown, and the numbers of those that were closed.
+    pub notices: RefCell<Vec<Notice>>,
+    pub closed_notices: RefCell<Vec<u64>>,
     local: SessionAreas,
     session: Rc<SessionAreas>,
     stores: Arc<Stores>,
 }
 
 impl Embedder for Host {
+    fn permit(&self, _: Permission) -> Permit {
+        self.permit.get()
+    }
+    fn notify(&self, notice: Notice) {
+        self.notices.borrow_mut().push(notice);
+    }
+    fn close_notice(&self, id: u64) {
+        self.closed_notices.borrow_mut().push(id);
+    }
     fn console(&self, level: &str, message: &str) {
         let line = if level == "log" { message.to_owned() } else { format!("{level}: {message}") };
         self.log.borrow_mut().push(line);

@@ -3,8 +3,8 @@
 use super::Html;
 use crate::accessible::SurfaceId;
 use crate::commands::Command;
-use crate::draw::{Canvas, Corners};
 use crate::pages::next_id;
+use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::accessibility::{Id, Steady, Update};
 use spook_engine::{Modifiers, Page};
 use std::fmt::Write;
@@ -16,6 +16,8 @@ pub struct Panel {
     pub rect: [f32; 4],
     scale: f32,
     pixels: Vec<u8>,
+    /// Counts how often it was drawn.
+    version: u64,
     size: (u32, u32),
     is_stale: bool,
     mouse: Option<(f32, f32)>,
@@ -38,6 +40,7 @@ impl Panel {
             rect: [0.0; 4],
             scale: 1.0,
             pixels: Vec::new(),
+            version: 0,
             size: (0, 0),
             is_stale: true,
             mouse: None,
@@ -206,14 +209,16 @@ impl Panel {
     }
 
     /// Draws what changed, and puts it in the window.
-    pub fn draw(&mut self, canvas: &mut Canvas, corners: Corners) {
+    pub fn draw(&mut self, canvas: &mut dyn Canvas, corners: Corners) {
         if self.needs_drawing() {
             let (width, height) = self.size;
             self.pixels.resize(width as usize * height as usize * 4, 0);
             self.page.render(&mut self.pixels, width, height, self.scale);
+            self.version += 1;
             self.is_stale = false;
         }
         let place = [self.rect[0] * self.scale, self.rect[1] * self.scale];
-        canvas.put(&self.pixels, self.size, place, self.size, corners);
+        let Self { surface: id, version, size, pixels, .. } = self;
+        canvas.put(Picture { id: *id, version: *version, size: *size, pixels }, place, *size, corners);
     }
 }

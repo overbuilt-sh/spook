@@ -1,10 +1,12 @@
 //! <https://html.spec.whatwg.org/multipage/>
 
+pub mod access_keys;
 pub mod activation;
 pub mod assist;
 pub mod autofocus;
 pub mod broadcast;
 pub mod canvas;
+pub mod capture;
 pub mod choices;
 pub mod clipboard;
 pub mod console;
@@ -20,6 +22,7 @@ pub mod event_source;
 mod factories;
 pub mod feed;
 pub mod files;
+pub mod filled;
 pub mod focus;
 pub mod form_data;
 pub mod forms;
@@ -42,9 +45,12 @@ pub mod overlays;
 pub mod parsing;
 pub mod permission_status;
 pub mod permissions;
+pub mod plugins;
+pub mod pointer_lock;
 pub mod policy;
 pub mod reflect;
 pub mod refresh;
+pub mod rendering;
 pub mod reporting;
 pub mod script;
 pub mod speculation;
@@ -101,6 +107,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     policy::connected(cx, node);
     sheet_instruction(cx, node);
     autofocus::connected(cx, node);
+    rendering::look(cx);
     match shared_name(cx, node).as_str() {
         "" | "input" if is_image(cx, node) => loads::image_changed(cx, node),
         "" if cx.world.document.borrow().element(node).is_some_and(loads::uses_document) => {
@@ -137,6 +144,8 @@ fn sheet_instruction(cx: &Cx, node: NodeId) {
 }
 
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
+    pointer_lock::removed(cx, node);
+    overlays::fullscreen::removed(cx, node);
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
@@ -239,6 +248,7 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str
         _ => {}
     }
     reflect::attribute_changed(cx, node, name);
+    rendering::attribute_changed(cx, node, name);
     if name == "popover" && !element.is_empty() {
         overlays::popover::attribute_changed(cx, node, old, new);
     }

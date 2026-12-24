@@ -69,6 +69,9 @@ mod system {
     /// for the display to the GPU; it takes longer than drawing on the CPU.
     pub fn install(window: &Window) {
         if let (Some(window), Some(main)) = (ns_window(window), MainThreadMarker::new()) {
+            // macOS would write down the titles of pages, private ones as well,
+            // to open the windows again, which the browser does itself.
+            window.setRestorable(false);
             window.setToolbar(Some(&NSToolbar::init(NSToolbar::alloc(main))));
             window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
             window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);

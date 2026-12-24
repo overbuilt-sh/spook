@@ -1,3 +1,6 @@
+/* https://drafts.csswg.org/css-view-transitions-1/#ua-styles */
+:root { view-transition-name: root }
+
 /* https://html.spec.whatwg.org/multipage/rendering.html */
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
@@ -133,6 +136,22 @@ dialog:modal {
 }
 dialog:modal::backdrop, :popover-open::backdrop { display: block; position: fixed; inset: 0 }
 dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1) }
+:fullscreen:not(:root)::backdrop { display: block; position: fixed; inset: 0; background: black }
+:fullscreen:not(:root) {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    max-height: none !important;
+    width: 100% !important;
+    height: 100% !important;
+    transform: none !important;
+    object-fit: contain;
+}
+iframe:fullscreen { border: none !important; padding: 0 !important }
 
 [popover] {
     position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid;

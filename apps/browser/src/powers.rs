@@ -1,6 +1,6 @@
 //! What sites may only do if the user agrees, and what waits for that.
 
-use crate::pages::{SpaceId, Whose};
+use crate::pages::Whose;
 use serde::{Deserialize, Serialize};
 use spook_engine::{Permission, Permit, Tell, TellPermit, Url};
 use std::collections::{BTreeMap, HashMap};
@@ -60,21 +60,12 @@ impl From<Permission> for Power {
     }
 }
 
-/// By whose answers a tab goes. Tabs that a page opens go by those of the page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Terms {
-    /// Where it is, or was opened from if it is private.
-    pub space: SpaceId,
-    pub is_private: bool,
-}
-
 /// What pages of a process may do. The browser goes by its own, as a page may
 /// have changed the other one.
 #[derive(Default)]
 pub struct Agreed {
     /// What the system can do for a page.
     can: Vec<Permission>,
-    /// Only of those that tabs of the process go by.
     said: HashMap<Whose, Said>,
 }
 
@@ -88,17 +79,16 @@ impl Agreed {
     }
 
     /// What the system cannot do is not asked about.
-    pub fn permit(&self, terms: Terms, permission: Permission, url: &Url) -> Permit {
+    pub fn permit(&self, whose: Whose, permission: Permission, url: &Url) -> Permit {
         let power = Power::from(permission);
         // The answer is only kept for sites that can be told apart.
         let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
-        if !self.can.contains(&permission) || !is_known {
+        // The system would write down what notifications of private windows say.
+        let is_kept = whose == Whose::Private && permission == Permission::Notifications;
+        if !self.can.contains(&permission) || !is_known || is_kept {
             return Permit::Denied;
         }
-        // Nothing of private windows is written down, but the rest counts there.
-        let of = |whose| power.of(self.said.get(&whose)?, url);
-        let private = terms.is_private.then(|| of(Whose::Private)).flatten();
-        match private.or_else(|| of(Whose::Space(terms.space))) {
+        match self.said.get(&whose).and_then(|said| power.of(said, url)) {
             Some(true) => Permit::Granted,
             Some(false) => Permit::Denied,
             None => Permit::Ask,

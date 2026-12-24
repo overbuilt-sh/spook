@@ -11,21 +11,7 @@
 # tests/wpt/update.sh run1.log run2.log ... saves it. A run that did not finish
 # has none.
 set -eu
-export LC_ALL=C
-work=${WPT_WORK:-$HOME/wpt-work}
-mkdir -p "$work/wpt" ~/.fonts
-
-command -v cc >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq build-essential) >&2
-command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
-command -v python3 >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3) >&2
-[ -f ~/.cargo/env ] && . ~/.cargo/env
-fc-list 2>/dev/null | grep -q Liberation || (sudo apt-get update -qq && sudo apt-get install -y -qq fontconfig fonts-liberation fonts-dejavu-core) >&2
-
-git -C "$work/wpt" init -q
-git -C "$work/wpt" fetch -q --depth 1 https://github.com/web-platform-tests/wpt.git "$(cat tests/wpt/revision)"
-git -C "$work/wpt" checkout -q -f FETCH_HEAD
-# Tests expect this font, in which every glyph is a square, to be installed.
-cp "$work/wpt/fonts/Ahem.ttf" ~/.fonts/
+. tests/wpt/prepare.sh
 
 cargo run --release --locked -q -p spook-engine --example wpt -- "$work/wpt" "$work/out" "$@"
 echo "No longer passing:"

@@ -4,8 +4,9 @@
 //! The engine calls these. Each returns whether the engine should do what it
 //! does by default, such as scrolling.
 
+use super::capture::{self, Capture};
 use super::overlays::{self, close_watcher};
-use super::{activation, choices, focus, forms, user_activation};
+use super::{access_keys, activation, choices, focus, forms, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
@@ -54,8 +55,12 @@ pub struct Key {
 /// What is going on between events, and algorithms that must not nest.
 #[derive(Default)]
 pub struct Input {
-    pointer: Cell<Option<(f64, f64)>>,
+    pub(super) pointer: Cell<super::pointer_lock::Pointer>,
     buttons: Cell<u16>,
+    pub capture: Capture,
+    /// Whether the page wants no mouse events until the mouse is released, as
+    /// it handles those of the pointer.
+    is_handled: Cell<bool>,
     /// The element that each button was pressed on.
     pressed: RefCell<Vec<(u8, NodeId)>>,
     /// The last click: when, where, and the how many-th in a row.
@@ -64,6 +69,9 @@ pub struct Input {
     /// that move it on then show it no more than the mouse does, even if nothing
     /// has the focus in between.
     pub focused_by_mouse: Cell<bool>,
+    /// Where the tab key goes on from while nothing has the focus:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
+    pub start: Cell<Option<NodeId>>,
     /// The value of the focused control when it got the focus.
     before: RefCell<Option<(NodeId, String)>>,
     /// The end of a selection in a control that stays where it is.
@@ -90,6 +98,12 @@ pub struct Input {
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.
     pub composing: RefCell<Option<typing::Composing>>,
+}
+
+impl Input {
+    pub fn is_pressed(&self) -> bool {
+        self.buttons.get() != 0
+    }
 }
 
 /// The mouse selects text.
@@ -119,12 +133,34 @@ fn modifier_fields(modifiers: Modifiers) -> [(&'static str, Value); 4] {
     ]
 }
 
+/// What the mouse is for: what has captured it, or what it is over. While it is
+/// pressed, a window inside of the page or the page itself also hears of it when
+/// it moves out of them.
+fn target_of(cx: &mut Cx, mouse: Mouse) -> Option<NodeId> {
+    if let Some(node) = capture::settle(cx, mouse) {
+        return Some(node);
+    }
+    let under = cx.world.embedder.target_at(mouse.x, mouse.y);
+    let input = &cx.world.input;
+    let Some(document) = input.capture.document.get().filter(|_| input.is_pressed()) else { return under };
+    let Some(window) = cx.world.window_for(document) else { return under };
+    let is_out = match under {
+        Some(under) => window.navigable.container.is_some() && cx.world.info_document(under) != document,
+        None => true,
+    };
+    let tree = cx.world.document.borrow();
+    let root = tree.children(document).find(|n| tree.element(*n).is_some());
+    root.filter(|root| is_out && tree.is_connected(*root)).or(under)
+}
+
 /// Sends a mouse or pointer event to a node. Returns whether nothing canceled it.
-fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+pub fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
     let Some(window) = cx.world.window_for(target) else { return true };
     let [x, y] = place_of(cx, &window);
+    let before = cx.world.input.pointer.get().position().filter(|_| kind.ends_with("move"));
+    let moved = before.map_or([0.0; 2], |before| [mouse.x - before.0, mouse.y - before.1]);
     let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
-    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, extra))
+    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, moved, extra))
 }
 
 /// Where a window is in that of the page.
@@ -140,26 +176,37 @@ pub fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
     place
 }
 
-fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+fn send_here(
+    cx: &mut Cx,
+    target: NodeId,
+    kind: &str,
+    mouse: Mouse,
+    moved: [f64; 2],
+    extra: &[(&'static str, Value)],
+) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
-    let is_pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
+    let is_capture = kind.ends_with("capture");
+    let is_pointer =
+        is_capture || kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
     let Ok(object) = cx.wrap(target) else { return true };
-    let moved = cx.world.input.pointer.get().unwrap_or((mouse.x, mouse.y));
-    let is_move = kind.ends_with("move");
     let mut fields: Vec<(&'static str, Value)> = vec![
         ("view", cx.window().this.into()),
         ("clientX", mouse.x.into()),
         ("clientY", mouse.y.into()),
         ("screenX", mouse.x.into()),
         ("screenY", mouse.y.into()),
-        ("movementX", if is_move { mouse.x - moved.0 } else { 0.0 }.into()),
-        ("movementY", if is_move { mouse.y - moved.1 } else { 0.0 }.into()),
+        ("movementX", moved[0].into()),
+        ("movementY", moved[1].into()),
         ("buttons", u32::from(cx.world.input.buttons.get()).into()),
     ];
     fields.extend(modifier_fields(mouse.modifiers));
     if is_pointer {
         let mouse_type = cx.vm.new_string("mouse");
-        fields.extend([("pointerType", mouse_type), ("pointerId", 1.0.into()), ("isPrimary", Value::TRUE)]);
+        fields.extend([
+            ("pointerType", mouse_type),
+            ("pointerId", f64::from(capture::MOUSE).into()),
+            ("isPrimary", Value::TRUE),
+        ]);
         if cx.world.input.buttons.get() != 0 && kind.starts_with("pointer") {
             fields.push(("pressure", 0.5.into()));
         }
@@ -170,7 +217,8 @@ fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'
         _ if is_pointer => "PointerEvent",
         _ => "MouseEvent",
     };
-    let event = events::create(cx, interface, kind, [!is_enter, !is_enter, !is_enter], &fields);
+    let event =
+        events::create(cx, interface, kind, [!is_enter, !is_enter && !is_capture, !is_enter], &fields);
     events::dispatch(cx, object, event)
 }
 
@@ -218,25 +266,58 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     }
 }
 
-pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifiers: Modifiers) {
+    let pointer = world.input.pointer.get();
+    let Some(target) = pointer.target() else { return };
+    let (x, y) = pointer.position().unwrap_or_default();
+    let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
+    let moved = [delta.0, delta.1];
     world.task(vm, |cx| {
-        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
+        send_here(cx, target, "pointermove", mouse, moved, &[("button", (-1.0).into())]);
+        if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
+            send_here(cx, target, "mousemove", mouse, moved, &[]);
+        }
+    });
+}
+
+fn button_target(cx: &mut Cx, mouse: Mouse) -> (Option<NodeId>, Mouse) {
+    let pointer = cx.world.input.pointer.get();
+    if let Some(target) = pointer.target() {
+        let (x, y) = pointer.position().unwrap_or_default();
+        return (Some(target), Mouse { x, y, ..mouse });
+    }
+    (target_of(cx, mouse), mouse)
+}
+
+pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+    if world.input.pointer.get().target().is_some() {
+        return;
+    }
+    world.task(vm, |cx| {
+        let target = target_of(cx, mouse);
         hover(cx, mouse, target);
         if let Some(target) = target
-            && cx.world.input.pointer.get() != Some((mouse.x, mouse.y))
+            && cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y))
         {
             let none = [("button", (-1.0).into())];
             send(cx, target, "pointermove", mouse, &none);
-            if !is_blocked(cx, target) {
+            if !cx.world.input.is_handled.get() && !is_blocked(cx, target) {
                 send(cx, target, "mousemove", mouse, &[]);
             }
         }
-        cx.world.input.pointer.set(Some((mouse.x, mouse.y)));
+        cx.world.input.pointer.get().update(&cx.world, mouse);
     });
 }
 
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
-    let (x, y) = world.input.pointer.take().unwrap_or_default();
+    // While it is pressed it still belongs to the page.
+    if world.input.is_pressed() {
+        return;
+    }
+    if !world.input.pointer.get().free() {
+        return;
+    }
+    let (x, y) = world.input.pointer.take().position().unwrap_or_default();
     world.task(vm, |cx| hover(cx, Mouse { x, y, ..Mouse::default() }, None));
 }
 
@@ -248,10 +329,17 @@ fn button_bit(button: u8) -> u16 {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
-        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
-        hover(cx, mouse, target);
-        input.pointer.set(Some((mouse.x, mouse.y)));
-        input.buttons.set(input.buttons.get() | button_bit(mouse.button));
+        let (target, mouse) = button_target(cx, mouse);
+        if input.pointer.get().target().is_none() {
+            hover(cx, mouse, target);
+        }
+        input.pointer.get().update(&cx.world, mouse);
+        let others = input.buttons.get() & !button_bit(mouse.button);
+        input.buttons.set(others | button_bit(mouse.button));
+        if others == 0 {
+            input.is_handled.set(false);
+            input.capture.document.set(target.map(|target| cx.world.info_document(target)));
+        }
         let count = match input.last_click.get() {
             Some((time, x, y, count))
                 if time.elapsed() < DOUBLE_CLICK
@@ -273,10 +361,15 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("which", which)];
         user_acts(cx, target);
-        let goes_on = send(cx, target, "pointerdown", mouse, &button);
+        // Only the first button presses the pointer.
+        if others != 0 {
+            send(cx, target, "pointermove", mouse, &button);
+        } else if !send(cx, target, "pointerdown", mouse, &button) {
+            input.is_handled.set(true);
+        }
         overlays::light_dismiss(cx, target, true, |cx, node| is_outside(cx, node, mouse));
         // Canceling `pointerdown` also keeps the mouse events away.
-        let goes_on = goes_on
+        let goes_on = !input.is_handled.get()
             && !is_blocked(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
         input.selecting.set(None);
@@ -317,6 +410,7 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     let is_text = new.is_some_and(|n| is_text(cx, n));
     cx.world.input.focused_by_mouse.set(new.is_some());
     focus::set(cx, new, is_text);
+    cx.world.input.start.set(new.or(Some(target)));
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
         return choices::press(cx, select, target, control || meta);
@@ -570,19 +664,29 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
 pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
+        let captured = capture::settle(cx, mouse);
+        let under = cx.world.embedder.target_at(mouse.x, mouse.y);
+        let (target, mouse) = button_target(cx, mouse);
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
             input.selecting.set(None);
         }
-        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
         if let Some(target) = target {
             overlays::light_dismiss(cx, target, false, |cx, node| is_outside(cx, node, mouse));
-            send(cx, target, "pointerup", mouse, &button[..1]);
-            if !is_blocked(cx, target) {
+            let is_last = !input.is_pressed();
+            send(cx, target, if is_last { "pointerup" } else { "pointermove" }, mouse, &button[..1]);
+            if is_last {
+                capture::end(cx, mouse);
+            }
+            if !input.is_handled.get() && !is_blocked(cx, target) {
                 send(cx, target, "mouseup", mouse, &button);
+            }
+            if is_last && under != Some(target) {
+                let under = cx.world.embedder.target_at(mouse.x, mouse.y);
+                hover(cx, mouse, under);
             }
         }
         let now = cx.world.document.borrow().interaction();
@@ -592,9 +696,12 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             let at = pressed.iter().position(|(b, _)| *b == mouse.button);
             at.map(|at| pressed.remove(at).1)
         };
-        // A click is for what the mouse was over both times.
-        let clicked = pressed.zip(target).and_then(|(a, b)| {
+        // A click is for what the mouse was over both times, or what captured it.
+        let clicked = pressed.zip(captured.or(under)).and_then(|(a, b)| {
             let document = cx.world.document.borrow();
+            if captured.is_some() {
+                return Some(b).filter(|b| document.is_connected(*b));
+            }
             let around: Vec<NodeId> = document.flat_ancestors(b).collect();
             document.flat_ancestors(a).find(|n| around.contains(n) && document.element(*n).is_some())
         });
@@ -726,12 +833,28 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
     events::dispatch(cx, target, event)
 }
 
+/// A native video control or the window asked to change fullscreen.
+pub fn fullscreen(vm: &mut Vm, world: &Rc<World>, target: Option<NodeId>) {
+    world.task(vm, |cx| {
+        let document = cx.window().document.get();
+        if let Some(node) = target {
+            if cx.world.info_document(node) == document {
+                let _ = super::overlays::fullscreen::enter(cx, node);
+            }
+        } else {
+            super::overlays::fullscreen::leave(cx, document, true);
+        }
+    });
+}
+
 /// Returns whether the browser may still use the key, as nothing here did.
 pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     world.task(vm, |cx| {
         let window = window_in_use(cx);
         if key.key != "Escape" {
             user_activation::notify(cx, &window);
+        } else if super::overlays::fullscreen::leave(cx, cx.window().document.get(), true) {
+            return false;
         }
         if !send_key(cx, "keydown", key) {
             return false;
@@ -781,6 +904,9 @@ fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
 
 /// What a key does by default. Returns whether it did anything.
 fn act(cx: &mut Cx, key: &Key) -> bool {
+    if access_keys::press(cx, key) {
+        return true;
+    }
     let is_shortcut = key.modifiers.control || key.modifiers.meta;
     if key.key == "Tab" && !is_shortcut && !key.modifiers.alt {
         let next = focus::next(cx, key.modifiers.shift);

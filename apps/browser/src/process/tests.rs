@@ -1,5 +1,5 @@
 use super::*;
-use crate::pages::{Pages, State, Whose, services};
+use crate::pages::{Pages, State, services};
 use crate::spaces::FIRST;
 use spook_engine::{Context, Modifiers, Notice, Visit};
 
@@ -366,8 +366,7 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
     let ((say, said), (events, inbox)) = (channel(), channel());
     let child = Command::new("true").spawn().unwrap();
     let file = Url::parse("file:///home/seen.html").unwrap();
-    let terms = Terms { space: FIRST, is_private: false };
-    let tab = |files| Tab { files, terms };
+    let tab = |files| Tab { files, whose: Whose::Space(FIRST) };
     let tabs = [(1, tab(HashSet::new())), (2, tab([file].into()))].into();
     let shown = [(1, Url::parse("https://example.org/a").unwrap())].into();
     let known = Known { tabs, shown, panes: [(7, 1)].into(), ..Known::default() };
@@ -553,8 +552,8 @@ fn permissions_go_by_where_a_tab_is_from() {
     let mut known = lock(&ear.known);
     known.agreed = Agreed::new(vec![Permission::Location]);
     known.agreed.note(Whose::Space(5), says(true));
-    for (tab, space, is_private) in [(11, 5, true), (12, 6, true), (13, 6, false)] {
-        known.tabs.insert(tab, Tab { files: HashSet::new(), terms: Terms { space, is_private } });
+    for (tab, whose) in [(11, Whose::Space(5)), (12, Whose::Private), (13, Whose::Space(6))] {
+        known.tabs.insert(tab, Tab { files: HashSet::new(), whose });
         known.shown.insert(tab, site.clone());
     }
     drop(known);
@@ -569,11 +568,35 @@ fn permissions_go_by_where_a_tab_is_from() {
     }
     ear.hear(seeks(11)).unwrap();
     assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::Seeks(11, _)))));
-    // What was said in private windows comes first there.
-    lock(&ear.known).agreed.note(Whose::Private, says(false));
-    lock(&ear.known).seekers.clear();
-    ear.hear(seeks(11)).unwrap();
-    assert!(matches!(said.try_iter().last(), Some((ToPages::Place(11, Err(NoPlace::Denied)), _))));
+    // Private windows go by what was said there, but never have notifications.
+    lock(&ear.known).agreed = Agreed::new(vec![Permission::Location, Permission::Notifications]);
+    lock(&ear.known).agreed.note(Whose::Private, says(true));
+    ear.hear(seeks(12)).unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::Seeks(12, _)))));
+    let notice = NoticeOrder::Show(Notice { id: 2, ..Notice::default() });
+    ear.hear(FromPages::News(News::Notices(12, site.clone(), notice))).unwrap();
+    assert!(inbox.try_recv().is_err());
+}
+
+/// Pages say themselves whether the user did something, so that is not enough.
+#[test]
+fn pages_do_not_take_the_screen_or_the_mouse_by_themselves() {
+    let (mut ear, _said, inbox) = ear();
+    let mut wants = |ear: &mut Ear| {
+        let url = Some(Url::parse("https://example.org/a").unwrap());
+        let state = pages::State { url, fullscreen: true, pointer_lock: true, ..pages::State::default() };
+        ear.hear(FromPages::News(News::State(1, state.into()))).unwrap();
+        let Ok(Event::News(_, News::State(1, state))) = inbox.try_recv() else { panic!() };
+        [state.fullscreen, state.pointer_lock]
+    };
+    assert_eq!(wants(&mut ear), [false; 2]);
+    lock(&ear.known).acted.insert(1, Instant::now());
+    assert_eq!(wants(&mut ear), [true; 2]);
+    // It keeps them later, until the user wants something else.
+    lock(&ear.known).acted.clear();
+    assert_eq!(wants(&mut ear), [true; 2]);
+    lock(&ear.known).let_go(1, 1);
+    assert_eq!(wants(&mut ear), [true, false]);
 }
 
 /// What a page without a site may do is not written down.

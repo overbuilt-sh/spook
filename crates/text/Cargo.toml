@@ -17,3 +17,4 @@ fontdb.workspace = true
 harfrust.workspace = true
 icu_properties.workspace = true
 skrifa.workspace = true
+unicode-normalization.workspace = true

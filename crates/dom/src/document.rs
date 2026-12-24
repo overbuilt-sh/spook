@@ -199,12 +199,30 @@ impl Document {
         &self.top_layer
     }
 
+    /// The last fullscreen element can have a dialog or popover above it.
+    pub fn fullscreen_element(&self, document: NodeId) -> Option<NodeId> {
+        self.top_layer.iter().rev().copied().find(|&id| {
+            self.owner(id) == document
+                && self.element(id).and_then(|e| e.extra.as_ref()).is_some_and(|e| e.fullscreen)
+        })
+    }
+
+    pub fn enter_fullscreen(&mut self, id: NodeId) {
+        self.add_to_top_layer(id);
+        if let Some(element) = self.element_mut(id) {
+            element.extra_mut().fullscreen = true;
+        }
+    }
+
     pub fn add_to_top_layer(&mut self, id: NodeId) {
         self.remove_from_top_layer(id);
         self.top_layer.push(id);
     }
 
     pub fn remove_from_top_layer(&mut self, id: NodeId) {
+        if let Some(extra) = self.element_mut(id).and_then(|e| e.extra.as_mut()) {
+            extra.fullscreen = false;
+        }
         self.version += 1;
         self.note_top_layer(id);
         self.top_layer.retain(|n| *n != id);
@@ -792,6 +810,11 @@ impl Document {
     /// Destroys `id` and its subtree. Every handle into it becomes stale.
     /// The document node cannot be removed.
     pub fn remove(&mut self, id: NodeId) {
+        self.remove_except(id, |_| false);
+    }
+
+    /// The same, but the content of templates stays if it is still needed.
+    pub fn remove_except(&mut self, id: NodeId, is_needed: impl Fn(NodeId) -> bool) {
         if id == self.root || !self.contains(id) {
             return;
         }
@@ -803,7 +826,7 @@ impl Document {
             doomed.extend(self.children(id));
             // Parsers put a shadow tree into its template before the host has it.
             let is_own = |root: &NodeId| self.host(*root).is_none_or(|host| host == id);
-            doomed.extend(self.attached(id).filter(is_own));
+            doomed.extend(self.attached(id).filter(|root| is_own(root) && !is_needed(*root)));
         }
         doomed.iter().for_each(|id| self.note_gone(*id));
         for id in doomed {

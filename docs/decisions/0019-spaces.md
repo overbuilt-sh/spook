@@ -18,7 +18,8 @@ know the user as someone else in each.
 - Tabs of spaces that are not shown go on as they are, but cannot ask for anything. What they open stays in their
   space. Once a window closes, its other spaces keep their tabs for later.
 - Private windows are in no space. They share data among themselves only, until the last one closes, and see the
-  bookmarks and history of the space that they were opened from.
+  bookmarks and history of the space that they were opened from. Sites do not learn there what a space allows them, and
+  cannot show notifications, which the system would write down. Links from other applications open in other windows.
 - No process of a page ever serves two spaces, or a space and private windows, see [15](0015-process-isolation.md).
 
 An earlier version can open the profile at any time. It shows the first space with all that it has, writes to it as it

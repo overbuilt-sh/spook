@@ -235,7 +235,7 @@ impl Keys {
 }
 
 /// States that elements get from their attributes and what users do to them.
-const OWN_STATES: [State; 13] = [
+const OWN_STATES: [State; 14] = [
     State::Checked,
     State::Indeterminate,
     State::Enabled,
@@ -248,6 +248,7 @@ const OWN_STATES: [State; 13] = [
     State::Defined,
     State::PopoverOpen,
     State::Modal,
+    State::Fullscreen,
     State::Open,
 ];
 
@@ -1505,7 +1506,10 @@ impl Styles {
                         }
                     }
                 };
-                if let Some(before) = before.as_ref().filter(|before| !Rc::ptr_eq(&before.matches, &matches))
+                // What is from before a new engine has numbers of other rules, and all
+                // elements count as changed then anyway.
+                if let Some(before) =
+                    before.as_ref().filter(|before| !is_new && !Rc::ptr_eq(&before.matches, &matches))
                     && (engine.selects(&before.matches) || engine.selects(&matches))
                 {
                     // Styles do not say how selected text looks.

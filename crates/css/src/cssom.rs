@@ -31,11 +31,11 @@ use crate::values::inline::write as inline;
 use crate::values::link;
 use crate::values::shape::ShapeBox;
 use crate::values::svg::{self, SvgProperty, SvgValue};
-use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, WordBreak};
+use crate::values::text::{Case, OverflowWrap, Spaces, TabSize, TextWrapStyle, WhiteSpaceTrim, WordBreak};
 use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle, LengthPercentage,
-    LineHeight, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
+    LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value, WritingMode, longhands,
     parse_property, placed,
 };
 use std::fmt::Write;
@@ -152,6 +152,92 @@ pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     ComputedStyle::compute(&all, &parent, Some(&parent), Viewport::screen(0.0, 0.0), &none, &units, None)
 }
 
+/// The canonical value of a white-space shorthand.
+fn white_space_value(spaces: Spaces, wraps: bool, trim: WhiteSpaceTrim) -> String {
+    let spaces_name = match spaces {
+        Spaces::Collapse => "collapse",
+        Spaces::Discard => "discard",
+        Spaces::PreserveBreaks => "preserve-breaks",
+        Spaces::Preserve => "preserve",
+        Spaces::PreserveSpaces => "preserve-spaces",
+        Spaces::BreakSpaces => "break-spaces",
+    };
+    if trim.is_none() {
+        let legacy = match (spaces, wraps) {
+            (Spaces::Collapse, true) => Some("normal"),
+            (Spaces::Collapse, false) => Some("nowrap"),
+            (Spaces::Preserve, false) => Some("pre"),
+            (Spaces::Preserve, true) => Some("pre-wrap"),
+            (Spaces::PreserveBreaks, true) => Some("pre-line"),
+            (Spaces::BreakSpaces, true) => Some("break-spaces"),
+            _ => None,
+        };
+        if let Some(name) = legacy {
+            return name.to_owned();
+        }
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if spaces != Spaces::Collapse {
+        parts.push(spaces_name);
+    }
+    if !wraps {
+        parts.push("nowrap");
+    }
+    parts.extend(trim.words());
+    parts.join(" ")
+}
+
+/// The canonical value of a text-wrap shorthand.
+fn text_wrap_value(wraps: bool, style: TextWrapStyle) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if style == TextWrapStyle::Auto {
+        parts.push(if wraps { "wrap" } else { "nowrap" });
+    } else {
+        if !wraps {
+            parts.push("nowrap");
+        }
+        parts.push(style.name());
+    }
+    parts.join(" ")
+}
+
+/// The canonical form of a shorthand whose longhands are known, if they are.
+fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
+    match name {
+        "white-space" => {
+            let (mut spaces, mut wraps, mut trim) = (Spaces::Collapse, true, WhiteSpaceTrim::NONE);
+            for declaration in declarations {
+                match (declaration.property, &declaration.value) {
+                    (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => spaces = space.spaces,
+                    (Longhand::TextWrapMode, Value::Flag(value)) => wraps = *value,
+                    (Longhand::WhiteSpaceTrim, Value::WhiteSpaceTrim(value)) => trim = *value,
+                    _ => return None,
+                }
+            }
+            Some(white_space_value(spaces, wraps, trim))
+        }
+        "white-space-trim" => match declarations {
+            [Declaration { value: Value::WhiteSpaceTrim(trim), .. }] => {
+                let trimmed: Vec<&str> = trim.words().collect();
+                Some(if trimmed.is_empty() { "none".to_owned() } else { trimmed.join(" ") })
+            }
+            _ => None,
+        },
+        "text-wrap" => {
+            let (mut wraps, mut style) = (true, TextWrapStyle::Auto);
+            for declaration in declarations {
+                match (declaration.property, &declaration.value) {
+                    (Longhand::TextWrapMode, Value::Flag(value)) => wraps = *value,
+                    (Longhand::TextWrapStyle, Value::TextWrapStyle(value)) => style = *value,
+                    _ => return None,
+                }
+            }
+            Some(text_wrap_value(wraps, style))
+        }
+        _ => None,
+    }
+}
+
 fn checked(name: &str, mut value: Cursor) -> Option<String> {
     value.trim();
     let mut declarations = Vec::new();
@@ -159,12 +245,21 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if declarations.is_empty() {
         return None;
     }
+    if let Some(text) = shorthand_text(name, &declarations) {
+        return Some(text);
+    }
     if name.starts_with("--") {
         return Some(write_tokens(value.tokens()));
     }
     let has_references = crate::cascade::has_references(value.tokens());
+    // What it means shows only once the references are replaced, and their names
+    // keep their capitals: <https://drafts.csswg.org/css-variables/#serializing-custom-props>
+    if has_references {
+        let mut tokens = value.tokens().to_vec();
+        close(&mut tokens);
+        return Some(write_tokens(&tokens));
+    }
     if (name.ends_with("opacity") || name.ends_with("shape-image-threshold"))
-        && !has_references
         && let [Token::Percentage(percent)] = value.tokens()
     {
         return Some(number(percent / 100.0));
@@ -174,7 +269,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     {
         return Some((*order).to_owned());
     }
-    if (name.contains("color") || matches!(name, "fill" | "stroke")) && !has_references {
+    if name.contains("color") || matches!(name, "fill" | "stroke") {
         let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
         let mut cursor = value;
         if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
@@ -192,9 +287,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     };
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
-    if !has_references {
-        tokens = sums::simplify(&tokens);
-    }
+    tokens = sums::simplify(&tokens);
     simplify_alignment(name, &mut tokens);
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
     if takes_length(name)
@@ -206,9 +299,6 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
     }
     let text = write_tokens(&tokens);
-    if has_references {
-        return Some(text);
-    }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     match own {
         "shape-outside"
@@ -222,6 +312,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "filter" | "backdrop-filter" => return Some(filters::specified(&tokens)),
+        "font-language-override" => {
+            if let [Token::String(tag)] = &tokens[..] {
+                return Some(quoted(tag.trim_end_matches(' ')));
+            }
+        }
         "stroke-dasharray" => {
             let mut words = layers::pieces(&text);
             words.retain(|word| word != ",");
@@ -444,8 +539,18 @@ fn length(length: &LengthPercentage) -> String {
     }
 }
 
-fn size(size: &Size, auto: &str) -> String {
-    match size {
+fn size(value: &Size, auto: &str) -> String {
+    match value {
+        Size::Interpolated(mix) => {
+            let (basis, fixed, share) = &**mix;
+            format!(
+                "calc-size({}, size * {} + {} * {})",
+                size(basis, auto),
+                1.0 - share,
+                size(fixed, auto),
+                share
+            )
+        }
         Size::Auto => auto.to_owned(),
         Size::MinContent => "min-content".to_owned(),
         Size::MaxContent => "max-content".to_owned(),
@@ -814,26 +919,23 @@ impl ComputedStyle {
             "text-box-trim" => word(inline::trim(self.text_box_trim)),
             "text-box-edge" => inline::edges(self.text.box_edges),
             "white-space" => {
-                let (spaces, wraps) = (self.white_space.spaces, self.white_space.wraps);
-                word(match (spaces, wraps) {
-                    (Spaces::Collapse, true) => "normal",
-                    (Spaces::Collapse, false) => "nowrap",
-                    (Spaces::Preserve, true) => "pre-wrap",
-                    (Spaces::Preserve, false) => "pre",
-                    (Spaces::PreserveBreaks, true) => "pre-line",
-                    (Spaces::PreserveBreaks, false) => "preserve-breaks nowrap",
-                    (Spaces::BreakSpaces, true) => "break-spaces",
-                    (Spaces::BreakSpaces, false) => "break-spaces nowrap",
-                })
+                white_space_value(self.white_space.spaces, self.white_space.wraps, self.white_space_trim)
             }
             "white-space-collapse" => word(match self.white_space.spaces {
                 Spaces::Collapse => "collapse",
+                Spaces::Discard => "discard",
                 Spaces::PreserveBreaks => "preserve-breaks",
                 Spaces::Preserve => "preserve",
+                Spaces::PreserveSpaces => "preserve-spaces",
                 Spaces::BreakSpaces => "break-spaces",
             }),
+            "white-space-trim" => {
+                let words: Vec<&str> = self.white_space_trim.words().collect();
+                if words.is_empty() { word("none") } else { words.join(" ") }
+            }
+            "text-wrap" => text_wrap_value(self.white_space.wraps, text.wrap_style),
             "text-wrap-mode" => on(self.white_space.wraps, "wrap", "nowrap"),
-            "text-wrap-style" => on(text.balance, "balance", "auto"),
+            "text-wrap-style" => word(text.wrap_style.name()),
             "letter-spacing" => match length(&text.letter_spacing) {
                 zero if zero == "0px" => word("normal"),
                 other => other,
@@ -861,6 +963,11 @@ impl ComputedStyle {
                 TabSize::Spaces(n) => number(n),
                 TabSize::Px(n) => px(n),
             },
+            "font-language-override" => {
+                let language = self.font_options.as_ref().and_then(|options| options.language);
+                let tag = language.map(|tag| String::from_utf8_lossy(&tag).trim_end().to_owned());
+                tag.map_or_else(|| "normal".to_owned(), |tag| quoted(&tag))
+            }
             "overflow-wrap" | "word-wrap" => word(match text.overflow_wrap {
                 OverflowWrap::Normal => "normal",
                 OverflowWrap::BreakWord => "break-word",
@@ -903,6 +1010,8 @@ impl ComputedStyle {
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
+            "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
+            "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-x" => word(overflow(self.overflow_x)),
@@ -1058,6 +1167,21 @@ impl ComputedStyle {
             "content" => generated::content(self.generated.content.as_deref()),
             "quotes" => generated::quotes(self.quotes.as_deref()),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),
+            "view-transition-name" | "view-transition-class" => {
+                let names = if name == "view-transition-name" {
+                    self.generated.view_name.as_slice()
+                } else {
+                    self.generated.view_classes.as_deref().unwrap_or_default()
+                };
+                let mut text = String::new();
+                for name in names {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    write_ident(name, &mut text);
+                }
+                if text.is_empty() { word("none") } else { text }
+            }
             "counter-increment" => generated::changes(self.generated.increment.as_deref()),
             "counter-set" => generated::changes(self.generated.set.as_deref()),
             "justify-content" => flex.justify_content.text(),
@@ -1183,7 +1307,10 @@ mod tests {
         assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
         assert_eq!(value_text("width", "10px;"), None);
         assert_eq!(value_text("width", "red"), None);
+        let reference = "calc(var(--Own-Name) + 1px)";
+        assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
+        assert_eq!(value_text("font-language-override", "' en '").as_deref(), Some("\" en\""));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
     }
 

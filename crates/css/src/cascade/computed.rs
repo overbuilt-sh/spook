@@ -28,9 +28,9 @@ use crate::values::transform::{Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
-    FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
+    FontUnit, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
     PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
-    VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
+    VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -108,6 +108,7 @@ pub struct ComputedStyle {
     pub writing: WritingMode,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub white_space_trim: WhiteSpaceTrim,
     pub text: TextStyle,
     pub math: MathStyle,
     pub list_style: ListStyle,
@@ -145,6 +146,8 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    pub field_sizing_content: bool,
+    pub interpolate_size: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -152,9 +155,9 @@ pub struct ComputedStyle {
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
-    /// Whether this is for what is behind something on top of the page, which
-    /// is not part of the element's own box.
-    pub is_backdrop: bool,
+    /// Whether this is for a pseudo-element like `::after`, which is not part of
+    /// the element's own box, wherever it is.
+    pub is_part: bool,
     pub position: Position,
     /// `None` is `auto`.
     pub z_index: Option<i32>,
@@ -312,6 +315,10 @@ struct Shared {
 }
 
 thread_local! {
+    static ROOT_CONTENT: Rc<GeneratedStyle> = Rc::new(GeneratedStyle {
+        view_name: Some("root".into()),
+        ..GeneratedStyle::default()
+    });
     static SHARED: Shared = Shared {
         font_family: Rc::new([FontFamily::Serif]),
         custom: CustomProperties::default(),
@@ -341,6 +348,7 @@ impl Default for ComputedStyle {
             writing: WritingMode::HorizontalTb,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::NORMAL,
+            white_space_trim: WhiteSpaceTrim::NONE,
             text: TextStyle::default(),
             math: MathStyle::default(),
             list_style: ListStyle::Named(disc),
@@ -356,6 +364,8 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: true,
+            field_sizing_content: false,
+            interpolate_size: false,
             decorations: None,
             decoration: None,
             filters: None,
@@ -373,7 +383,7 @@ impl Default for ComputedStyle {
             blockifies: false,
             is_item: false,
             was_inline: false,
-            is_backdrop: false,
+            is_part: false,
             position: Position::Static,
             z_index: None,
             clip: None,
@@ -453,6 +463,7 @@ pub struct FontRequest {
     /// How wide the letters are, in percent.
     pub stretch: u16,
     pub options: Option<Rc<FontOptions>>,
+    pub language: Language,
     /// Pixels per em.
     pub size: f32,
     /// Added after every letter and every space.
@@ -565,6 +576,7 @@ impl ComputedStyle {
             font_family: parent.font_family.clone(),
             line_height: parent.line_height,
             rtl: parent.rtl,
+            interpolate_size: parent.interpolate_size,
             writing: parent.writing,
             text_align: parent.text_align,
             white_space: parent.white_space,
@@ -1029,6 +1041,7 @@ impl ComputedStyle {
             style: self.font_style,
             stretch: self.font_stretch,
             options: self.font_options.clone(),
+            language: self.text.language,
             size: self.font_size,
             letter_spacing: self.text.letter_spacing.resolve(self.font_size),
             word_spacing: self.text.word_spacing.resolve(self.font_size),
@@ -1181,10 +1194,10 @@ impl ComputedStyle {
                 | Longhand::FontFeatures(_)
                 | Longhand::FontVariations
                 | Longhand::FontPalette
+                | Longhand::FontLanguage
                 | Longhand::FontSynthesis(_)
                 | Longhand::LineHeight
                 | Longhand::TextAlign
-                | Longhand::WhiteSpace
                 | Longhand::WhiteSpaceCollapse
                 | Longhand::TextWrapMode
                 | Longhand::TextWrapStyle
@@ -1324,6 +1337,9 @@ impl ComputedStyle {
             (Longhand::FontVariations, Value::FontSettings(variations)) => {
                 font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
             }
+            (Longhand::FontLanguage, Value::FontLanguage(language)) => {
+                font::change(&mut self.font_options, |own| own.language = *language);
+            }
             (Longhand::FontPalette, Value::FontPalette(palette)) => {
                 font::change(&mut self.font_options, |own| own.palette.clone_from(palette));
             }
@@ -1342,12 +1358,14 @@ impl ComputedStyle {
             (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
-            (Longhand::WhiteSpace, Value::WhiteSpace(space)) => self.white_space = *space,
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
                 self.white_space.spaces = space.spaces;
             }
+            (Longhand::WhiteSpaceTrim, Value::WhiteSpaceTrim(trim)) => self.white_space_trim = *trim,
             (Longhand::TextWrapMode, Value::Flag(wraps)) => self.white_space.wraps = *wraps,
-            (Longhand::TextWrapStyle, Value::Flag(balance)) => self.text.balance = *balance,
+            (Longhand::TextWrapStyle, Value::TextWrapStyle(wrap_style)) => {
+                self.text.wrap_style = *wrap_style;
+            }
             (Longhand::LetterSpacing, _) => self.text.letter_spacing = length(),
             (Longhand::WordSpacing, _) => self.text.word_spacing = length(),
             (Longhand::TextTransform, Value::TextTransform(transform)) => self.text.transform = *transform,
@@ -1384,6 +1402,18 @@ impl ComputedStyle {
             (Longhand::ListImage, Value::Url(image)) => self.list_image = image.clone(),
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => self.generated_mut().content = content.clone(),
+            (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
+                if names.first().is_some_and(|name| &**name == "root")
+                    && SHARED.with(|shared| Rc::ptr_eq(&self.generated, &shared.generated))
+                {
+                    self.generated = ROOT_CONTENT.with(Rc::clone);
+                } else {
+                    self.generated_mut().view_name = names.first().cloned();
+                }
+            }
+            (Longhand::ViewTransitionClass, Value::ViewNames(names)) => {
+                self.generated_mut().view_classes = (!names.is_empty()).then(|| names.clone());
+            }
             (Longhand::CounterReset, Value::CounterResets(list)) => {
                 self.generated_mut().reset = Some(list.clone());
             }
@@ -1627,6 +1657,8 @@ impl ComputedStyle {
             }
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
+            (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
@@ -1818,6 +1850,7 @@ impl ComputedStyle {
             Longhand::FontFeatures(_)
             | Longhand::FontVariations
             | Longhand::FontPalette
+            | Longhand::FontLanguage
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
@@ -1825,6 +1858,7 @@ impl ComputedStyle {
                         own.features[group as usize].clone_from(&from.features[group as usize]);
                     }
                     Longhand::FontSynthesis(kind) => own.plain[kind as usize] = from.plain[kind as usize],
+                    Longhand::FontLanguage => own.language = from.language,
                     Longhand::FontPalette => own.palette = from.palette,
                     _ => own.variations = from.variations,
                 });
@@ -1858,10 +1892,10 @@ impl ComputedStyle {
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
-            Longhand::WhiteSpace => self.white_space = from.white_space,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
+            Longhand::WhiteSpaceTrim => self.white_space_trim = from.white_space_trim,
             Longhand::TextWrapMode => self.white_space.wraps = from.white_space.wraps,
-            Longhand::TextWrapStyle => self.text.balance = from.text.balance,
+            Longhand::TextWrapStyle => self.text.wrap_style = from.text.wrap_style,
             Longhand::LetterSpacing => self.text.letter_spacing = from.text.letter_spacing.clone(),
             Longhand::WordSpacing => self.text.word_spacing = from.text.word_spacing.clone(),
             Longhand::TextTransform => self.text.transform = from.text.transform,
@@ -1887,6 +1921,10 @@ impl ComputedStyle {
             Longhand::Quotes => self.quotes = from.quotes.clone(),
             Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
             Longhand::CounterReset => self.generated_mut().reset = from.generated.reset.clone(),
+            Longhand::ViewTransitionName => self.generated_mut().view_name = from.generated.view_name.clone(),
+            Longhand::ViewTransitionClass => {
+                self.generated_mut().view_classes = from.generated.view_classes.clone()
+            }
             Longhand::CounterIncrement => self.generated_mut().increment = from.generated.increment.clone(),
             Longhand::CounterSet => self.generated_mut().set = from.generated.set.clone(),
             Longhand::Margin(side) => *self.margin.side(side) = from.margin.get(side).clone(),
@@ -2004,6 +2042,8 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
+            Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,
             Longhand::Float => self.float = from.float,
             Longhand::Clear => self.clear = from.clear,

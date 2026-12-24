@@ -19,7 +19,7 @@ pub use clock::{RATE, Sound};
 pub use kinds::{Answer, can_play};
 pub use mixer::{Mixer, Output, Source};
 pub use picture::{Colors, Picture, Plane};
-pub use player::{Failure, Limits, News, Player, Ready, Screen, Tell};
+pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};
 pub use resample::Moment;
 pub use webm::{Event, Reader, Start};
 
@@ -105,6 +105,9 @@ pub struct Coded {
     pub is_key: bool,
     /// How much at the end is not to be heard.
     pub discard: Nanos,
+    /// Tells apart what was added at different times. A frame only follows one
+    /// with the same number, unless decoding can start with it.
+    pub run: u64,
     pub data: Arc<[u8]>,
 }
 

@@ -35,8 +35,10 @@ fn browser() -> Browser {
 
 fn draw(browser: &mut Browser) {
     let (width, height) = (browser.size.0 * browser.scale, browser.size.1 * browser.scale);
-    let mut pixels = vec![0; width as usize * height as usize * 4];
-    browser.draw(&mut pixels, width as u32, height as u32);
+    let size = (width as u32, height as u32);
+    let mut canvas = spook_compositor::Software::default();
+    canvas.start(size);
+    browser.draw(&mut canvas, size);
 }
 
 /// Takes in news until something is so.
@@ -122,7 +124,13 @@ fn page(name: &str, html: &str) -> String {
 }
 
 fn go(browser: &mut Browser, address: &str, title: &str) {
-    browser.navigate(parse_address(address).unwrap());
+    go_to(browser, parse_address(address).unwrap(), title);
+}
+
+/// Goes to a page, and waits until its scripts ran. The title alone can be there
+/// before, and so can what it shows.
+fn go_to(browser: &mut Browser, url: Url, title: &str) {
+    browser.navigate(url);
     until(browser, |browser| !browser.tabs.active().is_loading() && browser.tabs.active().title() == title);
 }
 
@@ -142,6 +150,14 @@ fn tabs_open_switch_and_close_from_the_strip() {
     // The last one takes the window with it.
     click(&mut browser, &format!("close-{second}"));
     assert_eq!(browser.effects, [Effect::Close]);
+}
+
+#[test]
+fn escape_restores_the_browser_without_a_reply_from_fullscreen() {
+    let mut browser = browser();
+    browser.tabs.active_mut().state.fullscreen = true;
+    browser.key_pressed(&key("Escape"), None);
+    assert!(!browser.tabs.active().state.fullscreen);
 }
 
 #[test]
@@ -338,8 +354,7 @@ fn input_methods_type_in_fields_and_pages() {
 
     let html = "<!doctype html><title>ready</title><body style=margin:0><input autofocus style='display:block' \
                 oninput='document.title = value + event.isComposing'>";
-    browser.navigate(parse_address(&page("composed.html", html)).unwrap());
-    until(&mut browser, |b| b.tabs.active().title() == "ready");
+    go_to(&mut browser, parse_address(&page("composed.html", html)).unwrap(), "ready");
     let [left, top, ..] = browser.page_rect();
     let none = Modifiers::default();
     browser.mouse_moved(left + 20.0, top + 8.0, none);
@@ -549,21 +564,22 @@ fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &
             browser.resize(*width, *height, *scale, BAR);
             browser.menu = menu;
             let (w, h) = ((width * scale) as u32, (height * scale) as u32);
-            let mut pixels = vec![0; w as usize * h as usize * 4];
+            let mut canvas = spook_compositor::Software::default();
+            canvas.start((w, h));
             browser.await_frame();
             // Frames only follow once the window has used the last one.
             for _ in 0..3 {
-                browser.draw(&mut pixels, w, h);
+                browser.draw(&mut canvas, (w, h));
                 let end = Instant::now() + Duration::from_millis(40);
                 until(browser, |_| Instant::now() > end);
             }
-            browser.draw(&mut pixels, w, h);
+            browser.draw(&mut canvas, (w, h));
             let theme = if theme.is_dark() { "dark" } else { "light" };
             let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
             let file = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
             let mut encoder = png::Encoder::new(file, w, h);
             encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+            encoder.write_header().unwrap().write_image_data(canvas.pixels()).unwrap();
         }
     }
 }
@@ -696,8 +712,7 @@ fn pictures() {
     until(&mut browser, |browser| browser.menu.is_some());
     save(&mut browser, "select", &[(1100.0, 720.0, 2.0), (460.0, 320.0, 1.0)]);
     browser.menu = None;
-    browser.navigate(pasting_server());
-    until(&mut browser, |browser| browser.tabs.active().title() == "0");
+    go_to(&mut browser, pasting_server(), "0");
     click_page(&mut browser);
     until(&mut browser, is_asked);
     save(&mut browser, "clipboard", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
@@ -1270,9 +1285,8 @@ fn pasting_server() -> Url {
 #[test]
 fn sites_read_the_clipboard_only_if_the_user_agrees() {
     let mut browser = browser();
-    browser.navigate(pasting_server());
+    go_to(&mut browser, pasting_server(), "0");
     let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
-    until(&mut browser, title("0"));
     let permissions = |browser: &Browser| browser.space.sites.borrow().permissions.clone();
     click_page(&mut browser);
     until(&mut browser, is_asked);
@@ -1313,8 +1327,7 @@ fn sites_read_the_clipboard_only_if_the_user_agrees() {
 fn pages_do_not_ask_in_the_name_of_others() {
     let mut browser = browser();
     let site = pasting_server();
-    browser.navigate(site.clone());
-    until(&mut browser, |b| b.tabs.active().title() == "0");
+    go_to(&mut browser, site.clone(), "0");
     click_page(&mut browser);
     until(&mut browser, is_asked);
     std::thread::sleep(Duration::from_millis(600));
@@ -1401,8 +1414,20 @@ fn pages_hear_whether_the_user_wants_less_movement() {
         const say = () => document.title = query.matches ? 'Less' : 'All';
         query.onchange = say; say()</script>";
     go(&mut browser, &page("motion.html", script), "All");
-    browser.set_reduces_motion(true);
+    browser.set_needs(Needs { less_motion: true, ..Needs::default() });
     until(&mut browser, |b| b.tabs.active().title() == "Less");
+}
+
+#[test]
+fn all_of_the_window_gets_more_contrast() {
+    let mut browser = browser();
+    let script = "<script>const query = matchMedia('(prefers-contrast: more)');
+        const say = () => document.title = query.matches ? 'More' : 'Usual';
+        query.onchange = say; say()</script>";
+    go(&mut browser, &page("contrast.html", script), "Usual");
+    browser.set_needs(Needs { more_contrast: true, ..Needs::default() });
+    assert_eq!(browser.theme, Theme::SharpLight);
+    until(&mut browser, |b| b.tabs.active().title() == "More");
 }
 
 #[test]
@@ -1503,8 +1528,7 @@ fn curious_server() -> Url {
 #[test]
 fn sites_ask_one_thing_after_the_other() {
     let mut browser = browser();
-    browser.navigate(curious_server());
-    until(&mut browser, |b| b.tabs.active().title() == "0");
+    go_to(&mut browser, curious_server(), "0");
     let power = |b: &Browser| b.tabs.active().wants.front().map(|want| want.power);
     let is_waiting = |count: usize| move |b: &Browser| b.tabs.active().wants.len() == count;
     click_page(&mut browser);
@@ -1544,8 +1568,7 @@ fn sites_ask_one_thing_after_the_other() {
 #[test]
 fn what_nobody_decided_is_not_asked_again_on_the_page() {
     let mut browser = browser();
-    browser.navigate(curious_server());
-    until(&mut browser, |b| b.tabs.active().title() == "0");
+    go_to(&mut browser, curious_server(), "0");
     click_page(&mut browser);
     until(&mut browser, |b| b.tabs.active().wants.len() == 2);
     browser.run(Command::Answer(false));
@@ -1569,10 +1592,9 @@ fn what_private_windows_allow_ends_with_them() {
         let mut private = browser_of(&browser.shared, true);
         private.new_tab();
         private.resize(900.0, 600.0, 1.0, BAR);
-        private.navigate(url.clone());
-        until(&mut private, |b| b.tabs.active().title() == "0");
+        go_to(&mut private, url.clone(), "0");
         click_page(&mut private);
-        until(&mut private, |b| b.tabs.active().wants.len() == 2);
+        until(&mut private, |b| b.tabs.active().wants.len() == 1);
         std::thread::sleep(Duration::from_millis(600));
         choose(&mut private, &Command::Answer(true));
         until(&mut private, |b| b.seekers.len() == 2);
@@ -1580,6 +1602,57 @@ fn what_private_windows_allow_ends_with_them() {
         private.close();
         browser.shared.forget_private();
     }
+}
+
+#[test]
+fn private_windows_do_not_tell_what_a_space_allows() {
+    let browser = browser();
+    let url = curious_server();
+    let all = Power::ALL.map(|power| (power.name().to_owned(), true));
+    let site = url.origin().ascii_serialization();
+    browser.space.sites.borrow_mut().permissions.insert(site, all.into());
+    browser.shared.tell_permits(&browser.space);
+    let mut private = browser_of(&browser.shared, true);
+    private.new_tab();
+    private.resize(900.0, 600.0, 1.0, BAR);
+    private.navigate(url);
+    until(&mut private, |b| b.tabs.active().title() == "0");
+    click_page(&mut private);
+    // The system would write down what notifications say.
+    until(&mut private, |b| b.tabs.active().title() == "0 denied error");
+    assert!(private.seekers.is_empty());
+    let wants: Vec<_> = private.tabs.active().wants.iter().map(|want| want.power).collect();
+    assert_eq!(wants, [Power::Location]);
+}
+
+#[test]
+fn private_windows_do_not_know_the_zoom_of_earlier_ones() {
+    let browser = browser();
+    let url = server(|_| {
+        answer("200 OK", "<script>(onresize = () => document.title = `${innerWidth}`)()</script>")
+    });
+    let width = |zooms: bool| {
+        let mut private = browser_of(&browser.shared, true);
+        private.new_tab();
+        private.resize(900.0, 600.0, 1.0, BAR);
+        private.navigate(url.clone());
+        until(&mut private, |b| !b.tabs.active().is_loading() && b.tabs.active().url().is_some());
+        // Pages get their size once it is known which site it is.
+        let end = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < end {
+            if let Some(news) = browser.shared.pages.wait(Duration::from_millis(20)) {
+                private.receive(news);
+            }
+        }
+        let width = private.tabs.active().title().to_owned();
+        if zooms {
+            private.run(Command::ZoomIn);
+        }
+        private.close();
+        browser.shared.forget_private();
+        width
+    };
+    assert_eq!(width(true), width(false));
 }
 
 /// Opens the menu of all spaces, as the window would have it done.

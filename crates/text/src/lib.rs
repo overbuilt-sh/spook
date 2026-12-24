@@ -7,16 +7,18 @@ mod baselines;
 mod color;
 mod database;
 mod export;
+mod fallback;
 mod files;
 mod fonts;
 mod glyphs;
 mod installed;
 mod math;
+mod runs;
 mod web;
 mod woff;
 
 pub use baselines::Baselines;
-pub use color::{ColorGlyph, Layer};
+pub use color::{Coat, ColorGlyph, CompositeMode, Extend, Layer, Shape, Step, Tint};
 pub use database::FontData;
 pub use export::FontFile;
 pub use fonts::Fonts;
@@ -25,6 +27,8 @@ pub use installed::font_paths;
 pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use spook_css::{FontRequest, FontUnit};
 
+use spook_css::font::FeatureGroup;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 pub use web::{WebFace, chooses};
 
@@ -53,6 +57,8 @@ pub struct FaceId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u32,
+    /// Where the first letter that it is for is in the text, in bytes.
+    pub start: u32,
     pub x: f32,
     pub y: f32,
 }
@@ -65,11 +71,14 @@ pub struct GlyphRun {
     /// Whether the glyphs stand upright in a vertical line. Seen from the line,
     /// they lie on their left side.
     pub upright: bool,
+    /// Whether the first letters are on the right.
+    pub reversed: bool,
     pub glyphs: Vec<Glyph>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
+    pub text: Arc<str>,
     pub width: f32,
     /// How far fonts other than the first one ask lines to extend above and
     /// below the baseline.
@@ -79,6 +88,36 @@ pub struct ShapedText {
     pub runs: Vec<GlyphRun>,
     /// The width without the spaces at the end, for layout to remember.
     pub kept: OnceLock<f32>,
+    pub mark: Mark,
+}
+
+/// A number that stands for how a text looks, for whoever compares many. It is
+/// not part of the text, and a copy that may be changed starts without it.
+#[derive(Default)]
+pub struct Mark(OnceLock<u64>);
+
+impl Mark {
+    pub fn get(&self, find: impl FnOnce() -> u64) -> u64 {
+        *self.0.get_or_init(find)
+    }
+}
+
+impl Clone for Mark {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Mark")
+    }
 }
 
 /// Glyphs that belong together, and the letters they stand for.
@@ -150,7 +189,13 @@ pub trait TextShaper {
         let metrics = self.metrics(font);
         match unit {
             FontUnit::X => metrics.x_height,
-            FontUnit::Zero => self.shape(font, "0").width,
+            FontUnit::Zero => {
+                // As wide as the font says, whatever its features add to that.
+                let mut plain = font.options.as_deref().cloned().unwrap_or_default();
+                plain.features = Default::default();
+                plain.features[FeatureGroup::Settings as usize] = vec![(*b"kern", 0), (*b"vkrn", 0)];
+                self.shape(&FontRequest { options: Some(Rc::new(plain)), ..font.clone() }, "0").width
+            }
             FontUnit::Capital => metrics.cap_height,
             FontUnit::Ideograph => {
                 let shaped = self.shape(font, "水");

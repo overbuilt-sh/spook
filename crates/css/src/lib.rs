@@ -17,8 +17,8 @@ mod values;
 
 pub use cascade::{
     Changes, ComputedStyle, CounterStyles, Edges, Effect, Effects, FontRequest, FontUnits, Keyframe, Mixed,
-    Moving, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle,
-    Viewport,
+    Moving, Needs, Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles,
+    TableStyle, Viewport,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{
@@ -35,9 +35,9 @@ pub use syntax::{
 };
 pub use values::{
     Align, AspectRatio, BorderStyle, Clear, Color, Declaration, Display, Distribute, FlexStyle, FlexWrap,
-    Float, FontFamily, FontStyle, FontUnit, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor,
-    Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign,
-    WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content, decoration, easing,
-    filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page, path, scheme, scroll,
-    shape, svg, text, transform, writing,
+    Float, FontFamily, FontStyle, FontUnit, Language, LengthPercentage, LineHeight, ListStyle, Longhand,
+    MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, WhiteSpace, WritingMode, align, background, clamp, color_space, columns, content,
+    decoration, easing, filter, font, grid, image, inline, link, longhands, math, mix, motion, names, page,
+    path, scheme, scroll, shape, svg, text, transform, writing,
 };

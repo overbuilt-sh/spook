@@ -145,7 +145,13 @@ impl Browser {
         let Away { space, tabs } = &mut self.away[at];
         let Some(tab) = tabs.get_mut(id) else { return Some(news) };
         match news {
-            News::State(_, state) => {
+            News::State(_, mut state) => {
+                if std::mem::take(&mut state.pointer_lock) {
+                    self.shared.pages.send(Order::PointerLock(id, false));
+                }
+                if std::mem::take(&mut state.fullscreen) {
+                    self.shared.pages.send(Order::ExitFullscreen(id));
+                }
                 self.shared.take_state(tab, *state);
                 note(tab, &mut space.history.borrow_mut());
                 self.is_stale = true;

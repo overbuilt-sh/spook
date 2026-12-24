@@ -46,6 +46,9 @@ pub struct Navigable {
     navigation: Cell<Option<u64>>,
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
+    /// Whether a form navigates it right now, in a task of its own. What needs
+    /// no server is there at the end of that.
+    is_due: Cell<bool>,
     /// Whether it only loaded once the user came near.
     is_late: Cell<bool>,
     pub is_closed: Cell<bool>,
@@ -103,6 +106,7 @@ impl Navigable {
             window: RefCell::default(),
             navigation: Cell::new(None),
             planned: Cell::new(None),
+            is_due: Cell::default(),
             is_late: Cell::new(false),
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
@@ -153,7 +157,9 @@ impl Navigable {
 
     /// Whether the load event of what is around it has to wait.
     fn is_loading(&self, world: &World) -> bool {
-        let is_complete = |w: Rc<Window>| world.info(w.document.get()).ready.get() == ReadyState::Complete;
+        let is_complete = |w: Rc<Window>| {
+            w.is_stopped() || world.info(w.document.get()).ready.get() == ReadyState::Complete
+        };
         let is_loaded = self.navigation.get().is_none() && self.window().is_none_or(is_complete);
         !self.is_late.get() && !is_loaded
     }
@@ -457,7 +463,9 @@ pub fn plan(
     cx.world.queue_for(navigable.clone().window().as_ref(), Vec::new(), move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
+            let was_planned = navigable.is_due.replace(true);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
+            navigable.is_due.set(was_planned);
         }
     });
 }
@@ -765,7 +773,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         navigable.navigation.set(Some(id));
         let mut navigable = navigable.clone();
         let url = request.url;
-        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+        let is_due = navigable.is_due.get();
+        let run = move |cx: &mut Cx, _: &[Value]| {
             if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
                 navigable.navigation.set(None);
                 let policies = own.inherit();
@@ -782,7 +791,12 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
                 show(cx, &navigable, new, Some(&source));
                 loaded(cx, &navigable, navigable.is_leaving());
             }
-        });
+        };
+        if is_due {
+            run(cx, &[]);
+        } else {
+            cx.world.clone().queue_for(None, Vec::new(), run);
+        }
         return;
     }
     let blob_policies = cx.world.commons.shared.blobs.policies(&request.url);

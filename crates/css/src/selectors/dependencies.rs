@@ -146,7 +146,7 @@ impl Dependencies {
             Some(Reach::Part { state, .. }) => {
                 state.iter().for_each(|pseudo| self.pseudo(names, pseudo, Goal { own: None, ..goal }));
             }
-            None => {}
+            Some(Reach::ViewTransition { .. }) | None => {}
         }
         if selector.subject.reach.is_some() {
             goal.place = Place::Inside;

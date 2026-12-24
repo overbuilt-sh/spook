@@ -133,3 +133,10 @@ pub fn drew(start: Instant, pixels: u64) {
         trace::note(format_args!("draw {:.1} pixels {pixels}", start.elapsed().as_secs_f64() * 1000.0));
     }
 }
+
+/// Notes how long the thread of the windows was busy with a frame.
+pub fn put_together(start: Instant) {
+    if trace::is_on() {
+        trace::note(format_args!("window {:.1}", start.elapsed().as_secs_f64() * 1000.0));
+    }
+}

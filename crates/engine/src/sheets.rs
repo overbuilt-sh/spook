@@ -38,6 +38,8 @@ pub struct StyleText {
 #[derive(Clone, PartialEq)]
 struct Source {
     content: Content,
+    /// The address as it is written, if it is one.
+    href: String,
     media: String,
     base: Option<Url>,
     nonce: String,
@@ -90,11 +92,27 @@ struct Loading {
     encoding: Encoding,
     /// Whether the document is in quirks mode.
     is_lax: bool,
+    /// What the page is shown on, if it is not drawn before this is there.
+    blocks_for: Option<Viewport>,
     /// How many more may be loaded for the same element.
     budget: Arc<AtomicIsize>,
 }
 
 impl Source {
+    /// Whether an element still asks for the same, though maybe for other
+    /// media. What addresses are relative to only counts when it asks, and not
+    /// when scripts change the address of the page later.
+    fn is_still(&self, now: &Self) -> bool {
+        let content = match (&self.content, &now.content) {
+            (Content::Inline(old), Content::Inline(new)) => old == new,
+            (Content::External(_), Content::External(_)) => self.href == now.href,
+            _ => false,
+        };
+        let rest = |s: &Self| (s.cors, s.referrer_policy, s.is_lax);
+        let is_same = self.nonce == now.nonce && self.integrity == now.integrity;
+        content && is_same && rest(self) == rest(now)
+    }
+
     fn load(self, loading: &Loading) -> Option<Loaded> {
         let loading = &Loading { budget: budget(), ..loading.clone() };
         let mut main = None;
@@ -119,6 +137,7 @@ impl Source {
                     nonce: self.nonce.clone(),
                     integrity: self.integrity.clone(),
                     referrer_policy: self.referrer_policy,
+                    blocks_rendering: loading.blocks_for.is_some(),
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
@@ -161,6 +180,10 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>) -> Vec<(NodeId, S
                 media,
                 // Other sheets have an address of their own.
                 base: base.filter(|_| matches!(content, Content::Inline(_))).cloned(),
+                href: match content {
+                    Content::Inline(_) => String::new(),
+                    Content::External(_) => attr("href"),
+                },
                 content,
                 nonce: element.nonce().to_owned(),
                 integrity: attr("integrity"),
@@ -189,6 +212,7 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>) -> Option<
     let href = element.attr("href").filter(|href| !href.starts_with('#'))?;
     Some(Source {
         content: Content::External(resolve(base, href)?),
+        href: href.to_owned(),
         media: element.attr("media").unwrap_or("").to_owned(),
         base: base.cloned(),
         nonce: String::new(),
@@ -218,7 +242,8 @@ pub fn gather(
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading = Loading { network: network.clone(), encoding, is_lax: false, budget: budget() };
+    let loading =
+        Loading { network: network.clone(), encoding, is_lax: false, blocks_for: None, budget: budget() };
     let sources = find(document, document.root(), base);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
@@ -322,7 +347,7 @@ impl Sheets {
         Self {
             sheets,
             adopted: Vec::new(),
-            loading: Loading { network, encoding, is_lax: false, budget: budget() },
+            loading: Loading { network, encoding, is_lax: false, blocks_for: None, budget: budget() },
             signal,
             parsed,
             engine: None,
@@ -332,15 +357,25 @@ impl Sheets {
     }
 
     /// Finds out what the document asks for now, and starts to load what is new.
-    pub fn update(&mut self, document: &Document, root: NodeId, base: Option<&Url>) {
+    pub fn update(
+        &mut self,
+        document: &Document,
+        root: NodeId,
+        base: Option<&Url>,
+        viewport: impl Fn() -> Viewport,
+    ) {
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = false;
         for (node, source) in find(document, root, base) {
             let shadow = shadow_of(document, node);
-            let is_same =
-                |sheet: &Sheet| (sheet.node, sheet.shadow) == (node, shadow) && sheet.source == source;
+            let is_still = |sheet: &Sheet| {
+                (sheet.node, sheet.shadow) == (node, shadow) && sheet.source.is_still(&source)
+            };
             let around = around(document, node);
-            if let Some(known) = old.iter().position(is_same) {
+            let known = old.iter().position(is_still);
+            // For other media it is the same sheet, with all that scripts did.
+            let script = known.and_then(|known| old[known].script.clone());
+            if let Some(known) = known.filter(|known| old[*known].source.media == source.media) {
                 let sheet = old.remove(known);
                 changed |= known != 0 || sheet.around != around;
                 self.sheets.push(Sheet { around, ..sheet });
@@ -360,10 +395,7 @@ impl Sheets {
             }
             // Nor does it load again if it is only for other media now.
             let known = old.iter().find_map(|sheet| match &sheet.state {
-                State::Ready(_, Some(main))
-                    if sheet.node == node
-                        && source == (Source { media: source.media.clone(), ..sheet.source.clone() }) =>
-                {
+                State::Ready(_, Some(main)) if is_still(sheet) => {
                     let texts = wrap(main.texts.as_ref()?.to_vec(), &[media_rule(&source.media)]);
                     Some(Loaded { texts, main: Some(main.clone()) })
                 }
@@ -372,16 +404,23 @@ impl Sheets {
             if let Some(loaded) = known {
                 changed = true;
                 let state = ready(Some(loaded), &self.loading.network, &self.parsed);
-                self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
+                script.iter().for_each(|script| script.follow(&source.media));
+                self.sheets.push(Sheet { node, around, shadow, source, state, script });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
+            let script = script.filter(|_| is_quick);
             let state = if is_quick {
                 changed = true;
+                script.iter().for_each(|script| script.follow(&source.media));
                 ready(source.clone().load(&self.loading), &self.loading.network, &self.parsed)
             } else {
                 let (sender, result) = channel();
-                let (source, loading, signal) = (source.clone(), self.loading.clone(), self.signal.clone());
+                let (source, signal) = (source.clone(), self.signal.clone());
+                let blocks_for = spook_bindings::blocks_rendering(document, node)
+                    .then(&viewport)
+                    .filter(|viewport| media_matches(&source.media, *viewport));
+                let loading = Loading { blocks_for, ..self.loading.clone() };
                 let task = move || {
                     if sender.send(source.load(&loading)).is_ok() {
                         signal.wake();
@@ -392,7 +431,7 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
+            self.sheets.push(Sheet { node, around, shadow, source, state, script });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
@@ -619,8 +658,15 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
                 if let Some((referrer, policy)) = &style.referrer {
                     (request.referrer, request.referrer_policy) = (Some(referrer.clone()), *policy);
                 }
+                let fits = |viewport: &Viewport| {
+                    let mut media = import.wrappers.iter().filter_map(|rule| rule.strip_prefix("media "));
+                    media.all(|media| media_matches(media, *viewport))
+                };
+                let blocks_for = loading.blocks_for.filter(fits);
+                request.blocks_rendering = blocks_for.is_some();
+                let loading = Loading { blocks_for, ..loading.clone() };
                 let task = move || {
-                    wrap(load_stylesheet(request, loading, around).unwrap_or_default(), &import.wrappers)
+                    wrap(load_stylesheet(request, &loading, around).unwrap_or_default(), &import.wrappers)
                 };
                 thread::Builder::new().spawn_scoped(scope, task).ok()
             })

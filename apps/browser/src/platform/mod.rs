@@ -6,6 +6,8 @@ mod location;
 mod macos;
 #[cfg(target_os = "macos")]
 mod menu_bar;
+#[cfg(target_os = "linux")]
+mod needs;
 #[cfg(target_os = "macos")]
 mod notices;
 #[cfg(target_os = "macos")]
@@ -39,7 +41,7 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 /// What the system wants from the browser.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS tells this"))]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS tells most of this"))]
 pub enum Request {
     /// Something was chosen in the menu bar.
     Run(Command),
@@ -50,6 +52,8 @@ pub enum Request {
     Open(Vec<String>),
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
+    /// The user may have asked the system for something else.
+    Needs,
 }
 
 /// Has the system open a file with whatever is meant for it.
@@ -84,7 +88,7 @@ fn run(command: &mut process::Command) -> std::io::Result<()> {
 #[cfg(target_os = "macos")]
 pub use location::locate;
 #[cfg(target_os = "macos")]
-pub use macos::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
+pub use macos::{listen, mark_as_foreign, menu_bar, needs, set_up};
 #[cfg(target_os = "macos")]
 pub use notices::{close as close_notice, show as show_notice};
 #[cfg(target_os = "macos")]
@@ -116,6 +120,12 @@ mod other {
 
     pub fn set_up<T>(_: &mut EventLoopBuilder<T>) {}
 
+    #[cfg(target_os = "linux")]
+    pub fn listen(send: impl Fn(Request) + Send + Sync + 'static) {
+        super::needs::listen(send);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub fn listen(_: impl Fn(Request) + Send + Sync + 'static) {}
 
     /// Pages are not allowed to ask for this and the next one.
@@ -129,8 +139,9 @@ mod other {
 
     pub fn menu_bar() {}
 
-    pub fn reduces_motion() -> bool {
-        false
+    #[cfg(not(target_os = "linux"))]
+    pub fn needs() -> spook_engine::Needs {
+        spook_engine::Needs::default()
     }
 
     pub fn print(_: &winit::window::Window, _: &[u8]) -> bool {
@@ -150,7 +161,9 @@ mod other {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use needs::needs;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub use other::needs;
 #[cfg(not(target_os = "macos"))]
-pub use other::{
-    close_notice, listen, locate, mark_as_foreign, menu_bar, print, reduces_motion, set_up, show_notice,
-};
+pub use other::{close_notice, listen, locate, mark_as_foreign, menu_bar, print, set_up, show_notice};

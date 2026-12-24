@@ -22,6 +22,7 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde.workspace = true
 serde_json.workspace = true
 softbuffer.workspace = true
+spook-compositor.workspace = true
 spook-engine.workspace = true
 spook-ipc.workspace = true
 spook-pdf.workspace = true
@@ -43,7 +44,8 @@ block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
-  "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
+  "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWindowRestoration",
+  "NSWorkspace",
 ] }
 objc2-core-location = { version = "0.3", default-features = false, features = [
   "std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",

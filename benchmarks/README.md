@@ -9,7 +9,7 @@ boat run --no-env --type default --push . 'sh benchmarks/run.sh' > run.log
 Everything after `run.sh` goes to `measure.py`. A full run takes hours; `--pages wikipedia,docs --runs 5` takes minutes.
 **Never run this on your own computer**: it installs browsers and changes the network.
 
-Newest results: [24 December 2026](results/2026-12-24.md).
+Newest results: [scoreboard](results/2026-12-24-scoreboard.md) and [all measurements](results/2026-12-24.md) of 24 December 2026.
 
 ## Comparing
 
@@ -24,6 +24,21 @@ sh benchmarks/run.sh --browsers spook,spook@/home/user/before/target/release/spo
 
 Both need `--features spook-browser/replay`. Recordings stay in `~/bench/pages` on that machine, and results are added to
 `~/bench/results.jsonl`: remove that file to start over.
+
+## Scoreboard
+
+One table with wins and losses for each page: times until the first picture, the largest one and the complete page,
+processor time, memory at rest, and how much of the page looks different from Helium. With 5 runs about an hour and a half:
+
+```sh
+rm -rf ~/bench/board
+sh benchmarks/run.sh --networks home --runs 5 --rest 10 --out ~/bench/board/results.jsonl --pictures ~/bench/board/pictures
+python3 benchmarks/scoreboard.py ~/bench/board/results.jsonl --revision $(git rev-parse --short HEAD) \
+    --save benchmarks/results/$(date +%F)-scoreboard.json > benchmarks/results/$(date +%F)-scoreboard.md
+```
+
+Memory at rest is read 10 seconds after the second visit came to rest, and the peak is that of both visits. Being ahead does not count where more than a
+twentieth of what Helium shows has nothing in its place.
 
 ## Speedometer
 
@@ -42,6 +57,21 @@ python3 benchmarks/speedometer.py report --out ~/speed/run
 compare those with Helium first, as **a suite that does not do its work must not count**. `run` does not touch the
 benchmark while it runs, and `WATCHED=1` tells about errors in the pages of the suites. `--suites`, `--iterations` and
 `--browsers` make it shorter; `helium-interpreter` is Helium without machine code.
+
+## Scrolling
+
+    python3 benchmarks/scrolling.py target/release/spook-browser
+
+compares frames with and without the graphics card, in a window with a long page
+that scrolls itself.
+
+## On a Mac
+
+`gh workflow run mac-run.yml --ref <branch> -f script=scrolling.sh` builds the
+branch on one of GitHub's Macs and runs that script from [mac/](mac). Scripts
+start at the top of the repository, and what they write to `$OUT` can be
+downloaded for a week. These Macs are virtual, so their times are only good for
+comparisons with each other.
 
 ## How it works
 

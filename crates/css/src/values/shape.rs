@@ -418,8 +418,9 @@ fn basic_shape(cursor: &mut Cursor) -> Option<BasicShape<Length>> {
                 [] => [Radius::ClosestSide, Radius::ClosestSide],
                 [radius] if circle => [radius.clone(), radius.clone()],
                 [x, y] if !circle => [x.clone(), y.clone()],
-                // The same way in both directions.
-                [both] => [both.clone(), both.clone()],
+                // Whether one is enough for an ellipse is not settled, and other
+                // browsers want both:
+                // <https://github.com/w3c/csswg-drafts/issues/10812>
                 _ => return None,
             };
             let mut at = None;

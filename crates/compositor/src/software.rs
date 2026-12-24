@@ -1,67 +1,57 @@
-//! Putting the parts of the window together as pixels.
+//! Putting windows together without a graphics card.
 
-/// Tightly packed RGBA.
-pub struct Canvas<'a> {
-    pub pixels: &'a mut [u8],
-    pub width: usize,
-    pub height: usize,
+use crate::{Canvas, Corners, Picture, Rect};
+use std::ops::Range;
+
+/// The pixels of a window.
+#[derive(Default)]
+pub struct Software {
+    /// Tightly packed RGBA.
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    /// What everything else is drawn on, and what that depends on.
+    base: Vec<u8>,
+    basis: Option<u64>,
 }
 
-/// `[x, y, width, height]` in device pixels.
-pub type Rect = [f32; 4];
-
-/// Rows of RGBA, wherever they are.
-pub trait Pixels {
-    /// Copies those from a byte on. Returns whether they are there.
-    fn read(&self, at: usize, to: &mut [u8]) -> bool;
-}
-
-impl Pixels for Vec<u8> {
-    fn read(&self, at: usize, to: &mut [u8]) -> bool {
-        let from = self.get(at..at + to.len());
-        from.map(|from| to.copy_from_slice(from)).is_some()
+impl Software {
+    /// Starts over, for a window of this size.
+    pub fn start(&mut self, (width, height): (u32, u32)) {
+        (self.width, self.height) = (width as usize, height as usize);
+        self.pixels.resize(self.width * self.height * 4, 0);
     }
-}
 
-impl Pixels for spook_ipc::Memory {
-    fn read(&self, at: usize, to: &mut [u8]) -> bool {
-        self.read(at, to).is_ok()
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
     }
-}
 
-/// How round the corners are: at the top and at the bottom.
-#[derive(Clone, Copy, Default)]
-pub struct Corners {
-    pub top: f32,
-    pub bottom: f32,
-}
-
-impl Corners {
-    pub fn all(radius: f32) -> Self {
-        Self { top: radius, bottom: radius }
-    }
-}
-
-impl Canvas<'_> {
     fn row(&mut self, y: usize) -> &mut [[u8; 4]] {
         self.pixels[y * self.width * 4..][..self.width * 4].as_chunks_mut().0
     }
+}
 
-    /// Copies the top left part of a picture of `size` to a place, with round
-    /// corners.
-    pub fn put(
-        &mut self,
-        from: &impl Pixels,
-        size: (u32, u32),
-        [x, y]: [f32; 2],
-        part: (u32, u32),
-        corners: Corners,
-    ) {
+impl Canvas for Software {
+    fn begin(&mut self, basis: u64) -> bool {
+        if self.basis == Some(basis) && self.base.len() == self.pixels.len() {
+            self.pixels.copy_from_slice(&self.base);
+            return false;
+        }
+        self.basis = Some(basis);
+        true
+    }
+
+    fn based(&mut self) {
+        self.base.clone_from(&self.pixels);
+    }
+
+    fn put(&mut self, picture: Picture, [x, y]: [f32; 2], part: (u32, u32), corners: Corners) {
+        let Picture { size, pixels: from, .. } = picture;
         let (left, top) = (x.round().max(0.0) as usize, y.round().max(0.0) as usize);
         let stride = size.0 as usize;
         let (width, height) = (size.0.min(part.0) as usize, size.1.min(part.1) as usize);
         let count = width.min(self.width.saturating_sub(left));
-        if count == 0 {
+        if count == 0 || !picture.is_whole() {
             return;
         }
         let mut line = vec![[0; 4]; width];
@@ -86,7 +76,7 @@ impl Canvas<'_> {
         }
     }
 
-    pub fn fill(&mut self, [x, y, width, height]: Rect, color: [u8; 3]) {
+    fn fill(&mut self, [x, y, width, height]: Rect, color: [u8; 3]) {
         let edge = |at: f32, most: usize| (at.round().max(0.0) as usize).min(most);
         let (left, right) = (edge(x, self.width), edge(x + width, self.width));
         for y in edge(y, self.height)..edge(y + height, self.height) {
@@ -94,8 +84,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// Fills a rounded box with a border.
-    pub fn frame(&mut self, rect: Rect, radius: f32, border: f32, line: [u8; 3], fill: [u8; 3]) {
+    fn frame(&mut self, rect: Rect, radius: f32, border: f32, line: [u8; 3], fill: [u8; 3]) {
         let [x, y, width, height] = rect;
         for row in y.max(0.0) as usize..((y + height).ceil() as usize).min(self.height) {
             let py = row as f32 + 0.5;
@@ -119,15 +108,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// Darkens what is around a box a little, as if that floated.
-    pub fn shadow(
-        &mut self,
-        rect: Rect,
-        radius: f32,
-        reach: f32,
-        strength: f32,
-        rows: std::ops::Range<usize>,
-    ) {
+    fn shadow(&mut self, rect: Rect, radius: f32, reach: f32, strength: f32, rows: Range<usize>) {
         let [x, y, width, height] = rect;
         let below = reach * 0.15;
         let first = (y - reach).max(0.0) as usize;
@@ -176,10 +157,11 @@ mod tests {
 
     #[test]
     fn pictures_are_cut_to_the_canvas_and_rounded() {
-        let mut pixels = vec![0; 8 * 8 * 4];
-        let mut canvas = Canvas { pixels: &mut pixels, width: 8, height: 8 };
-        canvas.put(&vec![255; 6 * 6 * 4], (6, 6), [4.0, 4.0], (6, 6), Corners::all(3.0));
-        let at = |x: usize, y: usize| pixels[(y * 8 + x) * 4];
+        let mut canvas = Software::default();
+        canvas.start((8, 8));
+        let picture = Picture { id: 1, version: 1, size: (6, 6), pixels: &vec![255; 6 * 6 * 4] };
+        canvas.put(picture, [4.0, 4.0], (6, 6), Corners::all(3.0));
+        let at = |x: usize, y: usize| canvas.pixels()[(y * 8 + x) * 4];
         assert_eq!((at(3, 3), at(7, 7)), (0, 255));
         assert!(at(4, 4) < 80);
     }

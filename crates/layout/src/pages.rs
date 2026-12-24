@@ -178,7 +178,7 @@ pub fn page_box(style: &Rc<ComputedStyle>, rect: Rect) -> LayoutTree {
 /// Takes out the placeholders of boxes that are on every page, each once, and
 /// relative to the page.
 fn take_fixed(fragment: &mut Fragment, [x, y]: [f32; 2], out: &mut Vec<Fragment>) {
-    if !fragment.children.is_open || fragment.is_box() && fragment.style.contains_fixed() {
+    if !fragment.children.summary().is_open || fragment.is_box() && fragment.style.contains_fixed() {
         return;
     }
     let [x, y] = [x + fragment.rect.x, y + fragment.rect.y];

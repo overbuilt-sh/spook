@@ -304,6 +304,8 @@ impl DisplayList {
                 Some([top.min(start), bottom.max(end)])
             })
         };
+        // It stays for as long as the page looks like this.
+        self.items.shrink_to_fit();
         self.reaches = self.items.chunks(Self::STEP).map(reach).collect();
         let is_reference = |item: &DisplayItem| {
             matches!(

@@ -145,6 +145,56 @@ fn text_wraps_at_words() {
 }
 
 #[test]
+fn boxes_wrap_only_where_the_element_around_them_lets_them() {
+    let css = "i,img{display:inline-block;width:90px;height:20px;vertical-align:top} .n{white-space:nowrap} .w{white-space:normal}";
+    // How many lines there are.
+    let lines = |html: &str| boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][3] / 20.0;
+    assert_eq!(lines("<i></i><i></i><i></i>"), 2.0);
+    assert_eq!(lines("<b class=n><i></i><i></i><i></i></b>"), 1.0);
+    assert_eq!(lines("<b class=n><img><img><img></b>"), 1.0);
+    assert_eq!(lines("<b class=n>a<i></i>a<i></i>a<i></i>a</b>"), 1.0);
+    // What is in the boxes does not matter, nor do elements around just one.
+    assert_eq!(lines("<b class=n><i class=w></i><i class=w></i><i class=w></i></b>"), 1.0);
+    assert_eq!(
+        lines("<b class=n><b class=w><i></i></b><b class=w><i></i></b><b class=w><i></i></b></b>"),
+        1.0
+    );
+    assert_eq!(lines("<b class=n><i></i></b><b class=n><i></i></b><b class=n><i></i></b>"), 2.0);
+    assert_eq!(lines("<b class=n>a</b><i></i><i></i><b class=n>aaa</b>"), 2.0);
+    // Spaces go by the element that they are in.
+    assert_eq!(lines("<b class=n><i></i> <i></i> <i></i></b>"), 1.0);
+    assert_eq!(lines("<b class=n><i></i><i></i><b class=w> </b><i></i></b>"), 2.0);
+}
+
+#[test]
+fn white_space_trim_and_values() {
+    let width = |css: &str, body: &str| boxes(css, body, "t")[0][2];
+    let width_of =
+        |declarations: &str, body: &str| width(&format!("#t{{display:inline-block;{declarations}}}"), body);
+    assert_eq!(width_of("white-space:break-spaces nowrap", "<span id=t> </span>"), 10.0);
+    assert_eq!(width_of("white-space:preserve-breaks nowrap", "<span id=t>x  y</span>"), 30.0);
+    assert_eq!(width_of("white-space:discard", "<span id=t>a b c</span>"), 30.0);
+    assert_eq!(
+        width(
+            "#b{white-space:pre} #t{white-space-trim:discard-inner}",
+            "<div id=b>[<span id=t>  x  </span>]</div>"
+        ),
+        10.0
+    );
+    let place = |css: &str| boxes(css, "<div id=b>a <span id=t>b</span></div>", "t")[0][0];
+    assert_eq!(place("#b{white-space:normal} #t{white-space-trim:discard-before}"), 10.0);
+    assert_eq!(place("#b{white-space:normal} #t{white-space-trim:discard-after}"), 20.0);
+    assert_eq!(place("#b{white-space:normal}"), 20.0);
+}
+
+#[test]
+fn white_space_ignores_bidi_controls() {
+    let width = |body: &str| boxes("#t{display:inline-block;white-space:nowrap}", body, "t")[0][2];
+    assert_eq!(width("<span id=t>a &#x202E; b</span>"), 40.0);
+    assert_eq!(width("<span id=t>a   b</span>"), 30.0);
+}
+
+#[test]
 fn white_space_collapses_across_elements() {
     let words = texts("", "<p>  a <b> b </b> c  ");
     assert_eq!(words.iter().map(|w| w[0]).collect::<Vec<_>>(), [0.0, 20.0, 40.0]);
@@ -1105,6 +1155,17 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
+    let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}";
+    let size = |html| boxes(css, html, "a")[0];
+    assert!(size("<input id=a size=30 value=x>")[2] < size("<input id=a size=1 value=xxxxx>")[2]);
+    let line = size("<textarea id=a rows=7>x</textarea>")[3];
+    assert_eq!(line, size("<textarea id=a rows=1>x</textarea>")[3]);
+    assert!(size("<textarea id=a rows=1>x\ny</textarea>")[3] > line);
+    assert_eq!(size("<textarea id=a style='height:42px'>x</textarea>")[3], 42.0);
+}
+
+#[test]
 fn text_controls_stretch_as_items() {
     let css = "body{margin:0} input{border:0;padding:0;font:20px sans-serif}";
     let width = |parent: &str, own: &str| {
@@ -1328,10 +1389,10 @@ fn floats_move_to_another_column_alone() {
 fn plain_content_is_simple() {
     let (_, tree) = run("", "<p>one <b>two</b></p><p>three<p><p></p>");
     let root = tree.root.unwrap();
-    assert!(root.children.is_simple);
-    assert_eq!(root.children.reach[3], 40.0);
+    assert!(root.children.summary().is_simple);
+    assert_eq!(root.children.summary().reach[3], 40.0);
     let (_, tree) = run("", "<p>one <i style='display: inline-block; transform: scale(2)'>two</i></p>");
-    assert!(!tree.root.unwrap().children.is_simple);
+    assert!(!tree.root.unwrap().children.summary().is_simple);
 }
 
 #[test]
@@ -1533,4 +1594,10 @@ fn floats_after_a_line_go_to_the_next_page() {
         let html = format!("<br><div id=t></div><div id=t class={class}></div><div id=t></div>");
         assert_eq!(paged(css, &html, "t"), expected, "{class}");
     }
+}
+
+/// Long pages have many of these. One more field should be worth it.
+#[test]
+fn fragments_are_small() {
+    assert!(size_of::<Fragment>() <= 144, "{}", size_of::<Fragment>());
 }

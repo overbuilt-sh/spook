@@ -6,7 +6,8 @@ use tiny_skia::{
     FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform,
 };
 
-const MAX_SIDE: u32 = 16_384;
+/// Some pages show an animation as one very wide picture of all its frames.
+const MAX_SIDE: u32 = 65_535;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// The most pixels of a scaled copy that is kept.
 const MAX_SCALED: u64 = 4 * 1024 * 1024;
@@ -127,6 +128,15 @@ impl Bitmap {
         };
         let level = self.level(scale);
         (level.width(), level.height(), level.pixels().iter().flat_map(color).collect())
+    }
+
+    /// How much memory it takes, with its smaller copies.
+    pub fn bytes(&self) -> usize {
+        let halves = self.halves.get().into_iter().flatten().map(|half| half.data().len());
+        let scaled = self.scaled.lock().unwrap_or_else(PoisonError::into_inner);
+        let scaled = scaled.copy.as_ref().map_or(0, |copy| copy.data().len());
+        let unturned = self.unturned.get().filter(|other| !std::ptr::eq(&***other, self));
+        self.full.data().len() + halves.sum::<usize>() + scaled + unturned.map_or(0, |other| other.bytes())
     }
 
     pub fn width(&self) -> f32 {

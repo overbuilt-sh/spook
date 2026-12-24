@@ -1,0 +1,167 @@
+//! What the user filled in and how far boxes were scrolled, for documents that
+//! are loaded again because the user goes back to them:
+//! <https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-state>
+
+use super::forms;
+use spook_dom::{Document, Element, NodeId};
+
+/// The most that is remembered of one document.
+const MAX_CONTROLS: usize = 1000;
+const MAX_BYTES: usize = 1 << 20;
+
+/// Where an element is, to find it in another document made of the same markup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    id: Option<String>,
+    /// Which child to take at each step from the document on.
+    path: Vec<u32>,
+    /// The name of the element, its `name` and its `type`.
+    looks: [String; 3],
+}
+
+impl Spot {
+    /// There is none for what is in a shadow tree or no document.
+    pub fn of(document: &Document, root: NodeId, node: NodeId) -> Option<Self> {
+        let element = document.element(node)?;
+        let mut path = Vec::new();
+        let mut at = node;
+        while at != root {
+            let before =
+                std::iter::successors(document.previous_sibling(at), |n| document.previous_sibling(*n));
+            path.push(before.count() as u32);
+            at = document.parent(at)?;
+        }
+        path.reverse();
+        let id = element.attr("id").filter(|id| !id.is_empty()).map(str::to_owned);
+        Some(Self { id, path, looks: looks(element) })
+    }
+
+    pub fn find(&self, document: &Document, root: NodeId) -> Option<NodeId> {
+        let is_it = |node: &NodeId| document.element(*node).is_some_and(|e| looks(e) == self.looks);
+        if let Some(id) = &self.id {
+            return document.element_by_id(root, id).filter(is_it);
+        }
+        let step = |at: NodeId, index: &u32| document.children(at).nth(*index as usize);
+        self.path.iter().try_fold(root, step).filter(is_it)
+    }
+}
+
+fn looks(element: &Element) -> [String; 3] {
+    let kind = if element.is_html("input") { element.input_type() } else { "" };
+    [element.name.clone(), element.attr("name").unwrap_or("").to_owned(), kind.to_owned()]
+}
+
+/// A control that is not as the page made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filled {
+    spot: Spot,
+    what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    Text(String),
+    Checked(bool),
+    /// The values of the options that are selected.
+    Selected(Vec<String>),
+}
+
+/// What the user or a script changed in the controls of a document. That does
+/// not have passwords, nor what the page wants to be forgotten.
+pub fn filled(document: &Document, root: NodeId) -> Vec<Filled> {
+    let mut left = MAX_BYTES;
+    let of = |node| {
+        let what = changed(document, node).filter(|_| may_keep(document, node))?;
+        Some(Filled { spot: Spot::of(document, root, node)?, what })
+    };
+    let all = document.descendants(root).filter_map(of).take(MAX_CONTROLS);
+    let fits = |filled: &Filled| {
+        let size = match &filled.what {
+            What::Text(text) => text.len(),
+            What::Selected(values) => values.iter().map(String::len).sum(),
+            What::Checked(_) => 0,
+        };
+        let fits = size <= left;
+        left -= if fits { size } else { 0 };
+        fits
+    };
+    all.filter(fits).collect()
+}
+
+/// Fills in what is there already and still as the page made it, and keeps the
+/// rest in the list. Pages do not hear of it, as some go elsewhere when a
+/// control changes.
+pub fn fill_in(document: &mut Document, root: NodeId, all: &mut Vec<Filled>) {
+    all.retain(|Filled { spot, what }| {
+        let Some(node) = spot.find(document, root) else { return true };
+        if changed(document, node).is_none() && may_keep(document, node) {
+            put(document, node, what);
+        }
+        false
+    });
+}
+
+fn put(document: &mut Document, node: NodeId, what: &What) {
+    match what {
+        What::Text(text) => {
+            if let Some(element) = document.element_mut(node) {
+                element.extra_mut().value = Some(text.clone());
+            }
+        }
+        What::Checked(checked) => {
+            if let Some(element) = document.element_mut(node) {
+                element.extra_mut().checked = Some(*checked);
+            }
+        }
+        What::Selected(values) => {
+            for option in document.options(node) {
+                let is_selected = values.contains(&forms::option_value(document, option));
+                if let Some(element) = document.element_mut(option) {
+                    element.extra_mut().checked = Some(is_selected);
+                }
+            }
+        }
+    }
+}
+
+/// How a control is, if that is not what its attributes say.
+fn changed(document: &Document, node: NodeId) -> Option<What> {
+    let element = document.element(node)?;
+    let extra = element.extra.as_ref();
+    let is_toggle = element.is_html("input") && matches!(element.input_type(), "checkbox" | "radio");
+    if is_toggle {
+        let checked = extra?.checked?;
+        return (checked != element.attr("checked").is_some()).then_some(What::Checked(checked));
+    }
+    if element.is_html("select") {
+        let is_other = |option: &NodeId| {
+            let option = document.element(*option);
+            option.is_some_and(|option| {
+                let now = option.extra.as_ref().and_then(|extra| extra.checked);
+                now.is_some_and(|now| now != option.attr("selected").is_some())
+            })
+        };
+        let is_changed = document.options(node).iter().any(is_other);
+        let values = || document.selected_options(node).into_iter().map(|n| forms::option_value(document, n));
+        return is_changed.then(|| What::Selected(values().collect()));
+    }
+    let is_field = element.is_text_control()
+        || element.is_html("input") && matches!(element.input_type(), "range" | "color");
+    let value = extra.filter(|_| is_field)?.value.as_ref()?;
+    let is_same = match element.name.as_str() {
+        "textarea" => *value == document.text_content(node),
+        _ => value == element.attr("value").unwrap_or(""),
+    };
+    (!is_same).then(|| What::Text(value.clone()))
+}
+
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-autocomplete>
+fn may_keep(document: &Document, node: NodeId) -> bool {
+    let is_off = |node: NodeId| {
+        let value = document.element(node).and_then(|element| element.attr("autocomplete"));
+        value.map(|value| value.trim().eq_ignore_ascii_case("off"))
+    };
+    let is_password = document.element(node).is_some_and(|element| element.input_type() == "password");
+    let form = || forms::owner(document, node).and_then(is_off);
+    !is_password && !is_off(node).or_else(form).unwrap_or(false)
+}

@@ -1,15 +1,16 @@
 name: Mac app
 
-# Started by hand, for a commit whose CI run is green.
+# Part of CI on main, so that each commit that passed has an app. By hand for other branches.
 on:
+  workflow_call:
   workflow_dispatch:
+    inputs:
+      test:
+        description: Packages to test first, such as "-p spook-text"
+        default: ""
 
 permissions:
   contents: read
-
-concurrency:
-  group: mac-app
-  cancel-in-progress: false
 
 jobs:
   app:
@@ -17,8 +18,17 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
       - uses: Swatinem/rust-cache@v2
+      # The app is there to look at even if these fail.
+      - if: inputs.test != ''
+        continue-on-error: true
+        env:
+          PACKAGES: ${{ inputs.test }}
+        run: |
+          mkdir -p out
+          set -o pipefail
+          cargo test --locked --no-fail-fast $PACKAGES 2>&1 | tee out/test.log
       - run: sh apps/browser/macos/bundle.sh
       - run: cargo build --release --locked -p spook-headless
       - name: Open a page in both

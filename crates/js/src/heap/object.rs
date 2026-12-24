@@ -163,9 +163,14 @@ impl Object {
         self.kind.is_exotic()
     }
 
-    /// Whether that is only so for index keys, if at all.
+    /// Whether names that are found are found as in any other object.
     pub fn has_usual_names(&self) -> bool {
         self.kind.rules() != Rules::Own
+    }
+
+    /// Whether it may still know names that are not found.
+    pub fn answers_for_missing(&self) -> bool {
+        self.kind.rules() == Rules::OwnMissing
     }
 
     pub fn is_callable(&self) -> bool {
@@ -301,6 +306,7 @@ impl Kind {
             Self::Host(host) => match &host.class {
                 None => Rules::Usual,
                 Some(class) if class.only_indexes() => Rules::OwnIndexes,
+                Some(class) if class.only_missing() => Rules::OwnMissing,
                 Some(_) => Rules::Own,
             },
             _ => Rules::Usual,
@@ -315,6 +321,8 @@ pub enum Rules {
     Usual,
     /// Only index keys are special.
     OwnIndexes,
+    /// Only index keys are special, and names that are not found.
+    OwnMissing,
     Own,
 }
 

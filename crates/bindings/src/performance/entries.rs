@@ -527,7 +527,12 @@ pub const RESOURCE: Interface =
             })?;
             cx.new_string(&kind.unwrap_or_default())
         }),
-        Get("renderBlockingStatus", |cx| cx.new_string("non-blocking")),
+        Get("renderBlockingStatus", |cx| {
+            let entry = cx.state::<Entry>()?;
+            let blocks =
+                entry.kind == Kind::Resource && cx.window().timeline.blocking.borrow().contains(&entry.name);
+            cx.new_string(if blocks { "blocking" } else { "non-blocking" })
+        }),
         Get("deliveryType", |cx| {
             let name =
                 about(cx, |loaded| loaded.filter(|loaded| loaded.is_open()).map_or("", Loaded::delivery))?;
@@ -616,9 +621,12 @@ pub const NAVIGATION: Interface =
     ]);
 
 /// <https://w3c.github.io/paint-timing/#sec-PerformancePaintTiming>
-pub const PAINT: Interface = interface("PerformancePaintTiming")
-    .extends("PerformanceEntry")
-    .members(&[Method("toJSON", 0, |cx| to_json(cx, &[OWN]))]);
+pub const PAINT: Interface = interface("PerformancePaintTiming").extends("PerformanceEntry").members(&[
+    Get("paintTime", |cx| Ok(cx.state::<Entry>()?.start.into())),
+    // Nobody tells when the screen shows it.
+    Get("presentationTime", |_| Ok(Value::Null)),
+    Method("toJSON", 0, |cx| to_json(cx, &[OWN, &["paintTime", "presentationTime"]])),
+]);
 
 /// `performance.timing`, with the time that all others are after.
 pub struct Timing(pub f64);

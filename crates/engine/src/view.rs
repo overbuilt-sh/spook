@@ -189,6 +189,10 @@ pub struct View {
     pub motion: Motion,
     /// What screen readers know of the document, once there are any.
     pub accessible: RefCell<spook_accessibility::Tree>,
+    /// What that was made from.
+    pub read_from: RefCell<Option<crate::page::ReadFrom>>,
+    /// Counts how often any element got another style.
+    pub restyled: Cell<u64>,
     instances: Instances,
     pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -349,6 +353,8 @@ impl View {
             counter_styles: RefCell::default(),
             motion: Motion::default(),
             accessible: RefCell::default(),
+            read_from: RefCell::default(),
+            restyled: Cell::new(0),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -431,8 +437,8 @@ impl View {
         let (dark, zoom) = style.map_or((false, 1.0), |style| (style.dark, style.whole_zoom()));
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
-        let less_motion = outer.is_some_and(|outer| outer.less_motion);
-        Viewport { width: width / zoom, height: height / zoom, dark, paper, less_motion }
+        let needs = outer.map(|outer| outer.needs).unwrap_or_default();
+        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs }
     }
 
     /// How much larger than its own pixels say an element is.
@@ -717,7 +723,8 @@ impl View {
         if self.sheets_changed.take() || is_new {
             self.sheets_seen.set(document.version());
             let base = loader::base(&document, self.root, self.url.borrow().as_ref());
-            self.sheets.borrow_mut().update(&document, self.root, base.as_ref());
+            let viewport = || self.current_viewport();
+            self.sheets.borrow_mut().update(&document, self.root, base.as_ref(), viewport);
         }
     }
 
@@ -808,6 +815,9 @@ impl View {
             fonts: self.unit_changes.get(),
         };
         let changes = measure(Stage::Style, || self.motion.update(&mut styles, &input));
+        if changes.all || !changes.styles.is_empty() {
+            self.restyled.set(self.restyled.get() + 1);
+        }
         self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
         if is_checking()
             && let Err(difference) = styles.check(&input)
@@ -1000,6 +1010,9 @@ impl View {
             }
         };
         let laid = Laid::new(document, tree, viewport);
+        if let Some(old) = &*self.laid.borrow() {
+            laid.follow(old);
+        }
         if !laid.is_print {
             self.stay(&laid);
             self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
@@ -1011,6 +1024,18 @@ impl View {
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
+    }
+
+    /// The boxes in the page that are scrolled, and how far.
+    pub fn scrolled_boxes(&self) -> Vec<(NodeId, [f32; 2])> {
+        let offsets = self.offsets.borrow();
+        offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
+    }
+
+    /// How much memory the pictures take, here and in documents inside.
+    pub fn picture_bytes(&self) -> usize {
+        let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();
+        inside + self.images.borrow().bytes()
     }
 
     /// Puts the boxes away while the page has others for a moment.
@@ -1499,7 +1524,7 @@ impl View {
 
     /// Scrolls something bit by bit.
     fn glide_to(&self, node: Option<NodeId>, to: [f32; 2]) -> bool {
-        if self.current_viewport().less_motion {
+        if self.current_viewport().needs.less_motion {
             return self.scroll_target(node, to, false);
         }
         let Some(range) = self.range_of(node) else { return false };
@@ -1942,14 +1967,18 @@ impl View {
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
-                let by = match place[axis] {
+                let place = match place[axis] {
+                    Alignment::CenterIfHidden if end <= from || start >= to => Alignment::Center,
+                    place => place,
+                };
+                let by = match place {
                     Alignment::Start => start - from,
                     Alignment::End => end - to,
                     Alignment::Center => (start + end - from - to) / 2.0,
                     // Something larger than the space is fine where it covers all of it.
-                    Alignment::Nearest if (start >= from) == (end <= to) => 0.0,
-                    Alignment::Nearest if (start < from) == (end - start <= to - from) => start - from,
-                    Alignment::Nearest => end - to,
+                    _ if (start >= from) == (end <= to) => 0.0,
+                    _ if (start < from) == (end - start <= to - from) => start - from,
+                    _ => end - to,
                 };
                 by as f32
             };
@@ -2515,6 +2544,12 @@ impl Embedder for View {
         self.sheets.borrow().state(node)
     }
 
+    fn show_first(&self) {
+        if self.painted.get()[1].is_none() && !self.has_pending_sheets() {
+            self.frame();
+        }
+    }
+
     fn painted(&self) -> [Option<Instant>; 2] {
         self.painted.get()
     }
@@ -2899,9 +2934,9 @@ impl Embedder for View {
         media_matches(query, self.current_viewport())
     }
 
-    fn preferences(&self) -> [bool; 3] {
-        let Viewport { dark, less_motion, paper, .. } = self.current_viewport();
-        [dark, less_motion, paper.is_some()]
+    fn preferences(&self) -> [bool; 4] {
+        let Viewport { dark, needs, paper, .. } = self.current_viewport();
+        [dark, needs.less_motion, needs.more_contrast, paper.is_some()]
     }
 
     fn picture_choice(&self, node: NodeId) -> Option<PictureChoice> {
@@ -3098,11 +3133,13 @@ mod tests {
 
     #[test]
     fn printing_keeps_the_boxes_on_the_screen() {
-        assert_eq!(laid_for_print("1"), (0, "20 ".to_owned()));
+        let (count, height) = laid_for_print("1");
+        // Checks lay everything out once more.
+        assert!((count == 0 || super::is_checking()) && height == "20 ", "{count} {height}");
         // What scripts change is seen, on paper and afterwards.
         let change = "onafterprint = () => document.querySelector('p').style.height = '30px'";
         let (count, height) = laid_for_print(change);
-        assert!((1..=2).contains(&count) && height == "30 ", "{count} {height}");
+        assert!(((1..=2).contains(&count) || super::is_checking()) && height == "30 ", "{count} {height}");
         // Those that ask can prepare the page for paper.
         let listen = "matchMedia('print').onchange = e => heard.push(e.matches, high())";
         assert_eq!(laid_for_print(listen).1, "20 true,70");

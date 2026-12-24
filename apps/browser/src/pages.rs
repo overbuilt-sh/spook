@@ -8,7 +8,7 @@
 use crate::accessible::Act;
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
-use crate::powers::{Agreed, Power, Reply, Said, Terms};
+use crate::powers::{Agreed, Power, Reply, Said};
 use crate::printing::{self, Purpose};
 use crate::process::{Event, Process};
 use crate::spaces::FIRST;
@@ -18,7 +18,7 @@ use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::{Mixer, Moment};
 use spook_engine::{
     Assist, Borders, ChoiceRequest, ChosenFile, Clip, Context, Departure, Dialog, Download, Failure,
-    FileRequest, Finding, Key, Modifiers, MouseCursor, NodeId, NoticeOrder, Noticed, Page, Permission,
+    FileRequest, Finding, Key, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission,
     Permit, Picture, Region, Seeker, Services, SignIn, SiteData, TellPermit, Url, Visit, Wish, is_file,
     is_web, wire,
 };
@@ -98,7 +98,7 @@ pub enum Wheel {
 
 #[derive(Serialize, Deserialize)]
 pub enum Order {
-    /// Makes a page. Private ones only have what the user chose in a space.
+    /// Makes a page. Private ones have nothing of the space.
     Open {
         tab: TabId,
         space: SpaceId,
@@ -110,20 +110,22 @@ pub enum Order {
     Navigate(TabId, Url, u64),
     Reload(TabId),
     Stop(TabId),
+    ExitFullscreen(TabId),
+    PointerLock(TabId, bool),
+    RelativeMotion(TabId, (f64, f64), Modifiers),
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`].
     Zooms(Whose, BTreeMap<String, f32>),
-    /// What sites may do, by origin and name. What counts in a space also does in
-    /// private windows that were opened from it.
+    /// What sites may do, by origin and name.
     Permits(Whose, Said),
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
-    LessMotion(bool),
+    Needs(Needs),
     /// Whether something wants to hear [`News::Accessible`].
     Listen(bool),
     /// Does something for the user with an element.
@@ -214,6 +216,9 @@ impl Order {
             | Self::Print(tab, ..)
             | Self::SignIn(tab, ..)
             | Self::AskToClose(tab)
+            | Self::ExitFullscreen(tab)
+            | Self::PointerLock(tab, _)
+            | Self::RelativeMotion(tab, ..)
             | Self::Broke(tab)
             | Self::Noticed(tab, ..)
             | Self::Assist(tab, ..)
@@ -238,7 +243,7 @@ impl Order {
             | Self::Permits(..)
             | Self::Grant(..)
             | Self::PrefersDark(_)
-            | Self::LessMotion(_)
+            | Self::Needs(_)
             | Self::Listen(_)
             | Self::ForgetSite(..)
             | Self::Save(_)
@@ -268,7 +273,7 @@ impl Order {
                 | Self::Zooms(..)
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
-                | Self::LessMotion(_)
+                | Self::Needs(_)
                 | Self::Listen(_)
                 | Self::Taken(_)
                 | Self::Broke(_)
@@ -528,6 +533,8 @@ pub struct State {
     pub sign_in: Option<SignIn>,
     /// Whether the page may not want to be closed.
     pub may_object: bool,
+    pub fullscreen: bool,
+    pub pointer_lock: bool,
 }
 
 impl State {
@@ -591,7 +598,7 @@ struct Settings {
     zooms: HashMap<Whose, BTreeMap<String, f32>>,
     permits: HashMap<Whose, Said>,
     prefers_dark: Option<bool>,
-    less_motion: Option<bool>,
+    needs: Option<Needs>,
     is_heard: Option<bool>,
 }
 
@@ -602,7 +609,7 @@ impl Settings {
             Order::Zooms(whose, zooms) => _ = self.zooms.insert(*whose, zooms.clone()),
             Order::Permits(whose, said) => _ = self.permits.insert(*whose, said.clone()),
             Order::PrefersDark(dark) => self.prefers_dark = Some(*dark),
-            Order::LessMotion(less) => self.less_motion = Some(*less),
+            Order::Needs(needs) => self.needs = Some(*needs),
             Order::Listen(is_heard) => self.is_heard = Some(*is_heard),
             _ => {}
         }
@@ -612,16 +619,13 @@ impl Settings {
         Order::Permits(whose, self.permits.get(&whose).cloned().unwrap_or_default())
     }
 
-    /// For a process whose tabs were opened from these spaces.
-    fn orders(&self, group: Group, spaces: impl Iterator<Item = SpaceId>) -> Vec<Order> {
+    fn orders(&self, group: Group) -> Vec<Order> {
         // Panes have an area once they show something.
         let zooms = self.zooms.get(&group.whose).cloned().map(|zooms| Order::Zooms(group.whose, zooms));
-        let spaces = spaces.map(Whose::Space).filter(|space| *space != group.whose);
         let mut orders = vec![self.permits(group.whose)];
-        orders.extend(spaces.map(|space| self.permits(space)));
         orders.extend(zooms);
         orders.extend(self.prefers_dark.map(Order::PrefersDark));
-        orders.extend(self.less_motion.map(Order::LessMotion));
+        orders.extend(self.needs.map(Order::Needs));
         orders.extend(self.is_heard.map(Order::Listen));
         orders
     }
@@ -727,10 +731,7 @@ impl Pages {
         let services = self.services.borrow_mut().entry(group.whose).or_default().clone();
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
         let process = Process::start(self.count.get(), group, services, self.speakers.clone(), outbox, wake)?;
-        let tabs = self.tabs.borrow();
-        let spaces: HashSet<SpaceId> =
-            tabs.values().filter(|held| held.group == group).map(|held| held.space).collect();
-        let orders = self.settings.borrow().orders(group, spaces.into_iter());
+        let orders = self.settings.borrow().orders(group);
         orders.into_iter().for_each(|order| process.send(order));
         self.processes.borrow_mut().insert(group, process);
         Ok(())
@@ -812,7 +813,7 @@ impl Pages {
                         Order::Zooms(whose, zooms) if *whose == group.whose => {
                             process.send(Order::Zooms(*whose, zooms.clone()));
                         }
-                        Order::Permits(whose, said) if self.goes_by(*group, *whose) => {
+                        Order::Permits(whose, said) if *whose == group.whose => {
                             process.send(Order::Permits(*whose, said.clone()));
                         }
                         Order::ForgetSite(whose, site) if *whose == group.whose => {
@@ -820,7 +821,7 @@ impl Pages {
                         }
                         Order::Listen(is_heard) => process.send(Order::Listen(*is_heard)),
                         Order::PrefersDark(dark) => process.send(Order::PrefersDark(*dark)),
-                        Order::LessMotion(less) => process.send(Order::LessMotion(*less)),
+                        Order::Needs(needs) => process.send(Order::Needs(*needs)),
                         _ => {}
                     }
                 }
@@ -832,15 +833,7 @@ impl Pages {
         }
     }
 
-    /// Whether tabs of a process go by what the user said there. Private ones go by
-    /// that of the space that they were opened from as well.
-    fn goes_by(&self, group: Group, whose: Whose) -> bool {
-        let is_from = |held: &Held| held.group == group && Whose::Space(held.space) == whose;
-        group.whose == whose || self.tabs.borrow().values().any(is_from)
-    }
-
     /// Starts the process for a tab if there is none, or says that the tab broke.
-    /// Either way, it knows what sites may do where the tab is from.
     fn has_process(&self, tab: TabId, group: Group) -> bool {
         if let Err(error) = self.start_process(group) {
             eprintln!("pages do not work: {error}");
@@ -848,13 +841,6 @@ impl Pages {
             self.early.borrow_mut().push_back(News::Broken(tab));
             (self.wake)();
             return false;
-        }
-        let from = self.tabs.borrow().get(&tab).map(|held| Whose::Space(held.space));
-        if let Some(from) = from.filter(|from| *from != group.whose) {
-            let order = self.settings.borrow().permits(from);
-            if let Some(process) = self.processes.borrow().get(&group) {
-                process.send(order);
-            }
         }
         true
     }
@@ -963,8 +949,6 @@ impl Pages {
             .collect();
         let services = self.services.borrow_mut().remove(&whose);
         self.settings.borrow_mut().zooms.remove(&whose);
-        // Private tabs from there do not go by it any longer.
-        self.send(Order::Permits(whose, Said::default()));
         self.settings.borrow_mut().permits.remove(&whose);
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
         // Its files are open until all of this is gone, which can take a while.
@@ -1406,7 +1390,8 @@ impl Host {
     fn follow(&mut self, order: Order) {
         match order {
             Order::Open { tab, space, is_private, history } => {
-                self.open(tab, Terms { space, is_private }, history);
+                let whose = if is_private { Whose::Private } else { Whose::Space(space) };
+                self.open(tab, whose, history);
             }
             Order::Close(tab) => self.forget(tab),
             Order::Arrive(tab, departure) => {
@@ -1423,6 +1408,11 @@ impl Host {
             }
             Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
+            Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
+            Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
+            Order::RelativeMotion(tab, delta, modifiers) => {
+                _ = self.with(tab, |tab| tab.page.relative_motion(delta, modifiers))
+            }
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
                     for _ in 0..by.unsigned_abs() {
@@ -1469,11 +1459,11 @@ impl Host {
                     self.with(tab, |tab| tab.page.set_prefers_dark(dark));
                 }
             }
-            Order::LessMotion(less) => {
-                self.first.set_less_motion(less);
+            Order::Needs(needs) => {
+                self.first.set_needs(needs);
                 let tabs: Vec<TabId> = self.tabs.keys().copied().collect();
                 for tab in tabs {
-                    self.with(tab, |tab| tab.page.set_less_motion(less));
+                    self.with(tab, |tab| tab.page.set_needs(needs));
                 }
             }
             Order::Listen(is_heard) => {
@@ -1646,7 +1636,7 @@ impl Host {
         }
     }
 
-    fn open(&mut self, id: TabId, terms: Terms, history: Option<(Vec<Visit>, usize)>) {
+    fn open(&mut self, id: TabId, whose: Whose, history: Option<(Vec<Visit>, usize)>) {
         let mut page = self.first.sibling();
         self.links().prepare(&mut page, id);
         page.set_opens_tabs(true);
@@ -1657,7 +1647,7 @@ impl Host {
         }
         let agreed = self.agreed.clone();
         page.set_permits(Some(Rc::new(move |permission, url| {
-            agreed.borrow().permit(terms, permission, url)
+            agreed.borrow().permit(whose, permission, url)
         })));
         self.tabs.insert(id, Tab::new(page));
         self.watch();
@@ -2070,6 +2060,8 @@ fn replaces(next: &Order, order: &Order) -> bool {
 /// What to tell about a page, or nothing if that did not change.
 fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> {
     let may_object = page.may_object();
+    let fullscreen = page.fullscreen_element().is_some();
+    let pointer_lock = page.wants_pointer_lock();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -2083,6 +2075,8 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         && told.failure.as_ref() == page.failure()
         && told.sign_in.as_ref() == page.sign_in()
         && told.may_object == may_object
+        && told.fullscreen == fullscreen
+        && told.pointer_lock == pointer_lock
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -2100,6 +2094,8 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         current,
         sign_in: page.sign_in().cloned(),
         may_object,
+        fullscreen,
+        pointer_lock,
     })
 }
 
@@ -2132,6 +2128,26 @@ fn scroll(page: &mut Page, key: &Key) -> bool {
 mod tests {
     use super::*;
 
+    /// Waits until a page shows in a color and its script has run, which sets
+    /// the title. Pages can show before that.
+    fn wait_for(pages: &Pages, color: [u8; 3], title: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut is = (false, false);
+        while is != (true, true) {
+            assert!(Instant::now() < end, "it shows, and has the title: {is:?}");
+            match pages.wait(Duration::from_secs(1)) {
+                Some(News::Frame(pane, Frame { id, pixels, .. })) => {
+                    let mut now = [0; 3];
+                    pixels.read(0, &mut now).unwrap();
+                    is.0 = now == color;
+                    pages.give_back(pane, id);
+                }
+                Some(News::State(_, state)) => is.1 = state.title == title,
+                _ => {}
+            }
+        }
+    }
+
     #[test]
     fn wheels_do_not_wait_for_scripts() {
         let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
@@ -2140,8 +2156,8 @@ mod tests {
         pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
         pages.send(Order::Show(pane, Some(tab)));
         let url = "data:text/html,<style>*{margin:0}p{height:90px}</style><p style=background:red>\
-            <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);}\
-            </script>";
+            <p style=background:lime><p><script>onkeydown=()=>{let end=Date.now()+3000;while(Date.now()<end);};\
+            document.title='ready'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let shows = |color: [u8; 3]| {
             let end = Instant::now() + Duration::from_secs(20);
@@ -2159,7 +2175,7 @@ mod tests {
             }
             false
         };
-        assert!(shows([255, 0, 0]));
+        wait_for(&pages, [255, 0, 0], "ready");
         let key =
             Key { key: "a".into(), code: "KeyA".into(), modifiers: Modifiers::default(), repeat: false };
         pages.send(Order::KeyPressed(pane, key));
@@ -2179,24 +2195,23 @@ mod tests {
         pages.send(Order::Show(pane, Some(tab)));
         let url = "data:text/html,<body style=background:red><script>onkeydown=()=>{\
             document.body.style.background='lime';let end=Date.now()+3000;\
-            setTimeout(()=>{while(Date.now()<end);})}</script>";
+            setTimeout(()=>{while(Date.now()<end);})};document.title='ready'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
-        let mut start = None;
-        let end = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < end {
+        wait_for(&pages, [255, 0, 0], "ready");
+        let key =
+            Key { key: "a".into(), code: "KeyA".into(), modifiers: Modifiers::default(), repeat: false };
+        pages.send(Order::KeyPressed(pane, key));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
             let Some(News::Frame(pane, Frame { id, pixels, .. })) = pages.wait(Duration::from_secs(1)) else {
                 continue;
             };
             let mut color = [0; 3];
             pixels.read(0, &mut color).unwrap();
+            let is_answer = color == [0, 255, 0];
             pages.give_back(pane, id);
-            if color == [255, 0, 0] && start.is_none() {
-                let (key, code) = ("a".into(), "KeyA".into());
-                let key = Key { key, code, modifiers: Modifiers::default(), repeat: false };
-                pages.send(Order::KeyPressed(pane, key));
-                start = Some(Instant::now());
-            } else if color == [0, 255, 0] {
-                let took = start.unwrap().elapsed();
+            if is_answer {
+                let took = start.elapsed();
                 assert!(took < Duration::from_secs(2), "it took {took:?}");
                 return;
             }
@@ -2215,30 +2230,71 @@ mod tests {
         // then only turns green if it knows of the mouse, which never moves.
         let url = "data:text/html,<style>*{margin:0;display:block;height:90px}a{background:red}\
             p:hover{background:lime}head{display:none}</style><a href=x:y></a><p></p><script>let a=document.links[0];\
-            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m'</script>";
+            a.onmouseover=()=>setTimeout(()=>a.remove(),300);onmousemove=()=>document.title+='m';\
+            document.title='s'</script>";
         pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
         let end = Instant::now() + Duration::from_secs(30);
         let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
+        let mut is_over = false;
         while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
             match pages.wait(Duration::from_secs(1)) {
                 Some(News::Frame(pane, Frame { id, pixels, .. })) => {
-                    let last = color;
                     pixels.read(0, &mut color).unwrap();
-                    let is_first = last != [255, 0, 0] && color == [255, 0, 0];
                     pages.give_back(pane, id);
-                    if is_first {
-                        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
-                    }
                 }
                 Some(News::Cursor(_, cursor)) => cursors.push(cursor),
                 Some(News::Link(_, link)) => links.push(link.is_some()),
                 Some(News::State(_, state)) => title.clone_from(&state.title),
                 _ => {}
             }
+            // The link can show before the script listens.
+            if !is_over && color == [255, 0, 0] && title == "s" {
+                pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+                is_over = true;
+            }
         }
         assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
         assert!(cursors.len() >= 2 && cursors.first() != cursors.last(), "{cursors:?}");
-        assert_eq!(title, "m");
+        assert_eq!(title, "sm");
+    }
+
+    #[test]
+    fn a_mouse_that_was_there_before_the_page_knows_it_too() {
+        let pages = Pages::start(Arc::new(|| {}), services(None), None).unwrap();
+        let (tab, pane) = (next_id(), next_id());
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
+        pages.send(Order::Area(pane, Area { width: 50.0, height: 50.0, scale: 1.0 }));
+        pages.send(Order::Show(pane, Some(tab)));
+        pages.send(Order::Moved(pane, 9.0, 9.0, Modifiers::default()));
+        // Nothing is red or lime unless the mouse is over it.
+        let url = "data:text/html,<style>*{margin:0;display:block;height:90px}head{display:none}\
+            a:hover{background:red}p:hover{background:lime}</style><a href=x:y></a><p></p>\
+            <script>onkeydown=()=>document.links[0].remove();document.title='ready'</script>";
+        pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), next_id()));
+        let end = Instant::now() + Duration::from_secs(30);
+        let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
+        let mut is_pressed = false;
+        while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
+            match pages.wait(Duration::from_secs(1)) {
+                Some(News::Frame(pane, Frame { id, pixels, .. })) => {
+                    pixels.read(0, &mut color).unwrap();
+                    pages.give_back(pane, id);
+                }
+                Some(News::Cursor(_, cursor)) => cursors.push(cursor),
+                Some(News::Link(_, link)) => links.push(link.is_some()),
+                Some(News::State(_, state)) => title.clone_from(&state.title),
+                _ => {}
+            }
+            if !is_pressed && color == [255, 0, 0] && title == "ready" && links == [true] {
+                pages.send(Order::KeyPressed(pane, Key { key: "a".into(), ..Key::default() }));
+                is_pressed = true;
+            }
+        }
+        assert_eq!((color, links), ([0, 255, 0], vec![true, false]));
+        assert!(
+            cursors.len() >= 2
+                && cursors[cursors.len() - 2..] == [MouseCursor::Pointer, MouseCursor::Default]
+        );
     }
 
     /// `cargo test --release -p spook-browser measure -- --ignored --nocapture`

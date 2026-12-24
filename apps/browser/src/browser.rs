@@ -3,7 +3,6 @@
 use crate::bookmarks::BookmarkId;
 use crate::commands::{Command, Shortcut};
 use crate::downloads::{Downloads, Status};
-use crate::draw::{Canvas, Corners};
 use crate::edit::Edit;
 use crate::history::History;
 use crate::pages::{
@@ -23,9 +22,10 @@ use crate::ui::menu::Menu;
 use crate::ui::{
     Html, Panel, Screen, Theme, downloads, escape, find, header, icon, icons, screens, strip, suggestions,
 };
+use spook_compositor::{Canvas, Corners, Picture, Pixels};
 use spook_engine::{
-    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, NoticeOrder, Noticed, Page, Seeker, Url, Visit,
-    source_of,
+    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
+    Visit, source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -220,6 +220,7 @@ impl Shared {
         self.downloads.borrow_mut().forget(Whose::Private);
         self.private_permits.take();
         self.pages.send(Order::Permits(Whose::Private, Said::default()));
+        self.pages.send(Order::Zooms(Whose::Private, BTreeMap::new()));
     }
 
     /// Takes in news that are about no window. Gives others back.
@@ -317,6 +318,19 @@ enum Held {
     Text,
 }
 
+/// A frame of a page, which the process of the pages can still change.
+struct Drawn<'a>(&'a spook_ipc::Memory);
+
+impl Pixels for Drawn<'_> {
+    fn count(&self) -> usize {
+        self.0.size()
+    }
+
+    fn read(&self, at: usize, to: &mut [u8]) -> bool {
+        self.0.read(at, to).is_ok()
+    }
+}
+
 /// Parts that are over the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
@@ -361,12 +375,13 @@ pub struct Browser {
     stops: Stops,
     /// The page as it was drawn last.
     frame: Option<Frame>,
+    /// How many there were.
+    frames: u64,
     /// Memory of frames before it. The pages get it back once the window is
     /// drawn, so they stop drawing while nobody sees it.
     spent: Vec<u64>,
     /// What is behind it all, and what it was drawn for.
-    base: Vec<u8>,
-    based_on: Option<([u32; 2], u32, TitleBar, Theme)>,
+    basis: (u64, Option<Basis>),
 
     mouse: (f32, f32),
     is_over_page: bool,
@@ -402,7 +417,7 @@ pub struct Browser {
     /// Something that is said for a moment, and until when.
     notice: Option<(String, Instant)>,
     /// Whether the user asked for less movement.
-    reduces_motion: bool,
+    needs: Needs,
     is_stale: bool,
     /// Its tabs were put aside, and are not closed.
     pub is_resting: bool,
@@ -410,6 +425,9 @@ pub struct Browser {
     pub seekers: Vec<Seeker>,
     pub effects: Vec<Effect>,
 }
+
+/// The size in pixels, the bits of the scale, and what else is behind it all.
+type Basis = ([u32; 2], u32, TitleBar, Theme);
 
 impl Browser {
     pub fn new(shared: Rc<Shared>, space: Rc<Space>, is_private: bool) -> Self {
@@ -432,9 +450,9 @@ impl Browser {
             typing: None,
             stops: Stops::default(),
             frame: None,
+            frames: 0,
             spent: Vec::new(),
-            base: Vec::new(),
-            based_on: None,
+            basis: (0, None),
             mouse: (0.0, 0.0),
             is_over_page: false,
             page_cursor: MouseCursor::Default,
@@ -457,7 +475,7 @@ impl Browser {
             closing: None,
             asked: None,
             notice: None,
-            reduces_motion: false,
+            needs: Needs::default(),
             is_stale: true,
             is_resting: false,
             seekers: Vec::new(),
@@ -472,7 +490,7 @@ impl Browser {
 
     // Tabs.
 
-    fn send(&self, order: Order) {
+    pub(crate) fn send(&self, order: Order) {
         self.shared.pages.send(order);
     }
 
@@ -567,6 +585,28 @@ impl Browser {
         tab.screen.is_none() && tab.is_loaded && !tab.is_broken && tab.state.failure.is_none()
     }
 
+    pub fn allow_fullscreen(&self) -> bool {
+        self.shows_page() && self.sheet().is_none() && self.tabs.active().is_there()
+    }
+
+    /// Restore the interface even if the page has stopped answering.
+    pub fn release_pointer(&mut self, id: TabId) {
+        if let Some(tab) = self.any_tab_mut(id)
+            && std::mem::take(&mut tab.state.pointer_lock)
+        {
+            self.send(Order::PointerLock(id, false));
+        }
+    }
+
+    pub fn exit_fullscreen(&mut self, id: TabId) {
+        if let Some(tab) = self.any_tab_mut(id)
+            && std::mem::take(&mut tab.state.fullscreen)
+        {
+            self.is_stale = true;
+            self.send(Order::ExitFullscreen(id));
+        }
+    }
+
     fn close_tab(&mut self, id: TabId) {
         self.close_all(Exit::Tabs(vec![id]));
     }
@@ -613,12 +653,20 @@ impl Browser {
     /// it is not.
     pub fn receive(&mut self, news: News) -> Option<News> {
         match self.receive_away(news)? {
-            News::State(id, state) => {
+            News::State(id, mut state) => {
                 if self.tabs.get(id).is_none() {
                     return Some(News::State(id, state));
                 }
                 let is_active = self.tabs.active().id == id;
                 let shown = self.shows_page();
+                if state.pointer_lock && (!is_active || !shown) {
+                    state.pointer_lock = false;
+                    self.send(Order::PointerLock(id, false));
+                }
+                if state.fullscreen && (!is_active || !shown) {
+                    state.fullscreen = false;
+                    self.send(Order::ExitFullscreen(id));
+                }
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
                     wants_name = self.shared.take_state(tab, *state);
@@ -676,6 +724,8 @@ impl Browser {
             News::WantsFiles(id, request) if self.tabs.get(id).is_some() => {
                 // Nobody would know what a file is for in a tab that is not seen.
                 if self.tabs.active().id == id {
+                    self.exit_fullscreen(id);
+                    self.release_pointer(id);
                     self.effects.push(Effect::ChooseFiles(id, request));
                 }
             }
@@ -751,6 +801,7 @@ impl Browser {
             frame.asked = old.asked.or(frame.asked);
             self.spent.push(old.id);
         }
+        self.frames += 1;
         (self.frame, self.is_stale) = (Some(frame), true);
     }
 
@@ -1034,6 +1085,12 @@ impl Browser {
 
     /// `text` is what the key types, if anything.
     pub fn key_pressed(&mut self, key: &Key, text: Option<&str>) {
+        let tab = self.tabs.active();
+        if key.key == "Escape" && (tab.state.fullscreen || tab.state.pointer_lock) {
+            let id = tab.id;
+            self.release_pointer(id);
+            return self.exit_fullscreen(id);
+        }
         if let Some((menu, _)) = &mut self.menu {
             self.is_stale = true;
             match key.key.as_str() {
@@ -1493,7 +1550,7 @@ impl Browser {
         if self.shows_page() && self.tabs.active().is_loading() {
             return Some(Duration::from_millis(16));
         }
-        let turning = !self.reduces_motion && self.tabs.iter().any(Tab::is_loading);
+        let turning = !self.needs.less_motion && self.tabs.iter().any(Tab::is_loading);
         let notice = self.notice.as_ref().map(|(_, end)| end.saturating_duration_since(Instant::now()));
         let left = |time: Instant| time.saturating_duration_since(Instant::now());
         let progress = self.shared.downloads.borrow().seen(self.whose()).any(|item| item.is_running());
@@ -1531,8 +1588,8 @@ impl Browser {
         }
     }
 
-    /// Draws the window as tightly packed RGBA.
-    pub fn draw(&mut self, pixels: &mut [u8], width: u32, height: u32) {
+    /// Draws the window, which has this many pixels.
+    pub fn draw(&mut self, canvas: &mut dyn Canvas, (width, height): (u32, u32)) {
         self.return_spent();
         self.await_frame();
         self.notice.take_if(|(_, end)| *end <= Instant::now());
@@ -1541,47 +1598,44 @@ impl Browser {
         self.is_stale = false;
         self.asked = self.question_id();
         let scale = self.scale;
-        let mut canvas = Canvas { pixels, width: width as usize, height: height as usize };
         let top = self.title_bar.height;
         let pane = [MARGIN, top, self.size.0 - 2.0 * MARGIN, self.size.1 - top - MARGIN].map(|n| n * scale);
-        let shadow = |canvas: &mut Canvas, theme: Theme, rows| {
+        let shadow = |canvas: &mut dyn Canvas, theme: Theme, rows| {
             canvas.shadow(pane, RADIUS * scale, 7.0 * scale, theme.shadow(), rows);
         };
-        let basis = ([width, height], scale.to_bits(), self.title_bar, self.theme);
-        if self.based_on != Some(basis) {
-            self.based_on = Some(basis);
-            self.base.resize(canvas.pixels.len(), 0);
-            let mut base = Canvas { pixels: &mut self.base, ..canvas };
-            let [red, green, blue] = self.theme.chrome();
-            base.pixels.as_chunks_mut::<4>().0.fill([red, green, blue, 255]);
-            shadow(&mut base, self.theme, 0..height as usize);
-            base.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
-            canvas = Canvas { pixels: canvas.pixels, ..base };
+        let basis = Some(([width, height], scale.to_bits(), self.title_bar, self.theme));
+        if self.basis.1 != basis {
+            self.basis = (self.basis.0 + 1, basis);
         }
-        canvas.pixels.copy_from_slice(&self.base);
+        if canvas.begin(self.basis.0) {
+            canvas.fill([0.0, 0.0, width as f32, height as f32], self.theme.chrome());
+            shadow(canvas, self.theme, 0..height as usize);
+            canvas.frame(pane, RADIUS * scale, BORDER * scale, self.theme.border(), self.theme.pane());
+            canvas.based();
+        }
 
-        self.draw_strip(&mut canvas);
-        shadow(&mut canvas, self.theme, 0..(top * scale) as usize);
-        self.draw_header(&mut canvas);
-        self.draw_bar(&mut canvas);
-        self.draw_page(&mut canvas);
-        self.draw_overlays(&mut canvas);
+        self.draw_strip(canvas);
+        shadow(canvas, self.theme, 0..(top * scale) as usize);
+        self.draw_header(canvas);
+        self.draw_bar(canvas);
+        self.draw_page(canvas);
+        self.draw_overlays(canvas);
         if let Some((mut menu, mut panel)) = self.menu.take() {
             panel.set(menu.html(self.theme), self.menu_rect(&menu), scale);
             if let Some(place) = menu.chosen_place().filter(|_| std::mem::take(&mut menu.is_moved)) {
                 panel.reveal(place);
             }
-            self.draw_floating(&mut canvas, &mut panel);
+            self.draw_floating(canvas, &mut panel);
             self.menu = Some((menu, panel));
         }
     }
 
     /// Draws a panel that is over the others.
-    fn draw_floating(&self, canvas: &mut Canvas, panel: &mut Panel) {
+    fn draw_floating(&self, canvas: &mut dyn Canvas, panel: &mut Panel) {
         let (rect, scale) = (panel.rect, self.scale);
         let around = [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0].map(|n| n * scale);
         let strength = if self.theme.is_dark() { 0.45 } else { 0.16 };
-        canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..canvas.height);
+        canvas.shadow(around, 11.0 * scale, 18.0 * scale, strength, 0..usize::MAX);
         canvas.frame(around, 11.0 * scale, scale, self.theme.border(), self.theme.pane());
         panel.draw(canvas, Corners::all(10.0 * scale));
     }
@@ -1705,7 +1759,7 @@ impl Browser {
         Html { down, typing: self.typed(), ..Html::default() }
     }
 
-    fn draw_overlays(&mut self, canvas: &mut Canvas) {
+    fn draw_overlays(&mut self, canvas: &mut dyn Canvas) {
         let mut old = std::mem::take(&mut self.overlays);
         for (kind, html, rect) in self.wanted_overlays() {
             let known = old.iter().position(|(other, _)| *other == kind).map(|at| old.swap_remove(at).1);
@@ -1716,7 +1770,7 @@ impl Browser {
         }
     }
 
-    fn draw_strip(&mut self, canvas: &mut Canvas) {
+    fn draw_strip(&mut self, canvas: &mut dyn Canvas) {
         let places = self.places();
         let dragged = self.dragged();
         if dragged.is_none() && !self.strip.contains(self.mouse.0, self.mouse.1) {
@@ -1725,7 +1779,7 @@ impl Browser {
             let active = shown.or_else(|| self.tabs.position(self.tabs.active().id)).unwrap_or(0);
             self.scroll = places.reveal(active, self.scroll);
         }
-        let turning = self.tabs.iter().filter(|_| !self.reduces_motion);
+        let turning = self.tabs.iter().filter(|_| !self.needs.less_motion);
         let loading = turning.filter_map(|tab| tab.loading_since).min();
         let space = self.space.look.borrow();
         let look = strip::Look {
@@ -1752,7 +1806,7 @@ impl Browser {
         }
     }
 
-    fn draw_header(&mut self, canvas: &mut Canvas) {
+    fn draw_header(&mut self, canvas: &mut dyn Canvas) {
         let width = self.pane_width();
         let is_kept =
             self.tabs.active().url().is_some_and(|url| self.space.bookmarks.borrow().of(url).is_some());
@@ -1781,7 +1835,7 @@ impl Browser {
         let running: Vec<_> = downloads.seen(self.whose()).filter(|item| item.is_running()).collect();
         // Without a size, there is only something to see.
         let progress = running.iter().map(|item| item.progress().unwrap_or(0.5)).sum::<f32>();
-        Some((!running.is_empty()).then(|| progress / running.len() as f32))
+        Some((!running.is_empty()).then_some(progress / running.len() as f32))
     }
 
     fn save_file(&mut self, id: TabId, download: Result<Download, String>) {
@@ -1829,7 +1883,7 @@ impl Browser {
         }
     }
 
-    fn draw_bar(&mut self, canvas: &mut Canvas) {
+    fn draw_bar(&mut self, canvas: &mut dyn Canvas) {
         if self.has_bar() {
             let mut html = self.new_html();
             crate::ui::library::bar(&mut html, self.theme, &self.space.bookmarks.borrow());
@@ -1860,7 +1914,7 @@ impl Browser {
         text.map(|text| Html { text, ..Html::default() })
     }
 
-    fn draw_page(&mut self, canvas: &mut Canvas) {
+    fn draw_page(&mut self, canvas: &mut dyn Canvas) {
         let rect = self.page_rect();
         let scale = self.scale;
         let corners = Corners { top: 0.0, bottom: (RADIUS - BORDER) * scale };
@@ -1872,7 +1926,8 @@ impl Browser {
         {
             // One from before the window was resized may be too large.
             let (size, part) = (frame.area.pixels(), self.area().pixels());
-            canvas.put(&*frame.pixels, size, [rect[0] * scale, rect[1] * scale], part, corners);
+            let picture = Picture { id: self.id, version: self.frames, size, pixels: &Drawn(&frame.pixels) };
+            canvas.put(picture, [rect[0] * scale, rect[1] * scale], part, corners);
         }
         if let Some(link) = self.link.as_ref().filter(|_| self.shows_page()) {
             let text = without_scheme(link);

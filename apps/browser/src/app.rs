@@ -6,6 +6,7 @@ use crate::commands::Command;
 use crate::downloads::Status;
 use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
+use crate::output::{Output, Outputs};
 use crate::pages::{LINE, News, Order, SpaceId, TabId, Whose};
 use crate::platform::{self, Request, title_bar};
 use crate::printing;
@@ -64,7 +65,7 @@ pub enum Purpose {
 }
 
 pub struct App {
-    context: softbuffer::Context<OwnedDisplayHandle>,
+    outputs: Outputs,
     proxy: EventLoopProxy<Wake>,
     shared: Rc<Shared>,
     has_news: Arc<AtomicBool>,
@@ -84,10 +85,9 @@ pub struct App {
 }
 
 struct Window {
-    window: Rc<window::Window>,
-    surface: softbuffer::Surface<OwnedDisplayHandle, Rc<window::Window>>,
+    window: Arc<window::Window>,
+    output: Output,
     browser: Browser,
-    pixels: Vec<u8>,
     cursor: Option<MouseCursor>,
     title: String,
     frames: Frames,
@@ -96,6 +96,9 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
+    /// The requesting tab and whether the window was already fullscreen.
+    page_fullscreen: Option<(TabId, bool)>,
+    pointer_lock: Option<TabId>,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
     /// What screen readers know of it.
@@ -115,7 +118,7 @@ impl App {
         // This only fails once the event loop is gone.
         let link = Link::new(move |ask| _ = asks.send_event(Wake::Ask(ask)));
         Ok(Self {
-            context: softbuffer::Context::new(display)?,
+            outputs: Outputs::new(display)?,
             proxy,
             shared,
             has_news,
@@ -151,7 +154,7 @@ impl App {
         if self.windows.is_empty() {
             self.open(event_loop, current, false, None)?;
         }
-        self.open_waiting();
+        self.open_waiting(self.windows.len() - 1);
         Ok(())
     }
 
@@ -175,13 +178,13 @@ impl App {
                 attributes = attributes.with_position(LogicalPosition::new(x, y));
             }
         }
-        let window = Rc::new(event_loop.create_window(attributes)?);
+        let window = Arc::new(event_loop.create_window(attributes)?);
         title_bar::install(&window);
         window.set_ime_allowed(true);
         let mut browser = Browser::new(self.shared.clone(), space, is_private);
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
-        browser.set_reduces_motion(platform::reduces_motion());
+        browser.set_needs(platform::needs());
         match saved {
             Some(SavedWindow { tabs, active, .. }) => {
                 let ids: Vec<_> = tabs.into_iter().map(|tab| browser.restore(tab, None)).collect();
@@ -196,18 +199,19 @@ impl App {
             }
             None => browser.new_tab(),
         }
-        let surface = softbuffer::Surface::new(&self.context, window.clone())?;
+        let output = self.outputs.open(&window, &self.shared.settings.borrow())?;
         let mut window = Window {
             window,
-            surface,
+            output,
             browser,
-            pixels: Vec::new(),
             cursor: None,
             title: String::new(),
             frames: Frames::new(Arc::default()),
             next_frame: None,
             place: Place::default(),
             is_focused: true,
+            page_fullscreen: None,
+            pointer_lock: None,
             gives_up: false,
             told: None,
         };
@@ -227,15 +231,22 @@ impl App {
     /// Opens addresses from outside, and saves that they are open.
     fn take_addresses(&mut self, addresses: Vec<String>, event_loop: &ActiveEventLoop) {
         self.waiting.extend(addresses);
-        self.open_waiting();
-        if let Some(front) = self.front() {
-            self.act(front, event_loop);
+        let kinds = |window: &Window| (window.is_focused, window.browser.is_private);
+        let mut index = for_links(self.windows.iter().map(kinds));
+        if index.is_none() && !self.windows.is_empty() {
+            match self.open(event_loop, self.shared.current(), false, None) {
+                Ok(()) => index = Some(self.windows.len() - 1),
+                Err(error) => eprintln!("could not open a window: {error}"),
+            }
+        }
+        if let Some(index) = index {
+            self.open_waiting(index);
+            self.act(index, event_loop);
             self.save(true);
         }
     }
 
-    fn open_waiting(&mut self) {
-        let Some(front) = self.front() else { return };
+    fn open_waiting(&mut self, front: usize) {
         for address in std::mem::take(&mut self.waiting) {
             let Some(url) = parse_address(&address) else {
                 self.windows[front].browser.say(format!("“{address}” is not an address or a file"));
@@ -631,6 +642,15 @@ impl App {
     }
 }
 
+/// The window for links from other applications, of which each may have the focus
+/// and be private: the one in front, or the last one. Never a private one, as the
+/// link can tell its site who the user is.
+fn for_links(windows: impl Iterator<Item = (bool, bool)>) -> Option<usize> {
+    let usual: Vec<_> = windows.enumerate().filter(|(_, (_, is_private))| !is_private).collect();
+    let focused = usual.iter().find(|(_, (is_focused, _))| *is_focused);
+    focused.or(usual.last()).map(|(index, _)| *index)
+}
+
 /// Screens come and go, and a window nobody can see is lost.
 fn is_on_screen(event_loop: &ActiveEventLoop, (x, y): (f64, f64)) -> bool {
     event_loop.available_monitors().any(|monitor| {
@@ -687,16 +707,77 @@ impl Window {
 
     /// Has the system show what is not part of the picture.
     fn refresh(&mut self) {
+        let tab = self.browser.tabs.active();
+        let requested =
+            (tab.state.fullscreen && self.is_focused && self.browser.allow_fullscreen()).then_some(tab.id);
+        if tab.state.fullscreen && requested.is_none() {
+            self.browser.exit_fullscreen(tab.id);
+        }
+        if self.page_fullscreen.map(|(id, _)| id) != requested {
+            if let Some((old, was_full)) = self.page_fullscreen.take() {
+                self.browser.exit_fullscreen(old);
+                if !was_full {
+                    self.window.set_fullscreen(None);
+                }
+            }
+            if let Some(id) = requested {
+                let was_full = self.window.fullscreen().is_some();
+                let tab = self.browser.tabs.active();
+                let origin = tab.state.url.as_ref().map(|url| url.origin().ascii_serialization());
+                let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
+                self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));
+                self.page_fullscreen = Some((id, was_full));
+                if !was_full {
+                    self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            }
+        }
+        self.update_pointer_lock();
         let title = tabs::Tab::title(self.browser.tabs.active());
         if title != self.title {
             title.clone_into(&mut self.title);
             self.window.set_title(&self.title);
         }
-        let cursor = self.browser.cursor();
+        let cursor = if self.pointer_lock.is_some() { MouseCursor::None } else { self.browser.cursor() };
         if self.cursor != Some(cursor) {
             self.cursor = Some(cursor);
             self.window.set_cursor_visible(cursor != MouseCursor::None);
             self.window.set_cursor(icon(cursor));
+        }
+    }
+
+    fn update_pointer_lock(&mut self) {
+        use window::CursorGrabMode;
+        let tab = self.browser.tabs.active();
+        let id = tab.id;
+        let asked = tab.state.pointer_lock;
+        let request = (asked && self.is_focused && self.browser.allow_fullscreen()).then_some(id);
+        if asked && request.is_none() {
+            self.browser.release_pointer(id);
+        }
+        if request == self.pointer_lock {
+            return;
+        }
+        if let Some(old) = self.pointer_lock.take() {
+            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+            self.browser.release_pointer(old);
+        }
+        if let Some(id) = request {
+            if self
+                .window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_err()
+            {
+                self.browser.release_pointer(id);
+                return;
+            }
+            self.pointer_lock = Some(id);
+            let origin =
+                self.browser.tabs.active().state.url.as_ref().map(|u| u.origin().ascii_serialization());
+            let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
+            self.browser.say(format!("{origin} controls the pointer. Press Esc to exit."));
+            self.browser.send(Order::PointerLock(id, true));
         }
     }
 
@@ -707,16 +788,13 @@ impl Window {
             return Ok(());
         };
         let start = Instant::now();
-        self.pixels.resize(size.width as usize * size.height as usize * 4, 0);
-        self.browser.draw(&mut self.pixels, size.width, size.height);
-        self.surface.resize(width, height)?;
-        let mut buffer = self.surface.buffer_mut()?;
-        for (to, [r, g, b, _]) in buffer.iter_mut().zip(self.pixels.as_chunks::<4>().0) {
-            *to = u32::from_be_bytes([0, *r, *g, *b]);
-        }
-        self.window.pre_present_notify();
-        buffer.present()?;
-        crate::trace::shown(self.browser.answered());
+        let browser = &mut self.browser;
+        self.output.draw(&self.window, (width, height), |canvas| {
+            browser.draw(canvas, (size.width, size.height));
+            let asked = browser.answered();
+            move || crate::trace::shown(asked)
+        })?;
+        crate::trace::put_together(start);
         self.frames.drawn(start);
         Ok(())
     }
@@ -771,6 +849,12 @@ impl ApplicationHandler<Wake> for App {
                     self.act(index, event_loop);
                 }
             }
+            Wake::Request(Request::Needs) => {
+                for window in &mut self.windows {
+                    window.browser.set_needs(platform::needs());
+                    window.browser.go_on();
+                }
+            }
             Wake::Request(request) => {
                 let Some(front) = self.front() else { return };
                 let Window { browser, window, .. } = &mut self.windows[front];
@@ -778,7 +862,7 @@ impl ApplicationHandler<Wake> for App {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
                     // These were taken above.
-                    Request::Noticed(..) => {}
+                    Request::Noticed(..) | Request::Needs => {}
                     Request::Open(_) => {
                         window.focus_window();
                         browser.run(Command::NewWindow { is_private: false });
@@ -855,6 +939,19 @@ impl ApplicationHandler<Wake> for App {
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && let Some(id) = self.windows.iter().find_map(|w| w.pointer_lock)
+        {
+            self.shared.pages.send(Order::RelativeMotion(id, delta, self.held_modifiers()));
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(index) = self.window(id) else { return };
         let modifiers = self.held_modifiers();
@@ -871,7 +968,7 @@ impl ApplicationHandler<Wake> for App {
                 window.is_focused = is_focused;
                 if is_focused {
                     // Nothing tells when this changes, but that happens elsewhere.
-                    browser.set_reduces_motion(platform::reduces_motion());
+                    browser.set_needs(platform::needs());
                 } else {
                     browser.lost_focus();
                 }
@@ -881,14 +978,22 @@ impl ApplicationHandler<Wake> for App {
                 browser.go_on();
             }
             WindowEvent::RedrawRequested => {
-                if let Err(error) = window.draw() {
+                let checked = self.outputs.check(&mut window.output, &window.window);
+                if let Err(error) = checked.and_then(|()| window.draw()) {
                     self.error = Some(error);
                     event_loop.exit();
                 }
                 return;
             }
+            // What was drawn while nobody could see it was not kept.
+            WindowEvent::Occluded(false) => window.frames.changed(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                return;
+            }
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+                if window.pointer_lock.is_some() =>
+            {
                 return;
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -948,7 +1053,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::DroppedFile(path) => {
                 self.waiting.push(path.to_string_lossy().into_owned());
-                return self.open_waiting();
+                return self.open_waiting(index);
             }
             _ => return,
         }
@@ -993,5 +1098,21 @@ fn clipboard() -> Result<Clip, arboard::Error> {
         // Some programs only put markup there.
         Err(arboard::Error::ContentNotAvailable) if html.is_some() => Ok(Clip { text: String::new(), html }),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::for_links;
+
+    #[test]
+    fn links_from_elsewhere_stay_out_of_private_windows() {
+        let (usual, focused) = ((false, false), (true, false));
+        let (private, focused_private) = ((false, true), (true, true));
+        assert_eq!(for_links([usual, focused, usual].into_iter()), Some(1));
+        assert_eq!(for_links([usual, usual, focused_private].into_iter()), Some(1));
+        assert_eq!(for_links([usual, private].into_iter()), Some(0));
+        assert_eq!(for_links([focused_private].into_iter()), None);
+        assert_eq!(for_links([].into_iter()), None);
     }
 }

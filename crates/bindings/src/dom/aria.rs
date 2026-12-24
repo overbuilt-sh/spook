@@ -66,6 +66,7 @@ pub fn get(cx: &mut Cx, attribute: &'static str, kind: Kind) -> JsResult {
 pub fn set(cx: &mut Cx, attribute: &'static str, kind: Kind) -> JsResult {
     let key = (owner(cx)?, attribute.to_owned());
     let world = cx.world.clone();
+    world.linked.note();
     let defaults = &world.linked.defaults;
     if !matches!(kind, Kind::Element | Kind::Elements) {
         match cx.nullable_string(0)? {

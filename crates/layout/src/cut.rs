@@ -203,7 +203,7 @@ impl Cutter {
         // What is positioned can be above the box as well.
         let least = parts.keys().next().map_or(first, |at| first.min(*at));
         let most = parts.keys().next_back().map_or(last, |at| last.max(*at));
-        let (whole, before) = match fragment.cut.take() {
+        let (whole, before) = match fragment.cut.take().map(|cut| *cut) {
             _ if is_whole || clones => (None, 0.0),
             Some(Cut { whole, at: [_, above] }) => (Some(whole), above),
             None => {
@@ -248,7 +248,7 @@ impl Cutter {
                     ..fragment.rect
                 },
                 children: children.into(),
-                cut: whole.clone().map(|whole| Cut { whole, at: [0.0, before + above] }),
+                cut: whole.clone().map(|whole| Box::new(Cut { whole, at: [0.0, before + above] })),
                 ..fragment.clone()
             };
             if index != first && !clones {

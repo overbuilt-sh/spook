@@ -342,6 +342,8 @@ pub enum Alignment {
     End,
     /// Where it is, if all of it can be seen there.
     Nearest,
+    /// The same, but in the middle if nothing of it can be seen.
+    CenterIfHidden,
 }
 
 /// Whether scrolling takes a moment.
@@ -555,6 +557,9 @@ pub trait Embedder {
     fn has_pictures_for_text(&self) -> bool {
         true
     }
+
+    /// Works out what there is to see, until that was text or a picture once.
+    fn show_first(&self) {}
 
     /// When something was painted at first, and when text or a picture was.
     fn painted(&self) -> [Option<std::time::Instant>; 2] {
@@ -784,10 +789,10 @@ pub trait Embedder {
 
     fn matches_media(&self, query: &str) -> bool;
 
-    /// Whether the user prefers dark pages, and less movement, and whether this is
-    /// being printed.
-    fn preferences(&self) -> [bool; 3] {
-        [false; 3]
+    /// Whether the user prefers dark pages, less movement and more contrast,
+    /// and whether this is being printed.
+    fn preferences(&self) -> [bool; 4] {
+        [false; 4]
     }
 
     /// The picture that an `<img>` shows.

@@ -28,7 +28,7 @@ use crate::performance::Timeline;
 use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
-use crate::world::World;
+use crate::world::{MAX_STOPS, World};
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -66,6 +66,8 @@ pub struct Window {
     /// The origins of the documents around it that it may know, from the inside out.
     pub ancestors: Vec<String>,
     pub is_closed: Cell<bool>,
+    /// How often its scripts had to be stopped, as they took too long.
+    pub stops: Cell<u32>,
     prototypes: Vec<ObjectId>,
     constructors: Vec<Value>,
     pub platform: Rc<Platform>,
@@ -80,6 +82,7 @@ pub struct Window {
     /// Where the user may go next.
     pub speculation: RefCell<Vec<Rule>>,
     pub loads: Loads,
+    pub rendering: crate::html::rendering::Rendering,
     pub reports: Reports,
     pub timeline: Timeline,
     pub types: Types,
@@ -102,7 +105,7 @@ pub struct Window {
 
 /// The size of the viewport, how far it is scrolled, its pixel ratio, and
 /// whether the user prefers dark pages and less movement.
-type ViewState = ([f64; 2], [f64; 2], f64, [bool; 3]);
+type ViewState = ([f64; 2], [f64; 2], f64, [bool; 4]);
 
 /// Keeps a window that is closed for as long as its functions are used.
 struct Kept(Rc<Window>);
@@ -114,6 +117,11 @@ impl HostData for Kept {
 }
 
 impl Window {
+    /// Whether its scripts get no more turns.
+    pub fn is_stopped(&self) -> bool {
+        self.stops.get() >= MAX_STOPS
+    }
+
     /// The time that its scripts have: `performance.now()`.
     pub fn now(&self) -> f64 {
         self.timeline.time_of(Instant::now())
@@ -595,6 +603,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         address: parts.address,
         ancestors: parts.ancestors,
         is_closed: Cell::new(false),
+        stops: Cell::new(0),
         animations: Objects::default(),
         close_watchers: Manager::default(),
         elements: Default::default(),
@@ -613,6 +622,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         watches_fonts: Cell::new(false),
         speculation: RefCell::default(),
         loads: Loads::default(),
+        rendering: Default::default(),
         timeline: Timeline::default(),
         reports: Reports::default(),
         iterators: RefCell::new(inside.iterators),
@@ -930,6 +940,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("originAgentCluster", |_| Ok(Value::FALSE)),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views
+        replaceable!("visualViewport", crate::cssom::visual_viewport::of_window),
         replaceable!("innerWidth", |cx| view_size(cx, 0)),
         replaceable!("innerHeight", |cx| view_size(cx, 1)),
         replaceable!("outerWidth", |cx| view_size(cx, 0)),

@@ -252,7 +252,15 @@ pub fn build_margin(
 }
 
 impl BoxNode {
-    pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, content: BoxContent) -> Self {
+    pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, mut content: BoxContent) -> Self {
+        // Nothing is added to these anymore, and they stay as long as the page.
+        match &mut content {
+            BoxContent::Blocks(boxes) | BoxContent::Flex(boxes) | BoxContent::Grid(boxes) => {
+                boxes.shrink_to_fit();
+            }
+            BoxContent::Inlines(items) => items.shrink_to_fit(),
+            _ => {}
+        }
         Self {
             node,
             style,
@@ -557,7 +565,7 @@ impl Builder<'_> {
             picture,
             marker,
             columns: match source {
-                Source::Element(id) => columns(self.document, id),
+                Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),

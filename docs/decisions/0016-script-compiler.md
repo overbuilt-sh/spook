@@ -93,6 +93,13 @@ process: all of its memory, and with one process for all sites, everything of ev
 processes of pages, which other browsers cannot. A compiler gives that up, so it has to come after the sandbox and
 after sites have their own processes, and there should be a setting to do without, like the Lockdown Mode of Safari.
 
+## Parsing on other threads
+
+We tried to parse scripts on other threads from when they have arrived until they run, and in eight visits each on
+recorded pages the median time until a first visit was complete fell by 4% on YouTube and GitHub and not at all on BBC,
+while visits with the same build differed by far more. We dropped it, as that is not worth syntax trees that can go from
+one thread to another.
+
 ## Advice
 
 1. **Not now.** The interpreter is not as fast as V8's yet, and what is missing are not instructions but objects, strings,

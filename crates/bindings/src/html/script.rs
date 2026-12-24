@@ -3,6 +3,7 @@
 
 use super::feed::Feed;
 use super::policy;
+use super::rendering;
 use super::trusted_types;
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
@@ -123,6 +124,8 @@ pub struct Options {
     credentials: Option<Credentials>,
     referrer_policy: ReferrerPolicy,
     is_from_parser: bool,
+    /// Also for what a module imports.
+    blocks_rendering: bool,
 }
 
 impl Options {
@@ -135,6 +138,7 @@ impl Options {
             credentials: mutation::attr(cx, node, "crossorigin").as_deref().map(credentials),
             referrer_policy: request.referrer_policy,
             is_from_parser,
+            blocks_rendering: false,
         }
     }
 }
@@ -151,6 +155,11 @@ struct ImportMap {
 }
 
 impl Scripts {
+    /// Whether the parser waits for a script.
+    pub fn holds_parser(&self, node: NodeId) -> bool {
+        self.blocking.borrow().as_ref().is_some_and(|script| script.node == node)
+    }
+
     pub fn nodes(&self) -> Vec<NodeId> {
         let mut nodes: Vec<NodeId> = self.blocking.borrow().iter().map(|s| s.node).collect();
         nodes.extend(self.deferred.borrow().iter().map(|s| s.node));
@@ -395,13 +404,15 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         return;
     }
     let base = cx.world.base_url(node);
-    let options = Options::of(cx, node, parser_inserted);
+    let mut options = Options::of(cx, node, parser_inserted);
     if is_map {
         if source.is_none() {
             add_import_map(cx, &text, &base);
         }
         return;
     }
+    let is_waited_for = parser_inserted && !is_module && !is_async && !has_defer && source.is_some();
+    options.blocks_rendering = rendering::script_blocks(cx, node, is_waited_for);
     let script = Rc::new(Script {
         node,
         is_module,
@@ -442,9 +453,11 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         } else {
             *scripts.blocking.borrow_mut() = Some(script);
         }
+        rendering::script_added(cx, node, is_waited_for);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if parser_inserted
-        && (cx.view().has_pending_sheets() || scripts.current.get().is_none() && gives_way(&window, &script))
+        && (cx.view().has_pending_sheets()
+            || scripts.current.get().is_none() && gives_way(cx, &window, &script))
     {
         *scripts.blocking.borrow_mut() = Some(script);
     } else {
@@ -459,6 +472,7 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url) {
     policy::describe(cx, script.node, &mut request);
     request.destination = Destination::Script;
     request.is_from_parser = script.options.is_from_parser;
+    request.blocks_rendering = script.options.blocks_rendering;
     request.can_wait = script.is_async;
     if let Some(credentials) = script.options.credentials {
         request.mode = Mode::Cors;
@@ -505,10 +519,11 @@ fn run(cx: &mut Cx, script: &Script) {
     let could_write = scripts.no_writing.replace(script.is_async);
     let result =
         cx.vm.in_realm(window.realm, |vm| vm.run_script_at(&text, &address, script.place.borrow().clone()));
+    cx.check(result);
+    // What promises do right after the script still belongs to it.
+    cx.checkpoint_if_done();
     scripts.current.set(outer);
     scripts.no_writing.set(could_write);
-    cx.check(result);
-    cx.checkpoint_if_done();
     if script.is_external {
         events::fire_at(cx, script.node, "load", false, false);
     }
@@ -632,6 +647,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     let from_map = || cx.window().scripts.integrity_of(&address);
     request.integrity = options.integrity.unwrap_or_else(from_map);
     request.is_from_parser = options.is_from_parser;
+    request.blocks_rendering = options.blocks_rendering;
     // The script of a worker may not come from anywhere else, and it is up to
     // whoever starts it.
     let is_worker = cx.world.inside().is_some_and(|inside| {
@@ -845,23 +861,27 @@ pub fn progress(cx: &mut Cx) {
 }
 
 /// Whether a script that could run lets the page be seen before.
-fn gives_way(window: &Window, script: &Script) -> bool {
-    !matches!(*script.source.borrow(), Source::Loading) && window.view.waits_to_show()
+fn gives_way(cx: &Cx, window: &Window, script: &Script) -> bool {
+    !matches!(*script.source.borrow(), Source::Loading)
+        && !rendering::is_blocked(&cx.world, window)
+        && window.view.waits_to_show()
 }
 
 /// Runs scripts that do not wait for the parser.
 fn run_ready(cx: &mut Cx) {
     let window = cx.window();
     let scripts = &window.scripts;
-    let waiting = scripts.unordered.take();
-    let mut left: Vec<_> =
-        waiting.into_iter().filter(|script| gives_way(&window, script) || !advance(cx, script)).collect();
-    left.append(&mut scripts.unordered.borrow_mut());
-    *scripts.unordered.borrow_mut() = left;
+    // They stay in there until they ran, as the first frame may wait for them.
+    let waiting = scripts.unordered.borrow().clone();
+    for script in waiting {
+        if !gives_way(cx, &window, &script) && advance(cx, &script) {
+            scripts.unordered.borrow_mut().retain(|other| !Rc::ptr_eq(other, &script));
+        }
+    }
     loop {
         let next = scripts.ordered.borrow().front().cloned();
         match next {
-            Some(script) if !gives_way(&window, &script) && advance(cx, &script) => {
+            Some(script) if !gives_way(cx, &window, &script) && advance(cx, &script) => {
                 _ = scripts.ordered.borrow_mut().pop_front()
             }
             _ => return,
@@ -877,7 +897,7 @@ fn parse(cx: &mut Cx) {
         let blocking = scripts.blocking.borrow().clone();
         if let Some(script) = blocking {
             let is_loading = matches!(*script.source.borrow(), Source::Loading);
-            if is_loading || window.view.has_pending_sheets() || gives_way(&window, &script) {
+            if is_loading || window.view.has_pending_sheets() || gives_way(cx, &window, &script) {
                 return;
             }
             *scripts.blocking.borrow_mut() = None;
@@ -930,6 +950,19 @@ fn find_new(cx: &mut Cx, document: NodeId) {
     super::media::find_new(cx, &new);
     super::handlers::find_body(cx, document);
     super::custom_elements::run_reactions(cx);
+    new.iter().for_each(|node| rendering::sheet_added(cx, *node, true));
+    rendering::look(cx);
+}
+
+/// Whether the parser may still add something to an element.
+pub fn is_open(window: &Window, node: NodeId) -> bool {
+    // While it runs, someone looks again soon.
+    let Ok(parser) = window.scripts.parser.try_borrow() else { return true };
+    match &*parser {
+        Some(AnyParser::Html(parser)) => parser.is_open(node),
+        Some(AnyParser::Xml(parser)) => parser.is_open(node),
+        None => false,
+    }
 }
 
 /// Gives the parser what arrived since it had nothing left. Returns whether it
@@ -1019,7 +1052,7 @@ fn finish(cx: &mut Cx) {
         loop {
             let next = scripts.deferred.borrow().front().cloned();
             let Some(script) = next else { break };
-            if window.view.has_pending_sheets() || gives_way(&window, &script) || !advance(cx, &script) {
+            if window.view.has_pending_sheets() || gives_way(cx, &window, &script) || !advance(cx, &script) {
                 return;
             }
             scripts.deferred.borrow_mut().pop_front();

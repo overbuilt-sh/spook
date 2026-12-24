@@ -103,24 +103,31 @@ impl Around {
 
 /// Whether a fragment is part of the box of its element.
 fn is_own_box(fragment: &Fragment) -> bool {
-    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_backdrop
+    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
 }
 
 /// Finds the boxes of all elements.
 pub fn places(root: &Fragment, movers: &Tree) -> Places {
     let mut places = Places::new();
     walk(root, movers, Around::of(root), &|_| true, &mut |node, place| {
-        places.entry(node).or_default().push(place)
+        // Hardly any element has more than one.
+        places.entry(node).or_insert_with(|| Vec::with_capacity(1)).push(place)
     });
     places
 }
 
-/// Finds the box of one element, which is in those of the elements around it.
-pub fn places_of(root: &Fragment, movers: &Tree, around: &HashSet<NodeId>, node: NodeId) -> Vec<Placed> {
-    let mut places = Vec::new();
-    walk(root, movers, Around::of(root), &|fragment| leads(fragment, around), &mut |found, place| {
-        if found == node {
-            places.push(place);
+/// Finds the boxes of some elements, which are in those of the elements around
+/// them.
+pub fn places_of(
+    root: &Fragment,
+    movers: &Tree,
+    around: &HashSet<NodeId>,
+    is_wanted: &dyn Fn(NodeId) -> bool,
+) -> Places {
+    let mut places = Places::new();
+    walk(root, movers, Around::of(root), &|fragment| leads(fragment, around), &mut |node, place| {
+        if is_wanted(node) {
+            places.entry(node).or_default().push(place);
         }
     });
     places
@@ -138,6 +145,8 @@ fn walk(
     leads: &dyn Fn(&Fragment) -> bool,
     found: &mut dyn FnMut(NodeId, Placed),
 ) {
+    #[cfg(test)]
+    tests::ENTERED.set(tests::ENTERED.get() + 1);
     let rect = fragment.rect;
     let before = around;
     let link = around.enter(movers, fragment);
@@ -276,10 +285,59 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
     if fragment.clip().is_some() {
         return;
     }
-    if fragment.children.is_simple {
-        let [_, _, right, bottom] = fragment.children.reach;
+    if fragment.children.summary().is_simple {
+        let [_, _, right, bottom] = fragment.children.summary().reach;
         *size = [size[0].max(x + right), size[1].max(y + bottom)];
     } else {
         fragment.children.iter().for_each(|child| reach(child, x, y, size));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+    use crate::view::is_checking;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many boxes were looked into to find some.
+        pub static ENTERED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn only_boxes_around_watched_elements_are_looked_into() {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            "<!doctype html><div id=box>x</div><script>
+                const add = (inside, count) => {
+                    const group = document.createElement('div');
+                    for (let i = 0; i < count; i++) group.append(document.createElement('p'));
+                    inside.append(group);
+                    return [...group.children];
+                };
+                for (let i = 0; i < 50; i++) add(document.body, 50);
+                const watched = add(document.body, 40);
+                const look = () => watched.map(p => p.getBoundingClientRect().top).join();
+                let width = 100;
+                const step = () => { box.style.height = `${width++}px`; return look() };
+            </script>",
+            None,
+        );
+        page.wait();
+        let mut last = page.evaluate("step()").unwrap();
+        for _ in 0..3 {
+            ENTERED.set(0);
+            let now = page.evaluate("step()").unwrap();
+            assert_ne!(now, last, "they moved");
+            last = now;
+            let entered = ENTERED.get();
+            // One for each group, and those that are watched. Checks look at all.
+            assert!(entered < 200 || is_checking(), "{entered} of about 2,600 boxes");
+        }
+        // Others are still found, and those that are gone are not.
+        let script = "watched[0].remove(); watched[1].style.display = 'none'; look() + ' '
+            + document.querySelector('p').getBoundingClientRect().height";
+        let found = page.evaluate(script).unwrap();
+        assert!(found.starts_with("0,0,") && !found.contains(",0,0"), "{found}");
     }
 }

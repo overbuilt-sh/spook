@@ -1,0 +1,180 @@
+//! Documents that are kept for going back and forward without loading them
+//! again. All tabs share one limit, and those that were left first go first.
+
+use super::Shown;
+use spook_bindings::{Filled, Spot, fill_in, filled};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// How many documents all tabs together keep, how large these may be, and for
+/// how long. The last one that was left may be larger.
+const MAX_KEPT: usize = 8;
+const MAX_BYTES: usize = 192 << 20;
+const MAX_TIME: Duration = Duration::from_secs(10 * 60);
+/// About what an element or a text takes, with its style. Boxes are not kept.
+const NODE_BYTES: usize = 1024;
+
+/// Has the documents of all tabs.
+#[derive(Default)]
+pub struct Shelf {
+    /// The first is the one that was left first.
+    all: RefCell<Vec<Kept>>,
+    tabs: Cell<u64>,
+}
+
+struct Kept {
+    tab: u64,
+    shown: Shown,
+    bytes: usize,
+    since: Instant,
+}
+
+/// The part of a tab. It is empty once the tab is gone.
+pub struct Place {
+    shelf: Rc<Shelf>,
+    tab: u64,
+}
+
+impl Shelf {
+    pub fn place(self: &Rc<Self>) -> Place {
+        self.tabs.set(self.tabs.get() + 1);
+        Place { shelf: self.clone(), tab: self.tabs.get() }
+    }
+
+    /// Lets go of what is too much or was here for too long. Returns when to do
+    /// that again.
+    pub fn tidy(&self, now: Instant) -> Option<Instant> {
+        let is_old = |kept: &Kept| now.duration_since(kept.since) >= MAX_TIME;
+        let gone = self.remove(|all| {
+            let (mut count, mut bytes) = (0, 0);
+            // From the last one that was left to the first.
+            let is_over: Vec<bool> = all
+                .iter()
+                .rev()
+                .map(|kept| {
+                    (count, bytes) = (count + 1, bytes + kept.bytes);
+                    is_old(kept) || count > MAX_KEPT || (count > 1 && bytes > MAX_BYTES)
+                })
+                .collect();
+            is_over.into_iter().rev().collect()
+        });
+        gone.iter().for_each(|kept| kept.shown.leave());
+        self.all.borrow().first().map(|kept| kept.since + MAX_TIME)
+    }
+
+    /// Takes out those that `choose` says so of. Ending their scripts can lead
+    /// anywhere, so they are only dropped once nothing is borrowed.
+    fn remove(&self, choose: impl FnOnce(&[Kept]) -> Vec<bool>) -> Vec<Kept> {
+        let mut all = self.all.borrow_mut();
+        let chosen = choose(&all);
+        let places = (0..all.len()).rev().filter(|index| chosen[*index]);
+        places.map(|index| all.remove(index)).collect()
+    }
+}
+
+impl Place {
+    pub fn shelf(&self) -> Rc<Shelf> {
+        self.shelf.clone()
+    }
+
+    /// Returns when something has to be let go again.
+    pub fn put(&self, shown: Shown) -> Option<Instant> {
+        shown.view.drop_boxes();
+        let (bytes, since) = (shown.bytes(), Instant::now());
+        self.shelf.all.borrow_mut().push(Kept { tab: self.tab, shown, bytes, since });
+        self.shelf.tidy(since)
+    }
+
+    pub fn has(&self, document: u64) -> bool {
+        self.find(document).is_some()
+    }
+
+    fn find(&self, document: u64) -> Option<usize> {
+        let all = self.shelf.all.borrow();
+        all.iter().position(|kept| (kept.tab, kept.shown.id) == (self.tab, document))
+    }
+
+    pub fn take(&self, document: u64) -> Option<Shown> {
+        let index = self.find(document)?;
+        Some(self.shelf.all.borrow_mut().remove(index).shown)
+    }
+
+    pub fn title(&self, document: u64) -> Option<String> {
+        let index = self.find(document)?;
+        Some(self.shelf.all.borrow()[index].shown.title.clone())
+    }
+
+    pub fn retain(&self, is_needed: impl Fn(u64) -> bool) {
+        let is_gone = |kept: &Kept| kept.tab == self.tab && !is_needed(kept.shown.id);
+        drop(self.shelf.remove(|all| all.iter().map(is_gone).collect()));
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.retain(|_| false);
+    }
+}
+
+/// What the history knows of a document that is not there anymore.
+#[derive(Default)]
+pub struct Remains {
+    pub title: String,
+    /// What the user filled in, and how far boxes were scrolled.
+    filled: Vec<Filled>,
+    scrolled: Vec<(Spot, [f32; 2])>,
+}
+
+impl Remains {
+    pub fn titled(title: String) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self { title, ..Self::default() }))
+    }
+}
+
+impl Shown {
+    /// Notes what the history needs to know once this is gone.
+    fn leave(&self) {
+        let document = self.view.document.borrow();
+        let root = self.view.root;
+        let offsets = self.view.scrolled_boxes();
+        let spot = |(node, offset)| Some((Spot::of(&document, root, node)?, offset));
+        self.remains.replace(Remains {
+            title: self.title.clone(),
+            filled: filled(&document, root),
+            scrolled: offsets.into_iter().filter_map(spot).collect(),
+        });
+    }
+
+    /// About how much memory this takes.
+    fn bytes(&self) -> usize {
+        let scripts = self.scripts.as_ref().map_or(0, |scripts| scripts.vm.memory());
+        scripts + self.view.document.borrow().len() * NODE_BYTES + self.view.picture_bytes()
+    }
+
+    /// Makes a document that was loaded again look as the user left it: controls
+    /// once the parser is done, and again for those that scripts made by the
+    /// time all is there. Boxes can be too short before that.
+    pub(super) fn fill_in(&mut self, is_complete: bool) {
+        let root = self.view.root;
+        if !std::mem::replace(&mut self.is_filled, true) || is_complete {
+            let mut left = self.remains.borrow_mut();
+            fill_in(&mut self.view.document.borrow_mut(), root, &mut left.filled);
+        }
+        if is_complete {
+            self.remains.borrow_mut().filled = Vec::new();
+            let scrolled = std::mem::take(&mut self.remains.borrow_mut().scrolled);
+            for (spot, offset) in scrolled {
+                let node = spot.find(&self.view.document.borrow(), root);
+                if node.is_some() {
+                    self.view.scroll_target(node, offset, false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn wants_filling(&self) -> bool {
+        let left = self.remains.borrow();
+        !(left.filled.is_empty() && left.scrolled.is_empty())
+    }
+}

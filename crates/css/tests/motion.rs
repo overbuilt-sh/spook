@@ -69,6 +69,23 @@ impl Page {
     }
 }
 
+#[test]
+fn view_transition_names_and_classes() {
+    let page = Page::new(
+        "div { view-transition-name: Hero; view-transition-class: Card large }
+         p { view-transition-class: inherit }",
+        "<div><p></p></div>",
+    );
+    assert_eq!(page.text("html", "view-transition-name"), "root");
+    assert_eq!(page.text("div", "view-transition-name"), "Hero");
+    assert_eq!(page.text("p", "view-transition-name"), "none");
+    assert_eq!(page.text("p", "view-transition-class"), "Card large");
+    assert_eq!(value_text("view-transition-name", "one two"), None);
+    for invalid in ["none card", "card default", "a,b", "'foo'"] {
+        assert_eq!(value_text("view-transition-class", invalid), None);
+    }
+}
+
 /// The value of a property of a `<p>` at some point between two others.
 #[track_caller]
 fn between(property: &str, from: &str, to: &str, at: f64, expected: &str) {

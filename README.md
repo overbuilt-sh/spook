@@ -83,12 +83,13 @@ reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs. Cm
 | `js` | JavaScript engine | |
 | `wasm` | WebAssembly engine | |
 | `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |
-| `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` |
+| `compositor` | Windows put together from pictures, with the graphics card or without | |
+| `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` and `compositor` |
 | `ipc` | Messages, open files and memory between processes | |
 | `remote` | The network, cookies and stored data for pages in another process | `ipc`, `engine` |
 | `sandbox` | Takes a process everything that it does not need | |
 
-`apps/` may only use `engine`, `pdf` and those below it. Pages run in a process of their own, see
+`apps/` may only use `engine`, `pdf`, `compositor` and those below it. Pages run in a process of their own, see
 [why and how](docs/decisions/0015-process-isolation.md). Each crate lists what it does not support yet at the top of its `lib.rs`.
 
 The browser keeps cookies and site data in the system's directory for application data, such as
@@ -101,7 +102,8 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **Motion:** CSS animations and transitions, Web Animations from scripts, SVG animation
 - **Drawing:** transforms, filters, blend modes, masks, clipping, shadows, gradients, SVG shapes, 2D canvas, and images
   that fit the screen (`srcset`, `<picture>`) and load when they are near
-- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, with sound in time, from scripts and by themselves
+- **Video and audio:** WebM files with VP9 or VP8 and Opus or Vorbis, with sound in time, and films that scripts load piece by
+  piece (Media Source Extensions)
 - **Editing:** form fields, and rich text in `contenteditable` with its events, `execCommand`, undo, paste and input methods
 - **Scrolling:** boxes in boxes, sticky positioning, overlay scrollbars, by wheel, trackpad, keys and scripts
 - **Text:** web and system fonts with their features and colors, right-to-left and vertical text, word breaking, decorations
@@ -109,7 +111,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 - **WebAssembly:** all of 3.0, imported as modules or through its API, with threads in the core but not yet across workers
 - **Web APIs:** DOM, events, forms, frames, dialogs, popovers, `fetch` with CORS, streams, cookies, storage, IndexedDB,
   caches, private files (OPFS), WebSockets, server-sent events, Web Crypto with post-quantum keys,
-  compression, service workers, URL patterns
+  compression, service workers with notifications, URL patterns
 - **Policies:** CSP with reports, sandboxes, Trusted Types, referrers, mixed content, HSTS, subresource integrity,
   cross-origin isolation, and private networks out of reach of public sites
 - **Browser:** windows, private windows, spaces that each have their own tabs, logins, history and bookmarks, tabs that
@@ -121,7 +123,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 
 ## Not yet
 
-Smooth scrolling and scroll snapping, streamed video as on YouTube, MP4 and MP3, controls for films, extensions, and a
+Smooth scrolling and scroll snapping, MP4 and MP3, controls for films, extensions, and a
 process for each site. Protected films (DRM) are not planned. Much of this is being built right now.
 
 ## Working on Spook

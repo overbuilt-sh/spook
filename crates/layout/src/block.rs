@@ -317,6 +317,8 @@ impl Layout<'_> {
             kept.remove(0);
         }
         let (room, retries) = (self.room.get(), self.retries.get());
+        // Most boxes never have a second one.
+        kept.reserve_exact(1);
         kept.push(Kept { space: *space, room, retries, trims, asked, floats, laid: laid.clone() });
     }
 
@@ -478,6 +480,14 @@ impl Layout<'_> {
         let mut height = fixed_height.unwrap_or_else(|| contents.height.min(max_height).max(min_height));
         if grows && emptied.is_none() {
             height = height.max(contents.height.min(max_height));
+        }
+        if let Size::Interpolated(mix) = &style.height
+            && space.exact_height.is_none()
+            && !space.ignore_height
+            && let Some(fixed) = specified(&mix.1)
+        {
+            let natural = natural_height.unwrap_or(contents.height);
+            height = (natural + (fixed - natural) * mix.2).min(max_height).max(min_height);
         }
         if matches!(node.content, BoxContent::Table(_)) {
             // Rows are never cut off.
@@ -727,7 +737,10 @@ impl Layout<'_> {
         let mut most = specified(&style.max_width).unwrap_or(f32::INFINITY);
         // The natural widths of a box with a ratio follow from its height too.
         let is_natural = matches!(style.width, Size::MinContent | Size::MaxContent | Size::FitContent);
-        let mut own = specified(&style.width);
+        let mut own = match &style.width {
+            Size::Interpolated(mix) => specified(&mix.0),
+            width => specified(width),
+        };
         let mut by_height = None;
         if proportion.is_some() && (own.is_none() || is_natural) {
             let transferred = transferred(style, proportion, (Some(basis.0), basis.1), &inset);
@@ -744,6 +757,12 @@ impl Layout<'_> {
             Sizing::Stretch if is_wide || style.is_item => available,
             _ => self.fit_content(node, available),
         });
+        let width = match &style.width {
+            Size::Interpolated(mix) => {
+                specified(&mix.1).map_or(width, |fixed| width + (fixed - width) * mix.2)
+            }
+            _ => width,
+        };
         width.min(most).max(least).max(self.least_width(node))
     }
 

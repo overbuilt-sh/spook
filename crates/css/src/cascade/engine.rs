@@ -21,11 +21,19 @@ use crate::syntax::{
     parse_declarations, parse_stylesheet,
 };
 use crate::values::font::{FontFace, FontPalette};
-use crate::values::{Color, Declaration, Longhand, Value};
+use crate::values::{Color, Declaration, Language, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What the user asked the system for, so that pages are easier to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Needs {
+    pub less_motion: bool,
+    /// Colors that are easier to tell apart.
+    pub more_contrast: bool,
+}
 
 /// The size of the initial containing block, in CSS pixels, and what else
 /// everything in it depends on.
@@ -38,8 +46,7 @@ pub struct Viewport {
     /// Set for printed pages: the size that media queries ask about. The other
     /// one is that of the first page, without its margins.
     pub paper: Option<[f32; 2]>,
-    /// Whether the user asked for less movement.
-    pub less_motion: bool,
+    pub needs: Needs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -256,6 +263,7 @@ impl Scope {
         match subject.reach.as_deref() {
             Some(Reach::Slotted(_)) => return self.slotted.push(index),
             Some(Reach::Part { .. }) => return self.parts.push(index),
+            Some(Reach::ViewTransition { .. }) => return,
             None => {}
         }
         if subject.names_host() {
@@ -277,7 +285,13 @@ fn owner((sheet, owner): &Owned) -> Option<NodeId> {
 
 impl Viewport {
     pub const fn screen(width: f32, height: f32) -> Self {
-        Self { width, height, dark: false, paper: None, less_motion: false }
+        Self {
+            width,
+            height,
+            dark: false,
+            paper: None,
+            needs: Needs { less_motion: false, more_contrast: false },
+        }
     }
 }
 
@@ -619,7 +633,10 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
+        let declared = element.attr("xml:lang").or_else(|| element.attr("lang")).map(Language::new);
+        let language = declared.filter(|language| *language != parent.text.language);
         let is_shared = animated.is_empty()
+            && language.is_none()
             && effects.is_none()
             && hints.is_empty()
             && element.style_attribute().is_none()
@@ -656,7 +673,18 @@ impl StyleEngine {
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
                 ComputedStyle::compute(declarations, parent, root, viewport, substitutions, units, overlay)
             };
-            let base = style(&declarations, None);
+            let mut base = style(&declarations, None);
+            // The default textarea height and rows hint size a fixed field only.
+            if base.field_sizing_content && element.is_html("textarea") {
+                declarations = matched
+                    .iter()
+                    .filter_map(|(key, d)| {
+                        let rows = d.property == Longhand::Height && (key.0 == 0 || *key == weakest);
+                        (!rows).then_some(*d)
+                    })
+                    .collect();
+                base = style(&declarations, None);
+            }
             if effects.is_empty() {
                 return (base, None);
             }
@@ -670,6 +698,9 @@ impl StyleEngine {
         let (mut style, mut base) = compute(&mut matched, around, root, own_effects);
         for style in std::iter::once(&mut style).chain(&mut base) {
             super::mathml::settle(style, element);
+            if let Some(language) = language {
+                style.text.language = language;
+            }
             if is_on_top {
                 style.lift();
             }
@@ -695,9 +726,9 @@ impl StyleEngine {
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let (mut computed, mut own) = compute(matched, &style, root, effects);
                 for style in std::iter::once(&mut computed).chain(&mut own) {
+                    style.is_part = true;
                     if *part == PseudoElement::Backdrop {
                         style.lift();
-                        style.is_backdrop = true;
                     }
                 }
                 let computed = Rc::new(computed);

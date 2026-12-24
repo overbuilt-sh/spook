@@ -22,6 +22,7 @@ use crate::html::notifications::Notices;
 use crate::html::overlays::Overlays;
 use crate::html::permission_status::Statuses;
 use crate::html::reflect::Linked;
+use crate::html::rendering;
 use crate::html::script::ReadyState;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
@@ -42,13 +43,13 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 /// How long one task may compute before it is stopped. Waiting is free.
-const TASK_BUDGET: Duration = Duration::from_secs(5);
-/// The same, once a page had to be stopped before.
+const TASK_BUDGET: Duration = Duration::from_secs(10);
+/// The same, once a window had to be stopped before.
 const REDUCED_BUDGET: Duration = Duration::from_millis(500);
 /// Workers may take as long as they like, until they are ended.
 const WORKER_BUDGET: Duration = Duration::from_secs(60 * 60 * 24 * 365);
-/// How often a page may be stopped before it gets no more turns.
-const MAX_STOPS: u32 = 5;
+/// How often a window may be stopped before it gets no more turns.
+pub const MAX_STOPS: u32 = 5;
 
 /// How long one task may wait for the network on top of that.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -141,9 +142,10 @@ pub struct World {
     pub depth: Cell<u32>,
     /// The time of the thread at which the running task is stopped.
     deadline: Cell<Option<Duration>>,
+    /// When the letter that is read now was sent.
+    sent: Cell<Option<Instant>>,
     /// How long this task may still wait for the network.
     patience: Cell<Duration>,
-    stops: Cell<u32>,
 
     pub observers: Observers,
     /// Whether a script changes single properties of a `style` attribute.
@@ -158,6 +160,8 @@ pub struct World {
     pub slot_signals: Signals,
     pub iterators_over: RefCell<Vec<Weak<crate::dom::traversal::NodeIterator>>>,
     pub surfaces: Surfaces,
+    #[cfg(feature = "webgl")]
+    pub webgl: std::cell::OnceCell<spook_webgl::Budget>,
     pub input: Input,
     pub overlays: Overlays,
     pub linked: Linked,
@@ -285,8 +289,8 @@ impl World {
             started: Instant::now(),
             depth: Cell::new(0),
             deadline: Cell::new(None),
+            sent: Cell::new(None),
             patience: Cell::default(),
-            stops: Cell::new(0),
             blocks_wheel: Cell::new(false),
             hears_styles: Cell::new(false),
             frame_time: Cell::new(Instant::now()),
@@ -296,6 +300,8 @@ impl World {
             slot_signals: Signals::default(),
             iterators_over: RefCell::default(),
             surfaces: Surfaces::default(),
+            #[cfg(feature = "webgl")]
+            webgl: Default::default(),
             input: Input::default(),
             overlays: Overlays::default(),
             linked: Linked::default(),
@@ -748,7 +754,8 @@ impl World {
             document.loose_roots().filter(|root| *root != main && !visited.contains(root)).collect();
         let mut doomed = self.doomed.borrow_mut();
         for root in unused.iter().filter(|root| doomed.contains(root)) {
-            document.remove(*root);
+            // Scripts may have the content of a template, but not the template.
+            document.remove_except(*root, |root| visited.contains(&root));
             self.documents.borrow_mut().remove(root);
         }
         *doomed = unused;
@@ -764,9 +771,10 @@ impl World {
         self.frame_time.get()
     }
 
-    /// Whether the page had to be stopped too often.
+    /// Whether the page itself had to be stopped too often. Frames only stop
+    /// by themselves.
     pub fn is_stopped(&self) -> bool {
-        self.stops.get() >= MAX_STOPS
+        self.window_of(0).is_stopped()
     }
 
     fn is_late(&self) -> bool {
@@ -775,9 +783,11 @@ impl World {
 
     /// Runs something as one task, with everything that follows from it.
     pub fn task<T>(self: &Rc<Self>, vm: &mut Vm, f: impl FnOnce(&mut Cx) -> T) -> T {
+        // What a script does, it does now.
+        self.sent.set(None);
         let outermost = self.deadline.get().is_none();
         if outermost {
-            let budget = match self.stops.get() {
+            let budget = match self.window_of(vm.current_realm()).stops.get() {
                 // Nobody waits for these.
                 _ if self.is_worker() => WORKER_BUDGET,
                 0 => TASK_BUDGET,
@@ -795,12 +805,12 @@ impl World {
         });
         if outermost {
             let ran_out = vm.take_ran_out();
-            let place = vm.take_stopped_at().filter(|place| !place.is_empty());
-            let place = place.map(|place| format!("\n{place}")).unwrap_or_default();
+            let (realm, place) = vm.take_stopped_at().unwrap_or_default();
+            let place = if place.is_empty() { place } else { format!("\n{place}") };
             let tell =
                 |why| self.embedder.console("error", &format!("A script was stopped because {why}{place}"));
             if self.is_late() {
-                self.stops.set(self.stops.get() + 1);
+                self.window_of(realm).stops.update(|count| count + 1);
                 tell("it took too long");
             } else if ran_out {
                 tell("the page uses too much memory");
@@ -818,9 +828,19 @@ impl World {
         values: Vec<Value>,
         run: impl FnOnce(&mut Cx, &[Value]) + 'static,
     ) {
-        let task =
-            Task { run: Box::new(run), values, window: window.map(Rc::downgrade), since: self.precise_now() };
-        self.tasks.borrow_mut().push_back(task);
+        let window = window.map(Rc::downgrade);
+        // Letters are only read between tasks, but what they tell may have
+        // happened before a script queued something.
+        let since = self.sent.get().map_or_else(|| self.precise_now(), |at| self.precise(at));
+        self.add_task(Task { run: Box::new(run), values, window, since });
+    }
+
+    /// Puts a task before those of what happened later.
+    fn add_task(&self, task: Task) {
+        let mut tasks = self.tasks.borrow_mut();
+        let place = tasks.iter().rposition(|known| known.since <= task.since).map_or(0, |last| last + 1);
+        tasks.insert(place, task);
+        drop(tasks);
         self.embedder.wake_after(Duration::ZERO);
     }
 
@@ -832,13 +852,8 @@ impl World {
         window: &Rc<Window>,
         run: impl FnOnce(&mut Cx, &[Value]) + 'static,
     ) {
-        let since = at.saturating_duration_since(self.started).as_secs_f64() * 1000.0;
-        let window = Some(Rc::downgrade(window));
-        let mut tasks = self.tasks.borrow_mut();
-        let place = tasks.iter().rposition(|task| task.since <= since).map_or(0, |last| last + 1);
-        tasks.insert(place, Task { run: Box::new(run), values: Vec::new(), window, since });
-        drop(tasks);
-        self.embedder.wake_after(Duration::ZERO);
+        let (window, since) = (Some(Rc::downgrade(window)), self.precise(at));
+        self.add_task(Task { run: Box::new(run), values: Vec::new(), window, since });
     }
 
     /// Whether a window's load event waits for a request.
@@ -892,7 +907,7 @@ impl World {
     ) {
         let window = match window.map(Weak::upgrade) {
             None => self.window_of(0),
-            Some(Some(window)) if !window.is_closed.get() => window,
+            Some(Some(window)) if !window.is_closed.get() && !window.is_stopped() => window,
             Some(_) => return,
         };
         vm.in_realm(window.realm, |vm| {
@@ -978,9 +993,11 @@ impl World {
     /// left.
     pub fn run(self: &Rc<Self>, vm: &mut Vm, is_enough: impl Fn() -> bool) -> Option<Duration> {
         loop {
-            for letter in self.post.take() {
+            for (at, letter) in self.post.take() {
+                self.sent.set(Some(at));
                 letter(self, vm);
             }
+            self.sent.set(None);
             if self.is_stopped() || self.is_closing() {
                 return None;
             }
@@ -1029,12 +1046,16 @@ impl World {
     }
 
     pub fn precise_now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.precise(Instant::now())
+    }
+
+    fn precise(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.started).as_secs_f64() * 1000.0
     }
 
     /// Lets the parser and waiting scripts go on.
     pub fn scripts_progress(self: &Rc<Self>, vm: &mut Vm) {
-        for window in self.open_windows() {
+        for window in self.open_windows().into_iter().filter(|window| !window.is_stopped()) {
             if window.timeline.has_news(&window) {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::collect);
             }
@@ -1053,18 +1074,19 @@ impl World {
         let frame = Instant::now();
         self.frame_time.set(frame);
         self.idle.last_frame.set(self.precise_now());
-        for window in self.open_windows().iter().filter(|window| window.autofocus.is_waiting()) {
+        let windows = rendering::begin(self, self.open_windows());
+        if windows.is_empty() {
+            return;
+        }
+        for window in windows.iter().filter(|window| window.autofocus.is_waiting()) {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
-        for window in self.open_windows() {
-            if window.timeline.has_new_paint(&window) {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::painted);
-            }
+        for window in &windows {
             if window.has_view_changed() {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::cssom::media::view_changed);
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::cssom::media::view_changed);
             }
         }
-        for window in self.open_windows() {
+        for window in &windows {
             let now = window.timeline.time_of(frame);
             let is_moving = |animations: &RefCell<spook_animation::Animations>| {
                 let is_empty = animations.borrow().is_empty();
@@ -1075,8 +1097,8 @@ impl World {
                 !is_empty
             };
             let has_any = window.view.animations().is_some_and(is_moving);
-            if has_any || crate::animations::wants_frame(&window) {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], |cx| {
+            if has_any || crate::animations::wants_frame(window) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], |cx| {
                     crate::animations::run_frame(cx, now);
                 });
             }
@@ -1093,14 +1115,36 @@ impl World {
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
         }
-        for window in self.open_windows() {
+        for window in &windows {
             if window.loads.has_lazy() {
-                self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::html::loads::look_around);
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
         if self.watchers.has_observers() {
             self.task(vm, crate::cssom::observers::run);
         }
+        // Not those that are held back.
+        for window in &windows {
+            window.view.show_first();
+            if window.timeline.has_new_paint(window) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::painted);
+            }
+        }
+    }
+
+    /// Whether the document can be drawn. Until then, the one before it may stay.
+    pub fn is_render_blocked(&self) -> bool {
+        !self.is_stopped() && rendering::is_blocked(self, &self.window_of(0))
+    }
+
+    /// When a document that is not drawn yet will be in any case.
+    pub fn rendering_due(&self) -> Option<Instant> {
+        if self.is_stopped() {
+            return None;
+        }
+        let windows = self.open_windows();
+        let blocked = windows.iter().filter(|window| rendering::is_blocked(self, window));
+        blocked.filter_map(|window| window.rendering.end()).min()
     }
 
     /// Notes a listener for an event that may be one of the wheel.
@@ -1126,7 +1170,16 @@ impl World {
 
     /// Whether a new frame matters to scripts even if nothing changed.
     pub fn wants_frame(&self) -> bool {
-        !self.is_stopped() && (!self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now()))
+        if self.is_stopped() {
+            return false;
+        }
+        let (mut has_new, mut has_any) = (false, false);
+        for window in self.open_windows() {
+            let has_begun = window.rendering.has_begun();
+            has_new |= !has_begun && !rendering::is_blocked(self, &window);
+            has_any |= has_begun;
+        }
+        has_new || has_any && !self.frames.borrow().is_empty() || self.smil.is_due(self.precise_now())
     }
 
     /// How long the animations of SVG can wait for a frame, unless they want
@@ -1172,6 +1225,7 @@ impl World {
             || self
                 .open_windows()
                 .iter()
+                .filter(|window| !window.is_stopped())
                 .any(|window| window.scripts.has_work(self, window) || window.timeline.has_news(window));
         if is_busy {
             return Some(Rest::Never);

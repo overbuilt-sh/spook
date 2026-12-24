@@ -220,6 +220,11 @@ struct Around {
 }
 
 impl Tree {
+    /// Whether what is in an element can scroll there.
+    pub fn scrolls(&self, node: NodeId) -> bool {
+        self.nodes.contains_key(&node)
+    }
+
     /// The tree has to stay where it is in memory, except for the root.
     pub fn new(document: &Document, layout: &LayoutTree, viewport: Viewport) -> Self {
         let Viewport { width, height, .. } = viewport;
@@ -317,9 +322,9 @@ impl Tree {
             };
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
-        let is_simple = fragment.children.is_simple;
+        let is_simple = fragment.children.summary().is_simple;
         if is_simple {
-            let [left, top, right, bottom] = fragment.children.reach;
+            let [left, top, right, bottom] = fragment.children.summary().reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
         }
         for child in fragment.children.iter().filter(|_| !is_simple) {
