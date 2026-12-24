@@ -38,7 +38,7 @@ pub use inline::VerticalAlign;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
 };
-pub use text::{TextStyle, WhiteSpace};
+pub use text::{TextStyle, WhiteSpace, WhiteSpaceTrim};
 pub use writing::WritingMode;
 
 use crate::syntax::Cursor;
