@@ -36,6 +36,7 @@ impl Sandbox {
     pub const TOP_NAVIGATION_TO_CUSTOM: Self = Self(1 << 7);
     pub const MODALS: Self = Self(1 << 8);
     pub const DOWNLOADS: Self = Self(1 << 9);
+    pub const POINTER_LOCK: Self = Self(1 << 11);
     pub const STORAGE_ACCESS: Self = Self(1 << 13);
 
     /// No sandbox.

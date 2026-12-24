@@ -471,7 +471,7 @@ impl Browser {
 
     // Tabs.
 
-    fn send(&self, order: Order) {
+    pub(crate) fn send(&self, order: Order) {
         self.shared.pages.send(order);
     }
 
@@ -571,6 +571,14 @@ impl Browser {
     }
 
     /// Restore the interface even if the page has stopped answering.
+    pub fn release_pointer(&mut self, id: TabId) {
+        if let Some(tab) = self.any_tab_mut(id)
+            && std::mem::take(&mut tab.state.pointer_lock)
+        {
+            self.send(Order::PointerLock(id, false));
+        }
+    }
+
     pub fn exit_fullscreen(&mut self, id: TabId) {
         if let Some(tab) = self.any_tab_mut(id)
             && std::mem::take(&mut tab.state.fullscreen)
@@ -632,6 +640,10 @@ impl Browser {
                 }
                 let is_active = self.tabs.active().id == id;
                 let shown = self.shows_page();
+                if state.pointer_lock && (!is_active || !shown) {
+                    state.pointer_lock = false;
+                    self.send(Order::PointerLock(id, false));
+                }
                 if state.fullscreen && (!is_active || !shown) {
                     state.fullscreen = false;
                     self.send(Order::ExitFullscreen(id));
@@ -694,6 +706,7 @@ impl Browser {
                 // Nobody would know what a file is for in a tab that is not seen.
                 if self.tabs.active().id == id {
                     self.exit_fullscreen(id);
+                    self.release_pointer(id);
                     self.effects.push(Effect::ChooseFiles(id, request));
                 }
             }
@@ -1052,8 +1065,11 @@ impl Browser {
 
     /// `text` is what the key types, if anything.
     pub fn key_pressed(&mut self, key: &Key, text: Option<&str>) {
-        if key.key == "Escape" && self.tabs.active().state.fullscreen {
-            return self.exit_fullscreen(self.tabs.active().id);
+        let tab = self.tabs.active();
+        if key.key == "Escape" && (tab.state.fullscreen || tab.state.pointer_lock) {
+            let id = tab.id;
+            self.release_pointer(id);
+            return self.exit_fullscreen(id);
         }
         if let Some((menu, _)) = &mut self.menu {
             self.is_stale = true;

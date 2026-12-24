@@ -54,7 +54,7 @@ pub struct Key {
 /// What is going on between events, and algorithms that must not nest.
 #[derive(Default)]
 pub struct Input {
-    pointer: Cell<Option<(f64, f64)>>,
+    pub(super) pointer: Cell<super::pointer_lock::Pointer>,
     buttons: Cell<u16>,
     /// The element that each button was pressed on.
     pressed: RefCell<Vec<(u8, NodeId)>>,
@@ -124,7 +124,7 @@ fn send(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'stati
     let Some(window) = cx.world.window_for(target) else { return true };
     let [x, y] = place_of(cx, &window);
     let mouse = Mouse { x: mouse.x - x, y: mouse.y - y, ..mouse };
-    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, extra))
+    cx.in_realm(window.realm, |cx| send_here(cx, target, kind, mouse, extra, None))
 }
 
 /// Where a window is in that of the page.
@@ -140,20 +140,20 @@ pub fn place_of(cx: &Cx, window: &Window) -> [f64; 2] {
     place
 }
 
-fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)]) -> bool {
+fn send_here(cx: &mut Cx, target: NodeId, kind: &str, mouse: Mouse, extra: &[(&'static str, Value)], delta: Option<(f64, f64)>) -> bool {
     let is_enter = kind.ends_with("enter") || kind.ends_with("leave");
     let is_pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
     let Ok(object) = cx.wrap(target) else { return true };
-    let moved = cx.world.input.pointer.get().unwrap_or((mouse.x, mouse.y));
-    let is_move = kind.ends_with("move");
+    let moved = cx.world.input.pointer.get().position().unwrap_or((mouse.x, mouse.y));
+    let (dx, dy) = delta.unwrap_or_else(|| if kind.ends_with("move") { (mouse.x - moved.0, mouse.y - moved.1) } else { (0.0, 0.0) });
     let mut fields: Vec<(&'static str, Value)> = vec![
         ("view", cx.window().this.into()),
         ("clientX", mouse.x.into()),
         ("clientY", mouse.y.into()),
         ("screenX", mouse.x.into()),
         ("screenY", mouse.y.into()),
-        ("movementX", if is_move { mouse.x - moved.0 } else { 0.0 }.into()),
-        ("movementY", if is_move { mouse.y - moved.1 } else { 0.0 }.into()),
+        ("movementX", dx.into()),
+        ("movementY", dy.into()),
         ("buttons", u32::from(cx.world.input.buttons.get()).into()),
     ];
     fields.extend(modifier_fields(mouse.modifiers));
@@ -218,12 +218,37 @@ fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     }
 }
 
+pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifiers: Modifiers) {
+    let pointer = world.input.pointer.get();
+    let Some(target) = pointer.target() else { return };
+    let (x, y) = pointer.position().unwrap_or_default();
+    let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
+    world.task(vm, |cx| {
+        send_here(cx, target, "pointermove", mouse, &[("button", (-1.0).into())], Some(delta));
+        if world.input.pointer.get().target() == Some(target) {
+            send_here(cx, target, "mousemove", mouse, &[], Some(delta));
+        }
+    });
+}
+
+fn button_target(cx: &Cx, mouse: Mouse) -> (Option<NodeId>, Mouse) {
+    let pointer = cx.world.input.pointer.get();
+    if let Some(target) = pointer.target() {
+        let (x, y) = pointer.position().unwrap_or_default();
+        return (Some(target), Mouse { x, y, ..mouse });
+    }
+    (cx.world.embedder.target_at(mouse.x, mouse.y), mouse)
+}
+
 pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
+    if world.input.pointer.get().target().is_some() {
+        return;
+    }
     world.task(vm, |cx| {
         let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         hover(cx, mouse, target);
         if let Some(target) = target
-            && cx.world.input.pointer.get() != Some((mouse.x, mouse.y))
+            && cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y))
         {
             let none = [("button", (-1.0).into())];
             send(cx, target, "pointermove", mouse, &none);
@@ -231,12 +256,15 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
                 send(cx, target, "mousemove", mouse, &[]);
             }
         }
-        cx.world.input.pointer.set(Some((mouse.x, mouse.y)));
+        cx.world.input.pointer.get().update(&cx.world, mouse);
     });
 }
 
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
-    let (x, y) = world.input.pointer.take().unwrap_or_default();
+    if !world.input.pointer.get().free() {
+        return;
+    }
+    let (x, y) = world.input.pointer.take().position().unwrap_or_default();
     world.task(vm, |cx| hover(cx, Mouse { x, y, ..Mouse::default() }, None));
 }
 
@@ -248,9 +276,11 @@ fn button_bit(button: u8) -> u16 {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
-        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
-        hover(cx, mouse, target);
-        input.pointer.set(Some((mouse.x, mouse.y)));
+        let (target, mouse) = button_target(cx, mouse);
+        if input.pointer.get().target().is_none() {
+            hover(cx, mouse, target);
+        }
+        input.pointer.get().update(&cx.world, mouse);
         input.buttons.set(input.buttons.get() | button_bit(mouse.button));
         let count = match input.last_click.get() {
             Some((time, x, y, count))
@@ -574,7 +604,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         if mouse.button == 0 {
             input.selecting.set(None);
         }
-        let target = cx.world.embedder.target_at(mouse.x, mouse.y);
+        let (target, mouse) = button_target(cx, mouse);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("detail", count.into()), ("which", which)];
