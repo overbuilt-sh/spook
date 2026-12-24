@@ -5,7 +5,7 @@
 //! does by default, such as scrolling.
 
 use super::overlays::{self, close_watcher};
-use super::{activation, choices, focus, forms, user_activation};
+use super::{activation, choices, focus, forms, gauges, user_activation};
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
 use crate::dom::{events, mutation};
@@ -76,6 +76,10 @@ pub struct Input {
     selecting: Cell<Option<Selecting>>,
     /// The document that the user selected something in.
     selected_in: Cell<Option<NodeId>>,
+    /// What the user types to find an option of a `<select>`, and when.
+    pub searched: RefCell<Option<(Instant, NodeId, String)>>,
+    /// The slider that the mouse moves.
+    pub sliding: RefCell<Option<gauges::Sliding>>,
     /// Controls whose value the user changed.
     pub edited: RefCell<Vec<NodeId>>,
     /// The button that the space bar is pressed on.
@@ -86,6 +90,8 @@ pub struct Input {
     /// Whether a link that is clicked now opens in another tab, and whether that
     /// is in front.
     pub beside: Cell<Option<bool>>,
+    /// Where in a picture that submits a form the user clicked.
+    pub clicked_at: Cell<[i32; 2]>,
     pub submitting: RefCell<Vec<NodeId>>,
     pub collecting: RefCell<Vec<NodeId>>,
     /// What an input method changes outside of controls.
@@ -231,6 +237,7 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) {
                 send(cx, target, "mousemove", mouse, &[]);
             }
         }
+        gauges::drag(cx, mouse);
         cx.world.input.pointer.set(Some((mouse.x, mouse.y)));
     });
 }
@@ -320,6 +327,9 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     if let Some(select) = new.filter(|n| super::html_name(cx, *n) == "select") {
         let Modifiers { control, meta, .. } = mouse.modifiers;
         return choices::press(cx, select, target, control || meta);
+    }
+    if new.is_some_and(|node| gauges::press(cx, node, mouse)) {
+        return;
     }
     let (Some(node), true) = (new, is_text) else { return };
     let text = forms::value(&cx.world.document.borrow(), node);
@@ -573,6 +583,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
             input.selecting.set(None);
+            gauges::release(cx);
         }
         let target = cx.world.embedder.target_at(mouse.x, mouse.y);
         let count = input.last_click.get().map_or(1, |(.., count)| count);
@@ -775,7 +786,10 @@ fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
         e.is_html("button")
             || e.is_html("summary")
             || (e.is_html("input")
-                && matches!(e.input_type(), "checkbox" | "radio" | "submit" | "reset" | "button" | "image"))
+                && matches!(
+                    e.input_type(),
+                    "checkbox" | "radio" | "submit" | "reset" | "button" | "image" | "file" | "color"
+                ))
     })
 }
 
@@ -807,6 +821,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
         return true;
     }
     let Some(node) = focused else { return false };
+    if !is_shortcut && !key.modifiers.alt && gauges::key(cx, node, &key.key) {
+        return true;
+    }
     match key.key.as_str() {
         "Enter" => {
             let is_field = {
@@ -830,10 +847,19 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(node), ..now });
             true
         }
+        letter
+            if is_list && !is_shortcut && letter.chars().count() == 1 && choices::find(cx, node, letter) =>
+        {
+            true
+        }
         " " => choices::open(cx, node),
         "ArrowDown" | "ArrowUp" if key.modifiers.alt && choices::open(cx, node) => true,
         "ArrowDown" | "ArrowRight" => move_choice(cx, node, 1),
         "ArrowUp" | "ArrowLeft" => move_choice(cx, node, -1),
+        "PageDown" if is_list => move_choice(cx, node, 10),
+        "PageUp" if is_list => move_choice(cx, node, -10),
+        "End" if is_list => move_choice(cx, node, isize::MAX),
+        "Home" if is_list => move_choice(cx, node, isize::MIN),
         _ => false,
     }
 }
@@ -933,12 +959,10 @@ fn move_choice(cx: &mut Cx, node: NodeId, by: isize) -> bool {
             let at = current.and_then(|c| options.iter().position(|n| *n == c));
             (options, at)
         };
-        let next =
-            current.map_or(Some(0), |at| at.checked_add_signed(by)).and_then(|at| options.get(at).copied());
-        if let Some(next) = next {
-            forms::set_selected(cx, next, true);
-            activation::fire_input(cx, node);
-            events::fire_at(cx, node, "change", true, false);
+        let next = current.map_or(0, |at| at.saturating_add_signed(by)).min(options.len().saturating_sub(1));
+        if let Some(next) = options.get(next).copied().filter(|_| current != Some(next)) {
+            choices::choose(cx, node, next, false);
+            cx.view_of(next).reveal(next);
         }
         return true;
     }
@@ -1015,6 +1039,26 @@ pub fn step(text: &str, at: u32, forward: bool, word: bool) -> u32 {
     if forward { at + length } else { at - length }
 }
 
+/// Counts up or down in a field for a number. Returns whether it is one.
+fn step_number(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
+    let Modifiers { shift, control, alt, meta } = key.modifiers;
+    let is_number = cx
+        .world
+        .document
+        .borrow()
+        .element(node)
+        .is_some_and(|e| e.is_html("input") && e.input_type() == "number");
+    if !is_number || shift || control || alt || meta {
+        return false;
+    }
+    if forms::step_by(cx, node, if key.key == "ArrowUp" { 1.0 } else { -1.0 }) == Some(true) {
+        activation::fire_input(cx, node);
+        events::fire_at(cx, node, "change", true, false);
+        remember(cx);
+    }
+    true
+}
+
 /// What a key does in a text control.
 fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let (text, (start, end), is_area, readonly) = {
@@ -1026,6 +1070,9 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
         let selection = (selection.0.min(limit), selection.1.min(limit));
         (text, selection, element.name == "textarea", element.attr("readonly").is_some())
     };
+    if !readonly && matches!(key.key.as_str(), "ArrowUp" | "ArrowDown") && step_number(cx, node, key) {
+        return true;
+    }
     let anchor = cx.world.input.anchor.get().filter(|a| *a == start || *a == end).unwrap_or(start);
     let caret = if anchor == start { end } else { start };
     let modifiers = key.modifiers;

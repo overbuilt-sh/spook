@@ -1,0 +1,143 @@
+//! Form controls that are used with the mouse and the keyboard.
+
+use spook_engine::{Key, Modifiers, Page};
+
+const NONE: Modifiers = Modifiers { shift: false, control: false, alt: false, meta: false };
+
+fn page(html: &str) -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("<!DOCTYPE html><style>*{{margin:0}}</style>{html}"), None);
+    page.wait();
+    page.evaluate(
+        "said = []; for (const kind of ['input', 'change']) addEventListener(kind, e => said.push(kind[0]))",
+    )
+    .unwrap();
+    page
+}
+
+fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    pixels[(y * 200 + x) * 4..][..4].try_into().unwrap()
+}
+
+fn press(page: &mut Page, name: &str) {
+    let key = Key { key: name.into(), ..Key::default() };
+    page.key_pressed(&key);
+    page.key_released(&key);
+}
+
+#[test]
+fn sliders_follow_the_mouse() {
+    let mut page = page("<input type=range id=r style='display:block;width:116px;height:20px' value=0>");
+    assert_eq!(pixel(&mut page, 8, 10), [0, 117, 255, 255]);
+    page.mouse_pressed(58.0, 10.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value + said").unwrap(), "50i");
+    assert_eq!(pixel(&mut page, 58, 10), [0, 117, 255, 255]);
+    // It goes on outside of the slider, up to its end.
+    page.mouse_moved(83.0, 60.0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "75");
+    page.mouse_moved(190.0, 60.0, NONE);
+    page.mouse_released(190.0, 60.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value + said").unwrap(), "100i,i,i,c");
+    page.mouse_moved(20.0, 10.0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "100");
+    // Its handle stays below the mouse where it was taken.
+    page.mouse_pressed(104.0, 10.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "100");
+    page.mouse_moved(94.0, 10.0, NONE);
+    page.mouse_released(94.0, 10.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "90");
+}
+
+#[test]
+fn sliders_follow_keys() {
+    let mut page =
+        page("<input type=range id=r min=10 max=30 step=5 value=20><input type=range id=any step=any>");
+    page.evaluate("r.focus()").unwrap();
+    for (key, value) in
+        [("ArrowRight", "25"), ("ArrowUp", "30"), ("ArrowUp", "30"), ("Home", "10"), ("End", "30")]
+    {
+        press(&mut page, key);
+        assert_eq!(page.evaluate("r.value").unwrap(), value, "after {key}");
+    }
+    assert_eq!(page.evaluate("said.join('')").unwrap(), "icicicic");
+    page.evaluate("any.focus()").unwrap();
+    press(&mut page, "ArrowLeft");
+    press(&mut page, "PageUp");
+    assert_eq!(page.evaluate("any.value").unwrap(), "59");
+}
+
+#[test]
+fn numbers_are_counted_with_keys() {
+    let mut page = page("<input type=number id=n max=3 value=1><input id=t value=1>");
+    page.evaluate("n.focus()").unwrap();
+    press(&mut page, "ArrowUp");
+    press(&mut page, "ArrowUp");
+    press(&mut page, "ArrowUp");
+    assert_eq!(page.evaluate("n.value + said").unwrap(), "3i,c,i,c");
+    press(&mut page, "ArrowDown");
+    page.evaluate("t.focus()").unwrap();
+    press(&mut page, "ArrowUp");
+    assert_eq!(page.evaluate("n.value + t.value + said.length").unwrap(), "216");
+}
+
+#[test]
+fn gauges_and_colors_are_drawn() {
+    let mut page = page(
+        "<style>*{display:block!important}head *{display:none!important}</style>\
+         <progress style='width:100px;height:20px' max=4 value=1>no</progress>\
+         <meter style='width:100px;height:20px' low=.3 high=.7 optimum=1 value=.2>no</meter>\
+         <input type=color value=#ff8000 style='width:100px;height:20px'>",
+    );
+    assert_eq!(pixel(&mut page, 15, 10), [0, 117, 255, 255]);
+    assert_eq!(pixel(&mut page, 50, 10), [222, 222, 222, 255]);
+    assert_eq!(pixel(&mut page, 10, 30), [216, 59, 1, 255]);
+    assert_eq!(pixel(&mut page, 50, 50), [255, 128, 0, 255]);
+}
+
+#[test]
+fn lists_show_as_many_options_as_they_say() {
+    let mut page = page(
+        "<style>select{font-size:10px;line-height:10px}</style>\
+         <select id=s size=2><option>Ann<option>Bob<option disabled>Bea<option>Ben<option>Cy</select>\
+         <select id=m multiple><option>a</select><select id=d><option>a<option selected>b</select>",
+    );
+    assert_eq!(page.evaluate("[s, m].map(e => e.offsetHeight) + ''").unwrap(), "22,42");
+    page.evaluate("s.focus()").unwrap();
+    let mut chosen = |key: &str| {
+        press(&mut page, key);
+        page.evaluate("document.activeElement.value + (s.scrollTop > 0)").unwrap()
+    };
+    assert_eq!(chosen("b"), "Bobfalse");
+    assert_eq!(chosen("b"), "Bentrue");
+    assert_eq!(chosen("End"), "Cytrue");
+    assert_eq!(chosen("Home"), "Annfalse");
+    assert_eq!(page.evaluate("said.length").unwrap(), "8");
+    // Nothing changes at the end.
+    press(&mut page, "ArrowUp");
+    assert_eq!(page.evaluate("said.length").unwrap(), "8");
+}
+
+#[test]
+fn buttons_for_files_can_be_styled() {
+    let mut page = page(
+        "<style>::file-selector-button{width:50px;height:20px;background:red;border:0;border-radius:0;font-size:1px}</style>\
+         <input type=file style='display:block'>",
+    );
+    assert_eq!(pixel(&mut page, 2, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 48, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 52, 10), [255; 4]);
+}
+
+#[test]
+fn sliders_grow_with_zoom() {
+    let mut page = page("<input id=r type=range style='display:block;width:116px;zoom:2'>");
+    // The handle is 32 pixels long now, so its middle can be from 16 to 216.
+    page.mouse_pressed(116.0, 16.0, 0, NONE);
+    page.mouse_released(116.0, 16.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "50");
+    page.mouse_pressed(166.0, 16.0, 0, NONE);
+    page.mouse_released(166.0, 16.0, 0, NONE);
+    assert_eq!(page.evaluate("r.value").unwrap(), "75");
+}

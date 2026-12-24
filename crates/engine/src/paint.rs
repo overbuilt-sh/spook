@@ -14,6 +14,7 @@ use crate::images::Image;
 use crate::scroll::Tree;
 use crate::selecting::{Mark, SELECTION, Selected};
 use crate::shapes;
+use crate::widgets;
 use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
@@ -984,10 +985,8 @@ impl<'a> Painter<'a, '_> {
                 self.list.items.push(DisplayItem::Rect { rect, radii, color });
             }
         }
-        if fragment.style.appearance {
-            self.use_link(around.flow);
-            controls::draw(self.document, node, rect, &fragment.style, &mut self.list.items);
-        }
+        self.use_link(around.flow);
+        widgets::draw(self.document, node, fragment, rect, &mut self.list.items);
     }
 
     /// Paints a box itself, without its children.

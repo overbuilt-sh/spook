@@ -269,6 +269,7 @@ pub struct Parts {
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
+    pub file_button: Option<Rc<ComputedStyle>>,
 }
 
 /// A line around a box that takes up no space.
@@ -606,8 +607,9 @@ impl ComputedStyle {
     pub fn takes_same_room(&self, other: &Self) -> bool {
         let parts = |style: &Self| {
             let of = |parts: &Parts| {
-                let Parts { before, after, marker, first_letter, placeholder, backdrop } = parts.clone();
-                [before, after, marker, first_letter, placeholder, backdrop]
+                let Parts { before, after, marker, first_letter, placeholder, backdrop, file_button } =
+                    parts.clone();
+                [before, after, marker, first_letter, placeholder, backdrop, file_button]
             };
             style.parts.as_deref().map(of).unwrap_or_default()
         };

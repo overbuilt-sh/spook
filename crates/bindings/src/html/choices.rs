@@ -9,6 +9,7 @@ use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::Vm;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// An entry in the list of a `<select>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,8 +119,47 @@ pub fn press(cx: &mut Cx, select: NodeId, target: NodeId, adds: bool) {
     }
 }
 
+/// Chooses the next option that starts with what the user types. Returns whether
+/// the letter is for that.
+pub fn find(cx: &mut Cx, select: NodeId, letter: &str) -> bool {
+    /// Letters that come later start another word.
+    const PAUSE: Duration = Duration::from_millis(1000);
+    let searched = {
+        let mut searched = cx.world.input.searched.borrow_mut();
+        let known = searched.take().filter(|(at, node, _)| *node == select && at.elapsed() < PAUSE);
+        let mut text = known.map(|(.., text)| text).unwrap_or_default();
+        // A space on its own opens the list.
+        if text.is_empty() && letter == " " {
+            return false;
+        }
+        text.push_str(&letter.to_lowercase());
+        *searched = Some((Instant::now(), select, text.clone()));
+        text
+    };
+    let found = {
+        let document = cx.world.document.borrow();
+        let options: Vec<NodeId> =
+            document.options(select).into_iter().filter(|n| !document.is_disabled(*n)).collect();
+        let current = document.selected_options(select).first().copied();
+        let at = current.and_then(|current| options.iter().position(|n| *n == current));
+        // The same letter again goes on to the next one.
+        let mut letters = searched.chars();
+        let first = letters.next().unwrap_or_default();
+        let is_same = letters.all(|c| c == first);
+        let wanted = if is_same { first.to_string() } else { searched };
+        let from = at.map_or(0, |at| at + usize::from(is_same));
+        let mut around = (0..options.len()).map(|step| options[(from + step) % options.len()]);
+        around.find(|n| label(&document, *n).to_lowercase().starts_with(&wanted))
+    };
+    if let Some(option) = found {
+        choose(cx, select, option, false);
+        cx.view_of(option).reveal(option);
+    }
+    true
+}
+
 /// `adds` leaves the others as they are, if there can be several.
-fn choose(cx: &mut Cx, select: NodeId, option: NodeId, adds: bool) {
+pub fn choose(cx: &mut Cx, select: NodeId, option: NodeId, adds: bool) {
     let (old, options, is_multiple) = {
         let document = cx.world.document.borrow();
         let is_multiple = document.element(select).is_some_and(|e| e.attr("multiple").is_some());
