@@ -377,7 +377,7 @@ fn text_outline(cx: &mut Cx) -> JsResult<Option<Outline>> {
     let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
     let settings = context.settings.borrow();
     let font = settings.font.font();
-    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.metrics(&font));
+    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.exact_metrics(&font));
     let width = f64::from(shaped.width);
     let squeeze = limit.map_or(1.0, |limit| (limit / width).min(1.0));
     let x = at[0] - shift(&settings, width * squeeze);
@@ -411,7 +411,7 @@ fn measure_text(cx: &mut Cx) -> JsResult {
     let (context, fonts) = (cx.state::<Context>()?, cx.view().fonts());
     let settings = context.settings.borrow().clone();
     let font = settings.font.font();
-    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.metrics(&font));
+    let (shaped, metrics) = (fonts.shape(&font, &text), fonts.exact_metrics(&font));
     let (width, size) = (f64::from(shaped.width), f64::from(font.size));
     let (ascent, descent) = (f64::from(metrics.ascent), f64::from(metrics.descent));
     // How far ink reaches to the left, right, up and down.

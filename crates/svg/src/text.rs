@@ -639,7 +639,7 @@ impl Reader<'_, '_> {
         cells.resize(letters.len(), none);
         let new = |letters: Range<usize>, cells: Vec<Cell>, shaped: Arc<ShapedText>| Piece {
             node: source.node,
-            metrics: fonts.metrics(&font),
+            metrics: fonts.exact_metrics(&font),
             style: style.clone(),
             width: shaped.width,
             shaped,

@@ -529,6 +529,23 @@ fn sink(face: Option<&Face>, size: f32) -> f32 {
 /// The metrics from the baseline that lines are aligned at, which is in the
 /// middle of vertical ones.
 fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
+    let exact = exact_metrics(face, request);
+    let mut metrics = metrics(face, request.size);
+    // As other browsers do, so that lines start at whole pixels. Tiny text
+    // would change too much.
+    if metrics.ascent >= 3.0 && metrics.ascent + metrics.descent >= 2.0 {
+        for length in [&mut metrics.ascent, &mut metrics.descent, &mut metrics.line_gap] {
+            *length = length.round();
+        }
+    }
+    if request.vertical.is_some() {
+        metrics.ascent = (metrics.ascent + metrics.descent) / 2.0;
+        metrics.descent = metrics.ascent;
+    }
+    FontMetrics { sunk: exact.sunk, underline: exact.underline, ..metrics }
+}
+
+fn exact_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
     let mut metrics = metrics(face, request.size);
     if request.vertical.is_some() {
         metrics.sunk = (metrics.ascent - metrics.descent) / 2.0;
@@ -824,6 +841,28 @@ impl Fonts {
         cache.clustered.insert(key, new.clone());
         new
     }
+
+    fn measured(
+        &self,
+        request: &FontRequest,
+        measure: fn(&Face, &FontRequest) -> FontMetrics,
+    ) -> FontMetrics {
+        let mut cache = self.cache.borrow_mut();
+        let selection = cache.selection(self.database, request);
+        let Some(face) = cache.primary(selection).and_then(|face| cache.get(face)) else {
+            let size = request.size;
+            return FontMetrics {
+                ascent: size * 0.8,
+                descent: size * 0.2,
+                line_gap: 0.0,
+                x_height: size / 2.0,
+                cap_height: size * 0.8,
+                underline: [size * 0.1, size / 16.0],
+                sunk: 0.0,
+            };
+        };
+        measure(face, request)
+    }
 }
 
 impl TextShaper for Fonts {
@@ -850,25 +889,15 @@ impl TextShaper for Fonts {
     }
 
     fn metrics(&self, request: &FontRequest) -> FontMetrics {
-        let mut cache = self.cache.borrow_mut();
-        let selection = cache.selection(self.database, request);
-        let Some(face) = cache.primary(selection).and_then(|face| cache.get(face)) else {
-            let size = request.size;
-            return FontMetrics {
-                ascent: size * 0.8,
-                descent: size * 0.2,
-                line_gap: 0.0,
-                x_height: size / 2.0,
-                cap_height: size * 0.8,
-                underline: [size * 0.1, size / 16.0],
-                sunk: 0.0,
-            };
-        };
-        placed_metrics(face, request)
+        self.measured(request, placed_metrics)
+    }
+
+    fn exact_metrics(&self, request: &FontRequest) -> FontMetrics {
+        self.measured(request, exact_metrics)
     }
 
     fn baselines(&self, request: &FontRequest) -> Baselines {
-        let metrics = self.metrics(request);
+        let metrics = self.exact_metrics(request);
         let mut lines = Baselines::new(&metrics);
         let mut cache = self.cache.borrow_mut();
         let selection = cache.selection(self.database, request);

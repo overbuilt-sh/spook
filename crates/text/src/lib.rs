@@ -95,7 +95,12 @@ pub struct Cluster {
 pub type Clustered = (Arc<ShapedText>, Vec<Cluster>);
 
 pub trait TextShaper {
+    /// Those that lines are made with, in whole pixels where fonts are real.
     fn metrics(&self, font: &FontRequest) -> FontMetrics;
+    /// Those of text that is drawn larger or smaller afterwards.
+    fn exact_metrics(&self, font: &FontRequest) -> FontMetrics {
+        self.metrics(font)
+    }
     fn baselines(&self, font: &FontRequest) -> Baselines {
         Baselines::new(&self.metrics(font))
     }
