@@ -1306,6 +1306,21 @@ fn sticky_boxes_scroll_to_where_they_belong() {
 }
 
 #[test]
+fn elements_come_into_view_if_needed() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0; height: 5000px } p { position: absolute; margin: 0; height: 20px }</style>
+        <p id=a style='top: 1000px'></p><p id=b style='top: 1095px'></p>",
+        None,
+    );
+    let script = "const log = []; for (const [node, center] of [[a], [a], [b], [a, false], [b, false]]) {
+        node.scrollIntoViewIfNeeded(center); log.push(scrollY); } log.join()";
+    // To the middle if it is out of sight, or else as far as it takes.
+    assert_eq!(page.evaluate(script).unwrap(), "910,910,915,915,915");
+    assert_eq!(page.evaluate("scrollTo(0, 0); a.scrollIntoViewIfNeeded(false); scrollY").unwrap(), "820");
+}
+
+#[test]
 fn round_corners_let_the_mouse_through() {
     let mut page = Page::new(200.0, 200.0);
     let css =

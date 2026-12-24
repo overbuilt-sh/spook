@@ -1966,14 +1966,18 @@ impl View {
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + padding[axis][0], from + length - padding[axis][1]);
-                let by = match place[axis] {
+                let place = match place[axis] {
+                    Alignment::CenterIfHidden if end <= from || start >= to => Alignment::Center,
+                    place => place,
+                };
+                let by = match place {
                     Alignment::Start => start - from,
                     Alignment::End => end - to,
                     Alignment::Center => (start + end - from - to) / 2.0,
                     // Something larger than the space is fine where it covers all of it.
-                    Alignment::Nearest if (start >= from) == (end <= to) => 0.0,
-                    Alignment::Nearest if (start < from) == (end - start <= to - from) => start - from,
-                    Alignment::Nearest => end - to,
+                    _ if (start >= from) == (end <= to) => 0.0,
+                    _ if (start < from) == (end - start <= to - from) => start - from,
+                    _ => end - to,
                 };
                 by as f32
             };

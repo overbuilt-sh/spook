@@ -342,6 +342,8 @@ pub enum Alignment {
     End,
     /// Where it is, if all of it can be seen there.
     Nearest,
+    /// The same, but in the middle if nothing of it can be seen.
+    CenterIfHidden,
 }
 
 /// Whether scrolling takes a moment.
