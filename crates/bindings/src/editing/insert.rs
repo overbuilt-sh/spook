@@ -64,6 +64,17 @@ impl Editor<'_, '_> {
             let link = self.link_around(start.0);
             stays = link.is_some() && link == self.link_around(end.0);
             self.delete_selection(KEEPING);
+            // A link that lost all it had to something longer is over.
+            if !stays
+                && let Some(link) = link.filter(|link| self.is_editable(*link))
+                && !self.tree().descendants(link).any(|node| self.is_text(node) && self.length(node) != 0)
+            {
+                let (at, _) = self.ends();
+                self.unwrap(link);
+                if at.0 != link {
+                    self.place(at, at);
+                }
+            }
         }
         if self.is_typed && !stays {
             self.leave_link();
@@ -154,6 +165,17 @@ impl Editor<'_, '_> {
                 && self.starts_line(*next)
         });
         if self.is_text(node) {
+            // So does one in the text itself.
+            let text = self.text(node);
+            let (before, after) = text.split_at(text::byte(&text, offset));
+            let is_spare = after == "\n"
+                && (before.is_empty() || before.ends_with('\n'))
+                && self.keeps_lines(node)
+                && self.precedes_line_break(node)
+                && self.starts_line(node);
+            if is_spare {
+                self.replace_text(node, offset, offset + 1, "");
+            }
             self.replace_text(node, offset, offset, part);
             self.place((node, offset), (node, offset + text::length(part)));
         } else {
@@ -249,10 +271,33 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#the-insertparagraph-command>
     pub fn insert_paragraph(&mut self) {
-        self.delete_selection(PLAIN);
+        // Two empty lines look like the one that was there.
+        let how = if self.is_line_selected() { KEEPING } else { PLAIN };
+        self.delete_selection(how);
         let looks = self.record_overrides();
         self.break_paragraph();
         self.restore_overrides(&looks);
+    }
+
+    /// Whether all that shows in a paragraph is selected, and nothing else.
+    fn is_line_selected(&self) -> bool {
+        let (start, end) = self.ends();
+        let block = self.block_of(start.0).filter(|block| self.block_of(end.0) == Some(*block));
+        let Some(block) = block.filter(|block| start != end && self.is_line_container(*block)) else {
+            return false;
+        };
+        let inside = self.contained(start, end);
+        let is_selected = |node: NodeId| {
+            inside.contains(&node)
+                || self.is_text(node)
+                    && (start.0 != node || start.1 == 0)
+                    && (end.0 != node || end.1 == self.length(node))
+                    && (start.0 == node || end.0 == node)
+        };
+        let nodes: Vec<NodeId> = self.tree().descendants(block).collect();
+        nodes.into_iter().all(|node| {
+            node == block || self.first(node).is_some() || !self.is_visible(node) || is_selected(node)
+        })
     }
 
     fn break_paragraph(&mut self) {
@@ -519,7 +564,11 @@ impl Editor<'_, '_> {
                 self.append(line_break, inner);
             }
         }
-        let inner = if self.shows_nothing_but_break(new) { self.first_inside(new) } else { new };
+        // Where a link starts is not in it.
+        let mut inner = self.first_inside(new);
+        if !self.shows_nothing_but_break(new) && self.link_around(inner).is_some() {
+            inner = new;
+        }
         self.place((inner, 0), (inner, 0));
     }
 
@@ -653,7 +702,7 @@ impl Editor<'_, '_> {
         if address.is_empty() {
             return false;
         }
-        self.delete_selection(KEEPING);
+        self.delete_selection(PLAIN);
         if !self.can_insert() {
             return true;
         }

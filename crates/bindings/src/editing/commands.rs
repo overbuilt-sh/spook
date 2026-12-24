@@ -157,9 +157,7 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
         _ if command.is_general() => true,
         _ => {
             let Some(host) = host_around(cx, document) else { return false };
-            let tree = cx.world.document.borrow();
-            let value = tree.element(host).and_then(|element| element.attr("contenteditable"));
-            command.is_plain() || !value.is_some_and(|value| value.eq_ignore_ascii_case("plaintext-only"))
+            command.is_plain() || !super::nodes::takes_only_text(&cx.world.document.borrow(), host)
         }
     }
 }

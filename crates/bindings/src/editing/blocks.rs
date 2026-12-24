@@ -299,7 +299,42 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#selection's-list-state>
     pub fn list_state(&self) -> ListState {
-        let nodes = self.list_nodes();
+        self.state_of(&self.with_lists(self.list_nodes()))
+    }
+
+    /// Whether the selection starts right in an item that has lists, and does not
+    /// go beyond it.
+    fn is_in_item_with_lists(&self) -> bool {
+        let (start, end) = self.ends();
+        let around = self.inclusive_ancestors(start.0).into_iter();
+        let item = around.take_while(|outer| !self.is(*outer, LISTS)).find(|outer| self.is(*outer, &["li"]));
+        item.is_some_and(|item| {
+            self.is_in_list(item)
+                && self.tree().is_inclusive_descendant(end.0, item)
+                && self.children(item).into_iter().any(|child| self.is(child, LISTS))
+        })
+    }
+
+    /// The items instead of their lines, if those have lists beside them.
+    fn with_lists(&self, nodes: Vec<NodeId>) -> Vec<NodeId> {
+        let mut found: Vec<NodeId> = Vec::new();
+        for node in nodes {
+            let item = self.parent(node).filter(|item| {
+                self.is(*item, &["li"])
+                    && self.is_in_list(*item)
+                    && self.is_editable(*item)
+                    && self.is_inline(node)
+                    && self.children(*item).into_iter().any(|child| self.is(child, LISTS))
+            });
+            let node = item.unwrap_or(node);
+            if !found.contains(&node) {
+                found.push(node);
+            }
+        }
+        found
+    }
+
+    fn state_of(&self, nodes: &[NodeId]) -> ListState {
         if nodes.is_empty() {
             return ListState::None;
         }
@@ -329,9 +364,11 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#toggle-lists>
     pub fn toggle_list(&mut self, name: &'static str) {
-        let is_on = self.list_state() == ListState::All(name);
+        let is_on = self.state_of(&self.list_nodes()) == ListState::All(name);
         let other = if name == "ol" { "ul" } else { "ol" };
-        let nested = self.normalize_items();
+        // An item that becomes one of another kind keeps the lists in it.
+        let stays = !is_on && self.is_in_item_with_lists();
+        let nested = if stays { Vec::new() } else { self.normalize_items() };
         let (start, end) = self.extended();
         if !is_on {
             let lists = self.contained(start, end).into_iter();
@@ -364,6 +401,9 @@ impl Editor<'_, '_> {
             return self.nest_items(&nested);
         }
         nodes.retain(|node| !self.is(*node, LISTS) || self.is_in_list(*node));
+        if stays {
+            nodes = self.with_lists(nodes);
+        }
         while !nodes.is_empty() {
             let items = self.take_items(&mut nodes);
             self.make_list(&items, name, other);

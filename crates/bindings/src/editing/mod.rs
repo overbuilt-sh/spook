@@ -124,8 +124,7 @@ impl<'a, 'b> Editor<'a, 'b> {
 
     /// Whether the caret is where only text can go.
     fn is_plain_text(&self, node: NodeId) -> bool {
-        let host = self.host_of(node).and_then(|host| self.attribute(host, "contenteditable"));
-        host.is_some_and(|value| value.eq_ignore_ascii_case("plaintext-only"))
+        nodes::takes_only_text(&self.tree(), node)
     }
 
     /// The name of the elements that new lines are in.
