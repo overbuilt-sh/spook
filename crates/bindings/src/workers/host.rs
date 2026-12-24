@@ -6,6 +6,7 @@ use crate::embedder::{
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::post::Post;
 use crate::region::Region;
+use crate::service_workers::ServiceWorkers;
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
 use spook_net::{Cookies, Place};
@@ -28,6 +29,9 @@ pub struct Host {
     region: Region,
     place: Place,
     stores: Arc<Stores>,
+    services: Arc<ServiceWorkers>,
+    /// The number of the service worker that this is for, if it is for one.
+    service: Option<u64>,
     fonts: OnceCell<Rc<spook_text::Fonts>>,
     /// Whether the parent knows that something was drawn, and did not look yet.
     has_drawn: Arc<AtomicBool>,
@@ -41,6 +45,8 @@ impl Host {
         region: Region,
         place: Place,
         stores: Arc<Stores>,
+        services: Arc<ServiceWorkers>,
+        service: Option<u64>,
     ) -> Self {
         Self {
             loader,
@@ -49,6 +55,8 @@ impl Host {
             region,
             place,
             stores,
+            services,
+            service,
             fonts: OnceCell::new(),
             has_drawn: Arc::default(),
         }
@@ -58,6 +66,9 @@ impl Host {
 /// Nothing is shown, so there are no sizes and no style.
 impl Embedder for Host {
     fn console(&self, level: &str, message: &str) {
+        if let Some(worker) = self.service {
+            return self.services.console(worker, level, message);
+        }
         let (level, message) = (level.to_owned(), message.to_owned());
         self.parent.send(move |world, _| world.embedder.console(&level, &message));
     }
@@ -202,6 +213,10 @@ impl Embedder for Host {
 
     fn stores(&self) -> Arc<Stores> {
         self.stores.clone()
+    }
+
+    fn service_workers(&self) -> Arc<ServiceWorkers> {
+        self.services.clone()
     }
 
     fn local_storage(&self, _: &str) -> Rc<StorageArea> {

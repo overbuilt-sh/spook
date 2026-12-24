@@ -141,6 +141,7 @@ pub fn close(cx: &mut Cx) -> JsResult {
         && !Rc::ptr_eq(&navigable, &cx.world.main())
         && navigable::may_navigate(&cx.window(), &navigable)
     {
+        navigable.is_closing.set(true);
         // The running script may be its own.
         cx.world.clone().queue_for(None, Vec::new(), move |cx, _| navigable::close(cx, &navigable));
     }

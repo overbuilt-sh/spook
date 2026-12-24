@@ -9,6 +9,7 @@ use crate::html::messaging::{self, End, Port};
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
+use crate::service_workers::{self, Made, Service};
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface, world_of};
 use crate::window::{self, SHARED};
@@ -45,6 +46,8 @@ pub struct Inside {
     is_ready: Cell<bool>,
     /// Who wants to connect once it did.
     early: RefCell<Vec<End>>,
+    /// Set if this is a service worker.
+    pub service: Option<Service>,
     /// Whether it wants to end.
     pub is_closing: Cell<bool>,
 }
@@ -77,10 +80,19 @@ pub fn run(mut plan: Plan) {
     let _ending = Ending { post: post.clone(), parent: parent.clone(), commons: plan.commons.clone() };
     let ends = [post.clone(), parent.clone()];
     let (region, place, stores) = (plan.region.clone(), plan.place.clone(), plan.stores.clone());
-    let host = Rc::new(Host::new(plan.loader.clone(), ends, region, place, stores));
-    let scope = if plan.is_shared { "SharedWorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
+    let service = plan.service.as_ref().map(|service| service.ending().1);
+    let is_service = service.is_some();
+    let services = plan.services.clone();
+    let host = Host::new(plan.loader.clone(), ends, region, place, stores, services, service);
+    let scope = if is_service {
+        "ServiceWorkerGlobalScope"
+    } else if plan.is_shared {
+        "SharedWorkerGlobalScope"
+    } else {
+        "DedicatedWorkerGlobalScope"
+    };
     let commons = plan.commons.clone();
-    let (mut vm, world) = World::for_worker(host, plan.limits, scope, post.clone(), commons);
+    let (mut vm, world) = World::for_worker(Rc::new(host), plan.limits, scope, post.clone(), commons);
     let source = plan.source.take();
     let is_module = source.is_none();
     let address = plan.url.to_string();
@@ -88,6 +100,11 @@ pub fn run(mut plan: Plan) {
     world.task(&mut vm, |cx| begin(cx, source, &address));
     let mut frame = Instant::now();
     while !post.is_stopped() && !world.is_closing() {
+        // Service workers end if nobody needs them.
+        let left = if is_service { service_workers::left(&world) } else { None };
+        if is_service && left.is_none() {
+            break;
+        }
         let mut next = world.run(&mut vm, TURN);
         if world.wants_frame() {
             let left = (frame + FRAME).saturating_duration_since(Instant::now());
@@ -107,8 +124,9 @@ pub fn run(mut plan: Plan) {
                 if post.rest(rest) && rest != Rest::Never {
                     // It may have waited for this to have nothing to do.
                     parent.call();
+                    service_workers::rested(&world);
                 }
-                post.wait(next);
+                post.wait(next.into_iter().chain(left).min());
             }
         }
     }
@@ -141,6 +159,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             has_asked: Cell::new(false),
             is_ready: Cell::new(false),
             early: RefCell::default(),
+            service: plan.service.map(Made::settle),
             is_closing: Cell::new(false),
         });
         window::hide_memory(&mut cx);
@@ -151,7 +170,8 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
 fn begin(cx: &mut Cx, source: Option<String>, address: &str) {
     if let Some(source) = source {
         let result = cx.vm.run_script(&source, address);
-        if result.is_err() && !cx.vm.is_script(&source) {
+        let is_strict = is_first(cx);
+        if result.is_err() && (is_strict || !cx.vm.is_script(&source)) {
             return fail(cx);
         }
         cx.check(result);
@@ -171,11 +191,13 @@ fn begin(cx: &mut Cx, source: Option<String>, address: &str) {
         let mut cx = Cx::new(vm, &world);
         match result {
             // It, or something that it imports, is not there or not a script.
-            Err(_) if !cx.vm.has_module_run(&name) => fail(&cx),
+            Err(_) if is_first(&cx) || !cx.vm.has_module_run(&name) => fail(&mut cx),
             Err(error) => {
                 cx.report(error);
                 ready(&mut cx);
             }
+            // There may never be an end to waiting.
+            Ok(_) if is_first(&cx) && cx.vm.has_waited_for_modules() => fail(&mut cx),
             Ok(_) => ready(&mut cx),
         }
         Ok(Value::Undefined)
@@ -183,11 +205,18 @@ fn begin(cx: &mut Cx, source: Option<String>, address: &str) {
     cx.vm.set_handled(done);
 }
 
+/// Whether a service worker is not kept if its script fails, as it never ran.
+fn is_first(cx: &Cx) -> bool {
+    let service = cx.world.inside().and_then(|inside| inside.service.as_ref());
+    service.is_some_and(|service| service.is_first)
+}
+
 /// Now messages may come.
 fn ready(cx: &mut Cx) {
     let world = cx.world.clone();
     let Some(inside) = world.inside() else { return };
     inside.is_ready.set(true);
+    service_workers::ready(cx, true);
     if let Some(port) = &inside.port {
         port.start(cx);
     }
@@ -197,8 +226,10 @@ fn ready(cx: &mut Cx) {
 }
 
 /// Lets the parent know that there is nothing to run.
-fn fail(cx: &Cx) {
-    let Some(inside) = cx.world.inside() else { return };
+fn fail(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let Some(inside) = world.inside() else { return };
+    service_workers::ready(cx, false);
     let post = cx.world.post.clone();
     inside.parent.send(move |world, vm| world.task(vm, |cx| super::fail(cx, &post)));
     inside.is_closing.set(true);
@@ -252,10 +283,16 @@ fn import_scripts(cx: &mut Cx) -> JsResult {
     let client = world.info(document).client();
     for url in addresses {
         let failed = format!("Cannot load the script {url}");
-        let mut request = Request::get(url, client.clone());
+        let mut request = Request::get(url.clone(), client.clone());
         request.destination = Destination::Script;
         request.cause = policy::cause(cx, None);
-        let Some((url, source)) = read(cx.request_now(request, None), true) else {
+        let is_service = world.inside().is_some_and(|inside| inside.service.is_some());
+        let found = if is_service {
+            service_workers::import(cx, &url, request)
+        } else {
+            read(cx.request_now(request, None), true)
+        };
+        let Some((url, source)) = found else {
             return cx.throw("NetworkError", &failed);
         };
         let is_own = url.scheme() == "data" || url.origin() == cx.window().origin;

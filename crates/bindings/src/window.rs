@@ -5,6 +5,7 @@ use crate::dom::document::body;
 use crate::dom::{events, range};
 use crate::embedder::{Dialog, Embedder, Policies, Request, State};
 use crate::fetch;
+use crate::fetch::blob::Owner;
 use crate::html::canvas;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
@@ -20,6 +21,7 @@ use crate::html::{
 };
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
+use crate::service_workers::{self, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
 use crate::world::World;
@@ -74,6 +76,7 @@ pub struct Window {
     pub types: Types,
     pub close_watchers: Manager,
     pub user: User,
+    pub services: Services,
     /// Prototypes of iterators by interface, and others that are made once.
     pub iterators: RefCell<HashMap<u16, ObjectId>>,
     /// What it got for windows of other origins: whose, its name and value.
@@ -104,6 +107,11 @@ impl Window {
         self.view.place().storage_key(&self.origin)
     }
 
+    /// Who the addresses of blobs belong to that scripts here make.
+    pub fn owner(&self) -> Owner {
+        (self.origin.clone(), self.storage_key())
+    }
+
     /// Says where a request comes from, which decides about cookies.
     pub fn sign(&self, request: &mut Request) {
         // Navigations are about where they lead.
@@ -123,6 +131,7 @@ impl Window {
         self.reports.trace(tracer);
         self.timeline.trace(tracer);
         self.types.trace(tracer);
+        self.services.trace(tracer);
         self.iterators.borrow().values().for_each(|o| tracer.object(*o));
         self.elsewhere.borrow().iter().for_each(|(.., v)| tracer.value(*v));
         let world = &self.platform.world;
@@ -292,8 +301,8 @@ pub fn open_for_worker(
     let navigable = Navigable::new(cx.vm, None, None, None, name);
     world.navigables.borrow_mut().push(navigable.clone());
     let info = world.info(document);
-    *info.url.borrow_mut() = url.clone();
-    *info.creator.borrow_mut() = Some(client);
+    *info.url.borrow_mut() = url;
+    *info.creator.borrow_mut() = Some(client.clone());
     *info.policies.borrow_mut() = policies;
     info.realm.set(Some(cx.vm.current_realm()));
     info.ready.set(ReadyState::Complete);
@@ -307,7 +316,7 @@ pub fn open_for_worker(
         sandbox,
         is_secure,
         is_isolated,
-        address: url,
+        address: client,
     };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
@@ -383,7 +392,7 @@ pub fn create(
     if !is_secure {
         info.policies().trust_all();
     }
-    view.use_blobs(world.blob_loader(who.clone()));
+    view.use_blobs(world.blob_loader((who.clone(), view.place().storage_key(&who))));
     let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, is_isolated, address };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
@@ -448,6 +457,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         close_watchers: Manager::default(),
         types: Types::default(),
         user: User::default(),
+        services: Services::default(),
         prototypes,
         constructors,
         platform: Rc::new(platform),
@@ -473,6 +483,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
     vm.set_code_guard(policy::guard_code);
     console::install(vm, world);
     css::install(vm);
+    service_workers::enter(world, &window);
     window
 }
 
@@ -756,7 +767,7 @@ pub const WINDOW: Interface = interface("Window")
         Member::Secure(&crate::html::cookies::STORE),
         Get("localStorage", |cx| storage::area(cx, false)),
         Get("sessionStorage", |cx| storage::area(cx, true)),
-        Get("closed", |cx| Ok(cx.window().navigable.is_closed.get().into())),
+        Get("closed", |cx| Ok(cx.window().navigable.is_gone().into())),
         Get("originAgentCluster", |_| Ok(Value::FALSE)),
         replaceable!("event", |cx| Ok(cx.window().event.get())),
         // Views

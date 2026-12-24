@@ -59,6 +59,8 @@ pub struct Limits {
     pub frames: usize,
     /// Whether `Atomics.wait` may block the thread.
     pub can_block: bool,
+    /// Whether scripts may call `import()`.
+    pub can_import: bool,
     /// Collect at every n-th opportunity, to find missing roots. 0 is off.
     pub stress_gc: u32,
 }
@@ -70,6 +72,7 @@ impl Default for Limits {
             native_stack_bytes: 1 << 20,
             frames: 10_000,
             can_block: false,
+            can_import: true,
             stress_gc: 0,
         }
     }

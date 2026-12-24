@@ -16,6 +16,7 @@ use crate::html::policy;
 use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
 use crate::region::Region;
+use crate::service_workers::{Made, ServiceWorkers, Setting};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::{self, Window};
@@ -54,6 +55,9 @@ struct Plan {
     is_isolated: bool,
     place: Place,
     stores: Arc<Stores>,
+    services: Arc<ServiceWorkers>,
+    /// Set if this is a service worker.
+    service: Option<Made>,
     /// The port to who started it, unless it is shared.
     end: Option<End>,
     post: Arc<Post>,
@@ -189,7 +193,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     });
     let is_own = match url.scheme() {
         "data" => true,
-        "blob" => world.commons.blobs.origin(&url).is_none_or(|origin| origin == window.origin),
+        "blob" => world.commons.shared.blobs.owner(&url).is_none_or(|owner| owner == window.owner()),
         _ => url.origin() == window.origin,
     };
     // What has no address of its own is opaque.
@@ -209,7 +213,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         origin,
         client,
         policies: {
-            let of_blob = world.commons.blobs.policies(&url);
+            let of_blob = world.commons.shared.blobs.policies(&url);
             let policies = of_blob.as_ref().unwrap_or(&creator_policies).inherit();
             policies.set_address(&url);
             Arc::new(policies)
@@ -220,6 +224,8 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         is_isolated: !is_shared && url.scheme() != "data" && window::is_isolated(cx),
         place: window.view.place(),
         stores: window.view.stores(),
+        services: window.view.service_workers(),
+        service: None,
         end,
         post: post.clone(),
         parent: world.post.clone(),
@@ -295,6 +301,58 @@ fn launch(cx: &mut Cx, plan: Plan) {
     }
 }
 
+/// Starts the thread of a service worker, which is a module if there is no
+/// `source`.
+pub fn launch_service(
+    url: Url,
+    source: Option<String>,
+    policies: Arc<Policies>,
+    setting: Setting,
+    service: Made,
+    post: Arc<Post>,
+) {
+    // It has no parent.
+    let parent = Post::new(None);
+    parent.stop();
+    let (all, id) = service.ending();
+    let plan = Plan {
+        is_shared: true,
+        source,
+        client: url.clone(),
+        creator: url.clone(),
+        url,
+        credentials: Credentials::SameOrigin,
+        name: String::new(),
+        origin: setting.origin,
+        creator_policies: policies.clone(),
+        policies,
+        is_secure: true,
+        is_isolated: false,
+        place: setting.place,
+        stores: setting.stores,
+        services: service.all(),
+        service: Some(service),
+        end: None,
+        post: post.clone(),
+        parent,
+        commons: setting.commons,
+        loader: setting.loader,
+        region: setting.region,
+        limits: Limits { can_block: false, can_import: false, ..setting.limits },
+    };
+    plan.commons.workers.fetch_add(1, Ordering::Relaxed);
+    // Whatever happens, there is no worker without a thread.
+    let end = move || all.ended(id, &post);
+    let run = move || {
+        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scope::run(plan)));
+        end();
+    };
+    let thread = std::thread::Builder::new().name("service worker".to_owned()).stack_size(STACK);
+    if let Err(error) = thread.spawn(run) {
+        eprintln!("could not start a service worker: {error}");
+    }
+}
+
 /// A worker's script could not be loaded.
 fn fail(cx: &mut Cx, post: &Arc<Post>) {
     for object in cx.world.end_worker(post) {
@@ -324,7 +382,7 @@ impl World {
 }
 
 pub const WORKER: Interface = interface("Worker")
-    .everywhere()
+    .lasting()
     .extends("EventTarget")
     .constructor(1, |cx| {
         let options = options(cx)?;

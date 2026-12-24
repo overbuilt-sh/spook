@@ -364,6 +364,31 @@ pub const MESSAGE_PORT: Interface = interface("MessagePort").everywhere().extend
     Handler("onclose"),
 ]);
 
+/// Copies the first argument for `postMessage(message, transfer)`.
+pub fn message(cx: &mut Cx) -> JsResult<Message> {
+    let moved = transfer_list(cx, 1)?;
+    pack(cx, cx.arg(0), &moved)
+}
+
+/// Reads a message, and lets `make` make the event for it from the name of the
+/// event, the data and the ports.
+pub fn open_message(
+    cx: &mut Cx,
+    message: Message,
+    make: impl FnOnce(&mut Cx, &str, Value, Value) -> Value,
+) -> Value {
+    let Message { stored, moved } = message;
+    let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
+    cx.hold(&moved);
+    let data = structured_clone::load_with(cx, &stored, &moved);
+    let ports = moved.into_iter().filter(|moved| cx.state_of::<Port>(*moved).is_some()).collect();
+    let (kind, data) = data.map_or(("messageerror", Value::Null), |data| ("message", data));
+    cx.hold(&[data]);
+    let ports = cx.vm.new_array(ports);
+    _ = cx.freeze(ports);
+    make(cx, kind, data, ports.into())
+}
+
 pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: &str, source: Value) {
     let Message { stored, moved } = message;
     let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();

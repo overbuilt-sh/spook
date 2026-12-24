@@ -5,6 +5,7 @@ use crate::html::files::FileRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::Tab;
 use crate::post::Post;
+use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_css::font::FontFace;
 use spook_dom::{Element, NodeId};
@@ -497,6 +498,9 @@ pub trait Embedder {
 
     /// What `indexedDB` and `caches` have, for all origins.
     fn stores(&self) -> Arc<Stores>;
+
+    /// The service workers of all pages.
+    fn service_workers(&self) -> Arc<ServiceWorkers>;
 
     /// What the page itself has as `sessionStorage`.
     fn session_storage(&self) -> Rc<SessionAreas>;

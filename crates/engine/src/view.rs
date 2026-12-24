@@ -20,7 +20,7 @@ use crate::web_fonts::WebFonts;
 use spook_bindings::{
     Alignment, BlobLoader, ChoiceRequest, Dialog, Embedder, FileRequest, FontState, Loader, Navigation,
     NewTab, Picture as PictureState, PictureSource, Post, Rect, Region, Request, Response, ScriptSheet,
-    SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
+    ServiceWorkers, SessionAreas, SharedSurface, Side, StorageArea, SvgLetter, Tab,
 };
 use spook_css::font::FontFace;
 use spook_css::scroll::Overscroll;
@@ -1480,10 +1480,10 @@ impl Embedder for View {
     }
 
     fn wake_after(&self, delay: Duration) {
+        // Until then, the page is not at rest.
+        self.wake_at(Instant::now() + delay);
         if delay.is_zero() {
             self.signal.wake();
-        } else {
-            self.wake_at(Instant::now() + delay);
         }
     }
 
@@ -1790,6 +1790,10 @@ impl Embedder for View {
 
     fn cookies(&self) -> Arc<Cookies> {
         self.session.cookies.clone()
+    }
+
+    fn service_workers(&self) -> Arc<ServiceWorkers> {
+        self.session.services.clone()
     }
 
     fn stores(&self) -> Arc<Stores> {

@@ -245,6 +245,11 @@ impl Vm {
         self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
     }
 
+    /// Whether any module here has an `await` outside of functions.
+    pub fn has_waited_for_modules(&self) -> bool {
+        self.modules.list.iter().any(|module| module.has_await)
+    }
+
     /// Whether the code of a module started to run.
     pub fn has_module_run(&self, address: &str) -> bool {
         let id = self.modules.by_address.get(&(self.realm, (address.to_owned(), None)));
@@ -680,6 +685,9 @@ impl Vm {
     pub(crate) fn import_call(&mut self, specifier: Value, options: Value, phase: Phase) -> JsResult {
         let referrer = self.frames.last().map_or_else(String::new, |f| f.code.source.name.clone());
         let result = self.to_js_string(specifier).and_then(|specifier| {
+            if !self.limits.can_import {
+                return self.throw_type("import() is not allowed here");
+            }
             let kind = self.import_attributes(options)?;
             Ok((specifier.to_string(), kind))
         });

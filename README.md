@@ -109,7 +109,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
 ## Not yet
 
 Smooth scrolling and scroll snapping, animations and transitions, audio and video,
-extensions, and a process for each site. Much of this is being built right now.
+pages that service workers answer, extensions, and a process for each site. Much of this is being built right now.
 
 ## Working on Spook
 

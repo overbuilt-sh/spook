@@ -155,7 +155,7 @@ fn read_now(cx: &mut Cx, form: Form) -> JsResult {
 }
 
 pub const FILE_READER_SYNC: Interface =
-    interface("FileReaderSync").in_workers().constructor(0, |cx| cx.construct(())).members(&[
+    interface("FileReaderSync").in_lasting_workers().constructor(0, |cx| cx.construct(())).members(&[
         Method("readAsArrayBuffer", 1, |cx| read_now(cx, Form::Buffer)),
         Method("readAsBinaryString", 1, |cx| read_now(cx, Form::Binary)),
         Method("readAsText", 1, |cx| {

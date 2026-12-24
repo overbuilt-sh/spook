@@ -2,6 +2,7 @@
 
 use super::messaging::deliver;
 use super::structured_clone::{self, Stored};
+use crate::fetch::blob::Owner;
 use crate::post::{Post, lock};
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -11,7 +12,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-type Name = (url::Origin, String);
+type Name = (Owner, String);
 
 /// The thread of an object, and its number there.
 type Address = (Arc<Post>, u64);
@@ -55,7 +56,7 @@ impl World {
         self.channels.borrow_mut().retain(|id, listening| {
             let is_over = is_over(*id, listening);
             if is_over {
-                self.commons.air.remove(&listening.name, *id, &self.post);
+                self.commons.shared.air.remove(&listening.name, *id, &self.post);
             }
             !is_over
         });
@@ -79,8 +80,8 @@ fn post(cx: &mut Cx) -> JsResult {
         return cx.throw("InvalidStateError", "The channel is closed");
     }
     let stored = Arc::new(structured_clone::store(cx, cx.arg(0), &[])?);
-    let listeners = lock(&cx.world.commons.air.0).get(&channel.name).cloned().unwrap_or_default();
-    let origin = channel.name.0.ascii_serialization();
+    let listeners = lock(&cx.world.commons.shared.air.0).get(&channel.name).cloned().unwrap_or_default();
+    let origin = channel.name.0.0.ascii_serialization();
     for (post, id) in listeners {
         let (stored, origin) = (stored.clone(), origin.clone());
         if !Arc::ptr_eq(&post, &cx.world.post) {
@@ -97,13 +98,13 @@ pub const BROADCAST_CHANNEL: Interface = interface("BroadcastChannel")
     .extends("EventTarget")
     .constructor(1, |cx| {
         let window = cx.window();
-        let name = (window.origin.clone(), cx.string(0)?);
+        let name = (window.owner(), cx.string(0)?);
         let id = cx.world.next_id();
         let object = cx.construct(Channel { name: name.clone(), id, is_closed: Cell::new(false) })?;
         if let Value::Object(object) = object {
             let listening = Listening { name: name.clone(), object, realm: window.realm };
             cx.world.channels.borrow_mut().insert(id, listening);
-            lock(&cx.world.commons.air.0).entry(name).or_default().push((cx.world.post.clone(), id));
+            lock(&cx.world.commons.shared.air.0).entry(name).or_default().push((cx.world.post.clone(), id));
         }
         Ok(object)
     })

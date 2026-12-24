@@ -4,12 +4,13 @@ use super::body::{decoded, text_of};
 use crate::embedder::{Policies, Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
+use crate::post::Post;
 use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::JsResult;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The data of a `Blob`, or of a `File` if it has a name.
 #[derive(Clone, Debug, Default)]
@@ -136,8 +137,13 @@ pub const FILE: Interface = interface("File")
 #[derive(Default)]
 pub struct Blobs(Mutex<HashMap<String, Entry>>);
 
+/// An origin and its storage key, as far as it has one.
+pub type Owner = (url::Origin, Option<String>);
+
 struct Entry {
-    origin: url::Origin,
+    owner: Owner,
+    /// The thread that made it. The address is good for as long as that is there.
+    post: Weak<Post>,
     /// What a document that is made of it is held to.
     policies: Arc<Policies>,
     blob: Blob,
@@ -148,20 +154,25 @@ impl Blobs {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frames of other origins share this, so the address must be hard to guess.
-    pub fn add(&self, origin: &url::Origin, policies: Policies, blob: Blob) -> Option<String> {
+    /// Pages of other origins share this, so the address must be hard to guess.
+    pub fn add(&self, post: &Arc<Post>, owner: Owner, policies: Policies, blob: Blob) -> Option<String> {
         let id = crate::crypto::random_uuid()?;
-        let address = format!("blob:{}/{id}", origin.ascii_serialization());
-        let entry = Entry { origin: origin.clone(), policies: Arc::new(policies), blob };
+        let address = format!("blob:{}/{id}", owner.0.ascii_serialization());
+        let entry = Entry { owner, post: Arc::downgrade(post), policies: Arc::new(policies), blob };
         self.known().insert(address.clone(), entry);
         Some(address)
     }
 
+    /// Forgets what a thread made.
+    pub fn close(&self, post: &Arc<Post>) {
+        self.known().retain(|_, entry| !std::ptr::eq(entry.post.as_ptr(), Arc::as_ptr(post)));
+    }
+
     /// Whose scripts made an address.
-    pub fn origin(&self, address: &url::Url) -> Option<url::Origin> {
+    pub fn owner(&self, address: &url::Url) -> Option<Owner> {
         let mut address = address.clone();
         address.set_fragment(None);
-        self.known().get(address.as_str()).map(|entry| entry.origin.clone())
+        self.known().get(address.as_str()).map(|entry| entry.owner.clone())
     }
 
     pub fn policies(&self, address: &url::Url) -> Option<Arc<Policies>> {
@@ -171,9 +182,9 @@ impl Blobs {
     }
 
     /// Only those who made an address may take it back.
-    pub fn remove(&self, address: &str, origin: &url::Origin) {
+    pub fn remove(&self, address: &str, owner: &Owner) {
         let mut known = self.known();
-        if known.get(address).is_some_and(|entry| entry.origin == *origin) {
+        if known.get(address).is_some_and(|entry| entry.owner == *owner) {
             known.remove(address);
         }
     }

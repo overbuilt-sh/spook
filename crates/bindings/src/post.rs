@@ -20,14 +20,25 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What all pages share. Storage keys keep the sites in there apart.
+#[derive(Clone, Default)]
+pub struct Shared {
+    pub blobs: Arc<Blobs>,
+    pub air: Arc<Air>,
+}
+
 /// What the page and all of its workers share.
-#[derive(Default)]
 pub struct Commons {
-    pub blobs: Blobs,
-    pub air: Air,
+    pub shared: Shared,
     pub pipes: Pipes,
     /// How many workers there are.
     pub workers: AtomicUsize,
+}
+
+impl Commons {
+    pub fn new(shared: Shared) -> Arc<Self> {
+        Arc::new(Self { shared, pipes: Pipes::default(), workers: AtomicUsize::new(0) })
+    }
 }
 
 /// What a thread waits for.

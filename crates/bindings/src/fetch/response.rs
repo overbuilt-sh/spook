@@ -9,6 +9,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
 use spook_storage::Answer;
 use std::rc::Rc;
+use url::Url;
 
 pub struct ResponseState {
     kind: &'static str,
@@ -67,6 +68,27 @@ pub fn answer(response: Response, method: &str) -> Answer {
         status_text: response.status_text,
         headers: response.headers.into_iter().filter(is_shown).collect(),
         body: has_body.then(|| response.body.into()),
+    }
+}
+
+/// The other way around. `url` is what counts if the answer has no address, as a
+/// script made it.
+pub fn from_answer(answer: Answer, url: &Url) -> Response {
+    let kind = match answer.kind.as_str() {
+        "cors" => ResponseKind::Cors,
+        "opaque" => ResponseKind::Opaque,
+        "opaqueredirect" => ResponseKind::OpaqueRedirect,
+        _ => ResponseKind::Basic,
+    };
+    let url = Url::parse(&answer.url).unwrap_or_else(|_| url.clone());
+    let body = answer.body.map(|body| body.to_vec()).unwrap_or_default();
+    Response {
+        redirected: answer.redirected,
+        status: answer.status,
+        status_text: answer.status_text,
+        headers: answer.headers,
+        kind,
+        ..Response::found(url, "", body)
     }
 }
 

@@ -6,10 +6,12 @@ use crate::dom::observer::Observers;
 use crate::dom::range::LiveRange;
 use crate::dom::shadow::Signals;
 use crate::embedder::{BlobLoader, Dialog, Embedder, Policies, Request, Response};
+use crate::fetch::blob::Owner;
 use crate::html::broadcast::Listening;
 use crate::html::canvas::Surfaces;
 use crate::html::custom_elements::Reactions;
 use crate::html::input::Input;
+use crate::html::location::is_same_document;
 use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
 use crate::html::overlays::Overlays;
@@ -211,7 +213,8 @@ impl World {
         limits: Limits,
     ) -> (Vm, Rc<Self>) {
         let post = Post::new(Some(embedder.loader()));
-        Self::make(document, embedder, limits, "Window", post, Arc::default())
+        let commons = Commons::new(embedder.service_workers().shared.clone());
+        Self::make(document, embedder, limits, "Window", post, commons)
     }
 
     /// The world of a worker, which has no document to show.
@@ -301,12 +304,18 @@ impl World {
         // Workers end with whoever started them.
         self.workers.take();
         self.close_channels(|_, _| true);
+        self.commons.shared.blobs.close(&self.post);
         self.databases.close(|_| true);
         self.sockets.close(|_| true);
         self.jobs.close(None);
         self.ports.take();
         if !self.is_worker() {
             self.commons.pipes.clear();
+        }
+        for window in self.open_windows() {
+            if let Some(client) = window.services.client.get() {
+                window.view.service_workers().leave(client);
+            }
         }
         self.post.stop();
         self.windows.take();
@@ -447,6 +456,9 @@ impl World {
         self.databases.close(|realm| realm == window.realm);
         self.sockets.close(|realm| realm == window.realm);
         self.jobs.close(Some(window));
+        if let Some(client) = window.services.client.get() {
+            window.view.service_workers().leave(client);
+        }
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
         vm.release_realm(window.realm);
@@ -783,7 +795,7 @@ impl World {
             request.policies = Some(self.info(window.document.get()).policies());
         }
         if request.url.scheme() == "blob" {
-            let result = self.open_blob(window.map(|window| &window.origin), request);
+            let result = self.open_blob(window.map(|window| &**window), request);
             self.queue_for(window, values, move |cx, values| done(cx, values, result));
             return id;
         }
@@ -821,14 +833,22 @@ impl World {
     /// The answer to a request for something that a script made.
     /// Only its own origin may read it, unless `origin` is nothing, as when a
     /// document is made of it.
-    fn open_blob(&self, origin: Option<&url::Origin>, request: Request) -> Result<Response, String> {
-        open_blob(&self.commons, origin, request)
+    fn open_blob(&self, window: Option<&Window>, request: Request) -> Result<Response, String> {
+        // What a document is made of is its own, wherever it was made.
+        let is_itself = |window: &&Window| {
+            let url = self.info(window.document.get()).url.borrow().clone();
+            is_same_document(&url, &request.url)
+        };
+        let who = window
+            .filter(|window| !is_itself(window))
+            .map(|window| (window.origin.clone(), window.storage_key()));
+        open_blob(&self.commons, who.as_ref(), request)
     }
 
     /// The same for what is not a script.
-    pub fn blob_loader(&self, origin: url::Origin) -> BlobLoader {
+    pub fn blob_loader(&self, who: Owner) -> BlobLoader {
         let commons = self.commons.clone();
-        Arc::new(move |request| open_blob(&commons, Some(&origin), request.clone()))
+        Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()))
     }
 
     /// Asks the user something. The time does not count as the script's own.
@@ -843,12 +863,12 @@ impl World {
     /// script's own.
     fn request_now(
         &self,
-        origin: &url::Origin,
+        window: &Window,
         request: Request,
         limit: Option<Duration>,
     ) -> Result<Response, String> {
         if request.url.scheme() == "blob" {
-            return self.open_blob(Some(origin), request);
+            return self.open_blob(Some(window), request);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
         let result = self.embedder.request_now(request, limit.unwrap_or(patience).min(patience));
@@ -992,9 +1012,13 @@ impl World {
     /// sleep has to look again then, as nothing may ever wake it.
     pub fn look_at_rest(&self) -> Option<Rest> {
         let sent = post::sent();
-        let has_workers = !self.workers.borrow().is_empty();
         // These may send something and rest right after, so they come first.
-        let rest = self.workers.borrow().iter().map(Running::state).min().unwrap_or(Rest::Forever);
+        let mut rest = self.workers.borrow().iter().map(Running::state).min().unwrap_or(Rest::Forever);
+        let services = self.embedder.service_workers();
+        let has_workers = !self.workers.borrow().is_empty() || services.has_threads();
+        if !self.is_worker() {
+            rest = rest.min(services.rest());
+        }
         let is_busy = !self.tasks.borrow().is_empty()
             || !self.pending.borrow().is_empty()
             || !self.post.is_empty()
@@ -1009,17 +1033,13 @@ impl World {
     }
 }
 
-fn open_blob(
-    commons: &Commons,
-    origin: Option<&url::Origin>,
-    mut request: Request,
-) -> Result<Response, String> {
-    let owner = commons.blobs.origin(&request.url);
-    if origin.is_some_and(|origin| owner.is_some_and(|owner| owner != *origin)) {
-        return Err("this belongs to another origin".to_owned());
+fn open_blob(commons: &Commons, who: Option<&Owner>, mut request: Request) -> Result<Response, String> {
+    let owner = commons.shared.blobs.owner(&request.url);
+    if who.is_some_and(|who| owner.is_some_and(|owner| owner != *who)) {
+        return Err("this belongs to someone else".to_owned());
     }
     spook_net::prepare(&mut request).map_err(|error| error.to_string())?;
-    commons.blobs.respond(&request)
+    commons.shared.blobs.respond(&request)
 }
 
 impl Cx<'_> {
@@ -1058,7 +1078,7 @@ impl Cx<'_> {
     pub fn request_now(&self, mut request: Request, limit: Option<Duration>) -> Result<Response, String> {
         request.policies = Some(self.policies());
         let (window, load) = (self.window(), Load::start(&request));
-        let result = self.world.request_now(&window.origin, request, limit);
+        let result = self.world.request_now(&window, request, limit);
         window.timeline.heard(load.end(&result));
         result
     }

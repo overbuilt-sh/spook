@@ -2,6 +2,7 @@
 
 use super::overlays;
 use crate::dom::{events, mutation, shadow};
+use crate::service_workers;
 use crate::webidl::Cx;
 use spook_dom::{Document, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{JsResult, Value};
@@ -217,6 +218,7 @@ pub fn set(cx: &mut Cx, new: Option<NodeId>, visible: bool) {
         ..now
     });
     super::input::remember(cx);
+    service_workers::focus_moved(&cx.world);
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
 }
 

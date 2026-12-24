@@ -17,6 +17,7 @@ mod jobs;
 mod performance;
 mod post;
 mod region;
+mod service_workers;
 mod streams;
 mod svg;
 mod url_api;
@@ -46,6 +47,7 @@ pub use html::tabs::{Errand, Tab};
 pub use html::{input, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;
+pub use service_workers::ServiceWorkers;
 pub use webidl::Cx;
 pub use window::{Origin, may_object, objects, open, shown, traversed};
 pub use world::World;
@@ -330,6 +332,16 @@ const MAIN: &[&Interface] = &[
     &streams::reader::DEFAULT_READER,
     &streams::reader::BYOB_READER,
     &streams::writable::WRITABLE_STREAM,
+    &service_workers::CONTAINER,
+    &service_workers::REGISTRATION,
+    &service_workers::SERVICE_WORKER,
+    &service_workers::SCOPE,
+    &service_workers::CLIENTS,
+    &service_workers::CLIENT,
+    &service_workers::WINDOW_CLIENT,
+    &service_workers::EXTENDABLE_EVENT,
+    &service_workers::INSTALL_EVENT,
+    &service_workers::EXTENDABLE_MESSAGE_EVENT,
     &files::HANDLE,
     &files::FILE_HANDLE,
     &files::DIRECTORY_HANDLE,

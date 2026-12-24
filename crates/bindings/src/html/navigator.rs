@@ -30,6 +30,7 @@ pub const EVERYWHERE: &[Member] = &[
     Get("onLine", |_| Ok(Value::TRUE)),
     Get("hardwareConcurrency", |_| Ok(4.0.into())),
     super::storage_manager::STORAGE,
+    crate::service_workers::NAVIGATOR,
     Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
 ];
 

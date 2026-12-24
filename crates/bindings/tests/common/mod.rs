@@ -1,8 +1,8 @@
 //! A page without a browser: resources come from memory, and layout is made up.
 
 use spook_bindings::{
-    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest, SessionAreas,
-    StorageArea, World, open,
+    Embedder, Loader, Navigation, Origin, Picture, Rect, Request, Response, ResponseKind, Rest,
+    ServiceWorkers, SessionAreas, StorageArea, World, open,
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
@@ -34,6 +34,7 @@ thread_local! {
 #[derive(Default)]
 pub struct Host {
     pub resources: Resources,
+    pub services: Arc<ServiceWorkers>,
     pub log: RefCell<Vec<String>>,
     pub requests: RefCell<Vec<(u64, Request)>>,
     pub seen: RefCell<Vec<Request>>,
@@ -148,6 +149,9 @@ impl Embedder for Host {
     }
     fn stores(&self) -> Arc<Stores> {
         self.stores.clone()
+    }
+    fn service_workers(&self) -> Arc<ServiceWorkers> {
+        self.services.clone()
     }
     fn local_storage(&self, key: &str) -> Rc<StorageArea> {
         self.local.get(key)

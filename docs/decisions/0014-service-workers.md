@@ -1,0 +1,63 @@
+# 14. Service workers
+
+A service worker is a script that a site leaves with the browser. It runs without a page, and answers the requests of the
+site's pages, so that they work without a network. It decides what every later visit shows, so mistakes here last.
+This says how we build it, before most of it exists.
+
+## Parts
+
+- **`crates/storage` keeps registrations** next to [caches](0012-caches.md) and [files](0013-files.md), in the same way: by storage
+  key, with one queue. A registration has its scope, what `updateViaCache` says, when it was last checked, the settings of
+  navigation preload, and up to two workers. A worker has its address, type, policies, the events that it listens to,
+  and all of its scripts as they were loaded, so it starts without a network.
+- **`crates/bindings` runs them.** `ServiceWorkers` is one object for all pages of a session, like `Stores`. It knows the
+  registrations, the workers that run and all clients, and carries out the algorithms of the
+  [specification](https://w3c.github.io/ServiceWorker/). None of them blocks: each waits for its next message.
+- **`crates/net` asks them.** A request can carry a `Controller`, which is a trait there, as `crates/net` must not know about
+  scripts. `http::fetch` asks it before anything else, also before a CORS preflight and the cache, as the
+  [Fetch Standard](https://fetch.spec.whatwg.org/#http-fetch) says. The answer is a response, an error, or that the network
+  should be used.
+
+So stylesheets, pictures and fonts, which the engine loads, need no code of their own. They only have to carry the
+controller of their document, which is set where the document's other properties are.
+
+## Workers
+
+- A service worker has a thread and a world, like [other workers](../../crates/bindings/src/workers), and a third kind of
+  global scope. It starts when there is an event for it.
+- It ends after 30 seconds without events. One event may take five minutes, and a script that does not return
+  for 30 seconds is stopped. Events that come while it ends wait for it to start again.
+- What it writes to the console, and errors that nobody handles, show in the page that it controls and that was used last.
+- `blob:` addresses and broadcast channels belong to the session, so tabs and service workers share them. Both are kept
+  apart by storage key, and the addresses end with the page or worker that made them.
+- What goes between threads are copies: requests, responses and messages. Bodies of responses are passed on piece by piece.
+
+## Clients
+
+Each window and worker registers as a client when it is made, with an identifier that cannot be guessed, its address and
+its post box, and leaves when it ends. Its controller is chosen once:
+
+- For a document or a worker that is loaded, by storage key and address, before the request is sent, and again after each
+  redirect. The longest scope that fits wins.
+- What has no address of its own, like `about:blank` or `blob:`, has that of its creator, if the origins are the same.
+- `clients.claim()` changes it, and nothing else does.
+
+## Rules that keep people safe
+
+- Only secure contexts have service workers. The script has to be of the same origin, with a type for JavaScript and without
+  redirects, and controls no more than its directory unless `Service-Worker-Allowed` says so.
+- **A worker never controls the same site inside of another one,** as registrations belong to a storage key.
+- A response keeps its type on the way. One that a page may not read is still hidden in the worker and in the page that gets it from
+  there, and a request with CORS does not accept it. `crates/net` checks this, so no worker can go around it.
+- The policies of the page are checked before the worker is asked, and again for the address that the answer has.
+- Scripts are checked for changes when a page is opened, at least every 24 hours past the HTTP cache. So a broken worker
+  can always be replaced. Reloading with the shift key goes around it.
+- Clearing the data of a site ends its workers at once and makes them redundant, also with `Clear-Site-Data`.
+- Registrations and scripts count for the total of the site.
+
+## Order
+
+1. Registering, installing, activating, updating and removing; messages; clients.
+2. Fetch events for what pages load, then for navigations and workers.
+3. Storage across restarts, navigation preload, static routes.
+4. `CookieStoreManager`. Push messages and notifications need decisions of their own.

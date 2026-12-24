@@ -43,6 +43,8 @@ pub struct Navigable {
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
     pub is_closed: Cell<bool>,
+    /// Whether a script asked for that, which happens once it is done.
+    pub is_closing: Cell<bool>,
     /// Whether it still shows what it was made with.
     pub is_initial: Cell<bool>,
     /// The sandbox that whoever opened this is in, and did not let it out of.
@@ -91,6 +93,7 @@ impl Navigable {
             navigation: Cell::new(None),
             planned: Cell::new(None),
             is_closed: Cell::new(false),
+            is_closing: Cell::new(false),
             is_initial: Cell::new(false),
             sandbox: Cell::default(),
             maker: RefCell::default(),
@@ -112,7 +115,7 @@ impl Navigable {
     }
 
     pub fn is_gone(&self) -> bool {
-        self.tab.as_ref().map_or(self.is_closed.get(), |tab| tab.is_closed())
+        self.tab.as_ref().map_or(self.is_closed.get() || self.is_closing.get(), |tab| tab.is_closed())
     }
 
     pub fn is_top(&self) -> bool {
@@ -689,7 +692,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         });
         return;
     }
-    let blob_policies = cx.world.commons.blobs.policies(&request.url);
+    let blob_policies = cx.world.commons.shared.blobs.policies(&request.url);
     let fragment = request.url.fragment().map(str::to_owned);
     let answered = navigable.clone();
     // Where a document goes by itself is not for the one around it to know.

@@ -40,7 +40,7 @@ impl State for Xhr {
 }
 
 pub const XHR_TARGET: Interface =
-    interface("XMLHttpRequestEventTarget").everywhere().extends("EventTarget").members(&[
+    interface("XMLHttpRequestEventTarget").lasting().extends("EventTarget").members(&[
         Handler("onloadstart"),
         Handler("onprogress"),
         Handler("onabort"),
@@ -51,7 +51,7 @@ pub const XHR_TARGET: Interface =
     ]);
 
 pub const XHR_UPLOAD: Interface =
-    interface("XMLHttpRequestUpload").everywhere().extends("XMLHttpRequestEventTarget");
+    interface("XMLHttpRequestUpload").lasting().extends("XMLHttpRequestEventTarget");
 
 fn wrong_state<T>(cx: &mut Cx) -> JsResult<T> {
     cx.throw("InvalidStateError", "The request is not in the right state for this")
@@ -62,7 +62,7 @@ fn not_while_waiting<T>(cx: &mut Cx) -> JsResult<T> {
 }
 
 pub const XHR: Interface = interface("XMLHttpRequest")
-    .everywhere()
+    .lasting()
     .extends("XMLHttpRequestEventTarget")
     .constructor(0, |cx| {
         let upload = cx.create("XMLHttpRequestUpload", ())?;

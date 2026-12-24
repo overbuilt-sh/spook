@@ -2,7 +2,7 @@
 
 use crate::page::Waker;
 use crate::profile::Profile;
-use spook_bindings::{BlobLoader, Post, Region, SessionAreas, StorageArea};
+use spook_bindings::{BlobLoader, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
 use spook_graphics::Bitmap;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy};
 use spook_net::{Cookies, Credentials, Error, Load, Mode, Place, Request, Response, Url, fetch};
@@ -29,6 +29,7 @@ pub struct Session {
     pub storage: RefCell<HashMap<String, Rc<StorageArea>>>,
     /// What `indexedDB` and `caches` have.
     pub stores: Arc<Stores>,
+    pub services: Arc<ServiceWorkers>,
     /// What the host lets its own pages show, by name.
     pub pictures: GivenPictures,
     /// The `sessionStorage` of every page.

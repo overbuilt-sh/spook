@@ -269,6 +269,26 @@ fn databases_outlive_the_browser() {
 }
 
 #[test]
+fn a_service_worker_is_data_of_its_site() {
+    let url = serve(&[("/", HTML, "page"), ("/worker.js", JS, "self.oninstall = () => skipWaiting()")]);
+    let mut page = load(url);
+    let run = |page: &mut Page, script: &str| {
+        page.evaluate(&format!("var result; (async () => String({script}))().then(text => result = text)"))
+            .unwrap();
+        page.wait();
+        page.evaluate("result").unwrap()
+    };
+    let registered = run(&mut page, "await navigator.serviceWorker.register('/worker.js')");
+    assert_eq!(registered, "[object ServiceWorkerRegistration]");
+    // Nothing else is stored.
+    let sites = page.site_data();
+    assert!(sites.len() == 1 && sites[0].bytes > 0);
+    page.remove_site_data(&sites[0].site);
+    assert!(page.site_data().is_empty());
+    assert_eq!(run(&mut page, "(await navigator.serviceWorker.getRegistrations()).length"), "0");
+}
+
+#[test]
 fn caches_outlive_the_browser() {
     let url = serve(&[("/", HTML, "page"), ("/data", "text/plain", "kept")]);
     let directory = std::env::temp_dir().join(format!("spook-caches-test-{}", std::process::id()));

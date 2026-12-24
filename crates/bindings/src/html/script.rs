@@ -5,6 +5,7 @@ use super::{policy, trusted_types};
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
 use crate::performance;
+use crate::service_workers;
 use crate::wasm;
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -624,7 +625,9 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     if !is_preload {
         cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
     }
-    cx.request(request, Vec::new(), true, move |cx, _, mut result| {
+    let url = request.url.clone();
+    let kept = service_workers::kept_module(&cx.world, &url);
+    let done = move |cx: &mut Cx, mut result: Result<Response, String>| {
         let place = result.as_ref().ok().map(|response| response.url.clone());
         if let Ok(response) = &result {
             cx.window().scripts.answered(&address, response);
@@ -674,7 +677,16 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         cx.vm.provide_module(&address, kind.as_deref(), source);
         cx.checkpoint_if_done();
         fetch_modules(cx);
-    });
+    };
+    match kept {
+        Some(result) => cx.queue(Vec::new(), move |cx, _| done(cx, result)),
+        None => {
+            cx.request(request, Vec::new(), true, move |cx, _, result| {
+                service_workers::keep_module(&cx.world, &url, &result);
+                done(cx, result);
+            });
+        }
+    }
 }
 
 /// A module as the network had it.
@@ -920,6 +932,7 @@ fn finish(cx: &mut Cx) {
         scripts.content_loaded.set(true);
         window.timeline.reached(performance::Step::ContentLoadedStart, world.now());
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
+        service_workers::start(&cx.world, &window);
         window.timeline.reached(performance::Step::ContentLoadedEnd, world.now());
     }
     let blocked = world.blocks_load(&window)

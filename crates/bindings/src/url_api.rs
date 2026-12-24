@@ -1,7 +1,7 @@
 //! <https://url.spec.whatwg.org/#api>
 
 use crate::fetch::blob::Blob;
-use crate::webidl::Member::{Attr, Get, Iterable, Method, Static};
+use crate::webidl::Member::{Attr, Get, Iterable, Lasting, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{Flags, JsResult, Tracer, Value};
 use std::cell::RefCell;
@@ -106,23 +106,24 @@ pub const URL: Interface = interface("URL")
             None => Ok(Value::Null),
         }),
         Static("canParse", 1, |cx| Ok(parse(cx)?.is_some().into())),
-        Static("createObjectURL", 1, |cx| {
+        Lasting(&Static("createObjectURL", 1, |cx| {
             let Some(blob) = cx.state_of::<Blob>(cx.arg(0)) else {
                 return cx.type_error("The argument is not a Blob");
             };
             let window = cx.window();
             let policies = cx.world.info(window.document.get()).policies().inherit();
-            match cx.world.commons.blobs.add(&window.origin, policies, (*blob).clone()) {
+            match cx.world.commons.shared.blobs.add(&cx.world.post, window.owner(), policies, (*blob).clone())
+            {
                 Some(address) => cx.new_string(&address),
                 None => cx.throw("OperationError", "The system has no random numbers"),
             }
-        }),
-        Static("revokeObjectURL", 1, |cx| {
+        })),
+        Lasting(&Static("revokeObjectURL", 1, |cx| {
             let address = cx.string(0)?;
-            let origin = cx.window().origin.clone();
-            cx.world.commons.blobs.remove(&address, &origin);
+            let owner = cx.window().owner();
+            cx.world.commons.shared.blobs.remove(&address, &owner);
             Ok(Value::Undefined)
-        }),
+        })),
         Attr(
             "href",
             |cx| this_url(cx, "href"),

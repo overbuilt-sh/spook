@@ -560,7 +560,24 @@ fn wrapper(page: &Path, query: Option<&str>) -> Option<(PathBuf, String)> {
         "worker-module" => format!("new Worker(\"{module}{query}\", {{ type: \"module\" }})"),
         "sharedworker-module" => format!("new SharedWorker(\"{module}{query}\", {{ type: \"module\" }})"),
         "sharedworker" => format!("new SharedWorker(\"{script}{query}\")"),
-        // The other kinds need more than one line, and nothing here has them.
+        "serviceworker" | "serviceworker-module" => {
+            let (script, options) = if kind == "serviceworker" {
+                (script, "{ scope }")
+            } else {
+                (module, "{ scope, type: 'module' }")
+            };
+            let _ = write!(
+                out,
+                "<div id=log></div>\n<script>\n(async () => {{
+                  const scope = 'does/not/exist', container = navigator.serviceWorker;
+                  await (await container.getRegistration(scope))?.unregister();
+                  const own = await container.register(\"{script}{query}\", {options});
+                  fetch_tests_from_worker(own.installing);
+                }})();\n</script>\n"
+            );
+            return Some((file, out));
+        }
+        // Nothing here has the others.
         kind => format!("(() => {{ throw new Error(\"no {kind}\"); }})()"),
     };
     let _ = write!(out, "<div id=log></div>\n<script>\nfetch_tests_from_worker({start});\n</script>\n");

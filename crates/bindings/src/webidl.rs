@@ -56,9 +56,13 @@ pub enum Member {
     InWindows(&'static Member),
     /// A member that only dedicated workers have.
     InDedicatedWorkers(&'static Member),
+    /// A member that service workers do not have.
+    Lasting(&'static Member),
     /// A member that only secure contexts have.
     Secure(&'static Member),
 }
+
+const SERVICE: &str = "ServiceWorkerGlobalScope";
 
 impl Member {
     /// The member itself, if a global object of this kind has it.
@@ -68,6 +72,7 @@ impl Member {
             Self::InDedicatedWorkers(inside) => {
                 inside.unwrap(scope, is_secure).filter(|_| scope == "DedicatedWorkerGlobalScope")
             }
+            Self::Lasting(inside) => inside.unwrap(scope, is_secure).filter(|_| scope != SERVICE),
             Self::Secure(inside) => inside.unwrap(scope, is_secure).filter(|_| is_secure),
             member => Some(member),
         }
@@ -149,7 +154,13 @@ pub enum Exposed {
     DedicatedWorker,
     /// Only where it is the interface of the global object.
     Itself,
+    /// Everywhere but in service workers.
+    Lasting,
+    /// In workers that are no service workers.
+    LastingWorker,
     Everywhere,
+    /// Only where this is the interface of the global object.
+    Within(&'static str),
     /// Everywhere, as a property of a namespace object.
     Namespace(&'static str),
 }
@@ -199,6 +210,16 @@ impl Interface {
         Self { exposed: Exposed::Everywhere, ..self }
     }
 
+    /// Everywhere but in service workers.
+    pub const fn lasting(self) -> Self {
+        Self { exposed: Exposed::Lasting, ..self }
+    }
+
+    /// In workers that are no service workers.
+    pub const fn in_lasting_workers(self) -> Self {
+        Self { exposed: Exposed::LastingWorker, ..self }
+    }
+
     pub const fn in_namespace(self, name: &'static str) -> Self {
         Self { exposed: Exposed::Namespace(name), ..self }
     }
@@ -209,6 +230,10 @@ impl Interface {
 
     pub const fn in_itself(self) -> Self {
         Self { exposed: Exposed::Itself, ..self }
+    }
+
+    pub const fn within(self, scope: &'static str) -> Self {
+        Self { exposed: Exposed::Within(scope), ..self }
     }
 
     pub const fn in_workers(self) -> Self {
@@ -415,7 +440,10 @@ pub fn install(
             Exposed::Window => scope != "Window",
             Exposed::Worker => scope == "Window",
             Exposed::DedicatedWorker => scope != "DedicatedWorkerGlobalScope",
+            Exposed::Lasting => scope == SERVICE,
+            Exposed::LastingWorker => matches!(scope, "Window" | SERVICE),
             Exposed::Itself => scope != interface.name,
+            Exposed::Within(name) => scope != name,
             Exposed::Everywhere => false,
             Exposed::Namespace(_) => true,
         };
@@ -594,7 +622,7 @@ fn install_member(
             iterate_with(vm, target, "entries");
         }
         // Unwrapped before.
-        Member::InWindows(_) | Member::InDedicatedWorkers(_) | Member::Secure(_) => {}
+        Member::InWindows(_) | Member::InDedicatedWorkers(_) | Member::Lasting(_) | Member::Secure(_) => {}
         Member::Iterable(pairs) | Member::SetLike(pairs) => {
             install_iterable(vm, id, target, pairs, matches!(member, Member::SetLike(_)));
         }
