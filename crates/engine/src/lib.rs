@@ -75,10 +75,10 @@ pub use spook_bindings::Assist;
 pub use spook_bindings::input::{Key, Modifiers};
 pub use spook_bindings::{
     Choice, ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
-    Permission, Permit, PickerKind, PickerRequest, Place, Problem, Region, Seeker, Tell, TellPermit,
+    Permission, Permit, Picker, PickerKind, PickerRequest, Place, Problem, Region, Seeker, Tell, TellPermit,
 };
 pub use spook_css::MouseCursor;
-pub use spook_dom::NodeId;
+pub use spook_dom::{NodeId, moments};
 pub use spook_graphics::{Rasterizer, Scene};
 /// Where the sound of pages goes.
 pub mod media {

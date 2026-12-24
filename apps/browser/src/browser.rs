@@ -37,6 +37,7 @@ mod choices;
 mod finding;
 mod library;
 mod menus;
+mod popups;
 mod stepping;
 mod switching;
 mod typing;
@@ -353,6 +354,8 @@ pub struct Browser {
     /// One of the browser's own screens, in place of the page.
     screen: Panel,
     menu: Option<(Menu, Panel)>,
+    /// What is open next to a control of the page.
+    popup: Option<popups::Shown>,
     /// What is over the page, the topmost at the end.
     overlays: Vec<(Overlay, Panel)>,
     typing: Option<Typing>,
@@ -426,6 +429,7 @@ impl Browser {
             bar: panel(),
             screen: panel(),
             menu: None,
+            popup: None,
             overlays: Vec::new(),
             typing: None,
             stops: Stops::default(),
@@ -531,6 +535,7 @@ impl Browser {
     }
 
     pub fn select(&mut self, id: TabId) {
+        self.close_popup();
         self.close_find();
         (self.typing, self.editing, self.menu, self.closing) = (None, None, None, None);
         (self.shows_downloads, self.login) = (false, Default::default());
@@ -689,6 +694,8 @@ impl Browser {
             News::Notices(id, site, order) if self.tabs.get(id).is_some() => {
                 self.take_notice(id, &site, order);
             }
+            News::WantsValue(id, request) if self.tabs.get(id).is_some() => self.open_picker(id, &request),
+            News::Problem(id, problem) if self.tabs.get(id).is_some() => self.show_problem(id, &problem),
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Found(id, finding) if self.tabs.get(id).is_some() => {
@@ -761,6 +768,9 @@ impl Browser {
     pub fn run(&mut self, command: Command) {
         self.finish_composing();
         self.menu = None;
+        if !matches!(command, Command::Paste) {
+            self.close_popup();
+        }
         self.is_stale = true;
         let active = self.tabs.active().id;
         match command {
@@ -970,6 +980,9 @@ impl Browser {
 
     /// Something from the clipboard.
     pub fn paste(&mut self, clip: Clip) {
+        if self.write_popup(&clip.text) {
+            return;
+        }
         if let Some(Typing { edit, .. }) = &mut self.typing {
             edit.insert(clip.text.trim_matches(['\n', '\r', '\t']));
             self.text_changed(false);
@@ -998,6 +1011,9 @@ impl Browser {
     /// The text that an input method made in the end.
     pub fn commit(&mut self, text: &str) {
         self.is_composing = false;
+        if self.write_popup(text) {
+            return;
+        }
         if let Some(Typing { edit, .. }) = &mut self.typing {
             edit.commit(text);
             self.text_changed(false);
@@ -1041,6 +1057,9 @@ impl Browser {
                     _ => {}
                 },
             }
+            return;
+        }
+        if self.popup_key(key) {
             return;
         }
         let command = Shortcut::command(key);
@@ -1147,6 +1166,9 @@ impl Browser {
             }
             return;
         }
+        if self.popup_moved() {
+            return;
+        }
         match &mut self.held {
             Some(Held::Tab { from, is_moving, .. }) => {
                 *is_moving |= (x - *from).abs() > DRAG;
@@ -1199,12 +1221,13 @@ impl Browser {
     }
 
     pub fn lost_focus(&mut self) {
+        self.close_popup();
         self.is_stale |= self.menu.take().is_some() || self.held.take().is_some();
     }
 
     pub fn cursor(&mut self) -> MouseCursor {
         let (x, y) = self.mouse;
-        if self.menu.is_some() {
+        if self.menu.is_some() || self.popup.as_ref().is_some_and(|shown| shown.is_over(x, y)) {
             return MouseCursor::Default;
         }
         if self.is_over_page || self.pressed != 0 {
@@ -1240,6 +1263,9 @@ impl Browser {
             if !panel.contains(x, y) {
                 self.menu = None;
             }
+            return;
+        }
+        if self.popup_pressed(button) {
             return;
         }
         if let Some(over) = self.overlay_at(x, y) {
@@ -1355,7 +1381,7 @@ impl Browser {
             let (x, y) = self.to_page(x, y);
             return self.send(Order::Released(self.id, x, y, button, modifiers));
         }
-        if button != 0 {
+        if button != 0 || self.popup_released() {
             return;
         }
         if let Some(item) = self.menu_item_at(x, y) {
@@ -1408,6 +1434,8 @@ impl Browser {
             self.is_stale = true;
             return self.mouse_moved(x, y, modifiers);
         }
+        // The page would move away from under it.
+        self.close_popup();
         if self.strip.contains(x, y) {
             let places = self.places();
             let by = if by[0].abs() > by[1].abs() { by[0] } else { by[1] };
@@ -1465,6 +1493,7 @@ impl Browser {
     pub fn resize(&mut self, width: f32, height: f32, scale: f32, title_bar: TitleBar) {
         (self.size, self.scale, self.title_bar) = ((width, height), scale, title_bar);
         self.menu = None;
+        self.close_popup();
         self.is_stale = true;
         self.send(Order::Area(self.id, self.area()));
         self.keep_caret_in_view();
@@ -1557,6 +1586,7 @@ impl Browser {
         self.draw_bar(&mut canvas);
         self.draw_page(&mut canvas);
         self.draw_overlays(&mut canvas);
+        self.draw_popup(&mut canvas);
         if let Some((mut menu, mut panel)) = self.menu.take() {
             panel.set(menu.html(self.theme), self.menu_rect(&menu), scale);
             if let Some(place) = menu.chosen_place().filter(|_| std::mem::take(&mut menu.is_moved)) {
