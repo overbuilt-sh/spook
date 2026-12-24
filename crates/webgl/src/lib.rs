@@ -107,9 +107,7 @@ impl Context {
         if !self.attributes.alpha {
             rgba[3] = 255;
         }
-        for pixel in self.color.bytes.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&rgba);
-        }
+        self.color.bytes.as_chunks_mut::<4>().0.fill(rgba);
     }
 }
 
