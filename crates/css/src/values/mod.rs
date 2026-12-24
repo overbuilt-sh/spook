@@ -33,7 +33,7 @@ pub mod text;
 pub mod transform;
 pub mod writing;
 
-pub use color::Color;
+pub use color::{Color, is_system_color};
 pub use inline::VerticalAlign;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
