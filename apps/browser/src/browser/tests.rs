@@ -1,7 +1,11 @@
 use super::*;
 use crate::powers::Power;
 use crate::search::Engine;
+use crate::session::{SavedWindow, Session};
 use crate::settings::Appearance;
+use crate::spaces::Color;
+use crate::tabs::Saved;
+use crate::ui::menu::Item;
 use spook_engine::{FailureKind, Place, SiteData, parse_address};
 use std::io::Read as _;
 use std::sync::Arc;
@@ -10,16 +14,15 @@ const BAR: TitleBar = TitleBar { height: 46.0, inset: 90.0 };
 const LIMIT: Duration = Duration::from_secs(20);
 
 fn shared() -> Rc<Shared> {
-    Shared::new(
-        Pages::start(Arc::new(|| {}), None, None).unwrap(),
-        Settings::default(),
-        History::default(),
-        Bookmarks::default(),
-    )
+    Shared::new(Pages::start(Arc::new(|| {}), None, None).unwrap(), Store::default())
+}
+
+fn browser_of(shared: &Rc<Shared>, is_private: bool) -> Browser {
+    Browser::new(shared.clone(), shared.space(FIRST), is_private)
 }
 
 fn browser_with(shared: Rc<Shared>) -> Browser {
-    let mut browser = Browser::new(shared, false);
+    let mut browser = browser_of(&shared, false);
     browser.new_tab();
     browser.resize(900.0, 600.0, 1.0, BAR);
     browser
@@ -207,7 +210,7 @@ fn restored_tabs_load_once_someone_looks() {
         scroll: 0.0,
     };
     let saved = |title: &str| Saved { visits: vec![visit(title)], ..Saved::default() };
-    let mut browser = Browser::new(shared(), false);
+    let mut browser = browser_of(&shared(), false);
     let first = browser.restore(saved("Before"), None);
     let second = browser.restore(saved("Before too"), None);
     browser.select(first);
@@ -402,6 +405,7 @@ fn titles_cannot_add_controls() {
     let mut browser = browser();
     go(&mut browser, &address, "<b id=new-tab>\"'\u{202E}x");
     let places = browser.places();
+    let space = Look::new("Work", Color::Red);
     let look = strip::Look {
         theme: Theme::Light,
         tabs: &browser.tabs,
@@ -412,7 +416,7 @@ fn titles_cannot_add_controls() {
         dragged: None,
         down: None,
         turn: 0,
-        is_private: false,
+        space: Some(&space),
     };
     let html = strip::html(&look);
     assert!(html.contains("&lt;b id=new-tab&gt;&quot;&#39;x"));
@@ -422,7 +426,7 @@ fn titles_cannot_add_controls() {
 fn addresses_are_suggested_from_what_is_known() {
     let mut browser = browser();
     let visit = |browser: &Browser, address: &str, title: &str| {
-        browser.shared.history.borrow_mut().visit(&Url::parse(address).unwrap(), title, true);
+        browser.space.history.borrow_mut().visit(&Url::parse(address).unwrap(), title, true);
     };
     visit(&browser, "https://www.example.org/", "Example");
     visit(&browser, "https://example.org/other", "Ghost stories");
@@ -481,11 +485,11 @@ fn the_history_can_be_searched_and_cleared() {
     assert_eq!(rows(&mut browser), 0);
 
     // Private windows leave nothing.
-    let mut private = Browser::new(browser.shared.clone(), true);
+    let mut private = browser_of(&browser.shared, true);
     private.new_tab();
     private.resize(900.0, 600.0, 1.0, BAR);
     go(&mut private, &address, "Seen");
-    assert_eq!(browser.shared.history.borrow().len(), 0);
+    assert_eq!(browser.space.history.borrow().len(), 0);
 }
 
 #[test]
@@ -495,10 +499,10 @@ fn bookmarks_are_made_changed_and_shown() {
     go(&mut browser, &address, "Star");
     let url = parse_address(&address).unwrap();
     click(&mut browser, "star");
-    let id = browser.shared.bookmarks.borrow().of(&url).unwrap().id;
+    let id = browser.space.bookmarks.borrow().of(&url).unwrap().id;
     type_text(&mut browser, "Sun");
     choose(&mut browser, &Command::Done);
-    assert_eq!(browser.shared.bookmarks.borrow().get(id).unwrap().title, "Sun");
+    assert_eq!(browser.space.bookmarks.borrow().get(id).unwrap().title, "Sun");
     browser.run(Command::ToggleBookmarks);
     assert_eq!(browser.effects.pop(), Some(Effect::SettingsChanged));
     browser.settings_changed();
@@ -510,10 +514,10 @@ fn bookmarks_are_made_changed_and_shown() {
     let folder = browser.editing.unwrap();
     choose(&mut browser, &Command::Done);
     browser.run(Command::PutBookmark(id, Some(folder)));
-    assert_eq!(browser.shared.bookmarks.borrow().list.len(), 1);
+    assert_eq!(browser.space.bookmarks.borrow().list.len(), 1);
     click(&mut browser, "star");
     choose(&mut browser, &Command::DeleteBookmark(id));
-    assert!(browser.shared.bookmarks.borrow().get(id).is_none());
+    assert!(browser.space.bookmarks.borrow().get(id).is_none());
     browser.import_bookmarks("<DL><DT><A HREF='https://example.org/'>One</A></DL>");
     assert_eq!(browser.notice.as_ref().unwrap().0, "One bookmark was imported");
 }
@@ -532,7 +536,35 @@ fn zoom_belongs_to_sites() {
         "<title>x</title><script>setInterval(() => document.title = Math.floor(innerWidth), 20)</script>";
     go(&mut browser, &page("narrow.html", title), "705");
     click(&mut browser, "zoom");
-    assert!(browser.shared.settings.borrow().zooms.is_empty());
+    assert!(browser.space.sites.borrow().zooms.is_empty());
+}
+
+/// Draws the window in a few sizes, as files.
+fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &[(f32, f32, f32)]) {
+    for (width, height, scale) in sizes {
+        for theme in [Theme::Light, Theme::Dark] {
+            browser.theme = theme;
+            let menu = browser.menu.take();
+            browser.resize(*width, *height, *scale, BAR);
+            browser.menu = menu;
+            let (w, h) = ((width * scale) as u32, (height * scale) as u32);
+            let mut pixels = vec![0; w as usize * h as usize * 4];
+            browser.await_frame();
+            // Frames only follow once the window has used the last one.
+            for _ in 0..3 {
+                browser.draw(&mut pixels, w, h);
+                let end = Instant::now() + Duration::from_millis(40);
+                until(browser, |_| Instant::now() > end);
+            }
+            browser.draw(&mut pixels, w, h);
+            let theme = if theme.is_dark() { "dark" } else { "light" };
+            let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
+            let file = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
+            let mut encoder = png::Encoder::new(file, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+    }
 }
 
 /// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored pictures`
@@ -541,32 +573,7 @@ fn zoom_belongs_to_sites() {
 #[ignore = "writes files for people to look at"]
 fn pictures() {
     let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
-    let save = |browser: &mut Browser, name: &str, sizes: &[(f32, f32, f32)]| {
-        for (width, height, scale) in sizes {
-            for theme in [Theme::Light, Theme::Dark] {
-                browser.theme = theme;
-                let menu = browser.menu.take();
-                browser.resize(*width, *height, *scale, BAR);
-                browser.menu = menu;
-                let (w, h) = ((width * scale) as u32, (height * scale) as u32);
-                let mut pixels = vec![0; w as usize * h as usize * 4];
-                browser.await_frame();
-                // Frames only follow once the window has used the last one.
-                for _ in 0..3 {
-                    browser.draw(&mut pixels, w, h);
-                    let end = Instant::now() + Duration::from_millis(40);
-                    until(browser, |_| Instant::now() > end);
-                }
-                browser.draw(&mut pixels, w, h);
-                let theme = if theme.is_dark() { "dark" } else { "light" };
-                let file = directory.join(format!("{name}-{width}x{height}@{scale}-{theme}.png"));
-                let file = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
-                let mut encoder = png::Encoder::new(file, w, h);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
-            }
-        }
-    };
+    let save = |browser: &mut Browser, name: &str, sizes: &[_]| save(&directory, browser, name, sizes);
     let usual = [(1100.0, 720.0, 2.0)];
     let mut browser = browser();
     save(&mut browser, "new", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
@@ -602,14 +609,14 @@ fn pictures() {
     browser.key_pressed(&key("End"), None);
     save(&mut browser, "typing", &usual);
     let add = |address: &str, title: &str| {
-        let mut history = browser.shared.history.borrow_mut();
+        let mut history = browser.space.history.borrow_mut();
         history.visit(&Url::parse(address).unwrap(), title, true);
     };
     add("https://en.wikipedia.org/wiki/Ghost", "Ghost - Wikipedia");
     add("https://news.example.com/world/2026", "World news from today");
     add("https://www.example.org/", "Example Domain");
     add("https://mail.example.net/inbox", "Inbox");
-    browser.shared.bookmarks.borrow_mut().import(
+    browser.space.bookmarks.borrow_mut().import(
         "<DL><DT><H3>Reading</H3><DL><DT><A HREF='https://example.com/a'>A long story about ghosts</A></DL>\
          <DT><A HREF='https://weather.example.org/'>Weather</A><DT><A HREF='https://en.wikipedia.org/'>Wikipedia</A></DL>",
     );
@@ -639,7 +646,7 @@ fn pictures() {
     let permissions = [("https://docs.example.com", true), ("https://news.example", false)];
     let permissions =
         permissions.map(|(site, may)| (site.to_owned(), [(Power::Clipboard.name().to_owned(), may)].into()));
-    browser.shared.settings.borrow_mut().permissions = permissions.into();
+    browser.space.sites.borrow_mut().permissions = permissions.into();
     save(&mut browser, "settings", &[(1100.0, 980.0, 2.0), (460.0, 420.0, 1.0)]);
     browser.run(Command::Screen(Screen::Bookmarks));
     browser.say("3 bookmarks were imported".into());
@@ -703,7 +710,7 @@ fn pictures() {
     let mut add = |name: &str, size: u64, body: Box<dyn std::io::Read + Send>| {
         let url = Url::parse("https://files.example.org/x").unwrap();
         let download = Download { url, name: name.into(), size: Some(size), body };
-        downloads.start(download, files.clone(), false, Arc::new(|| {}));
+        downloads.start(download, files.clone(), Whose::Space(FIRST), Arc::new(|| {}));
     };
     let body = |size: u64| Box::new(std::io::Read::take(std::io::repeat(1), size));
     add("Report about ghosts 2026.pdf", 2_400_000, body(2_400_000));
@@ -774,7 +781,7 @@ fn timing() {
 fn letters_appear_at_once() {
     let mut browser = browser();
     {
-        let mut history = browser.shared.history.borrow_mut();
+        let mut history = browser.space.history.borrow_mut();
         for n in 0..20_000 {
             let url = Url::parse(&format!("https://site{}.example/story/{n}", n % 900)).unwrap();
             history.visit(&url, &format!("Story {n} about another thing"), true);
@@ -1157,7 +1164,7 @@ fn data_of_sites_can_be_removed() {
     choose(&mut browser, &Command::ForgetSite(Some("127.0.0.1".into())));
     until(&mut browser, |b| count(b) == Some(0));
     // Private windows have their own.
-    let mut private = Browser::new(browser.shared.clone(), true);
+    let mut private = browser_of(&browser.shared, true);
     private.new_tab();
     private.resize(900.0, 600.0, 1.0, BAR);
     go(&mut private, url.as_str(), "Keeps");
@@ -1201,22 +1208,21 @@ fn private_windows_leave_nothing_on_disk() {
     </script>";
     let directory = std::path::PathBuf::from(page("profile/file", "")).parent().unwrap().to_owned();
     let pages = Pages::start(Arc::new(|| {}), Some(directory.clone()), None).unwrap();
-    let shared = Shared::new(pages, Settings::default(), History::default(), Bookmarks::default());
+    let shared = Shared::new(pages, Store::default());
     let url = server(|_| answer("200 OK", TEXT));
     let mut usual = browser_with(shared.clone());
     go(&mut usual, url.join("usual").unwrap().as_str(), "done");
-    let mut private = Browser::new(shared.clone(), true);
+    let mut private = Browser::new(shared.clone(), shared.space(FIRST), true);
     private.new_tab();
     private.resize(900.0, 600.0, 1.0, BAR);
     go(&mut private, url.join("private").unwrap().as_str(), "done");
     private.run(Command::ZoomIn);
     private.close();
     shared.pages.save();
-    let kept =
-        contents(&directory) + &shared.history.borrow().to_text() + &shared.settings.borrow().to_text();
+    let kept = contents(&directory) + &usual.space.history.borrow().to_text() + &shared.settings_text();
     assert!(kept.contains("marker-usual") && kept.contains("/usual"));
     assert!(!kept.contains("marker-private") && !kept.contains("/private\""), "{kept}");
-    assert_eq!(shared.settings.borrow().zooms.len(), 0);
+    assert_eq!(usual.space.sites.borrow().zooms.len(), 0);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -1263,7 +1269,7 @@ fn sites_read_the_clipboard_only_if_the_user_agrees() {
     browser.navigate(pasting_server());
     let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
     until(&mut browser, title("0"));
-    let permissions = |browser: &Browser| browser.shared.settings.borrow().permissions.clone();
+    let permissions = |browser: &Browser| browser.space.sites.borrow().permissions.clone();
     click_page(&mut browser);
     until(&mut browser, is_asked);
     // Nobody read this yet.
@@ -1315,7 +1321,7 @@ fn pages_do_not_ask_in_the_name_of_others() {
     browser.tabs.active_mut().update(state);
     assert_eq!(browser.tabs.active().url(), Some(&site));
     choose(&mut browser, &Command::Answer(true));
-    let sites: Vec<String> = browser.shared.settings.borrow().permissions.keys().cloned().collect();
+    let sites: Vec<String> = browser.space.sites.borrow().permissions.keys().cloned().collect();
     assert_eq!(sites, [site.origin().ascii_serialization()]);
 }
 
@@ -1420,7 +1426,7 @@ fn how_a_page_is_written_shows_in_a_tab() {
     // There is nothing to see of this one, and it is not in the history.
     browser.run(Command::ViewSource);
     assert_eq!(browser.tabs.len(), 2);
-    assert!(!browser.shared.history.borrow().to_text().contains("view-source"));
+    assert!(!browser.space.history.borrow().to_text().contains("view-source"));
 }
 
 #[test]
@@ -1526,7 +1532,7 @@ fn sites_ask_one_thing_after_the_other() {
     assert!(browser.noticed(tab, notice.id, Noticed::Clicked));
     assert_eq!(browser.tabs.active().id, tab);
     until(&mut browser, |b| b.tabs.active().title() == "0 7.5 7.5 granted clicked");
-    let said = browser.shared.settings.borrow().permissions.clone();
+    let said = browser.space.sites.borrow().permissions.clone();
     let said: Vec<_> = said.into_values().flatten().collect();
     assert_eq!(said, [("geolocation".into(), true), ("notifications".into(), true)]);
 }
@@ -1545,7 +1551,7 @@ fn what_nobody_decided_is_not_asked_again_on_the_page() {
     until(&mut browser, |b| b.tabs.active().title().matches('1').count() == 4);
     assert!(!is_asked(&browser));
     // Only what was decided is kept.
-    let said = browser.shared.settings.borrow().permissions.clone();
+    let said = browser.space.sites.borrow().permissions.clone();
     assert_eq!(said.into_values().flatten().collect::<Vec<_>>(), [("notifications".into(), false)]);
     browser.run(Command::Reload);
     until(&mut browser, |b| b.tabs.active().title() == "0");
@@ -1556,7 +1562,7 @@ fn what_private_windows_allow_ends_with_them() {
     let browser = browser();
     let url = curious_server();
     for _ in 0..2 {
-        let mut private = Browser::new(browser.shared.clone(), true);
+        let mut private = browser_of(&browser.shared, true);
         private.new_tab();
         private.resize(900.0, 600.0, 1.0, BAR);
         private.navigate(url.clone());
@@ -1566,8 +1572,618 @@ fn what_private_windows_allow_ends_with_them() {
         std::thread::sleep(Duration::from_millis(600));
         choose(&mut private, &Command::Answer(true));
         until(&mut private, |b| b.seekers.len() == 2);
-        assert!(browser.shared.settings.borrow().permissions.is_empty());
+        assert!(browser.space.sites.borrow().permissions.is_empty());
         private.close();
         browser.shared.forget_private();
     }
+}
+
+/// Opens the menu of all spaces, as the window would have it done.
+fn open_spaces(browser: &mut Browser) {
+    click(browser, "spaces");
+    assert_eq!(browser.effects.pop(), Some(Effect::SpacesMenu));
+    let count = |space: &Rc<Space>| (space.id, browser.tabs_in(space.id));
+    let counts = browser.shared.spaces().iter().map(count).collect();
+    browser.open_spaces_menu(&counts);
+}
+
+fn menu_entry(browser: &Browser, name: &str) -> String {
+    let (menu, _) = browser.menu.as_ref().expect("a menu");
+    let is_it = |item: &Item| matches!(item, Item::Entry { label, .. } if label == name);
+    format!("item-{}", menu.items.iter().position(is_it).expect(name))
+}
+
+fn new_space(browser: &mut Browser, name: &str) -> SpaceId {
+    open_spaces(browser);
+    let entry = menu_entry(browser, "New Space…");
+    click(browser, &entry);
+    type_text(browser, name);
+    browser.key_pressed(&key("Enter"), None);
+    browser.space.id
+}
+
+#[test]
+fn spaces_are_made_and_chosen_from_the_strip() {
+    let mut browser = browser();
+    let first = browser.space.id;
+    let tab = browser.tabs.active().id;
+    let work = new_space(&mut browser, "Work");
+    assert_ne!(work, first);
+    assert_eq!((&*browser.space.look.borrow().name, browser.tabs.len()), ("Work", 1));
+    assert_ne!(browser.tabs.active().id, tab);
+    browser.new_tab();
+    open_spaces(&mut browser);
+    let entry = menu_entry(&browser, "Personal");
+    click(&mut browser, &entry);
+    assert_eq!((browser.space.id, browser.tabs.active().id, browser.tabs_in(work)), (first, tab, 2));
+    // The same with keys.
+    browser.run(Command::NextSpace);
+    assert_eq!(browser.space.id, work);
+    browser.run(Command::PreviousSpace);
+    assert_eq!(browser.space.id, first);
+    // Another name and color.
+    browser.run(Command::EditSpace);
+    type_text(&mut browser, " Home  sweet home ");
+    choose(&mut browser, &Command::SpaceColor(Color::Green));
+    choose(&mut browser, &Command::KeepSpace);
+    assert_eq!(*browser.space.look.borrow(), Look::new("Home sweet home", Color::Green));
+    // Giving up changes nothing.
+    browser.run(Command::NewSpace);
+    browser.key_pressed(&key("Escape"), None);
+    assert!(browser.naming.is_none());
+    assert_eq!(browser.shared.spaces().len(), 2);
+    // Private windows have none.
+    let mut private = Browser::new(browser.shared.clone(), browser.space.clone(), true);
+    private.new_tab();
+    private.run(Command::SpacesMenu);
+    private.run(Command::NextSpace);
+    private.run(Command::NewSpace);
+    assert!(private.effects.is_empty() && private.naming.is_none() && private.space.id == first);
+}
+
+#[test]
+fn tabs_of_other_spaces_go_on_and_stay_there() {
+    let url = server(|lines| {
+        let own = lines[0].split(' ').nth(1).unwrap_or("").to_owned();
+        answer(
+            "200 OK",
+            &format!(
+                "<title>wait</title><script>const known = document.cookie; document.cookie = 'known=1';
+                 document.title = '{own} ' + (known || 'new');
+                 let count = 0; onmessage = () => document.title = 'again';
+                 setInterval(() => document.title = '{own} ' + (known || 'new') + ++count, 50);
+                 if (location.pathname == '/opens') setTimeout(() => document.links[0].click(), 700)
+                 </script><a href='/opened' target=_blank>x</a>"
+            ),
+        )
+    });
+    let mut browser = browser();
+    let first = browser.space.id;
+    let go = |browser: &mut Browser, path: &str| {
+        browser.navigate(url.join(path).unwrap());
+        let start = format!("/{path} ");
+        until(browser, |browser| browser.tabs.active().title().starts_with(&start));
+        browser.tabs.active().title().to_owned()
+    };
+    assert!(go(&mut browser, "one").contains("new"));
+    assert!(go(&mut browser, "two").contains("known=1"));
+    let kept = browser.tabs.active().id;
+    // Someone else, for the same site.
+    let work = new_space(&mut browser, "Work");
+    assert!(go(&mut browser, "three").contains("new"));
+    let number = |browser: &Browser| {
+        let title = &browser.any_tab(kept).unwrap().state.title;
+        title.rsplit("known=1").next().unwrap().parse::<u64>().unwrap_or(0)
+    };
+    let before = number(&browser);
+    until(&mut browser, |browser| number(browser) > before + 2);
+    let before = number(&browser);
+    browser.switch_to(first);
+    // It was not loaded again.
+    assert!(browser.tabs.active().id == kept && number(&browser) >= before);
+    assert!(browser.tabs.active().state.visits.len() == 2);
+    // Neither the history nor what was closed or chosen is known there.
+    browser.run(Command::ZoomIn);
+    browser.run(Command::BookmarkPage);
+    browser.new_tab();
+    browser.close_tab_now(browser.tabs.active().id);
+    browser.restore(Saved { visits: vec![], ..Saved::default() }, None);
+    browser.switch_to(work);
+    assert_eq!(browser.zoom(), 1.0);
+    let history = browser.space.history.borrow().to_text();
+    assert!(history.contains("/three") && !history.contains("/one"), "{history}");
+    assert!(browser.space.bookmarks.borrow().list.is_empty());
+    assert!(browser.space.closed.borrow().is_empty());
+    browser.edit_address();
+    type_text(&mut browser, "one");
+    let suggested = &browser.typing.as_ref().unwrap().suggestions;
+    assert!(suggested.iter().all(|one| !one.detail.contains("/one")), "{suggested:?}");
+}
+
+#[test]
+fn what_a_page_opens_stays_in_its_space() {
+    let url = server(|lines| match lines[0].contains(" /opened ") {
+        true => answer("200 OK", "<title>opened</title><script>document.title += document.cookie</script>"),
+        false => answer(
+            "200 OK",
+            "<title>opener</title><body><script>document.cookie = 'own=1';
+             onclick = () => setTimeout(() => open('/opened'), 600)</script>",
+        ),
+    });
+    let mut browser = browser();
+    let first = browser.space.id;
+    go(&mut browser, url.as_str(), "opener");
+    draw(&mut browser);
+    browser.mouse_moved(400.0, 400.0, Modifiers::default());
+    browser.mouse_pressed(0, Modifiers::default());
+    browser.mouse_released(0, Modifiers::default());
+    let work = new_space(&mut browser, "Work");
+    until(&mut browser, |browser| browser.tabs_in(first) == 2);
+    assert_eq!((browser.space.id, browser.tabs.len()), (work, 1));
+    browser.switch_to(first);
+    let opened = browser.tabs.iter().last().unwrap().id;
+    browser.select(opened);
+    until(&mut browser, |browser| browser.tabs.active().title() == "openedown=1");
+}
+
+/// A profile that was made up, with what is in it.
+fn start_with(directory: &std::path::Path) -> Rc<Shared> {
+    let pages = Pages::start(Arc::new(|| {}), Some(directory.to_owned()), None).unwrap();
+    assert!(pages.keeps_data);
+    Shared::new(pages, Store::new(Some(directory.to_owned())))
+}
+
+/// Writes everything, as at the end of the browser.
+fn stop(shared: Rc<Shared>, browser: Option<Browser>) {
+    shared.pages.save();
+    if let Some(browser) = &browser {
+        for space in shared.spaces() {
+            let is_shown = space.id == browser.space.id;
+            let (tabs, active) = if is_shown { browser.saved() } else { Default::default() };
+            let shown = SavedWindow { tabs, active, ..SavedWindow::default() };
+            let shown = is_shown.then_some(shown).into_iter();
+            space.save(&shared.store.borrow(), shown.chain(browser.away_in(space.id)).collect(), None);
+        }
+        shared.note_current(browser.space.id);
+        shared.store.borrow().write(crate::settings::FILE, shared.settings_text());
+    }
+    drop(shared.store.take());
+    drop(browser);
+    assert_eq!(Rc::strong_count(&shared), 1);
+}
+
+const REMEMBERS: &str = "<title>wait</title><script>
+    const known = localStorage.name + document.cookie;
+    const name = 'marker' + location.pathname.slice(1);
+    localStorage.name = name;
+    document.cookie = `name=${name}; max-age=9999`;
+    document.title = known;
+</script>";
+
+fn made_up(name: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!("spook-browser-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    directory
+}
+
+#[test]
+fn a_profile_from_before_becomes_the_first_space() {
+    let url = server(|_| answer("200 OK", REMEMBERS));
+    let directory = made_up("before");
+    // As earlier versions left it.
+    let mut page = spook_engine::Page::with_profile(100.0, 100.0, &directory).unwrap();
+    page.navigate(url.join("old").unwrap());
+    page.wait();
+    page.save();
+    drop(page);
+    let old = url.join("old").unwrap();
+    let session = format!(
+        r#"{{"version":1,"running":false,"crashes":0,"windows":[{{"active":1,"tabs":[
+            {{"current":0,"visits":[{{"url":"{old}?1","title":"One","scroll":0}}]}},
+            {{"current":0,"visits":[{{"url":"{old}","title":"Two","scroll":0}}]}}]}}]}}"#
+    );
+    let files = [
+        ("session.json", session),
+        (
+            "settings.json",
+            r#"{"appearance":"system","bookmarks_bar":false,"downloads":null,"engine":"DuckDuckGo","home":null,"knows_risks":false,"later":1,"permissions":{},"zooms":{"x.example":1.5}}"#.to_owned(),
+        ),
+        ("history.json", {
+            let mut history = History::default();
+            history.visit(&old, "Old", true);
+            history.to_text()
+        }),
+    ];
+    for (name, text) in &files {
+        std::fs::write(directory.join(name), text).unwrap();
+    }
+    let shared = start_with(&directory);
+    let space = shared.space(shared.current());
+    assert_eq!((space.id, shared.spaces().len(), space.resting_tabs()), (FIRST, 1, 2));
+    assert_eq!(space.history.borrow().len(), 1);
+    assert_eq!(space.sites.borrow().zooms.len(), 1);
+    let mut browser = Browser::new(shared.clone(), space, false);
+    let tab = browser.adopt().unwrap();
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    browser.select(tab);
+    until(&mut browser, |b| b.tabs.active().title() == "markeroldname=markerold");
+    new_space(&mut browser, "Work");
+    go(&mut browser, url.join("new").unwrap().as_str(), "undefined");
+    stop(shared, Some(browser));
+    // An earlier version finds all that it knows where it was.
+    let session = Session::from_text(&std::fs::read_to_string(directory.join("session.json")).unwrap());
+    assert_eq!(session.unwrap().windows[0].tabs.len(), 2);
+    let settings = std::fs::read_to_string(directory.join("settings.json")).unwrap();
+    assert_eq!(settings, files[1].1);
+    let page = spook_engine::Page::with_profile(100.0, 100.0, &directory).unwrap();
+    assert_eq!(page.site_data().len(), 1);
+    drop(page);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Deletes a space as the window would have it done, and waits for the end of it.
+fn delete(browser: &mut Browser, id: SpaceId, next: SpaceId) {
+    browser.leave(id, next);
+    browser.shared.delete_space(id).unwrap();
+    assert_eq!((browser.space.id, browser.tabs_in(id)), (next, 0));
+    let end = Instant::now() + LIMIT;
+    loop {
+        assert!(Instant::now() < end, "it is still there");
+        let news = browser.shared.pages.wait(Duration::from_millis(20));
+        let is_closed = matches!(news, Some(News::SpaceClosed(closed)) if closed == id);
+        if let Some(news) = news.and_then(|news| browser.shared.receive(news)) {
+            browser.receive(news);
+        }
+        if is_closed {
+            break;
+        }
+    }
+    // Until the files are gone.
+    let (sender, done) = std::sync::mpsc::channel();
+    browser.shared.store.borrow().tell(sender);
+    done.recv().unwrap();
+}
+
+#[test]
+fn spaces_come_back_and_go_for_good() {
+    let url = server(|_| answer("200 OK", REMEMBERS));
+    let directory = made_up("spaces");
+    let shared = start_with(&directory);
+    let mut browser = browser_with(shared.clone());
+    go(&mut browser, url.join("first").unwrap().as_str(), "undefined");
+    let work = new_space(&mut browser, "Work");
+    go(&mut browser, url.join("work").unwrap().as_str(), "undefined");
+    let play = new_space(&mut browser, "Play");
+    go(&mut browser, url.join("play").unwrap().as_str(), "undefined");
+    browser.switch_to(work);
+    stop(shared, Some(browser));
+
+    let shared = start_with(&directory);
+    let names: Vec<String> = shared.spaces().iter().map(|space| space.look.borrow().name.clone()).collect();
+    assert_eq!((names, shared.current()), (vec!["Personal".into(), "Work".into(), "Play".into()], work));
+    let mut browser = Browser::new(shared.clone(), shared.space(work), false);
+    let tab = browser.adopt().unwrap();
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    browser.select(tab);
+    until(&mut browser, |b| b.tabs.active().title() == "markerworkname=markerwork");
+    // Nothing was read of what is not used yet, and it is not lost by that.
+    assert!(!shared.spaces()[2].is_open());
+    assert_eq!(shared.spaces()[2].resting_tabs(), 1);
+
+    // The user has to be sure, and to have read it.
+    browser.run(Command::EditSpace);
+    choose(&mut browser, &Command::AskToDeleteSpace);
+    assert_eq!(browser.sheet(), Some(Sheet::DeleteSpace));
+    draw(&mut browser);
+    browser.condemned = Some((work, Instant::now()));
+    browser.run(Command::Answer(true));
+    assert!(browser.effects.is_empty() && browser.condemned.is_some());
+    browser.run(Command::Answer(false));
+    assert!(browser.condemned.is_none());
+    browser.run(Command::EditSpace);
+    browser.run(Command::AskToDeleteSpace);
+    std::thread::sleep(Duration::from_millis(600));
+    browser.key_pressed(&key("Enter"), None);
+    assert_eq!(browser.effects.pop(), Some(Effect::DeleteSpace(work)));
+    delete(&mut browser, work, FIRST);
+    let kept = contents(&directory);
+    assert!(!kept.contains("markerwork") && kept.contains("markerfirst") && kept.contains("markerplay"));
+    assert!(!directory.join(format!("spaces/{work}")).exists());
+    // The first one can go as well, although its files are among those for all.
+    delete(&mut browser, FIRST, play);
+    let kept = contents(&directory);
+    assert!(!kept.contains("markerfirst") && kept.contains("markerplay"), "{kept}");
+    // Only the last one cannot.
+    browser.shared.delete_space(play).unwrap();
+    assert_eq!(browser.shared.spaces().len(), 1);
+    browser.run(Command::EditSpace);
+    let mut html = Html::default();
+    browser.naming_html(&mut html, browser.naming.as_ref().unwrap());
+    assert!(html.actions.contains(&Command::KeepSpace));
+    assert!(!html.actions.contains(&Command::AskToDeleteSpace));
+    stop(shared, Some(browser));
+
+    let shared = start_with(&directory);
+    let ids: Vec<SpaceId> = shared.spaces().iter().map(|space| space.id).collect();
+    assert_eq!(ids, [play]);
+    // A new one is not mistaken for one that is gone.
+    assert!(shared.new_space(Look::new("Next", Color::Red)).unwrap().id > play);
+    stop(shared, None);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+const PROFILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/profile");
+/// Where the saved profile knows its site. No system gives this port to others.
+const PROFILE_PORT: u16 = 21783;
+
+/// Serves the site of the saved profile, and counts how often it had to answer
+/// what can be kept.
+fn keeping_server(port: u16) -> (Url, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let end = Instant::now() + Duration::from_secs(60);
+    // Tests of another copy of this can be running.
+    let listener = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => break listener,
+            Err(error) => assert!(Instant::now() < end, "{error}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let url = format!("http://localhost:{}/", listener.local_addr().unwrap().port());
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = count.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let counted = counted.clone();
+            std::thread::spawn(move || {
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                let lines: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+                let Some(path) = lines.first().and_then(|line| line.split([' ', '?']).nth(1)) else { return };
+                let cookie = lines.iter().find_map(|line| line.split_once("user="));
+                let user = cookie.map_or("nobody", |(_, user)| user);
+                let (kind, more, body) = match path {
+                    "/who" => ("text/plain", String::new(), user.to_owned()),
+                    "/answer" => {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        ("text/plain", "Cache-Control: max-age=999999999\r\n".into(), format!("for-{user}"))
+                    }
+                    "/worker.js" => {
+                        ("text/javascript", String::new(), "oninstall = () => skipWaiting()".into())
+                    }
+                    "/read" | "/report" | "/favicon.ico" => ("text/html", String::new(), SITE.to_owned()),
+                    path => {
+                        let cookie = format!("Set-Cookie: user={}; Max-Age=9999; HttpOnly\r\n", &path[1..]);
+                        ("text/html", cookie, SITE.to_owned())
+                    }
+                };
+                let length = body.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{more}Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+            });
+        }
+    });
+    (Url::parse(&url).unwrap(), count)
+}
+
+const SITE: &str = include_str!("../../tests/profile/site.html");
+
+/// What the site says if all it knows is about one user.
+fn all_of(user: &str, place: &str) -> String {
+    format!(
+        "signed={user} local={user} database={user} cache={user} file={user} worker={user} \
+         answer=for-{user} place={place}"
+    )
+}
+
+fn nothing(place: &str) -> String {
+    all_of("none", place).replace("signed=none", "signed=nobody").replace("for-none", "for-nobody")
+}
+
+/// Loads a page of the site, and returns what it knows.
+fn known_at(browser: &mut Browser, url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(Some(&next_id().to_string()));
+    browser.navigate(url.clone());
+    until(browser, |b| {
+        let state = &b.tabs.active().state;
+        let is_there = state.visits.get(state.current).is_some_and(|visit| visit.url == url);
+        is_there && ["signed=", "failed: "].iter().any(|start| state.title.starts_with(start))
+    });
+    browser.tabs.active().title().to_owned()
+}
+
+fn copy_all(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_all(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// The profile was written by the last version without spaces, a37ceabc.
+#[test]
+fn nothing_of_a_saved_profile_is_lost() {
+    let directory = made_up("saved");
+    copy_all(&std::path::Path::new(PROFILE).join("a37ceabc"), &directory);
+    // Its cookies would end at some point.
+    let cookies = std::fs::read_to_string(directory.join("cookies")).unwrap();
+    let is_time = |part: &str| part.len() == 10 && part.parse::<u64>().is_ok();
+    let later = (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() + 9999).to_string();
+    let cookies: Vec<&str> =
+        cookies.split('\t').map(|part| if is_time(part) { &*later } else { part }).collect();
+    std::fs::write(directory.join("cookies"), cookies.join("\t")).unwrap();
+    let read = |name: &str| std::fs::read_to_string(directory.join(name)).unwrap();
+    let (settings, bookmarks) = (read("settings.json"), read("bookmarks.json"));
+
+    let (url, asked) = keeping_server(PROFILE_PORT);
+    let shared = start_with(&directory);
+    let space = shared.space(shared.current());
+    assert_eq!((space.id, shared.spaces().len(), space.resting_tabs()), (FIRST, 1, 2));
+    let mut browser = Browser::new(shared.clone(), space.clone(), false);
+    let tab = browser.adopt().unwrap();
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    browser.select(tab);
+    let known = all_of("me", "granted");
+    until(&mut browser, |b| b.tabs.active().title() == known);
+    // It is still signed in, as the server says, which was not asked again for
+    // what it had let the browser keep.
+    assert_eq!(known_at(&mut browser, &url.join("read").unwrap()), known);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(browser.zoom(), 1.5);
+    assert_eq!(space.bookmarks.borrow().list.len(), 1);
+    assert_eq!(shared.settings.borrow().engine.name(), "Google");
+    let seen = space.history.borrow().to_text();
+    assert!(seen.contains("/me") && seen.contains("/read"), "{seen}");
+    assert_eq!(shared.settings.borrow().downloads.as_deref(), Some("/nowhere/made-up".as_ref()));
+    // Another space knows nothing of it, and takes nothing away.
+    new_space(&mut browser, "Work");
+    assert_eq!(known_at(&mut browser, &url.join("read").unwrap()), nothing("prompt"));
+    drop(space);
+    stop(shared, Some(browser));
+    let same = |one: &str, other: &str| {
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(read(one), read(other));
+    };
+    same(&read("settings.json"), &settings);
+    same(&read("bookmarks.json"), &bookmarks);
+    let shared = start_with(&directory);
+    let mut browser = Browser::new(shared.clone(), shared.space(FIRST), false);
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    let tab = browser.adopt().unwrap();
+    assert_eq!(browser.tabs.len(), 2);
+    browser.select(tab);
+    until(&mut browser, |b| b.tabs.active().title() == known);
+    stop(shared, Some(browser));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_site_knows_someone_else_in_each_space() {
+    let (url, _) = keeping_server(0);
+    let at = |path: &str| url.join(path).unwrap();
+    let directory = made_up("two");
+    let shared = start_with(&directory);
+    let mut browser = browser_with(shared.clone());
+    let origin = url.origin().ascii_serialization();
+    let decide = |browser: &Browser, answer: bool| {
+        let given = [("geolocation".to_owned(), answer)].into();
+        browser.space.sites.borrow_mut().permissions.insert(origin.clone(), given);
+        browser.shared.tell_permits(&browser.space);
+    };
+    decide(&browser, true);
+    assert_eq!(known_at(&mut browser, &at("me")), all_of("me", "granted"));
+    let work = new_space(&mut browser, "Work");
+    assert_eq!(known_at(&mut browser, &at("read")), nothing("prompt"));
+    // What a server let it keep for nobody is not for someone.
+    decide(&browser, false);
+    let theirs = all_of("other", "denied").replace("for-other", "for-nobody");
+    assert_eq!(known_at(&mut browser, &at("other")), theirs);
+    // Both at once, and again after a restart.
+    browser.switch_to(FIRST);
+    assert_eq!(known_at(&mut browser, &at("read")), all_of("me", "granted"));
+    browser.switch_to(work);
+    assert_eq!(known_at(&mut browser, &at("read")), theirs);
+    stop(shared, Some(browser));
+    let shared = start_with(&directory);
+    let mut browser = Browser::new(shared.clone(), shared.space(work), false);
+    browser.new_tab();
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    assert_eq!(known_at(&mut browser, &at("read")), theirs);
+    browser.switch_to(FIRST);
+    assert_eq!(known_at(&mut browser, &at("read")), all_of("me", "granted"));
+    // Only what the other one had goes with it.
+    delete(&mut browser, work, FIRST);
+    assert!(!directory.join(format!("spaces/{work}")).exists());
+    assert_eq!(known_at(&mut browser, &at("read")), all_of("me", "granted"));
+    stop(shared, Some(browser));
+    let shared = start_with(&directory);
+    let mut browser = browser_with(shared.clone());
+    assert_eq!(shared.spaces().len(), 1);
+    assert_eq!(known_at(&mut browser, &at("read")), all_of("me", "granted"));
+    stop(shared, Some(browser));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn what_was_interrupted_is_finished() {
+    let directory = made_up("interrupted");
+    let write = |name: &str, text: &str| {
+        let path = directory.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("spaces/1/space.json", r#"{"name":"Gone","color":"red"}"#);
+    write("spaces/1/gone", "soon");
+    write("spaces/1/cookies", "marker");
+    write("spaces/2.new/cookies", "marker");
+    // Written by a page that was late.
+    write("spaces/3/storage/x", "marker");
+    write("spaces/4/space.json", r#"{"name":"Kept","color":"green","later":[1]}"#);
+    // Nobody can read these, but they are there.
+    write("spaces/5/space.json", "{");
+    write("spaces/5/history.json", "precious");
+    write("spaces/notes.txt", "from elsewhere");
+    for _ in 0..2 {
+        let shared = start_with(&directory);
+        let seen: Vec<(SpaceId, String)> =
+            shared.spaces().iter().map(|space| (space.id, space.look.borrow().name.clone())).collect();
+        assert_eq!(seen, [(0, "Personal".into()), (4, "Kept".into()), (5, "Space 6".into())]);
+        stop(shared, None);
+        assert!(!contents(&directory).contains("marker"));
+        assert!(
+            directory.join("spaces/5/history.json").exists() && directory.join("spaces/notes.txt").exists()
+        );
+    }
+    // The first one is deleted in the same way.
+    write("gone", "soon");
+    write("history.json", "marker");
+    write("cookies", "marker");
+    let shared = start_with(&directory);
+    assert_eq!(shared.spaces().len(), 2);
+    stop(shared, None);
+    assert!(!contents(&directory).contains("marker"));
+    // An earlier version has used the profile since.
+    write("session.json", r#"{"windows":[]}"#);
+    let shared = start_with(&directory);
+    assert_eq!(shared.spaces().len(), 3);
+    stop(shared, None);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// `SPOOK_PICTURES=directory cargo test -p spook-browser -- --ignored picture_spaces`
+#[test]
+#[ignore = "writes files for people to look at"]
+fn picture_spaces() {
+    let directory = std::path::PathBuf::from(std::env::var("SPOOK_PICTURES").unwrap());
+    let save = |browser: &mut Browser, name: &str| {
+        save(&directory, browser, name, &[(1100.0, 720.0, 2.0), (460.0, 420.0, 2.0)]);
+    };
+    let mut browser = browser();
+    let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
+    go(&mut browser, welcome, "Hello from Spook");
+    browser.new_tab();
+    new_space(&mut browser, "Work");
+    go(&mut browser, welcome, "Hello from Spook");
+    new_space(&mut browser, "Studio and the like");
+    browser.switch_to(FIRST + 1);
+    save(&mut browser, "space-closed");
+    let (x, y) = find(&mut browser, "spaces");
+    browser.mouse_moved(x + 8.0, y + 8.0, Modifiers::default());
+    save(&mut browser, "space-hover");
+    open_spaces(&mut browser);
+    browser.key_pressed(&key("ArrowDown"), None);
+    save(&mut browser, "space-menu");
+    browser.menu = None;
+    browser.run(Command::NewSpace);
+    save(&mut browser, "space-new");
+    browser.run(Command::EditSpace);
+    save(&mut browser, "space-edit");
+    browser.run(Command::AskToDeleteSpace);
+    save(&mut browser, "space-delete");
 }

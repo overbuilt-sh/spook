@@ -37,6 +37,7 @@ pub struct Closing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sheet {
     Close,
+    DeleteSpace,
     Script,
     SignIn,
     Permit,
@@ -48,6 +49,8 @@ impl Browser {
         let tab = self.tabs.active();
         if self.closing.as_ref().is_some_and(|closing| closing.waiting.is_empty()) {
             Some(Sheet::Close)
+        } else if self.condemned.is_some() {
+            Some(Sheet::DeleteSpace)
         } else if self.shared.pages.asks(tab.id).is_some() {
             Some(Sheet::Script)
         } else if tab.state.sign_in.is_some() && !tab.refuses_sign_in && self.shows_page() {
@@ -86,6 +89,7 @@ impl Browser {
                 };
                 sheet::html(out, self.theme, &look);
             }
+            Sheet::DeleteSpace => self.deletion_html(out),
             Sheet::Script => {
                 let Some(question) = self.shared.pages.asks(tab.id) else { return };
                 let title = format!("{} says", question.url.as_ref().map_or("This page", name_of));
@@ -173,11 +177,11 @@ impl Browser {
     /// A script wants to do something. The user is asked, unless that was
     /// answered before.
     pub(super) fn take_want(&mut self, id: TabId, power: Power, site: Url, reply: Reply) {
-        let settings = self.shared.settings.borrow();
+        let sites = self.space.sites.borrow();
         // Nothing of private windows is written down, but the rest counts there.
         let own = self.is_private.then(|| power.of(&self.shared.private_permits.borrow(), &site)).flatten();
-        let known = own.or_else(|| power.of(&settings.permissions, &site));
-        drop(settings);
+        let known = own.or_else(|| power.of(&sites.permissions, &site));
+        drop(sites);
         let is_seen = self.tabs.active().id == id;
         let Some(tab) = self.tabs.get_mut(id) else { return reply.refuse(power, false) };
         match known {
@@ -262,9 +266,10 @@ impl Browser {
         if self.is_private {
             note(&mut self.shared.private_permits.borrow_mut());
         } else {
-            self.choose(|settings| note(&mut settings.permissions));
+            note(&mut self.space.sites.borrow_mut().permissions);
+            self.effects.push(Effect::SettingsChanged);
         }
-        self.shared.tell_permits();
+        self.shared.tell_permits(&self.space);
     }
 
     /// Has the user sign in where the active tab is, if it wants that.
@@ -323,6 +328,11 @@ impl Browser {
         if sheet == Some(Sheet::Permit) && is_yes && asked.is_some_and(|at| at.elapsed() < READING) {
             return;
         }
+        // The same goes for what cannot be undone.
+        let is_early = self.condemned.is_some_and(|(_, at)| at.elapsed() < READING);
+        if sheet == Some(Sheet::DeleteSpace) && is_yes && is_early {
+            return;
+        }
         if !self.is_typing_elsewhere() {
             self.typing = None;
         }
@@ -337,6 +347,10 @@ impl Browser {
                 }
                 _ => self.shared.may_quit.borrow_mut().clear(),
             },
+            Some(Sheet::DeleteSpace) => {
+                let condemned = self.condemned.take().filter(|_| is_yes);
+                self.effects.extend(condemned.map(|(id, _)| Effect::DeleteSpace(id)));
+            }
             Some(Sheet::Script) => {
                 let answer = std::mem::take(&mut self.answer);
                 self.shared.pages.answer(if is_yes { Answer::Yes(answer) } else { Answer::No });
@@ -363,11 +377,11 @@ impl Browser {
     pub fn close_all(&mut self, what: Exit) {
         let is_again = self.closing.take().is_some_and(|closing| closing.what == what);
         let may_object = |id: &TabId| {
-            self.tabs.get(*id).is_some_and(|tab| tab.state.may_object && !tab.is_broken && tab.is_loaded)
+            self.any_tab(*id).is_some_and(|tab| tab.state.may_object && !tab.is_broken && tab.is_loaded)
         };
         let ids = match &what {
             Exit::Tabs(ids) => ids.clone(),
-            _ => self.tabs.iter().map(|tab| tab.id).collect(),
+            _ => self.all_tabs().map(|tab| tab.id).collect(),
         };
         let waiting: Vec<TabId> = ids.into_iter().filter(may_object).collect();
         if is_again || waiting.is_empty() {
@@ -418,7 +432,7 @@ impl Browser {
             Some(first) => {
                 // The user should see what this is about.
                 if self.tabs.active().id != first {
-                    self.select(first);
+                    self.reveal(first);
                 }
                 self.typing = None;
                 self.closing = Some(closing);

@@ -222,6 +222,12 @@ impl Page {
         self.session.services.browser.keeps_data()
     }
 
+    /// Keeps other processes from using the directory, also after the last page
+    /// that does is gone. That is nothing if [`Page::keeps_data`] is not so.
+    pub fn profile_lock(&self) -> Option<std::fs::File> {
+        self.session.services.browser.lock()
+    }
+
     /// Writes cookies and stored data to disk, and waits for that. Otherwise it
     /// happens on its own, a second after a change at most.
     pub fn save(&self) {
@@ -302,8 +308,18 @@ impl Page {
 
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
+        self.apart(Services::default())
+    }
+
+    /// Like [`Page::sibling`], but with the cookies and stored data of another
+    /// directory, see [`Page::with_profile`]. The directory must not be open yet.
+    pub fn profile_sibling(&self, directory: &Path) -> std::io::Result<Self> {
+        Ok(self.apart(Services::with_profile(directory)?))
+    }
+
+    fn apart(&self, services: Services) -> Self {
         let Viewport { width, height, .. } = self.viewport;
-        let session = Session::default();
+        let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
         session.mixer.replace(self.session.mixer.borrow().clone());
         let mut page = Self::with(width, height, self.fonts.clone(), Rc::new(session));

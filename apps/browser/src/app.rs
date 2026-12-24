@@ -6,14 +6,14 @@ use crate::commands::Command;
 use crate::downloads::Status;
 use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
-use crate::pages::{LINE, News, Order, TabId};
+use crate::pages::{LINE, News, Order, SpaceId, TabId, Whose};
 use crate::platform::{self, Request, title_bar};
 use crate::printing;
-use crate::session::{Place, SavedWindow, Session};
+use crate::session::{Place, SavedWindow};
 use crate::settings::Appearance;
-use crate::store::Store;
+use crate::spaces::Space;
 use crate::ui::Theme;
-use crate::{bookmarks, files, history, keys, settings, tabs};
+use crate::{files, keys, settings, tabs};
 use rfd::{AsyncFileDialog, FileHandle};
 use spook_engine::{
     ChosenFile, Clip, FileRequest, Modifiers, MouseCursor, NoticeOrder, Noticed, parse_address,
@@ -32,10 +32,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy, OwnedDispl
 use winit::keyboard::ModifiersState;
 use winit::window::{self, CursorIcon, Fullscreen, WindowId};
 
-const SESSION: &str = "session.json";
 /// What changed about the tabs is written at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
-const HISTORY_INTERVAL: Duration = Duration::from_secs(30);
 /// Who runs for this long did not crash because of the tabs that were restored.
 const SETTLED: Duration = Duration::from_secs(60);
 
@@ -70,7 +68,6 @@ pub struct App {
     proxy: EventLoopProxy<Wake>,
     shared: Rc<Shared>,
     has_news: Arc<AtomicBool>,
-    store: Store,
     windows: Vec<Window>,
     /// Addresses to open once there is a window.
     waiting: Vec<String>,
@@ -78,12 +75,8 @@ pub struct App {
     started: Instant,
     crashes: u64,
     /// What was written last, and when.
-    saved: String,
     saved_settings: String,
-    history_saved: Instant,
     save_at: Option<Instant>,
-    /// The windows as they were when the last one closed.
-    last: Option<Vec<SavedWindow>>,
     /// The way to screen readers, and whether there are any.
     link: Link,
     is_heard: bool,
@@ -115,10 +108,9 @@ impl App {
         proxy: EventLoopProxy<Wake>,
         shared: Rc<Shared>,
         has_news: Arc<AtomicBool>,
-        store: Store,
         waiting: Vec<String>,
     ) -> Result<Self, Box<dyn Error>> {
-        let saved_settings = shared.settings.borrow().to_text();
+        let saved_settings = shared.settings_text();
         let asks = proxy.clone();
         // This only fails once the event loop is gone.
         let link = Link::new(move |ask| _ = asks.send_event(Wake::Ask(ask)));
@@ -127,17 +119,13 @@ impl App {
             proxy,
             shared,
             has_news,
-            store,
             windows: Vec::new(),
             waiting,
             modifiers: ModifiersState::empty(),
             started: Instant::now(),
             crashes: 0,
-            saved: String::new(),
             saved_settings,
-            history_saved: Instant::now(),
             save_at: None,
-            last: None,
             link,
             is_heard: false,
             error: None,
@@ -146,13 +134,22 @@ impl App {
 
     /// Opens what was open the last time.
     fn restore(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let Session { windows, is_running, crashes } = self.store.load(SESSION, Session::from_text);
+        let (is_running, crashes) = self.shared.ended;
         self.crashes = if is_running { crashes + 1 } else { 0 };
-        for saved in windows {
-            self.open(event_loop, false, Some(saved))?;
+        let current = self.shared.current();
+        // Those of the space that was used last come last, to be in front.
+        let mut spaces = self.shared.spaces();
+        spaces.sort_by_key(|space| space.id == current);
+        for space in spaces {
+            let all = space.resting.take();
+            let (resting, open): (Vec<_>, Vec<_>) = all.into_iter().partition(|window| window.is_resting);
+            space.resting.replace(resting);
+            for saved in open {
+                self.open(event_loop, space.id, false, Some(saved))?;
+            }
         }
         if self.windows.is_empty() {
-            self.open(event_loop, false, None)?;
+            self.open(event_loop, current, false, None)?;
         }
         self.open_waiting();
         Ok(())
@@ -161,9 +158,13 @@ impl App {
     fn open(
         &mut self,
         event_loop: &ActiveEventLoop,
+        space: SpaceId,
         is_private: bool,
         saved: Option<SavedWindow>,
     ) -> Result<(), Box<dyn Error>> {
+        let space = self.shared.space(space);
+        // Whoever closed the last window wants to find it again.
+        let saved = saved.or_else(|| if is_private { None } else { space.take_resting() });
         let mut attributes = title_bar::attributes(window::Window::default_attributes())
             .with_title("Spook")
             .with_min_inner_size(LogicalSize::new(420.0, 320.0))
@@ -177,7 +178,7 @@ impl App {
         let window = Rc::new(event_loop.create_window(attributes)?);
         title_bar::install(&window);
         window.set_ime_allowed(true);
-        let mut browser = Browser::new(self.shared.clone(), is_private);
+        let mut browser = Browser::new(self.shared.clone(), space, is_private);
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
         browser.set_reduces_motion(platform::reduces_motion());
@@ -267,10 +268,20 @@ impl App {
                 Effect::Quit => return self.quit(event_loop),
                 Effect::Close => return self.close(index, event_loop),
                 Effect::NewWindow { is_private } => {
-                    if let Err(error) = self.open(event_loop, is_private, None) {
+                    let space = browser.space.id;
+                    if let Err(error) = self.open(event_loop, space, is_private, None) {
                         eprintln!("could not open a window: {error}");
                     }
                 }
+                Effect::SpacesMenu => {
+                    let count = |space: &Rc<Space>| {
+                        let tabs = self.windows.iter().map(|window| window.browser.tabs_in(space.id)).sum();
+                        (space.id, tabs)
+                    };
+                    let counts = self.shared.spaces().iter().map(count).collect();
+                    self.windows[index].browser.open_spaces_menu(&counts);
+                }
+                Effect::DeleteSpace(id) => self.delete_space(id),
                 Effect::Minimize => window.set_minimized(true),
                 Effect::FullScreen => {
                     let is_full = window.fullscreen().is_some();
@@ -411,6 +422,20 @@ impl App {
         }
     }
 
+    fn delete_space(&mut self, id: SpaceId) {
+        let spaces = self.shared.spaces();
+        let at = spaces.iter().position(|space| space.id == id).unwrap_or(0);
+        // The one before it, or the one after the first.
+        let Some(next) = spaces.get(if at == 0 { 1 } else { at - 1 }) else { return };
+        self.windows.iter_mut().for_each(|window| window.browser.leave(id, next.id));
+        if let Err(error) = self.shared.delete_space(id)
+            && let Some(front) = self.front()
+        {
+            self.windows[front].browser.say(format!("The space could not be deleted: {error}"));
+        }
+        self.save(true);
+    }
+
     /// Ends the browser, unless a page or a download is in the way and the user
     /// wants to go on then. Windows are asked one after the other.
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
@@ -452,19 +477,22 @@ impl App {
     }
 
     fn close(&mut self, index: usize, event_loop: &ActiveEventLoop) {
-        // Whoever closes the last window wants to find it again.
-        if self.windows.iter().filter(|window| !window.browser.is_private).count() == 1
-            && !self.windows[index].browser.is_private
-        {
-            self.last = Some(self.session());
-        }
         let mut window = self.windows.remove(index);
+        let whose = window.browser.whose();
+        if whose != Whose::Private && self.windows.iter().all(|other| other.browser.whose() != whose) {
+            let saved = SavedWindow { is_resting: true, ..window.saved() };
+            window.browser.space.resting.borrow_mut().push(saved);
+            // They are not closed, so there is nothing to open again.
+            window.browser.is_resting = true;
+        }
         window.browser.notices().for_each(|(tab, id)| platform::close_notice(tab, id));
         if let Some(told) = window.told.take() {
             self.link.tell(Tell::WindowClosed(told.id));
             self.close_surfaces(&told, None);
         }
         window.browser.close();
+        // Another window may show a space that this one had tabs of.
+        self.windows.iter_mut().for_each(|window| _ = window.browser.adopt());
         if self.windows.iter().all(|window| !window.browser.is_private) {
             self.shared.forget_private();
         }
@@ -529,46 +557,26 @@ impl App {
 
     // Saving.
 
-    fn session(&self) -> Vec<SavedWindow> {
-        let kept = self.windows.iter().filter(|window| !window.browser.is_private);
-        kept.map(|window| {
-            let (tabs, active) = window.browser.saved();
-            SavedWindow { tabs, active, place: Some(window.place) }
-        })
-        .collect()
-    }
-
     fn save(&mut self, is_running: bool) {
         self.save_at = None;
-        let mut windows = self.session();
-        if windows.is_empty() {
-            windows = self.last.clone().unwrap_or_default();
+        let crashes = if self.started.elapsed() < SETTLED { self.crashes } else { 0 };
+        let store = self.shared.store.borrow();
+        for space in self.shared.spaces() {
+            let own = |window: &&Window| window.browser.whose() == Whose::Space(space.id);
+            let shown = self.windows.iter().filter(own).map(Window::saved);
+            let away = self.windows.iter().filter_map(|window| window.browser.away_in(space.id));
+            let windows = shown.chain(away).collect();
+            space.save(&store, windows, is_running.then_some(crashes));
         }
-        let crashes = if is_running && self.started.elapsed() < SETTLED { self.crashes } else { 0 };
-        let text = Session { windows, is_running, crashes }.to_text();
-        if text != self.saved {
-            self.store.write(SESSION, text.clone());
-            self.saved = text;
+        if let Some(front) =
+            self.windows.iter().find(|window| window.is_focused && !window.browser.is_private)
+        {
+            self.shared.note_current(front.browser.space.id);
         }
-        self.save_shared(is_running);
-    }
-
-    /// Writes what all windows have in common.
-    fn save_shared(&mut self, is_running: bool) {
-        let settings = self.shared.settings.borrow().to_text();
+        let settings = self.shared.settings_text();
         if settings != self.saved_settings {
-            self.store.write(settings::FILE, settings.clone());
+            store.write(settings::FILE, settings.clone());
             self.saved_settings = settings;
-        }
-        let mut bookmarks = self.shared.bookmarks.borrow_mut();
-        if std::mem::take(&mut bookmarks.is_changed) {
-            self.store.write(bookmarks::FILE, bookmarks.to_text());
-        }
-        // This is a lot to write for every page.
-        let mut history = self.shared.history.borrow_mut();
-        if history.is_changed && (!is_running || self.history_saved.elapsed() > HISTORY_INTERVAL) {
-            (history.is_changed, self.history_saved) = (false, Instant::now());
-            self.store.write(history::FILE, history.to_text());
         }
     }
 
@@ -579,7 +587,7 @@ impl App {
                 self.link.tell(Tell::Updates(tab, updates));
                 continue;
             }
-            let mut news = Some(news);
+            let mut news = self.shared.receive(news);
             for window in &mut self.windows {
                 news = news.and_then(|news| window.browser.receive(news));
             }
@@ -601,7 +609,7 @@ impl App {
                 Status::Failed(error) => format!("“{}” failed: {error}", item.name),
                 _ => continue,
             };
-            let is_its = |window: &&mut Window| window.browser.is_private == item.is_private;
+            let is_its = |window: &&mut Window| window.browser.whose() == item.whose;
             // The one in front, or any other of its kind.
             let mut windows: Vec<_> = self.windows.iter_mut().filter(is_its).collect();
             windows.sort_by_key(|window| !window.is_focused);
@@ -673,6 +681,12 @@ impl Window {
         self.place = Place { position: position.map(|at| (at.x, at.y)), size: (size.width, size.height) };
     }
 
+    /// What is needed to open it again.
+    fn saved(&self) -> SavedWindow {
+        let (tabs, active) = self.browser.saved();
+        SavedWindow { tabs, active, place: Some(self.place), is_resting: false }
+    }
+
     /// Has the system show what is not part of the picture.
     fn refresh(&mut self) {
         let title = tabs::Tab::title(self.browser.tabs.active());
@@ -739,7 +753,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 // Whoever has them must not end before they are safe.
                 if self.waiting.is_empty() && !self.windows.is_empty() {
-                    self.store.tell(taken);
+                    self.shared.store.borrow().tell(taken);
                 }
             }
             Wake::Files(tab, Ok(files)) => self.shared.pages.send(Order::Files(tab, files)),
@@ -798,7 +812,7 @@ impl ApplicationHandler<Wake> for App {
         self.take_news();
         self.save(false);
         // Dropping this waits until everything is written.
-        self.store = Store::default();
+        self.shared.store.take();
     }
 
     /// Takes in what pages did, draws what changed, keeps what moves going, and
