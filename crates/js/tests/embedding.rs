@@ -545,6 +545,8 @@ fn async_waits_end() {
     let source = "var log = [], view = new Int32Array(new SharedArrayBuffer(8));
         for (const [at, time] of [[0, 1], [1, Infinity]])
             Atomics.waitAsync(view, at, 0, time).value.then(v => log.push(at + v));
+        // The first is out of time by then, but that is for a later task.
+        for (const start = Date.now(); Date.now() < start + 5;);
         Atomics.notify(view, 1)";
     vm.run_script(source, "test").expect("runs");
     let end = vm.next_timeout().expect("one has a timeout");

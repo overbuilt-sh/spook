@@ -283,7 +283,8 @@ fn notify(vm: &mut Vm, call: &Call) -> JsResult {
     match vm.buffer_bytes(view.buffer).cloned() {
         Some(Memory::Shared(memory)) => {
             let woken = memory.notify(at, count);
-            vm.settle_waiters();
+            // Those that are out of time have a task of their own for that.
+            vm.settle_those(|w| w.wait.is_woken());
             Ok(Value::Number(woken))
         }
         Some(Memory::Local(bytes)) => Ok(Value::Number(vm.wake(&bytes, at, count))),
@@ -296,8 +297,11 @@ impl Vm {
     /// whose time is over. For the host to call when it runs tasks.
     pub fn settle_waiters(&mut self) {
         let now = Instant::now();
-        let is_done = |w: &AsyncWaiter| w.wait.is_woken() || w.end.is_some_and(|end| end <= now);
-        while let Some(index) = self.waiters.iter().position(is_done) {
+        self.settle_those(|w| w.wait.is_woken() || w.end.is_some_and(|end| end <= now));
+    }
+
+    fn settle_those(&mut self, is_done: impl Fn(&AsyncWaiter) -> bool) {
+        while let Some(index) = self.waiters.iter().position(&is_done) {
             let waiter = self.waiters.remove(index);
             let text = match waiter.wait {
                 Wait::Shared(waiting) => outcome(waiting),
