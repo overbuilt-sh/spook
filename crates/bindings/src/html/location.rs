@@ -104,7 +104,7 @@ pub fn go(cx: &mut Cx, window: &Window, address: &str, replace: bool) -> JsResul
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
     let navigable = window.navigable.clone();
-    cx.in_realm(source.realm, |cx| navigable::navigate(cx, &navigable, url, replace));
+    cx.in_realm(source.realm, |cx| navigable::navigate_or_throw(cx, &navigable, url, replace))?;
     Ok(Value::Undefined)
 }
 

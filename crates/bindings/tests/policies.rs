@@ -73,7 +73,8 @@ fn documents_without_a_server_inherit() {
 fn sandboxes_keep_frames_inside() {
     let child = "<script>
         try { top.location.href } catch (e) { parent.postMessage(e.name, '*') }
-        top.location = 'other.html'; parent.postMessage(String(open('x.html')), '*');
+        try { top.location = 'other.html' } catch (e) { parent.postMessage(e.name, '*') }
+        parent.postMessage(String(open('x.html')), '*');
         const f = document.createElement('form'); f.action = 'x.html'; document.documentElement.append(f);
         f.submit(); parent.postMessage(origin, '*')</script>";
     let mut page = Page::new(
@@ -81,7 +82,7 @@ fn sandboxes_keep_frames_inside() {
          <iframe sandbox=allow-scripts src=child.html></iframe>",
         &[("child.html", child)],
     );
-    assert_eq!(page.log(), "SecurityError\nnull\nnull");
+    assert_eq!(page.log(), "SecurityError\nSecurityError\nnull\nnull");
     assert_eq!(page.eval("location.pathname"), "/dir/page.html");
 }
 
@@ -212,4 +213,20 @@ fn lines_count_from_the_start_of_the_page() {
     for place in ["7 15 page.html", "8 17 page.html", "at named.js:8:"] {
         assert!(found.contains(place), "{found}");
     }
+}
+
+#[test]
+fn frames_get_the_features_that_are_handed_on() {
+    let child = "<script>const x = new XMLHttpRequest(); x.open('GET', 'child.html', false);
+        let found = 'sent'; try { x.send() } catch (e) { found = e.name }
+        parent.postMessage([found, document.permissionsPolicy.allowsFeature('sync-xhr')].join(), '*')</script>";
+    let markup = "<script>onmessage = e => console.log(e.data)</script>
+        <iframe src=child.html></iframe><iframe id=f src=child.html allow=\"sync-xhr 'none'\"></iframe>
+        <script>console.log(document.permissionsPolicy.features(), f.permissionsPolicy.allowedFeatures(),
+            crossOriginIsolated, typeof SharedArrayBuffer)</script>";
+    let found = output(markup, &[("child.html", child)]);
+    let mut lines: Vec<_> = found.lines().collect();
+    lines[1..].sort_unstable();
+    assert_eq!(lines[1..], ["NetworkError,false", "sent,true"], "{found}");
+    assert!(lines[0].ends_with("false undefined"), "{found}");
 }

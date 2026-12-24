@@ -19,7 +19,7 @@ use spook_dom::{Document, Interaction, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::Rasterizer;
 use spook_js::{Error, Limits, Vm};
-use spook_net::policies::Policies;
+use spook_net::policies::{Destination, Policies};
 use spook_net::{Access, Cookie, Mode, Request, Url, registrable};
 use spook_text::Fonts;
 use std::path::Path;
@@ -348,6 +348,7 @@ impl Page {
         self.current = index;
         if let Some(kept) = kept {
             let shown = self.kept.remove(kept);
+            self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown);
             self.shown.view.viewport.set(self.viewport);
             self.shown.view.scale.set(self.scale);
@@ -616,8 +617,13 @@ impl Page {
             last_modified,
             refresh,
             network,
+            before,
             failure,
         } = loaded;
+        for (url, headers) in &before {
+            self.tabs.enter(&Policies::from_response(url, 0, headers), Some(url));
+        }
+        self.tabs.enter(&network.policies, url.as_ref());
         let setup = Setup {
             tabs: self.tabs.clone(),
             fonts: self.fonts.clone(),
@@ -1052,7 +1058,8 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
 
 /// A request by the user.
 fn navigation_to(url: Url) -> Request {
-    Request { mode: Mode::Navigate, ..Request::get(url, None) }
+    let destination = Destination::Document;
+    Request { mode: Mode::Navigate, destination, ..Request::get(url, None) }
 }
 
 fn mouse(x: f32, y: f32, button: u8, modifiers: Modifiers) -> Mouse {

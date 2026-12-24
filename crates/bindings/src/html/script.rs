@@ -13,6 +13,7 @@ use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
 use spook_js::{ModuleSource, Place, Value};
+use spook_net::is_javascript;
 use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -301,28 +302,6 @@ pub fn start(window: &Window, parser: AnyParser) {
     let scripts = &window.scripts;
     *scripts.parser.borrow_mut() = Some(parser);
     scripts.parsing.set(true);
-}
-
-pub fn is_javascript(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "application/ecmascript"
-            | "application/javascript"
-            | "application/x-ecmascript"
-            | "application/x-javascript"
-            | "text/ecmascript"
-            | "text/javascript"
-            | "text/javascript1.0"
-            | "text/javascript1.1"
-            | "text/javascript1.2"
-            | "text/javascript1.3"
-            | "text/javascript1.4"
-            | "text/javascript1.5"
-            | "text/jscript"
-            | "text/livescript"
-            | "text/x-ecmascript"
-            | "text/x-javascript"
-    )
 }
 
 /// Whether this is a `<script>` inside of an `<svg>`, which works the same.
@@ -644,12 +623,21 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     if !is_preload {
         cx.window().scripts.modules_loading.set(cx.window().scripts.modules_loading.get() + 1);
     }
-    cx.request(request, Vec::new(), true, move |cx, _, result| {
+    cx.request(request, Vec::new(), true, move |cx, _, mut result| {
         let place = result.as_ref().ok().map(|response| response.url.clone());
         if let Ok(response) = &result {
             cx.window().scripts.answered(&address, response);
             if is_worker && matches!(response.url.scheme(), "http" | "https") {
-                cx.world.info(cx.window().document.get()).policies().replace(&response.policies());
+                let policies = response.policies();
+                let first_url = response.before.first().map_or(&response.url, |(url, _)| url);
+                let is_allowed = cx.world.inside().is_none_or(|inside| {
+                    inside.is_shared || inside.creator_policies.allows_worker(&policies, first_url)
+                });
+                if !is_allowed {
+                    result = Err("the page does not allow workers with other policies".to_owned());
+                } else {
+                    cx.policies().replace(&policies);
+                }
             }
         }
         let source = read_module(&address, kind.as_deref(), result);

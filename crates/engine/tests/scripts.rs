@@ -443,3 +443,96 @@ fn pages_hear_how_long_things_took() {
     let seen = page.evaluate("seen.map(n => n.replace(location.origin, '')).sort().join()").unwrap();
     assert_eq!(seen, "mark a,mark b,measure ab,resource /data,resource /inside,resource /own.png");
 }
+
+#[test]
+fn isolated_pages_only_have_what_agrees_to_it() {
+    const ISOLATED: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin\r\n\
+        Cross-Origin-Embedder-Policy: require-corp";
+    const STRICT: &str = "text/html\r\nCross-Origin-Embedder-Policy: require-corp";
+    let source = "<iframe src=/plain></iframe><iframe src=/strict></iframe><script>
+        const log = []; onmessage = e => log.push(e.data);
+        new ReportingObserver(list => list.forEach(r => log.push(r.body.type))).observe();
+        log.push(crossOriginIsolated, typeof SharedArrayBuffer, crossOriginEmbedderPolicy,
+            structuredClone(new SharedArrayBuffer(8)).byteLength)</script>";
+    let routes = [
+        ("/", ISOLATED, source),
+        ("/plain", HTML, "<script>parent.postMessage('plain', '*')</script>"),
+        ("/strict", STRICT, "<script>parent.postMessage('strict ' + crossOriginIsolated, '*')</script>"),
+    ];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    let expected = "8,function,navigation,require-corp,strict true,true";
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), expected);
+}
+
+#[test]
+fn windows_do_not_know_pages_that_want_to_be_alone() {
+    const ALONE: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin";
+    let child =
+        "<script>new BroadcastChannel('c').postMessage(`${location.pathname} ${!!opener} ${name}`)</script>";
+    let source = "<script>const log = [], windows = [];
+        new BroadcastChannel('c').onmessage = e => log.push(e.data);
+        windows.push(open('/alone', 'one'), open('/open', 'two'))</script>";
+    let routes = [("/", HTML, source), ("/alone", ALONE, child), ("/open", HTML, child)];
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.navigate(serve(Box::leak(Box::new(routes))));
+    page.wait();
+    let end = "log.length == 2";
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate(end).is_ok_and(|found| found == "true")
+    });
+    let found = page.evaluate("log.sort().concat(windows.map(w => w.closed)).join()").unwrap();
+    assert_eq!(found, "/alone false ,/open true two,true,false");
+}
+
+#[test]
+fn pages_do_not_become_scripts() {
+    const CERTAIN: &str = "text/html\r\nX-Content-Type-Options: nosniff";
+    let source = "<script>const log = []</script>
+        <script src=/page onerror=\"log.push('error')\"></script><script src=/old></script>";
+    let routes =
+        [("/", HTML, source), ("/page", CERTAIN, "log.push('page')"), ("/old", HTML, "log.push('old')")];
+    let mut page = load(serve(Box::leak(Box::new(routes))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), "error,old");
+}
+
+#[test]
+fn pictures_wait_for_the_rest_of_the_script() {
+    let source = "<script>const log = [], image = new Image();
+        image.onerror = () => log.push('error'); image.onload = () => log.push('load');
+        image.src = '/one'; log.push(image.complete); image.src = 'data:image/svg+xml,\
+        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"3\" height=\"4\"/>'</script>";
+    let mut page = load(serve(Box::leak(Box::new([("/", HTML, source)]))));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    assert_eq!(page.evaluate("log.concat(image.naturalWidth).join()").unwrap(), "false,load,3");
+}
+
+#[test]
+fn tabs_do_not_know_pages_that_want_to_be_alone() {
+    const ALONE: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin";
+    let source = "<body style='margin:0'><button style='width:90px;height:40px'
+        onclick=\"w = window.open(address, 'helper')\">Go</button><script>address = '/open'</script>";
+    let child = "<script>document.title = `${!!opener} ${name}`</script>";
+    let routes = [("/", HTML, source), ("/alone", ALONE, child), ("/open", HTML, child)];
+    let mut page = Page::new(100.0, 100.0);
+    page.set_opens_tabs(true);
+    page.navigate(serve(Box::leak(Box::new(routes))));
+    page.wait();
+    for (address, title, is_closed) in [("/open", "true helper", "false"), ("/alone", "false", "true")] {
+        page.evaluate(&format!("address = '{address}'; name")).unwrap();
+        page.click(20.0, 20.0);
+        let new = page.new_tabs();
+        let mut tab = page.open(&new[0]);
+        for _ in 0..1000 {
+            page.poll();
+            tab.poll();
+            if tab.title().starts_with(title) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!((tab.title(), &*page.evaluate("w.closed").unwrap()), (title, is_closed), "{address}");
+    }
+}

@@ -188,6 +188,7 @@ pub const DOCUMENT: Interface = interface("Document")
                 cx.create("DOMImplementation", owner)
             })
         }),
+        Get("permissionsPolicy", crate::html::permissions::of_document),
         Get("URL", address),
         Get("documentURI", address),
         Get("compatMode", |cx| {

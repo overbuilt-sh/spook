@@ -20,6 +20,8 @@ pub struct Loaded {
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
     pub network: Network,
+    /// The answers that led here.
+    pub before: Vec<(Url, Vec<(String, String)>)>,
     /// Why this is an error instead of the document.
     pub failure: Option<Failure>,
 }
@@ -45,6 +47,7 @@ pub fn load(request: &Request, network: Network) -> Loaded {
                 parse_as(text, Some(response.url.clone()), content_type, encoding, network, refresh)
             };
             loaded.referrer = response.referrer.as_ref().map(ToString::to_string).unwrap_or_default();
+            loaded.before = response.before.clone();
             loaded.last_modified = response.header("last-modified").map(str::to_owned);
             loaded
         }
@@ -94,7 +97,19 @@ fn parse_as(
         Content::Static(document.into(), sheets)
     };
     let (referrer, last_modified) = (String::new(), None);
-    Loaded { url, content, content_type, encoding, referrer, last_modified, refresh, network, failure: None }
+    let (before, failure) = (Vec::new(), None);
+    Loaded {
+        url,
+        content,
+        content_type,
+        encoding,
+        referrer,
+        last_modified,
+        refresh,
+        network,
+        before,
+        failure,
+    }
 }
 
 /// Takes in the policies that the head of a document names.

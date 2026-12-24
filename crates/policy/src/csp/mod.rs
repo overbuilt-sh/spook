@@ -155,9 +155,5 @@ pub fn reported(url: &Url) -> String {
     if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
         return url.scheme().to_owned();
     }
-    let mut url = url.clone();
-    url.set_fragment(None);
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.into()
+    crate::without_secrets(url)
 }

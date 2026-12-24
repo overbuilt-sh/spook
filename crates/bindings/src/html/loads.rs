@@ -3,13 +3,16 @@
 
 use crate::dom::{events, mutation};
 use crate::embedder::{Picture, PictureSource};
+use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use spook_dom::NodeId;
-use spook_net::policies::Inline;
+use spook_net::policies::{Cause, Inline};
 use std::cell::RefCell;
 use url::Url;
 
 enum What {
+    /// Not asked for yet, as the script may still change other attributes.
+    Planned(Cause),
     Picture(PictureSource),
     Sheet,
     Module(Url),
@@ -26,6 +29,21 @@ impl Loads {
 
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
+    }
+
+    /// Whether a picture will be asked for soon.
+    pub fn is_planned(&self, node: NodeId) -> bool {
+        self.0.borrow().iter().any(|(known, what)| *known == node && matches!(what, What::Planned(_)))
+    }
+
+    fn take_planned(&self, node: NodeId) -> Option<Cause> {
+        let mut waiting = self.0.borrow_mut();
+        let is_it = |(known, what): &(NodeId, What)| *known == node && matches!(what, What::Planned(_));
+        let at = waiting.iter().position(is_it)?;
+        match waiting.remove(at).1 {
+            What::Planned(cause) => Some(cause),
+            _ => None,
+        }
     }
 
     fn wait(&self, node: NodeId, what: What) {
@@ -53,19 +71,35 @@ fn loads_of(cx: &Cx, node: NodeId) -> std::rc::Rc<crate::window::Window> {
     cx.world.window_for(node).unwrap_or_else(|| cx.window())
 }
 
+/// <https://html.spec.whatwg.org/multipage/images.html#update-the-image-data>
 pub fn image_changed(cx: &mut Cx, node: NodeId) {
     if cx.world.window_for(node).is_none() {
         return;
     }
-    if let Some(source) = image_source(cx, node) {
-        // Asking starts to load it.
-        cx.view_of(node).picture_for(&source, super::policy::cause(cx, None));
-        loads_of(cx, node).loads.wait(node, What::Picture(source));
+    if image_source(cx, node).is_some() {
+        let Ok(target) = cx.wrap(node) else { return };
+        loads_of(cx, node).loads.wait(node, What::Planned(super::policy::cause(cx, None)));
+        queue_microtask(cx, vec![target], |cx, values| {
+            if let Some(node) = cx.node_of(values[0]) {
+                start_picture(cx, node);
+            }
+        });
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if mutation::attr(cx, node, "src").is_some()
         && let Ok(target) = cx.wrap(node)
     {
         cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
+    }
+}
+
+/// Asks for a picture as it is wanted now.
+fn start_picture(cx: &mut Cx, node: NodeId) {
+    let window = loads_of(cx, node);
+    let Some(cause) = window.loads.take_planned(node) else { return };
+    if let Some(source) = image_source(cx, node) {
+        cx.view_of(node).picture_for(&source, cause);
+        window.loads.wait(node, What::Picture(source));
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
 
@@ -110,6 +144,8 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
 
 /// Sends the events of what finished loading.
 pub fn progress(cx: &mut Cx) {
+    let planned = cx.window().loads.nodes();
+    planned.into_iter().for_each(|node| start_picture(cx, node));
     let waiting = cx.window().loads.0.take();
     let mut done = Vec::new();
     for (node, what) in waiting {
@@ -119,6 +155,7 @@ pub fn progress(cx: &mut Cx) {
                 Picture::Failed => Some(false),
                 Picture::Loaded(..) => Some(true),
             },
+            What::Planned(_) => None,
             What::Module(url) => super::script::module_state(cx, url),
             What::Sheet => cx.view_of(node).sheet_state(node),
         };

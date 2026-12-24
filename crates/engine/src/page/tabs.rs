@@ -1,7 +1,11 @@
 //! Pages that open others, in the tabs of a browser.
 
 use super::{NavigationKind, Page};
+use crate::network::Signal;
 use spook_bindings::{Errand, NewTab, Post, Tab};
+use spook_net::policies::isolation::{Opener, separates};
+use spook_net::policies::{Policies, Sandbox};
+use spook_net::{Origin, Url};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,8 +13,14 @@ use std::sync::Arc;
 /// What a page knows of others, whatever document it shows.
 #[derive(Default)]
 pub struct Tabs {
-    own: Arc<Tab>,
-    opener: Option<Arc<Tab>>,
+    /// Another one once the page does not want to be known to those that knew
+    /// the one before.
+    own: RefCell<Arc<Tab>>,
+    opener: RefCell<Option<Arc<Tab>>>,
+    /// The page that is shown, or at first the one that opened this.
+    last: RefCell<Option<(Opener, Origin)>>,
+    is_used: Cell<bool>,
+    signal: RefCell<Option<Arc<Signal>>>,
     opened: RefCell<Vec<Arc<Tab>>>,
     /// Those that the host did not open yet.
     new: RefCell<Vec<NewTab>>,
@@ -20,11 +30,11 @@ pub struct Tabs {
 
 impl Tabs {
     pub fn own(&self) -> Option<Arc<Tab>> {
-        self.is_on.get().then(|| self.own.clone())
+        self.is_on.get().then(|| self.own.borrow().clone())
     }
 
     pub fn known(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
-        (self.opener.clone(), self.opened.borrow().clone())
+        (self.opener.borrow().clone(), self.opened.borrow().clone())
     }
 
     pub fn open(&self, new: NewTab) {
@@ -38,13 +48,40 @@ impl Tabs {
 
     /// Says where to reach the document that is shown now.
     pub fn set_post(&self, post: Option<Arc<Post>>) {
-        self.own.set_post(post);
+        self.own.borrow().set_post(post);
+    }
+
+    fn listen(&self, signal: Arc<Signal>) {
+        *self.signal.borrow_mut() = Some(signal.clone());
+        self.own.borrow().set_wake(Arc::new(move || signal.wake()));
+    }
+
+    /// Takes in what a page, or an answer that led there, says about being
+    /// known to others. If it does not want that, those only see a closed tab:
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#coop-enforce>
+    pub fn enter(&self, policies: &Policies, url: Option<&Url>) {
+        let is_open = policies.sandbox().allows(Sandbox::SAME_ORIGIN);
+        let origin = url.filter(|_| is_open).map_or_else(Origin::new_opaque, Url::origin);
+        let new = (policies.opener(), origin);
+        let old = self.last.replace(Some(new.clone()));
+        let is_initial = !self.is_used.replace(true);
+        let Some(old) = old else { return };
+        if !separates((old.0, &old.1), (new.0, &new.1), is_initial) {
+            return;
+        }
+        self.own.replace(Arc::default()).set_closed();
+        self.opener.take();
+        self.opened.take();
+        let signal = self.signal.borrow().clone();
+        if let Some(signal) = signal {
+            self.listen(signal);
+        }
     }
 }
 
 impl Drop for Tabs {
     fn drop(&mut self) {
-        self.own.set_closed();
+        self.own.borrow().set_closed();
     }
 }
 
@@ -60,8 +97,7 @@ impl Page {
     /// [`Page::new_tabs`]. Otherwise they use the page itself.
     pub fn set_opens_tabs(&mut self, opens_tabs: bool) {
         self.tabs.is_on.set(opens_tabs);
-        let signal = self.signal.clone();
-        self.tabs.own.set_wake(Arc::new(move || signal.wake()));
+        self.tabs.listen(self.signal.clone());
     }
 
     /// The tabs that the page wanted to open since the last call. It is up to
@@ -73,9 +109,13 @@ impl Page {
     /// Makes the page for a tab that this one wants. It goes where it should on
     /// its own, unless the tab was not wanted by the user.
     pub fn open(&mut self, new: &NewTab) -> Self {
+        let opener = self.tabs.own().filter(|_| new.has_opener && new.is_wanted);
         let tabs = Rc::new(Tabs {
-            own: new.tab.clone(),
-            opener: self.tabs.own().filter(|_| new.has_opener && new.is_wanted),
+            own: RefCell::new(new.tab.clone()),
+            last: RefCell::new(self.tabs.last.borrow().clone().filter(|_| opener.is_some())),
+            opener: RefCell::new(opener),
+            is_used: Cell::default(),
+            signal: RefCell::default(),
             opened: RefCell::default(),
             new: RefCell::default(),
             is_on: Cell::default(),
@@ -95,7 +135,8 @@ impl Page {
     }
 
     pub(super) fn run_errands(&mut self) {
-        for errand in self.tabs.own.errands() {
+        let errands = self.tabs.own.borrow().errands();
+        for errand in errands {
             match errand {
                 Errand::Navigate { request, replace } => {
                     let kind = if replace { NavigationKind::Replace } else { NavigationKind::New };

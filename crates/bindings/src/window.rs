@@ -9,7 +9,6 @@ use crate::html::canvas;
 use crate::html::loads::Loads;
 use crate::html::navigable::{self, Navigable};
 use crate::html::overlays::close_watcher::Manager;
-use crate::html::policy;
 use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
@@ -19,6 +18,7 @@ use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, history, location, messaging, storage, tabs,
     timers,
 };
+use crate::html::{permissions, policy};
 use crate::performance::Timeline;
 use crate::webidl::Member::{self, Attr, Get, Method, Secure};
 use crate::webidl::{Cx, Interface, Platform, interface, world_of};
@@ -26,7 +26,8 @@ use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
-use spook_net::policies::Sandbox;
+use spook_net::policies::isolation::Opener;
+use spook_net::policies::{Feature, Sandbox};
 use spook_net::{Mode, Place};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -49,6 +50,9 @@ pub struct Window {
     /// Whether nobody on the network could have changed this or what is around
     /// it: <https://html.spec.whatwg.org/multipage/webappapis.html#secure-context>
     pub is_secure: bool,
+    /// Whether everything in its group of windows agreed to be there:
+    /// <https://html.spec.whatwg.org/multipage/document-sequences.html#cross-origin-isolation-mode>
+    pub is_isolated: bool,
     /// The address that the document had at first:
     /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url>
     pub address: Url,
@@ -265,17 +269,24 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, markup: Option<&str>
     });
 }
 
+/// What a worker is among others.
+pub struct Standing {
+    pub origin: url::Origin,
+    pub is_secure: bool,
+    pub is_isolated: bool,
+}
+
 /// Makes what stands for the window in a worker, with an empty document that
 /// nothing shows.
 pub fn open_for_worker(
     cx: &mut Cx,
     name: String,
     url: Url,
-    origin: url::Origin,
     client: Url,
     policies: Arc<Policies>,
-    is_secure: bool,
+    standing: Standing,
 ) -> Rc<Window> {
+    let Standing { origin, is_secure, is_isolated } = standing;
     let world = cx.world.clone();
     let document = world.document.borrow().root();
     let navigable = Navigable::new(cx.vm, None, None, None, name);
@@ -288,7 +299,16 @@ pub fn open_for_worker(
     info.ready.set(ReadyState::Complete);
     let view = world.embedder.clone();
     let sandbox = Sandbox::OPEN;
-    let parts = Parts { navigable: &navigable, document, view, origin, sandbox, is_secure, address: url };
+    let parts = Parts {
+        navigable: &navigable,
+        document,
+        view,
+        origin,
+        sandbox,
+        is_secure,
+        is_isolated,
+        address: url,
+    };
     let window = install(cx.vm, &world, parts, true);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     window
@@ -353,12 +373,21 @@ pub fn create(
         // Those who open a window decide what is in it.
         None => creator.cloned(),
     };
-    let is_secure =
-        spook_net::policies::is_trustworthy(&address) && around.is_none_or(|around| around.is_secure);
+    let is_secure = spook_net::policies::is_trustworthy(&address)
+        && around.as_ref().is_none_or(|around| around.is_secure);
+    let is_isolated = match &around {
+        Some(around) => around.is_isolated,
+        None => info.policies().opener() == Opener::SameOriginPlusCoep,
+    };
+    permissions::enter(cx, &info.policies(), Some(&who), navigable.container, around.as_ref());
+    if !is_secure {
+        info.policies().trust_all();
+    }
     view.use_blobs(world.blob_loader(who.clone()));
-    let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, address };
+    let parts = Parts { navigable, document, view, origin: who, sandbox, is_secure, is_isolated, address };
     let window = cx.vm.in_realm(realm, |vm| install(vm, &world, parts, is_first));
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
+    cx.in_realm(realm, hide_memory);
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);
     }
@@ -372,6 +401,7 @@ struct Parts<'a> {
     origin: url::Origin,
     sandbox: Sandbox,
     is_secure: bool,
+    is_isolated: bool,
     address: Url,
 }
 
@@ -411,6 +441,7 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         origin: parts.origin,
         sandbox: parts.sandbox,
         is_secure: parts.is_secure,
+        is_isolated: parts.is_isolated,
         address: parts.address,
         is_closed: Cell::new(false),
         close_watchers: Manager::default(),
@@ -537,6 +568,25 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())
 }
 
+/// Whether scripts may do what is only safe among those who agreed to it:
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-settings-object-cross-origin-isolated-capability>
+pub fn is_isolated(cx: &Cx) -> bool {
+    // Shared workers have nobody around them who could agree.
+    let is_alone = cx.world.inside().is_some_and(|inside| inside.is_shared);
+    let is_isolated = if is_alone { cx.policies().embedder().is_strict() } else { cx.window().is_isolated };
+    is_isolated && cx.policies().permits(Feature::ISOLATION, None)
+}
+
+/// Scripts that may not share memory do not get to see how to make it. A
+/// thread that counts in there would be a clock that is good enough to find out
+/// what the processor did for others.
+pub fn hide_memory(cx: &mut Cx) {
+    if !is_isolated(cx) {
+        let (global, key) = (cx.vm.global(), cx.vm.key("SharedArrayBuffer"));
+        _ = cx.vm.delete(global, key);
+    }
+}
+
 /// What windows and workers have in common:
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#windoworworkerglobalscope>
 pub const SHARED: &[Member] = &[
@@ -550,7 +600,11 @@ pub const SHARED: &[Member] = &[
     }),
     Get("isSecureContext", |cx| Ok(cx.window().is_secure.into())),
     Get("trustedTypes", trusted_types::factory),
-    Get("crossOriginIsolated", |_| Ok(Value::FALSE)),
+    Get("crossOriginIsolated", |cx| Ok(is_isolated(cx).into())),
+    Get("crossOriginEmbedderPolicy", |cx| {
+        let policy = cx.policies().embedder();
+        cx.new_string(policy.name())
+    }),
     Method("setTimeout", 1, timers::set_timeout),
     Method("setInterval", 1, timers::set_interval),
     Method("clearTimeout", 0, timers::clear),

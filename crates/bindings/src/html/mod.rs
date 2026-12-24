@@ -26,6 +26,7 @@ pub mod navigable;
 pub mod navigator;
 pub mod overlays;
 pub mod parsing;
+pub mod permissions;
 pub mod policy;
 pub mod reflect;
 pub mod refresh;

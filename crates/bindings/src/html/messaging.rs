@@ -406,7 +406,8 @@ fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
     for (index, value) in moved.iter().enumerate() {
         let is_buffer = value.as_object().is_some_and(|o| matches!(cx.vm.shape(o), Shape::ArrayBuffer));
         let part = Movable::of(cx, *value);
-        if !(is_buffer || part.is_some()) || moved[..index].contains(value) {
+        let is_shared = value.as_object().is_some_and(|id| cx.vm.is_shared_buffer(id));
+        if is_shared || !(is_buffer || part.is_some()) || moved[..index].contains(value) {
             return cx.throw("DataCloneError", "This object cannot be moved");
         }
         if matches!(&part, Some(Movable::Canvas(canvas)) if canvas.has_context()) {

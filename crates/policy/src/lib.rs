@@ -15,18 +15,29 @@ mod destination;
 pub mod fields;
 pub mod integrity;
 pub mod isolation;
+mod permissions;
 mod referrer;
 mod report;
 mod sandbox;
 
-pub use container::Policies;
+pub use container::{Frame, Policies};
 pub use csp::{Cause, Inline, Load, Violation, reported};
 pub use destination::Destination;
+pub use permissions::Feature;
 pub use referrer::ReferrerPolicy;
 pub use report::{Entry, Report};
 pub use sandbox::Sandbox;
 
 use url::{Host, Url};
+
+/// An address as reports have it.
+pub fn without_secrets(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_fragment(None);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.into()
+}
 
 /// Whether an address is on this machine.
 pub fn is_local(url: &Url) -> bool {

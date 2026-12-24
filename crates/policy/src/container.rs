@@ -2,8 +2,9 @@
 
 use crate::csp::{Cause, Policy};
 use crate::integrity::IntegrityPolicy;
-use crate::isolation::{self, Embedder, Opener};
-use crate::{Destination, Inline, Load, ReferrerPolicy, Report, Sandbox, Violation, is_trustworthy};
+use crate::isolation::{self, Embedder, Opener, Resource};
+use crate::permissions::{Container, Feature, Permissions};
+use crate::{Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Violation, is_trustworthy};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use url::{Origin, Url};
 
@@ -23,8 +24,12 @@ struct State {
     own: Option<Origin>,
     integrity: Vec<IntegrityPolicy>,
     referrer: ReferrerPolicy,
-    embedder: Embedder,
+    embedder: Asked,
+    /// What it would like to be told about.
+    embedder_reported: Asked,
     opener: Opener,
+    permissions: Permissions,
+    permissions_reported: Permissions,
     /// Whether what it loads must not be changed on the way, as it or
     /// something around it came encrypted.
     is_encrypted: bool,
@@ -40,6 +45,20 @@ struct State {
     status: u16,
     /// Names of places to send reports to.
     endpoints: Vec<(String, String)>,
+}
+
+/// An embedder policy, and the name of a place to send reports to.
+type Asked = (Embedder, Option<String>);
+
+/// The element that a document is in.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame<'a> {
+    /// Those of the document that has it.
+    pub around: &'a Policies,
+    /// The `allow` attribute.
+    pub allow: &'a str,
+    /// Where the element leads.
+    pub target: &'a Origin,
 }
 
 /// How many violations wait for scripts at most.
@@ -72,9 +91,10 @@ impl State {
         };
         let mut csp = read("content-security-policy", false);
         csp.extend(read("content-security-policy-report-only", true));
-        let (embedder, _) = isolation::embedder(one(headers, "cross-origin-embedder-policy").as_deref());
         let trusted = is_trustworthy(url);
-        let embedder = if trusted { embedder } else { Embedder::UnsafeNone };
+        let embedder = |name| isolation::embedder(one(headers, name).filter(|_| trusted).as_deref());
+        let asked = embedder("cross-origin-embedder-policy");
+        let permissions = |name| Permissions::from_header(one(headers, name).as_deref(), url.origin());
         let opener = one(headers, "cross-origin-opener-policy").filter(|_| trusted);
         let endpoints =
             one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
@@ -84,8 +104,11 @@ impl State {
             referrer: one(headers, "referrer-policy")
                 .and_then(|value| ReferrerPolicy::from_header(&value))
                 .unwrap_or_default(),
-            embedder,
-            opener: isolation::opener(opener.as_deref(), embedder),
+            opener: isolation::opener(opener.as_deref(), asked.0),
+            embedder: asked,
+            embedder_reported: embedder("cross-origin-embedder-policy-report-only"),
+            permissions: permissions("permissions-policy"),
+            permissions_reported: permissions("permissions-policy-report-only"),
             is_encrypted: url.scheme() == "https",
             is_nameless: false,
             upgraded: place(url).filter(|_| csp.iter().any(Policy::upgrades)).into_iter().collect(),
@@ -112,7 +135,11 @@ impl Policies {
     /// Those of a document without an address of its own, which starts with
     /// what its creator has now.
     pub fn inherit(&self) -> Self {
-        Self { state: Mutex::new(self.state().clone()), ..Self::default() }
+        let mut state = self.state().clone();
+        // These depend on where a document is, and not on who made it.
+        state.permissions = Permissions::default();
+        state.permissions_reported = Permissions::default();
+        Self { state: Mutex::new(state), ..Self::default() }
     }
 
     /// A copy that leaves violations in the same place, to try something with.
@@ -185,11 +212,16 @@ impl Policies {
     }
 
     pub fn embedder(&self) -> Embedder {
-        self.state().embedder
+        self.state().embedder.0
     }
 
     pub fn opener(&self) -> Opener {
         self.state().opener
+    }
+
+    /// Lets the empty document of a new window have that of who opened it.
+    pub fn set_opener(&self, opener: Opener) {
+        self.state().opener = opener;
     }
 
     pub fn is_encrypted(&self) -> bool {
@@ -341,6 +373,131 @@ impl Policies {
         let found: Vec<_> = self.state().integrity.iter().map(|p| p.check(url, destination)).collect();
         let is_allowed = found.iter().all(|(is_allowed, _)| *is_allowed);
         self.report(found.into_iter().filter_map(|(_, report)| report));
+        is_allowed
+    }
+
+    // What others allow.
+
+    /// Whether an answer may be used even though it cannot be read:
+    /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
+    pub fn allows_resource(&self, resource: &Resource) -> bool {
+        if !resource.is_for(Embedder::UnsafeNone) {
+            return false;
+        }
+        let entries = [("destination", Entry::Text(resource.destination.name().to_owned()))];
+        self.embeds("corp", resource.url, &entries, |embedder| resource.is_for(embedder))
+    }
+
+    /// Whether a document with other policies may be inside of this one:
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#check-a-navigation-response's-adherence-to-its-embedder-policy>
+    pub fn allows_inside(&self, inner: &Self, url: &Url, destination: Destination) -> bool {
+        let inner = inner.embedder();
+        let entries = [("destination", Entry::Text(destination.name().to_owned()))];
+        self.embeds("navigation", url, &entries, |own| inner.is_strict() || !own.is_strict())
+    }
+
+    /// Whether a worker with other policies may be started:
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#check-a-global-object's-embedder-policy>
+    pub fn allows_worker(&self, worker: &Self, url: &Url) -> bool {
+        let worker = worker.embedder();
+        self.embeds("worker initialization", url, &[], |own| worker.is_strict() || !own.is_strict())
+    }
+
+    /// Asks both embedder policies, and leaves reports.
+    fn embeds(
+        &self,
+        kind: &str,
+        url: &Url,
+        more: &[(&'static str, Entry)],
+        allows: impl Fn(Embedder) -> bool,
+    ) -> bool {
+        let (enforced, reported) = {
+            let state = self.state();
+            (state.embedder.clone(), state.embedder_reported.clone())
+        };
+        let report = |endpoint: Option<String>, disposition: &str| {
+            let mut entries = vec![
+                ("type", Entry::Text(kind.to_owned())),
+                ("blockedURL", Entry::Text(crate::without_secrets(url))),
+                ("disposition", Entry::Text(disposition.to_owned())),
+            ];
+            entries.extend_from_slice(more);
+            self.report([Report { kind: "coep", endpoints: endpoint.into_iter().collect(), entries }]);
+        };
+        if !allows(reported.0) {
+            report(reported.1, "reporting");
+        }
+        let is_allowed = allows(enforced.0);
+        if !is_allowed {
+            report(enforced.1, "enforce");
+        }
+        is_allowed
+    }
+
+    // Powerful features.
+
+    /// Takes note of the origin of a document, and of what it is in.
+    pub fn enter(&self, own: &Origin, frame: Option<Frame>) {
+        let around = frame.map(|frame| (frame.around.state().permissions.clone(), frame));
+        let container = around.as_ref().map(|(around, frame)| Container {
+            around,
+            allow: frame.allow,
+            target: Some(frame.target.clone()),
+        });
+        let mut state = self.state();
+        state.permissions.enter(own.clone(), container.as_ref());
+        state.permissions_reported.enter(own.clone(), container.as_ref());
+    }
+
+    /// The origin of the document. It is only known once it is shown.
+    pub fn origin(&self) -> Origin {
+        self.state().permissions.origin().clone()
+    }
+
+    /// Forgets about embedders, as only safe pages can count on them.
+    pub fn trust_all(&self) {
+        let mut state = self.state();
+        (state.embedder, state.embedder_reported) = Default::default();
+    }
+
+    /// Whether a document of some origin could use a feature here.
+    pub fn permits(&self, feature: Feature, origin: Option<&Origin>) -> bool {
+        let state = self.state();
+        let permissions = &state.permissions;
+        origin.map_or_else(|| permissions.allows_own(feature), |origin| permissions.allows(feature, origin))
+    }
+
+    /// The origins that may use a feature, as scripts see them.
+    pub fn permitted(&self, feature: Feature) -> Vec<String> {
+        self.state().permissions.allowlist(feature)
+    }
+
+    /// Whether a document may use a feature now, which it hears about if not:
+    /// <https://w3c.github.io/webappsec-permissions-policy/#algo-report-permissions-policy-violation>
+    pub fn may_use(&self, feature: Feature, cause: &Cause) -> bool {
+        let (enforced, reported) = {
+            let state = self.state();
+            (state.permissions.clone(), state.permissions_reported.clone())
+        };
+        let ask = |permissions: &Permissions, disposition: &str| {
+            let is_allowed = permissions.allows_own(feature);
+            if !is_allowed {
+                let endpoints = permissions.endpoint(feature).map(str::to_owned).into_iter().collect();
+                let entries = vec![
+                    ("featureId", Entry::Text(feature.name().to_owned())),
+                    ("sourceFile", Entry::Text(cause.file.clone())),
+                    ("lineNumber", Entry::Number(cause.line.into())),
+                    ("columnNumber", Entry::Number(cause.column.into())),
+                    ("disposition", Entry::Text(disposition.to_owned())),
+                ];
+                self.report([Report { kind: "permissions-policy-violation", endpoints, entries }]);
+            }
+            is_allowed
+        };
+        let is_allowed = ask(&enforced, "enforce");
+        if is_allowed {
+            ask(&reported, "report");
+        }
         is_allowed
     }
 

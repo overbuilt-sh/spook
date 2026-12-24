@@ -1,6 +1,7 @@
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
 use crate::clear::clear;
+use crate::metadata::{self, Distance};
 use crate::slots::{MAX as MOST_AT_ONCE, Slot};
 use crate::{
     Access, Cookies, Credentials, Error, Mode, Redirect, Request, Response, ResponseKind, Times, cors,
@@ -88,14 +89,20 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     // Whether the page may know how long each of them took.
     let mut is_open = true;
     let mut redirected = None;
+    let mut distance = Distance::default();
+    let mut before = Vec::new();
     for count in 0.. {
         if count > 0 {
             policy::prepare(&mut request, &first_url, true)?;
         }
+        cookies.strict.upgrade(&mut request);
         policy::set_referrer(&mut request);
         let url = &request.url;
         let is_same = request.client.as_ref().is_none_or(|client| client.origin() == url.origin());
         is_foreign |= !is_same;
+        if let Some(client) = &request.client {
+            distance = distance.max(Distance::between(client, url));
+        }
         if is_foreign && request.mode == Mode::SameOrigin {
             return Err(Error::CrossOrigin("this may only be loaded from the page's own origin"));
         }
@@ -103,16 +110,17 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         let origin_text = origin.clone().unwrap_or_default();
         if with_cors && cors::needs_preflight(&request) {
             let question = Request { credentials: Credentials::Omit, ..cors::preflight(&request) };
-            let answer = send(&question, &origin_text, None, true, cookies, end)?;
+            let answer = send(&question, &origin_text, None, true, distance, cookies, end)?;
             cors::allows(&request, &origin_text, &answer)?;
         }
         let with_credentials = match request.credentials {
             Credentials::Omit => false,
             Credentials::SameOrigin => !is_foreign,
-            Credentials::Include => true,
+            Credentials::Include => !is_foreign || !policy::hides_credentials(&request),
         };
         let access = with_credentials.then(|| Access::request(&request, was_elsewhere));
-        let mut response = send(&request, &origin_text, access.as_ref(), with_cors, cookies, end)?;
+        let mut response = send(&request, &origin_text, access.as_ref(), with_cors, distance, cookies, end)?;
+        policy::check_resource(&request, &first_url, &response, is_foreign, with_credentials)?;
         if with_cors {
             cors::check(&request, &origin_text, &response)?;
         }
@@ -126,6 +134,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         let Some(target) = target.filter(|_| request.redirect != Redirect::Manual) else {
             let is_redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
             response.redirected = count > 0;
+            response.before = before;
             response.referrer.clone_from(&request.referrer);
             response.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
             response.kind = match request.mode {
@@ -154,6 +163,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
         }
         was_elsewhere |= request.client.as_ref().is_some_and(|client| !is_same_site(client, url));
         policy::follow_policy(&mut request, &response);
+        before.push((request.url.clone(), std::mem::take(&mut response.headers)));
         redirect(&mut request, &mut origin, response.status, target, is_foreign)?;
         redirected = Some(Instant::now());
     }
@@ -219,6 +229,7 @@ fn send(
     origin: &str,
     credentials: Option<&Access>,
     with_cors: bool,
+    distance: Distance,
     cookies: &Cookies,
     end: Instant,
 ) -> Result<Response, Error> {
@@ -264,6 +275,9 @@ fn send(
         let tells = with_cors || request.mode == Mode::Cors || policy::tells_origin(request, origin);
         builder = builder.header("Origin", if tells { origin } else { "null" });
     }
+    for (name, value) in metadata::headers(request, request.mode.name(), distance) {
+        builder = builder.header(name, value);
+    }
     if let Some(referrer) = &request.referrer {
         builder = builder.header("Referer", referrer.as_str());
     }
@@ -300,6 +314,9 @@ fn send(
         let values = headers.iter().filter(|(name, _)| name == "clear-site-data");
         clear(cookies, url, request.place.as_ref(), values.map(|(_, value)| value.as_str()));
     }
+    if let Some((_, value)) = headers.iter().find(|(name, _)| name == "strict-transport-security") {
+        cookies.strict.hear(url, value);
+    }
     let is_empty = request.method == "HEAD" || matches!(parts.status.as_u16(), 101 | 204 | 205 | 304);
     Ok(Response {
         url: url.clone(),
@@ -311,6 +328,7 @@ fn send(
         kind: ResponseKind::Basic,
         referrer: None,
         times,
+        before: Vec::new(),
     })
 }
 

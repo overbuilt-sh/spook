@@ -199,7 +199,7 @@ impl Writer {
                 self.bytes(&key.to_bytes().unwrap_or_default());
             }
             // These cannot be stored.
-            Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
+            Object::Shared(..) | Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
         }
     }
 }

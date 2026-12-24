@@ -119,7 +119,7 @@ fn without_value(cx: &mut Cx, promise: Value) -> Value {
     })
 }
 
-fn queue_microtask(cx: &mut Cx, values: Vec<Value>, f: impl Fn(&mut Cx, &[Value]) + 'static) {
+pub fn queue_microtask(cx: &mut Cx, values: Vec<Value>, f: impl Fn(&mut Cx, &[Value]) + 'static) {
     let run = cx.vm.new_function_from("", 0, move |vm, call| {
         let values = call.args(vm);
         if let Some(world) = world_of(vm) {

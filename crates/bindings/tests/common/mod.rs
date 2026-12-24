@@ -174,6 +174,7 @@ impl Resources {
         let is_foreign = !address.as_str().starts_with("https://example.org/");
         let hides = is_foreign && request.mode == spook_net::Mode::NoCors;
         Response {
+            before: Vec::new(),
             url: request.url.clone(),
             redirected: false,
             status,

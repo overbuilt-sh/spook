@@ -15,11 +15,14 @@ mod data;
 mod file;
 mod http;
 mod message;
+mod metadata;
 mod policy;
 pub mod record;
 mod site;
 mod slots;
 mod socket;
+mod strict;
+mod types;
 
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
@@ -29,7 +32,9 @@ pub use site::{Place, is_same_site, site, site_of};
 pub use socket::{End, Message, News, Received, Socket};
 pub use spook_policy as policies;
 pub use spook_policy::is_local;
-pub use url::Url;
+pub use strict::StrictHosts;
+pub use types::is_javascript;
+pub use url::{Origin, Url};
 
 use std::fmt;
 use std::io::Read;
@@ -74,6 +79,7 @@ pub fn fetch(request: &Request, cookies: &Cookies) -> Result<Response, Error> {
     let mut request = request.clone();
     prepare(&mut request)?;
     let response = answer(&request, cookies)?;
+    types::check(&request, &response)?;
     policy::check(&request, &response)?;
     Ok(response)
 }

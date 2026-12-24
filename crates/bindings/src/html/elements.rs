@@ -636,6 +636,10 @@ pub const TRACK: Interface = html(
 
 fn picture(cx: &mut Cx) -> JsResult<Option<crate::embedder::Picture>> {
     let node = cx.this_node()?;
+    // Asking for it now would be too early.
+    if cx.world.window_for(node).is_some_and(|window| window.loads.is_planned(node)) {
+        return Ok(Some(crate::embedder::Picture::Loading));
+    }
     Ok(super::loads::image_source(cx, node).map(|source| cx.view().picture(&source)))
 }
 
@@ -779,6 +783,7 @@ pub const IFRAME: Interface = html(
             },
         ),
         Reflect("allow", "allow", Str),
+        Get("permissionsPolicy", super::permissions::of_element),
         Reflect("allowFullscreen", "allowfullscreen", Bool),
         Reflect("width", "width", Str),
         Reflect("height", "height", Str),

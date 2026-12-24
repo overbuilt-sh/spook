@@ -43,7 +43,7 @@ pub fn read(response: &Response) -> Markup {
 }
 
 fn is_shown_as_text(kind: &str) -> bool {
-    kind == "application/json" || kind.ends_with("+json") || super::script::is_javascript(kind)
+    kind == "application/json" || kind.ends_with("+json") || spook_net::is_javascript(kind)
 }
 
 fn encoding_of(response: &Response) -> Encoding {

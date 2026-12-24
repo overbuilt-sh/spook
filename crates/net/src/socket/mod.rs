@@ -6,6 +6,7 @@ mod stream;
 
 pub use frame::{Message, Reason};
 
+use crate::metadata::{self, Distance};
 use crate::{Access, Cookies, Error, Request, policy};
 use frame::{Frame, Reader, Writer};
 use handshake::Accepted;
@@ -198,8 +199,10 @@ async fn open(
     let (key, cookie) = (handshake::new_key(), cookies.get(url, &access));
     let protocol = protocols.join(", ");
     let login = (!url.username().is_empty() || url.password().is_some()).then(|| login(url));
+    let distance = request.client.as_ref().map(|client| Distance::between(client, url));
     let mut headers =
         vec![("Origin", origin), ("User-Agent", crate::USER_AGENT), ("Sec-WebSocket-Key", &key)];
+    headers.extend(metadata::headers(&request, "websocket", distance.unwrap_or_default()));
     headers.extend(request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
     headers.extend(login.as_deref().map(|login| ("Authorization", login)));
     headers.extend((!cookie.is_empty()).then_some(("Cookie", cookie.as_str())));

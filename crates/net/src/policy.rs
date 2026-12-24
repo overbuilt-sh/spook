@@ -1,9 +1,11 @@
 //! Holds requests and answers to the policies of those who ask:
 //! <https://fetch.spec.whatwg.org/#main-fetch>
 
-use crate::{Error, Mode, Request, Response, ResponseKind};
+use crate::{Error, Mode, Request, Response, ResponseKind, registrable};
+use spook_policy::isolation::{Embedder, Resource};
 use spook_policy::{Destination, Load, ReferrerPolicy, integrity, is_trustworthy};
-use url::Url;
+use std::sync::Arc;
+use url::{Host, Origin, Url};
 
 fn load<'a>(request: &'a Request, first_url: &'a Url, was_redirected: bool) -> Load<'a> {
     Load {
@@ -96,6 +98,70 @@ pub fn follow_policy(request: &mut Request, response: &Response) {
     if let Some(policy) = ReferrerPolicy::from_header(&values.join(",")) {
         request.referrer_policy = policy;
     }
+}
+
+/// Whether a page does without what it cannot get openly:
+/// <https://fetch.spec.whatwg.org/#cross-origin-embedder-policy-allows-credentials>
+pub fn hides_credentials(request: &Request) -> bool {
+    request.mode == Mode::NoCors
+        && request.policies.as_ref().is_some_and(|policies| policies.embedder() == Embedder::Credentialless)
+}
+
+/// Whether the page may use an answer that it cannot read:
+/// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
+pub fn check_resource(
+    request: &Request,
+    first_url: &Url,
+    response: &Response,
+    is_foreign: bool,
+    has_credentials: bool,
+) -> Result<(), Error> {
+    let is_document = request.mode == Mode::Navigate;
+    let judge = match request.mode {
+        Mode::Navigate => &request.around,
+        Mode::NoCors if is_foreign => &request.policies,
+        _ => return Ok(()),
+    };
+    let default = Arc::default();
+    let judge = match judge {
+        Some(judge) => judge,
+        None if is_document => return Ok(()),
+        None => &default,
+    };
+    let (own, origin) = match (&request.client, is_document) {
+        (Some(client), false) => (client.origin(), response.url.origin()),
+        (None, false) => return Ok(()),
+        (_, true) => (judge.origin(), response.url.origin()),
+    };
+    let headers = response.headers.iter().filter(|(name, _)| name == "cross-origin-resource-policy");
+    let says: Vec<&str> = headers.map(|(_, value)| value.as_str()).collect();
+    let says = (!says.is_empty()).then(|| says.join(", "));
+    let resource = Resource {
+        url: first_url,
+        says: says.as_deref(),
+        destination: request.destination,
+        is_document,
+        has_credentials,
+        is_same_origin: own == origin,
+        is_same_site: are_neighbors(&own, &origin),
+    };
+    if judge.allows_resource(&resource) {
+        Ok(())
+    } else {
+        Err(Error::Blocked("the server does not allow this page to use this"))
+    }
+}
+
+/// Whether two origins are of one site, and the second one does not think that
+/// it is safe from others who could change the first.
+fn are_neighbors(own: &Origin, other: &Origin) -> bool {
+    let host = |origin: &Origin| match origin {
+        Origin::Tuple(_, Host::Domain(name), _) => Some(registrable(name).to_owned()),
+        Origin::Tuple(_, address, _) => Some(address.to_string()),
+        Origin::Opaque(_) => None,
+    };
+    let is_safe = |origin: &Origin| matches!(origin, Origin::Tuple(scheme, ..) if scheme == "https");
+    host(own).is_some_and(|own| Some(own) == host(other)) && (is_safe(own) || !is_safe(other))
 }
 
 /// Whether a request that is no CORS one may tell its origin:

@@ -28,6 +28,7 @@ pub struct Profile {
     writer: Option<Writer>,
     /// Which versions were written.
     cookies: Cell<u64>,
+    strict: Cell<u64>,
     storage: RefCell<HashMap<String, u64>>,
     saved: Cell<Option<Instant>>,
     /// Files that are there but could not be read. They are left alone, as
@@ -69,6 +70,7 @@ impl Profile {
             directory: directory.to_owned(),
             writer,
             cookies: Cell::new(0),
+            strict: Cell::new(0),
             storage: RefCell::default(),
             saved: Cell::new(None),
             unreadable: RefCell::default(),
@@ -82,6 +84,7 @@ impl Profile {
     pub fn cookies(&self) -> Cookies {
         let cookies = Cookies::default();
         cookies.restore(&self.read(&self.directory.join("cookies")));
+        cookies.strict.restore(&self.read(&self.directory.join("strict-hosts")));
         cookies
     }
 
@@ -140,13 +143,14 @@ impl Profile {
     pub fn save(&self, session: &Session, now: bool) -> Option<Instant> {
         let writer = self.writer.as_ref()?;
         let version = session.cookies.version();
+        let strict = session.cookies.strict.version();
         let areas = session.storage.borrow();
         let mut saved = self.storage.borrow_mut();
         let is_new = |origin: &String, area: &Rc<StorageArea>| {
             area.version() != saved.get(origin).copied().unwrap_or(0)
         };
         let changed: Vec<_> = areas.iter().filter(|(origin, area)| is_new(origin, area)).collect();
-        if version == self.cookies.get() && changed.is_empty() {
+        if version == self.cookies.get() && strict == self.strict.get() && changed.is_empty() {
             return None;
         }
         if let Some(last) = self.saved.get().filter(|last| !now && last.elapsed() < INTERVAL) {
@@ -155,6 +159,9 @@ impl Profile {
         self.saved.set(Some(Instant::now()));
         if version != self.cookies.replace(version) {
             self.write(writer, self.directory.join("cookies"), session.cookies.to_text());
+        }
+        if strict != self.strict.replace(strict) {
+            self.write(writer, self.directory.join("strict-hosts"), session.cookies.strict.to_text());
         }
         for (origin, area) in changed {
             saved.insert(origin.clone(), area.version());

@@ -117,7 +117,8 @@ impl<'a> Reader<'a> {
     fn parameters(&mut self) -> Option<Parameters> {
         let mut found = Vec::new();
         while self.eat(';') {
-            self.spaces();
+            // Unlike elsewhere, tabs are not allowed here.
+            self.0 = self.0.trim_start_matches(' ');
             let name = self.key()?;
             let value = if self.eat('=') { self.bare()? } else { Item::Boolean(true) };
             found.push((name, value));

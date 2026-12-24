@@ -203,6 +203,10 @@ fn receive(reader: &mut BufReader<impl Stream>, scheme: &str) -> Option<Request>
     let (mut head, mut headers, mut first) = (Vec::new(), Vec::new(), None);
     loop {
         let mut line = Vec::new();
+        // The start of an encrypted connection, which this one is not.
+        if first.is_none() && reader.fill_buf().ok()?.first() == Some(&0x16) {
+            return None;
+        }
         reader.read_until(b'\n', &mut line).ok().filter(|count| *count > 0)?;
         let text = String::from_utf8_lossy(&line).trim_end().to_owned();
         if text.is_empty() {

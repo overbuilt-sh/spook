@@ -12,7 +12,7 @@ mod saved;
 pub use parse::default_path;
 
 use crate::site::{self, Place};
-use crate::{Mode, Request};
+use crate::{Mode, Request, StrictHosts};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -106,6 +106,8 @@ pub struct Cookies {
     version: AtomicU64,
     /// Storage keys whose data has to go, as [`Place::storage_key`] has them.
     cleared: Mutex<Vec<String>>,
+    /// What hosts said that is not a cookie, but kept in the same way.
+    pub strict: StrictHosts,
 }
 
 /// Who wants to see or set cookies, and from where.

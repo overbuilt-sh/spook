@@ -3,6 +3,7 @@
 use crate::embedder::{Credentials, Destination, Mode, Policies, Redirect, Request};
 use crate::webidl::Member::Method;
 use crate::webidl::{Cx, Interface, State, interface};
+use crate::window::DocumentInfo;
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use spook_net::policies::Entry;
@@ -112,18 +113,27 @@ fn place(url: &Url) -> String {
     url.into()
 }
 
+/// The document, or what almost became one, that reports are about.
+#[derive(Clone, Copy)]
+pub struct Subject<'a> {
+    pub policies: &'a Policies,
+    pub url: &'a Url,
+    /// The address that its requests come from.
+    pub client: &'a Url,
+    pub referrer: Option<&'a Url>,
+}
+
 /// Lets the server know of something, if it named an endpoint:
 /// <https://w3c.github.io/reporting/#queue-report>
 pub fn send(
     cx: &mut Cx,
-    policies: &Policies,
-    url: &Url,
-    referrer: Option<&Url>,
+    subject: Subject<'_>,
     kind: &'static str,
     endpoint: Option<&str>,
     entries: &Entries,
 ) {
-    let endpoint = endpoint.and_then(|name| policies.endpoint(name)).and_then(|path| url.join(&path).ok());
+    let Subject { policies, url, client, referrer } = subject;
+    let endpoint = endpoint.and_then(|name| policies.endpoint(name)).and_then(|path| client.join(&path).ok());
     if let Some(target) = endpoint {
         let body = format!(
             "[{{\"type\":{},\"age\":0,\"url\":{},\"user_agent\":{},\"body\":{}}}]",
@@ -132,20 +142,22 @@ pub fn send(
             quote(spook_net::USER_AGENT),
             to_json(entries)
         );
-        post(cx, target, url, referrer, "application/reports+json", body);
+        post(cx, target, client, referrer, "application/reports+json", body);
     }
 }
 
 /// Lets everyone know what a policy other than CSP did not allow.
-pub fn publish(cx: &mut Cx, policies: &Policies, url: &Url, report: spook_net::policies::Report) {
+pub fn publish(cx: &mut Cx, info: &DocumentInfo, report: spook_net::policies::Report) {
+    let (policies, client, url) = (info.policies(), info.client(), info.url.borrow().clone());
     let mut entries = report.entries;
     for (_, entry) in entries.iter_mut().filter(|(_, entry)| *entry == Entry::Document) {
-        *entry = Entry::Text(spook_net::policies::reported(url));
+        *entry = Entry::Text(spook_net::policies::reported(&url));
     }
+    let subject = Subject { policies: &policies, url: &url, client: &client, referrer: Some(&client) };
     for endpoint in &report.endpoints {
-        send(cx, policies, url, Some(url), report.kind, Some(endpoint), &entries);
+        send(cx, subject, report.kind, Some(endpoint), &entries);
     }
-    tell(cx, url, report.kind, entries);
+    tell(cx, &url, report.kind, entries);
 }
 
 /// Makes up a report, for tests of pages:
@@ -156,7 +168,7 @@ pub fn test(world: &Rc<World>, vm: &mut Vm, message: &str) {
         let entries = vec![("message", Entry::Text(message.to_owned()))];
         let report =
             spook_net::policies::Report { kind: "test", endpoints: vec!["default".to_owned()], entries };
-        publish(cx, &info.policies(), &info.client(), report);
+        publish(cx, &info, report);
     });
 }
 

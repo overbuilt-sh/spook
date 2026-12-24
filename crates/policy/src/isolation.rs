@@ -1,6 +1,8 @@
 //! What keeps documents of different origins apart.
 
+use crate::Destination;
 use crate::fields::{self, Item};
+use url::Url;
 
 /// <https://html.spec.whatwg.org/multipage/browsers.html#embedder-policy-value>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,6 +14,14 @@ pub enum Embedder {
 }
 
 impl Embedder {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UnsafeNone => "unsafe-none",
+            Self::RequireCorp => "require-corp",
+            Self::Credentialless => "credentialless",
+        }
+    }
+
     /// Whether everything inside has to agree to being there.
     pub fn is_strict(self) -> bool {
         self != Self::UnsafeNone
@@ -75,32 +85,45 @@ pub fn separates(old: (Opener, &url::Origin), new: (Opener, &url::Origin), is_in
         && new.0 == Opener::UnsafeNone)
 }
 
-/// Whether another origin may use a response, by its
-/// `Cross-Origin-Resource-Policy`:
-/// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-internal-check>
-pub fn allows_resource(
-    header: Option<&str>,
-    embedder: Embedder,
-    has_credentials: bool,
-    is_same_origin: bool,
-    is_same_site: bool,
-) -> bool {
-    match header.map(str::trim) {
-        Some("same-origin") => is_same_origin,
-        Some("same-site") => is_same_origin || is_same_site,
-        Some("cross-origin") => true,
-        _ => match embedder {
-            Embedder::UnsafeNone => true,
-            Embedder::RequireCorp => is_same_origin,
-            Embedder::Credentialless => is_same_origin || !has_credentials,
-        },
+/// An answer that a page may use without being able to read it.
+#[derive(Clone, Copy, Debug)]
+pub struct Resource<'a> {
+    /// What was asked for first, for reports.
+    pub url: &'a Url,
+    /// Its `Cross-Origin-Resource-Policy`.
+    pub says: Option<&'a str>,
+    pub destination: Destination,
+    /// Whether this is a document that would be inside of the page.
+    pub is_document: bool,
+    pub has_credentials: bool,
+    pub is_same_origin: bool,
+    /// Whether it is as good as that for who shares with its own site.
+    pub is_same_site: bool,
+}
+
+impl Resource<'_> {
+    /// Whether another origin may use this:
+    /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-internal-check>
+    pub fn is_for(&self, embedder: Embedder) -> bool {
+        if self.is_same_origin || (self.is_document && embedder == Embedder::UnsafeNone) {
+            return true;
+        }
+        match self.says.map(str::trim) {
+            Some("same-origin") => false,
+            Some("same-site") => self.is_same_site,
+            Some("cross-origin") => true,
+            _ => match embedder {
+                Embedder::UnsafeNone => true,
+                Embedder::RequireCorp => false,
+                Embedder::Credentialless => !self.has_credentials && !self.is_document,
+            },
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use url::Url;
 
     #[test]
     fn headers() {
@@ -128,12 +151,25 @@ mod tests {
 
     #[test]
     fn resources_say_who_may_have_them() {
-        let check =
-            |header, embedder, credentials| allows_resource(header, embedder, credentials, false, true);
+        let url = Url::parse("https://a.example").unwrap();
+        let resource = |says, has_credentials, is_document| Resource {
+            url: &url,
+            says,
+            destination: Destination::Empty,
+            is_document,
+            has_credentials,
+            is_same_origin: false,
+            is_same_site: true,
+        };
+        let check = |says, embedder, credentials| resource(says, credentials, false).is_for(embedder);
         assert!(check(None, Embedder::UnsafeNone, true) && !check(None, Embedder::RequireCorp, false));
         assert!(!check(None, Embedder::Credentialless, true) && check(None, Embedder::Credentialless, false));
         assert!(check(Some("same-site"), Embedder::RequireCorp, true));
         assert!(!check(Some("same-origin"), Embedder::UnsafeNone, true));
         assert!(check(Some("Same-Origin"), Embedder::UnsafeNone, true));
+        // Pages that ask for nothing may show others that are not for them.
+        let document = |says, embedder| resource(says, false, true).is_for(embedder);
+        assert!(document(Some("same-origin"), Embedder::UnsafeNone));
+        assert!(!document(None, Embedder::Credentialless));
     }
 }

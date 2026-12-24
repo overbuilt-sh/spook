@@ -5,12 +5,13 @@ use super::body::{extract, parse_json};
 use super::headers;
 use crate::dom::events;
 use crate::embedder::{Credentials, Mode, Request, Response};
-use crate::html::parsing;
 use crate::html::structured_clone::new_buffer;
+use crate::html::{parsing, policy};
 use crate::webidl::Member::{Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
+use spook_net::policies::Feature;
 use std::cell::{Cell, RefCell};
 use url::Url;
 
@@ -317,7 +318,9 @@ fn send(cx: &mut Cx) -> JsResult {
     if xhr.waits.get() {
         let mut request = request;
         cx.window().sign(&mut request);
-        let result = cx.request_now(request, None);
+        let cause = policy::cause(cx, None);
+        let is_allowed = cx.policies().may_use(Feature::SYNC_XHR, &cause);
+        let result = if is_allowed { cx.request_now(request, None) } else { Err(String::new()) };
         xhr.sent.set(false);
         xhr.state.set(4);
         let Ok(response) = result else { return cx.throw("NetworkError", "The request failed") };

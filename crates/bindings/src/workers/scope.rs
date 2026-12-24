@@ -116,12 +116,15 @@ pub fn run(mut plan: Plan) {
 }
 
 fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
-    let Plan { is_shared, url, name, origin, client, is_secure, end, parent, credentials, .. } = plan;
+    let Plan {
+        is_shared, url, name, origin, client, is_secure, is_isolated, end, parent, credentials, ..
+    } = plan;
     let address = url.to_string();
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
-        let window = window::open_for_worker(&mut cx, name, url, origin, client, policies, is_secure);
+        let standing = window::Standing { origin, is_secure, is_isolated };
+        let window = window::open_for_worker(&mut cx, name, url, client, policies, standing);
         let port = end.map(|end| Rc::new(Port::new(world, end)));
         if let Some(port) = &port {
             port.settle(&cx, window.global);
@@ -140,6 +143,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             early: RefCell::default(),
             is_closing: Cell::new(false),
         });
+        window::hide_memory(&mut cx);
     });
 }
 

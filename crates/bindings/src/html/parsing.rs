@@ -117,7 +117,10 @@ fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool
             Err(error) => return cx.throw("SyntaxError", error),
         }
     } else {
-        let options = Options { shadow_roots, scripting: cx.world.window_for(context).is_some() };
+        let options = Options {
+            shadow_roots,
+            scripting: cx.world.window_for(context).is_some_and(|w| w.scripts_run()),
+        };
         spook_html::parse_fragment(&mut cx.world.document.borrow_mut(), &element, markup, options)
     };
     settle(cx, fragment, owner);
@@ -369,6 +372,7 @@ fn open(cx: &mut Cx, node: NodeId) {
     if let Some(window) = cx.world.window_for(node) {
         script::start(&window, AnyParser::Html(Box::new(parser)));
         window.scripts.opened.set(true);
+        window.navigable.is_initial.set(false);
     }
     cx.world.info(node).ready.set(script::ReadyState::Loading);
 }

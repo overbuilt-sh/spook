@@ -291,7 +291,7 @@ pub fn collect(world: &Rc<World>) {
         for report in info.policies().reports() {
             let info = info.clone();
             world.queue_for(Some(&window), Vec::new(), move |cx, _| {
-                reporting::publish(cx, &info.policies(), &info.client(), report);
+                reporting::publish(cx, &info, report);
             });
         }
     }
@@ -430,7 +430,8 @@ fn send(
         }
     }
     let endpoint = violation.report_to.as_deref().filter(|_| is_new);
-    reporting::send(cx, policies, url, client, "csp-violation", endpoint, &entries);
+    let subject = reporting::Subject { policies, url, client: url, referrer: client };
+    reporting::send(cx, subject, "csp-violation", endpoint, &entries);
     if client.is_some() {
         reporting::tell(cx, url, "csp-violation", entries);
     }

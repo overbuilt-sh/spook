@@ -139,6 +139,7 @@ pub fn close(cx: &mut Cx) -> JsResult {
         && navigable.tab.is_none()
         && navigable.is_top()
         && !Rc::ptr_eq(&navigable, &cx.world.main())
+        && navigable::may_navigate(&cx.window(), &navigable)
     {
         // The running script may be its own.
         cx.world.clone().queue_for(None, Vec::new(), move |cx, _| navigable::close(cx, &navigable));
@@ -181,8 +182,7 @@ fn go(cx: &mut Cx, navigable: &Rc<Navigable>, address: Value, replace: bool) -> 
     let Some(url) = cx.world.resolve(cx.window().document.get(), &address) else {
         return cx.throw("SyntaxError", &format!("'{address}' is not a valid address"));
     };
-    navigable::navigate(cx, navigable, url, replace);
-    Ok(())
+    navigable::navigate_or_throw(cx, navigable, url, replace)
 }
 
 const READABLE: Flags = Flags::CONFIGURABLE;

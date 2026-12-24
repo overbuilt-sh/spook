@@ -16,6 +16,17 @@ pub enum Mode {
     Navigate,
 }
 
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoCors => "no-cors",
+            Self::Cors => "cors",
+            Self::SameOrigin => "same-origin",
+            Self::Navigate => "navigate",
+        }
+    }
+}
+
 /// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Credentials {
@@ -65,6 +76,8 @@ pub struct Request {
     pub is_from_set: bool,
     /// Who asks, for reports about it.
     pub cause: Cause,
+    /// Whether the user just did something in the document that asks.
+    pub is_by_user: bool,
     /// Whether this is what a form sends.
     pub is_form: bool,
     /// What whoever asks allows itself.
@@ -94,6 +107,7 @@ impl Request {
             is_from_parser: false,
             is_from_set: false,
             cause: Cause::default(),
+            is_by_user: false,
             is_form: false,
             policies: None,
             around: None,
@@ -197,6 +211,8 @@ pub struct Response {
     /// What the request told about where it came from in the end.
     pub referrer: Option<Url>,
     pub times: Times,
+    /// Those that led here, with the address and headers of each.
+    pub before: Vec<(Url, Vec<(String, String)>)>,
 }
 
 impl Response {
@@ -214,6 +230,7 @@ impl Response {
             kind: ResponseKind::Basic,
             referrer: None,
             times: Times::default(),
+            before: Vec::new(),
         }
     }
 

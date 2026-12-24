@@ -189,6 +189,7 @@ impl Blobs {
             headers.push(("Content-Type".to_owned(), blob.kind.clone()));
         }
         Ok(Response {
+            before: Vec::new(),
             url: request.url.clone(),
             redirected: false,
             status: 200,

@@ -13,7 +13,7 @@ use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
 use crate::wasm::ModuleState;
 use crate::webidl::Cx;
-use spook_js::{JsResult, JsString, ObjectId, Shape, Value};
+use spook_js::{JsResult, JsString, ObjectId, Shape, SharedMemory, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -71,6 +71,8 @@ enum Object {
         cause: Option<Part>,
     },
     Buffer(Vec<u8>),
+    /// With the agent cluster that may have it.
+    Shared(Arc<SharedMemory>, String),
     View {
         kind: &'static str,
         buffer: usize,
@@ -122,7 +124,11 @@ pub fn store_for_storage(cx: &mut Cx, value: Value) -> JsResult<Stored> {
 fn cluster(cx: &Cx) -> String {
     let origin = &cx.window().origin;
     let site = url::Url::parse(&origin.ascii_serialization()).ok().and_then(|url| spook_net::site(&url));
-    let site = site.unwrap_or_else(|| format!("{origin:?}"));
+    let site = match site {
+        Some(_) if crate::window::is_isolated(cx) => origin.ascii_serialization(),
+        Some(site) => site,
+        None => format!("{origin:?}"),
+    };
     // Shared workers are on their own.
     if cx.world.inside().is_some_and(|inside| inside.is_shared) {
         return format!("{site} {:p}", std::sync::Arc::as_ptr(&cx.world.post));
@@ -212,6 +218,17 @@ impl Writer {
                 let key = cx.vm.key("cause");
                 let cause = cx.vm.plain_property(object, key).map(|(value, _)| self.part(cx, value));
                 Object::Error { name, message, cause: cause.transpose()? }
+            }
+            // <https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal>
+            Shape::ArrayBuffer if value.as_object().is_some_and(|id| cx.vm.is_shared_buffer(id)) => {
+                if self.for_storage || !crate::window::is_isolated(cx) {
+                    return cx.throw("DataCloneError", "This page may not share memory");
+                }
+                // That of WebAssembly stays in one thread for now.
+                let Some(memory) = cx.vm.shared_memory(value) else {
+                    return cx.throw("DataCloneError", "This memory cannot be shared");
+                };
+                Object::Shared(memory, cluster(cx))
             }
             Shape::ArrayBuffer => Object::Buffer(cx.vm.buffer_source_bytes(value).unwrap_or_default()),
             Shape::View(kind, buffer, offset, length) => match self.part(cx, buffer.into())? {
@@ -313,6 +330,12 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Image(width, height, bytes) => pixels::image(cx, *width, *height, bytes.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,
+            Object::Shared(memory, home) => {
+                if *home != cluster(cx) {
+                    return cx.throw("DataCloneError", "Memory cannot be shared with other sites");
+                }
+                cx.vm.new_shared_array_buffer(memory.clone()).into()
+            }
             Object::Module(module, home) => {
                 if *home != cluster(cx) || !policy::allows_wasm(cx) {
                     return cx.throw("DataCloneError", "WebAssembly modules cannot go this far");

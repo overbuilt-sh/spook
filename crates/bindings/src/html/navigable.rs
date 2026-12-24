@@ -16,6 +16,7 @@ use spook_dom::{Document, DocumentKind, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::Load;
+use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -42,6 +43,8 @@ pub struct Navigable {
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
     pub is_closed: Cell<bool>,
+    /// Whether it still shows what it was made with.
+    pub is_initial: Cell<bool>,
     /// The sandbox that whoever opened this is in, and did not let it out of.
     sandbox: Cell<Sandbox>,
     /// The window in a sandbox that opened this, which may navigate it.
@@ -88,6 +91,7 @@ impl Navigable {
             navigation: Cell::new(None),
             planned: Cell::new(None),
             is_closed: Cell::new(false),
+            is_initial: Cell::new(false),
             sandbox: Cell::default(),
             maker: RefCell::default(),
             areas: OnceCell::new(),
@@ -213,7 +217,76 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
 fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
     let blank = Url::parse("about:blank").expect("this is a valid address");
     let policies = cx.world.info(creator.document.get()).policies().inherit();
+    if navigable.is_top() {
+        policies.set_opener(opener_policy(cx, creator).unwrap_or_default());
+    }
     show(cx, navigable, Source::from(blank, Markup::default(), policies), Some(creator));
+    navigable.is_initial.set(true);
+}
+
+/// The opener policy of the page that a window is in, if both are of the same
+/// origin.
+fn opener_policy(cx: &Cx, window: &Rc<Window>) -> Option<Opener> {
+    let top = window.navigable.top().window()?;
+    (top.origin == window.origin).then(|| cx.world.info(top.document.get()).policies().opener())
+}
+
+/// Whether windows that this one opens may know of it:
+/// <https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable>
+fn may_be_opener(cx: &Cx) -> bool {
+    let window = cx.window();
+    let is_separate = |top: Rc<Window>| {
+        top.origin != window.origin
+            && matches!(
+                cx.world.info(top.document.get()).policies().opener(),
+                Opener::SameOrigin | Opener::SameOriginPlusCoep
+            )
+    };
+    !window.navigable.top().window().is_some_and(is_separate)
+}
+
+/// Whether the answer to a request, or one that led there, must not know the
+/// windows that the page before it knew. `None` stands for something in a
+/// sandbox that asks for that, which must not be shown:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#coop-enforce>
+fn is_separated(
+    cx: &Cx,
+    navigable: &Navigable,
+    policies: &Policies,
+    origin: url::Origin,
+    before: &[(Url, Vec<(String, String)>)],
+) -> Option<bool> {
+    let Some(old) = navigable.window() else { return Some(false) };
+    let mut now = (cx.world.info(old.document.get()).policies().opener(), old.origin.clone());
+    let mut is_separated = false;
+    let steps = before.iter().map(|(url, headers)| {
+        let policies = Policies::from_response(url, 0, headers);
+        (policies.opener(), url.origin(), policies.sandbox())
+    });
+    let last = (policies.opener(), origin, policies.sandbox());
+    for (opener, origin, sandbox) in steps.chain([last]) {
+        let sandbox = navigable.sandbox.get().and(sandbox);
+        let origin = if sandbox.allows(Sandbox::SAME_ORIGIN) { origin } else { url::Origin::new_opaque() };
+        if !sandbox.is_open() && opener != Opener::UnsafeNone {
+            return None;
+        }
+        is_separated |= isolation::separates((now.0, &now.1), (opener, &origin), navigable.is_initial.get());
+        now = (opener, origin);
+    }
+    Some(is_separated)
+}
+
+/// Makes a window that nobody knows, in place of one that looks closed then:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#obtain-browsing-context-navigation>
+fn separate(cx: &mut Cx, old: &Rc<Navigable>) -> Rc<Navigable> {
+    let new = Navigable::new(cx.vm, None, None, None, String::new());
+    new.sandbox.set(old.sandbox.get());
+    if let Some(areas) = old.areas.get() {
+        _ = new.areas.set(areas.clone());
+    }
+    cx.world.navigables.borrow_mut().push(new.clone());
+    close(cx, old);
+    new
 }
 
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#process-the-iframe-attributes>
@@ -388,6 +461,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
     let Source { mut origin, markup } = source;
     let is_xml = origin.content_type != "text/html";
     let is_first = navigable.window().is_none();
+    navigable.is_initial.set(false);
     if let Some(old) = navigable.window() {
         leave(cx, &old);
         if navigable.is_closed.get() {
@@ -461,7 +535,6 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
-        && navigable.navigation.get().is_none()
     {
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -470,7 +543,7 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
 
 /// Whether a window is in no sandbox that keeps it from navigating another:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#allowed-to-navigate>
-fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
+pub fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
     let own = &source.navigable;
     let is_own = |other: &Rc<Navigable>| Rc::ptr_eq(other, own);
     if source.sandbox.is_open() || is_own(target) || target.around().any(|n| is_own(&n)) {
@@ -481,6 +554,16 @@ fn may_navigate(source: &Rc<Window>, target: &Rc<Navigable>) -> bool {
             || (source.sandbox.allows(Sandbox::TOP_NAVIGATION_BY_USER) && source.user.is_active());
     }
     target.is_top() && target.maker.borrow().upgrade().is_some_and(|maker| is_own(&maker))
+}
+
+/// The same for scripts that set a location, which hear about it:
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#location-object-navigate>
+pub fn navigate_or_throw(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, replace: bool) -> JsResult<()> {
+    if !may_navigate(&cx.window(), navigable) {
+        return cx.throw("SecurityError", "A sandbox keeps the page from navigating this window");
+    }
+    navigate(cx, navigable, url, replace);
+    Ok(())
 }
 
 /// Goes to an address on behalf of the running script:
@@ -537,6 +620,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     }
     let own = cx.world.info(source.document.get()).policies();
     request.mode = Mode::Navigate;
+    request.is_by_user = source.user.is_active();
     request.cause = policy::cause(cx, None);
     request.policies = Some(own.clone());
     request.around = navigable
@@ -559,12 +643,22 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     if request.url.scheme() == "about" {
         let id = cx.world.next_id();
         navigable.navigation.set(Some(id));
-        let navigable = navigable.clone();
+        let mut navigable = navigable.clone();
         let url = request.url;
         cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
             if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
                 navigable.navigation.set(None);
-                let new = Source::from(url, Markup::default(), own.inherit());
+                let policies = own.inherit();
+                if !is_wanted(cx, &navigable, &policies, &url) {
+                    return fail(cx, &navigable);
+                }
+                if navigable.is_top() {
+                    policies.set_opener(opener_policy(cx, &source).unwrap_or_default());
+                    if is_separated(cx, &navigable, &policies, source.origin.clone(), &[]) == Some(true) {
+                        navigable = separate(cx, &navigable);
+                    }
+                }
+                let new = Source::from(url, Markup::default(), policies);
                 show(cx, &navigable, new, Some(&source));
                 loaded(cx, &navigable);
             }
@@ -579,7 +673,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
     let asks =
         around.filter(|window| Rc::ptr_eq(window, &source)).map(|window| (window, Load::start(&request)));
     let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
-        let navigable = answered;
+        let mut navigable = answered;
         if let Some((window, load)) = asks {
             window.timeline.heard(load.end(&result));
         }
@@ -600,6 +694,20 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
             _ => response.policies(),
         };
         let referrer = response.referrer.as_ref().map(Url::to_string).unwrap_or_default();
+        let first_url = response.before.first().map_or(&response.url, |(url, _)| url);
+        if !is_wanted(cx, &navigable, &policies, first_url) {
+            return fail(cx, &navigable);
+        }
+        if navigable.is_top() {
+            match is_separated(cx, &navigable, &policies, response.url.origin(), &response.before) {
+                Some(true) => navigable = separate(cx, &navigable),
+                Some(false) => {}
+                None => {
+                    navigable = separate(cx, &navigable);
+                    return fail(cx, &navigable);
+                }
+            }
+        }
         if !may_be_inside(&navigable, &response, &policies) {
             policy::report_unshown(cx, &policies, &response.url);
             return fail(cx, &navigable);
@@ -614,6 +722,18 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
         show(cx, &navigable, new, None);
     });
     navigable.navigation.set(Some(id));
+}
+
+/// Whether the document around a window takes in one with other policies.
+fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> bool {
+    let around = navigable.parent.as_ref().and_then(|parent| parent.window());
+    let destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
+        Some("frame") => Destination::Frame,
+        _ => Destination::Iframe,
+    };
+    around.is_none_or(|around| {
+        cx.world.info(around.document.get()).policies().allows_inside(policies, url, destination)
+    })
 }
 
 /// Shows that something could not be loaded, without telling what.
@@ -717,7 +837,9 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
     }
     let creator = cx.window();
     let is_apart = !creator.sandbox.allows(Sandbox::POPUPS);
-    let name = if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
+    let is_known = may_be_opener(cx);
+    let has_opener = has_opener && is_known;
+    let name = if !is_known || name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_owned() };
     if cx.world.embedder.own_tab().is_some() {
         // A page of its own cannot be held to the sandbox of this one.
         let is_open = creator.sandbox.is_open() || creator.sandbox.allows(Sandbox::POPUPS_ESCAPE);
@@ -840,6 +962,7 @@ pub fn open(cx: &mut Cx) -> JsResult {
         }
         _ => {}
     }
+    let has_opener = has_opener && (!is_new || may_be_opener(cx));
     let embedder = &cx.world.embedder;
     let is_own = !is_new && !embedder.opens_windows() && embedder.own_tab().is_none() && target.is_top();
     Ok(if has_opener && !is_own { target.value(cx) } else { Value::Null })

@@ -13,17 +13,16 @@ use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Loader, Mode, Policies, Request, Response};
 use crate::html::messaging::{self, End, Port, pipe};
 use crate::html::policy;
-use crate::html::script::is_javascript;
 use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
 use crate::region::Region;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use crate::window::Window;
+use crate::window::{self, Window};
 use crate::world::World;
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Limits, ObjectId, Tracer, Value};
-use spook_net::Place;
+use spook_net::{Place, is_javascript};
 use spook_storage::Stores;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -52,6 +51,7 @@ struct Plan {
     creator: Url,
     creator_policies: Arc<Policies>,
     is_secure: bool,
+    is_isolated: bool,
     place: Place,
     stores: Arc<Stores>,
     /// The port to who started it, unless it is shared.
@@ -209,13 +209,15 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         origin,
         client,
         policies: {
-            let policies = creator_policies.inherit();
+            let of_blob = world.commons.blobs.policies(&url);
+            let policies = of_blob.as_ref().unwrap_or(&creator_policies).inherit();
             policies.set_address(&url);
             Arc::new(policies)
         },
         creator: own.clone(),
         creator_policies,
         is_secure: window.is_secure,
+        is_isolated: !is_shared && url.scheme() != "data" && window::is_isolated(cx),
         place: window.view.place(),
         stores: window.view.stores(),
         end,
@@ -240,10 +242,22 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
     cx.request(request, Vec::new(), false, move |cx, _, result| {
         let policies = match &result {
             Ok(response) if matches!(response.url.scheme(), "http" | "https") => {
-                Arc::new(response.policies())
+                let policies = response.policies();
+                if !plan.is_secure {
+                    policies.trust_all();
+                }
+                Arc::new(policies)
             }
             _ => plan.policies.clone(),
         };
+        let is_allowed = plan.is_shared
+            || result.as_ref().is_ok_and(|response| {
+                let first_url = response.before.first().map_or(&response.url, |(url, _)| url);
+                plan.creator_policies.allows_worker(&policies, first_url)
+            });
+        if !is_allowed {
+            return fail(cx, &plan.post);
+        }
         match read(result, false) {
             Some((url, source)) if !plan.post.is_stopped() => {
                 launch(cx, Plan { url, policies, source: Some(source), ..plan });
