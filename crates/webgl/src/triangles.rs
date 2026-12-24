@@ -26,6 +26,7 @@ impl Context {
         for i in 0..count / 3 {
             let mut points = [[0.; 2]; 3];
             let mut inv = [0.; 3];
+            let mut depth = [0.; 3];
             let mut values = [[0.; 32]; 3];
             let bytes = &self.bound(Target::Array)?.bytes;
             for (j, point) in points.iter_mut().enumerate() {
@@ -41,6 +42,7 @@ impl Context {
                 }
                 *point = [(x / w + 1.) * 0.5 * width as f64, (y / w + 1.) * 0.5 * height as f64];
                 inv[j] = 1. / w;
+                depth[j] = (z / w + 1.) * 0.5;
                 for (k, &(r, _)) in program.varyings.iter().enumerate() {
                     values[j][k] = vertex.get(r)[0] as f64;
                 }
@@ -53,6 +55,7 @@ impl Context {
             if area < 0. {
                 std::mem::swap(&mut b, &mut c);
                 inv.swap(1, 2);
+                depth.swap(1, 2);
                 values.swap(1, 2);
             }
             let bounds = |axis: usize, limit: usize| {
@@ -68,6 +71,7 @@ impl Context {
                 for x in xs.clone().step_by(4) {
                     let mut mask = [false; 4];
                     let mut weights = [[0.; 3]; 4];
+                    let mut coords = [[0.; 4]; 4];
                     for lane in 0..4 {
                         let p = [(x + lane) as f64 + 0.5, y as f64 + 0.5];
                         mask[lane] = x + lane < xs.end
@@ -75,8 +79,11 @@ impl Context {
                                 let e = edge(u, v, p);
                                 e > 0. || (e == 0. && (u[1] > v[1] || (u[1] == v[1] && u[0] < v[0])))
                             });
-                        let q = [edge(b, c, p) * inv[0], edge(c, a, p) * inv[1], edge(a, b, p) * inv[2]];
+                        let bary = [edge(b, c, p), edge(c, a, p), edge(a, b, p)].map(|e| e / area.abs());
+                        let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
+                        let q = std::array::from_fn::<_, 3, _>(|i| bary[i] * inv[i]);
                         let sum = q.iter().sum::<f64>();
+                        coords[lane] = [p[0], p[1], z, sum].map(|f| f as f32);
                         weights[lane] = q.map(|w| w / sum);
                     }
                     if !mask.contains(&true) {
@@ -90,6 +97,7 @@ impl Context {
                             }),
                         );
                     }
+                    fragment.coordinates(coords, area > 0.);
                     fragment.run(&mut fuel)?;
                     for (lane, covered) in mask.into_iter().enumerate() {
                         if !covered || fragment.discarded(lane) {
