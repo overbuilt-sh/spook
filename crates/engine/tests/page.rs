@@ -2015,3 +2015,18 @@ fn frames_of_the_same_origin_have_the_encoding_of_the_page() {
     });
     assert_eq!(page.evaluate("window.seen?.toSorted().join()").as_deref(), Ok("UTF-8,windows-1252"));
 }
+
+#[test]
+fn what_scrolling_leads_to_does_not_wait() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<div style='height: 900px'></div><script>onscroll = () => setTimeout(() => {
+        document.title = 'heard' })</script>";
+    page.load_html(html, None);
+    page.wait();
+    page.evaluate("scrollTo(0, 50); ''").unwrap();
+    let start = std::time::Instant::now();
+    page.wait();
+    assert_eq!(page.evaluate("document.title").unwrap(), "heard");
+    // Pages that nothing wakes are given up on after a minute.
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+}
