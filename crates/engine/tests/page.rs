@@ -1157,6 +1157,10 @@ fn smooth_scrolling_takes_a_moment() {
     page.set_less_motion(true);
     let script = "scrollTo(0, 700); [scrollY, matchMedia('(prefers-reduced-motion)').matches].join()";
     assert_eq!(page.evaluate(script).unwrap(), "700,true");
+    page.load_html("<iframe id=f srcdoc=\"<body style='height: 900px'>\"></iframe>", None);
+    page.wait();
+    let script = "f.contentWindow.matchMedia('(prefers-reduced-motion)').matches";
+    assert_eq!(page.evaluate(script).unwrap(), "true");
 }
 
 #[test]
@@ -1219,6 +1223,10 @@ fn what_is_seen_stays_in_its_place() {
     // What is further down does not matter, and at the top nothing moves.
     assert_eq!(page.evaluate("b.style.height = '500px'; places()").unwrap(), "220,130");
     assert_eq!(page.evaluate("scrollTo(0, 0); a.style.height = '300px'; places()").unwrap(), "0,130");
+    // Paper has other places, but nobody scrolls there.
+    page.evaluate("scrollTo(0, 350)").unwrap();
+    page.print([300.0, 300.0]);
+    assert_eq!(page.evaluate("places()").unwrap(), "350,130");
     // Pages can do without.
     let script = "scrollTo(0, 350); document.body.style.overflowAnchor = 'none';
         places(); a.style.height = '10px'; places()";

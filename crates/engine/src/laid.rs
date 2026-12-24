@@ -20,6 +20,8 @@ pub struct Laid {
     pub tree: LayoutTree,
     /// What scrolls and sticks in it.
     pub movers: Arc<Tree>,
+    /// Whether this is for paper, where nobody scrolls.
+    pub is_print: bool,
     /// No other layout has the same.
     pub number: u64,
     places: OnceCell<Places>,
@@ -33,7 +35,15 @@ impl Laid {
         static LAST: AtomicU64 = AtomicU64::new(0);
         let number = LAST.fetch_add(1, Ordering::Relaxed) + 1;
         let movers = Arc::new(Tree::new(document, &tree, viewport));
-        Self { tree, movers, number, places: OnceCell::new(), searches: Cell::new(0), texts: OnceCell::new() }
+        Self {
+            tree,
+            movers,
+            is_print: viewport.paper.is_some(),
+            number,
+            places: OnceCell::new(),
+            searches: Cell::new(0),
+            texts: OnceCell::new(),
+        }
     }
 
     pub fn texts(&self) -> &Texts {

@@ -344,9 +344,10 @@ impl View {
         // Frames follow what is around them, not the user.
         let style = around.upgrade().and_then(|around| around.style_of(*container));
         let dark = style.is_some_and(|style| style.dark);
-        let is_print = around.upgrade().is_some_and(|around| around.current_viewport().paper.is_some());
-        let paper = is_print.then_some([width, height]);
-        Viewport { width, height, dark, paper }
+        let outer = around.upgrade().map(|around| around.current_viewport());
+        let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
+        let less_motion = outer.is_some_and(|outer| outer.less_motion);
+        Viewport { width, height, dark, paper, less_motion }
     }
 
     /// The element of another document that shows this one.
@@ -808,10 +809,12 @@ impl View {
         });
         self.web_fonts.borrow_mut().start();
         let laid = Laid::new(document, tree, self.current_viewport());
-        self.stay(&laid);
-        self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
-        if self.is_at_rest() {
-            self.snap_again(&laid.movers);
+        if !laid.is_print {
+            self.stay(&laid);
+            self.scroll.set(clamp(self.scroll.get(), laid.movers.range));
+            if self.is_at_rest() {
+                self.snap_again(&laid.movers);
+            }
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         let laid = Rc::new(laid);
@@ -1156,7 +1159,7 @@ impl View {
     /// Scrolls along with what is seen if a new layout moves that.
     fn stay(&self, new: &Laid) {
         let old = self.laid.borrow();
-        let Some(old) = &*old else { return };
+        let Some(old) = old.as_ref().filter(|old| !old.is_print) else { return };
         let document = self.document.borrow();
         let styles = self.styles.borrow();
         let style_of = |node: NodeId| styles.map().get(&node).cloned();
