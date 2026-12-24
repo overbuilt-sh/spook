@@ -343,8 +343,9 @@ impl Browser {
             }
             Some(Sheet::SignIn) if is_yes => {
                 let (name, password) = (self.login.0.clone(), std::mem::take(&mut self.login.1));
-                self.shared.pages.send(Order::SignIn(id, name, password));
-                self.tabs.active_mut().state.sign_in = None;
+                if let Some(asked) = self.tabs.active_mut().state.sign_in.take() {
+                    self.shared.pages.send(Order::SignIn(id, asked, name, password));
+                }
             }
             Some(Sheet::SignIn) => {
                 self.tabs.active_mut().refuses_sign_in = true;

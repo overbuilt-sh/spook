@@ -141,8 +141,8 @@ pub enum Order {
     Download(TabId, Url),
     /// Makes a file of the page on paper of this size, see [`News::Printed`].
     Print(TabId, Purpose, [f32; 2]),
-    /// The name and the password that the user has on a server.
-    SignIn(TabId, String, String),
+    /// The name and the password that the user has on the server that asked.
+    SignIn(TabId, SignIn, String, String),
     /// Asks whether something is lost if the tab closes, see [`News::Objects`].
     AskToClose(TabId),
     /// Asks what sites have stored, in private windows or others.
@@ -825,8 +825,8 @@ impl Host {
                 });
             }
             Order::Print(tab, purpose, paper) => self.print(tab, purpose, paper),
-            Order::SignIn(tab, name, password) => {
-                self.with(tab, |tab| tab.page.sign_in_as(&name, &password));
+            Order::SignIn(tab, asked, name, password) => {
+                self.with(tab, |tab| tab.page.sign_in_as(&asked, &name, &password));
             }
             Order::AskToClose(tab) => {
                 let objects = self.with(tab, |tab| tab.page.objects()).unwrap_or(false);

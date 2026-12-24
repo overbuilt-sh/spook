@@ -1047,6 +1047,35 @@ fn servers_get_a_name_and_a_password() {
 }
 
 #[test]
+fn passwords_only_go_to_who_asked() {
+    let mut browser = browser();
+    browser.navigate(locked_server());
+    until(&mut browser, is_asked);
+    let (seen, requests) = std::sync::mpsc::channel();
+    let other = server(move |lines| {
+        let _ = seen.send(lines.iter().any(|line| line.to_ascii_lowercase().starts_with("authorization:")));
+        answer("401 No\r\nWWW-Authenticate: Basic realm=\"Trap\"", "<title>trap</title>")
+    });
+    // Whoever opened the tab leads it elsewhere, which the window does not know
+    // yet when the user answers.
+    let id = browser.tabs.active().id;
+    browser.shared.pages.send(Order::Navigate(id, other.clone(), 0));
+    let long = Duration::from_secs(10);
+    assert!(!requests.recv_timeout(long).unwrap());
+    std::thread::sleep(Duration::from_millis(500));
+    type_text(&mut browser, "me");
+    browser.key_pressed(&key("Tab"), None);
+    type_text(&mut browser, "right");
+    browser.key_pressed(&key("Enter"), None);
+    let is_other = |b: &Browser| b.tabs.active().state.sign_in.as_ref().is_some_and(|ask| ask.url == other);
+    until(&mut browser, |b| is_other(b) && is_asked(b));
+    while let Ok(has_password) = requests.recv_timeout(Duration::from_millis(500)) {
+        assert!(!has_password);
+    }
+    assert!(browser.login.1.is_empty());
+}
+
+#[test]
 fn words_are_found_in_pages() {
     let mut browser = browser();
     // There is nothing to search in here.
