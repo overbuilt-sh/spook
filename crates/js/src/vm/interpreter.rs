@@ -5,7 +5,7 @@ use std::cell::Cell;
 use super::sites::SharedSites;
 use super::*;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
-use crate::heap::{ArrayIterator, Atom, Elements, IterationKind, PropertyKey, Slots};
+use crate::heap::{ArrayIterator, Atom, Elements, IterationKind, Object, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
 use crate::value::unpack;
@@ -463,7 +463,8 @@ impl Vm {
                         set!(to, Packed::object(object));
                     }
                     Op::NewArrayTo { to, count } => {
-                        let array = self.new_packed_array(Vec::with_capacity(count.into()));
+                        let prototype = self.intrinsics().array_prototype;
+                        let array = self.heap.new_array(prototype, 0, count.into());
                         set!(to, Packed::object(array));
                     }
                     Op::DefineNamed { object, value, site } => {
@@ -820,6 +821,12 @@ impl Vm {
             cache = self.loads.find(object.shape, site.key)?;
             site.cache.set(cache);
         }
+        self.found_at(object, &cache)
+    }
+
+    /// The value where the property of an object of this shape was before.
+    #[inline(always)]
+    fn found_at(&self, object: &Object, cache: &Cache) -> Option<Packed> {
         let found = match cache.holder {
             _ if cache.slot >= Cache::ACCESSOR && cache.slot != Cache::MISSING => return None,
             None if cache.slot != Cache::MISSING => object.slots[cache.slot as usize],
@@ -833,11 +840,14 @@ impl Vm {
     /// The property of a value, with what places in the code found out about its
     /// shape. For names that built-in functions look up again and again.
     pub(crate) fn get_known(&mut self, value: Value, key: Atom) -> JsResult {
-        let site = Site { key, cache: Cell::new(Cache::EMPTY) };
-        match self.cached_get(value.into(), &site) {
-            Some(found) => Ok(found.get()),
-            None => self.get_at_site(value, &site),
+        if let Value::Object(id) = value {
+            let object = &self.heap.objects[id];
+            let cache = self.loads.find(object.shape, key);
+            if let Some(found) = cache.and_then(|cache| self.found_at(object, &cache)) {
+                return Ok(found.get());
+            }
         }
+        self.get_at_site(value, &Site { key, cache: Cell::new(Cache::EMPTY) })
     }
 
     pub(crate) fn get_at_site(&mut self, value: Value, site: &Site) -> JsResult {

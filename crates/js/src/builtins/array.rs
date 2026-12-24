@@ -124,8 +124,7 @@ impl Vm {
             return self.throw_range("Invalid array length");
         }
         let prototype = prototype.unwrap_or(self.intrinsics().array_prototype);
-        let kind = Kind::Array { length: length as u32, length_writable: true };
-        Ok(self.heap.new_object(Some(prototype), kind))
+        Ok(self.heap.new_array(prototype, length as u32, 0))
     }
 
     /// The elements of a plain array without holes, which can be read and
