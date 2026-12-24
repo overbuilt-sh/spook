@@ -1,4 +1,11 @@
 //! Mark-and-sweep collection.
+//!
+//! Most objects are garbage soon after they were made. So most collections only
+//! look at what came since the last one, and take everything older for alive.
+//! What is older can only refer to something new if it was changed, and all
+//! changes go through `Arena::index_mut`, which writes down where. Nothing
+//! moves: what survives is just called old. V8 and others do the first part
+//! too, but copy what survives: <https://v8.dev/blog/trash-talk>
 
 use super::arena::Marks;
 use std::rc::Rc;
@@ -33,10 +40,12 @@ pub struct Marker<'h> {
     pub cycle: u32,
     /// Whether what can be made again goes, too.
     pub is_at_rest: bool,
+    /// Whether everything old is taken for alive.
+    pub is_partial: bool,
 }
 
 impl<'h> Marker<'h> {
-    fn new(heap: &'h Heap, cycle: u32) -> Self {
+    fn new(heap: &'h Heap, cycle: u32, is_partial: bool) -> Self {
         Self {
             heap,
             objects: heap.objects.marks(),
@@ -54,6 +63,7 @@ impl<'h> Marker<'h> {
             realms: Vec::new(),
             cycle,
             is_at_rest: false,
+            is_partial,
         }
     }
 
@@ -62,6 +72,7 @@ impl<'h> Marker<'h> {
             Value::Object(id) => self.object(id),
             Value::String(id) => self.string(id),
             Value::Symbol(atom) => self.atom(atom),
+            // Nothing is in them, so it does not matter whether they are old.
             Value::BigInt(id) => {
                 self.bigints.insert(id);
             }
@@ -82,6 +93,9 @@ impl<'h> Marker<'h> {
     }
 
     pub fn object(&mut self, id: ObjectId) {
+        if self.is_partial && self.heap.objects.is_old(id) {
+            return;
+        }
         if self.objects.insert(id) {
             self.object_work.push(id);
             self.key_is_live(WeakKey::Object(id));
@@ -89,18 +103,28 @@ impl<'h> Marker<'h> {
     }
 
     pub fn environment(&mut self, id: EnvironmentId) {
+        if self.is_partial && self.heap.environments.is_old(id) {
+            return;
+        }
         if self.environments.insert(id) {
             self.environment_work.push(id);
         }
     }
 
     pub fn string(&mut self, id: StringId) {
+        if self.is_partial && self.heap.strings.is_old(id) {
+            return;
+        }
         if self.strings.insert(id) {
             self.string_work.push(id);
         }
     }
 
     pub fn atom(&mut self, atom: Atom) {
+        // Names and shapes only go in full collections.
+        if self.is_partial {
+            return;
+        }
         if self.atoms.insert(atom) {
             self.key_is_live(WeakKey::Symbol(atom));
             self.live += 96;
@@ -111,14 +135,19 @@ impl<'h> Marker<'h> {
     }
 
     pub fn code(&mut self, code: &Rc<Code>) {
+        if self.is_partial && code.is_old.get() {
+            return;
+        }
+        code.is_old.set(true);
         if code.marked.replace(self.cycle) != self.cycle {
             self.code_work.push(Rc::clone(code));
         }
     }
 
-    /// Whether this is the first visit to what `marked` belongs to.
+    /// Whether this is the first visit to what `marked` belongs to, in a full
+    /// collection.
     pub fn is_new(&self, marked: &std::cell::Cell<u32>) -> bool {
-        marked.replace(self.cycle) != self.cycle
+        !self.is_partial && marked.replace(self.cycle) != self.cycle
     }
 
     fn realm(&mut self, realm: u32) {
@@ -156,7 +185,7 @@ impl<'h> Marker<'h> {
     }
 
     fn shape(&mut self, id: ShapeId) {
-        if !self.shapes.insert(id) {
+        if self.is_partial || !self.shapes.insert(id) {
             return;
         }
         let shape = &self.heap.shapes[id];
@@ -171,42 +200,97 @@ impl<'h> Marker<'h> {
         }
     }
 
+    fn contents_of_object(&mut self, id: ObjectId) {
+        let object = &self.heap.objects[id];
+        self.live += size_of::<Object>() + object.slots.len() * size_of::<Packed>();
+        self.shape(object.shape);
+        self.packed(&object.slots);
+        match &object.elements {
+            Elements::Dense(values, _) => {
+                self.live += values.len() * size_of::<Packed>();
+                self.packed(values);
+            }
+            Elements::Sparse(map) => {
+                self.live += map.len() * 48;
+                map.values().for_each(|(v, _)| self.value(*v));
+            }
+        }
+        if self.is_partial {
+            self.weak_contents(&object.kind);
+        } else if let Kind::WeakMap(map) = &object.kind {
+            for (key, value) in map.iter() {
+                if self.weak_key_is_live(*key) {
+                    self.value(*value);
+                } else {
+                    self.waiting.entry(*key).or_default().push(*value);
+                }
+            }
+        }
+        object.kind.trace(self);
+    }
+
+    /// Keeps what an object refers to weakly, as only full collections find out
+    /// whether anything else does.
+    fn weak_contents(&mut self, kind: &Kind) {
+        match kind {
+            Kind::WeakMap(map) | Kind::WeakSet(map) => {
+                for (key, value) in map.iter() {
+                    self.weak_key(*key);
+                    self.value(*value);
+                }
+            }
+            Kind::WeakRef(target) => target.iter().for_each(|key| self.weak_key(*key)),
+            Kind::Map(map) | Kind::Set(map) => map.iterators.iter().for_each(|i| self.object(*i)),
+            Kind::FinalizationRegistry(registry) => {
+                for cell in &registry.cells {
+                    self.weak_key(cell.target);
+                    cell.token.iter().for_each(|token| self.weak_key(*token));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn weak_key(&mut self, key: WeakKey) {
+        if let WeakKey::Object(id) = key {
+            self.object(id);
+        }
+    }
+
+    fn contents_of_environment(&mut self, id: EnvironmentId) {
+        let environment = &self.heap.environments[id];
+        self.live += 48 + environment.slots.len() * size_of::<Packed>();
+        self.packed(&environment.slots);
+        if let Some(parent) = environment.parent {
+            self.environment(parent);
+        }
+    }
+
+    /// What is old and may refer to something new.
+    fn changed(&mut self) {
+        let heap = self.heap;
+        heap.objects.changed().for_each(|id| self.contents_of_object(id));
+        heap.environments.changed().for_each(|id| self.contents_of_environment(id));
+        for shape in heap.shapes.young().chain(heap.shapes.changed()) {
+            heap.shapes[shape].prototype.iter().for_each(|id| self.object(*id));
+        }
+        for atom in heap.atoms.young().chain(heap.atoms.changed()) {
+            heap.atoms[atom].string.iter().for_each(|id| self.string(*id));
+        }
+        // The host changes its own data without telling.
+        for id in &heap.hosts {
+            heap.objects[*id].kind.trace(self);
+        }
+    }
+
     /// Follows everything that was marked.
     pub fn drain(&mut self) {
         let heap = self.heap;
         loop {
             if let Some(id) = self.object_work.pop() {
-                let object = &heap.objects[id];
-                self.live += size_of::<Object>() + object.slots.len() * size_of::<Packed>();
-                self.shape(object.shape);
-                self.packed(&object.slots);
-                match &object.elements {
-                    Elements::Dense(values, _) => {
-                        self.live += values.len() * size_of::<Packed>();
-                        self.packed(values);
-                    }
-                    Elements::Sparse(map) => {
-                        self.live += map.len() * 48;
-                        map.values().for_each(|(v, _)| self.value(*v));
-                    }
-                }
-                if let Kind::WeakMap(map) = &object.kind {
-                    for (key, value) in map.iter() {
-                        if self.weak_key_is_live(*key) {
-                            self.value(*value);
-                        } else {
-                            self.waiting.entry(*key).or_default().push(*value);
-                        }
-                    }
-                }
-                object.kind.trace(self);
+                self.contents_of_object(id);
             } else if let Some(id) = self.environment_work.pop() {
-                let environment = &heap.environments[id];
-                self.live += 48 + environment.slots.len() * size_of::<Packed>();
-                self.packed(&environment.slots);
-                if let Some(parent) = environment.parent {
-                    self.environment(parent);
-                }
+                self.contents_of_environment(id);
             } else if let Some(id) = self.string_work.pop() {
                 let cell = &heap.strings[id];
                 self.live += 48;
@@ -231,11 +315,42 @@ impl<'h> Marker<'h> {
 }
 
 impl Heap {
+    /// Frees what is new and cannot be reached from what `roots` marks. Returns
+    /// how many bytes of older things had to be looked at.
+    pub fn collect_young(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) -> usize {
+        let mut marker = Marker::new(self, cycle, true);
+        self.units.iter().for_each(|id| marker.string(*id));
+        marker.packed(&self.recent);
+        // The host starts anew when it is asked for its roots, so they are first.
+        roots(&mut marker);
+        marker.changed();
+        // All of this was counted when it was new.
+        let looked_at = std::mem::take(&mut marker.live);
+        marker.drain();
+        let Marker { objects, strings, environments, bigints, live, .. } = marker;
+
+        let is_host =
+            |id: &ObjectId| objects.contains(*id) && matches!(self.objects[*id].kind, Kind::Host(_));
+        let hosts: Vec<ObjectId> = self.objects.young().filter(is_host).collect();
+        self.hosts.extend(hosts);
+        self.undetectable.retain(|id| objects.contains(*id) || self.objects.is_old(*id));
+        self.objects.sweep_young(&objects);
+        self.strings.sweep_young(&strings);
+        self.environments.sweep_young(&environments);
+        self.bigints.sweep_young(&bigints);
+        self.shapes.settle();
+        self.atoms.settle();
+        self.live += live;
+        self.since_full += self.allocated;
+        self.allocated = 0;
+        looked_at
+    }
+
     /// Frees everything that cannot be reached from what `roots` marks.
     /// Returns finalization registries that have callbacks to run.
     pub fn collect(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) -> Vec<ObjectId> {
         self.collections += 1;
-        let mut marker = Marker::new(self, cycle);
+        let mut marker = Marker::new(self, cycle, false);
         for string in &self.units {
             marker.string(*string);
         }
@@ -286,7 +401,10 @@ impl Heap {
         self.atoms.sweep(&atoms);
         self.environments.sweep(&environments);
         self.bigints.sweep(&bigints);
+        let is_host = |id: &ObjectId| matches!(self.objects[*id].kind, Kind::Host(_));
+        self.hosts = self.objects.handles().filter(is_host).collect();
         self.live = live;
+        self.since_full = 0;
         self.allocated = 0;
         if finalize { self.registries_to_run() } else { Vec::new() }
     }

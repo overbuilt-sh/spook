@@ -77,6 +77,15 @@ impl Watchers {
         }
     }
 
+    /// Marks all that look at anything.
+    pub fn trace_all(&self, tracer: &mut Tracer) {
+        for (id, platform) in self.observers.borrow().iter() {
+            if platform.upgrade().is_some_and(|platform| !targets(&platform).is_empty()) {
+                tracer.object(*id);
+            }
+        }
+    }
+
     pub fn trace_node(&self, node: NodeId, tracer: &mut Tracer) {
         let watched = self.watched.borrow();
         watched.get(&node).into_iter().flatten().for_each(|observer| tracer.object(*observer));
