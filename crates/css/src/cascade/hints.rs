@@ -146,7 +146,10 @@ pub fn hints(
                     ("left" | "right" | "center", _) if aligns_blocks => {
                         write!(css, "text-align:-webkit-{value};")
                     }
-                    ("left" | "right" | "center" | "justify", _) if !is_image && tag != "table" => {
+                    ("left" | "right" | "center", "legend") => write!(css, "justify-self:{value};"),
+                    ("left" | "right" | "center" | "justify", _)
+                        if !is_image && !matches!(tag, "table" | "legend") =>
+                    {
                         write!(css, "text-align:{value};")
                     }
                     _ => Ok(()),
