@@ -1150,7 +1150,10 @@ impl World {
             || !self.post.is_empty()
             || self.databases.is_busy()
             || self.jobs.is_busy()
-            || self.open_windows().iter().any(|window| window.scripts.has_work(self, window));
+            || self
+                .open_windows()
+                .iter()
+                .any(|window| window.scripts.has_work(self, window) || window.timeline.has_news(window));
         if is_busy {
             return Some(Rest::Never);
         }
