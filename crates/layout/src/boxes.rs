@@ -43,6 +43,9 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
+    /// Whether this block is a piece of the inline box that it splits, or in one.
+    pub is_piece: bool,
+    pub is_in_inline: bool,
     pub cache: Cache,
 }
 
@@ -239,8 +242,15 @@ impl BoxNode {
             columns: None,
             is_centered: false,
             is_combined: false,
+            is_piece: false,
+            is_in_inline: false,
             cache: Cache::default(),
         }
+    }
+
+    /// Whether no element asked for this block.
+    pub fn is_anonymous(&self) -> bool {
+        self.is_piece || self.node.is_none() && self.style.display == Display::Block
     }
 
     /// The same box with another style.
@@ -255,6 +265,8 @@ impl BoxNode {
             columns: self.columns,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
+            is_piece: self.is_piece,
+            is_in_inline: self.is_in_inline,
             cache: Cache::default(),
         }
     }
@@ -554,6 +566,8 @@ impl Builder<'_> {
             },
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
+            is_piece: false,
+            is_in_inline: false,
             cache: Cache::default(),
         }
     }
@@ -915,7 +929,12 @@ fn add(items: &mut Vec<Item>, item: InlineItem) {
 /// Adds the box of an element to those around it. `open` are the inline
 /// elements that it is in, and `rtl` is about the block around those.
 #[inline(never)]
-fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, bool), items: &mut Vec<Item>) {
+fn place(
+    mut node: Rc<BoxNode>,
+    style: &ComputedStyle,
+    (open, rtl): (&OpenBoxes, bool),
+    items: &mut Vec<Item>,
+) {
     let item = match style.display {
         _ if style.is_item => Item::Block(node),
         _ if style.position.leaves_flow() => Item::Inline(InlineItem::OutOfFlow(node)),
@@ -923,6 +942,9 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         display if is_atomic(display) => Item::Inline(InlineItem::Atomic(node)),
         display if display.is_table_part() => Item::Part(node),
         _ => {
+            if let (false, Some(node)) = (open.is_empty(), Rc::get_mut(&mut node)) {
+                node.is_in_inline = true;
+            }
             items.extend(open.iter().map(|_| Item::Inline(InlineItem::Close { end: false })));
             items.push(Item::Block(open.iter().rev().fold(node, |node, inline| carry(node, inline, rtl))));
             items.extend(open.iter().map(|(node, style)| {
@@ -970,7 +992,9 @@ fn carry(block: Rc<BoxNode>, (id, inline): &(NodeId, Rc<ComputedStyle>), rtl: bo
     style.opacity = inline.opacity;
     style.filters = inline.filters.clone();
     style.blend_mode = inline.blend_mode;
-    BoxNode::new(Some(*id), style.into(), BoxContent::Blocks(vec![block])).into()
+    let mut piece = BoxNode::new(Some(*id), style.into(), BoxContent::Blocks(vec![block]));
+    piece.is_piece = true;
+    piece.into()
 }
 
 pub fn contents(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle>) -> BoxContent {
