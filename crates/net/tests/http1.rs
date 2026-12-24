@@ -346,6 +346,21 @@ fn files_can_be_larger_than_other_answers() {
     });
     let client = Client::default();
     assert!(client.fetch(&Request::get(url.clone(), None)).is_err());
+    // Films are for those who take them in pieces.
+    let film = Request { destination: Destination::Video, ..Request::get(url.clone(), None) };
+    assert!(client.fetch(&film).is_err());
+    let (sender, events) = channel();
+    let loading = client.start(film, move |event| sender.send(event).unwrap());
+    let mut size = 0;
+    loop {
+        match events.recv().unwrap() {
+            Event::Start(_) => {}
+            Event::Data(bytes) => size += bytes.len(),
+            Event::End(result) => break result.unwrap(),
+        }
+    }
+    assert_eq!(size, SIZE);
+    drop(loading);
     let request = Request { files: Files::Always, ..Request::get(url, None) };
     let response = client.fetch(&request).unwrap();
     assert!(response.body.is_empty());

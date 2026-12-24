@@ -129,7 +129,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let sent = match made {
             Some((response, mut pieces)) => {
                 policy::check_made(&request, &first_url, &response)?;
-                if request.files.include(&response) {
+                if request.files.include(&response) || is_film(&request) {
                     pieces.allow_any_size();
                 }
                 if request.events.is_some() {
@@ -511,7 +511,8 @@ async fn send(
         .map(|(_, value)| value.as_str())
         .collect();
     let is_file = request.files.include(&response);
-    if is_file {
+    // Whoever plays a film stops loading when there is enough.
+    if is_file || is_film(request) {
         answer.body.allow_any_size();
     }
     if request.events.is_some() {
@@ -639,6 +640,10 @@ fn renew(
         }
         client.cache.end_renewing(&key);
     })
+}
+
+fn is_film(request: &Request) -> bool {
+    matches!(request.destination, Destination::Audio | Destination::Video)
 }
 
 /// What a request changed is not known any more:
