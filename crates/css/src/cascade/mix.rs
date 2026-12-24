@@ -74,6 +74,7 @@ impl Longhand {
             self,
             Self::Motion(_)
                 | Self::Direction
+                | Self::InterpolateSize
                 | Self::WritingMode
                 | Self::TextOrientation
                 | Self::TextCombine
@@ -101,7 +102,25 @@ impl ComputedStyle {
         let at_least_0 = |a: &f32, b: &f32| Some(how.number(*a, *b).max(0.0));
         let length = |a: &LengthPercentage, b: &LengthPercentage| Some(how.length(a, b));
         let size = |a: &Size, b: &Size| how.size(a, b);
+        let keywords = b.interpolate_size && matches!(property, L::Width | L::Height);
         let extent = |a: &Size, b: &Size| {
+            if keywords && let How::Between(at) = how {
+                let keyword = |s: &Size| {
+                    matches!(s, Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent)
+                };
+                let pair = match (a, b) {
+                    (Size::Fixed(_), other) if keyword(other) => Some((b, a, 1.0 - at)),
+                    (other, Size::Fixed(_)) if keyword(other) => Some((a, b, at)),
+                    _ => None,
+                };
+                if let Some((basis, fixed, share)) = pair {
+                    return Some(match share {
+                        0.0 => basis.clone(),
+                        1.0 => fixed.clone(),
+                        _ => Size::Interpolated(Rc::new((basis.clone(), fixed.clone(), share))),
+                    });
+                }
+            }
             Some(match how.size(a, b)? {
                 Size::Fixed(length) => Size::Fixed(positive(length)),
                 other => other,

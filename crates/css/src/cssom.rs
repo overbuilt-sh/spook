@@ -539,8 +539,18 @@ fn length(length: &LengthPercentage) -> String {
     }
 }
 
-fn size(size: &Size, auto: &str) -> String {
-    match size {
+fn size(value: &Size, auto: &str) -> String {
+    match value {
+        Size::Interpolated(mix) => {
+            let (basis, fixed, share) = &**mix;
+            format!(
+                "calc-size({}, size * {} + {} * {})",
+                size(basis, auto),
+                1.0 - share,
+                size(fixed, auto),
+                share
+            )
+        }
         Size::Auto => auto.to_owned(),
         Size::MinContent => "min-content".to_owned(),
         Size::MaxContent => "max-content".to_owned(),
@@ -1000,6 +1010,8 @@ impl ComputedStyle {
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
             "appearance" => on(self.appearance, "auto", "none"),
+            "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
+            "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-x" => word(overflow(self.overflow_x)),

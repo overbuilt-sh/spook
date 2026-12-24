@@ -171,6 +171,9 @@ pub enum Size {
     /// All the space there is, margins included.
     Stretch,
     Fixed(LengthPercentage),
+    /// The keyword, the length, and the share of the length. Only layout knows
+    /// what the keyword is worth, and that can change while animating.
+    Interpolated(std::rc::Rc<(Size, Size, f32)>),
 }
 
 /// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>

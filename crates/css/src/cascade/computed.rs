@@ -146,6 +146,8 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    pub field_sizing_content: bool,
+    pub interpolate_size: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -362,6 +364,8 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: true,
+            field_sizing_content: false,
+            interpolate_size: false,
             decorations: None,
             decoration: None,
             filters: None,
@@ -572,6 +576,7 @@ impl ComputedStyle {
             font_family: parent.font_family.clone(),
             line_height: parent.line_height,
             rtl: parent.rtl,
+            interpolate_size: parent.interpolate_size,
             writing: parent.writing,
             text_align: parent.text_align,
             white_space: parent.white_space,
@@ -1652,6 +1657,8 @@ impl ComputedStyle {
             }
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
+            (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
+            (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
             (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
@@ -2035,6 +2042,8 @@ impl ComputedStyle {
             // This was the first thing to do.
             Longhand::ColorScheme => {}
             Longhand::Appearance => self.appearance = from.appearance,
+            Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
+            Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,
             Longhand::Float => self.float = from.float,
             Longhand::Clear => self.clear = from.clear,

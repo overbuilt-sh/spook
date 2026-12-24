@@ -1155,6 +1155,17 @@ fn controls_with_one_line_center_their_text() {
 }
 
 #[test]
+fn field_sizing_follows_the_value_instead_of_columns_and_rows() {
+    let css = "input,textarea{field-sizing:content;font:10px/10px a;border:0;padding:0}";
+    let size = |html| boxes(css, html, "a")[0];
+    assert!(size("<input id=a size=30 value=x>")[2] < size("<input id=a size=1 value=xxxxx>")[2]);
+    let line = size("<textarea id=a rows=7>x</textarea>")[3];
+    assert_eq!(line, size("<textarea id=a rows=1>x</textarea>")[3]);
+    assert!(size("<textarea id=a rows=1>x\ny</textarea>")[3] > line);
+    assert_eq!(size("<textarea id=a style='height:42px'>x</textarea>")[3], 42.0);
+}
+
+#[test]
 fn text_controls_stretch_as_items() {
     let css = "body{margin:0} input{border:0;padding:0;font:20px sans-serif}";
     let width = |parent: &str, own: &str| {
