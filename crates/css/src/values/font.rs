@@ -73,6 +73,9 @@ pub struct FontOptions {
     /// Which kinds of [`Synthesis`] are off.
     pub plain: [bool; 3],
     pub palette: Palette,
+    /// The language that fonts are told, as OpenType calls it, instead of that
+    /// of the text.
+    pub language: Option<[u8; 4]>,
 }
 
 type Words = &'static [(&'static str, &'static [Setting<u32>])];
@@ -230,6 +233,18 @@ fn settings<T>(cursor: &mut Cursor, value: &dyn Fn(&mut Cursor) -> Option<T>) ->
         settings.push((tag, value));
     }
     Some(settings)
+}
+
+/// `font-language-override`. Tags are as long as if spaces were at their end.
+pub fn language_override(cursor: &mut Cursor) -> Option<Option<[u8; 4]>> {
+    if keyword(cursor, &[("normal", ())]).is_some() {
+        return Some(None);
+    }
+    let Some(Token::String(name)) = cursor.next() else { return None };
+    let is_tag = (1..=4).contains(&name.len()) && name.bytes().all(|byte| (0x20..0x7f).contains(&byte));
+    let mut tag = [b' '; 4];
+    tag.get_mut(..name.len()).filter(|_| is_tag)?.copy_from_slice(name.as_bytes());
+    Some(Some(tag))
 }
 
 /// `font-variation-settings`.

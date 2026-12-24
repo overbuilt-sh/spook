@@ -56,6 +56,7 @@ pub enum Longhand {
     FontFeatures(FeatureGroup),
     FontVariations,
     FontPalette,
+    FontLanguage,
     FontSynthesis(Synthesis),
     LineHeight,
     TextAlign,
@@ -256,6 +257,7 @@ pub enum Value {
     FontStretch(u16),
     FontSettings(Vec<Setting<u32>>),
     FontPalette(Palette),
+    FontLanguage(Option<[u8; 4]>),
     Bolder,
     Lighter,
     Smaller,
@@ -773,6 +775,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "font-feature-settings" => vec![Longhand::FontFeatures(FeatureGroup::Settings)],
         "font-variation-settings" => vec![Longhand::FontVariations],
         "font-palette" => vec![Longhand::FontPalette],
+        "font-language-override" => vec![Longhand::FontLanguage],
         "font-synthesis" => SYNTHESIS.map(Longhand::FontSynthesis).to_vec(),
         "font-synthesis-weight" => vec![Longhand::FontSynthesis(Synthesis::Weight)],
         "font-synthesis-style" => vec![Longhand::FontSynthesis(Synthesis::Style)],
@@ -787,6 +790,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             Longhand::FontFamily,
             Longhand::FontVariations,
             Longhand::FontPalette,
+            Longhand::FontLanguage,
         ]
         .into_iter()
         .chain(FeatureGroup::ALL.map(Longhand::FontFeatures))
@@ -1037,6 +1041,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
+        Longhand::FontLanguage => Value::FontLanguage(font::language_override(&mut cursor)?),
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
         Longhand::FontStretch => Value::FontStretch(font::stretch(&mut cursor)?),
         Longhand::FontVariations => font::variations(&mut cursor).map(Value::FontSettings)?,
@@ -2219,6 +2224,7 @@ fn font(mut cursor: Cursor) -> Parsed {
         (Longhand::FontFamily, font_family(cursor)?),
         (Longhand::FontVariations, Value::Initial),
         (Longhand::FontPalette, Value::Initial),
+        (Longhand::FontLanguage, Value::Initial),
     ];
     values.extend(FeatureGroup::ALL.map(|group| {
         let value = if group == FeatureGroup::Caps { caps.clone() } else { Value::Initial };

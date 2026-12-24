@@ -9,7 +9,9 @@ use crate::{
     Baselines, Cluster, Clustered, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun,
     OutlineCommand, ShapedText, TextShaper,
 };
-use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag, shape};
+use harfrust::{
+    Buffer, Direction, Feature, Script, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag, shape,
+};
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
 use skrifa::raw::types::Matrix;
@@ -766,6 +768,16 @@ impl Output<'_> {
     }
 }
 
+/// The script of a language whose signs are as wide as its letters.
+fn east_asian_script(language: Language) -> Option<Script> {
+    match language.name() {
+        "zh" | "yue" => Some(Script::HAN),
+        "ja" => Some(Script::HIRAGANA),
+        "ko" => Some(Script::HANGUL),
+        _ => None,
+    }
+}
+
 /// Shapes text in one font, and adds it at the end.
 fn shape_run(
     face: &Face,
@@ -779,6 +791,10 @@ fn shape_run(
     buffer.reset();
     buffer.push_str(text);
     buffer.guess_segment_properties();
+    // Signs alone have no script, but are of another width in Chinese.
+    if buffer.script().is_none() {
+        buffer.set_script(east_asian_script(request.language));
+    }
     if let Some(rtl) = rtl {
         buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     }
@@ -786,8 +802,13 @@ fn shape_run(
         buffer.set_direction(Direction::TopToBottom);
     }
     let features = features(face, request);
-    let language =
-        request.language.is_known().then(|| harfrust::Language::new(request.language.tag())).flatten();
+    let language = match request.options.as_ref().and_then(|options| options.language) {
+        // How a tag of OpenType is written as a language.
+        Some(tag) => harfrust::Language::new(format!("x-hbot-{:08x}", u32::from_be_bytes(tag))),
+        None => {
+            request.language.is_known().then(|| harfrust::Language::new(request.language.tag())).flatten()
+        }
+    };
     if !face.shape(buffer, language, &features) {
         return;
     }
