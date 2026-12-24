@@ -174,12 +174,12 @@ const MAIN: &[&Interface] = &[
     &dom::traversal::NODE_FILTER,
     &dom::traversal::TREE_WALKER,
     &dom::traversal::NODE_ITERATOR,
+    &dom::abort::ABORT_CONTROLLER,
     &dom::abort::ABORT_SIGNAL,
     &html::scheduler::SCHEDULER,
     &html::scheduler::TASK_CONTROLLER,
     &html::scheduler::TASK_SIGNAL,
     &html::scheduler::PRIORITY_CHANGE_EVENT,
-    &dom::abort::ABORT_CONTROLLER,
     &html::parsing::DOM_PARSER,
     &html::parsing::XML_SERIALIZER,
     &html::elements::HTML_ELEMENT,
@@ -483,3 +483,15 @@ const MAIN: &[&Interface] = &[
     &wasm::SUSPENDING,
     &window::WINDOW,
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn interfaces_come_after_their_parents() {
+        let names: Vec<&str> = super::INTERFACES.iter().map(|interface| interface.name).collect();
+        for (at, interface) in super::INTERFACES.iter().enumerate() {
+            let is_known = interface.parent.is_none_or(|parent| names[..at].contains(&parent));
+            assert!(is_known, "{} comes too early", interface.name);
+        }
+    }
+}
