@@ -28,8 +28,8 @@ use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, Color, Declaration, Display, FlexStyle, Float, FontFamily, FontStyle,
     FontUnit, Length, LengthPercentage, LineHeight, ListStyle, Longhand, MouseCursor, Overflow,
-    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, Value, VerticalAlign,
-    WhiteSpace, WritingMode, parse_property, placed_name,
+    PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed, UserSelect, Value,
+    VerticalAlign, WhiteSpace, WritingMode, parse_property, placed_name,
 };
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -482,6 +482,17 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// What is left of a declaration that waited for the size of units.
+    fn signed(&self, unparsed: &Unparsed, property: Longhand, font_size: f32) -> Value {
+        let result = |length: &Length| self.length(length, font_size).resolve(1.0);
+        let mut longhands = Vec::new();
+        if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
+            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+        }
+        let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
+        longhands.into_iter().rev().find(is_known).map_or(Value::Unset, |known| known.value)
+    }
+
     fn font_unit(&self, unit: FontUnit, font: &FontRequest, line: LineHeight) -> f32 {
         match (unit, line) {
             (FontUnit::Line, LineHeight::Number(n)) => n * font.size,
@@ -657,9 +668,29 @@ impl ComputedStyle {
         }
         let zoomed;
         let mut parent = parent;
+        let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
         let mut copies_zoom = false;
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
-            style.zoom = match &substitutions.resolve(winner, &style.custom, false).value {
+            let resolved = substitutions.resolve(winner, &style.custom, false);
+            let signed;
+            let mut value = &resolved.value;
+            if let Value::Unparsed(unparsed) = value {
+                // Known gap: the own size of the font is not known yet.
+                let context = Context {
+                    parent,
+                    font: parent.font(),
+                    line_height: parent.line_height,
+                    units,
+                    root_font_size: root_font_size * parent.scale,
+                    zoom: parent.scale,
+                    root,
+                    viewport,
+                    is_vertical: parent.writing.is_vertical(),
+                };
+                signed = context.signed(unparsed, Longhand::Zoom, parent.font_size);
+                value = &signed;
+            }
+            style.zoom = match value {
                 Value::Number(zoom) => *zoom,
                 Value::Inherit => {
                     copies_zoom = true;
@@ -702,7 +733,7 @@ impl ComputedStyle {
             font: parent.font(),
             line_height: parent.line_height,
             units,
-            root_font_size: root.map_or(16.0, |root| root.font_size / root.scale * style.scale),
+            root_font_size: root_font_size * style.scale,
             zoom: style.scale,
             root,
             viewport,
@@ -1126,16 +1157,7 @@ impl ComputedStyle {
         // What is left of these waits for the size of units.
         if let Value::Unparsed(unparsed) = &declaration.value {
             let size = if property == Longhand::FontSize { context.parent.font_size } else { self.font_size };
-            let result = |length: &Length| context.length(length, size).resolve(1.0);
-            let mut longhands = Vec::new();
-            if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
-                parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
-            }
-            let known = longhands
-                .into_iter()
-                .rev()
-                .find(|d| d.property == property && !matches!(d.value, Value::Unparsed(_)));
-            let value = known.map_or(Value::Unset, |known| known.value);
+            let value = context.signed(unparsed, property, size);
             return self.apply(&Declaration { value, ..*declaration }, context);
         }
         let inherited = matches!(

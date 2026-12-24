@@ -201,6 +201,8 @@ const MATH: [&str; 22] = [
     "tan",
     "asin",
     "acos",
+    "atan",
+    "atan2",
 ];
 
 /// Whether there is a `sign()` of a percentage where only lengths can be parts
