@@ -14,7 +14,7 @@ use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, Rect};
 use spook_css::align::Direction;
-use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
+use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Position, Size};
 use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
@@ -161,7 +161,10 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
     let is_relative = |style: &ComputedStyle| {
-        [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+        let is_moved = style.position == Position::Relative
+            && [&style.inset.top, &style.inset.bottom].iter().any(|side| side.has_percentage());
+        is_moved
+            || [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
     };
     match &node.content {
         _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,

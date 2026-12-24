@@ -523,6 +523,8 @@ impl Layout<'_> {
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
         let most = Some(limits.1).filter(|most| most.is_finite());
         let least = Some(limits.0).filter(|least| *least > 0.0);
+        // A larger least height goes before the greatest one.
+        let most = most.filter(|most| least.is_none_or(|least| least <= *most));
         let fills = height.is_none() && most.is_none();
         let row_repeats = repetitions(&style.grid.rows, height.or(most).or(least), row_gap, fills);
         let prepare =
@@ -726,7 +728,7 @@ impl Layout<'_> {
                 }
                 let inset = inset(style, part.basis);
                 let vertical = inset.top + inset.bottom;
-                if let Some(min) = content_size(&style.min_height, None, vertical, style) {
+                if let Some(min) = content_size(&style.min_height, Some(0.0), vertical, style) {
                     return min + vertical + around;
                 }
                 if style.overflow_y.scrolls() || !needs_content(&tracks, &spans[index]) {
@@ -757,10 +759,11 @@ impl Layout<'_> {
                         .any(|b| matches!(b, Breadth::Fixed(l) if l.has_percentage()))
                 };
                 let is_flexible = |track: &Track<_>| matches!(track.max, Breadth::Fraction(_));
-                if used < natural && tracks.iter().any(is_flexible) {
+                if used > natural
+                    || tracks.iter().any(|track| relative(track) || is_flexible(track))
+                    || flex.row_gap.has_percentage()
+                {
                     rows = rows_in(Room::Exactly(used));
-                } else if used > natural || tracks.iter().any(relative) || flex.row_gap.has_percentage() {
-                    rows = rows_in(Room::Exactly(used.max(natural)));
                 }
                 used
             });
@@ -824,12 +827,17 @@ impl Layout<'_> {
                     Demand::Least => {
                         let style = &node.style;
                         let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
-                        if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
-                            let set = !auto(&style.width) || node.replaced.is_some();
-                            return self.outer_width(node, Intrinsic::Min, |inset| match set {
-                                true => content_size(&style.width, None, inset, style)
+                        if node.replaced.is_some() {
+                            return self.outer_intrinsic(node, Intrinsic::Min);
+                        }
+                        if !auto(&style.width) || style.min_width != Size::Auto {
+                            return self.outer_width(node, Intrinsic::Min, |inset| match auto(&style.width) {
+                                false => content_size(&style.width, None, inset, style)
                                     .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
-                                false => 0.0,
+                                // Percentages of what is not known yet are nothing.
+                                true => {
+                                    content_size(&style.min_width, Some(0.0), inset, style).unwrap_or(0.0)
+                                }
                             });
                         }
                         let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);

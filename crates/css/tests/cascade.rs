@@ -193,6 +193,7 @@ fn selectors() {
         "ul:has(:is(body .item)) li",
         "li:not(:has(*))",
         "ul:only-of-type li",
+        "li:not(:picture-in-picture, :-webkit-any(p, b))",
         "li:not(:heading)",
     ] {
         assert!(hit(selector), "{selector} should match");

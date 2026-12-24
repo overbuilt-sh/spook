@@ -809,6 +809,45 @@ fn subgrids_share_rows() {
 }
 
 #[test]
+fn pictures_in_grids_follow_the_height_of_rows() {
+    let size = |css: &str| {
+        let b = boxes(
+            &format!("#g{{display:inline-grid}}{css}"),
+            "<div id=g><svg id=t viewBox='0 0 2 1'></svg><b></b></div>",
+            "t",
+        )[0];
+        [b[2], b[3]]
+    };
+    // The rows are known before the columns.
+    assert_eq!(size("#g{grid-template-rows:50px} svg{height:100%}"), [100.0, 50.0]);
+    assert_eq!(size("#g{grid:50px/300px} svg{align-self:stretch}"), [100.0, 50.0]);
+    assert_eq!(size("#g{grid:50px/300px} svg{place-self:stretch}"), [300.0, 50.0]);
+    assert_eq!(size("#g{grid:50px/300px}"), [300.0, 150.0]);
+    // Boxes with a ratio do the same, also if rows are only known after columns.
+    let css = "#g{display:inline-grid;grid-template-rows:50px} #t{aspect-ratio:3;height:100%}";
+    assert_eq!(boxes(css, "<div id=g><div id=t></div></div>", "g")[0][2], 150.0);
+    let css = "#g{display:grid;grid-template-columns:auto auto;justify-content:start} b{height:60px}
+        #t{aspect-ratio:2;height:100%}";
+    assert_eq!(boxes(css, "<div id=g><div id=t></div><b></b></div>", "t")[0][2..], [120.0, 60.0]);
+}
+
+#[test]
+fn small_shares_leave_some_of_the_height() {
+    let css = "#g{display:grid;grid-template-rows:repeat(2,minmax(0,.4fr))} #t{height:100px;grid-row:2}";
+    assert_eq!(boxes(css, "<div id=g><p id=t></div>", "t")[0][1], 32.0);
+    assert_eq!(boxes(css, "<div id=g><p id=t></div>", "g")[0][3], 80.0);
+}
+
+#[test]
+fn deep_grids_of_boxes_with_a_ratio_are_not_exponential() {
+    with_room(|| {
+        let css = "div{display:grid;grid-template-columns:auto auto} b{aspect-ratio:1;height:100%}";
+        let html = "<div><b></b>".repeat(100) + "x";
+        assert_eq!(texts(css, &html).len(), 1);
+    });
+}
+
+#[test]
 fn deep_subgrids_are_not_exponential() {
     with_room(|| {
         for css in ["grid-template-columns:subgrid", "grid-template-rows:subgrid", "grid:subgrid/subgrid"] {
@@ -929,6 +968,34 @@ fn flex_baselines() {
     // Ascents are 15 and 30.
     let tops = flex("#f{align-items:baseline} #b{font-size:40px}", THREE);
     assert_eq!([tops[0][1], tops[1][1]], [15.0, 0.0]);
+    // The last ones meet at the end of the line, and all is the other way round
+    // if lines start at the bottom.
+    let tops = |css: &str| {
+        let tops = flex(&format!("#f{{height:100px;{css}}} #b{{font-size:40px}}"), THREE);
+        [tops[0][1], tops[1][1]]
+    };
+    assert_eq!(tops("align-items:last baseline"), [75.0, 60.0]);
+    assert_eq!(tops("align-items:baseline;flex-wrap:wrap-reverse"), [75.0, 60.0]);
+    assert_eq!(tops("align-items:last baseline;flex-wrap:wrap-reverse"), [15.0, 0.0]);
+}
+
+#[test]
+fn containers_have_the_baselines_of_their_items() {
+    // The word before them is on their baseline.
+    let top = |css: &str| {
+        let html = "<p>x<span id=f><b>a</b><i>b</i></span>";
+        texts(&format!("#f{{display:inline-flex}} i{{font-size:40px}} {css}"), html)[0][1]
+    };
+    assert_eq!(top(""), 0.0);
+    assert_eq!(top("#f{flex-direction:row-reverse}"), 15.0);
+    assert_eq!(top("#f{align-items:baseline}"), 15.0);
+    assert_eq!(top("#f{flex-direction:column}"), 0.0);
+    assert_eq!(top("#f{flex-direction:column;baseline-source:last}"), 35.0);
+    assert_eq!(top("#f{display:inline-grid}"), 0.0);
+    assert_eq!(top("#f{display:inline-grid;baseline-source:last}"), 35.0);
+    // Without any text, the bottom of an item stands in.
+    let html = "<p>x<span id=f><b></b><i>b</i></span>";
+    assert_eq!(texts("#f{display:inline-flex} b{height:35px}", html)[0][1], 20.0);
 }
 
 #[test]

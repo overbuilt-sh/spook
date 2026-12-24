@@ -204,11 +204,13 @@ impl Tracks<'_> {
             let min: Vec<f32> = group.iter().map(|item| demand(*item, Demand::Min)).collect();
             let max: Vec<f32> = group.iter().map(|item| demand(*item, Demand::Max)).collect();
             let allowed = move |track: &Sizing| track.fraction.is_some() == flexible;
-            self.raise_bases(&group, &least, |t| allowed(t) && t.min != Kind::Fixed);
-            self.raise_bases(&group, &min, |t| {
+            // Others only take what is too much for them, and flexible ones nothing.
+            let others = !flexible;
+            self.raise_bases(&group, &least, others, |t| allowed(t) && t.min != Kind::Fixed);
+            self.raise_bases(&group, &min, others, |t| {
                 allowed(t) && matches!(t.min, Kind::MinContent | Kind::MaxContent)
             });
-            self.raise_bases(&group, &max, |t| allowed(t) && t.min == Kind::MaxContent);
+            self.raise_bases(&group, &max, others, |t| allowed(t) && t.min == Kind::MaxContent);
             for track in &mut self.sizes {
                 track.growth = track.growth.max(track.base);
             }
@@ -227,13 +229,20 @@ impl Tracks<'_> {
 
     /// Gives the tracks that `affected` picks what the items of `group` are
     /// missing: <https://drafts.csswg.org/css-grid/#extra-space>
-    fn raise_bases(&mut self, group: &[usize], wanted: &[f32], affected: impl Fn(&Sizing) -> bool) {
+    fn raise_bases(
+        &mut self,
+        group: &[usize],
+        wanted: &[f32],
+        others: bool,
+        affected: impl Fn(&Sizing) -> bool,
+    ) {
         let mut planned = vec![0.0f32; self.sizes.len()];
         for (item, wanted) in group.iter().zip(wanted) {
             let span = self.items[*item].clone();
             let taken: f32 = self.sizes[span.clone()].iter().map(|t| t.base).sum();
             let extra = wanted - taken - gaps(&self.sizes, span.clone(), self.gap);
-            let chosen: Vec<usize> = span.filter(|index| affected(&self.sizes[*index])).collect();
+            let (chosen, rest): (Vec<usize>, Vec<usize>) =
+                span.partition(|index| affected(&self.sizes[*index]));
             if extra <= 0.0 || chosen.is_empty() {
                 continue;
             }
@@ -248,16 +257,19 @@ impl Tracks<'_> {
                     let track = &self.sizes[*index];
                     (*index, track.growth.min(track.limit.max(track.base)) - track.base)
                 };
-                let rest = share(extra, &chosen.iter().map(room).collect::<Vec<_>>(), &mut given);
+                let mut extra = share(extra, &chosen.iter().map(room).collect::<Vec<_>>(), &mut given);
+                if others {
+                    extra = share(extra, &rest.iter().map(room).collect::<Vec<_>>(), &mut given);
+                }
                 // Beyond the limits, tracks that follow their content go first.
                 let mut open: Vec<_> = chosen.iter().filter(|i| self.sizes[**i].max != Kind::Fixed).collect();
                 if open.is_empty() {
                     open = chosen.iter().collect();
                 }
-                share(rest, &open.iter().map(|i| (**i, f32::INFINITY)).collect::<Vec<_>>(), &mut given);
+                share(extra, &open.iter().map(|i| (**i, f32::INFINITY)).collect::<Vec<_>>(), &mut given);
             }
-            for index in chosen {
-                planned[index] = planned[index].max(given[index]);
+            for (planned, given) in planned.iter_mut().zip(given) {
+                *planned = planned.max(given);
             }
         }
         for (track, planned) in self.sizes.iter_mut().zip(planned) {

@@ -1164,6 +1164,19 @@ fn scripts_see_the_tracks_of_grids() {
     };
     assert_eq!(tracks("g"), "7px 0px, [a] 40px [b] 20px [b] 20px [c]");
     assert_eq!(tracks("s"), "subgrid [] [] [], 5px 5px 5px 5px");
+    let mut columns = |tracks: &str, text: &str| {
+        let script = format!(
+            "document.body.innerHTML = '<div id=h style=\"font: 10px monospace; display: grid; width: 90px;\
+             gap: 0; grid-template-columns: {tracks}\">{text}</div>'; getComputedStyle(h).gridTemplateColumns"
+        );
+        page.evaluate(&script).unwrap()
+    };
+    // What is too much for one column goes to those with room beside it.
+    let wide = "<i style=\"grid-column: span 2; width: 80px\"></i>";
+    assert_eq!(columns("minmax(max-content, 15px) auto", wide), "15px 75px");
+    let inner = format!("{wide}<i style=\"grid-column: 2; width: 50px\"></i>");
+    assert_eq!(columns("auto max-content", &inner), "40px 50px");
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
     page.evaluate("g.style.display = 'block'").unwrap();
     let written = "none, [a] 1fr repeat(2, [b] 20px) [c]";
     let script = "(s => s.gridTemplateRows + ', ' + s.gridTemplateColumns)(getComputedStyle(g))";
