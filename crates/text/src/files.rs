@@ -102,6 +102,10 @@ impl Characters {
     pub fn contains(&self, c: char) -> bool {
         FontRef::new(&self.0).is_ok_and(|font| font.charmap().map(c).is_some())
     }
+
+    pub fn has_form(&self, c: char, selector: char) -> bool {
+        FontRef::new(&self.0).is_ok_and(|font| font.charmap().map_variant(c, selector).is_some())
+    }
 }
 
 /// The pictures of a font, which stay in its file:
