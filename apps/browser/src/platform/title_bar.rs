@@ -49,7 +49,7 @@ mod system {
     }
 
     #[allow(unsafe_code)]
-    fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+    pub fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
         // AppKit objects may only be touched on the main thread.
         MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
@@ -101,4 +101,6 @@ mod system {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use system::ns_window;
 pub use system::{attributes, install, measure, update};

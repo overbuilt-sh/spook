@@ -62,11 +62,18 @@ impl Bitmap {
 
     /// The size, and the pixels as RGBA that is not multiplied by the alpha.
     pub fn pixels(&self) -> (u32, u32, Vec<u8>) {
+        self.pixels_for(1.0)
+    }
+
+    /// The same, but with fewer pixels if that is enough to show the picture at
+    /// this scale.
+    pub fn pixels_for(&self, scale: f32) -> (u32, u32, Vec<u8>) {
         let color = |p: &PremultipliedColorU8| {
             let p = p.demultiply();
             [p.red(), p.green(), p.blue(), p.alpha()]
         };
-        (self.full.width(), self.full.height(), self.full.pixels().iter().flat_map(color).collect())
+        let level = self.level(scale);
+        (level.width(), level.height(), level.pixels().iter().flat_map(color).collect())
     }
 
     pub fn width(&self) -> f32 {

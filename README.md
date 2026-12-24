@@ -67,7 +67,7 @@ On macOS, `sh apps/browser/macos/bundle.sh` makes an application of it, at `targ
 Mac only. Move it to Applications to choose it as the default browser in System Settings.
 
 Use Cmd (Ctrl elsewhere) with `L` for the address bar, `T` and `W` for tabs, Shift and `T` to reopen a tab, `R` to
-reload, `[` and `]` for history, and `1` to `9` to switch tabs.
+reload, `P` to print, `[` and `]` for history, and `1` to `9` to switch tabs.
 
 ## How it fits together
 
@@ -80,13 +80,14 @@ reload, `[` and `]` for history, and `1` to `9` to switch tabs.
 | `layout` | Box generation; block, inline, flex, grid and table layout | `dom`, `css`, `text` |
 | `graphics` | Display lists and rasterization | `css`, `text` |
 | `svg` | SVG shapes, as display list paths | `dom`, `css`, `graphics` |
+| `pdf` | Display lists as PDF files, for printing | `css`, `text`, `graphics` |
 | `net` | HTTP/1.1, HTTP/2, HTTP/3, the cache and file loading | |
 | `js` | JavaScript engine | |
 | `wasm` | WebAssembly engine | |
 | `bindings` | Web APIs: what scripts see of a document and its browser | `dom`, `html`, `css`, `js`, `wasm` |
-| `engine` | Pages, navigation, input, rendering: the public API | all of the above |
+| `engine` | Pages, navigation, input, rendering: the public API | all of the above but `pdf` |
 
-`apps/` may only use `engine`. Each crate lists what it does not support yet at the top of its `lib.rs`.
+`apps/` may only use `engine` and `pdf`. Each crate lists what it does not support yet at the top of its `lib.rs`.
 
 The browser keeps cookies and site data in the system's directory for application data, such as
 `~/Library/Application Support/Spook` on macOS. `SPOOK_PROFILE` names another directory.
@@ -107,7 +108,7 @@ The browser keeps cookies and site data in the system's directory for applicatio
   cross-origin isolation, and private networks out of reach of public sites
 - **Browser:** windows, private windows, tabs that can be moved, pinned and reopened, and tabs and logins that survive a
   restart; search from the address field and in pages, history, bookmarks, downloads, uploads, zoom, the source of
-  pages, and settings; light and dark, for pages too; pages have to ask before they read the clipboard;
+  pages, printing and saving as PDF, and settings; light and dark, for pages too; pages have to ask before they read the clipboard;
   text is selected with the mouse or the keyboard, to copy it or search for it; and input methods work, as for
   Japanese, Chinese and accents
 

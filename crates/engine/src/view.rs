@@ -2056,6 +2056,11 @@ impl Embedder for View {
         self.signal.wake();
     }
 
+    fn print(&self) {
+        self.tabs.asks.wants_print.set(true);
+        self.signal.wake();
+    }
+
     fn ask(&self, dialog: &Dialog) -> Option<String> {
         let asker = self.tabs.asks.asker.borrow().clone();
         match (asker, dialog) {

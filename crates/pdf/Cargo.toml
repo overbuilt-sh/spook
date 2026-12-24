@@ -1,0 +1,20 @@
+[package]
+name = "spook-pdf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Writes display lists as PDF files"
+
+[lints]
+workspace = true
+
+[dependencies]
+krilla.workspace = true
+spook-css.workspace = true
+spook-graphics.workspace = true
+spook-text.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+spook-engine.workspace = true

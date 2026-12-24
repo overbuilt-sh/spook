@@ -99,6 +99,9 @@ pub enum Command {
     BlockDialogs,
     /// Chooses an option of a page.
     Pick(TabId, NodeId),
+    Print,
+    /// Saves the page as a file, as it is on paper.
+    SavePages,
     /// Shows how the page is written, in another tab.
     ViewSource,
     /// Saves what is at an address.
@@ -178,6 +181,7 @@ fn table() -> Vec<(Shortcut, Command)> {
         (primary("l"), Command::EditAddress),
         (primary("r"), Command::Reload),
         (primary("f"), Command::Find),
+        (primary("p"), Command::Print),
         (primary("g"), Command::FindNext),
         (shifted("g"), Command::FindPrevious),
         (primary("0"), Command::ZoomReset),

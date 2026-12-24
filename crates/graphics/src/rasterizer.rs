@@ -213,6 +213,35 @@ impl Rasterizer {
         Some(Bitmap::of(picture))
     }
 
+    /// Draws some items as a picture of their own, and says where its corner is.
+    /// `transform` is from their units to its pixels, of which only those up to
+    /// `size` matter.
+    pub fn piece(
+        &mut self,
+        items: &[DisplayItem],
+        transform: Transform,
+        size: [f32; 2],
+    ) -> Option<(Bitmap, [f32; 2])> {
+        let mut nothing = Pixmap::new(1, 1)?;
+        let mut canvas = Canvas::new(nothing.as_mut(), 1.0, [0.0; 2], self.moment.clone());
+        canvas.transform = transform;
+        let [left, top, right, bottom] = canvas.reach_of(items, size)?;
+        let mut picture = Pixmap::new((right - left) as u32, (bottom - top) as u32)?;
+        self.items(&mut canvas.apart(picture.as_mut(), [left, top]), items, &[]);
+        Some((Bitmap::of(picture), [left, top]))
+    }
+
+    /// The parts of a line that are not in the way of letters.
+    pub fn line_parts(&mut self, rect: [f32; 4], skip: Option<&TextRun>) -> Vec<[f32; 4]> {
+        let gaps = skip.map(|skip| self.crossings(skip, rect));
+        line::parts(rect, &gaps.unwrap_or_default())
+    }
+
+    /// The glyphs that this draws.
+    pub fn glyphs(&self) -> &Glyphs {
+        &self.source
+    }
+
     /// `reaches` are those of the list, if known.
     fn items(&mut self, canvas: &mut Canvas, items: &[DisplayItem], reaches: &[Option<[f32; 2]>]) {
         let mut index = 0;
@@ -278,12 +307,12 @@ impl Rasterizer {
                     self.drawing(canvas, items, *rect, tiling);
                 }
                 DisplayItem::Line { rect, style, color, skip } => {
-                    let gaps = skip.as_ref().map(|skip| self.crossings(skip, *rect));
-                    for part in line::parts(*rect, &gaps.unwrap_or_default()) {
+                    let transform = canvas.transform;
+                    for part in self.line_parts(*rect, skip.as_ref()) {
                         if *style == LineStyle::Solid {
                             draw_rect(canvas, part, Radii::default(), *color);
                         } else {
-                            line::draw(canvas, part, *style, *color);
+                            line::draw(canvas, transform, part, *style, *color);
                         }
                     }
                 }
@@ -742,7 +771,7 @@ pub fn path(outline: &[OutlineCommand]) -> Option<Path> {
 }
 
 /// How many items there are before the end of a group.
-fn group(items: &[DisplayItem]) -> usize {
+pub fn group(items: &[DisplayItem]) -> usize {
     let mut depth = 0;
     let end = items.iter().position(|item| {
         match item {

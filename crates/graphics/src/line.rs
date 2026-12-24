@@ -1,6 +1,6 @@
 //! Lines on text: <https://drafts.csswg.org/css-text-decor-4/>
 
-use crate::canvas::Canvas;
+use crate::vector::Target;
 use spook_css::Color;
 use spook_css::decoration::LineStyle;
 use tiny_skia::{LineCap, Path, PathBuilder, PathSegment, Point, Stroke, StrokeDash, Transform};
@@ -85,7 +85,13 @@ fn mix(a: Point, b: Point, t: f32) -> Point {
 
 /// Draws part of a line that is not solid. The pattern goes by the place on the
 /// page, so that parts next to each other fit together.
-pub fn draw(canvas: &mut Canvas, [x, y, width, thickness]: [f32; 4], style: LineStyle, color: Color) {
+pub fn draw(
+    canvas: &mut impl Target,
+    transform: Transform,
+    [x, y, width, thickness]: [f32; 4],
+    style: LineStyle,
+    color: Color,
+) {
     let middle = y + thickness / 2.0;
     let unit = thickness.max(2.0);
     let period = match style {
@@ -125,11 +131,9 @@ pub fn draw(canvas: &mut Canvas, [x, y, width, thickness]: [f32; 4], style: Line
     }
     let Some(path) = builder.finish() else { return };
     let reach = 2.0 * unit + thickness;
-    canvas.push_clip([x, y - reach, width, thickness + 2.0 * reach], Default::default());
-    let paint = canvas.paint(color, true);
-    let transform: Transform = canvas.transform;
-    canvas.stroke_path(&path, &paint, &stroke, transform);
-    canvas.pop();
+    canvas.push_area([x, y - reach, width, thickness + 2.0 * reach]);
+    canvas.stroke(&path, color, &stroke, transform);
+    canvas.pop_clip();
 }
 
 #[cfg(test)]

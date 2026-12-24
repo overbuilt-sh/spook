@@ -198,3 +198,25 @@ fn links_open_in_tabs() {
     assert_eq!(press(50.0, 0, held), (vec![], false));
     assert_eq!(press(10.0, 2, none), (vec![], true));
 }
+
+#[test]
+fn pages_ask_to_be_printed_and_prepare_for_it() {
+    let html = "<title>-</title><style>@media print { p { display: none } }</style><p>Screen</p><script>
+        const seen = [];
+        const note = e => seen.push(e.type, matchMedia('print').matches);
+        onbeforeprint = note; onafterprint = note;
+        print(); print(); document.title = 'Ran'</script>";
+    let directory = files("print", &[("page.html", html)]);
+    let mut page = Page::new(400.0, 300.0);
+    open(&mut page, url(&directory, "page.html"));
+    assert_eq!(page.title(), "Ran");
+    // Asking twice is asking once.
+    assert_eq!(page.wishes(), [Wish::Print]);
+    assert_eq!(page.wishes(), []);
+    assert_eq!(page.print([816.0, 1056.0]).len(), 1);
+    let seen = page.evaluate("seen.filter(it => typeof it === 'string').join()").unwrap();
+    assert_eq!(seen, "beforeprint,afterprint");
+    // The page is as it was.
+    assert_eq!(page.evaluate("innerWidth + ' ' + matchMedia('print').matches").unwrap(), "400 false");
+    std::fs::remove_dir_all(directory).unwrap();
+}

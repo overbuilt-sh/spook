@@ -7,6 +7,7 @@ use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
 use crate::pages::{LINE, News, Order, TabId};
 use crate::platform::{self, Request, title_bar};
+use crate::printing;
 use crate::session::{Place, SavedWindow, Session};
 use crate::settings::Appearance;
 use crate::store::Store;
@@ -54,7 +55,7 @@ pub enum Wake {
 pub enum Purpose {
     ImportBookmarks,
     /// This is what goes into it.
-    Write(String),
+    Write(Vec<u8>),
     /// Where downloads go.
     Directory,
 }
@@ -325,7 +326,20 @@ impl App {
                 }
                 Effect::ExportBookmarks(html) => {
                     let dialog = AsyncFileDialog::new().set_parent(&**window).set_file_name("Bookmarks.html");
-                    self.choose(Purpose::Write(html), dialog.save_file());
+                    self.choose(Purpose::Write(html.into_bytes()), dialog.save_file());
+                }
+                Effect::Paper(purpose, file, name) => {
+                    if purpose == printing::Purpose::Print && platform::CAN_PRINT {
+                        if !platform::print(window, &file) {
+                            browser.say("The page could not be printed".to_owned());
+                        }
+                        continue;
+                    }
+                    let dialog = AsyncFileDialog::new()
+                        .set_parent(&**window)
+                        .add_filter("PDF", &["pdf"])
+                        .set_file_name(name);
+                    self.choose(Purpose::Write(file), dialog.save_file());
                 }
             }
         }
@@ -401,7 +415,7 @@ impl App {
                 browser.set_directory(path.to_owned());
                 Ok(())
             }
-            Purpose::Write(text) => std::fs::write(path, text),
+            Purpose::Write(bytes) => std::fs::write(path, bytes),
         };
         if let Err(error) = result {
             let name = path.file_name().unwrap_or_default().to_string_lossy();

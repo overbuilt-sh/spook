@@ -97,6 +97,8 @@ impl Drop for Tabs {
 pub enum Wish {
     Close,
     Focus,
+    /// See [`Page::print`].
+    Print,
 }
 
 impl Page {
@@ -138,6 +140,10 @@ impl Page {
     /// Does what other pages want of this one, and returns what is left to the
     /// host.
     pub fn wishes(&mut self) -> Vec<Wish> {
+        // What is not there yet cannot be printed.
+        if !self.is_loading() && self.tabs.asks.wants_print.take() {
+            self.wishes.push(Wish::Print);
+        }
         std::mem::take(&mut self.wishes)
     }
 

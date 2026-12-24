@@ -51,6 +51,9 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Line,
                 command("Close Tab", C::CloseTab(None)),
                 command("Close Window", C::CloseWindow),
+                Line,
+                command("Save as PDF…", C::SavePages),
+                command("Print…", C::Print),
             ],
         ),
         (

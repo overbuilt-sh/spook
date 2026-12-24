@@ -2,7 +2,7 @@
 
 use crate::color::{self, ColorGlyph};
 use crate::fonts::outline;
-use crate::{FaceId, FontData, OutlineCommand};
+use crate::{FaceId, FontData, FontFile, OutlineCommand};
 use skrifa::raw::types::Matrix;
 use skrifa::{Font, GlyphId, HintOptions, RasterTarget, ScalerFont};
 use spook_css::Color;
@@ -11,15 +11,13 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 /// The most fonts that are kept fitted to pixels.
 const MAX_FITTED: usize = 64;
-/// How far slanted letters lean, for each unit up.
-const SLANT: f32 = 0.25;
-/// How much wider bold strokes are, in ems.
-const BOLD: f32 = 1.0 / 32.0;
 
 pub struct Drawn {
     pub font: Font,
     pub data: FontData,
     pub scaler: ScalerFont,
+    /// Where it is on the axes that it has.
+    pub variations: Vec<([u8; 4], f32)>,
     /// Changes to the letters that the font cannot do itself.
     pub is_bold: bool,
     pub is_slanted: bool,
@@ -46,6 +44,16 @@ impl Clone for Glyphs {
 }
 
 impl Glyphs {
+    /// How far slanted letters lean, for each unit up.
+    pub const SLANT: f32 = 0.25;
+    /// How much wider bold strokes are, in ems.
+    pub const BOLD: f32 = 1.0 / 32.0;
+
+    /// What another program needs to show the same glyphs.
+    pub fn file(&self, face: FaceId) -> Option<FontFile> {
+        FontFile::of(&*self.get(face)?)
+    }
+
     pub(crate) fn add(&self, face: Arc<Drawn>) -> FaceId {
         let mut faces = self.faces.write().unwrap_or_else(PoisonError::into_inner);
         faces.push(Some(face));
@@ -74,7 +82,7 @@ impl Glyphs {
         pixels: Option<f32>,
     ) -> Option<Vec<OutlineCommand>> {
         let face = self.get(id)?;
-        let slant = if face.is_slanted { SLANT } else { 0.0 };
+        let slant = if face.is_slanted { Self::SLANT } else { 0.0 };
         let lean = Matrix { xy: slant, ..Matrix::default() };
         let commands = match pixels {
             None => {
@@ -102,7 +110,7 @@ impl Glyphs {
         if face.is_bold {
             // Two copies next to each other have wider strokes.
             let moved = |by: f32| commands.iter().map(move |command| command.moved(by));
-            return Some(moved(-BOLD / 2.0).chain(moved(BOLD / 2.0)).collect());
+            return Some(moved(-Self::BOLD / 2.0).chain(moved(Self::BOLD / 2.0)).collect());
         }
         Some(commands)
     }

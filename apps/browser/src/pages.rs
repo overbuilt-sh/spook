@@ -7,6 +7,7 @@
 
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
+use crate::printing::{self, Purpose};
 use spook_engine::{
     ChoiceRequest, ChosenFile, Context, Dialog, Download, Failure, FileRequest, Finding, Key, Modifiers,
     MouseCursor, NodeId, Page, Picture, Region, SignIn, SiteData, Tell, Url, Visit, Wish,
@@ -114,6 +115,8 @@ pub enum Order {
     Pick(TabId, NodeId),
     /// Saves something as a file.
     Download(TabId, Url),
+    /// Makes a file of the page on paper of this size, see [`News::Printed`].
+    Print(TabId, Purpose, [f32; 2]),
     /// The name and the password that the user has on a server.
     SignIn(TabId, String, String),
     /// Asks whether something is lost if the tab closes, see [`News::Objects`].
@@ -226,6 +229,9 @@ pub enum News {
     WantsChoice(TabId, ChoiceRequest),
     /// A file to save, or why there is none.
     Download(TabId, Result<Download, String>),
+    /// The page wants to be printed.
+    Prints(TabId),
+    Printed(TabId, Purpose, Result<Vec<u8>, String>),
     /// What a search has found, or nothing if the page is gone.
     Found(TabId, Option<Finding>),
     SiteData(PaneId, Vec<SiteData>),
@@ -445,6 +451,8 @@ struct Tab {
     is_waiting: bool,
     /// Files that it saved since the user did something with it.
     files: usize,
+    /// Whether it wanted to be printed since then.
+    has_printed: bool,
     /// What a search in it has found.
     finding: Option<Finding>,
 }
@@ -484,6 +492,7 @@ impl Tab {
             turn,
             is_waiting,
             files: 0,
+            has_printed: false,
             finding: None,
         }
     }
@@ -727,10 +736,11 @@ impl Host {
             Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
-                    tab.files = 0;
+                    (tab.files, tab.has_printed) = (0, false);
                     tab.page.download(url);
                 });
             }
+            Order::Print(tab, purpose, paper) => self.print(tab, purpose, paper),
             Order::SignIn(tab, name, password) => {
                 self.with(tab, |tab| tab.page.sign_in_as(&name, &password));
             }
@@ -823,6 +833,22 @@ impl Host {
         self.tabs.insert(id, Tab::new(page, is_private));
     }
 
+    /// The page only has to make the sheets. Writing them goes on elsewhere.
+    fn print(&mut self, tab: TabId, purpose: Purpose, paper: [f32; 2]) {
+        let made = self
+            .with(tab, |Tab { page, .. }| (page.print(paper), page.rasterizer(), page.title().to_owned()));
+        let Some((sheets, rasterizer, title)) = made else { return };
+        let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
+        let write = move || {
+            // This only fails once the window is gone.
+            let _ = outbox.send(News::Printed(tab, purpose, printing::write(rasterizer, &sheets, &title)));
+            wake();
+        };
+        if let Err(error) = std::thread::Builder::new().name("print".into()).stack_size(STACK).spawn(write) {
+            self.send(News::Printed(tab, purpose, Err(error.to_string())));
+        }
+    }
+
     fn links(&self) -> Links {
         Links { own: self.own.clone(), outbox: self.outbox.clone(), wake: self.wake.clone() }
     }
@@ -831,7 +857,7 @@ impl Host {
     fn noticed(&mut self, pane: PaneId) {
         let tab = self.panes.get(&pane).and_then(|pane| pane.tab);
         if let Some(tab) = tab.and_then(|tab| self.tabs.get_mut(&tab)) {
-            tab.files = 0;
+            (tab.files, tab.has_printed) = (0, false);
         }
     }
 
@@ -862,7 +888,10 @@ impl Host {
                 let site = tab.page.url().cloned();
                 let pastes = tab.page.clipboard_requests().into_iter().zip(std::iter::repeat(site));
                 let pastes: Vec<_> = pastes.filter_map(|(tell, site)| Some((site?, tell))).collect();
-                (opened, blocked, tab.page.wishes(), request, choices, (tab.page.copied(), pastes), files)
+                let mut wishes = tab.page.wishes();
+                // Nobody can use a page that asks again and again.
+                wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
+                (opened, blocked, wishes, request, choices, (tab.page.copied(), pastes), files)
             });
             let Some((opened, blocked, wishes, request, choices, (copied, pastes), files)) = found else {
                 continue;
@@ -882,6 +911,7 @@ impl Host {
             news.extend(wishes.into_iter().map(|wish| match wish {
                 Wish::Close => News::Closes(opener),
                 Wish::Focus => News::Focuses(opener),
+                Wish::Print => News::Prints(opener),
             }));
         }
         news

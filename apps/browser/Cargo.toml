@@ -21,6 +21,7 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde_json.workspace = true
 softbuffer.workspace = true
 spook-engine.workspace = true
+spook-pdf.workspace = true
 sys-locale = "0.3"
 winit.workspace = true
 
@@ -31,9 +32,10 @@ png.workspace = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSMenu",
-  "NSMenuItem", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
+  "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace",
 ] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSDictionary", "NSGeometry", "NSNotification", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+  "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSString", "NSURL", "NSUserDefaults", "NSValue",
   "objc2-core-foundation",
 ] }

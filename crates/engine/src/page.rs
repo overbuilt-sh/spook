@@ -21,7 +21,7 @@ use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Connect, Embedder, Home, Input, Navigation as Wanted, Origin, Region, Rest, SessionAreas,
-    State, World, open, shown, speculation, traversed,
+    State, World, open, printing, shown, speculation, traversed,
 };
 use spook_css::{MouseCursor, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -945,6 +945,7 @@ impl Page {
     pub fn print(&mut self, paper: [f32; 2]) -> Vec<crate::Sheet> {
         /// How often to look for pictures that only pages need.
         const MAX_TRIES: usize = 3;
+        self.tell_of_print(false);
         let screen = self.viewport;
         let view = self.shown.view.clone();
         view.window.set(Some([screen.width, screen.height]));
@@ -963,7 +964,16 @@ impl Page {
         }
         self.set_viewport(screen);
         view.window.set(None);
+        self.tell_of_print(true);
         sheets
+    }
+
+    /// Lets scripts prepare the page for paper, and undo that afterwards.
+    fn tell_of_print(&mut self, is_over: bool) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            printing(vm, world, is_over);
+            self.after_scripts();
+        }
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

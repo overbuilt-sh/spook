@@ -16,3 +16,4 @@ replay = []
 [dependencies]
 png.workspace = true
 spook-engine.workspace = true
+spook-pdf.workspace = true

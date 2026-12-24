@@ -1,7 +1,8 @@
 //! Rounded rectangles and borders.
 
 use crate::Radii;
-use crate::canvas::{Bounds, Canvas};
+use crate::canvas::Bounds;
+use crate::vector::Target;
 use spook_css::{BorderStyle, Color};
 use tiny_skia::{FillRule, LineCap, Path, PathBuilder, Stroke, StrokeDash, Transform};
 
@@ -69,7 +70,7 @@ pub struct Border {
 }
 
 impl Border {
-    pub fn draw(&self, canvas: &mut Canvas, transform: Transform) {
+    pub fn draw(&self, canvas: &mut impl Target, transform: Transform) {
         let shown = |side: usize| self.widths[side] > 0.0 && self.colors[side].a > 0;
         let mut done = [false; 4];
         for side in 0..4 {
@@ -127,7 +128,7 @@ impl Border {
     /// Fills part of some sides, between two fractions of their width.
     fn fill(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut impl Target,
         transform: Transform,
         sides: &[usize],
         [from, to]: [f32; 2],
@@ -138,7 +139,6 @@ impl Border {
             (inset(self.outer, by), shrink(self.radii, by))
         };
         let ((outer, outer_radii), (inner, inner_radii)) = (at(from), at(to));
-        let paint = canvas.paint(color, true);
         let round = self.radii.iter().any(|r| r[0] > 0.0 && r[1] > 0.0);
         let mut trapezoids = PathBuilder::new();
         for side in sides {
@@ -146,7 +146,7 @@ impl Border {
         }
         if sides.len() < 4 && !round {
             if let Some(path) = trapezoids.finish() {
-                canvas.fill_path(&path, &paint, FillRule::Winding, transform);
+                canvas.fill(&path, color, FillRule::Winding, transform);
             }
             return;
         }
@@ -158,11 +158,11 @@ impl Border {
             if sides.len() < 4 { self.wedges(sides).and_then(|p| p.transform(transform)) } else { None };
         let clipped = clip.is_some();
         if let Some(clip) = clip {
-            canvas.push_clip_path(clip, FillRule::Winding);
+            canvas.push_clip(clip);
         }
-        canvas.fill_path(&ring, &paint, FillRule::EvenOdd, transform);
+        canvas.fill(&ring, color, FillRule::EvenOdd, transform);
         if clipped {
-            canvas.pop();
+            canvas.pop_clip();
         }
     }
 
@@ -181,7 +181,7 @@ impl Border {
     }
 
     /// Draws one side as a dashed line down its middle.
-    fn dash(&self, canvas: &mut Canvas, transform: Transform, side: usize) {
+    fn dash(&self, canvas: &mut impl Target, transform: Transform, side: usize) {
         let width = self.widths[side];
         let dotted = self.styles[side] == BorderStyle::Dotted;
         let middle = inset(self.outer, self.widths.map(|w| w / 2.0));
@@ -206,8 +206,7 @@ impl Border {
         builder.move_to(start[0], start[1]);
         builder.line_to(end[0], end[1]);
         if let Some(path) = builder.finish() {
-            let paint = canvas.paint(self.colors[side], true);
-            canvas.stroke_path(&path, &paint, &stroke, transform);
+            canvas.stroke(&path, self.colors[side], &stroke, transform);
         }
     }
 }

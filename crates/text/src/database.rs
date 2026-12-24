@@ -32,6 +32,11 @@ impl FontData {
         Font::new(self.data.clone(), self.index)
     }
 
+    /// The file, and which font in it this is.
+    pub(crate) fn file(&self) -> (SharedData, u32) {
+        (self.data.clone(), self.index)
+    }
+
     /// Whether there are pictures of glyphs that [`Self::font`] lacks.
     pub fn has_pictures(&self) -> bool {
         self.pictures.as_ref().is_some_and(|pictures| !pictures.is_empty())

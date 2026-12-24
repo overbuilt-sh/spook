@@ -627,6 +627,20 @@ pub fn shown(vm: &mut Vm, world: &Rc<World>, is_shown: bool) {
     });
 }
 
+/// Tells a page and its frames that it is about to be printed, or was:
+/// <https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#printing-steps>
+pub fn printing(vm: &mut Vm, world: &Rc<World>, is_over: bool) {
+    let kind = if is_over { "afterprint" } else { "beforeprint" };
+    for window in world.open_windows() {
+        world.task(vm, |cx| {
+            cx.in_realm(window.realm, |cx| {
+                let event = crate::dom::events::create(cx, "Event", kind, [false; 3], &[]);
+                crate::dom::events::dispatch_as(cx, window.this.into(), event, true);
+            });
+        });
+    }
+}
+
 /// Shows a dialog, unless the window may not do that:
 /// <https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#cannot-show-simple-dialogs>
 fn ask(cx: &Cx, dialog: &Dialog) -> Option<String> {
@@ -946,7 +960,14 @@ pub const WINDOW: Interface = interface("Window")
                 None => Ok(Value::Null),
             }
         }),
-        Method("print", 0, |_| Ok(Value::Undefined)),
+        // Known gap: frames cannot print only themselves.
+        Method("print", 0, |cx| {
+            let window = cx.window();
+            if Rc::ptr_eq(&window.navigable, &cx.world.main()) && window.sandbox.allows(Sandbox::MODALS) {
+                cx.world.embedder.print();
+            }
+            Ok(Value::Undefined)
+        }),
         Method("open", 0, navigable::open),
         Method("close", 0, cross_origin::close),
         Method("stop", 0, |cx| {

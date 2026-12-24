@@ -4,6 +4,8 @@
 mod macos;
 #[cfg(target_os = "macos")]
 mod menu_bar;
+#[cfg(target_os = "macos")]
+mod print;
 pub mod title_bar;
 
 use crate::commands::Command;
@@ -74,6 +76,12 @@ fn run(command: &mut process::Command) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 pub use macos::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
+#[cfg(target_os = "macos")]
+pub use print::print;
+
+/// Whether the system can show its own dialog for printing. Elsewhere, pages
+/// are saved instead, and another program can print them.
+pub const CAN_PRINT: bool = cfg!(target_os = "macos");
 
 /// Other systems pass addresses as arguments, and have no menu bar.
 #[cfg(not(target_os = "macos"))]
@@ -92,6 +100,10 @@ mod other {
         false
     }
 
+    pub fn print(_: &winit::window::Window, _: &[u8]) -> bool {
+        false
+    }
+
     /// Windows asks before it runs a file with this next to it, see
     /// <https://learn.microsoft.com/openspecs/windows_protocols/ms-fscc/6e3f7352-d11c-4d76-8c39-2516a9df36e8>.
     /// Linux has nothing like it, but files cannot be run right away there.
@@ -106,4 +118,4 @@ mod other {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{listen, mark_as_foreign, menu_bar, reduces_motion, set_up};
+pub use other::{listen, mark_as_foreign, menu_bar, print, reduces_motion, set_up};

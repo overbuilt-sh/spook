@@ -26,6 +26,8 @@ pub struct Asks {
     pub pastes: RefCell<Vec<Tell>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<String>>,
+    /// Whether a script wants the page to be printed.
+    pub wants_print: Cell<bool>,
     /// Also filled by other threads.
     pub downloads: Arc<Mutex<Vec<Result<Download, String>>>>,
 }

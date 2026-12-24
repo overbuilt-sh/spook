@@ -400,6 +400,9 @@ pub trait Embedder {
         None
     }
 
+    /// Has the user print the page, once it is there.
+    fn print(&self) {}
+
     /// Puts text into the clipboard of the system.
     fn copy(&self, _text: String) {}
 

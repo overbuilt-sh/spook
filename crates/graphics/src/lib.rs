@@ -20,6 +20,7 @@ mod shapes;
 pub mod stroke;
 pub mod surface;
 mod trim;
+pub mod vector;
 
 pub use bitmap::Bitmap;
 pub use brush::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};

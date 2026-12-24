@@ -392,6 +392,16 @@ impl<'a> Canvas<'a> {
         (!is_empty(region) && area < MAX_AREA).then_some(region)
     }
 
+    /// Where items draw within so many pixels, however large this canvas is.
+    pub fn reach_of(&self, items: &[DisplayItem], [width, height]: [f32; 2]) -> Option<Bounds> {
+        let has_paths = items.iter().any(|item| matches!(item, DisplayItem::Path { .. }));
+        let whole = [0.0, 0.0, width.ceil(), height.ceil()];
+        let [left, top, right, bottom] = if has_paths { whole } else { self.group(items).0 };
+        let region = intersect([left.floor(), top.floor(), right.ceil(), bottom.ceil()], whole);
+        let area = (region[2] - region[0]) * (region[3] - region[1]);
+        (!is_empty(region) && area < MAX_AREA).then_some(region)
+    }
+
     /// A canvas for a group that is drawn by itself. Its corner is a point of
     /// this one.
     pub fn apart<'b>(&self, base: PixmapMut<'b>, [left, top]: [f32; 2]) -> Canvas<'b> {

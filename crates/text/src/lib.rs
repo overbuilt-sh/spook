@@ -6,6 +6,7 @@
 mod baselines;
 mod color;
 mod database;
+mod export;
 mod files;
 mod fonts;
 mod glyphs;
@@ -17,6 +18,7 @@ mod woff;
 pub use baselines::Baselines;
 pub use color::{ColorGlyph, Layer};
 pub use database::FontData;
+pub use export::FontFile;
 pub use fonts::Fonts;
 pub use glyphs::Glyphs;
 pub use math::{Growth, Ink, MathConstant, Stretched};

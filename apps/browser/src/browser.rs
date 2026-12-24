@@ -11,6 +11,7 @@ use crate::pages::{
     system_region,
 };
 use crate::platform::title_bar::TitleBar;
+use crate::printing::{self, Purpose};
 use crate::settings::Settings;
 use crate::tabs::{Saved, Tab, Tabs};
 use crate::ui::menu::Menu;
@@ -151,6 +152,8 @@ pub enum Effect {
     ShowFile(PathBuf),
     /// Has the user choose where downloads go.
     ChooseDirectory,
+    /// Prints or saves a PDF file with this name.
+    Paper(Purpose, Vec<u8>, String),
 }
 
 /// What the main button of the mouse was pressed on.
@@ -545,6 +548,19 @@ impl Browser {
                 }
             }
             News::Focuses(id) if self.tabs.get(id).is_some() => self.select(id),
+            // Only what the user looks at can ask to be printed.
+            News::Prints(id) if self.tabs.get(id).is_some() => self.print(id, Purpose::Print),
+            News::Printed(id, purpose, file) if self.tabs.get(id).is_some() => {
+                self.notice = None;
+                self.is_stale = true;
+                match file {
+                    Ok(file) => {
+                        let name = printing::file_name(self.tabs.get(id).map_or("", |tab| &tab.state.title));
+                        self.effects.push(Effect::Paper(purpose, file, name));
+                    }
+                    Err(error) => self.say(format!("The page could not be printed: {error}")),
+                }
+            }
             news => return Some(news),
         }
         None
@@ -640,6 +656,8 @@ impl Browser {
             | Command::SelectAll => {
                 self.edit(command);
             }
+            Command::Print => self.print(active, Purpose::Print),
+            Command::SavePages => self.print(active, Purpose::Save),
             Command::ViewSource => {
                 if let Some(url) = self.source() {
                     self.open(url, Some(active), true);
@@ -652,6 +670,14 @@ impl Browser {
             Command::Quit => self.effects.push(Effect::Quit),
             Command::Done => (self.typing, self.editing, self.shows_downloads) = (None, None, false),
             command => self.run_library(command),
+        }
+    }
+
+    /// Has a page made into a file, which comes with [`News::Printed`].
+    fn print(&mut self, id: TabId, purpose: Purpose) {
+        if self.tabs.active().id == id && self.shows_page() {
+            self.say("Preparing the pages…".to_owned());
+            self.send(Order::Print(id, purpose, printing::paper()));
         }
     }
 

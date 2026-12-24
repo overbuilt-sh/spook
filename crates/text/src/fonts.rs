@@ -544,6 +544,11 @@ fn load(
         settings.retain(|(known, _)| *known != name);
         settings.push((name, value));
     }
+    let known = |(name, value): &(&str, f32)| {
+        let name: [u8; 4] = name.as_bytes().try_into().ok()?;
+        axis(&name).map(|_| (name, *value))
+    };
+    let variations = settings.iter().filter_map(known).collect();
     let font = font.instance_builder().variations(settings).build();
     let colors = (color::has_colors(&font) || data.has_pictures()).then(|| {
         let page = match &key.palette {
@@ -565,6 +570,7 @@ fn load(
         scaler: ScalerFont::unhinted(font.clone(), None),
         font: font.clone(),
         data: data.clone(),
+        variations,
         is_bold,
         is_slanted: leans,
         substitutes: data.substitutes(),

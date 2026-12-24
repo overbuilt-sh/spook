@@ -31,6 +31,8 @@ impl Browser {
             Item::new("Reopen Closed Tab", Command::ReopenTab).enabled(can_reopen),
             Item::Line,
             Item::new("Find in Page…", Command::Find).enabled(self.shows_page()),
+            Item::new("Print…", Command::Print).enabled(self.shows_page()),
+            Item::new("Save as PDF…", Command::SavePages).enabled(self.shows_page()),
             Item::new("Zoom In", Command::ZoomIn).enabled(has_page),
             Item::new("Zoom Out", Command::ZoomOut).enabled(has_page),
             Item::new("Actual Size", Command::ZoomReset).enabled(has_page && self.zoom() != 1.0),
@@ -111,6 +113,7 @@ impl Browser {
             Item::new("Forward", Command::Forward).enabled(state.can_go(1)),
             Item::new("Reload", Command::Reload),
             Item::Line,
+            Item::new("Print…", Command::Print).enabled(self.shows_page()),
             Item::new("View Source", Command::ViewSource).enabled(self.source().is_some()),
         ]);
         let [left, top, ..] = self.page_rect();

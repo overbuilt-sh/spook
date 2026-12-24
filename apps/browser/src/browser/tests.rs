@@ -1341,3 +1341,44 @@ fn errors_without_a_page_get_one() {
     until(&mut browser, |b| b.tabs.active().title() != "Lost" && !b.tabs.active().is_loading());
     assert_eq!(kind(&browser), None);
 }
+
+/// The file that is ready to be printed or saved.
+fn paper(browser: &mut Browser) -> (Purpose, Vec<u8>, String) {
+    until(browser, |b| b.effects.iter().any(|effect| matches!(effect, Effect::Paper(..))));
+    let at = browser.effects.iter().position(|effect| matches!(effect, Effect::Paper(..))).unwrap();
+    let Effect::Paper(purpose, file, name) = browser.effects.remove(at) else { unreachable!() };
+    (purpose, file, name)
+}
+
+#[test]
+fn pages_are_printed_and_saved() {
+    let mut browser = browser();
+    // There is nothing to print yet.
+    browser.run(Command::Print);
+    assert!(browser.effects.is_empty() && browser.notice.is_none());
+    go(&mut browser, &page("paper.html", "<title>On: paper</title>Text"), "On: paper");
+    browser.run(Command::SavePages);
+    assert!(browser.notice.is_some());
+    let (purpose, file, name) = paper(&mut browser);
+    assert_eq!((purpose, &*name), (Purpose::Save, "On paper.pdf"));
+    assert!(file.starts_with(b"%PDF-") && browser.notice.is_none());
+    browser.run(Command::Print);
+    assert_eq!(paper(&mut browser).0, Purpose::Print);
+}
+
+#[test]
+fn pages_ask_to_be_printed_once() {
+    let mut browser = browser();
+    let html = "<title>Print</title><script>onafterprint = () => { print(); document.title = 'Again' };
+        print()</script>";
+    go(&mut browser, &page("prints.html", html), "Print");
+    assert_eq!(paper(&mut browser).0, Purpose::Print);
+    until(&mut browser, |b| b.tabs.active().title() == "Again");
+    let end = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < end {
+        if let Some(news) = browser.shared.clone().pages.wait(Duration::from_millis(20)) {
+            browser.receive(news);
+        }
+    }
+    assert!(!browser.effects.iter().any(|effect| matches!(effect, Effect::Paper(..))));
+}

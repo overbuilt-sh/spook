@@ -16,6 +16,7 @@ spook-css = { path = "crates/css" }
 spook-text = { path = "crates/text" }
 spook-layout = { path = "crates/layout" }
 spook-graphics = { path = "crates/graphics" }
+spook-pdf = { path = "crates/pdf" }
 spook-svg = { path = "crates/svg" }
 spook-policy = { path = "crates/policy" }
 spook-crypto = { path = "crates/crypto" }
@@ -52,6 +53,7 @@ icu_plurals = { version = "~2.2.0", features = ["unstable"] }
 icu_properties = "~2.2.0"
 icu_segmenter = { version = "~2.2.0", features = ["auto"] }
 indexmap = "2"
+krilla = { version = "0.7", default-features = false, features = ["raster-images"] }
 jiff-tzdb = "1"
 num-bigint = "0.4"
 num-traits = "0.2"
