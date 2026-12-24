@@ -264,7 +264,7 @@ impl State {
             if self.sources.get(&source) == Some(&true) && had != found {
                 return Err(Broken("it has other kinds of tracks than before"));
             }
-            self.restart(source);
+            self.lanes(source).for_each(|lane| lane.buffer.need_key());
         }
         self.sources.insert(source, true);
         Ok(())
@@ -864,12 +864,17 @@ impl Main {
             None if state.ready >= Ready::Current && state.seeking.is_none() => Ready::Current,
             None => Ready::Metadata,
         };
+        if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
+            // It is there before it goes on to play.
+            if state.ready < Ready::Current {
+                state.ready = Ready::Current;
+                news.push(News::Ready(Ready::Current));
+            }
+            news.push(News::Seeked);
+        }
         if state.ready != ready {
             state.ready = ready;
             news.push(News::Ready(ready));
-        }
-        if ready >= Ready::Current && has_picture && state.seeking.take().is_some() {
-            news.push(News::Seeked);
         }
         let size = lock(&self.shared.shown).size;
         if let Some(size) = size.filter(|_| size != state.size) {
@@ -895,7 +900,10 @@ impl Main {
         clock.run(is_running, now);
         if is_running != state.is_running {
             state.is_running = is_running;
-            // Whoever draws has to know that there will be more.
+            // The other thread may wait for a time that comes only now, and whoever
+            // draws has to know that there will be more.
+            state.version += 1;
+            self.shared.changed.notify_all();
             news.push(News::Picture);
         }
         if !is_running {
@@ -1359,6 +1367,12 @@ mod tests {
             add(Append { is_sequence: true, end: done.end, start: Some(done.end), ..Append::default() });
         assert_eq!(ranges(), [[50, 90]]);
         assert_eq!(end(done.offset), 70);
+        // Even if the script leaves out that it goes on.
+        let next = Append { is_sequence: true, offset: done.offset, end: done.end, ..Append::default() };
+        assert_eq!(end(add(next).offset), 90);
+        assert_eq!(ranges(), [[50, 110]]);
+        player.remove(3, 8, [9 * SECOND, 11 * SECOND]);
+        wait_for_done(&news);
         add(Append { window: [0, SECOND], ..Append::default() });
         assert_eq!(ranges(), [[0, 10], [50, 90]]);
         player.remove(3, 8, [6 * SECOND, 8 * SECOND]);
@@ -1386,6 +1400,21 @@ mod tests {
         assert!(is_white(&player, Instant::now()));
         player.set_complete(true);
         wait_for(&news, &News::Ended);
+    }
+
+    #[test]
+    fn pictures_go_on_if_nobody_looks() {
+        for _ in 0..10 {
+            let (player, news) = player(VP9);
+            wait_for(&news, &News::Ready(Ready::Enough));
+            while lock(&player.shared.shown).later.len() < PICTURES {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            player.set_rate(4.0);
+            player.play();
+            wait_for(&news, &News::Ended);
+            assert!(lock(&player.shared.shown).total >= 18);
+        }
     }
 
     #[test]

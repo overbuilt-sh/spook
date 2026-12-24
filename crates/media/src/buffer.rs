@@ -66,6 +66,13 @@ impl Buffer {
         self.runs += 1;
     }
 
+    /// Decoding starts anew with what comes next, which still follows what came
+    /// before.
+    pub fn need_key(&mut self) {
+        self.needs_key = true;
+        self.runs += 1;
+    }
+
     /// Whether a frame does not follow the last one:
     /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>
     pub fn is_apart(&self, order: Nanos) -> bool {
