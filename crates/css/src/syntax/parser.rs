@@ -1,7 +1,7 @@
 //! <https://drafts.csswg.org/css-syntax/#parsing>
 
 use super::condition::Condition;
-use super::{Cursor, MediaQueryList, Token, tokenize};
+use super::{ContainerQueries, Cursor, MediaQueryList, Token, tokenize};
 use crate::cascade::{Keyframe, Viewport};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
@@ -25,6 +25,8 @@ pub struct StyleRule {
     pub declarations: Rc<[Declaration]>,
     /// Every enclosing `@media` condition; all must match.
     pub media: Vec<Rc<MediaQueryList>>,
+    /// The same for `@container`.
+    pub containers: Vec<Rc<ContainerQueries>>,
     /// Index into [`Stylesheet::layers`].
     pub layer: Option<usize>,
     /// The innermost `@scope` around it.
@@ -121,6 +123,7 @@ impl Stylesheet {
 #[derive(Clone, Default)]
 struct Surroundings {
     media: Vec<Rc<MediaQueryList>>,
+    containers: Vec<Rc<ContainerQueries>>,
     layer: Vec<String>,
     /// The selectors of the style rule that this is in:
     /// <https://drafts.csswg.org/css-nesting/>
@@ -181,7 +184,8 @@ impl Stylesheet {
         let selectors = around.parent.clone().unwrap_or_else(|| SelectorList::root().into());
         let layer = (!around.layer.is_empty()).then(|| self.layer(&around.layer));
         let (declarations, media, scope) = (declarations.into(), around.media.clone(), around.scope.clone());
-        self.rules.push(StyleRule { selectors, declarations, media, layer, scope });
+        let containers = around.containers.clone();
+        self.rules.push(StyleRule { selectors, declarations, media, containers, layer, scope });
     }
 
     fn layer(&mut self, path: &[String]) -> usize {
@@ -288,6 +292,10 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         continue;
                     }
                     "media" => inner.media.push(Rc::new(MediaQueryList::parse(prelude))),
+                    "container" => match ContainerQueries::parse(prelude) {
+                        Some(queries) => inner.containers.push(queries.into()),
+                        None => continue,
+                    },
                     "supports" if is_supported(prelude) => {}
                     "scope" => {
                         let Some(scope) = scope_rule(prelude, around) else { continue };

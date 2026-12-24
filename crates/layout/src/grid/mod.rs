@@ -6,6 +6,7 @@ mod place;
 mod tracks;
 
 use crate::Rect;
+use crate::align::own_ends;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
@@ -153,12 +154,14 @@ impl<'a> Grid<'a> {
             let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
-            let direction = Direction { rtl: style.rtl, item_rtl: node.style.rtl, reversed: false };
+            let ends = own_ends(&node.style, style.writing);
+            let down = Direction { item_rtl: ends[1], ..Direction::default() };
+            let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
             Item {
                 index,
                 node,
                 place,
-                align: used(align.item(Direction::default(), 0.0), has_ratio),
+                align: used(align.item(down, 0.0), has_ratio),
                 justify: used(justify.item(direction, 0.0), replaced),
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
@@ -345,9 +348,11 @@ impl Layout<'_> {
                 Align::End => 1.0,
                 _ => 0.0,
             };
-            let direction = Direction { rtl: style.rtl, item_rtl: node.style.rtl, reversed: false };
+            let ends = own_ends(&node.style, style.writing);
+            let down = Direction { item_rtl: ends[1], ..Direction::default() };
+            let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
             let across = factor(flex.justify_of(own).item(direction, 0.0));
-            let down = factor(flex.align_of(own).item(Direction::default(), 0.0));
+            let down = factor(flex.align_of(own).item(down, 0.0));
             let align = [if style.rtl { 1.0 - across } else { across }, down];
             let mut fragment = placeholder(node, whole, align);
             let [row, column] = lines(&node.style.grid);
@@ -430,13 +435,13 @@ impl Layout<'_> {
                     let auto = |size: &Size| *size == Size::Auto || size.has_percentage();
                     if !auto(&style.width) || !auto(&style.min_width) || node.replaced.is_some() {
                         let set = !auto(&style.width) || node.replaced.is_some();
-                        return self.outer_width(node, |inset| match set {
+                        return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)
                                 .unwrap_or_else(|| self.intrinsic(node, Intrinsic::Min)),
                             false => 0.0,
                         });
                     }
-                    let nothing = self.outer_width(node, |_| 0.0);
+                    let nothing = self.outer_width(node, Intrinsic::Min, |_| 0.0);
                     if style.overflow_x.scrolls() || !needs_content(&tracks, &spans[index]) {
                         return nothing;
                     }

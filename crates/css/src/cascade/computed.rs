@@ -1,8 +1,8 @@
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
-use crate::corners::fit_corners;
 use super::rollback::{self, Cascaded, Whole};
+use crate::corners::fit_corners;
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::background::{BackgroundStyle, Shadow, ShadowValue};
@@ -10,6 +10,7 @@ use crate::values::calc::with_signs;
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
+use crate::values::container::{ContainerNames, ContainerType};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
@@ -205,6 +206,8 @@ pub struct ComputedStyle {
     vertical_box: bool,
     contain: Containment,
     pub(super) content_visibility: ContentVisibility,
+    pub container_type: ContainerType,
+    pub container_name: ContainerNames,
     /// The width and height of the content if it does not count.
     pub contain_intrinsic: [Option<f32>; 2],
     pub will_change: WillChange,
@@ -406,6 +409,8 @@ impl Default for ComputedStyle {
             vertical_box: false,
             contain: Containment::default(),
             content_visibility: ContentVisibility::default(),
+            container_type: ContainerType::default(),
+            container_name: None,
             contain_intrinsic: [None; 2],
             will_change: WillChange::default(),
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
@@ -482,6 +487,8 @@ struct Context<'a> {
     root: Option<&'a ComputedStyle>,
     viewport: Viewport,
     is_vertical: bool,
+    /// The size of containers. Without this it is that of the window.
+    containers: Option<&'a dyn Fn() -> [f32; 2]>,
 }
 
 impl Context<'_> {
@@ -529,6 +536,10 @@ impl Context<'_> {
             Length::Vb(n) => n * if self.is_vertical { width } else { height } / 100.0,
             Length::Vmin(n) => n * width.min(height) / 100.0,
             Length::Vmax(n) => n * width.max(height) / 100.0,
+            Length::Container(n, unit) => {
+                let size = self.containers.map_or([width, height], |size| size().map(|n| n * self.zoom));
+                n * unit.of(size, self.is_vertical) / 100.0
+            }
             Length::Percent(n) => return LengthPercentage::Percent(n),
             Length::Calc(ref calc) => {
                 let calc = calc.map(&|leaf| match self.length(leaf, font_size) {
@@ -723,7 +734,7 @@ impl ComputedStyle {
         units: FontUnits,
         overlay: Option<&Overlay>,
     ) -> Self {
-        let Cascaded { mut declarations, keys } = cascaded;
+        let Cascaded { mut declarations, keys, containers } = cascaded;
         let whole = OnceCell::new();
         // Where the declarations were, if some are gone.
         let settled: Vec<(usize, &Declaration)>;
@@ -769,6 +780,7 @@ impl ComputedStyle {
                     root,
                     viewport,
                     is_vertical: parent.writing.is_vertical(),
+                    containers,
                 };
                 signed = context.signed(unparsed, Longhand::Zoom, parent.font_size);
                 value = &signed;
@@ -828,6 +840,7 @@ impl ComputedStyle {
             root,
             viewport,
             is_vertical: false,
+            containers,
         };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
@@ -1079,17 +1092,20 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            containers: None,
         };
         Some(context.length(length, self.font_size))
     }
 
-    /// The pixels of a length in the rules for a page, whose style this is.
-    pub(super) fn length_in_page(
+    /// The pixels of a length in the rules for a page or a container, whose
+    /// style this is.
+    pub(super) fn own_length(
         &self,
         length: &Length,
         root_font_size: f32,
         viewport: Viewport,
         units: FontUnits,
+        containers: Option<&dyn Fn() -> [f32; 2]>,
     ) -> f32 {
         let context = Context {
             parent: self,
@@ -1101,6 +1117,7 @@ impl ComputedStyle {
             root: None,
             viewport,
             is_vertical: self.writing.is_vertical(),
+            containers,
         };
         context.length(length, self.font_size).resolve(0.0)
     }
@@ -1156,10 +1173,14 @@ impl ComputedStyle {
     }
 
     fn declared_containment(&self) -> Containment {
-        match self.content_visibility {
-            ContentVisibility::Visible => self.contain,
-            value => self.contain.and(value.containment()),
+        let mut contain = self.contain;
+        if self.content_visibility != ContentVisibility::Visible {
+            contain = contain.and(self.content_visibility.containment());
         }
+        if self.container_type != ContainerType::Normal {
+            contain = contain.and(self.container_type.containment());
+        }
+        contain
     }
 
     /// Whether `body` keeps its background and `overflow` instead of handing
@@ -1626,6 +1647,8 @@ impl ComputedStyle {
                 self.clip_path = clip.as_ref().map(compute);
             }
             (Longhand::Contain, Value::Contain(contain)) => self.contain = *contain,
+            (Longhand::ContainerType, Value::ContainerType(value)) => self.container_type = *value,
+            (Longhand::ContainerName, Value::ContainerName(names)) => self.container_name.clone_from(names),
             (Longhand::ContentVisibility, Value::ContentVisibility(value)) => {
                 self.content_visibility = *value;
             }
@@ -2022,6 +2045,8 @@ impl ComputedStyle {
                 self.shape_mut().threshold = from.shape.as_ref().map_or(0.0, |shape| shape.threshold);
             }
             Longhand::Contain => self.contain = from.contain,
+            Longhand::ContainerType => self.container_type = from.container_type,
+            Longhand::ContainerName => self.container_name.clone_from(&from.container_name),
             Longhand::ContentVisibility => self.content_visibility = from.content_visibility,
             Longhand::ContainIntrinsicWidth => self.contain_intrinsic[0] = from.contain_intrinsic[0],
             Longhand::ContainIntrinsicHeight => self.contain_intrinsic[1] = from.contain_intrinsic[1],
