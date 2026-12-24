@@ -264,7 +264,7 @@ impl<'h> Marker<'h> {
     }
 
     /// What is old and may refer to something new.
-    fn changed(&mut self) -> usize {
+    fn changed(&mut self) {
         let heap = self.heap;
         heap.objects.changed().for_each(|id| self.contents_of_object(id));
         heap.environments.changed().for_each(|id| self.contents_of_environment(id));
@@ -278,8 +278,6 @@ impl<'h> Marker<'h> {
         for id in &heap.hosts {
             heap.objects[*id].kind.trace(self);
         }
-        // These were counted when they were new.
-        std::mem::take(&mut self.live)
     }
 
     /// Follows everything that was marked.
@@ -318,10 +316,13 @@ impl Heap {
     /// how many bytes of older things had to be looked at.
     pub fn collect_young(&mut self, cycle: u32, roots: impl FnOnce(&mut Marker<'_>)) -> usize {
         let mut marker = Marker::new(self, cycle, true);
-        let looked_at = marker.changed();
         self.units.iter().for_each(|id| marker.string(*id));
         marker.packed(&self.recent);
+        // The host starts anew when it is asked for its roots, so they are first.
         roots(&mut marker);
+        marker.changed();
+        // All of this was counted when it was new.
+        let looked_at = std::mem::take(&mut marker.live);
         marker.drain();
         let Marker { objects, strings, environments, bigints, live, .. } = marker;
 
