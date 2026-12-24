@@ -290,6 +290,77 @@ fn slots_hear_about_their_content() {
 }
 
 #[test]
+fn expressions_find_nodes() {
+    let mut page = page(
+        "<ul id=u class='a b'><li>1</li><li id=two title=t>2 <b>x</b></li><li>30</li></ul>
+         <svg><path id=p /></svg><!--c--><div><p>last</p></div>",
+    );
+    page.run(
+        "var all = (path, from = document, names = null) => {
+             const found = document.evaluate(path, from, names, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+             return Array.from({ length: found.snapshotLength }, (_, i) => found.snapshotItem(i))
+                 .map(n => n.id || n.value || n.data || n.nodeName).join();
+         };
+         var one = (path, from = document) => {
+             const r = document.evaluate(path, from);
+             return [r.resultType, r.resultType == 1 ? r.numberValue : r.resultType == 2 ? r.stringValue : r.booleanValue].join(' ');
+         };
+         var fails = f => { try { f() } catch (e) { return e.name } };",
+    );
+    for (expression, expected) in [
+        // Steps and predicates
+        ("all('//li[2]')", "two"),
+        ("all('//LI[@Title]/b/text()')", "x"),
+        ("all('/html/body/ul/li[last()]/text()')", "30"),
+        ("all('id(\"two u\")')", "u,two"),
+        ("all('.//b/ancestor::*[2]')", "u"),
+        ("all('//b/ancestor::*')", "HTML,BODY,u,two"),
+        ("all('(//b/ancestor::*)[1]')", "HTML"),
+        ("all('preceding-sibling::li | following-sibling::*/text()', two)", "LI,30"),
+        ("all('//b/preceding::text()[1]')", "2 "),
+        ("all('//li[. > 1 and not(@id)] | //li[1]')", "LI,LI"),
+        ("all('//ul//*[1]')", "LI,B"),
+        ("all('//*[contains(concat(\" \", normalize-space(@class), \" \"), \" b \")]')", "u"),
+        ("all('//comment()')", "c"),
+        ("all('@*', two)", "two,t"),
+        ("all('@id/..', two)", "two"),
+        ("all('/', two.getAttributeNode('id'))", "#document"),
+        // Namespaces
+        ("all('//path')", ""),
+        ("all('//s:path', document, () => 'http://www.w3.org/2000/svg')", "p"),
+        ("all('//s:*', document, { lookupNamespaceURI: () => 'http://www.w3.org/2000/svg' })", "svg,p"),
+        ("fails(() => all('//s:path'))", "NamespaceError"),
+        // Values
+        ("one('count(//li) * 2 - 1 div 4')", "1 5.75"),
+        ("one('sum(//li)')", "1 NaN"),
+        ("one('-(3 mod -2) + --1')", "1 0"),
+        ("one('string(//li[3] div 4)')", "2 7.5"),
+        ("one('substring(\"12345\", 1.5, 2.6)')", "2 234"),
+        ("one('translate(\"bar\", \"abc\", \"AB\")')", "2 BAr"),
+        ("one('local-name(//*[@id=\"p\"])')", "2 path"),
+        ("one('//li = 30 or 1 div 0 < 0')", "3 true"),
+        ("one('//li != //li')", "3 true"),
+        ("one('div div div', document.body)", "1 NaN"),
+        // What is not right
+        ("fails(() => one('//li['))", "SyntaxError"),
+        ("fails(() => one('nothing()'))", "SyntaxError"),
+        ("fails(() => one('(' .repeat(9999)))", "SyntaxError"),
+        ("fails(() => all('1'))", "TypeError"),
+        ("fails(() => one('count(1)'))", "TypeError"),
+        // Iterators end when the page changes.
+        ("(r = document.evaluate('//li', document), r.iterateNext(), r.iterateNext().id)", "two"),
+        ("(document.createElement('i'), r.invalidIteratorState)", "false"),
+        ("(u.append('new'), r.invalidIteratorState + fails(() => r.iterateNext()))", "trueInvalidStateError"),
+        (
+            "new XPathEvaluator().createExpression('//li').evaluate(document, 9).singleNodeValue.outerHTML",
+            "<li>1</li>",
+        ),
+    ] {
+        assert_eq!(page.eval(expression), expected, "{expression}");
+    }
+}
+
+#[test]
 fn forms_have_values() {
     check(
         "<form id=f><input name=t value=a><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>

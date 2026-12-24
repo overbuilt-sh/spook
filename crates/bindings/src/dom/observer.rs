@@ -353,6 +353,7 @@ pub fn queue_tree_record(
     previous: Option<NodeId>,
     next: Option<NodeId>,
 ) {
+    cx.world.tree_changes.update(|count| count + 1);
     queue(cx, target, &Change::Tree { added, removed, previous, next });
 }
 
@@ -363,9 +364,11 @@ pub fn queue_attribute_record(
     namespace: Option<&str>,
     old: Option<&str>,
 ) {
+    cx.world.tree_changes.update(|count| count + 1);
     queue(cx, target, &Change::Attribute { name, namespace, old });
 }
 
 pub fn queue_data_record(cx: &mut Cx, target: NodeId, old: &str) {
+    cx.world.tree_changes.update(|count| count + 1);
     queue(cx, target, &Change::Data { old });
 }
