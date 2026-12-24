@@ -308,7 +308,7 @@ mod tests {
         let is =
             |from: &str, to: &str| assert_eq!(value_text("clip-path", from).as_deref(), Some(to), "{from}");
         is("border-box circle(closest-side at top)", "circle(at center top)");
-        is("ellipse(3%) margin-box", "ellipse(3%) margin-box");
+        is("ellipse(3% 4px) margin-box", "ellipse(3% 4px) margin-box");
         is("inset(0 1px 0 1px round 0 1px / 2px)", "inset(0px 1px round 0px 1px / 2px)");
         is("rect(0 100% auto 4em round 0)", "rect(0px 100% auto 4em)");
         is("polygon(nonzero round 0, 0 0, 1px 1px)", "polygon(0px 0px, 1px 1px)");
@@ -321,9 +321,13 @@ mod tests {
             "shape(from center, curve by 1px 2px with 3px 4px from start / 5px 6px from end, close)",
             "shape(from center center, curve by 1px 2px with 3px 4px / 5px 6px from end, close)",
         );
-        for wrong in
-            ["shape(from 0 0)", "path('')", "polygon(round 1%, 0 0)", "polygon(round 1px nonzero, 0 0)"]
-        {
+        for wrong in [
+            "ellipse(3%)",
+            "shape(from 0 0)",
+            "path('')",
+            "polygon(round 1%, 0 0)",
+            "polygon(round 1px nonzero, 0 0)",
+        ] {
             assert_eq!(value_text("clip-path", wrong), None, "{wrong}");
         }
     }
