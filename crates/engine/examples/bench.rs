@@ -140,6 +140,60 @@ fn moves(first: &Page, pixels: &mut [u8]) {
     }
 }
 
+/// Whose text changes with each letter, on a page with many rows.
+const LETTERS: [(&str, &str); 4] = [
+    ("nothing", ""),
+    ("a placeholder", "field.placeholder = 'a'.repeat(i % 30)"),
+    ("a value", "field.value = 'a'.repeat(i % 30)"),
+    ("text in a box of fixed size", "fixed.firstChild.data = 'a'.repeat(1 + i % 30)"),
+];
+
+/// Times the stages of frames in which one text changes. "all" has the script,
+/// and what no stage counts.
+fn letters(first: &Page, pixels: &mut [u8]) {
+    println!(
+        "\n{:<28} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "letters, 5000 rows, ms", "script", "style", "layout", "list", "draw", "all"
+    );
+    let (width, height) = SIZE;
+    let mut html = String::from(
+        "<!doctype html><input id=field style='width: 300px'><div id=fixed style='width: 300px; height: 20px; overflow: hidden'>a</div><table>",
+    );
+    for i in 0..5000 {
+        let _ = write!(html, "<tr><td>{i}<td><a href=x>name {i}</a><td>some words for row {i}");
+    }
+    html += "</table><script></script>";
+    for (name, change) in LETTERS {
+        let mut page = first.sibling();
+        page.load_html(&html, None);
+        page.wait();
+        page.evaluate("globalThis.i = 0").expect("a script");
+        let mut rasterizer = page.rasterizer();
+        let mut old = page.scene(1.0);
+        rasterizer.draw(&old, pixels, width, height, 1.0);
+        let (mut draw, mut all) = (Duration::ZERO, Duration::ZERO);
+        for frame in 0..RUNS + 5 {
+            if frame == 5 {
+                timing::take();
+                (draw, all) = (Duration::ZERO, Duration::ZERO);
+            }
+            let begin = Instant::now();
+            page.evaluate(&format!("i++; {change}; 0")).expect("the script runs");
+            let scene = page.scene(1.0);
+            let start = Instant::now();
+            rasterizer.redraw(&old, &scene, pixels, width, height, 1.0);
+            draw += start.elapsed();
+            all += begin.elapsed();
+            old = scene;
+        }
+        let [script, style, layout, list, _] = timing::take().spent;
+        let times =
+            [script, style, layout, list, draw, all].map(|all| all.as_secs_f64() * 1000.0 / RUNS as f64);
+        let times: String = times.iter().map(|time| format!(" {time:>9.3}")).collect();
+        println!("{name:<28}{times}");
+    }
+}
+
 /// Moves the mouse down a page and draws it whenever that changes something.
 fn hover(page: &mut Page, pixels: &mut [u8]) {
     let mut at = 0;
@@ -165,6 +219,9 @@ fn main() {
     println!("{:<28} {:?}", "find system fonts", start.elapsed());
 
     let mut pixels = vec![0; (SIZE.0 * SIZE.1 * 4) as usize];
+    if std::env::args().any(|arg| arg == "letters") {
+        return letters(&first, &mut pixels);
+    }
     for sections in [20, 1000] {
         let html = article(sections);
         println!("\n{sections} sections, {} KB", html.len() / 1024);
