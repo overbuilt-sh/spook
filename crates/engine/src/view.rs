@@ -239,6 +239,7 @@ impl View {
     ) -> Self {
         let Setup { tabs, fonts, session, storage, signal, viewport, scale, encoding } = setup;
         let (sender, answers) = channel();
+        let parsed = session.sheets.clone();
         let given = session.pictures.clone();
         network.set_document(url.clone());
         Self {
@@ -253,7 +254,7 @@ impl View {
             session,
             storage,
             tabs,
-            sheets: RefCell::new(Sheets::new(sheets, encoding, network.clone(), signal.clone())),
+            sheets: RefCell::new(Sheets::new(sheets, encoding, network.clone(), signal.clone(), parsed)),
             sheets_changed: Cell::new(false),
             sheets_seen: Cell::new(0),
             is_parsing: Cell::new(false),

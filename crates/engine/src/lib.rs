@@ -35,6 +35,7 @@ mod lookahead;
 mod network;
 mod page;
 mod paint;
+mod parsed;
 mod prefetch;
 mod profile;
 mod scroll;

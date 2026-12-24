@@ -2,10 +2,9 @@
 
 use crate::loader::resolve;
 use crate::network::{Network, Signal};
+use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
-use spook_css::{
-    Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet, parse_stylesheet_at,
-};
+use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
@@ -22,7 +21,7 @@ use std::thread;
 const MAX_STYLESHEETS: isize = 64;
 const MAX_IMPORT_DEPTH: usize = 8;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct StyleText {
     pub css: String,
     /// What addresses in there are relative to.
@@ -274,13 +273,20 @@ pub struct Sheets {
     adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
     loading: Loading,
     signal: Arc<Signal>,
+    parsed: Rc<ParsedSheets>,
     engine: Option<Rc<StyleEngine>>,
     /// Counts changes to what applies.
     pub generation: u64,
 }
 
 impl Sheets {
-    pub fn new(loaded: Vec<LoadedSheet>, encoding: Encoding, network: Network, signal: Arc<Signal>) -> Self {
+    pub fn new(
+        loaded: Vec<LoadedSheet>,
+        encoding: Encoding,
+        network: Network,
+        signal: Arc<Signal>,
+        parsed: Rc<ParsedSheets>,
+    ) -> Self {
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
@@ -288,7 +294,7 @@ impl Sheets {
                 around,
                 shadow,
                 source,
-                state: ready(loaded, &network),
+                state: ready(loaded, &network, &parsed),
                 script: None,
             })
             .collect();
@@ -298,6 +304,7 @@ impl Sheets {
             adopted: Vec::new(),
             loading: Loading { network, encoding, budget },
             signal,
+            parsed,
             engine: None,
             generation: 0,
         }
@@ -343,14 +350,14 @@ impl Sheets {
             });
             if let Some(loaded) = known {
                 changed = true;
-                let state = ready(Some(loaded), &self.loading.network);
+                let state = ready(Some(loaded), &self.loading.network, &self.parsed);
                 self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
             let state = if is_quick {
                 changed = true;
-                ready(source.clone().load(&self.loading), &self.loading.network)
+                ready(source.clone().load(&self.loading), &self.loading.network, &self.parsed)
             } else {
                 let (sender, result) = channel();
                 let (source, loading, signal) = (source.clone(), self.loading.clone(), self.signal.clone());
@@ -383,7 +390,7 @@ impl Sheets {
         for sheet in &mut self.sheets {
             if let State::Loading(result) = &sheet.state {
                 sheet.state = match result.try_recv() {
-                    Ok(loaded) => ready(loaded, &self.loading.network),
+                    Ok(loaded) => ready(loaded, &self.loading.network, &self.parsed),
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
@@ -502,20 +509,9 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
     document.host(root).map(|_| root)
 }
 
-fn ready(loaded: Option<Loaded>, network: &Network) -> State {
+fn ready(loaded: Option<Loaded>, network: &Network, parsed: &ParsedSheets) -> State {
     let Some(Loaded { texts, main }) = loaded else { return State::Failed };
-    let parse = |style: &StyleText| {
-        let absolute = |address: &str| {
-            let base = style.base.as_ref()?;
-            let address = base.join(address).ok()?.to_string();
-            if let Some(policy) = style.referrer_policy {
-                network.mentioned(&address, base, policy);
-            }
-            Some(address)
-        };
-        parse_stylesheet_at(&style.css, &absolute)
-    };
-    State::Ready(texts.iter().map(parse).collect(), main)
+    State::Ready(texts.iter().map(|text| parsed.parse(text, network)).collect(), main)
 }
 
 /// What a style sheet says about its own encoding:

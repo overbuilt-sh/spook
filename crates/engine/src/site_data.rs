@@ -43,6 +43,7 @@ impl Session {
 
     /// Removes what a site stored, and what others stored inside of it.
     pub fn remove_site_data(&self, name: &str) {
+        self.sheets.clear();
         self.client.cookies.remove(|cookie| {
             let around = cookie.partition.as_deref().and_then(|partition| partition.split(' ').next());
             registrable(&cookie.domain) == name || around.and_then(site).is_some_and(|site| site == name)

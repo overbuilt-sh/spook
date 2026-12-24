@@ -27,5 +27,8 @@ nothing of sites.
   cache remember theirs, so neither leads pages from the internet further in.
 - The cache is separate in the same way as connections, on disk only with a profile, and readable only by the user.
 - Documents are read twice at the same time: ahead, to ask for what they need, and by the page, which waits for scripts.
+- Parsed style sheets stay in memory for the next page of the same site, which saves 0.1 s for each page of YouTube.
+  Scripts do not: syntax trees take far more memory than the text, for at most 0.3 s of parsing. Compiling functions
+  only once they are called would save more, also on the first visit.
 - A link under the mouse gets a connection. Pages are loaded ahead only where a site has speculation rules for it, and
   only from its own origin.

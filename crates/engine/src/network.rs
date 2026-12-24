@@ -1,6 +1,7 @@
 //! What background threads share with the page: loading, and waking it up.
 
 use crate::page::Waker;
+use crate::parsed::ParsedSheets;
 use crate::profile::Profile;
 use spook_bindings::{BlobLoader, Connect, Post, Region, ServiceWorkers, SessionAreas, StorageArea};
 use spook_graphics::Bitmap;
@@ -32,6 +33,7 @@ pub struct Session {
     /// What `indexedDB` and `caches` have.
     pub stores: Arc<Stores>,
     pub services: Arc<ServiceWorkers>,
+    pub sheets: Rc<ParsedSheets>,
     /// What the host lets its own pages show, by name.
     pub pictures: GivenPictures,
     /// The `sessionStorage` of every page.
