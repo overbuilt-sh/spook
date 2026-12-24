@@ -39,7 +39,7 @@ Spook is young and moving fast. It runs real React apps, and it is not ready to 
 | Suite | Passing | |
 |---|---|---|
 | [Test262](https://github.com/tc39/test262), for JavaScript | **99.9%** | 54,042 of 54,111 |
-| [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **34.2%** | 25,101 of 73,471 |
+| [Web Platform Tests](https://github.com/web-platform-tests/wpt), for everything else | **51.0%** | 37,533 of 73,600 |
 
 From our own runners on 23 and 24 December 2026. They are not directly comparable with [wpt.fyi](https://wpt.fyi);
 [here is why](docs/decisions/0003-conformance.md), and here are the [results by area](tests/wpt/summary.md).
