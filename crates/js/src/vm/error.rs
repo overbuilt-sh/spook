@@ -1,6 +1,6 @@
 use super::Vm;
 use crate::heap::{Flags, Kind, ObjectId};
-use crate::string::JsString;
+use crate::string::{JsString, StringBuilder};
 use crate::value::Value;
 
 /// Why JavaScript code stopped without a result.
@@ -34,6 +34,17 @@ pub enum ErrorKind {
 
 /// Stack frames listed in an error's `stack`.
 const STACK_FRAMES: usize = 16;
+
+/// A trace below its title.
+pub(crate) fn with_title(title: &JsString, trace: &str) -> JsString {
+    let mut out = StringBuilder::new();
+    out.push(title);
+    if !trace.is_empty() {
+        out.push_str("\n");
+        out.push_str(trace);
+    }
+    out.finish()
+}
 
 impl Vm {
     pub(crate) fn error_prototype(&self, kind: ErrorKind) -> ObjectId {
@@ -87,9 +98,9 @@ impl Vm {
     }
 
     /// Records where this was called in a hidden `stack` property.
-    pub(crate) fn add_stack(&mut self, error: ObjectId) {
-        let text = self.stack_trace();
-        let value = self.heap.new_string(JsString::from(text.as_str()));
+    pub(crate) fn add_stack(&mut self, error: ObjectId, title: &JsString) {
+        let text = with_title(title, &self.stack_trace());
+        let value = self.heap.new_string(text);
         self.heap.put(error, self.names.stack, value.into(), Flags::HIDDEN);
     }
 
@@ -152,7 +163,11 @@ impl Vm {
         let (name, message) = (text(self, names.name), text(self, names.message));
         let stack = match &self.heap[id].kind {
             Kind::Error(trace) if self.heap.own_value(id, names.stack).is_none() => Some(trace.to_string()),
-            _ => text(self, names.stack),
+            // It starts with the name and message.
+            _ => text(self, names.stack).map(|stack| match stack.find("    at ") {
+                Some(start) => stack[start..].to_owned(),
+                None => stack,
+            }),
         };
         if message.is_none() && stack.is_none() {
             return self.describe(value);

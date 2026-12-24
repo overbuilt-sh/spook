@@ -252,6 +252,14 @@ fn errors_and_globals() {
             "function a() { b() } function b() { throw new Error('x') } try { a() } catch (e) { e.stack.split('\\n').length >= 3 && /at b .*test.js:1:\\d+/.test(e.stack) }",
             "true",
         ),
+        // The first line says what happened.
+        ("new TypeError('m').stack.split('\\n')[0]", "TypeError: m"),
+        (
+            "class X extends Error { constructor() { super('m'); this.name = 'X' } } new X().stack.split('\\n')[0]",
+            "X: m",
+        ),
+        ("{ const o = { message: 'q' }; Error.captureStackTrace(o); o.stack.split('\\n')[0] }", "Error: q"),
+        ("{ const e = new Error(''); e.message = Symbol(); e.stack.split('\\n')[0] }", "Error"),
         ("[encodeURIComponent('a b&ü'), decodeURI('%41%2F'), escape('ü')]", "a%20b%26%C3%BC,A%2F,%FC"),
         ("decodeURIComponent('%')", "throws URIError: URI malformed"),
         ("[isNaN('x'), isFinite('1'), globalThis === this]", "true,true,true"),
