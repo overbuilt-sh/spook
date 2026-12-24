@@ -65,6 +65,10 @@ const PAUSE: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(100);
 /// How long scripts wait until what the user did shows.
 const ANSWER: Duration = Duration::from_millis(16);
+/// How long a tab is hidden until what can be made again quickly is given back,
+/// and until all of that is. Going to and fro between tabs costs nothing.
+const HIDDEN: Duration = Duration::from_secs(30);
+const LONG_HIDDEN: Duration = Duration::from_secs(10 * 60);
 /// Pages with deep trees need more than threads usually get.
 const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
@@ -564,6 +568,9 @@ struct Tab {
     is_news: bool,
     hears: Option<Instant>,
     heard: Option<Vec<Around>>,
+    /// Since when nobody can see it, and when to give memory back next.
+    hidden: Option<Instant>,
+    drops: Option<Instant>,
 }
 
 struct Pane {
@@ -608,7 +615,20 @@ impl Tab {
             is_news: true,
             hears: None,
             heard: None,
+            hidden: None,
+            drops: None,
         }
+    }
+
+    /// Notes when to give memory back, as the page may have made more of it.
+    fn drops_later(&mut self, is_shown: bool) {
+        if is_shown {
+            (self.hidden, self.drops) = (None, None);
+            return;
+        }
+        let now = Instant::now();
+        self.hidden.get_or_insert(now);
+        self.drops = Some(self.drops.map_or(now + HIDDEN, |drops| drops.min(now + HIDDEN)));
     }
 }
 
@@ -689,6 +709,9 @@ impl Host {
             self.tell_readers();
             later.into_iter().for_each(|news| self.send(news));
             self.draw(false);
+            if self.answer.is_none() {
+                self.drop_hidden();
+            }
             if std::mem::take(&mut self.has_news) {
                 (self.wake)();
             }
@@ -1196,7 +1219,21 @@ impl Host {
         let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
         for (id, tab) in &mut self.tabs {
             tab.page.set_hidden(!shown.contains(id));
+            tab.drops_later(shown.contains(id));
         }
+    }
+
+    /// Gives back what hidden pages do not need. It is made again once they are
+    /// shown, or when scripts ask where something is.
+    fn drop_hidden(&mut self) {
+        let now = Instant::now();
+        // The others can have their turn in the next round.
+        let Some(tab) = self.tabs.values_mut().find(|tab| tab.drops.is_some_and(|due| due <= now)) else {
+            return;
+        };
+        let long = tab.hidden.map(|since| since + LONG_HIDDEN).filter(|long| *long > now);
+        tab.page.drop_unseen(long.is_some());
+        tab.drops = long;
     }
 
     /// Gives a page the size of the pane that it is in.
@@ -1269,7 +1306,8 @@ impl Host {
         let hears =
             self.panes.values().filter_map(|pane| self.tabs.get(&pane.tab?).filter(|tab| tab.is_news)?.hears);
         let looks = self.panes.values().flat_map(|pane| [pane.due, pane.look]).flatten();
-        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).min()
+        let drops = self.tabs.values().filter_map(|tab| tab.drops);
+        turns.chain(looks).chain(hears.filter(|_| self.is_heard)).chain(drops).min()
     }
 
     fn give_turns(&mut self) {
@@ -1294,8 +1332,10 @@ impl Host {
         let touched: Vec<TabId> =
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for id in touched {
+            let is_shown = self.is_shown(id);
             let state = self.with(id, |tab| {
                 (tab.is_touched, tab.is_news) = (false, true);
+                tab.drops_later(is_shown);
                 state(&mut tab.page, tab.followed, tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {

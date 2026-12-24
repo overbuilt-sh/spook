@@ -81,6 +81,7 @@ impl Place {
     /// Returns when something has to be let go again.
     pub fn put(&self, shown: Shown) -> Option<Instant> {
         shown.view.drop_boxes();
+        shown.view.forget_pixels(true);
         let (bytes, since) = (shown.bytes(), Instant::now());
         self.shelf.all.borrow_mut().push(Kept { tab: self.tab, shown, bytes, since });
         self.shelf.tidy(since)

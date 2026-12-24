@@ -1553,6 +1553,13 @@ impl Page {
         self.shown.view.drop_boxes();
     }
 
+    /// Gives back all that can be made again while nobody sees the page. The
+    /// pictures as they were drawn last can stay, so that it shows sooner.
+    pub fn drop_unseen(&mut self, keeps_drawn: bool) {
+        self.drop_boxes();
+        self.shown.view.forget_pixels(keeps_drawn);
+    }
+
     /// The visible part of the page as it is now, for drawing it elsewhere with
     /// a [`Self::rasterizer`]. Counts as drawing it.
     pub fn scene(&mut self, scale: f32) -> Scene {

@@ -1031,6 +1031,13 @@ impl View {
         offsets.iter().filter(|(_, to)| **to != [0.0; 2]).map(|(node, to)| (*node, *to)).collect()
     }
 
+    /// Lets go of the pixels of all pictures, here and in documents inside, see
+    /// [`Images::forget_pixels`].
+    pub fn forget_pixels(&self, keeps_drawn: bool) {
+        self.images.borrow().forget_pixels(keeps_drawn);
+        self.children().iter().for_each(|child| child.forget_pixels(keeps_drawn));
+    }
+
     /// How much memory the pictures take, here and in documents inside.
     pub fn picture_bytes(&self) -> usize {
         let inside: usize = self.children().iter().map(|child| child.picture_bytes()).sum();

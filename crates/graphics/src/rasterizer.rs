@@ -324,7 +324,7 @@ impl Rasterizer {
                         let scale = (width / bitmap.width()).max(height / bitmap.height());
                         match place.whole_size().and_then(|size| bitmap.scaled(size, self.frame)) {
                             Some(picture) => place.fill(canvas, &picture),
-                            None => place.fill(canvas, bitmap.level(scale)),
+                            None => place.fill(canvas, &bitmap.level(scale)),
                         }
                     }
                 }
@@ -771,7 +771,7 @@ impl Rasterizer {
                 if let Some(place) = Placement::new(canvas, rect, &Tiling::once(rect)) {
                     let [width, height] = place.size;
                     let scale = (width / bitmap.width()).max(height / bitmap.height());
-                    place.fill(canvas, bitmap.level(scale));
+                    place.fill(canvas, &bitmap.level(scale));
                 }
             }
         }

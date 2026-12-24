@@ -115,3 +115,36 @@ fn tabs_share_a_limit_for_kept_pages() {
     assert_eq!(first.title(), "1");
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn hidden_pages_look_the_same_when_they_are_shown_again() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";
+    let mut page = Page::new(100.0, 80.0);
+    let text = format!(
+        "<style>* {{ margin: 0 }} img {{ display: block; width: 100px }} #box {{ height: 60px; overflow: auto }}</style>
+        <img src='{png}'><div id=box><p style='height: 300px'>words</div><iframe srcdoc='<img src={png}>'></iframe>
+        <p id=last style='height: 900px'>"
+    );
+    page.load_html(&text, None);
+    page.wait();
+    let draw = |page: &mut Page| {
+        let mut pixels = vec![0; 100 * 80 * 4];
+        page.render(&mut pixels, 100, 80, 1.0);
+        pixels
+    };
+    page.evaluate("box.scrollTop = 20").unwrap();
+    page.scroll_to(30.0);
+    let before = draw(&mut page);
+    let places = "[last.getBoundingClientRect().top, box.scrollTop, scrollY].join()";
+    let place = page.evaluate(places).unwrap();
+    for keeps_drawn in [true, false] {
+        page.set_hidden(true);
+        page.drop_unseen(keeps_drawn);
+        // Scripts of hidden pages get right answers.
+        assert_eq!(page.evaluate(places).unwrap(), place);
+        page.drop_unseen(keeps_drawn);
+        page.set_hidden(false);
+        assert!(draw(&mut page) == before);
+        assert_eq!(page.evaluate(places).unwrap(), place);
+    }
+}

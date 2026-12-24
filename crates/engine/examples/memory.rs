@@ -7,8 +7,8 @@
 //!
 //! Steps: `again=count` closes the page and opens it in a new tab, `reload=count`
 //! does that in the same tab, `visit=count` goes to the addresses in turn,
-//! `back=count` goes back and forward again, `tabs=count` opens that many and
-//! closes them, `idle=seconds` lets the page run, `run=script`, `close`, and
+//! `back=count` goes back and forward again, `tabs=count` opens that many, hides
+//! and shows them, and closes them, `idle=seconds` lets the page run, `run=script`, `close`, and
 //! `stop`, which ends the process with everything still there, for tools that
 //! list what a program did not free.
 //!
@@ -72,8 +72,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
             "tabs" => {
-                let all: Vec<Page> = (0..count).map(|at| tabs.open(at)).collect();
+                let mut all: Vec<Page> = (0..count).map(|at| tabs.open(at)).collect();
                 tabs.tell("all tabs", "");
+                for (name, keeps_drawn) in [("hidden", true), ("hidden for long", false)] {
+                    all.iter_mut().for_each(|page| page.drop_unseen(keeps_drawn));
+                    tabs.tell(name, "");
+                    let time_of = |page: &mut Page| {
+                        let start = Instant::now();
+                        draw(page);
+                        start.elapsed().as_secs_f64() * 1000.0
+                    };
+                    let times: Vec<f64> = all.iter_mut().map(time_of).collect();
+                    let list: Vec<String> = times.iter().map(|time| format!("{time:.0}")).collect();
+                    tabs.tell("shown again after", &format!("{} ms", list.join(" ")));
+                }
                 drop(all);
                 tabs.tell("closed them", "");
             }
