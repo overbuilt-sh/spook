@@ -4,6 +4,7 @@
 pub mod close_watcher;
 pub mod command;
 pub mod dialog;
+pub mod fullscreen;
 pub mod popover;
 
 use crate::dom::events;
