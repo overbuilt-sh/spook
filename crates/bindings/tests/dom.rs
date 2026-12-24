@@ -267,6 +267,29 @@ fn custom_elements_and_shadow_trees_work() {
 }
 
 #[test]
+fn slots_hear_about_their_content() {
+    let mut page = page("<div id=h><i>a</i><b slot=x>b</b></div>");
+    let mut told = |script: &str| {
+        page.run(&format!("log = []; {script}"));
+        page.eval("log.sort().join(' ')")
+    };
+    // The content was there before the slots.
+    let start = "var log, root = h.attachShadow({ mode: 'open' });
+        root.addEventListener('slotchange', e => log.push(e.target.id + e.target.assignedNodes().length));
+        root.innerHTML = '<p><slot id=s></slot></p><slot id=x name=x></slot><slot id=y name=y>-</slot>'; log = []";
+    assert_eq!(told(start), "s1 x1");
+    assert_eq!(told("h.append('text')"), "s2");
+    assert_eq!(told("h.append(document.createComment(''))"), "");
+    assert_eq!(told("h.firstChild.slot = 'y'"), "s1 y1");
+    assert_eq!(told("root.querySelector('#x').name = 'none'"), "x0");
+    assert_eq!(told("root.querySelector('#x').name = 'x'"), "x1");
+    // One in front takes the content, and gives it back.
+    assert_eq!(told("n = document.createElement('slot'); n.id = 'n'; root.prepend(n)"), "n1 s0");
+    assert_eq!(told("n.remove()"), "s1");
+    assert_eq!(told("h.lastElementChild.remove(); root.querySelector('#x').append('own')"), "x0");
+}
+
+#[test]
 fn forms_have_values() {
     check(
         "<form id=f><input name=t value=a><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>

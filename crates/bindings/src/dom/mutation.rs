@@ -138,6 +138,10 @@ pub fn insert(cx: &mut Cx, parent: NodeId, node: NodeId, before: Option<NodeId>,
         observer::queue_tree_record(cx, parent, &nodes, &[], previous, before);
     }
     crate::html::children_changed(cx, parent);
+    super::shadow::children_moved(cx, parent, &nodes);
+    for child in &nodes {
+        super::shadow::slots_moved(cx, *child);
+    }
     let connected = cx.world.document.borrow().is_connected(parent);
     loads::offers_moved(cx, parent, &nodes, None);
     if connected {
@@ -199,6 +203,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     if was_connected {
         crate::html::removing(cx, node);
     }
+    super::shadow::slots_moved(cx, node);
     cx.world.document.borrow_mut().detach(node);
     for id in &removed {
         crate::html::custom_elements::disconnected(cx, *id);
@@ -209,6 +214,7 @@ pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
         observer::queue_tree_record(cx, parent, &[], &[node], previous, next);
     }
     crate::html::children_changed(cx, parent);
+    super::shadow::children_moved(cx, parent, &[node]);
     loads::offers_moved(cx, parent, &[node], next);
 }
 
