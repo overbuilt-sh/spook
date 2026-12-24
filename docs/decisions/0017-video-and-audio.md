@@ -134,7 +134,9 @@ allocated.
 2. Media Source Extensions for WebM, with throwing away from the start. Done, except in workers. Then YouTube.
 3. MP4 with VP9 and Opus, and on macOS with H.264 and AAC. Done.
 4. Simple controls, painted with the element: `deck.rs` in the engine. Done.
-5. AV1 in MP4, then loading long files in parts, MP3, Ogg, FLAC and WAV.
+5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
+   with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
+6. Loading long files in parts, MP3, Ogg, FLAC and WAV.
 6. Sound and muting for tabs, media keys, full screen.
 
 Web Audio is built next to this and uses the same way to the sound card.

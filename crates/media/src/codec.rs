@@ -6,6 +6,7 @@ use crate::mpeg::{Splitter, aac};
 #[cfg(target_os = "macos")]
 use crate::system::{Film, Lost, Voice};
 use crate::{Broken, Codec, Colors, Look, Picture, Plane, Track, Use};
+use av1oxide::ChromaFormat;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
 use lewton::header::{IdentHeader, SetupHeader, read_header_ident, read_header_setup};
 use lewton::samples::InterleavedSamples;
@@ -36,6 +37,7 @@ pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
     match track.codec {
         Codec::Vp8 => Ok(Box::new(Vp8 { decoder: Default::default(), look })),
         Codec::Vp9 => Ok(Box::new(Vp9 { look, ..Vp9::default() })),
+        Codec::Av1 => Ok(Box::new(Av1::new(look)?)),
         #[cfg(target_os = "macos")]
         Codec::H264 => Ok(Box::new(H264::new(&track.private)?)),
         _ => Err(Broken("no decoder knows these pictures")),
@@ -50,6 +52,77 @@ pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
         #[cfg(target_os = "macos")]
         Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
         _ => Err(Broken("no decoder knows this sound")),
+    }
+}
+
+struct Av1 {
+    decoder: av1oxide::Decoder,
+    look: Look,
+}
+
+impl Av1 {
+    fn new(look: Look) -> Result<Self, Broken> {
+        let config = av1oxide::Config {
+            n_threads: std::thread::available_parallelism().map_or(1, |count| count.get().min(4)),
+            // Each frame is done before the next one comes.
+            max_frame_delay: 1,
+            frame_size_limit: MAX_PIXELS as u64,
+            allocation_limit: Some(512 << 20),
+            ..av1oxide::Config::default()
+        };
+        let decoder = av1oxide::Decoder::new(config).map_err(|_| Broken("AV1 cannot be decoded here"))?;
+        Ok(Self { decoder, look })
+    }
+}
+
+impl Pictures for Av1 {
+    fn decode(&mut self, data: &[u8]) -> Result<Vec<Arc<Picture>>, Broken> {
+        const WRONG: Broken = Broken("a frame of AV1 is broken");
+        self.decoder.send_packet(&av1oxide::Packet::new(data)).map_err(|_| WRONG)?;
+        let mut pictures = Vec::new();
+        while let Some(frame) = self.decoder.receive_frame().map_err(|_| WRONG)? {
+            let (width, height) = (frame.width(), frame.height());
+            let start = self.decoder.sequence_header().ok_or(WRONG)?;
+            let colors = match start.mtrx {
+                0 => Colors::Rgb,
+                1 => Colors::Bt709,
+                9 | 10 => Colors::Bt2020,
+                // Not told.
+                2 if height >= 720 => Colors::Bt709,
+                _ => Colors::Bt601,
+            };
+            let is_full = start.color_range != 0;
+            let halved = match frame.chroma_format() {
+                ChromaFormat::C444 => [false; 2],
+                ChromaFormat::C422 => [true, false],
+                ChromaFormat::C420 | ChromaFormat::Monochrome => [true; 2],
+            };
+            let shift = frame.bit_depth().bits() - 8;
+            let mut planes = frame.planes().iter().map(|plane| {
+                let rows = (0..plane.height()).filter_map(|y| plane.row(y));
+                let mut data = Vec::with_capacity(plane.width() * plane.height());
+                for row in rows {
+                    match shift {
+                        0 => data.extend_from_slice(row),
+                        _ => data.extend(
+                            row.as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|two| (u16::from_le_bytes(*two) >> shift) as u8),
+                        ),
+                    }
+                }
+                Plane { data, stride: plane.width() }
+            });
+            // Pictures without colors have gray in place of them.
+            let gray = || {
+                let stride = width.div_ceil(2);
+                Plane { data: vec![128; stride * height.div_ceil(2)], stride }
+            };
+            let planes = std::array::from_fn(|_| planes.next().unwrap_or_else(gray));
+            pictures.push(cropped(Picture { width, height, planes, halved, colors, is_full }, &self.look));
+        }
+        Ok(pictures)
     }
 }
 

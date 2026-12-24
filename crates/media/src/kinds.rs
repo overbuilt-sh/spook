@@ -35,7 +35,9 @@ pub fn can_play(kind: &str) -> Answer {
             matches!(codec, "opus" | "Opus")
                 || HAS_SYSTEM && is_aac(codec)
                 || has_pictures
-                    && (is_vp9(codec).unwrap_or(false) || HAS_SYSTEM && is_h264(codec).unwrap_or(false))
+                    && (is_vp9(codec).unwrap_or(false)
+                        || is_av1(codec).unwrap_or(false)
+                        || HAS_SYSTEM && is_h264(codec).unwrap_or(false))
         }
         false => is_sound(codec) || has_pictures && is_film(codec),
     };
@@ -45,12 +47,24 @@ pub fn can_play(kind: &str) -> Answer {
     }
 }
 
+/// Whether scripts can load a film of some type piece by piece. They choose
+/// between several types, and mostly take AV1 where they can. It needs more
+/// work than the others and loses many more pictures, so it is not offered.
+pub fn can_append(kind: &str) -> Answer {
+    match kind.to_ascii_lowercase().contains("av01") {
+        true => Answer::No,
+        false => can_play(kind),
+    }
+}
+
 fn is_sound(codec: &str) -> bool {
     matches!(codec, "opus" | "vorbis")
 }
 
 fn is_film(codec: &str) -> bool {
-    matches!(codec, "vp8" | "vp8.0" | "vp9" | "vp9.0") || is_vp9(codec).unwrap_or(false)
+    matches!(codec, "vp8" | "vp8.0" | "vp9" | "vp9.0")
+        || is_vp9(codec).unwrap_or(false)
+        || is_av1(codec).unwrap_or(false)
 }
 
 /// The simple form, and both that make more of less: <https://www.rfc-editor.org/rfc/rfc6381#section-3.3>
@@ -82,9 +96,29 @@ fn is_vp9(codec: &str) -> Option<bool> {
     Some(profile <= 1 && depth == 8 && is_known_level && rest?.len() <= 5)
 }
 
+/// <https://aomediacodec.github.io/av1-isobmff/#codecsparam>
+fn is_av1(codec: &str) -> Option<bool> {
+    let mut parts = codec.strip_prefix("av01.")?.split('.');
+    let (profile, level, depth) = (parts.next()?, parts.next()?, parts.next()?);
+    let level = level.strip_suffix(['M', 'H']).filter(|level| level.len() == 2)?.parse::<u8>().ok()?;
+    // Level 13 is 5.1. More bits are for brighter pictures than we can show.
+    Some(profile == "0" && level <= 13 && depth == "08" && parts.count() <= 6)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_are_not_offered_av1() {
+        for kind in ["video/webm; codecs=\"av01.0.08M.08\"", "video/mp4; codecs=\"opus, av01.0.08M.08\""] {
+            assert_eq!((can_play(kind), can_append(kind)), (Answer::Probably, Answer::No), "{kind}");
+        }
+        for kind in ["video/webm; codecs=\"vp9, opus\"", "video/webm", "video/mp4; codecs=\"vp09.00.41.08\""]
+        {
+            assert_eq!(can_append(kind), can_play(kind), "{kind}");
+        }
+    }
 
     #[test]
     fn only_what_plays_is_promised() {
@@ -96,6 +130,13 @@ mod tests {
             ("video/webm; codecs=\"vp09.00.41.08.01.01.01.01.00\"", Answer::Probably),
             ("video/webm; codecs=\"vp09.02.41.10\"", Answer::No),
             ("video/webm; codecs=\"vp09.00\"", Answer::No),
+            ("video/webm; codecs=\"av01.0.08M.08\"", Answer::Probably),
+            ("video/mp4; codecs=\"av01.0.13M.08.0.110.01.01.01.0, opus\"", Answer::Probably),
+            ("video/mp4; codecs=\"av01.0.08M.10\"", Answer::No),
+            ("video/mp4; codecs=\"av01.0.16M.08\"", Answer::No),
+            ("video/mp4; codecs=\"av01.1.08M.08\"", Answer::No),
+            ("video/mp4; codecs=\"av01\"", Answer::No),
+            ("audio/mp4; codecs=\"av01.0.08M.08\"", Answer::No),
             ("video/webm; codecs=\"\"", Answer::No),
             ("audio/webm; codecs=opus", Answer::Probably),
             ("audio/webm; codecs=vp9", Answer::No),

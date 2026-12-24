@@ -1322,11 +1322,12 @@ mod tests {
     const VP9: &[u8] = include_bytes!("../tests/flash-vp9-opus.webm");
     const VP8: &[u8] = include_bytes!("../tests/flash-vp8-vorbis.webm");
 
+    const AV1: &[u8] = include_bytes!("../tests/flash-av1-opus.mp4");
     /// The same, for the decoders of macOS.
     const H264: &[u8] = include_bytes!("../tests/flash-h264-aac.mp4");
 
     fn films() -> impl Iterator<Item = &'static [u8]> {
-        [VP9, VP8].into_iter().chain(cfg!(target_os = "macos").then_some(H264))
+        [VP9, VP8, AV1].into_iter().chain(cfg!(target_os = "macos").then_some(H264))
     }
 
     fn player(bytes: &[u8]) -> (Player, Receiver<News>) {

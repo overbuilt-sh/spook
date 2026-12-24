@@ -10,6 +10,7 @@ description = "Films and sound: reading files, decoding, and keeping time, witho
 workspace = true
 
 [dependencies]
+av1oxide.workspace = true
 fabric_opus.workspace = true
 fabric_vp8.workspace = true
 lewton.workspace = true

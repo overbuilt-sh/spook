@@ -9,7 +9,7 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, Handler, Method, Static, Stati
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
-use spook_media::{Answer, Append, Done, Nanos, Ready, can_play};
+use spook_media::{Answer, Append, Done, Nanos, Ready, can_append};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -290,7 +290,7 @@ fn add_buffer(cx: &mut Cx) -> JsResult {
     if kind.is_empty() {
         return cx.type_error("The type is empty");
     }
-    if can_play(&kind) == Answer::No {
+    if can_append(&kind) == Answer::No {
         return cx.throw("NotSupportedError", "That cannot be played");
     }
     if source.phase.get() != Phase::Open {
@@ -416,7 +416,7 @@ pub const SOURCE: Interface = interface("MediaSource")
         }),
         Static("isTypeSupported", 1, |cx| {
             let kind = cx.string(0)?;
-            Ok((can_play(&kind) == Answer::Probably).into())
+            Ok((can_append(&kind) == Answer::Probably).into())
         }),
         StaticGet("canConstructInDedicatedWorker", |_| Ok(Value::FALSE)),
         Handler("onsourceopen"),
@@ -532,7 +532,7 @@ fn change_type(cx: &mut Cx) -> JsResult {
         return cx.type_error("The type is empty");
     }
     let (feed, source) = feed(cx)?;
-    if can_play(&kind) == Answer::No {
+    if can_append(&kind) == Answer::No {
         return cx.throw("NotSupportedError", "That cannot be played");
     }
     reopen(cx, &feed, &source);
