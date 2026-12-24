@@ -1,10 +1,15 @@
 //! Lines and the items between them:
 //! <https://drafts.csswg.org/css-grid/#placement>
 
+use super::subgrid::Given;
 use spook_css::LengthPercentage;
-use spook_css::grid::{Areas, GridLine, MAX_TRACKS, Section, Template, Track};
+use spook_css::grid::{Areas, GridLine, LineNames, MAX_TRACKS, Names, Section, Template, Track};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
+
+/// Lines around a named area, in one direction.
+pub type Edges = (Rc<str>, [i32; 2]);
 
 /// The explicit part of a grid in one direction. Lines count from zero.
 pub struct Explicit {
@@ -13,7 +18,17 @@ pub struct Explicit {
     pub collapsing: Range<usize>,
     /// How many tracks there are, some of them only from named areas.
     pub count: i32,
+    /// The names that templates give to the lines, and to areas.
+    pub lines: Vec<Names>,
+    pub areas: Vec<Edges>,
     names: HashMap<String, Vec<i32>>,
+}
+
+fn edges(areas: &Areas, by_row: bool) -> impl Iterator<Item = Edges> + '_ {
+    areas.named.iter().map(move |area| {
+        let lines = if by_row { area.rows } else { area.columns };
+        (area.name.clone(), lines.map(|line| line as i32))
+    })
 }
 
 impl Explicit {
@@ -34,8 +49,31 @@ impl Explicit {
         }
         let collapsing = if collapses { start..all.tracks.len() } else { 0..0 };
         all.append(&template.after);
+        let from_areas = if by_row { areas.rows } else { areas.columns };
+        let count = all.tracks.len().max(from_areas) as i32;
+        Self {
+            tracks: all.tracks,
+            collapsing,
+            count,
+            ..Self::named_by(all.names, edges(areas, by_row).collect())
+        }
+    }
+
+    /// The tracks that a subgrid gets, with its own names added to those that
+    /// the lines have in the grid around it.
+    pub fn given(given: &Given, own: &LineNames, areas: &Areas, by_row: bool) -> Self {
+        let count = given.tracks.len();
+        let own = own.expand(count + 1);
+        let lines = given.names.iter().zip(own).map(|(names, own)| [names.as_slice(), &own].concat());
+        // Nothing is outside of the tracks that are given.
+        let inside = |(name, lines): Edges| (name, lines.map(|line| line.min(count as i32)));
+        let areas = given.areas.iter().cloned().chain(edges(areas, by_row).map(inside));
+        Self { count: count as i32, ..Self::named_by(lines.collect(), areas.collect()) }
+    }
+
+    fn named_by(lines: Vec<Names>, areas: Vec<Edges>) -> Self {
         let mut names: HashMap<String, Vec<i32>> = HashMap::new();
-        for (line, own) in all.names.iter().enumerate() {
+        for (line, own) in lines.iter().enumerate() {
             for name in own {
                 let lines = names.entry(name.to_string()).or_default();
                 if lines.last() != Some(&(line as i32)) {
@@ -43,18 +81,15 @@ impl Explicit {
                 }
             }
         }
-        for area in &areas.named {
-            let [start, end] = if by_row { area.rows } else { area.columns };
+        for (name, [start, end]) in &areas {
             for (edge, line) in [("start", start), ("end", end)] {
-                let lines = names.entry(format!("{}-{edge}", area.name)).or_default();
-                lines.push(line as i32);
+                let lines = names.entry(format!("{name}-{edge}")).or_default();
+                lines.push(*line);
                 lines.sort_unstable();
                 lines.dedup();
             }
         }
-        let from_areas = if by_row { areas.rows } else { areas.columns };
-        let count = all.tracks.len().max(from_areas) as i32;
-        Self { tracks: all.tracks, collapsing, count, names }
+        Self { tracks: Vec::new(), collapsing: 0..0, count: 0, lines, areas, names }
     }
 
     fn named(&self, name: &str) -> &[i32] {
@@ -100,25 +135,27 @@ impl Explicit {
         }
     }
 
-    /// Where an item starts, unless that is automatic, and how far it spans.
-    fn resolve(&self, [start, end]: &[GridLine; 2]) -> (Option<i32>, i32) {
+    /// Where an item starts, unless that is automatic, and how far it spans,
+    /// which is `usual` if it does not say so.
+    fn resolve(&self, [start, end]: &[GridLine; 2], usual: i32) -> (Option<i32>, i32) {
         let (first, last) = match (self.position(start, "start"), self.position(end, "end")) {
             (Some(a), Some(b)) if a == b => (a, a + 1),
             (Some(a), Some(b)) => (a.min(b), a.max(b)),
             (Some(a), None) => match end {
                 GridLine::Span(n, name) => (a, self.away(a, i32::from(*n), name.as_deref(), true)),
-                _ => (a, a + 1),
+                _ => (a, a + usual),
             },
             (None, Some(b)) => match start {
                 GridLine::Span(n, name) => (self.away(b, i32::from(*n), name.as_deref(), false), b),
-                _ => (b - 1, b),
+                _ => (b - usual, b),
             },
             (None, None) => {
                 return match (start, end) {
                     (GridLine::Span(n, None), _) | (GridLine::Auto, GridLine::Span(n, None)) => {
                         (None, i32::from(*n))
                     }
-                    _ => (None, 1),
+                    (GridLine::Span(..), _) | (_, GridLine::Span(..)) => (None, 1),
+                    _ => (None, usual),
                 };
             }
         };
@@ -208,16 +245,19 @@ pub struct Placement {
 
 /// <https://drafts.csswg.org/css-grid/#auto-placement-algo>
 ///
-/// `lines` has each item's row and column. The major axis is the one that
-/// grows: rows, unless items go by column.
+/// `items` has each item's row and column, and how many tracks it takes if they
+/// do not say. The major axis is the one that grows: rows, unless items go by
+/// column.
 pub fn place(
-    lines: &[[&[GridLine; 2]; 2]],
+    items: &[([&[GridLine; 2]; 2], [usize; 2])],
     explicit: [&Explicit; 2],
     by_column: bool,
     dense: bool,
 ) -> Placement {
-    let wanted: Vec<[(Option<i32>, i32); 2]> =
-        lines.iter().map(|[row, column]| [explicit[0].resolve(row), explicit[1].resolve(column)]).collect();
+    let wanted: Vec<[(Option<i32>, i32); 2]> = items
+        .iter()
+        .map(|(lines, usual)| [0, 1].map(|axis| explicit[axis].resolve(lines[axis], usual[axis] as i32)))
+        .collect();
     let first = |axis: usize| wanted.iter().filter_map(|w| w[axis].0).min().unwrap_or(0).min(0);
     let before = [0, 1].map(|axis| -first(axis) as usize);
     let shifted = |item: usize, axis: usize| {

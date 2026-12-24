@@ -1152,6 +1152,25 @@ fn styled_contents_of_closed_details_stay_hidden() {
 }
 
 #[test]
+fn scripts_see_the_tracks_of_grids() {
+    const PAGE: &str = "<style>div { display: grid; width: 100px; gap: 10px; grid-template-columns: [a] 1fr repeat(2, [b] 20px) [c] }
+        p { display: grid; grid-area: 1 / 2 / 3; grid-template: subgrid / repeat(auto-fill, 5px); margin: 0 }
+        </style><div id=g><p id=s><i style='height: 7px'></i></p></div>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let mut tracks = |id: &str| {
+        let script =
+            format!("(s => s.gridTemplateRows + ', ' + s.gridTemplateColumns)(getComputedStyle({id}))");
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(tracks("g"), "7px 0px, [a] 40px [b] 20px [b] 20px [c]");
+    assert_eq!(tracks("s"), "subgrid [] [] [], 5px 5px 5px 5px");
+    page.evaluate("g.style.display = 'block'").unwrap();
+    let written = "none, [a] 1fr repeat(2, [b] 20px) [c]";
+    let script = "(s => s.gridTemplateRows + ', ' + s.gridTemplateColumns)(getComputedStyle(g))";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(written));
+}
+
+#[test]
 fn elements_animate() {
     let url = serve(&[("/", HTML, "<div style='opacity: 0.5'>a</div>")]);
     let mut page = load(url);

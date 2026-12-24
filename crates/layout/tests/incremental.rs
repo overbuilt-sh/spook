@@ -17,7 +17,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// What elements can be, by class. Each run takes some of these.
-const RULES: [&str; 51] = [
+const RULES: [&str; 54] = [
+    ".a { display: grid; grid-template-columns: auto 1fr; gap: 3px } .a > * { display: grid; grid: subgrid / subgrid; grid-area: span 2 / span 2; padding: 2px }",
+    ".b, .c { display: grid; grid-template-rows: subgrid [x]; grid-row: span 3; align-items: last baseline }",
+    ".a { display: grid; grid: 30px / repeat(3, auto) } .d { display: grid; grid-template-columns: subgrid; grid-column: 1 / 4; gap: 5px }",
     ".a { float: left }",
     ".b { float: right; width: 30% }",
     ".c { clear: both }",

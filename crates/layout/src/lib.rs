@@ -34,7 +34,7 @@ mod turn;
 pub use bidi::{is_mixed, letter_levels, visual_order};
 pub use controls::{ControlText, control_text, shown_offset, value_offset};
 pub use fragment::{
-    Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines,
+    Clip, Cut, Fragment, FragmentContent, Fragments, Origin, Painted, Rect, TextLine, TextLines, UsedGrid,
 };
 pub use generated::{Part, Spoken, spoken};
 pub use inline::transform::push as push_transformed;
@@ -200,6 +200,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], sources: Sources<'a>) -> b
         stretch: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
+        passed: Default::default(),
     }
 }
 
