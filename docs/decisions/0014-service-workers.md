@@ -2,7 +2,6 @@
 
 A service worker is a script that a site leaves with the browser. It runs without a page, and answers the requests of the
 site's pages, so that they work without a network. It decides what every later visit shows, so mistakes here last.
-This says how we build it, before most of it exists.
 
 ## Parts
 
@@ -21,6 +20,10 @@ This says how we build it, before most of it exists.
 So stylesheets, pictures and fonts, which the engine loads, need no code of their own. They only have to carry the
 controller of their document, which is set where the document's other properties are.
 
+A worker is never asked for what plugins, reports or service workers load themselves. Pages that were loaded ahead of a
+click are not used if a worker would answer, as it did not see them. Everything else falls back to the network if
+no worker listens for `fetch`, and no thread is started for it.
+
 ## Workers
 
 - A service worker has a thread and a world, like [other workers](../../crates/bindings/src/workers), and a third kind of
@@ -35,10 +38,12 @@ controller of their document, which is set where the document's other properties
 ## Clients
 
 Each window and worker registers as a client when it is made, with an identifier that cannot be guessed, its address and
-its post box, and leaves when it ends. Its controller is chosen once:
+its post box, and leaves when it ends. It is announced before that, when its document or script is asked for, so the worker
+that answers can already name it: `resultingClientId` for documents, for which `clientId` is empty. A redirect to another
+origin makes a new identifier, so that nobody can follow it. Its controller is chosen once:
 
 - For a document or a worker that is loaded, by storage key and address, before the request is sent, and again after each
-  redirect. The longest scope that fits wins.
+  redirect. The longest scope that fits wins. If a redirect leads to where no scope fits, the last one stays.
 - What has no address of its own, like `about:blank` or `blob:`, has that of its creator, if the origins are the same.
 - `clients.claim()` changes it, and nothing else does.
 
@@ -50,6 +55,10 @@ its post box, and leaves when it ends. Its controller is chosen once:
 - A response keeps its type on the way. One that a page may not read is still hidden in the worker and in the page that gets it from
   there, and a request with CORS does not accept it. `crates/net` checks this, so no worker can go around it.
 - The policies of the page are checked before the worker is asked, and again for the address that the answer has.
+- A worker that passes a navigation on without a change does so in the name of whoever asked. Servers see where it came
+  from, and cookies with `SameSite` are left out as they would be without a worker. Once it changes anything, it asks for
+  itself.
+- What a hidden response says is never shown to scripts, but a worker can pass it on. Its size and errors are hidden too.
 - Scripts are checked for changes when a page is opened, at least every 24 hours past the HTTP cache. So a broken worker
   can always be replaced. Reloading with the shift key goes around it.
 - Clearing the data of a site ends its workers at once and makes them redundant, also with `Clear-Site-Data`.
@@ -59,5 +68,6 @@ its post box, and leaves when it ends. Its controller is chosen once:
 
 1. Registering, installing, activating, updating and removing; messages; clients.
 2. Fetch events for what pages load, then for navigations and workers.
-3. Storage across restarts, navigation preload, static routes.
+3. Navigation preload, which asks the server for a page while its worker starts. Then storage across restarts and static
+   routes.
 4. `CookieStoreManager`. Push messages and notifications need decisions of their own.

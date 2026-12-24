@@ -1,7 +1,7 @@
 //! What pages have: `navigator.serviceWorker`, registrations and workers.
 
 use super::lifecycle::{Failure, News, Snapshot, State as Stage, Task, ViaCache, WorkerInfo};
-use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source};
+use super::{ClientKind, Reach, Reserved, ServiceWorkers, Setting, Settled, Source, preload};
 use crate::dom::events;
 use crate::fetch::body;
 use crate::html::messaging::{self, Message};
@@ -57,7 +57,8 @@ struct Worker {
 
 impl State for Worker {}
 
-struct Registration {
+pub struct Registration {
+    pub id: u64,
     /// Of what it knows.
     version: Cell<u64>,
     scope: Url,
@@ -246,6 +247,7 @@ pub fn registration(cx: &mut Cx, snapshot: Snapshot) -> JsResult {
     }
     let Snapshot { id, version, scope, via_cache, workers } = snapshot;
     let state = Registration {
+        id,
         version: Cell::new(version),
         scope,
         via_cache: Cell::new(via_cache),
@@ -306,7 +308,7 @@ fn container(cx: &mut Cx) -> JsResult {
 
 /// `navigator.serviceWorker`
 pub const NAVIGATOR: Member = Secure(&Get("serviceWorker", |cx| {
-    if cx.window().storage_key().is_none() {
+    if !cx.world.is_worker() && cx.window().storage_key().is_none() {
         return cx.throw("SecurityError", "Service workers need an origin");
     }
     cx.cached("serviceWorker", container)
@@ -318,7 +320,7 @@ fn is_gone(cx: &Cx) -> bool {
 }
 
 /// The storage key and all service workers, or why there are none here.
-fn all(cx: &mut Cx) -> JsResult<(String, Arc<ServiceWorkers>)> {
+pub fn all(cx: &mut Cx) -> JsResult<(String, Arc<ServiceWorkers>)> {
     let window = cx.window();
     if is_gone(cx) {
         return cx.throw("InvalidStateError", "The window is closed");
@@ -520,6 +522,7 @@ pub const REGISTRATION: Interface =
             let scope = cx.state::<Registration>()?.scope.clone();
             schedule(cx, scope, Task::Unregister)
         }),
+        Get("navigationPreload", |cx| cx.cached("navigationPreload", preload::manager)),
         Handler("onupdatefound"),
     ]);
 

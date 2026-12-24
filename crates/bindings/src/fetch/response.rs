@@ -125,7 +125,10 @@ pub fn arriving(cx: &mut Cx, response: Response, method: &str, body: Rc<Arriving
 fn object_with(cx: &mut Cx, answer: Answer, body: Rc<Body>) -> JsResult {
     let kind = KINDS.into_iter().find(|kind| *kind == answer.kind).unwrap_or("error");
     let (hidden, shown, body) = if answer.is_hidden() {
-        (Some(Hidden { answer: Rc::new(answer), body }), Answer::default(), Body::new(None))
+        // Where a redirect was is known to whoever asked.
+        let url = if kind == "opaqueredirect" { answer.url.clone() } else { Default::default() };
+        let shown = Answer { url, ..Answer::default() };
+        (Some(Hidden { answer: Rc::new(answer), body }), shown, Body::new(None))
     } else {
         (None, answer, body)
     };

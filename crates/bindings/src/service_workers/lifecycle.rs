@@ -58,12 +58,26 @@ pub struct Worker {
     busy: usize,
 }
 
+/// Whether servers are asked for pages at once, and what they are told then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavigationPreload {
+    pub is_enabled: bool,
+    pub header: String,
+}
+
+impl Default for NavigationPreload {
+    fn default() -> Self {
+        Self { is_enabled: false, header: "true".to_owned() }
+    }
+}
+
 #[derive(Debug)]
 pub struct Registration {
     version: u64,
     pub key: String,
     pub scope: Url,
     pub via_cache: ViaCache,
+    pub preload: NavigationPreload,
     pub installing: Option<u64>,
     pub waiting: Option<u64>,
     pub active: Option<u64>,
@@ -376,6 +390,7 @@ impl Lifecycle {
                     key: spot.0.clone(),
                     scope,
                     via_cache,
+                    preload: NavigationPreload::default(),
                     installing: None,
                     waiting: None,
                     active: None,
@@ -629,6 +644,25 @@ impl Lifecycle {
         let controller = found.filter(|found| active(found).is_some());
         self.clients.insert(id, Client { key, url, controller });
         controller.as_ref().and_then(active)
+    }
+
+    /// Announces a client for what is at an address, and returns the worker to ask.
+    /// If there is none for it, whoever sent it there still controls it.
+    pub fn announce(&mut self, id: &str, key: &str, url: &Url) -> Option<u64> {
+        if self.clients.get(id).is_some_and(|old| old.key != key) {
+            self.leave(id);
+        }
+        let old = self.clients.remove(id).and_then(|old| old.controller);
+        let active = |id: &u64| self.registrations.get(id).and_then(|own| own.active);
+        let found = self.find(key, url).filter(|found| active(found).is_some());
+        let worker = found.as_ref().and_then(active);
+        let client = Client { key: key.to_owned(), url: url.clone(), controller: found.or(old) };
+        self.clients.insert(id.to_owned(), client);
+        if let Some(old) = old.filter(|_| found.is_some_and(|found| Some(found) != old)) {
+            self.try_clear(old);
+            self.try_activate(old);
+        }
+        worker
     }
 
     /// Adds a client that has no address of its own, and is controlled as the one

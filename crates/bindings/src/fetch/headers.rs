@@ -48,7 +48,7 @@ fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\r', '\n'])
 }
 
-fn is_value(value: &str) -> bool {
+pub fn is_value(value: &str) -> bool {
     // Characters stand for bytes.
     !value.contains(['\0', '\r', '\n']) && value.chars().all(|c| u32::from(c) < 256)
 }

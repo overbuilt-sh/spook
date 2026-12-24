@@ -1104,7 +1104,9 @@ impl Cx<'_> {
     /// The same, but waits for the answer.
     pub fn request_now(&self, mut request: Request, limit: Option<Duration>) -> Result<Response, String> {
         request.policies = Some(self.policies());
-        let (window, load) = (self.window(), Load::start(&request));
+        let window = self.window();
+        window.sign(&mut request);
+        let load = Load::start(&request);
         let result = self.world.request_now(&window, request, limit);
         window.timeline.heard(load.end(&result));
         result

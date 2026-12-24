@@ -8,6 +8,7 @@ mod control;
 mod fetch;
 mod global;
 mod lifecycle;
+mod preload;
 mod scripts;
 
 pub use container::{
@@ -19,6 +20,7 @@ pub use global::{
     CLIENT, CLIENTS, EXTENDABLE_EVENT, EXTENDABLE_MESSAGE_EVENT, INSTALL_EVENT, Made, SCOPE, Service,
     WINDOW_CLIENT, import, keep_module, kept_module, left, ready, rested,
 };
+pub use preload::MANAGER as PRELOAD_MANAGER;
 
 use crate::embedder::{Loader, Policies, Request};
 use crate::html::messaging::Message;

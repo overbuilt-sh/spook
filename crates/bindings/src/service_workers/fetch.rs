@@ -1,6 +1,8 @@
 //! Answering requests: <https://w3c.github.io/ServiceWorker/#fetchevent>
 
+use super::Asked;
 use super::global::{Extended, dispatch, extend, extended, fetching, finish, promise};
+use super::preload::{self, Preload};
 use crate::dom::{abort, events};
 use crate::embedder::Request;
 use crate::fetch::body::Body;
@@ -26,6 +28,8 @@ pub struct Fetching {
     signal: Cell<Value>,
     /// The answer, while it is sent.
     body: RefCell<Option<Rc<Body>>>,
+    /// What loads the page ahead.
+    ahead: Cell<Option<u64>>,
 }
 
 impl Fetching {
@@ -36,12 +40,20 @@ impl Fetching {
 }
 
 /// Fires the event for a request.
-pub fn handle(world: &Rc<World>, asked: Request, clients: [String; 3], reply: Reply, token: u64) {
+pub fn handle(world: &Rc<World>, asked: Asked, ahead: Option<Preload>, token: u64) {
+    let Asked { request: asked, clients, reply } = asked;
     let url = asked.url.clone();
     let (reply, has_entered, signal) = (RefCell::new(Some(reply)), Cell::new(false), Cell::default());
-    let fetching = Rc::new(Fetching { url, reply, has_entered, signal, body: RefCell::default() });
+    let fetching = Rc::new(Fetching {
+        url,
+        reply,
+        has_entered,
+        signal,
+        body: RefCell::default(),
+        ahead: Cell::default(),
+    });
     let own = fetching.clone();
-    let make = move |cx: &mut Cx| make(cx, asked, clients, &own, token).unwrap_or_default();
+    let make = move |cx: &mut Cx| make(cx, asked, clients, ahead, &own, token).unwrap_or_default();
     dispatch(world, token, Some(fetching), make, |cx, event, extended| {
         let Some(fetching) = &extended.fetching else { return };
         if fetching.has_entered.get() {
@@ -58,7 +70,14 @@ pub fn handle(world: &Rc<World>, asked: Request, clients: [String; 3], reply: Re
     });
 }
 
-fn make(cx: &mut Cx, asked: Request, clients: [String; 3], fetching: &Fetching, token: u64) -> JsResult {
+fn make(
+    cx: &mut Cx,
+    asked: Request,
+    clients: [String; 3],
+    ahead: Option<Preload>,
+    fetching: &Fetching,
+    token: u64,
+) -> JsResult {
     let signal = abort::new_signal(cx)?;
     cx.hold(&[signal]);
     // Whoever asked may change their mind.
@@ -70,10 +89,13 @@ fn make(cx: &mut Cx, asked: Request, clients: [String; 3], fetching: &Fetching, 
     fetching.signal.set(signal);
     let request = request::seen(cx, asked, signal)?;
     cx.hold(&[request]);
-    let (handled, preload) = (cx.vm.new_host_promise(), resolved(cx, Value::Undefined));
+    let (preload, ahead) = preload::promise(cx, ahead);
+    fetching.ahead.set(ahead);
+    cx.hold(&[preload]);
+    let handled = cx.vm.new_host_promise();
     // It is no mistake if nobody listens.
     cx.vm.set_handled(handled);
-    cx.hold(&[handled.into(), preload]);
+    cx.hold(&[handled.into()]);
     let [client, resulting, replaces] = clients.map(|id| cx.vm.new_string(&id));
     let fields = [
         ("request", request),
@@ -167,6 +189,9 @@ fn cancel(cx: &mut Cx, token: u64) {
         _ => return,
     };
     abort::abort(cx, fetching.signal.get(), reason);
+    if let Some(ahead) = fetching.ahead.take() {
+        world.cancel_stream(cx, ahead, reason);
+    }
     let body = fetching.body.take();
     if let Some(body) = body {
         body.cancel(cx, reason);

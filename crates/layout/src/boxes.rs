@@ -11,6 +11,7 @@ use crate::reuse::{Boxes, Made};
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
 use spook_css::content::ContentItem;
+use spook_css::image::Image;
 use spook_css::math::italic;
 use spook_css::text::TextTransform;
 use spook_css::writing::Combine;
@@ -562,6 +563,12 @@ impl Builder<'_> {
         items: &mut Vec<Item>,
     ) {
         let document = self.document;
+        // Whoever has these loads them now, even if nothing of the box shows yet.
+        for image in &style.background.images {
+            if let Image::Url(address) = image {
+                (self.pictures)(Picture::Address(address));
+            }
+        }
         let first = items.len();
         let around = self.counters.descend(style.containment(false).style);
         match source {

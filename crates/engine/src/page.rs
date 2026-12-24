@@ -622,6 +622,11 @@ impl Page {
                 return;
             }
             let due = self.shown.view.due().map_or(end, |due| due.min(end));
+            // Some pictures and fonts are only asked for once something shows them,
+            // as a browser does whenever there is time.
+            if due.saturating_duration_since(Instant::now()) > FRAME && self.loading.is_none() {
+                self.shown.view.prepare();
+            }
             self.signal.wait(due.saturating_duration_since(Instant::now()));
         }
     }
@@ -632,7 +637,7 @@ impl Page {
         let mut loaded = None;
         self.run_until(Duration::from_secs(60), &mut |page| {
             // Pictures are only asked for by a layout that needs them.
-            page.shown.view.frame();
+            page.shown.view.prepare();
             if page.loading.is_some() || !page.shown.is_complete() || page.shown.view.is_loading() {
                 return false;
             }
@@ -652,7 +657,7 @@ impl Page {
         };
         // Some pictures and fonts are only asked for once something shows them.
         is_at_rest() && {
-            self.shown.view.frame();
+            self.shown.view.prepare();
             is_at_rest()
         }
     }

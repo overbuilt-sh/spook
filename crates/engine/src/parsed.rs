@@ -40,8 +40,8 @@ impl ParsedSheets {
             Some(known) => known,
             None => parse(text, network),
         };
-        if let (Some(base), Some(policy)) = (&text.base, text.referrer_policy) {
-            known.mentions.iter().for_each(|address| network.mentioned(address, base, policy));
+        if let Some((referrer, policy)) = &text.referrer {
+            known.mentions.iter().for_each(|address| network.mentioned(address, referrer, *policy));
         }
         let sheet = known.sheet.clone();
         if is_kept {
@@ -59,7 +59,7 @@ fn parse(text: &StyleText, network: &Network) -> Known {
     let mentions = RefCell::new(Vec::new());
     let absolute = |address: &str| {
         let address = text.base.as_ref()?.join(address).ok()?.to_string();
-        if text.referrer_policy.is_some() {
+        if text.referrer.is_some() {
             mentions.borrow_mut().push(address.clone());
         }
         Some(address)
@@ -82,7 +82,8 @@ mod tests {
         let text = |base: &str| StyleText {
             css: format!("a {{ background: url(b.png) }} /* {} */", "x".repeat(MIN_LENGTH)),
             base: Some(url(base)),
-            referrer_policy: Some(ReferrerPolicy::NoReferrer),
+            referrer: Some((url(base), ReferrerPolicy::NoReferrer)),
+            is_readable: true,
         };
         let count = || all.0.borrow().len();
         let sheet = text("https://c.org/a.css");

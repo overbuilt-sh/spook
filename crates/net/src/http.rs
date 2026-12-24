@@ -267,6 +267,9 @@ async fn send(
         };
         headers.insert(header::ACCEPT, HeaderValue::from_static(accept));
     }
+    if request.mode == Mode::Navigate {
+        headers.insert(header::UPGRADE_INSECURE_REQUESTS, HeaderValue::from_static("1"));
+    }
     // Old machines on the way break what they do not know, if they can read it.
     let codings = match () {
         () if headers.contains_key(header::RANGE) => "identity",
@@ -378,6 +381,11 @@ async fn send(
             let url_origin = url.origin();
             client.clear_cache(move |own, other| own == partition && other.origin() == url_origin);
         }
+    }
+    if let (Some(access), Some(login), 200..400) = (access, password(url), answer.status.as_u16())
+        && let Ok(login) = login.to_str()
+    {
+        client.cookies.keep_login(url, login, access);
     }
     if let Some((_, value)) = headers.iter().find(|(name, _)| name == "strict-transport-security") {
         client.cookies.strict.hear(url, value);

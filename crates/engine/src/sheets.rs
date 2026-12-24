@@ -26,8 +26,8 @@ pub struct StyleText {
     pub css: String,
     /// What addresses in there are relative to.
     pub base: Option<Url>,
-    /// How it tells where it is, if it is not part of the document.
-    pub referrer_policy: Option<ReferrerPolicy>,
+    /// What it says to be from and how, if it is not part of the document.
+    pub referrer: Option<(Url, ReferrerPolicy)>,
     /// Whether scripts of the page may see what it says.
     pub is_readable: bool,
 }
@@ -104,7 +104,7 @@ impl Source {
                 let style = StyleText {
                     css: css.clone(),
                     base: self.base.clone(),
-                    referrer_policy: None,
+                    referrer: None,
                     is_readable: true,
                 };
                 with_imports(style, loading, &[])
@@ -200,7 +200,7 @@ pub fn inline(document: &Document) -> Vec<Stylesheet> {
     let texts = find(document, document.root(), None).into_iter().filter_map(|(_, source)| {
         let Content::Inline(css) = source.content else { return None };
         Some(wrap(
-            vec![StyleText { css, base: None, referrer_policy: None, is_readable: true }],
+            vec![StyleText { css, base: None, referrer: None, is_readable: true }],
             &[media_rule(&source.media)],
         ))
     });
@@ -571,11 +571,13 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     let css = spook_encoding::decode(&response.body, encoding);
     // Sheets that this one imports are like it.
     let loading = &Loading { encoding, ..loading.clone() };
-    let around = [around, &[url]].concat();
+    let around = [around, std::slice::from_ref(&url)].concat();
     // What the document says does not count for these.
     let policy = response.header("referrer-policy").and_then(ReferrerPolicy::from_header);
-    let referrer_policy = Some(policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin));
-    let style = StyleText { css, base: Some(response.url), referrer_policy, is_readable };
+    let policy = policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin);
+    // The page must not find out where others lead.
+    let referrer = if is_readable { response.url.clone() } else { url };
+    let style = StyleText { css, base: Some(response.url), referrer: Some((referrer, policy)), is_readable };
     Some(with_imports(style, loading, &around))
 }
 
@@ -590,8 +592,8 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
                 let target = resolve(style.base.as_ref(), &import.url)?;
                 // Sheets that others import come from those.
                 let mut request = loading.network.request(target);
-                if let Some(policy) = style.referrer_policy {
-                    (request.referrer, request.referrer_policy) = (style.base.clone(), policy);
+                if let Some((referrer, policy)) = &style.referrer {
+                    (request.referrer, request.referrer_policy) = (Some(referrer.clone()), *policy);
                 }
                 let task = move || {
                     wrap(load_stylesheet(request, loading, around).unwrap_or_default(), &import.wrappers)

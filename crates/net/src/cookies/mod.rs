@@ -268,6 +268,14 @@ impl Cookies {
         self.logins().insert(url.origin(), login);
     }
 
+    /// Remembers what a server took from an address with a password. Only its own
+    /// site can do that, as others could mark visitors with it.
+    pub(crate) fn keep_login(&self, url: &Url, login: &str, access: &Access) {
+        if access.sets_same_site {
+            self.logins().insert(url.origin(), login.to_owned());
+        }
+    }
+
     pub fn forget_login(&self, url: &Url) {
         self.logins().remove(&url.origin());
     }

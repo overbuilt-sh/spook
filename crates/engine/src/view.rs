@@ -1049,6 +1049,13 @@ impl View {
         self.bars.borrow().clone()
     }
 
+    /// Lays out what changed here and in the frames, as if it was drawn. Some things
+    /// are only loaded then.
+    pub fn prepare(&self) {
+        self.frame();
+        self.shown_children().iter().for_each(|(child, _)| child.prepare());
+    }
+
     /// The documents that show in this one, and where.
     pub fn shown_children(&self) -> Vec<(Rc<Self>, [f32; 4])> {
         let children = self.children.borrow().clone();

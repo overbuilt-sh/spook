@@ -1,7 +1,8 @@
 //! Which worker gets to see a request:
 //! <https://w3c.github.io/ServiceWorker/#handle-fetch>
 
-use super::lifecycle::{State, Task};
+use super::lifecycle::{NavigationPreload, State, Task};
+use super::preload::Preload;
 use super::{Asked, Inside, ServiceWorkers, fetch};
 use crate::embedder::{Destination, Mode, Request};
 use crate::post::lock;
@@ -32,7 +33,14 @@ impl Controller for Controlled {
         let clients =
             if is_worker { [String::new(), own, String::new()] } else { [own, String::new(), String::new()] };
         self.all.change(|inside| {
-            let worker = inside.life.controller(&self.client);
+            // Modules are looked for once there is a worker, and may lead elsewhere.
+            let known = inside.life.clients.get(&self.client).filter(|_| is_worker);
+            let is_elsewhere = |url: &Url| url.origin() == request.url.origin() && *url != request.url;
+            let moved = known.filter(|known| is_elsewhere(&known.url)).map(|known| known.key.clone());
+            let worker = match moved {
+                Some(key) => inside.life.announce(&self.client, &key, &request.url),
+                None => inside.life.controller(&self.client),
+            };
             self.all.ask(inside, worker, Asked { request: request.clone(), clients, reply });
         });
     }
@@ -108,8 +116,7 @@ impl Controller for Reserved {
         let key = place.storage_key(&origin).filter(|_| is_trustworthy(url) && !id.is_empty());
         let Some(key) = key else { return reply.nobody() };
         self.all.change(|inside| {
-            inside.life.leave(&id);
-            let worker = inside.life.enter(id.clone(), key.clone(), url.clone());
+            let worker = inside.life.announce(&id, &key, url);
             let from = self.from.clone().filter(|_| request.mode != Mode::Navigate);
             // Others must not find out what else this window showed.
             let replaces = self.replaces.clone();
@@ -171,9 +178,32 @@ impl ServiceWorkers {
     }
 
     fn answer(self: &Arc<Self>, inside: &mut Inside, worker: u64, asked: Asked) {
+        let preload = self.preload(inside, worker, &asked.request);
         self.dispatch(inside, worker, Box::new(|_, _| {}), move |world, _, token| {
-            fetch::handle(world, asked.request, asked.clients, asked.reply, token);
+            fetch::handle(world, asked, preload, token);
         });
+    }
+
+    /// Asks for a page ahead, if the registration wants that.
+    fn preload(&self, inside: &Inside, worker: u64, request: &Request) -> Option<Preload> {
+        let registration = inside.life.workers.get(&worker)?.registration;
+        let registration = inside.life.registrations.get(&registration)?;
+        let is_page = request.mode == Mode::Navigate && request.method == "GET";
+        let setting = inside.settings.get(&registration.key)?;
+        let NavigationPreload { is_enabled, header } = &registration.preload;
+        (is_page && *is_enabled).then(|| Preload::start(&*setting.loader, request, header))
+    }
+
+    /// Calls `look` with the settings for a registration and whether it has an
+    /// active worker.
+    pub fn with_preload<T>(
+        &self,
+        registration: u64,
+        look: impl FnOnce(&mut NavigationPreload, bool) -> T,
+    ) -> Option<T> {
+        let mut inside = self.inside();
+        let own = inside.life.registrations.get_mut(&registration)?;
+        Some(look(&mut own.preload, own.active.is_some()))
     }
 
     /// Passes on what had to wait until a worker was activated. Returns whether

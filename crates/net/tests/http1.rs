@@ -327,6 +327,17 @@ fn logins_go_to_their_origin_only() {
     client.cookies.forget_login(&url);
     get(&client, &url);
     assert!(!last(&seen).contains("authorization"));
+    // Those in addresses are remembered, but not if another site has them there.
+    let mut with_login = url.clone();
+    with_login.set_username("Aladdin").unwrap();
+    with_login.set_password(Some("open sesame")).unwrap();
+    let stranger = Url::parse("https://example.org/").unwrap();
+    for (client_url, is_kept) in [(Some(stranger), false), (None, true)] {
+        client.fetch(&Request::get(with_login.clone(), client_url)).unwrap();
+        assert!(last(&seen).contains("authorization"));
+        get(&client, &url);
+        assert_eq!(last(&seen).contains("authorization"), is_kept);
+    }
 }
 
 #[test]

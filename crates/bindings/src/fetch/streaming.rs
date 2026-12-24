@@ -6,7 +6,7 @@ use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
 use spook_js::{Tracer, Value, Vm};
-use spook_net::{Event, Load};
+use spook_net::{Event, Load, Loading};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -72,12 +72,25 @@ impl Cx<'_> {
                 start(cx, values, result);
             });
         }
-        let (world, window) = (self.world.clone(), self.window());
-        let id = world.next_id();
+        let window = self.window();
         if request.policies.is_none() {
             request.policies = Some(self.policies());
         }
         window.sign(&mut request);
+        let load = Load::start(&request);
+        self.hear_stream(load, values, move |tell| window.view.loader().stream(request, tell), start)
+    }
+
+    /// The same for something that `begin` loads, which gets what to tell about it.
+    pub fn hear_stream(
+        &mut self,
+        load: Load,
+        values: Vec<Value>,
+        begin: impl FnOnce(Box<dyn FnMut(Event) + Send>) -> Option<Loading>,
+        start: impl FnOnce(&mut Cx, &[Value], Result<(Response, Rc<Arriving>), String>) + 'static,
+    ) -> u64 {
+        let (world, window) = (self.world.clone(), self.window());
+        let id = world.next_id();
         let body = Rc::<Arriving>::default();
         let streaming = Streaming {
             window: Rc::downgrade(&window),
@@ -86,7 +99,7 @@ impl Cx<'_> {
             head: None,
             body: body.clone(),
             size: 0,
-            load: Load::start(&request),
+            load,
         };
         world.streams.0.borrow_mut().insert(id, streaming);
         let post = world.post.clone();
@@ -98,7 +111,7 @@ impl Cx<'_> {
                 world.queue_for(window.as_ref(), Vec::new(), move |cx, _| hear(&own, cx.vm, id, event));
             });
         };
-        if let Some(loading) = window.view.loader().stream(request, Box::new(tell)) {
+        if let Some(loading) = begin(Box::new(tell)) {
             body.keep(Box::new(loading));
         }
         id
