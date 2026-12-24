@@ -8,8 +8,9 @@ use spook_bindings::Rect;
 use spook_css::Viewport;
 use spook_dom::{Document, NodeId};
 use spook_layout::{Fragment, LayoutTree};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,7 +25,7 @@ pub struct Laid {
     pub is_print: bool,
     /// No other layout has the same.
     pub number: u64,
-    places: OnceCell<Places>,
+    places: RefCell<Option<Rc<Places>>>,
     searches: Cell<u32>,
     /// Only made once somebody selects text.
     texts: OnceCell<Texts>,
@@ -40,10 +41,16 @@ impl Laid {
             movers,
             is_print: viewport.paper.is_some(),
             number,
-            places: OnceCell::new(),
+            places: RefCell::default(),
             searches: Cell::new(0),
             texts: OnceCell::new(),
         }
+    }
+
+    /// Has everything looked for again after something was turned.
+    pub fn forget_places(&self) {
+        self.places.take();
+        self.searches.set(0);
     }
 
     pub fn texts(&self) -> &Texts {
@@ -54,7 +61,7 @@ impl Laid {
     /// The pieces of the box of an element.
     pub fn places(&self, document: &Document, node: NodeId) -> Vec<Placed> {
         let Some(root) = &self.tree.root else { return Vec::new() };
-        if self.places.get().is_none() && self.searches.replace(self.searches.get() + 1) < MAX_SEARCHES {
+        if self.places.borrow().is_none() && self.searches.replace(self.searches.get() + 1) < MAX_SEARCHES {
             let places = geometry::places_of(root, &self.movers, &around(document, node), node);
             if is_checking() {
                 let all = geometry::places(root, &self.movers).remove(&node).unwrap_or_default();
@@ -62,7 +69,8 @@ impl Laid {
             }
             return places;
         }
-        let places = self.places.get_or_init(|| geometry::places(root, &self.movers));
+        let find = || geometry::places(root, &self.movers).into();
+        let places = self.places.borrow_mut().get_or_insert_with(find).clone();
         places.get(&node).cloned().unwrap_or_default()
     }
 
