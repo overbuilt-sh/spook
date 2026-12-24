@@ -1,4 +1,6 @@
-use super::{Context, Error, Program, Stage, Target};
+#[cfg(test)]
+use super::{Component, Layout, Target};
+use super::{Context, Error, Index, Primitive, Program, Stage};
 
 type Point = [f64; 2];
 
@@ -7,32 +9,69 @@ fn edge(a: Point, b: Point, p: Point) -> f64 {
 }
 
 impl Context {
-    /// Tightly packed floats in the array buffer, full drawing buffer viewport.
-    pub fn draw_triangles(&mut self, program: &Program, first: usize, count: usize) -> Result<(), Error> {
-        let [(_, inputs)] = program.attributes.as_slice() else {
-            return Err(Error::InvalidOperation);
-        };
-        let stride = inputs.len() * 4;
-        let end =
-            first.checked_add(count).and_then(|n| n.checked_mul(stride)).ok_or(Error::InvalidOperation)?;
-        if count > 300_000 || end > self.bound(Target::Array)?.bytes.len() {
-            return Err(Error::InvalidOperation);
+    pub fn draw_arrays(
+        &mut self,
+        program: &Program,
+        mode: Primitive,
+        first: usize,
+        count: usize,
+    ) -> Result<(), Error> {
+        self.draw(program, mode, first, count, None)
+    }
+    pub fn draw_elements(
+        &mut self,
+        program: &Program,
+        mode: Primitive,
+        index: Index,
+        offset: usize,
+        count: usize,
+    ) -> Result<(), Error> {
+        self.draw(program, mode, offset, count, Some(index))
+    }
+    fn draw(
+        &mut self,
+        program: &Program,
+        mode: Primitive,
+        first: usize,
+        count: usize,
+        index: Option<Index>,
+    ) -> Result<(), Error> {
+        if count > 300_000 {
+            return Err(Error::OutOfMemory);
         }
+        let max = if let Some(kind) = index {
+            let b = self.elements(kind, first, count)?;
+            (0..count).map(|i| kind.read(b, i)).max()
+        } else {
+            first.checked_add(count).ok_or(Error::InvalidOperation)?.checked_sub(1)
+        };
+        if count == 0 {
+            return Ok(());
+        }
+        self.validate_arrays(max.ok_or(Error::InvalidOperation)?)?;
         let mut remaining = 32_000_000usize;
         let mut vertex = program.machine(Stage::Vertex);
         let mut fragment = program.machine(Stage::Fragment);
         let mut fuel = 128_000_000usize;
         let (width, height) = self.size();
-        for i in 0..count / 3 {
+        for i in 0..mode.count(count) {
             let mut points = [[0.; 2]; 3];
             let mut inv = [0.; 3];
             let mut depth = [0.; 3];
             let mut values = [[0.; 32]; 3];
-            let bytes = &self.bound(Target::Array)?.bytes;
+            let mut indices = mode.vertices(i);
+            if let Some(kind) = index {
+                let b = self.elements(kind, first, count)?;
+                indices = indices.map(|j| kind.read(b, j));
+            } else {
+                indices = indices.map(|j| first + j);
+            }
             for (j, point) in points.iter_mut().enumerate() {
-                let start = (first + i * 3 + j) * stride;
-                for (&reg, word) in inputs.iter().zip(bytes[start..start + stride].as_chunks::<4>().0) {
-                    vertex.set(reg, [f32::from_ne_bytes(*word); 4]);
+                for (slot, (_, regs)) in program.attributes.iter().enumerate() {
+                    let values = self.fetch(slot, indices[j]);
+                    for (&reg, x) in regs.iter().zip(values) {
+                        vertex.set(reg, [x; 4]);
+                    }
                 }
                 vertex.run(&mut fuel)?;
                 let clip = vertex.output(0);
@@ -145,7 +184,13 @@ fn perspective_and_control_flow() {
         .flat_map(f32::to_ne_bytes)
         .collect();
     gl.buffer_data(Target::Array, bytes.len(), Some(&bytes)).unwrap();
-    gl.draw_triangles(&program, 0, 3).unwrap();
+    gl.attribute_pointer(
+        0,
+        Layout { size: 4, component: Component::Float, normalized: false, stride: 0, offset: 0 },
+    )
+    .unwrap();
+    gl.enable_attribute(0, true).unwrap();
+    gl.draw_arrays(&program, Primitive::Triangles, 0, 3).unwrap();
     let mut pixels = [0; 16];
     gl.read_pixels(0, 0, 4, 1, &mut pixels).unwrap();
     // Screen weight 5/8 at x=2.5, perspective weight (5/16)/(11/16).
@@ -164,8 +209,14 @@ fn triangle_readback() {
     gl.bind_buffer(Target::Array, Some(b)).unwrap();
     let bytes: Vec<_> = [-1f32, -1., 1., -1., 0., 1.].into_iter().flat_map(f32::to_ne_bytes).collect();
     gl.buffer_data(Target::Array, bytes.len(), Some(&bytes)).unwrap();
-    assert!(gl.draw_triangles(&program, usize::MAX, 3).is_err());
-    gl.draw_triangles(&program, 0, 3).unwrap();
+    gl.attribute_pointer(
+        0,
+        Layout { size: 2, component: Component::Float, normalized: false, stride: 0, offset: 0 },
+    )
+    .unwrap();
+    gl.enable_attribute(0, true).unwrap();
+    assert!(gl.draw_arrays(&program, Primitive::Triangles, usize::MAX, 3).is_err());
+    gl.draw_arrays(&program, Primitive::Triangles, 0, 3).unwrap();
     let mut pixels = [0; 256];
     gl.read_pixels(0, 0, 8, 8, &mut pixels).unwrap();
     for row in pixels.as_chunks::<32>().0.iter().rev() {
