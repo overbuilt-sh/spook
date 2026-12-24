@@ -3,6 +3,7 @@ use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 use super::op::Op;
+use super::switch::Switch;
 use crate::heap::{Atom, Marker, ObjectId, ShapeId, Trace};
 use crate::regexp;
 use crate::string::{JsString, decode_source};
@@ -413,6 +414,7 @@ pub struct Code {
     pub regexps: Vec<(JsString, JsString, Rc<regexp::Program>)>,
     pub dynamic: Vec<Dynamic>,
     pub evals: Vec<EvalContext>,
+    pub switches: Vec<Switch>,
     /// Instruction index to source offset, ascending.
     pub positions: Vec<(u32, u32)>,
     pub local_count: u32,

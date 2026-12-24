@@ -13,6 +13,7 @@ mod lower;
 mod op;
 mod pattern;
 mod statement;
+mod switch;
 mod variable;
 
 use std::rc::Rc;
@@ -23,6 +24,7 @@ pub use code::{
 };
 use code::{Origin, Tree};
 pub use op::*;
+pub use switch::Switch;
 
 use crate::hash::FastMap;
 use crate::heap::{Atom, Heap};
@@ -113,6 +115,7 @@ struct Unit {
     regexps: Vec<(JsString, JsString, Rc<crate::regexp::Program>)>,
     dynamic: Vec<code::Dynamic>,
     evals: Vec<EvalContext>,
+    switches: Vec<Switch>,
     positions: Vec<(u32, u32)>,
     /// Source offset for the instructions being emitted.
     position: u32,

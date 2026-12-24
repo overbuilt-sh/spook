@@ -254,6 +254,12 @@ pub enum Op {
     Lt,
     StrictEq,
 
+    /// Jumps to the `case` for the value of a local (later: a register), if the
+    /// table has one.
+    Switch {
+        value: u16,
+        table: u32,
+    },
     Jump(u32),
     /// Jumps backwards. A safe point for collection and interruption.
     Loop(u32),

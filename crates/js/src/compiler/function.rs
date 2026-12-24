@@ -366,6 +366,7 @@ impl Compiler<'_> {
             regexps: unit.regexps,
             dynamic: unit.dynamic,
             evals: unit.evals,
+            switches: unit.switches,
             positions: unit.positions,
             local_count: unit.local_count,
             frame_size: unit.local_count,

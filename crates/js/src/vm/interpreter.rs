@@ -1,7 +1,7 @@
 //! The bytecode loop.
 
 use super::*;
-use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site};
+use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
 use crate::heap::{Elements, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
@@ -620,6 +620,17 @@ impl Vm {
                     }
 
                     // Jumps.
+                    Op::Switch { value, table } => {
+                        let (value, table) = (get!(value), &code.switches[table as usize]);
+                        let target = match value.as_number() {
+                            Some(number) => table.find_number(number),
+                            None if table.has_strings() => self.find_case(value, table),
+                            None => None,
+                        };
+                        if let Some(target) = target {
+                            pc = target as usize;
+                        }
+                    }
                     Op::Jump(target) => pc = target as usize,
                     Op::Loop(target) => {
                         pc = target as usize;
@@ -716,6 +727,11 @@ impl Vm {
     #[inline(always)]
     fn packed_equal(&mut self, left: Packed, right: Packed) -> bool {
         left == right || (left.may_equal_another() && self.strict_equals(left.get(), right.get()))
+    }
+
+    fn find_case(&mut self, value: Packed, table: &Switch) -> Option<u32> {
+        let Value::String(id) = value.get() else { return None };
+        table.find_string(&self.heap.string(id))
     }
 
     fn load_defined_global(&mut self, site: &Site) -> JsResult {

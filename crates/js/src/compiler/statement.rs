@@ -1,5 +1,6 @@
 use super::control::Exit;
 use super::pattern::Bind;
+use super::switch::Switch;
 use super::*;
 
 impl Compiler<'_> {
@@ -496,7 +497,15 @@ impl Compiler<'_> {
         let all: Vec<StmtId> = cases.iter().flat_map(|c| c.body.iter().copied()).collect();
         self.hoist_functions(&all)?;
         let mut entries = vec![0; cases.len()];
-        for (index, case) in cases.iter().enumerate() {
+        // The table finds constants, and whatever comes after them is compared.
+        let table = self.unit.switches.len();
+        let mut in_table = 0;
+        if let Some((switch, count)) = Switch::new(self.ast, cases) {
+            self.unit.switches.push(switch);
+            self.emit(Op::Switch { value: value as u16, table: table as u32 });
+            in_table = count;
+        }
+        for (index, case) in cases.iter().enumerate().skip(in_table) {
             let Some(test) = case.test else { continue };
             self.emit(Op::LoadLocal(value));
             self.expr(test)?;
@@ -506,7 +515,15 @@ impl Compiler<'_> {
         let default = cases.iter().position(|c| c.test.is_none());
         let no_match = self.emit(Op::Jump(0));
         for (index, case) in cases.iter().enumerate() {
-            self.patch(if Some(index) == default { no_match } else { entries[index] });
+            if index < in_table {
+                let here = self.here();
+                self.unit.switches[table].targets[index] = here;
+            }
+            if Some(index) == default {
+                self.patch(no_match);
+            } else if index >= in_table {
+                self.patch(entries[index]);
+            }
             self.statements(&case.body)?;
         }
         if default.is_none() {
