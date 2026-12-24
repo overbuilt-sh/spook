@@ -24,7 +24,7 @@ use std::rc::Rc;
 
 /// Elements in more others than this have no boxes, as laying them out would need
 /// more stack than there is. The HTML parser does not nest them deeper either.
-const MAX_DEPTH: usize = 512;
+pub const MAX_DEPTH: usize = 512;
 
 pub struct BoxNode {
     pub node: Option<NodeId>,
@@ -547,7 +547,7 @@ impl Builder<'_> {
                 ratio: natural.ratio.filter(|_| !containment.width),
             }
         };
-        if let Some([ContentItem::Image(address)]) = style.generated.content.as_deref()
+        if let Some([ContentItem::Image(address)]) = style.generated.content.as_ref().map(|c| &*c.items)
             && let Some(natural) = self.boxes.picture(self.pictures, self.document, id, Some(address))
         {
             return Some((contained(natural), Some(address.clone())));
@@ -762,25 +762,8 @@ impl Builder<'_> {
     fn generated(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
         let Some(content) = style.generated.content.clone() else { return };
         let mut whole = String::new();
-        for item in content.iter() {
+        for item in &content.items {
             let text = match item {
-                ContentItem::Text(text) => text.to_string(),
-                ContentItem::Attribute(name) => {
-                    let element = self.document.element(id);
-                    element.and_then(|e| e.attr(&name.to_ascii_lowercase())).unwrap_or("").to_owned()
-                }
-                ContentItem::Counter(name, style) => {
-                    self.counter_styles.write(style, self.counters.counter(name))
-                }
-                ContentItem::Counters(name, between, style) => {
-                    let values = self.counters.counters(name).into_iter();
-                    let written = values.map(|value| self.counter_styles.write(style, value));
-                    written.collect::<Vec<_>>().join(between)
-                }
-                ContentItem::Quote { open, visible } => {
-                    let mark = self.counters.quote(*open, style.quotes.as_ref());
-                    if *visible { mark.to_string() } else { String::new() }
-                }
                 ContentItem::Image(address) => {
                     if let Some(node) = self.picture(id, address, style) {
                         self.text(&std::mem::take(&mut whole), (id, None), style, items);
@@ -789,6 +772,7 @@ impl Builder<'_> {
                     }
                     continue;
                 }
+                item => self.counters.text(item, id, style, self.counter_styles),
             };
             whole.push_str(&text);
         }

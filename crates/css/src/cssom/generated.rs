@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
 use super::{quoted, url_text, write_ident};
-use crate::content::{ContentItem, CounterReset};
+use crate::content::{Content, ContentItem, CounterReset};
 use crate::values::ListStyle;
 use std::rc::Rc;
 
@@ -27,7 +27,8 @@ pub fn list_style(style: &ListStyle) -> String {
     }
 }
 
-pub fn content(items: Option<&[ContentItem]>) -> String {
+pub fn content(content: Option<&Content>) -> String {
+    let Some(Content { items, alternative }) = content else { return "normal".to_owned() };
     let style = |style: &ListStyle| match style {
         ListStyle::Named(name) if **name == *"decimal" => String::new(),
         style => format!(", {}", list_style(style)),
@@ -45,7 +46,11 @@ pub fn content(items: Option<&[ContentItem]>) -> String {
             format!("{hidden}{side}-quote")
         }
     };
-    joined(items.into_iter().flatten().map(write), "normal")
+    let shown = joined(items.iter().map(write), "normal");
+    match alternative {
+        Some(items) => format!("{shown} / {}", joined(items.iter().map(write), "")),
+        None => shown,
+    }
 }
 
 pub fn quotes(pairs: Option<&[[Rc<str>; 2]]>) -> String {

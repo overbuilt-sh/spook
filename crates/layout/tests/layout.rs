@@ -5,7 +5,9 @@ use spook_css::page::PageFacts;
 use spook_css::{StyleEngine, Viewport, parse_stylesheet};
 use spook_dom::{Document, NodeId};
 use spook_layout::pages::{PrintedPage, layout_pages};
-use spook_layout::{Fragment, FragmentContent, Input, LayoutTree, Natural, Picture, Sources, layout};
+use spook_layout::{
+    Fragment, FragmentContent, Input, LayoutTree, Natural, Part, Picture, Sources, layout, spoken,
+};
 use spook_text::TextShaper;
 
 const RESET: &str = "body,p,ul,div{margin:0;padding:0} body{font-size:20px}";
@@ -821,6 +823,17 @@ fn generated_content() {
     let css = "p::before{content:'';display:block;width:30px;height:10px}";
     assert_eq!(texts(css, "<p>a"), [[0.0, 10.0, 10.0, 20.0]]);
     assert_eq!(boxes("#t::before{content:url(a)}", "<p id=t>", "t").last().unwrap()[2..], [40.0, 20.0]);
+}
+
+#[test]
+fn generated_content_can_be_said_in_other_words() {
+    let css =
+        "p::before{content:'>' / 'to ' attr(id)} p::after{content:counter(c) '.'} p{counter-increment:c}";
+    let doc = spook_html::parse("<p id=a></p><p id=b></p><ol><li id=c></ol>");
+    let said = with(&doc, css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+    let of = |id: &str, part: Part| &*said[&(doc.element_by_id(doc.root(), id).unwrap(), part)];
+    assert_eq!([of("a", Part::Before), of("b", Part::Before)], ["to a", "to b"]);
+    assert_eq!([of("b", Part::After), of("c", Part::Marker)], ["2.", "1. "]);
 }
 
 #[test]

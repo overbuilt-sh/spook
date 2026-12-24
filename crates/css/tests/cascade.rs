@@ -26,6 +26,19 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn content_can_have_other_words() {
+    let content = |value: &str| {
+        let style = style_of(&format!("#t{{content:'a';content:{value}}}"), "<p id=t>");
+        style.value_text("content").unwrap()
+    };
+    assert_eq!(content("url(x) / 'b' attr(c)"), "url(\"x\") / \"b\" attr(c)");
+    // Those have to be words.
+    for wrong in ["'x' / url(x)", "'x' /", "'x' / 'y' / 'z'", "/ 'x'"] {
+        assert_eq!(content(wrong), "\"a\"", "{wrong}");
+    }
+}
+
+#[test]
 fn precedence() {
     let html = "<div class=c id=t style='width:1px;height:1px'>";
     let color = |css: &str| style_of(css, html).color;

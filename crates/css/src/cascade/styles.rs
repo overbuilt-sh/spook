@@ -157,8 +157,10 @@ impl ComputedStyle {
     /// Whether content of the element shows its attributes.
     fn shows_attributes(&self) -> bool {
         let shows = |style: &ComputedStyle| {
-            let items = style.generated.content.iter().flat_map(|items| items.iter());
-            items.into_iter().any(|item| matches!(item, ContentItem::Attribute(_)))
+            let content = style.generated.content.iter();
+            let mut items =
+                content.flat_map(|content| content.items.iter().chain(content.alternative.iter().flatten()));
+            items.any(|item| matches!(item, ContentItem::Attribute(_)))
         };
         let parts = self.parts.iter().flat_map(|parts| [&parts.before, &parts.after, &parts.marker]);
         shows(self) || parts.flatten().any(|part| shows(part))
