@@ -3,6 +3,7 @@
 
 use super::computed::{ComputedStyle, grid_edge};
 use crate::values::background::{BackgroundStyle, LayerPart};
+use crate::values::border_image::{self, BorderImagePart, EdgeSize};
 use crate::values::columns::ColumnStyle;
 use crate::values::contain::ContentVisibility;
 use crate::values::decoration::Thickness;
@@ -305,6 +306,7 @@ impl ComputedStyle {
                 Some(Some(how.clip_path(a.as_ref()?, b.as_ref()?)?.into()))
             }),
             L::ShapeOutside | L::ShapeMargin | L::ShapeImageThreshold => self.mix_shape(property, a, b, how),
+            L::BorderImage(part) => mix_border_image(self, a, b, part, how),
             L::ObjectPosition => {
                 put(&mut self.object_position, &a.object_position, &b.object_position, how, |a, b| {
                     let middle = MIDDLE;
@@ -576,6 +578,49 @@ impl ComputedStyle {
         });
         self.svg.set(property, Some(slot));
         mixed
+    }
+}
+
+fn mix_border_image(
+    own: &mut ComputedStyle,
+    a: &ComputedStyle,
+    b: &ComputedStyle,
+    part: BorderImagePart,
+    how: How,
+) -> Mixed {
+    let (slot, a, b) = (&mut own.border_image, &a.border_image, &b.border_image);
+    if a.is_none() && b.is_none() {
+        *slot = None;
+        return Mixed::Same;
+    }
+    let slot = Rc::make_mut(slot.get_or_insert_default());
+    let usual = Rc::default();
+    let (a, b) = (a.as_ref().unwrap_or(&usual), b.as_ref().unwrap_or(&usual));
+    let edges = |a: &[EdgeSize<LengthPercentage>; 4], b: &[EdgeSize<LengthPercentage>; 4]| {
+        let mut mixed = a.clone();
+        for (own, other) in mixed.iter_mut().zip(b) {
+            *own = match (&*own, other) {
+                (EdgeSize::Auto, EdgeSize::Auto) => EdgeSize::Auto,
+                (EdgeSize::Number(a), EdgeSize::Number(b)) => EdgeSize::Number(how.number(*a, *b).max(0.0)),
+                (EdgeSize::Length(a), EdgeSize::Length(b)) => {
+                    EdgeSize::Length(border_image::positive(how.length(a, b)))
+                }
+                _ => return None,
+            };
+        }
+        Some(mixed)
+    };
+    match part {
+        BorderImagePart::Slice if a.fills == b.fills => {
+            slot.fills = a.fills;
+            put(&mut slot.slice, &a.slice, &b.slice, how, edges)
+        }
+        BorderImagePart::Width => put(&mut slot.width, &a.width, &b.width, how, edges),
+        BorderImagePart::Outset => put(&mut slot.outset, &a.outset, &b.outset, how, edges),
+        part => {
+            slot.copy(part, how.either(a, b));
+            Mixed::Discrete
+        }
     }
 }
 
