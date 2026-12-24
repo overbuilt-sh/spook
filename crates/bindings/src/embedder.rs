@@ -342,6 +342,8 @@ pub enum Alignment {
     End,
     /// Where it is, if all of it can be seen there.
     Nearest,
+    /// The same, but in the center if it has to move.
+    CenterIfHidden,
 }
 
 /// Whether scrolling takes a moment.
@@ -489,9 +491,11 @@ pub trait Embedder {
         false
     }
 
-    /// Reveals an element by scrolling.
+    /// Reveals an element that gets the focus by scrolling. Unlike what
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,
+    /// but like in other browsers, what is seen already stays where it is.
     fn reveal(&self, node: NodeId) {
-        self.scroll_into_view(node, [Alignment::Nearest; 2], Behavior::Instant);
+        self.scroll_into_view(node, [Alignment::CenterIfHidden; 2], Behavior::Auto);
     }
 
     /// The same, but says where it should be in all that scrolls it, across
