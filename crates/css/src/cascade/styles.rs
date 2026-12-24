@@ -349,7 +349,7 @@ impl Styles {
                 events.features.extend(features);
                 if has_news {
                     if engine.news.has_names {
-                        self.learn(engine, document, root);
+                        self.learn_latest(engine, document, root);
                     }
                     let trees = &engine.news.trees;
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
@@ -635,6 +635,33 @@ impl Styles {
                 open.extend(document.shadow_root(id));
             }
             open.extend(document.children(id).filter(|child| document.element(*child).is_some()));
+        }
+    }
+
+    /// Looks for the names that came with the last style sheets.
+    fn learn_latest(&mut self, engine: &StyleEngine, document: &Document, root: NodeId) {
+        let sought = &engine.dependencies.latest_sought;
+        // With the new names around each.
+        let mut open = vec![(root, Filter::default())];
+        while let Some((id, mut around)) = open.pop() {
+            if let Some(element) = document.element(id)
+                && let Some(facts) = self.facts.get_mut(id.index()).and_then(Option::as_mut)
+            {
+                if !around.is_empty() {
+                    facts.around = facts.around.join(around);
+                }
+                let names = engine.names.latest_of(element);
+                if !names.is_empty() {
+                    around = around.join(names.iter().collect());
+                    facts.names = facts.names.iter().copied().chain(names).collect();
+                }
+                for name in facts.names.iter().filter(|name| sought.contains(name)) {
+                    self.sought.entry(*name).or_default().insert(id);
+                }
+                open.extend(document.shadow_root(id).map(|root| (root, around)));
+            }
+            let children = document.children(id).filter(|child| document.element(*child).is_some());
+            open.extend(children.map(|child| (child, around)));
         }
     }
 

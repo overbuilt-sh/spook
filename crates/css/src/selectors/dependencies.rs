@@ -66,6 +66,8 @@ pub struct Dependencies {
     having_by: FastMap<Feature, FastSet<usize>>,
     /// Names by which a `:has()` looks for elements.
     pub sought: FastSet<Name>,
+    /// Those of them that came with the last style sheets.
+    pub latest_sought: Vec<Name>,
     known: FastMap<*const Relative, usize>,
     /// Selectors of outer rules that were looked at, and what for.
     seen: FastSet<(*const SelectorList, Goal)>,
@@ -226,7 +228,8 @@ impl Dependencies {
             is_far: false,
             has_siblings: false,
         });
-        self.sought.extend(names.asked(&selector.subject).first());
+        let sought = names.asked(&selector.subject).first().copied();
+        self.latest_sought.extend(sought.filter(|name| self.sought.insert(*name)));
         self.sibling(index, *first);
         self.selector(names, selector, Goal { place: Place::Same, key: None, having: Some(index) });
     }
