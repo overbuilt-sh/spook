@@ -885,7 +885,7 @@ impl Rasterizer {
             let reach = 2.0 * size * device_scale(canvas) + 3.0 * deviation;
             let area = [area[0] - reach, area[1] - reach, area[2] + reach, area[3] + reach];
             let Some(region) = canvas.region(area) else { return };
-            if let Some(mask) = blurred(&soft, deviation, region) {
+            if let Some(mask) = blurred(&soft, deviation, region, None) {
                 canvas.fill_mask(&mask, [region[0], region[1]], color);
             }
         }
@@ -1119,14 +1119,13 @@ fn draw_shadow(
     let Some(region) = canvas.region(area) else { return };
     let [left, top, width, height] = region;
     let shape: Vec<_> = shape.map(|path| (path, identity)).into_iter().collect();
-    let (Some(mut mask), Some(mut cover)) = (blurred(&shape, deviation, region), Mask::new(width, height))
-    else {
-        return;
-    };
+    let Some(mut cover) = Mask::new(width, height) else { return };
     if let Some(edge) = &edge {
         let shift = Transform::from_translate(-(left as f32), -(top as f32));
         cover.fill_path(edge, FillRule::Winding, true, shift);
     }
+    // Nothing shows behind the box, which is often most of it.
+    let Some(mut mask) = blurred(&shape, deviation, region, (!inset).then_some(&cover)) else { return };
     for (value, inside) in mask.data_mut().iter_mut().zip(cover.data()) {
         let (shadow, shown) = if inset { (255 - *value, *inside) } else { (*value, 255 - inside) };
         *value = ((u16::from(shadow) * u16::from(shown) + 127) / 255) as u8;
@@ -1226,6 +1225,36 @@ mod tests {
         let most = first.data().iter().zip(second.data()).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(most <= Some(2), "{most:?}");
         assert!(first.data().iter().any(|value| *value > 100));
+    }
+
+    #[test]
+    fn parts_of_wide_blurs_fit_together() {
+        let rect = |rect, color| DisplayItem::Rect { rect, radii: Radii::default(), color };
+        let things = [
+            rect([140.0, 100.0, 90.0, 70.0], Color { r: 255, g: 0, b: 0, a: 255 }),
+            // Lines stay as thin as they are.
+            rect([100.0, 60.0, 0.5, 200.0], Color::BLACK),
+            rect([200.0, 130.0, 80.0, 90.0], Color { r: 0, g: 0, b: 255, a: 128 }),
+        ];
+        let filters = [Filter::Blur(12.5)];
+        let mut items = things.to_vec();
+        items.insert(0, DisplayItem::PushFilters(filters.clone().into()));
+        items.push(DisplayItem::Pop);
+        let draw = |items: &[DisplayItem], [left, top, width, height]: [u32; 4]| {
+            let mut picture = Pixmap::new(width, height).unwrap();
+            let mut canvas = Canvas::part(picture.as_mut(), 2.0, [0.0, 3.0], Arc::default(), [left, top]);
+            Rasterizer::default().items(&mut canvas, items, &[]);
+            picture
+        };
+        let whole = [0, 0, 800, 600];
+        let found = draw(&items, whole);
+        assert!(found.data().iter().any(|value| *value > 100));
+        let part = draw(&items, [150, 170, 300, 130]);
+        for (row, line) in part.data().as_chunks::<{ 300 * 4 }>().0.iter().enumerate() {
+            let start = ((170 + row) * 800 + 150) * 4;
+            let most = line.iter().zip(&found.data()[start..]).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{most:?} in row {row}");
+        }
     }
 
     #[test]

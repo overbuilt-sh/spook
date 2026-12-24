@@ -12,6 +12,9 @@ const LINES: usize = 8;
 /// What is behind something is made smaller until it is blurred by about this
 /// many pixels.
 const FINEST: f32 = 5.0;
+/// This deviation is just what three averages of pixels up to that far away have,
+/// and making a picture smaller and larger again.
+const EXACT: (f32, usize) = (12.5, 12);
 
 /// What lies outside of a picture.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,9 +108,9 @@ fn blur(picture: &mut Pixmap, deviation: f32, edge: Edge) {
         return;
     }
     let (width, height) = (picture.width() as usize, picture.height() as usize);
-    let step = (deviation / FINEST).floor();
-    if edge == Edge::Mirror && step >= 2.0 {
-        return blur_small(picture, deviation, step);
+    let finest = if edge == Edge::Mirror { FINEST } else { EXACT.0 };
+    if deviation >= 2.0 * finest {
+        return blur_small(picture, deviation, edge);
     }
     let radii = box_radii(deviation);
     let data = picture.data_mut();
@@ -117,18 +120,35 @@ fn blur(picture: &mut Pixmap, deviation: f32, edge: Edge) {
 }
 
 /// Blurs a smaller copy instead, as nothing fine is left afterwards. About
-/// `step` pixels become one. Edges stay edges, so that they mirror the same.
-fn blur_small(picture: &mut Pixmap, deviation: f32, step: f32) {
+/// Either edges stay edges, so that they mirror the same, or the larger pixels
+/// have just the size with which averages come out right.
+fn blur_small(picture: &mut Pixmap, deviation: f32, edge: Edge) {
     let sizes = [picture.width() as usize, picture.height() as usize];
     let [width, height] = sizes;
-    let [across, down] = sizes.map(|size| (size as f32 / step).round().max(1.0) as usize);
+    let grid = |size: usize| match edge {
+        Edge::Mirror => {
+            let count = (size as f32 / (deviation / FINEST).floor()).round().max(1.0);
+            let step = size as f32 / count;
+            // Making it smaller and larger again blurs it a bit as well.
+            let left = (deviation * deviation / (step * step) - 0.25).max(0.0).sqrt();
+            (count as usize, f64::from(step), box_radii(left))
+        }
+        Edge::Nothing => {
+            let step = f64::from(deviation / EXACT.0);
+            ((size as f64 / step).ceil() as usize, step, [EXACT.1; 3])
+        }
+    };
+    let ([across, down], [wide, high], [along_radii, up_radii]) = {
+        let [x, y] = sizes.map(grid);
+        ([x.0, y.0], [x.1, y.1], [x.2, y.2])
+    };
     let data = picture.data_mut();
 
     // Rows go together first, since these are next to each other in memory.
     let mut small = vec![0.0; across * down * 4];
     let mut sums = vec![0.0; width * 4];
-    let columns = shares(width, across);
-    for (row, out) in shares(height, down).iter().zip(small.chunks_exact_mut(across * 4)) {
+    let columns = shares(width, across, wide);
+    for (row, out) in shares(height, down, high).iter().zip(small.chunks_exact_mut(across * 4)) {
         sums.fill(0.0);
         for (y, share) in row {
             for (sum, byte) in sums.iter_mut().zip(&data[y * width * 4..]) {
@@ -143,17 +163,12 @@ fn blur_small(picture: &mut Pixmap, deviation: f32, step: f32) {
         }
     }
 
-    // Making it smaller and larger again blurs it a bit as well.
-    let left = |size: usize, count: usize| {
-        let step = size as f32 / count as f32;
-        box_radii((deviation * deviation / (step * step) - 0.25).max(0.0).sqrt())
-    };
     let (along, up) = ((across, 4), (down, 4 * across));
-    blur_lines(&mut small, along, up, left(width, across), Edge::Mirror, |value| value);
-    blur_lines(&mut small, up, along, left(height, down), Edge::Mirror, |value| value);
+    blur_lines(&mut small, along, up, along_radii, edge, |value| value);
+    blur_lines(&mut small, up, along, up_radii, edge, |value| value);
 
     let mut rows = vec![0.0; width * down * 4];
-    let columns = between(width, across);
+    let columns = between(width, across, wide);
     for (out, row) in rows.chunks_exact_mut(width * 4).zip(small.chunks_exact(across * 4)) {
         let row = row.as_chunks::<4>().0;
         for (out, (first, second, share)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
@@ -162,16 +177,16 @@ fn blur_small(picture: &mut Pixmap, deviation: f32, step: f32) {
         }
     }
     let rows: Vec<&[f32]> = rows.chunks_exact(width * 4).collect();
-    for (out, (first, second, share)) in data.chunks_exact_mut(width * 4).zip(between(height, down)) {
+    for (out, (first, second, share)) in data.chunks_exact_mut(width * 4).zip(between(height, down, high)) {
         for ((out, first), second) in out.iter_mut().zip(rows[first]).zip(rows[second]) {
             *out = (first + (second - first) * share + 0.5) as u8;
         }
     }
 }
 
-/// How much each of `size` pixels counts for each of `count` larger ones.
-fn shares(size: usize, count: usize) -> Vec<Vec<(usize, f32)>> {
-    let step = size as f64 / count as f64;
+/// How much each of `size` pixels counts for each of `count` larger ones, which
+/// are `step` times as large.
+fn shares(size: usize, count: usize, step: f64) -> Vec<Vec<(usize, f32)>> {
     let one = |index: usize| {
         let (start, end) = (index as f64 * step, ((index + 1) as f64 * step).min(size as f64));
         let pixels = start as usize..(end.ceil() as usize).min(size);
@@ -183,9 +198,10 @@ fn shares(size: usize, count: usize) -> Vec<Vec<(usize, f32)>> {
 
 /// Between which two of `count` larger pixels each of `size` is, and how close
 /// to the second.
-fn between(size: usize, count: usize) -> Vec<(usize, usize, f32)> {
+fn between(size: usize, count: usize, step: f64) -> Vec<(usize, usize, f32)> {
     let one = |index: usize| {
-        let at = ((index as f32 + 0.5) * count as f32 / size as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+        let at = ((index as f64 + 0.5) / step - 0.5) as f32;
+        let at = at.clamp(0.0, (count - 1) as f32);
         (at as usize, (at as usize + 1).min(count - 1), at.fract())
     };
     (0..size).map(one).collect()
@@ -350,14 +366,26 @@ mod tests {
                     let [r, g, b, a] = if clear { [0; 4] } else { color };
                     *pixel = PremultipliedColorU8::from_rgba(r, g, b, a).unwrap();
                 }
-                let (mut one, mut other) = (picture.clone(), picture);
-                blur_small(&mut one, deviation, (deviation / FINEST).floor());
-                let radii = box_radii(deviation);
-                let (along, down) = ((width as usize, 4), (height as usize, 4 * width as usize));
-                blur_line_by_line(other.data_mut(), along, down, radii, Edge::Mirror);
-                blur_line_by_line(other.data_mut(), down, along, radii, Edge::Mirror);
-                let most = one.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b)).max();
-                worst.push((deviation, width, height, most.unwrap()));
+                for edge in [Edge::Mirror, Edge::Nothing] {
+                    if edge == Edge::Nothing && deviation < 2.0 * EXACT.0 {
+                        continue;
+                    }
+                    // There is always room for all that spreads out.
+                    let room =
+                        if edge == Edge::Nothing { reach(&[Filter::Blur(deviation)], 1.0) } else { 0.0 };
+                    let [width, height] = [width, height].map(|side| side + 2 * room as u32);
+                    let mut one = Pixmap::new(width, height).unwrap();
+                    let (paint, place) = (Default::default(), Transform::identity());
+                    one.draw_pixmap(room as i32, room as i32, picture.as_ref(), &paint, place, None);
+                    let mut other = one.clone();
+                    blur_small(&mut one, deviation, edge);
+                    let radii = box_radii(deviation);
+                    let (along, down) = ((width as usize, 4), (height as usize, 4 * width as usize));
+                    blur_line_by_line(other.data_mut(), along, down, radii, edge);
+                    blur_line_by_line(other.data_mut(), down, along, radii, edge);
+                    let most = one.data().iter().zip(other.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                    worst.push((deviation, width, height, most.unwrap()));
+                }
             }
         }
         assert!(worst.iter().all(|(.., most)| *most <= 3), "{worst:?}");
