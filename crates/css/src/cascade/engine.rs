@@ -805,6 +805,9 @@ impl StyleEngine {
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
         std::iter::once(&mut style).chain(&mut base).for_each(|style| settle(style, None));
+        if (element.is_html("progress") || element.is_html("meter")) && is_decorated(&matched) {
+            std::iter::once(&mut style).chain(&mut base).for_each(|style| style.is_decorated = true);
+        }
 
         let mut parts: [Vec<(Key, &Declaration)>; PARTS.len()] = Default::default();
         for rule in &matches.parts {
@@ -962,6 +965,24 @@ impl Parts {
             _ => None,
         }
     }
+}
+
+/// Whether the page itself says what the background or the border is like:
+/// <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
+fn is_decorated(matched: &[(Key, &Declaration)]) -> bool {
+    use Longhand::{Background, BackgroundColor, BorderColor, BorderRadius, BorderStyle, BorderWidth};
+    matched.iter().any(|((origin, ..), declaration)| {
+        let is_look = matches!(
+            declaration.property,
+            Background(_)
+                | BackgroundColor
+                | BorderColor(_)
+                | BorderRadius(_)
+                | BorderStyle(_)
+                | BorderWidth(_)
+        );
+        *origin != 0 && is_look && declaration.value != Value::Revert
+    })
 }
 
 /// Puts declarations in order, the strongest last.

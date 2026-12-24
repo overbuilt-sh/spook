@@ -154,6 +154,8 @@ pub struct ComputedStyle {
     pub appearance: bool,
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
+    /// Whether the page gave a control a background or a border of its own.
+    pub is_decorated: bool,
     pub display: Display,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
@@ -377,6 +379,7 @@ impl Default for ComputedStyle {
             dark: false,
             cursor: MouseCursor::Auto,
             appearance: false,
+            is_decorated: false,
             field_sizing_content: false,
             interpolate_size: false,
             decorations: None,
