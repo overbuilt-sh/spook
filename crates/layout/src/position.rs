@@ -14,7 +14,7 @@ use crate::fragment::OutOfFlow;
 use crate::replaced::Proportion;
 use crate::{Fragment, FragmentContent, Fragments, Rect};
 use spook_css::align::{Alignment, Place};
-use spook_css::{ComputedStyle, Edges, Position, Size, WritingMode};
+use spook_css::{ComputedStyle, Display, Edges, Position, Size, WritingMode};
 use spook_dom::NodeId;
 use std::rc::Rc;
 
@@ -192,7 +192,18 @@ pub fn end(fragment: &Fragment, x: f32, y: f32, mut around: Reach) -> f32 {
 
 impl Layout<'_> {
     /// Replaces the placeholders in `fragment`, whose parent is at `x`, `y`.
-    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, mut around: Surroundings) {
+    pub fn settle(&self, fragment: &mut Fragment, x: f32, y: f32, around: Surroundings) {
+        self.settle_in(fragment, [x, y], around, &[]);
+    }
+
+    /// The same in a block with the inline boxes of `split`.
+    fn settle_in(
+        &self,
+        fragment: &mut Fragment,
+        [x, y]: [f32; 2],
+        mut around: Surroundings,
+        mut split: &[Split],
+    ) {
         if let FragmentContent::OutOfFlow(OutOfFlow { node, align, area }) = &fragment.content {
             let is_fixed = node.style.position == Position::Fixed;
             let mut containing = if is_fixed { around.fixed } else { around.absolute };
@@ -220,8 +231,17 @@ impl Layout<'_> {
             self.placed.set(self.placed.get() + 1);
         }
         let rect = fragment.rect.translate(x, y);
+        let mut is_part = is_split(fragment);
+        let mut whole = None;
+        if fragment.is_box()
+            && let Some(own) = split.iter().position(|own| fragment.node == Some(own.node))
+        {
+            // Those in this one come after it. Its `::before` has the same node.
+            (whole, split) = (Some(split[own].area()), &split[own + 1..]);
+            is_part = true;
+        }
         if fragment.is_box() && fragment.style.contains_absolute() {
-            let area = padding_box(fragment).translate(x, y);
+            let area = whole.unwrap_or_else(|| padding_box(fragment).translate(x, y));
             around.contain(area, &fragment.style, fragment.style.writing == around.writing);
         }
         let mut corner = [rect.x, rect.y];
@@ -230,32 +250,14 @@ impl Layout<'_> {
             corner = [0.0; 2];
         }
         if fragment.children.is_open {
-            let split = split_boxes(&fragment.children);
-            fragment.children.edit(|children| self.settle_all(children, &split, corner, around));
-        }
-    }
-
-    #[inline(never)]
-    fn settle_all(
-        &self,
-        children: &mut [Fragment],
-        split: &[(NodeId, Rect)],
-        [x, y]: [f32; 2],
-        around: Surroundings,
-    ) {
-        for child in children {
-            let mut around = around;
-            if let Some((_, area)) = split.iter().find(|(node, _)| child.node == Some(*node)) {
-                around.contain(area.translate(x, y), &child.style, true);
-                let [x, y] = [x + child.rect.x, y + child.rect.y];
-                if child.children.is_open {
-                    child.children.edit(|inner| {
-                        inner.iter_mut().for_each(|inner| self.settle(inner, x, y, around));
-                    });
-                }
-                continue;
+            let mut found = Vec::new();
+            if !is_part {
+                find_split(&fragment.children, corner, &mut found);
             }
-            self.settle(child, x, y, around);
+            let split = if is_part { split } else { &found };
+            fragment.children.edit(|children| {
+                children.iter_mut().for_each(|child| self.settle_in(child, corner, around, split));
+            });
         }
     }
 
@@ -496,23 +498,66 @@ fn padding_box(fragment: &Fragment) -> Rect {
     }
 }
 
-/// Inline boxes that contain absolutely positioned ones and take up several
-/// lines, each with the area from its start to its end.
-fn split_boxes(lines: &[Fragment]) -> Vec<(NodeId, Rect)> {
-    let mut found: Vec<(NodeId, Rect)> = Vec::new();
-    for fragment in lines {
-        let inline = matches!(fragment.content, FragmentContent::Box) && fragment.ends != [true; 2];
-        let Some(node) = fragment.node.filter(|_| inline && fragment.style.contains_absolute()) else {
-            continue;
-        };
-        let area = padding_box(fragment);
-        match found.iter_mut().find(|(other, _)| *other == node) {
-            Some((_, whole)) => {
-                whole.width = (area.x + area.width - whole.x).max(0.0);
-                whole.height = (area.y + area.height - whole.y).max(0.0);
-            }
-            None => found.push((node, area)),
+/// Whether an inline box around this one can go on after it: this is an inline
+/// box too, or an anonymous block with a part of what is in the one around.
+fn is_split(fragment: &Fragment) -> bool {
+    let is_inline = fragment.style.display == Display::Inline;
+    let is_anonymous = fragment.node.is_none() && fragment.style.display == Display::Block;
+    fragment.is_box() && (is_inline || is_anonymous)
+}
+
+/// An inline box in several pieces that contains absolutely positioned ones.
+struct Split {
+    node: NodeId,
+    rtl: bool,
+    /// Its parts of the first and the last line that it is on.
+    first: Rect,
+    last: Rect,
+}
+
+impl Split {
+    /// From where it starts to where it ends:
+    /// <https://drafts.csswg.org/css-position/#def-cb>
+    fn area(&self) -> Rect {
+        let (from, to) = if self.rtl { (self.last, self.first) } else { (self.first, self.last) };
+        Rect {
+            x: from.x,
+            y: self.first.y,
+            width: (to.x + to.width - from.x).max(0.0),
+            height: (self.last.y + self.last.height - self.first.y).max(0.0),
         }
     }
-    found
+}
+
+/// Finds the inline boxes in a block that `Split` is about.
+fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], found: &mut Vec<Split>) {
+    for fragment in fragments.iter().filter(|fragment| is_split(fragment)) {
+        let style = &fragment.style;
+        if let Some(node) = fragment.node
+            && fragment.ends != [true; 2]
+            && style.contains_absolute()
+        {
+            let area = padding_box(fragment).translate(x, y);
+            // Text in both directions can cut it on one line.
+            let join = |other: &mut Rect| {
+                let is_same = other.y == area.y;
+                if is_same {
+                    let end = (other.x + other.width).max(area.x + area.width);
+                    other.x = other.x.min(area.x);
+                    other.width = end - other.x;
+                }
+                is_same
+            };
+            match found.iter_mut().find(|other| other.node == node) {
+                Some(split) => {
+                    join(&mut split.first);
+                    if !join(&mut split.last) {
+                        split.last = area;
+                    }
+                }
+                None => found.push(Split { node, rtl: style.rtl, first: area, last: area }),
+            }
+        }
+        find_split(&fragment.children, [x + fragment.rect.x, y + fragment.rect.y], found);
+    }
 }
