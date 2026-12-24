@@ -98,6 +98,12 @@ fn new_face(cx: &mut Cx, rule: Option<Rc<FontFace>>, is_connected: bool) -> Face
     Face { rule: rule.into(), is_connected, state: Cell::new(state), loaded }
 }
 
+/// Tells who waits for a font that it does not come.
+fn fail(cx: &mut Cx, loaded: ObjectId) {
+    let error = cx.new_exception("NetworkError", "The font could not be loaded");
+    cx.vm.settle_promise(loaded, Err(error));
+}
+
 /// The objects of the fonts in style sheets, in their order.
 fn connected(cx: &mut Cx, set: &Set) -> JsResult<Vec<Value>> {
     let rules = cx.view().font_faces();
@@ -114,7 +120,8 @@ fn connected(cx: &mut Cx, set: &Set) -> JsResult<Vec<Value>> {
                 match state {
                     FontState::Loaded => cx.vm.settle_promise(loaded, Ok(object)),
                     FontState::Loading => set.loading.borrow_mut().push(object),
-                    FontState::Unloaded | FontState::Failed => {}
+                    FontState::Failed => fail(cx, loaded),
+                    FontState::Unloaded => {}
                 }
                 object
             }
@@ -169,10 +176,7 @@ pub fn progress(cx: &mut Cx) {
         let state = face.rule.borrow().as_ref().map_or(FontState::Failed, |rule| view.font_state(rule));
         match state {
             FontState::Loaded => cx.vm.settle_promise(face.loaded, Ok(object)),
-            FontState::Failed => {
-                let error = cx.new_exception("NetworkError", "The font could not be loaded");
-                cx.vm.settle_promise(face.loaded, Err(error));
-            }
+            FontState::Failed => fail(cx, face.loaded),
             FontState::Loading | FontState::Unloaded => {
                 set.loading.borrow_mut().push(object);
                 continue;

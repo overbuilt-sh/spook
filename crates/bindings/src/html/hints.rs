@@ -53,6 +53,24 @@ pub fn preload_request(element: &Element, url: Url, client: Option<Url>) -> Opti
     })
 }
 
+/// What `<link rel=prefetch>` asks for, which another page may need.
+fn prefetch_request(element: &Element, url: Url, client: Option<Url>) -> Request {
+    let cors = element.attr("crossorigin").map(credentials);
+    Request {
+        mode: if cors.is_some() { Mode::Cors } else { Mode::NoCors },
+        credentials: cors.unwrap_or_default(),
+        initiator: "link",
+        headers: vec![("Sec-Purpose".to_owned(), "prefetch".to_owned())],
+        priority: Priority::Low,
+        referrer_policy: element
+            .attr("referrerpolicy")
+            .and_then(ReferrerPolicy::from_name)
+            .unwrap_or_default(),
+        integrity: element.attr("integrity").unwrap_or("").to_owned(),
+        ..Request::get(url, client)
+    }
+}
+
 /// Whether we can do something with a type of file.
 fn is_usable(kind: &str, destination: Destination) -> bool {
     let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
@@ -72,7 +90,8 @@ fn is_usable(kind: &str, destination: Destination) -> bool {
 pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     let has = |word: &str| rel.split_ascii_whitespace().any(|own| own == word);
     let is_preload = has("preload");
-    if !is_preload && !has("preconnect") && !has("dns-prefetch") {
+    let is_prefetch = !is_preload && has("prefetch");
+    if !is_preload && !is_prefetch && !has("preconnect") && !has("dns-prefetch") {
         return;
     }
     let address = mutation::attr(cx, node, "href").filter(|href| !href.trim().is_empty());
@@ -86,11 +105,16 @@ pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     let (request, cause) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return };
-        if !is_preload {
+        if !is_preload && !is_prefetch {
             return view.connect(&url, Connect::of(element));
         }
         let applies = element.attr("media").is_none_or(|media| view.matches_media(media));
-        (preload_request(element, url, Some(client)).filter(|_| applies), policy::cause(cx, None))
+        let request = if is_prefetch {
+            Some(prefetch_request(element, url, Some(client)))
+        } else {
+            preload_request(element, url, Some(client))
+        };
+        (request.filter(|_| applies), policy::cause(cx, None))
     };
     let Some(mut request) = request else { return };
     request.cause = cause;

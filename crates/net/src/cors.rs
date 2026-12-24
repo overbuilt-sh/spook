@@ -38,6 +38,8 @@ fn unusual_headers(request: &Request) -> Vec<String> {
     let mut names: Vec<String> = request
         .headers
         .iter()
+        // Scripts cannot set this one, so it is from us.
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("sec-purpose"))
         .filter(|(name, value)| !is_simple(name, value))
         .map(|(name, _)| name.to_ascii_lowercase())
         .collect();
@@ -232,6 +234,8 @@ mod tests {
     #[test]
     fn unusual_requests_ask_first() {
         assert!(!needs_preflight(&request("POST", &[("Content-Type", "text/plain")], Credentials::Omit)));
+        let early = [("Sec-Purpose", "prefetch")];
+        assert!(!needs_preflight(&request("GET", &early, Credentials::Omit)));
         let put = request("PUT", &[("X-B", "1"), ("X-A", "1")], Credentials::Omit);
         assert!(needs_preflight(&put));
         assert_eq!(preflight(&put).headers[2].1, "x-a,x-b");

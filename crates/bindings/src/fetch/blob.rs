@@ -211,6 +211,7 @@ impl Blobs {
             referrer: None,
             times: spook_net::Times::default(),
             space: spook_net::policies::Space::default(),
+            is_anonymous: false,
             rest: None,
         })
     }

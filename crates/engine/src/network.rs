@@ -48,7 +48,7 @@ pub struct Session {
 const MAX_LOADS: usize = 1000;
 
 /// Requests that differ in any of these get answers of their own.
-type Key = (Url, Option<String>, Option<Credentials>, Destination, ReferrerPolicy, [String; 2]);
+type Key = (Url, Option<String>, Option<Credentials>, Destination, ReferrerPolicy, [String; 2], bool);
 
 type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
 
@@ -206,10 +206,12 @@ impl Network {
         // Style sheets name the usual one for what they ask for.
         let usual = ReferrerPolicy::StrictOriginWhenCrossOrigin;
         let referrer_policy = request.referrer_policy.or(policies.referrer()).or(usual);
+        // These wait for nobody, so nobody takes them.
+        let is_prefetch = request.is_prefetch();
         let proof = [request.nonce.clone(), request.integrity.clone()];
         // What one origin may read is not for others.
         let origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
-        (request.url.clone(), origin, cors, request.destination, referrer_policy, proof)
+        (request.url.clone(), origin, cors, request.destination, referrer_policy, proof, is_prefetch)
     }
 
     /// Loads something, and passes it on on another thread, where that must
@@ -277,7 +279,10 @@ impl Network {
 
     /// Starts to load something that the page will ask for soon.
     pub fn start_early(&self, mut request: Request) {
-        let policies = Arc::new(request.policies.as_ref().unwrap_or(&self.policies).inherit());
+        let is_prefetch = request.is_prefetch();
+        let own = request.policies.as_ref().unwrap_or(&self.policies);
+        // Nobody asks for these again who could hear about violations.
+        let policies = if is_prefetch { own.clone() } else { Arc::new(own.inherit()) };
         request.policies = Some(policies.clone());
         let key = self.key(&request);
         let mut early = lock(&self.early);
@@ -304,6 +309,8 @@ impl Network {
                     drop(all);
                     done(result);
                 }
+                // It is in the cache now, if it may be.
+                _ if is_prefetch => {}
                 _ => *state = EarlyState::Ready(result.into()),
             }
         });

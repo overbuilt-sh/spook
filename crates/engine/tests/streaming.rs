@@ -422,3 +422,22 @@ fn scripts_that_can_wait_let_the_page_show_first() {
         assert_eq!((had_run, run(&mut page, "self.ran").as_str()), (Some(false), "1"), "{script}");
     }
 }
+
+#[test]
+fn what_other_pages_need_is_only_kept_for_them() {
+    let server = serve("Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'\r\n");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><script>const log = [];\
+             document.addEventListener('securitypolicyviolation', e => log.push(e.effectiveDirective))</script>\
+             <link rel=prefetch href=/next.js onload=\"log.push('there')\">\
+             <link rel=prefetch href=http://far.localhost/x.js onerror=\"log.push('blocked')\">",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.sort().join()") == "blocked,default-src,there");
+    assert!(server.has_seen("/next.js"));
+}

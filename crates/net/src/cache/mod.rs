@@ -148,6 +148,7 @@ impl Entry {
             referrer: None,
             times: Times { is_cached: true, ..Times::default() },
             before: Vec::new(),
+            is_anonymous: false,
             space: self.space,
             rest: None,
         }

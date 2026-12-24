@@ -59,6 +59,11 @@ pub struct Navigable {
 }
 
 impl Navigable {
+    /// Whether it is on its way to somewhere else.
+    pub fn is_leaving(&self) -> bool {
+        self.navigation.get().is_some()
+    }
+
     pub fn new(
         vm: &mut Vm,
         container: Option<NodeId>,
@@ -324,7 +329,7 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
         Some(url) if !(is_new && is_blank(&url)) => {
             cx.in_realm(parent.realm, |cx| navigate_with(cx, navigable, url, true, policy));
         }
-        _ if is_new => loaded(cx, navigable),
+        _ if is_new => loaded(cx, navigable, navigable.is_leaving()),
         _ => {
             let blank = Url::parse("about:blank").expect("this is a valid address");
             cx.in_realm(parent.realm, |cx| navigate(cx, navigable, blank, true));
@@ -546,7 +551,9 @@ fn fill_blank(tree: &mut Document, document: NodeId) {
 
 /// Tells the container that its document is loaded:
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-event-steps>
-pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
+///
+/// One that was about to go elsewhere before that does not count.
+pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
     let Some(container) = navigable.container else { return };
     if let Some(window) = navigable.window() {
         let url = cx.world.info(window.document.get()).url.borrow().clone();
@@ -556,7 +563,7 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>) {
     }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
-        && navigable.navigation.get().is_none()
+        && !was_leaving
     {
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
@@ -696,7 +703,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, replac
                 }
                 let new = Source::from(url, Markup::default(), policies);
                 show(cx, &navigable, new, Some(&source));
-                loaded(cx, &navigable);
+                loaded(cx, &navigable, navigable.is_leaving());
             }
         });
         return;

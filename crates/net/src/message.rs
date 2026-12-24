@@ -299,6 +299,8 @@ pub struct Response {
     pub before: Vec<(Url, Vec<(String, String)>)>,
     /// Where the server is.
     pub space: Space,
+    /// Whether the server answered without knowing who asks.
+    pub is_anonymous: bool,
     /// The body, if this is a file that the request left to be read later.
     pub rest: Option<Rest>,
 }
@@ -320,6 +322,7 @@ impl Response {
             times: Times::default(),
             before: Vec::new(),
             space: Space::default(),
+            is_anonymous: false,
             rest: None,
         }
     }

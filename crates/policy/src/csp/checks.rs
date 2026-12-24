@@ -17,6 +17,8 @@ pub struct Load<'a> {
     pub integrity: &'a str,
     /// Whether the markup itself asks for this, and not a script.
     pub is_from_parser: bool,
+    /// Whether it is only kept for later, so nobody knows yet what it is for.
+    pub is_prefetch: bool,
     pub cause: Option<&'a Cause>,
 }
 
@@ -43,6 +45,24 @@ impl Inline {
         }
     }
 }
+
+/// All that say where something may be loaded from.
+const FETCHES: [&str; 14] = [
+    "default-src",
+    "child-src",
+    "connect-src",
+    "font-src",
+    "frame-src",
+    "img-src",
+    "manifest-src",
+    "media-src",
+    "object-src",
+    "script-src",
+    "script-src-elem",
+    "style-src",
+    "style-src-elem",
+    "worker-src",
+];
 
 /// <https://w3c.github.io/webappsec-csp/#effective-directive-for-a-request>
 fn directive(destination: Destination) -> Option<&'static str> {
@@ -71,6 +91,9 @@ impl Policy {
     /// Whether something may be loaded:
     /// <https://w3c.github.io/webappsec-csp/#does-request-violate-policy>
     pub fn check_load(&self, load: &Load) -> Option<Violation> {
+        if load.is_prefetch {
+            return self.check_prefetch(load);
+        }
         let name = directive(load.destination)?;
         let (from, sources) = self.deciding(name)?;
         let matches = || sources.matches(load.url, &self.own, load.was_redirected);
@@ -95,6 +118,17 @@ impl Policy {
             reported(load.first_url)
         };
         (!is_allowed).then(|| self.violation(name, blocked, ""))
+    }
+
+    /// What is kept for later may come from wherever anything may:
+    /// <https://w3c.github.io/webappsec-csp/#does-resource-hint-violate-policy>
+    fn check_prefetch(&self, load: &Load) -> Option<Violation> {
+        self.sources("default-src")?;
+        let is_allowed = FETCHES.iter().filter_map(|name| self.sources(name)).any(|sources| {
+            // Lists next to this are for browsers that do not know it.
+            !sources.has("strict-dynamic") && sources.matches(load.url, &self.own, load.was_redirected)
+        });
+        (!is_allowed).then(|| self.violation("default-src", reported(load.first_url), ""))
     }
 
     /// <https://w3c.github.io/webappsec-csp/#should-block-inline>
@@ -223,10 +257,22 @@ mod tests {
             nonce: "",
             integrity: "",
             is_from_parser: true,
+            is_prefetch: false,
             cause: None,
         };
         change(&mut load);
         policy(text).check_load(&load).is_some()
+    }
+
+    #[test]
+    fn what_is_kept_for_later_may_come_from_wherever_anything_may() {
+        let is_blocked =
+            |text| blocks(text, Destination::Empty, "https://a.example/", |load| load.is_prefetch = true);
+        assert!(!is_blocked("img-src 'none'"));
+        assert!(is_blocked("default-src 'self'; base-uri *"));
+        assert!(!is_blocked("default-src 'none'; img-src a.example"));
+        assert!(!is_blocked("default-src 'none'; script-src 'none'; script-src-elem *"));
+        assert!(is_blocked("default-src 'none'; script-src 'strict-dynamic' https:"));
     }
 
     #[test]

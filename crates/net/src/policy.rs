@@ -16,11 +16,23 @@ fn load<'a>(request: &'a Request, first_url: &'a Url, was_redirected: bool) -> L
         nonce: &request.nonce,
         integrity: &request.integrity,
         is_from_parser: request.is_from_parser,
+        is_prefetch: request.is_prefetch(),
         cause: Some(&request.cause),
     }
 }
 
 impl Request {
+    /// Whether nothing is waiting for this yet.
+    fn is_early(&self) -> bool {
+        self.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("sec-purpose"))
+    }
+
+    /// Whether this is only to be in the cache later:
+    /// <https://html.spec.whatwg.org/multipage/links.html#link-type-prefetch>
+    pub fn is_prefetch(&self) -> bool {
+        self.mode != Mode::Navigate && self.is_early()
+    }
+
     /// Whether the policies would allow this, without telling anyone.
     pub fn is_allowed(&self) -> bool {
         self.policies.as_ref().is_none_or(|policies| policies.would_allow_load(&load(self, &self.url, false)))
@@ -84,8 +96,7 @@ pub fn prepare(request: &mut Request, first_url: &Url, was_redirected: bool) -> 
 /// <https://wicg.github.io/local-network-access/#integration-with-fetch>
 pub fn reach(request: &Request) -> Space {
     // The user did not go anywhere yet if a page only prepares for that.
-    let is_early = request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("sec-purpose"));
-    let is_led = request.mode == Mode::Navigate && !is_early;
+    let is_led = request.mode == Mode::Navigate && !request.is_early();
     let judge = if is_led { &request.around } else { &request.policies };
     judge.as_ref().map_or(Space::Loopback, |policies| policies.space())
 }
@@ -167,7 +178,13 @@ pub fn check_resource(
 /// The same for an answer that was stored without the page being able to read
 /// it, as other policies may count now:
 /// <https://w3c.github.io/ServiceWorker/#cache-matchall>
-pub fn may_use(policies: &Policies, own: &Origin, url: &Url, headers: &[(String, String)]) -> bool {
+pub fn may_use(
+    policies: &Policies,
+    own: &Origin,
+    url: &Url,
+    headers: &[(String, String)],
+    is_anonymous: bool,
+) -> bool {
     let says: Vec<&str> = headers
         .iter()
         .filter(|(name, _)| name == "cross-origin-resource-policy")
@@ -179,8 +196,7 @@ pub fn may_use(policies: &Policies, own: &Origin, url: &Url, headers: &[(String,
         says: says.as_deref(),
         destination: Destination::Empty,
         is_document: false,
-        // Nobody knows any more, so it may be.
-        has_credentials: true,
+        has_credentials: !is_anonymous,
         is_same_origin: *own == url.origin(),
         is_same_site: are_neighbors(own, &url.origin()),
     })

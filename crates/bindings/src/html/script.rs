@@ -1022,6 +1022,7 @@ fn finish(cx: &mut Cx) {
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
     window.timeline.reached(performance::Step::LoadStart, world.now());
+    let is_leaving = window.navigable.is_leaving();
     let load = events::create(cx, "Event", "load", [false; 3], &[]);
     events::dispatch_as(cx, window.this.into(), load, true);
     window.timeline.reached(performance::Step::LoadEnd, world.now());
@@ -1030,7 +1031,7 @@ fn finish(cx: &mut Cx) {
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [false; 3], &values);
     events::dispatch_as(cx, window.this.into(), show, true);
     super::refresh::start(cx, document);
-    super::navigable::loaded(cx, &window.navigable);
+    super::navigable::loaded(cx, &window.navigable, is_leaving);
 }
 
 /// <https://svgwg.org/svg2-draft/interact.html#EventLoad>

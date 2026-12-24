@@ -136,7 +136,7 @@ fn response_or_nothing(cx: &mut Cx, answer: Option<Answer>) -> JsResult {
 fn to_object(cx: &mut Cx, answer: Answer) -> JsResult {
     if let Some(url) = Url::parse(&answer.url).ok().filter(|_| answer.is_hidden()) {
         let policies = cx.world.info(cx.window().document.get()).policies();
-        if !spook_net::may_use(&policies, &cx.window().origin, &url, &answer.headers) {
+        if !spook_net::may_use(&policies, &cx.window().origin, &url, &answer.headers, answer.is_anonymous) {
             return cx.type_error("The response does not allow this page to use it");
         }
     }

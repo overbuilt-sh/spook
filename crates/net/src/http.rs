@@ -87,6 +87,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
         let (mut response, body) = checked?;
         is_open &= is_same || cors::shows_times(&origin_text, &response);
         response.times.is_open = is_open;
+        response.is_anonymous = !with_credentials;
         response.times.redirected = redirected;
         let target = match response.status {
             301 | 302 | 303 | 307 | 308 => response.header("location").map(|l| request.url.join(l)),
@@ -207,9 +208,11 @@ async fn send(
         }
     }
     if !headers.contains_key(header::ACCEPT) {
-        let accept = match request.mode {
-            Mode::Navigate => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            _ => "*/*",
+        // What is loaded for later may be a page.
+        let accept = if request.mode == Mode::Navigate || request.is_prefetch() {
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        } else {
+            "*/*"
         };
         headers.insert(header::ACCEPT, HeaderValue::from_static(accept));
     }
@@ -334,6 +337,7 @@ async fn send(
         times: times.clone(),
         before: Vec::new(),
         space: answer.space,
+        is_anonymous: false,
         rest: None,
     };
     if response.status == 304

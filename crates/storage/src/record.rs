@@ -24,6 +24,8 @@ pub struct Answer {
     /// Without its fragment, or empty.
     pub url: String,
     pub redirected: bool,
+    /// Whether the server answered without knowing who asks.
+    pub is_anonymous: bool,
     pub status: u16,
     pub status_text: String,
     pub headers: List,
@@ -81,6 +83,7 @@ impl Reader<'_> {
 
 /// Everything but the body, and how much this entry counts for.
 pub fn write(charge: u64, asked: &Asked, answer: &Answer) -> Vec<u8> {
+    let flags = u8::from(answer.redirected) | u8::from(answer.is_anonymous) << 1;
     let mut out = Writer(vec![VERSION]);
     out.0.extend(charge.to_le_bytes());
     out.text(&asked.method);
@@ -90,7 +93,7 @@ pub fn write(charge: u64, asked: &Asked, answer: &Answer) -> Vec<u8> {
     out.text(&answer.kind);
     out.text(&answer.url);
     out.0.extend(answer.status.to_le_bytes());
-    out.0.extend([u8::from(answer.redirected), u8::from(answer.body.is_some())]);
+    out.0.extend([flags, u8::from(answer.body.is_some())]);
     out.text(&answer.status_text);
     out.list(&answer.headers);
     out.0
@@ -104,11 +107,12 @@ pub fn read(bytes: &[u8]) -> Option<(u64, Asked, Answer)> {
         Asked { method: from.text()?, url: from.text()?, headers: from.list()?, others: from.list()? };
     let (kind, url) = (from.text()?, from.text()?);
     let status = u16::from_le_bytes(from.bytes()?);
-    let [redirected, has_body] = from.bytes()?;
+    let [flags, has_body] = from.bytes()?;
     let (status_text, headers) = (from.text()?, from.list()?);
     let body = (has_body != 0).then(Arc::default);
-    let redirected = redirected != 0;
-    Some((charge, asked, Answer { kind, url, redirected, status, status_text, headers, body }))
+    let (redirected, is_anonymous) = (flags & 1 != 0, flags & 2 != 0);
+    let answer = Answer { kind, url, redirected, is_anonymous, status, status_text, headers, body };
+    Some((charge, asked, answer))
 }
 
 #[cfg(test)]
@@ -124,7 +128,13 @@ mod tests {
             headers: vec![pair("X", "ÿ"), pair("X", "")],
             others: vec![pair("mode", "cors")],
         };
-        let answer = Answer { kind: "basic".into(), status: 599, redirected: true, ..Answer::default() };
+        let answer = Answer {
+            kind: "basic".into(),
+            status: 599,
+            redirected: true,
+            is_anonymous: true,
+            ..Answer::default()
+        };
         let bytes = write(7, &asked, &answer);
         assert_eq!(read(&bytes), Some((7, asked, answer)));
         // Damage is no reason to panic.

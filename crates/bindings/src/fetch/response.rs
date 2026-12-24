@@ -64,6 +64,7 @@ pub fn answer(response: Response, method: &str) -> Answer {
         kind: kind.to_owned(),
         url: url.into(),
         redirected: response.redirected,
+        is_anonymous: response.is_anonymous,
         status: response.status,
         status_text: response.status_text,
         headers: response.headers.into_iter().filter(is_shown).collect(),
@@ -84,6 +85,7 @@ pub fn from_answer(answer: Answer, url: &Url) -> Response {
     let body = answer.body.map(|body| body.to_vec()).unwrap_or_default();
     Response {
         redirected: answer.redirected,
+        is_anonymous: answer.is_anonymous,
         status: answer.status,
         status_text: answer.status_text,
         headers: answer.headers,
@@ -124,6 +126,7 @@ impl ResponseState {
                 status_text: self.status_text.clone(),
                 headers: headers::list(cx, self.headers),
                 body: None,
+                ..Answer::default()
             },
         }
     }

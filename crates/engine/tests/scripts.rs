@@ -771,3 +771,37 @@ fn empty_windows_keep_their_global_object() {
     let page = load(serve(Box::leak(Box::new([("/", HTML, page), ("/inner", HTML, inner)]))));
     assert_eq!(page.title(), "load,kept,true,true,b,stringb,undefined,false");
 }
+
+#[test]
+fn scripts_hear_of_fonts_that_failed_before_they_asked() {
+    let routes: &[(&str, &str, &str)] = &[(
+        "/",
+        "text/html\r\nContent-Security-Policy: font-src 'none'",
+        "<style>@font-face { font-family: a; src: url(/font) } p { font-family: a }</style><p>text</p>
+         <script>onload = () => document.fonts.load('10px a').catch(error => document.title = error.name)</script>",
+    )];
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(serve(routes));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| !page.title().is_empty());
+    assert_eq!(page.title(), "NetworkError");
+}
+
+#[test]
+fn frames_that_go_elsewhere_once_they_are_loaded_have_loaded() {
+    let routes: &[(&str, &str, &str)] = &[
+        (
+            "/",
+            HTML,
+            "<script>const log = []</script><iframe src=/first onload=log.push(contentWindow.location.pathname)></iframe>",
+        ),
+        ("/first", HTML, "<script>onload = () => location = '/second'</script>"),
+        ("/second", HTML, "there"),
+    ];
+    let address = serve(routes);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(address);
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length").is_ok_and(|length| length == "2")
+    });
+    assert_eq!(page.evaluate("log.join()").unwrap(), "/first,/second");
+}

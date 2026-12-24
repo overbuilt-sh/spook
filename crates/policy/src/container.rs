@@ -9,7 +9,7 @@ use crate::{
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use url::{Origin, Url};
+use url::{Origin, Position, Url};
 
 /// The policies of a document or worker. Threads that load for it share them,
 /// and leave what was not allowed for its scripts to hear about.
@@ -48,6 +48,9 @@ struct State {
     space: Space,
     /// Of the response, for reports.
     status: u16,
+    /// Its own address, if it is a picture. The document that shows it is
+    /// ours, so that may load it and lay it out.
+    picture: Option<Url>,
     /// Names of places to send reports to.
     endpoints: Vec<(String, String)>,
 }
@@ -125,6 +128,10 @@ impl State {
             upgrades: csp.iter().any(Policy::upgrades),
             csp,
             status,
+            picture: one(headers, "content-type")
+                .map(|kind| kind.trim().to_ascii_lowercase())
+                .filter(|kind| kind.starts_with("image/") && !kind.starts_with("image/svg"))
+                .map(|_| url.clone()),
             endpoints: endpoints
                 .filter_map(|(n, field)| Some((n, field.item.string()?.to_owned())))
                 .collect(),
@@ -290,20 +297,37 @@ impl Policies {
         is_allowed
     }
 
+    /// Whether this is the picture that the document is there to show.
+    fn is_shown(&self, load: &Load) -> bool {
+        let upto = |url: &Url| url[..Position::AfterQuery].to_owned();
+        load.destination == Destination::Image
+            && self.state().picture.as_ref().is_some_and(|own| upto(own) == upto(load.url))
+    }
+
+    /// Whether this is how we lay out a picture.
+    fn is_layout(&self, kind: Inline) -> bool {
+        kind == Inline::Style && self.state().picture.is_some()
+    }
+
     /// Whether something may be loaded.
     pub fn allows_load(&self, load: &Load) -> bool {
-        self.decide(load.cause, |policy| if policy.reports_only { None } else { policy.check_load(load) })
+        self.is_shown(load)
+            || self
+                .decide(load.cause, |policy| if policy.reports_only { None } else { policy.check_load(load) })
     }
 
     /// Asks those policies that only report, which want to know about
     /// addresses before anything makes them safer.
     pub fn report_load(&self, load: &Load) {
+        if self.is_shown(load) {
+            return;
+        }
         self.decide(load.cause, |policy| if policy.reports_only { policy.check_load(load) } else { None });
     }
 
     /// The same without telling anyone.
     pub fn would_allow_load(&self, load: &Load) -> bool {
-        self.ask(|policy| policy.check_load(load)).0
+        self.is_shown(load) || self.ask(|policy| policy.check_load(load)).0
     }
 
     pub fn allows_form(&self, first_url: &Url, url: &Url, was_redirected: bool) -> bool {
@@ -320,12 +344,12 @@ impl Policies {
 
     /// Whether what is in the document itself may run or apply.
     pub fn allows_inline(&self, kind: Inline, nonce: &str, text: &str, cause: &Cause) -> bool {
-        self.decide(Some(cause), |policy| policy.check_inline(kind, nonce, text))
+        self.is_layout(kind) || self.decide(Some(cause), |policy| policy.check_inline(kind, nonce, text))
     }
 
     /// The same without telling anyone.
     pub fn would_allow_inline(&self, kind: Inline, nonce: &str, text: &str) -> bool {
-        self.ask(|policy| policy.check_inline(kind, nonce, text)).0
+        self.is_layout(kind) || self.ask(|policy| policy.check_inline(kind, nonce, text)).0
     }
 
     /// Whether text may become code, after trusted types had their say.
@@ -577,6 +601,7 @@ mod tests {
                 nonce: "",
                 integrity: "",
                 is_from_parser: false,
+                is_prefetch: false,
                 cause: None,
             };
             policies.report_load(&load);
@@ -593,6 +618,33 @@ mod tests {
             !policies.inherit().allows_base(&Url::parse("https://b.example/").unwrap())
                 || policies.violations().is_empty()
         );
+    }
+
+    #[test]
+    fn pictures_show_themselves_and_nothing_else() {
+        let ask = |kind: &str, url: &str, destination| {
+            let headers = [("Content-Security-Policy", "default-src 'none'"), ("Content-Type", kind)];
+            let policies = policies("https://own.example/a.png#x", &headers);
+            let url = Url::parse(url).unwrap();
+            let load = Load {
+                url: &url,
+                first_url: &url,
+                was_redirected: false,
+                destination,
+                nonce: "",
+                integrity: "",
+                is_from_parser: true,
+                is_prefetch: false,
+                cause: None,
+            };
+            [policies.allows_load(&load), policies.would_allow_inline(Inline::Style, "", "a{}")]
+        };
+        let own = "https://own.example/a.png";
+        assert_eq!(ask("image/png", own, Destination::Image), [true, true]);
+        assert_eq!(ask("image/png", own, Destination::Empty), [false, true]);
+        assert_eq!(ask("image/png", "https://own.example/b.png", Destination::Image), [false, true]);
+        assert_eq!(ask("image/svg+xml", own, Destination::Image), [false, false]);
+        assert_eq!(ask("text/html", own, Destination::Image), [false, false]);
     }
 
     #[test]
