@@ -27,9 +27,9 @@ use super::text::{Case, OverflowWrap, Spaces, TextTransform, WordBreak};
 use super::transform::{self, Transform};
 use super::writing::{Combine, Orientation, WritingMode};
 use super::{
-    AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle, FontUnit,
-    Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi, UserSelect,
-    WhiteSpace,
+    Appearance, AspectRatio, BorderStyle, Clear, Color, Display, FlexWrap, Float, FontFamily, FontStyle,
+    FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign, UnicodeBidi,
+    UserSelect, WhiteSpace,
 };
 use crate::cascade::{has_references, is_valid};
 use crate::syntax::{Cursor, Token};
@@ -345,6 +345,7 @@ pub enum Value {
     Cursor(MouseCursor),
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
+    Appearance(Appearance),
     ColorScheme(ColorScheme),
     ContainIntrinsic(Option<Length>),
     Svg(SvgValue<Length>),
@@ -1167,7 +1168,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         // Only whether controls look like the system's.
         Longhand::Appearance => {
             let Some(Token::Ident(word)) = cursor.next() else { return None };
-            Value::Flag(!word.eq_ignore_ascii_case("none"))
+            Value::Appearance(Appearance::parse(word)?)
         }
         Longhand::Cursor => mouse_cursor(&mut cursor)?,
         Longhand::Float => keyword(

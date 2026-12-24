@@ -1,5 +1,7 @@
 //! What form controls show: <https://html.spec.whatwg.org/multipage/rendering.html#form-controls>
 
+use spook_css::{Appearance, ComputedStyle, Display};
+use spook_dom::forms::Sign;
 use spook_dom::{Document, NodeId};
 
 /// Keeps the height of a line that has nothing on it.
@@ -84,6 +86,30 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         }
         _ => String::new(),
     })
+}
+
+/// What a text control has at its end for the mouse, unless the page wants none
+/// or the user cannot change the text.
+pub fn end_sign(document: &Document, node: NodeId, style: &ComputedStyle) -> Option<Sign> {
+    let element = document.element(node).filter(|e| e.is_html("input"))?;
+    let sign = match element.input_type() {
+        "number" if style.appearance != Appearance::TextField && style.appearance.is_native() => Sign::Arrows,
+        "search" if !document.control_value(node).is_empty() => Sign::Clear,
+        _ => return None,
+    };
+    let part = style.parts.as_ref().and_then(|parts| match sign {
+        Sign::Arrows => parts.arrows.as_ref(),
+        Sign::Clear => parts.cancel.as_ref(),
+    });
+    let is_shown =
+        part.is_none_or(|part| part.appearance.is_native() && part.display != Display::None && part.visible);
+    let is_fixed = element.attr("readonly").is_some() || document.is_disabled(node);
+    (is_shown && !is_fixed && !style.writing.is_vertical()).then_some(sign)
+}
+
+/// The room that this takes from the text.
+pub fn end_room(document: &Document, node: NodeId, style: &ComputedStyle) -> f32 {
+    end_sign(document, node, style).map_or(0.0, |_| Sign::ROOM * style.scale)
 }
 
 /// What the button of a control for files says.

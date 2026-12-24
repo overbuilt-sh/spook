@@ -786,7 +786,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 7] = [
+pub const PARTS: [PseudoElement; 9] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -794,13 +794,17 @@ pub const PARTS: [PseudoElement; 7] = [
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
     PseudoElement::FileButton,
+    PseudoElement::Arrows,
+    PseudoElement::Cancel,
 ];
 
 impl Parts {
     /// In the order of [`PARTS`].
     fn of(styles: [Option<Rc<ComputedStyle>>; PARTS.len()]) -> Option<Rc<Self>> {
-        let [before, after, marker, first_letter, placeholder, backdrop, file_button] = styles;
-        let parts = Self { before, after, marker, first_letter, placeholder, backdrop, file_button };
+        let [before, after, marker, first_letter, placeholder, backdrop, file_button, arrows, cancel] =
+            styles;
+        let parts =
+            Self { before, after, marker, first_letter, placeholder, backdrop, file_button, arrows, cancel };
         (parts != Self::default()).then(|| parts.into())
     }
 
@@ -814,6 +818,8 @@ impl Parts {
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::FileButton => self.file_button.as_ref(),
+            PseudoElement::Arrows => self.arrows.as_ref(),
+            PseudoElement::Cancel => self.cancel.as_ref(),
             PseudoElement::Selection | PseudoElement::Other => None,
         }
     }

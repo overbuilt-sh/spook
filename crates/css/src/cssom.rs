@@ -902,7 +902,7 @@ impl ComputedStyle {
                 format!("{width} {color}")
             }
             _ if let Some(property) = SvgProperty::from_name(name) => self.svg_text(property),
-            "appearance" => on(self.appearance, "auto", "none"),
+            "appearance" => word(self.appearance.name()),
             "cursor" => word(self.cursor.name()),
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-x" => word(overflow(self.overflow_x)),
@@ -1153,8 +1153,8 @@ impl ComputedStyle {
             match name {
                 "perspective" | "resize" | "contain" | "grid-template-areas" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
-                "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
-                | "column-count" | "column-width" => "auto",
+                "will-change" | "touch-action" | "caret-color" | "columns" | "column-count"
+                | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),
