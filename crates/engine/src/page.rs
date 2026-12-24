@@ -200,7 +200,9 @@ const MAX_HEAP: usize = 1 << 30;
 
 /// What the scripts of a page may use.
 fn limits() -> Limits {
-    Limits { heap_bytes: MAX_HEAP, ..Limits::default() }
+    let usual = Limits::default();
+    let native_stack_bytes = crate::thread::space_for_scripts().unwrap_or(usual.native_stack_bytes);
+    Limits { heap_bytes: MAX_HEAP, native_stack_bytes, ..usual }
 }
 
 impl Page {

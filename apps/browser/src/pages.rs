@@ -63,8 +63,6 @@ const FAR: f32 = 1e9;
 const PAUSE: Duration = Duration::from_secs(1);
 /// How long after a change of the page to look what is under the mouse now.
 const LOOK: Duration = Duration::from_millis(100);
-/// Pages with deep trees need more than threads usually get.
-const STACK: usize = 256 << 20;
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
 /// How long screen readers wait at least before they hear of the next change,
@@ -410,7 +408,7 @@ impl Pages {
             };
             host.run(&inbox);
         };
-        let thread = std::thread::Builder::new().name("pages".into()).stack_size(STACK).spawn(run)?;
+        let thread = spook_engine::spawn_for_pages("pages", run)?;
         let gone = |_| std::io::Error::other("the engine did not start");
         let (keeps_data, jobs) = is_ready.recv().map_err(gone)??;
         let asking = RefCell::default();
@@ -1015,7 +1013,7 @@ impl Host {
             let _ = outbox.send(News::Printed(tab, purpose, printing::write(rasterizer, &sheets, &title)));
             wake();
         };
-        if let Err(error) = std::thread::Builder::new().name("print".into()).stack_size(STACK).spawn(write) {
+        if let Err(error) = spook_engine::spawn_for_pages("print", write) {
             self.send(News::Printed(tab, purpose, Err(error.to_string())));
         }
     }
