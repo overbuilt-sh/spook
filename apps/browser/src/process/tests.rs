@@ -418,7 +418,7 @@ fn frames_have_to_fit() {
     let ToPages::Canvas(7, (40, 20), ids) = message else { panic!() };
     assert_eq!((ids.len(), handles.len()), (2, 2));
     assert!(lock(&ear.known).canvas(7, area(20.0)).is_none());
-    let frame = |id, area| FromPages::Frame { pane: 7, tab: 1, area, id };
+    let frame = |id, area| FromPages::Frame { pane: 7, tab: 1, area, id, asked: None };
     ear.hear(frame(ids[1], area(20.0))).unwrap();
     assert!(matches!(inbox.recv().unwrap(), Event::News(3, News::Frame(7, frame)) if frame.id == ids[1]));
     // Those of an earlier size are only late.
