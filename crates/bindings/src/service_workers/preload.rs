@@ -10,7 +10,7 @@ use crate::streams::resolved;
 use crate::webidl::Member::Async;
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Value};
-use spook_net::{Control, Event, Load, Loading, Redirect};
+use spook_net::{Control, Event, Files, Load, Loading, Redirect};
 use std::sync::{Arc, Mutex};
 
 type Tell = Box<dyn FnMut(Event) + Send>;
@@ -35,7 +35,7 @@ impl Preload {
         request.headers.push(("Service-Worker-Navigation-Preload".to_owned(), header.to_owned()));
         request.controller = Control::Nobody;
         request.redirect = Redirect::Manual;
-        request.is_file = None;
+        request.files = Files::Never;
         request.initiator = "navigation";
         let arrived = Arc::new(Mutex::new(Arrived::Kept(Vec::new())));
         let (load, own) = (Load::start(&request), arrived.clone());

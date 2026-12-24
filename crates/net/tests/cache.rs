@@ -1,7 +1,7 @@
 //! What is used again, and by whom.
 
 use spook_net::policies::{Destination, Policies, Space};
-use spook_net::{CacheMode, Client, Cookies, Credentials, Mode, Place, Request, Response, Url};
+use spook_net::{CacheMode, Client, Cookies, Credentials, Files, Mode, Place, Request, Response, Url};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -355,7 +355,7 @@ fn answers_remember_where_they_are_from() {
 fn files_are_not_kept() {
     let (url, seen) = serve("Cache-Control: max-age=100\r\n");
     let client = Client::default();
-    let request = Request { is_file: Some(|_| true), ..Request::get(url, None) };
+    let request = Request { files: Files::Always, ..Request::get(url, None) };
     for count in ["1", "2"] {
         let response = client.fetch(&request).unwrap();
         let mut body = String::new();

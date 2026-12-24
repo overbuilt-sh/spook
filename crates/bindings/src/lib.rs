@@ -46,7 +46,7 @@ pub use html::clipboard::Tell;
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::hints::preload_request;
-pub use html::markup::{Markup, encoding_so_far, escape, is_shown as is_shown_kind, read as read_markup};
+pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reporting::test as report_test;
 pub use html::script::ReadyState;

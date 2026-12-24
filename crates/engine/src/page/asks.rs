@@ -1,13 +1,13 @@
 //! What pages want from the user, or from the host for them.
 
 use super::{NavigationKind, Page, navigation_to};
-use crate::downloads::{self, Download};
+use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
     ChoiceRequest, ChosenFile, Dialog, FileRequest, Tell, give_files, may_object, objects, pick_choice,
 };
 use spook_dom::NodeId;
-use spook_net::{Request, Response, Url};
+use spook_net::{Files, Request, Response, Url};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ impl Asks {
         network: Network,
         signal: Arc<Signal>,
     ) {
-        request.is_file = Some(|_| true);
+        request.files = Files::Always;
         let downloads = self.downloads.clone();
         std::thread::spawn(move || {
             let result = match network.fetch(&request) {
@@ -211,8 +211,8 @@ impl Page {
         lock(&self.tabs.asks.downloads).push(Ok(download));
     }
 
-    pub(super) fn files_of_navigations(&self) -> Option<fn(&Response) -> bool> {
-        self.tabs.asks.saves_files.get().then_some(downloads::is_file as fn(&Response) -> bool)
+    pub(super) fn files_of_navigations(&self) -> Files {
+        if self.tabs.asks.saves_files.get() { Files::Unshown } else { Files::Never }
     }
 }
 

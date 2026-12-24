@@ -3,6 +3,7 @@
 
 use crate::embedder::Response;
 use spook_encoding::Encoding;
+use spook_net::files::{is_picture, is_shown_as_text, is_xml};
 
 /// The source of a document.
 #[derive(Clone, Debug)]
@@ -16,32 +17,6 @@ impl Default for Markup {
     fn default() -> Self {
         Self { text: String::new(), content_type: "text/html".to_owned(), encoding: Encoding::Utf8 }
     }
-}
-
-/// Whether documents of a type are XML.
-pub fn is_xml(mime_type: &str) -> bool {
-    matches!(mime_type, "text/xml" | "application/xml") || mime_type.ends_with("+xml")
-}
-
-/// Whether something is shown, instead of saved as a file.
-pub fn is_shown(kind: &str) -> bool {
-    matches!(kind, "" | "text/html") || is_xml(kind) || is_shown_as_text(kind) || is_picture(kind)
-}
-
-fn is_picture(kind: &str) -> bool {
-    matches!(
-        kind,
-        "image/png"
-            | "image/apng"
-            | "image/jpeg"
-            | "image/jpg"
-            | "image/gif"
-            | "image/webp"
-            | "image/bmp"
-            | "image/x-icon"
-            | "image/vnd.microsoft.icon"
-            | "image/avif"
-    )
 }
 
 /// The document that a response is shown as.
@@ -67,13 +42,6 @@ pub fn read(response: &Response) -> Markup {
         kind => format!("<p>Spook can’t show this kind of file yet ({}).", escape(kind)),
     };
     Markup { text, encoding, ..Markup::default() }
-}
-
-fn is_shown_as_text(kind: &str) -> bool {
-    kind.starts_with("text/")
-        || kind == "application/json"
-        || kind.ends_with("+json")
-        || spook_net::is_javascript(kind)
 }
 
 fn encoding_of(response: &Response) -> Encoding {

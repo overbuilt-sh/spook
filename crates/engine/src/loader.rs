@@ -10,7 +10,7 @@ use crate::source::{self, page_of};
 use spook_bindings::{Feed, Markup, encoding_so_far, escape, read_markup};
 use spook_dom::{Document, NodeId};
 use spook_encoding::{Decoder, Encoding};
-use spook_net::{Error, Event, Navigated, Place, Request, Response, Url};
+use spook_net::{Error, Event, Files, Navigated, Place, Request, Response, Url};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ pub fn load(
         return;
     }
     if let Some(page) = page_of(url) {
-        let request = Request { url: page.clone(), is_file: None, ..request.clone() };
+        let request = Request { url: page.clone(), files: Files::Never, ..request.clone() };
         let arriving = Arriving::start(&request, &network);
         let result = match arriving.events.recv() {
             Ok(Event::Start(response)) => complete(*response, &arriving.events),
@@ -98,7 +98,7 @@ pub fn load(
     // What did not work out ahead has its chance now.
     let ahead = ahead.and_then(|arriving| match arriving.events.recv() {
         // Files are only read bit by bit if that was clear from the start.
-        Ok(Event::Start(mut response)) if response.is_ok() && !is_file(request, &response) => {
+        Ok(Event::Start(mut response)) if response.is_ok() && !request.files.include(&response) => {
             // The way there may name another part of it.
             response.url.set_fragment(url.fragment());
             Some((Ok(Event::Start(response)), arriving))
@@ -143,10 +143,6 @@ pub fn load(
         }
         Err(error) => _ = show(failed(url, &error, network)),
     }
-}
-
-fn is_file(request: &Request, response: &Response) -> bool {
-    request.is_file.is_some_and(|is_file| is_file(response))
 }
 
 fn is_html(response: &Response) -> bool {

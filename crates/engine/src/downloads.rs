@@ -1,6 +1,5 @@
 //! Files that are saved instead of shown.
 
-use spook_bindings::is_shown_kind;
 use spook_net::{Response, Url};
 use std::fmt;
 use std::io::{Cursor, Read};
@@ -41,14 +40,6 @@ impl Download {
             None => Self { url, name, size: Some(body.len() as u64), body: Box::new(Cursor::new(body)) },
         }
     }
-}
-
-/// Whether what a navigation led to is a file to save:
-/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-ua-inline>
-pub fn is_file(response: &Response) -> bool {
-    let disposition = response.header("content-disposition").unwrap_or("");
-    let kind = disposition.split(';').next().unwrap_or("").trim();
-    kind.eq_ignore_ascii_case("attachment") || !is_shown_kind(&response.mime_type())
 }
 
 /// The file name in a header: <https://www.rfc-editor.org/rfc/rfc6266>

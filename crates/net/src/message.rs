@@ -3,7 +3,7 @@
 use crate::MimeType;
 use crate::metadata::Distance;
 use crate::server_timing::{self, Metric};
-use crate::{Control, Place};
+use crate::{Control, Files, Place};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
 use std::io::Read;
@@ -153,7 +153,7 @@ pub struct Request {
     pub events: Option<String>,
     /// Which answers are files to save. Their body is left in
     /// [`Response::rest`], as it can be of any size.
-    pub is_file: Option<fn(&Response) -> bool>,
+    pub files: Files,
 }
 
 impl Request {
@@ -191,7 +191,7 @@ impl Request {
             around: None,
             asks_first: false,
             events: None,
-            is_file: None,
+            files: Files::Never,
             client,
         }
     }

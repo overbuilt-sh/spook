@@ -261,7 +261,7 @@ impl Client {
         let mut request = request.clone();
         prepare(&mut request)?;
         let (mut response, mut content) = self.answer(&request).await?;
-        if response.is_ok() && request.is_file.is_some_and(|is_file| is_file(&response)) {
+        if request.files.include(&response) {
             types::check(&request, &response)?;
             policy::check(&request, &response)?;
             response.rest = Some(Rest::new(Reader { content, piece: Bytes::new() }));

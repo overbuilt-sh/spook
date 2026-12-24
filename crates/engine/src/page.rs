@@ -480,7 +480,7 @@ impl Page {
         if !self.may_leave() {
             return;
         }
-        request.is_file = self.files_of_navigations();
+        request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
         let (sender, result) = channel();
         let url = request.url.clone();

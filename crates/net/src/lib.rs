@@ -15,6 +15,7 @@ mod cors;
 mod data;
 mod events;
 mod file;
+pub mod files;
 mod http;
 mod message;
 mod metadata;
@@ -38,6 +39,7 @@ pub use cors::is_simple;
 pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
+pub use files::Files;
 pub use message::{
     CacheMode, Credentials, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
     Routed, Times, Way,
