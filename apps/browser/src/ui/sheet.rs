@@ -19,6 +19,8 @@ pub struct Look<'a> {
     /// What the button for a no says, if there is one.
     pub no: Option<&'a str>,
     pub yes: &'a str,
+    /// Whether a yes takes something away for good.
+    pub is_final: bool,
     /// Another choice, at the other side.
     pub other: Option<(&'a str, Command)>,
 }
@@ -33,6 +35,7 @@ const STYLE: &str = "\
     .end{gap:8px;margin-top:16px}\
     .space{flex:1}\
     .button{min-width:72px}\
+    .button.main.final{background:#c93a35;border-color:#c93a35;color:white}\
     .button.quiet{min-width:0;border-color:var(--pane);color:var(--soft);padding:0 8px;margin-left:-8px}\
     .button.quiet:hover{border-color:var(--field)}";
 
@@ -67,7 +70,8 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     if let Some(no) = look.no {
         out.button(no, "", Command::Answer(false));
     }
-    out.button(look.yes, "main", Command::Answer(true)).end().end();
+    let kind = if look.is_final { "main final" } else { "main" };
+    out.button(look.yes, kind, Command::Answer(true)).end().end();
 }
 
 fn shortened(text: &str) -> String {
