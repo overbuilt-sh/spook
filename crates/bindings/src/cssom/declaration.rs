@@ -5,7 +5,9 @@ use crate::dom::collection::is_inherited;
 use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
-use spook_css::{DeclarationText, declaration_texts, is_property, value_text, write_declarations};
+use spook_css::{
+    DeclarationText, declaration_texts, find_sided, is_property, side_names, value_text, write_declarations,
+};
 use spook_dom::NodeId;
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::rc::Rc;
@@ -232,18 +234,6 @@ fn property_for(key: &str) -> Option<String> {
     is_known.then_some(name)
 }
 
-/// Properties whose value is one for each side.
-fn side_of(name: &str) -> Option<(String, usize)> {
-    let mut parts: Vec<&str> = name.split('-').collect();
-    let at = parts.iter().position(|p| matches!(*p, "top" | "right" | "bottom" | "left"))?;
-    let side = ["top", "right", "bottom", "left"].iter().position(|s| *s == parts[at])?;
-    if !matches!(parts[0], "margin" | "padding" | "border") || name.ends_with("radius") {
-        return None;
-    }
-    parts.remove(at);
-    Some((parts.join("-"), side))
-}
-
 /// The value of a property, also if only its shorthand was given.
 fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
     if let Some(known) = list.iter().find(|d| d.name == name) {
@@ -253,17 +243,8 @@ fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
         let is_simple = !value.contains(['(', '"', ',']);
         is_simple.then(|| value.split(' ').map(str::to_owned).collect())
     };
-    if let Some((shorthand, side)) = side_of(name) {
-        let known = list.iter().find(|d| d.name == shorthand)?;
-        let values = parts(&known.value)?;
-        let index = match (values.len(), side) {
-            (1, _) => 0,
-            (2, _) | (3, 0..=2) => side % if values.len() == 2 { 2 } else { 3 },
-            (3, _) => 1,
-            (4, _) => side,
-            _ => return None,
-        };
-        return Some(DeclarationText { value: values[index].clone(), ..known.clone() });
+    if let Some(known) = find_sided(list, name) {
+        return Some(known);
     }
     let (shorthand, index) = match name {
         "overflow-x" => ("overflow", 0),
@@ -301,7 +282,11 @@ impl Declaration {
 
     fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
-            return self.list(cx).into_iter().map(|d| d.name).collect();
+            let names = self.list(cx).into_iter().flat_map(|d| match side_names(&d.name) {
+                Some(sides) => sides,
+                None => vec![d.name],
+            });
+            return names.collect();
         }
         let Some(node) = self.node(cx) else { return Vec::new() };
         if cx.view_of(node).computed_value(node, None, "display").is_none() {
@@ -332,13 +317,12 @@ impl Declaration {
         let old = list.clone();
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
             // Without its shorthands' other parts this is all there is to remove.
-            list.retain(|d| {
-                d.name != name && side_of(&d.name).is_none_or(|(shorthand, _)| shorthand != name)
-            });
+            let sides = side_names(name).unwrap_or_default();
+            list.retain(|d| d.name != name && !sides.contains(&d.name));
         } else {
             let Some(value) = value_text(name, value) else { return Ok(()) };
             let new = DeclarationText { name: name.to_owned(), value, important };
-            list.retain(|d| side_of(&d.name).is_none_or(|(shorthand, _)| shorthand != name));
+            list.retain(|d| new.value_of(&d.name).is_none());
             match list.iter_mut().find(|d| d.name == name) {
                 Some(known) => *known = new,
                 None => list.push(new),

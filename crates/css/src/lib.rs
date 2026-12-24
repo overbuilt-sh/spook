@@ -18,9 +18,9 @@ pub use cascade::{
     StyleInput, StyleMap, Styles, TableStyle, Viewport,
 };
 pub use cssom::{
-    DeclarationText, ImportText, RuleKind, RuleText, declaration_texts, font_style, import_text,
-    inner_rule_text, is_property, keyframe_selector_text, media_matches, media_text, rule_text, rule_texts,
-    selector_text, value_text, write_declarations, write_rule,
+    DeclarationText, ImportText, RuleKind, RuleText, declaration_texts, find_sided, font_style, import_text,
+    inner_rule_text, is_property, join_sides, keyframe_selector_text, media_matches, media_text, rule_text,
+    rule_texts, selector_text, side_names, value_text, write_declarations, write_rule,
 };
 pub use selectors::{SelectorList, Specificity, Tree as SelectorTree, parse_selector_list};
 pub use syntax::{

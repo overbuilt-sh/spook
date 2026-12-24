@@ -1,0 +1,214 @@
+//! Shorthands for sides and the properties they stand for, as text:
+//! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
+
+use super::{DeclarationText, SIDES, four, two, value_text};
+
+/// The properties that a shorthand for sides sets, in the order of its values:
+/// all four sides, or the start and the end in one direction.
+pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
+    let (group, rest) = shorthand.split_once('-').unwrap_or((shorthand, ""));
+    let is_line = matches!(rest, "width" | "style" | "color");
+    let with = |sides: &[&str], prefix: &str, suffix: &str| {
+        sides.iter().map(|side| format!("{prefix}{side}{suffix}")).collect::<Vec<_>>()
+    };
+    let ends = ["start", "end"];
+    Some(match (group, rest) {
+        ("inset", "") => with(&SIDES, "", ""),
+        ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
+        ("border", _) if is_line => with(&SIDES, "border-", &format!("-{rest}")),
+        ("inset" | "margin" | "padding", "block" | "inline") => with(&ends, &format!("{shorthand}-"), ""),
+        ("border", _) => {
+            let (axis, part) = rest.split_once('-')?;
+            if !matches!(axis, "block" | "inline") || !matches!(part, "width" | "style" | "color") {
+                return None;
+            }
+            with(&ends, &format!("border-{axis}-"), &format!("-{part}"))
+        }
+        _ => return None,
+    })
+}
+
+/// The shorthand for sides that sets a property, and which of its sides it is.
+pub fn side_of(name: &str) -> Option<(String, usize)> {
+    let mut parts: Vec<&str> = name.split('-').collect();
+    let at = parts.iter().rposition(|part| SIDES.contains(part) || matches!(*part, "start" | "end"))?;
+    parts.remove(at);
+    let shorthand = if parts.is_empty() { "inset".to_owned() } else { parts.join("-") };
+    let side = side_names(&shorthand)?.iter().position(|side| side == name)?;
+    Some((shorthand, side))
+}
+
+/// The values of a shorthand for sides in as few words as possible.
+pub fn join_sides(values: Vec<String>) -> String {
+    match <[String; 4]>::try_from(values) {
+        Ok(all) => four(all),
+        Err(values) => {
+            let mut values = values.into_iter();
+            two(values.next().unwrap_or_default(), values.next().unwrap_or_default())
+        }
+    }
+}
+
+/// The words of a value. What is in parentheses belongs together.
+pub fn words(value: &str) -> Vec<&str> {
+    let (mut depth, mut start) = (0, 0);
+    let mut found = Vec::new();
+    for (at, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ' ' if depth == 0 => {
+                found.push(&value[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(&value[start..]);
+    found.retain(|word| !word.is_empty());
+    found
+}
+
+/// What a value of a shorthand for sides means for each of them.
+fn spread(value: &str, count: usize) -> Option<Vec<&str>> {
+    let words = words(value);
+    let pick: &[usize] = match (words.len(), count) {
+        (1, 2) => &[0, 0],
+        (2, 2) => &[0, 1],
+        (1, 4) => &[0, 0, 0, 0],
+        (2, 4) => &[0, 1, 0, 1],
+        (3, 4) => &[0, 1, 2, 1],
+        (4, 4) => &[0, 1, 2, 3],
+        _ => return None,
+    };
+    Some(pick.iter().map(|at| words[*at]).collect())
+}
+
+/// The width, style and color in the value of a border.
+fn line_parts(value: &str) -> Option<[Option<&str>; 3]> {
+    let mut parts = [None; 3];
+    for word in words(value) {
+        let fits = ["border-top-width", "border-top-style", "border-top-color"]
+            .map(|name| value_text(name, word).is_some());
+        let at = (0..3).find(|at| fits[*at] && parts[*at].is_none())?;
+        parts[at] = Some(word);
+    }
+    Some(parts)
+}
+
+/// Puts the value of a border in the order that everyone expects.
+pub fn order_line(value: &str) -> String {
+    let Some(parts) = line_parts(value) else { return value.to_owned() };
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a property is a border with its width, style and color.
+pub fn is_line(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("border") else { return false };
+    let mut parts = rest.split('-').skip(1);
+    parts.all(|part| SIDES.contains(&part) || matches!(part, "block" | "inline" | "start" | "end"))
+}
+
+impl DeclarationText {
+    /// Whether the value can be taken apart as text.
+    fn is_plain(&self) -> bool {
+        let keywords = ["inherit", "initial", "unset", "revert", "revert-layer"];
+        !self.value.contains("var(") && !keywords.contains(&self.value.as_str())
+    }
+
+    /// What each part of a value has that cannot be taken apart. With variables
+    /// that is not known yet.
+    fn undivided(&self) -> Self {
+        if self.value.contains("var(") { self.with("") } else { self.clone() }
+    }
+
+    fn with(&self, value: &str) -> Self {
+        Self { value: value.to_owned(), ..self.clone() }
+    }
+
+    /// The value of a property that this sets as well, if it is a border or a
+    /// shorthand for sides.
+    pub fn value_of(&self, name: &str) -> Option<Self> {
+        if let Some((shorthand, side)) = side_of(name)
+            && let Some(part) = ["width", "style", "color"].iter().position(|part| name.ends_with(part))
+            && is_line(&self.name)
+        {
+            // `border-top-width` is in `border-top` and in `border`, and
+            // `border-block-start-width` in `border-block-start` and more.
+            let own = name.rsplit_once('-').map_or("", |(own, _)| own);
+            let around = if side < 2 && shorthand.matches('-').count() == 2 {
+                own.rsplit_once('-').map_or("", |(around, _)| around)
+            } else {
+                "border"
+            };
+            if self.name == own || self.name == around {
+                if !self.is_plain() {
+                    return Some(self.undivided());
+                }
+                let initial = ["medium", "none", "currentcolor"][part];
+                return Some(self.with(line_parts(&self.value)?[part].unwrap_or(initial)));
+            }
+        }
+        if let Some(own) = name.strip_prefix("border-")
+            && is_line(name)
+            && is_line(&self.name)
+            && (self.name == "border" || name.starts_with(&format!("{}-", self.name)))
+            && !own.is_empty()
+        {
+            return Some(self.clone());
+        }
+        let (shorthand, side) = side_of(name)?;
+        if shorthand != self.name {
+            return None;
+        }
+        if !self.is_plain() {
+            return Some(self.undivided());
+        }
+        let count = side_names(&shorthand)?.len();
+        Some(self.with(spread(&self.value, count)?[side]))
+    }
+}
+
+/// The value of a property among declarations, also if only its shorthand or
+/// all that it stands for is there.
+pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
+    let direct = |name: &str| {
+        list.iter().rev().find_map(|d| if d.name == name { Some(d.clone()) } else { d.value_of(name) })
+    };
+    if let Some(found) = direct(name) {
+        return Some(found);
+    }
+    let sides: Option<Vec<_>> = side_names(name)?.iter().map(|side| direct(side)).collect();
+    let sides = sides?;
+    let first = sides.first()?.clone();
+    let agree = sides.iter().all(|side| side.important == first.important && side.is_plain());
+    if !agree {
+        return sides.iter().all(|side| *side.value == first.value).then_some(first);
+    }
+    let value = join_sides(sides.into_iter().map(|side| side.value).collect());
+    Some(DeclarationText { name: name.to_owned(), value, ..first })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::declaration_texts;
+
+    #[test]
+    fn sides_and_shorthands_know_each_other() {
+        let find = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
+        let is = |css: &str, name: &str, value: &str| {
+            assert_eq!(find(css, name).as_deref(), Some(value), "{name} of {css}");
+        };
+        is("margin-block: 1px 2px", "margin-block-end", "2px");
+        is("margin-inline-start: 1px; margin-inline-end: 1px", "margin-inline", "1px");
+        is("inset: 1px 2px 3px", "left", "2px");
+        is("border: 2px solid red", "border-left-style", "solid");
+        is("border-block: 2px solid rgb(1, 2, 3)", "border-block-end-color", "rgb(1, 2, 3)");
+        is("border-inline-start: solid", "border-inline-start-width", "medium");
+        is("padding-block: var(--a)", "padding-block-start", "");
+        assert_eq!(find("margin-block: 1px", "margin-inline-start"), None);
+        assert_eq!(find("margin-inline-start: 1px", "margin-inline"), None);
+        assert_eq!(order_line("red double thin"), "thin double red");
+    }
+}

@@ -1,9 +1,11 @@
 //! What scripts ask for: declarations as text, computed values and media
 //! queries. <https://drafts.csswg.org/cssom/>
 
+mod parts;
 mod rules;
 mod shapes;
 
+pub use parts::{find_sided, join_sides, side_names};
 pub use rules::{
     ImportText, RuleKind, RuleText, import_text, inner_rule_text, keyframe_selector_text, rule_text,
     rule_texts, selector_text, write_declarations, write_rule,
@@ -156,7 +158,79 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             *token = Token::Dimension(0.0, "px".to_owned());
         }
     }
-    Some(write_tokens(&tokens))
+    let text = write_tokens(&tokens);
+    if has_references {
+        return Some(text);
+    }
+    let text = order_sums(&text);
+    if parts::is_line(name) {
+        return Some(parts::order_line(&text));
+    }
+    if let Some(sides) = parts::side_names(name) {
+        let words = parts::words(&text);
+        if words.len() == sides.len() {
+            return Some(join_sides(words.into_iter().map(str::to_owned).collect()));
+        }
+        // Three values are only needed if the first and the last are not the same.
+        if let [top, side, bottom] = words[..] {
+            return Some(join_sides([top, side, bottom, side].map(str::to_owned).to_vec()));
+        }
+        if let [first, second] = words[..] {
+            return Some(two(first.to_owned(), second.to_owned()));
+        }
+    }
+    Some(text)
+}
+
+/// Puts the terms of every simple `calc()` in the order they are written in:
+/// <https://drafts.csswg.org/css-values-4/#sort-a-calculations-children>
+fn order_sums(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("calc(") {
+        out.push_str(before);
+        out.push_str("calc(");
+        rest = after;
+        if let Some((sum, after)) = after.split_once(')')
+            && let Some(sum) = ordered_sum(sum)
+        {
+            out.push_str(&sum);
+            out.push(')');
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+fn ordered_sum(sum: &str) -> Option<String> {
+    let words: Vec<&str> = sum.split(' ').collect();
+    let mut terms = Vec::new();
+    for (index, pair) in words.chunks(2).enumerate() {
+        let term = pair[0];
+        let split = term.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+'))?;
+        let (value, unit) = (term[..split].parse::<f32>().ok()?, &term[split..]);
+        let is_less = index > 0 && words[2 * index - 1] == "-";
+        let is_known = pair.get(1).is_none_or(|sign| matches!(*sign, "+" | "-"));
+        if !is_known || terms.iter().any(|(_, other)| *other == unit) {
+            return None;
+        }
+        terms.push((if is_less { -value } else { value }, unit));
+    }
+    if terms.len() < 2 || words.len().is_multiple_of(2) {
+        return None;
+    }
+    terms.sort_by_key(|(_, unit)| (*unit != "%", *unit));
+    let mut out = String::new();
+    for (index, (value, unit)) in terms.into_iter().enumerate() {
+        let sign = match (index, value < 0.0) {
+            (0, _) => "",
+            (_, true) => " - ",
+            _ => " + ",
+        };
+        let value = if index > 0 { value.abs() } else { value };
+        out += &format!("{sign}{}{unit}", number(value));
+    }
+    Some(out)
 }
 
 /// `first baseline` is the same as `baseline`, and one value does for both
@@ -324,6 +398,14 @@ fn size(size: &Size, auto: &str) -> String {
         Size::FitContent => "fit-content".to_owned(),
         Size::Stretch => "stretch".to_owned(),
         Size::Fixed(fixed) => length(fixed),
+    }
+}
+
+/// A size that cannot be negative, whatever `calc()` makes of it.
+fn limit(value: &Size, auto: &str) -> String {
+    match value {
+        Size::Fixed(LengthPercentage::Px(n)) if *n < 0.0 => px(0.0),
+        value => size(value, auto),
     }
 }
 
@@ -736,10 +818,10 @@ impl ComputedStyle {
             "overflow-y" => word(overflow(self.overflow_y)),
             "width" => size(&self.width, "auto"),
             "height" => size(&self.height, "auto"),
-            "min-width" => size(&self.min_width, if self.is_item { "auto" } else { "0px" }),
-            "min-height" => size(&self.min_height, if self.is_item { "auto" } else { "0px" }),
-            "max-width" => size(&self.max_width, "none"),
-            "max-height" => size(&self.max_height, "none"),
+            "min-width" => limit(&self.min_width, if self.is_item { "auto" } else { "0px" }),
+            "min-height" => limit(&self.min_height, if self.is_item { "auto" } else { "0px" }),
+            "max-width" => limit(&self.max_width, "none"),
+            "max-height" => limit(&self.max_height, "none"),
             "box-sizing" => on(self.border_box, "border-box", "content-box"),
             "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
                 (_, None) => word("auto"),

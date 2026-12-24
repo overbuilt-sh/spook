@@ -1,7 +1,7 @@
 //! Where elements are, for scripts and for the engine itself.
 
 use spook_bindings::Rect;
-use spook_css::{Edges, Position};
+use spook_css::{Display, Edges, Position};
 use spook_dom::NodeId;
 use spook_layout::{Fragment, FragmentContent};
 use std::collections::HashMap;
@@ -28,13 +28,17 @@ struct Around {
     matrix: [f32; 6],
     is_fixed: bool,
     holds_fixed: bool,
+    /// How long the lines are in the box around it, for what is in the flow,
+    /// absolutely positioned and fixed.
     width: f32,
+    absolute: f32,
+    fixed: f32,
 }
 
 impl Default for Around {
     fn default() -> Self {
         let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        Self { matrix, is_fixed: false, holds_fixed: false, width: 0.0 }
+        Self { matrix, is_fixed: false, holds_fixed: false, width: 0.0, absolute: 0.0, fixed: 0.0 }
     }
 }
 
@@ -58,25 +62,54 @@ fn is_own_box(fragment: &Fragment) -> bool {
 /// Finds the boxes of all elements.
 pub fn places(root: &Fragment) -> Places {
     let mut places = Places::new();
-    let around = Around { width: root.rect.width, ..Around::default() };
+    let width = root.rect.width;
+    let around = Around { width, absolute: width, fixed: width, ..Around::default() };
     walk(root, around, &mut places);
     places
 }
 
 fn walk(fragment: &Fragment, mut around: Around, places: &mut Places) {
     let rect = fragment.rect;
+    let before = around;
     around.enter(fragment);
     if let Some(node) = fragment.node.filter(|_| is_own_box(fragment)) {
         places.entry(node).or_default().push(Placed {
             rect: bounds(around.matrix, rect.width, rect.height),
             border: fragment.border,
             size: [rect.width, rect.height],
-            around: around.width,
+            around: match fragment.style.position {
+                Position::Absolute => around.absolute,
+                Position::Fixed => around.fixed,
+                _ => around.width,
+            },
             is_fixed: around.is_fixed,
         });
     }
     around.holds_fixed |= fragment.is_box() && fragment.style.contains_fixed();
-    around.width = rect.width - fragment.border.left - fragment.border.right;
+    if fragment.is_box() {
+        // Percentages refer to how long the lines in a box can be.
+        let (style, border) = (&fragment.style, fragment.border);
+        let is_vertical = style.writing.is_vertical();
+        let (outer, edges, padding) = match is_vertical {
+            true => (rect.height, border.top + border.bottom, [&style.padding.top, &style.padding.bottom]),
+            false => (rect.width, border.left + border.right, [&style.padding.left, &style.padding.right]),
+        };
+        let padded = outer - edges;
+        if style.contains_absolute() {
+            around.absolute = padded;
+        }
+        if style.contains_fixed() {
+            around.fixed = padded;
+        }
+        let own = match style.position {
+            Position::Absolute => before.absolute,
+            Position::Fixed => before.fixed,
+            _ => before.width,
+        };
+        if style.display != Display::Inline || style.is_item {
+            around.width = padded - padding.map(|side| side.resolve(own)).iter().sum::<f32>();
+        }
+    }
     for child in &fragment.children {
         walk(child, around, places);
     }

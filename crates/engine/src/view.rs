@@ -20,7 +20,7 @@ use spook_bindings::{
 use spook_css::font::FontFace;
 use spook_css::{
     ComputedStyle, CounterStyles, Display, LengthPercentage, MouseCursor, PointerEvents, StyleInput,
-    StyleMap, Styles, Viewport, media_matches,
+    StyleMap, Styles, Viewport, join_sides, media_matches, side_names,
 };
 use spook_databases::Databases;
 use spook_dom::{Document, Interaction, Namespace, NodeId};
@@ -1177,6 +1177,11 @@ impl Embedder for View {
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let style = &self.style_of(node)?;
+        if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
+            let values: Option<_> =
+                sides.iter().map(|side| self.computed_value(node, pseudo, side)).collect();
+            return values.map(join_sides);
+        }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
             let parts = style.parts.as_ref();
