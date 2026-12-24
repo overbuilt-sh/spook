@@ -706,8 +706,9 @@ impl Window {
     /// Has the system show what is not part of the picture.
     fn refresh(&mut self) {
         let tab = self.browser.tabs.active();
-        let requested = (self.is_focused && self.browser.shows_page() && tab.state.fullscreen)
-            .then_some(tab.id);
+        let requested =
+            (tab.state.fullscreen && self.is_focused && self.browser.shows_page() && tab.is_there())
+                .then_some(tab.id);
         if self.page_fullscreen.map(|(id, _)| id) != requested {
             if let Some((old, was_full)) = self.page_fullscreen.take() {
                 self.browser.send(Order::ExitFullscreen(old));
@@ -717,7 +718,8 @@ impl Window {
             }
             if let Some(id) = requested {
                 let was_full = self.window.fullscreen().is_some();
-                let origin = tab.url().map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+                let origin = tab.state.url.as_ref().map(|url| url.origin().ascii_serialization());
+                let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
                 self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));
                 self.page_fullscreen = Some((id, was_full));
                 if !was_full {
