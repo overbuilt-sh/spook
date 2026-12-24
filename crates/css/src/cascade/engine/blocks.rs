@@ -76,7 +76,7 @@ impl StyleEngine {
         news.has_dead = !gone.is_empty();
         gone.iter().for_each(|block| self.bury(block));
         self.shadow_trees(&shadows, &mut news);
-        self.collect(&author, &shadows, &mut news);
+        self.collect(&mut news);
         // From here on all names are known.
         for index in known..self.rules.len() {
             let rule = &self.rules[index];
@@ -181,30 +181,34 @@ impl StyleEngine {
         self.forms = forms;
     }
 
-    /// Gathers what is not about elements.
-    fn collect(&mut self, author: &[Owned], shadows: &[(NodeId, Vec<Owned>)], news: &mut News) {
-        self.counter_styles.clear();
-        self.font_faces.clear();
-        self.font_palettes.clear();
-        self.pages.clear();
-        let old = std::mem::take(&mut self.keyframes);
-        for (sheet, _) in author {
-            self.counter_styles.extend(sheet.counter_styles.iter().cloned());
-            self.font_faces.extend(sheet.font_faces.iter().cloned());
-            self.font_palettes.extend(sheet.font_palettes.iter().cloned());
-            self.keyframes.extend(sheet.keyframes.iter().map(|rule| (None, rule.clone())));
-        }
+    /// Gathers what is not about elements, that of the strongest layers last.
+    fn collect(&mut self, news: &mut News) {
+        let ranks = layer_ranks(&self.blocks);
+        let sheets = || self.blocks.iter().map(|block| &*block.sheet).zip(&ranks);
+        self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
+        self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);
+        self.font_palettes = layered(sheets(), |sheet| &sheet.font_palettes, |rule| rule.layer);
         // Shadow trees have no pages.
-        if self.blocks.iter().any(|block| !block.sheet.pages.is_empty()) {
-            for (block, ranks) in self.blocks.iter().zip(layer_ranks(&self.blocks)) {
-                let rank = |page: &PageRule| page.layer.map_or(UNLAYERED, |layer| ranks[layer]);
-                self.pages.extend(block.sheet.pages.iter().map(|page| (rank(page), page.clone())));
-            }
+        let rank = |page: &PageRule, ranks: &[u32]| page.layer.map_or(UNLAYERED, |layer| ranks[layer]);
+        let pages = sheets()
+            .flat_map(|(sheet, ranks)| sheet.pages.iter().map(move |page| (rank(page, ranks), page.clone())));
+        self.pages = pages.collect();
+        let keyframes = layered(sheets(), |sheet| &sheet.keyframes, |rule| rule.layer);
+        let mut keyframes: Vec<_> = keyframes.into_iter().map(|rule| (None, rule)).collect();
+        let has_some =
+            |index: usize| self.shadows[index].blocks.iter().any(|block| !block.sheet.keyframes.is_empty());
+        let trees = self.trees.iter().filter(|(_, index)| has_some(**index));
+        let mut trees: Vec<_> = trees.map(|(root, index)| (*root, *index)).collect();
+        // The same order each time.
+        trees.sort_unstable();
+        for (root, index) in trees {
+            let blocks = &self.shadows[index].blocks;
+            let ranks = layer_ranks(blocks);
+            let sheets = blocks.iter().map(|block| &*block.sheet).zip(&ranks);
+            let own = layered(sheets, |sheet| &sheet.keyframes, |rule| rule.layer);
+            keyframes.extend(own.into_iter().map(|rule| (Some(root), rule)));
         }
-        for (root, sheets) in shadows {
-            let keyframes = sheets.iter().flat_map(|(sheet, _)| &sheet.keyframes);
-            self.keyframes.extend(keyframes.map(|rule| (Some(*root), rule.clone())));
-        }
+        let old = std::mem::replace(&mut self.keyframes, keyframes);
         news.has_keyframes = old.len() != self.keyframes.len()
             || old.iter().zip(&self.keyframes).any(|((from, a), (to, b))| {
                 from != to || a.name != b.name || !Rc::ptr_eq(&a.frames, &b.frames)
@@ -280,6 +284,21 @@ impl StyleEngine {
     pub(in crate::cascade) fn has_dead(&self, matches: &Matches) -> bool {
         matches.own.iter().chain(&matches.parts).any(|(index, ..)| self.rules[*index as usize].is_dead)
     }
+}
+
+/// The rules of one kind in the style sheets of a tree, the strongest last.
+fn layered<'a, T: Clone + 'a>(
+    sheets: impl Iterator<Item = (&'a Stylesheet, &'a Vec<u32>)>,
+    rules: impl Fn(&'a Stylesheet) -> &'a [T],
+    layer: impl Fn(&T) -> Option<usize>,
+) -> Vec<T> {
+    let mut found: Vec<(u32, &T)> = Vec::new();
+    for (sheet, ranks) in sheets {
+        let rank = |rule: &T| layer(rule).map_or(UNLAYERED, |layer| ranks[layer]);
+        found.extend(rules(sheet).iter().map(|rule| (rank(rule), rule)));
+    }
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, rule)| rule.clone()).collect()
 }
 
 /// How strong each layer of each style sheet of a tree is.

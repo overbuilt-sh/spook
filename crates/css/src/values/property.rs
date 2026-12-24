@@ -214,6 +214,8 @@ pub enum Longhand {
     Scroll(ScrollPart),
     /// Any custom property. The value holds its name.
     Custom,
+    /// Everything but custom properties and the direction of text.
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,7 +223,12 @@ pub enum Value {
     Inherit,
     Initial,
     Unset,
+    /// Goes back to the browser's own style.
     Revert,
+    /// Goes back to weaker layers.
+    RevertLayer,
+    /// Goes back to weaker rules.
+    RevertRule,
     /// The value of a custom property, not parsed any further.
     Tokens(Rc<[Token]>),
     Custom(Rc<str>, Rc<Value>),
@@ -626,7 +633,10 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
     }
 }
 
-/// `inherit` and the other values every property takes.
+/// The values that every property takes.
+pub const WIDE_KEYWORDS: [&str; 6] = ["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule"];
+
+/// Reads one of [`WIDE_KEYWORDS`].
 pub fn wide_keyword(mut cursor: Cursor) -> Option<Value> {
     cursor.trim();
     let Some(Token::Ident(word)) = cursor.next() else { return None };
@@ -634,8 +644,9 @@ pub fn wide_keyword(mut cursor: Cursor) -> Option<Value> {
         "inherit" => Value::Inherit,
         "initial" => Value::Initial,
         "unset" => Value::Unset,
-        // Without layers, going back one is going back to the browser's style.
-        "revert" | "revert-layer" => Value::Revert,
+        "revert" => Value::Revert,
+        "revert-layer" => Value::RevertLayer,
+        "revert-rule" => Value::RevertRule,
         _ => return None,
     };
     cursor.is_empty().then_some(value)
@@ -730,6 +741,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         vec![Longhand::BorderWidth(side), Longhand::BorderStyle(side), Longhand::BorderColor(side)]
     };
     Some(match name {
+        "all" => vec![Longhand::All],
         "display" => vec![Longhand::Display],
         "color" => vec![Longhand::Color],
         "background-color" => vec![Longhand::BackgroundColor],
@@ -1152,7 +1164,7 @@ fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::FontStyle => font_style(&mut cursor)?,
         Longhand::LineHeight => line_height(&mut cursor)?,
         Longhand::Margin(_) | Longhand::Inset(_) => length_or_auto(&mut cursor)?,
-        Longhand::Custom => return None,
+        Longhand::Custom | Longhand::All => return None,
         Longhand::Svg(property) => return svg::value(cursor, property).map(Value::Svg),
         Longhand::Position => position(&mut cursor)?,
         Longhand::ZIndex => {
@@ -2314,7 +2326,8 @@ fn font_family(cursor: Cursor) -> Option<Value> {
         let name = words.join(" ");
         families.push(match name.to_ascii_lowercase().as_str() {
             _ if quoted => FontFamily::Named(name),
-            "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" => return None,
+            "default" => return None,
+            _ if WIDE_KEYWORDS.contains(&&*name.to_ascii_lowercase()) => return None,
             "serif" | "ui-serif" => FontFamily::Serif,
             "sans-serif" | "ui-sans-serif" => FontFamily::SansSerif,
             "monospace" | "ui-monospace" => FontFamily::Monospace,

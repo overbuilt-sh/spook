@@ -36,7 +36,8 @@ pub mod writing;
 pub use color::Color;
 pub use inline::VerticalAlign;
 pub use property::{
-    Declaration, Longhand, Unparsed, Value, longhands, parse_property, placed, placed_name, wide_keyword,
+    Declaration, Longhand, Unparsed, Value, WIDE_KEYWORDS, longhands, parse_property, placed, placed_name,
+    wide_keyword,
 };
 pub use text::{TextStyle, WhiteSpace};
 pub use writing::WritingMode;

@@ -63,7 +63,7 @@ impl StyleEngine {
         let compute = |declarations: Vec<Declaration>, parent: &ComputedStyle| {
             let declarations: Vec<&Declaration> = declarations.iter().collect();
             let style = ComputedStyle::compute(
-                &declarations,
+                declarations[..].into(),
                 parent,
                 Some(root),
                 viewport,
