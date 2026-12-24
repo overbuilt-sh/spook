@@ -29,7 +29,7 @@ impl Round {
             Order::Released(..) => Some("release"),
             Order::Moved(..) => Some("move"),
             Order::Wheel(..) => Some("wheel"),
-            Order::KeyPressed(..) | Order::Insert(..) => Some("key"),
+            Order::KeyPressed(..) => Some("key"),
             Order::Go(..) => Some("go"),
             Order::Navigate(..) => Some("navigate"),
             _ => None,
