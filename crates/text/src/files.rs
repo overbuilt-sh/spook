@@ -21,7 +21,7 @@ const CHARACTERS: [[u8; 4]; 3] = [*b"cmap", *b"head", *b"maxp"];
 const PLACES: [[u8; 4]; 6] = [*b"head", *b"hhea", *b"hmtx", *b"maxp", *b"loca", *b"glyf"];
 
 /// A font in a file that may hold more of them.
-struct FontFile {
+pub struct FontFile {
     file: File,
     flavor: [u8; 4],
     /// The name of each table, where it starts and how long it is.
@@ -40,7 +40,17 @@ fn read_at(file: &mut File, at: u64, count: usize) -> Option<Vec<u8>> {
 }
 
 impl FontFile {
-    fn open(path: &Path, index: u32) -> Option<Self> {
+    /// How many fonts are in a file, if it is one.
+    pub fn count(path: &Path) -> u32 {
+        let start = File::open(path).ok().and_then(|mut file| read_at(&mut file, 0, 12));
+        match start {
+            Some(start) if start.starts_with(b"ttcf") => number(&start, 8).unwrap_or(0).min(MAX_COUNT),
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub fn open(path: &Path, index: u32) -> Option<Self> {
         let mut file = File::open(path).ok()?;
         let size = file.metadata().ok()?.len();
         let mut start = 0;
@@ -63,7 +73,7 @@ impl FontFile {
     }
 
     /// A font with some of the tables.
-    fn read(&mut self, is_wanted: impl Fn(&[u8; 4]) -> bool) -> Option<Vec<u8>> {
+    pub fn read(&mut self, is_wanted: impl Fn(&[u8; 4]) -> bool) -> Option<Vec<u8>> {
         let mut tables = Vec::new();
         for (tag, at, length) in self.tables.iter().filter(|(tag, ..)| is_wanted(tag)) {
             tables.push(Table { tag: *tag, data: read_at(&mut self.file, *at, *length)? });

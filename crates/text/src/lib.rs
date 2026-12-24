@@ -9,6 +9,7 @@ mod database;
 mod files;
 mod fonts;
 mod glyphs;
+mod installed;
 mod math;
 mod web;
 mod woff;

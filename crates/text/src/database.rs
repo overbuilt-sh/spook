@@ -1,6 +1,7 @@
 //! The process-wide font index and its loaded faces.
 
 use crate::files::{self, Characters, Pictures};
+use crate::installed;
 use crate::woff;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, Tag};
@@ -119,9 +120,7 @@ impl FontDatabase {
     pub fn global() -> &'static Self {
         static DATABASE: OnceLock<FontDatabase> = OnceLock::new();
         DATABASE.get_or_init(|| {
-            let mut database = fontdb::Database::new();
-            database.load_system_fonts();
-            let faces: Vec<_> = database.faces().cloned().collect();
+            let faces = installed::faces();
             let mut families: HashMap<String, Vec<usize>> = HashMap::new();
             for (index, face) in faces.iter().enumerate() {
                 for (name, _) in &face.families {
